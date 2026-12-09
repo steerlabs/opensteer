@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TransferClaim } from "@opensteer/control-plane-protocol/main-computer-completion";
+import type {
+  AccountTransferClaimRequest,
+  TransferClaim,
+} from "@opensteer/control-plane-protocol/main-computer-completion";
 import {
   MainComputerMove,
   MoveArchiveRefusedError,
@@ -36,7 +39,7 @@ function world() {
     activeHostInstanceId: "hin_old",
     transfer: null as null | {
       transferId: string;
-      kind: "change" | "restore";
+      kind: "change";
       state: "ready" | "cancelled" | "completed";
       target: { kind: "device"; deviceId: string; name: string } | null;
       completedHostInstanceId?: string;
@@ -49,11 +52,15 @@ function world() {
     /** The list was read the moment before the flip: the old Host, and no open transfer. */
     listTorn: false,
     leaseEndsAt: null as string | null,
-    backup: true,
     claims: 0,
     claimants: new Set<string>(),
+    claimBodies: [] as AccountTransferClaimRequest[],
     tokens: [] as string[],
     unreachable: false,
+    /** The old main computer the archive downloads from is asleep; the Account answers. */
+    sourceAsleep: false,
+    /** What each download asked the old main computer for. */
+    downloads: [] as { url: string; downloadToken: string }[],
     notFresh: false,
     /** The started Host completes at the Account on the next read. */
     hostCompletes: true,
@@ -73,7 +80,7 @@ function world() {
     asked: [] as string[],
     crashAfter: null as null | "claim" | "download" | "adopt" | "start" | "remove-attempt",
     /** While set, the named call waits for it: something else can happen in between. */
-    gates: {} as Partial<Record<"read" | "adopt" | "restore", Promise<void>>>,
+    gates: {} as Partial<Record<"read" | "adopt", Promise<void>>>,
     resumed: 0,
     adoptBegun: 0,
     updateRequired: false,
@@ -96,7 +103,6 @@ function world() {
     activeHostInstanceId: state.listTorn ? "hin_old" : state.activeHostInstanceId,
     mainComputer: { kind: "mac", name: "Studio Mac", lastSeenAt: "2026-12-01T10:00:00.000Z" },
     leaseExpired: state.leaseEndsAt === null,
-    lastBackupAt: state.backup ? "2026-12-01T09:00:00.000Z" : null,
     transfer:
       state.transfer && state.transfer.state === "ready"
         ? {
@@ -149,12 +155,16 @@ function world() {
       async claim(transferId, body) {
         if (state.unreachable) throw new TypeError("fetch failed");
         if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
+        // As the Account does: a claim that doesn't download from the source can't adopt.
+        if (body.archive !== "source")
+          throw new AccountError(409, "conflict", "main-computer-update-needed");
         if (state.transfer?.transferId !== transferId || state.transfer.state !== "ready")
           throw new AccountError(409, "conflict", "main-computer-transfer-not-ready");
         if (state.transfer.target && state.transfer.target.deviceId !== body.deviceId)
           throw new AccountError(409, "conflict", "main-computer-target-unavailable");
         state.claims += 1;
         state.claimants.add(body.claimantKey);
+        state.claimBodies.push(body);
         const token = `otc_${String(state.claims).padStart(43, "x")}`;
         state.tokens.push(token);
         state.steps.push("claim");
@@ -164,7 +174,6 @@ function world() {
           kind: state.transfer.kind,
           fromEpoch: 3,
           archive: {
-            backupId: "bak_1",
             sizeBytes: 1_000,
             manifest: {
               archiveId: "arc_1",
@@ -176,8 +185,8 @@ function world() {
               latestMigration: "0165_x",
             },
             dataKey,
-            url: `https://storage.example/${state.claims}`,
-            urlExpiresAt: "2026-12-07T12:00:00.000Z",
+            url: `https://opensteer.example/maintenance/v1/transfers/${transferId}/archive`,
+            downloadToken: `otd_${"d".repeat(43)}`,
           },
           completionToken: token,
           claimExpiresAt: "2026-12-07T12:30:00.000Z",
@@ -187,28 +196,6 @@ function world() {
       },
       async cancel(transferId) {
         if (state.transfer?.transferId === transferId) state.transfer.state = "cancelled";
-      },
-      async restore() {
-        if (state.gates.restore) await state.gates.restore;
-        if (state.unreachable) throw new TypeError("fetch failed");
-        if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
-        state.asked.push("restore");
-        if (state.leaseEndsAt) return { status: "lease-active", leaseEndsAt: state.leaseEndsAt };
-        state.transfer ??= {
-          transferId: "dtr_restore",
-          kind: "restore",
-          state: "ready",
-          target: null,
-        };
-        return {
-          status: "opened",
-          transfer: { ...listed().transfer!, kind: "restore" },
-          backup: {
-            backupId: "bak_1",
-            completedAt: "2026-12-01T09:00:00.000Z",
-            sizeBytes: 1_000,
-          },
-        };
       },
       async abandon() {
         if (state.notFresh) throw new AccountError(403, "recent_sign_in_required");
@@ -229,8 +216,9 @@ function world() {
       async writeSecret(transferId, name, text) {
         state.secrets.set(`${transferId}/${name}`, { text, mode: 0o600 });
       },
-      async download(transferId, _url, sizeBytes) {
-        if (state.unreachable) throw new TypeError("fetch failed");
+      async download(transferId, source, sizeBytes) {
+        if (state.unreachable || state.sourceAsleep) throw new TypeError("fetch failed");
+        state.downloads.push({ ...source });
         if (state.noSpace)
           throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
             code: "ENOSPC",
@@ -350,8 +338,16 @@ describe("a Change aimed at this Mac", () => {
       "remove-attempt",
       "record:none",
     ]);
+    expect(state.claimBodies).toEqual([
+      { claimantKey: expect.any(String), deviceId: "run_this_mac", archive: "source" },
+    ]);
+    expect(state.downloads).toEqual([
+      {
+        url: "https://opensteer.example/maintenance/v1/transfers/dtr_change/archive",
+        downloadToken: `otd_${"d".repeat(43)}`,
+      },
+    ]);
     expect(state.adopted[0]).toMatchObject({
-      kind: "change",
       deploymentId,
       transferId: "dtr_change",
       promoteRunnerId: "run_this_mac",
@@ -533,6 +529,23 @@ describe("a Change aimed at this Mac", () => {
     expect(state.opened).toEqual([deploymentId]);
   });
 
+  it("tries again while the old main computer is asleep, never taking the archive as refused", async () => {
+    const { move, state, settle, changeHere, listed } = world();
+    changeHere();
+    state.sourceAsleep = true;
+    move.observe(listed());
+    await settle(5);
+    expect(state.record).toMatchObject({ step: "fetching", refusedDownloads: 0 });
+    expect(move.view()).toMatchObject({ step: "fetching", problem: "account" });
+    expect(state.adopted).toEqual([]);
+    expect(move.notice()).toBeNull();
+    // It wakes: the same claimant claims once more and the download goes on.
+    state.sourceAsleep = false;
+    await settle();
+    expect(state.claimants.size).toBe(1);
+    expect(state.opened).toEqual([deploymentId]);
+  });
+
   it("asks for a fresh sign-in and carries on after it", async () => {
     const { move, state, settle, changeHere, listed } = world();
     changeHere();
@@ -692,32 +705,6 @@ describe("Sign out while a move runs", () => {
     await settle();
     expect(state.opened).toEqual([deploymentId]);
   });
-
-  it("begins nothing from a Restore whose answer arrived after another account signed in", async () => {
-    const { move, state } = world();
-    const answer = gate();
-    state.gates.restore = answer.closed;
-    const restoring = move.restore(deploymentId);
-    await Promise.resolve();
-    state.account = { issuer: "https://account.example", subject: "acct_other" };
-    answer.open();
-    await restoring;
-    expect(state.record).toBeNull();
-    expect(move.view()).toBeNull();
-  });
-
-  it("tells another account its Restore didn't start while the first account's move is unfinished", async () => {
-    const { move, state, settle, changeHere, listed } = world();
-    changeHere();
-    state.hostCompletes = false;
-    move.observe(listed());
-    await settle(3);
-    expect(state.record?.step).toBe("starting");
-    state.account = { issuer: "https://account.example", subject: "acct_other" };
-    await move.restore(deploymentId);
-    expect(state.asked).toEqual([]);
-    expect(move.notice()).toEqual({ kind: "restore-blocked" });
-  });
 });
 
 describe("a move that can't finish by itself", () => {
@@ -785,43 +772,30 @@ describe("a move that can't finish by itself", () => {
   });
 });
 
-describe("Restore here", () => {
-  it("says when the lease ends, then continues by itself to a restore", async () => {
-    const { move, state, settle } = world();
-    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
-    await move.restore(deploymentId);
-    expect(move.view()).toEqual({
-      kind: "restore",
-      step: "waiting",
-      until: "2026-12-07T15:42:00.000Z",
-      problem: null,
-      neededBytes: null,
+describe("Start new here", () => {
+  it("is offered once the main computer hasn't renewed its lease, and never during a Change", () => {
+    const { move, state, changeHere, listed } = world();
+    expect(move.startNewOffer()).toBeNull();
+    move.observe(listed());
+    expect(move.startNewOffer()).toEqual({
+      deploymentId,
+      computerName: "Studio Mac",
+      computerKind: "mac",
+      lastSeenAt: "2026-12-01T10:00:00.000Z",
     });
+    // Only asleep or away: its lease still runs.
+    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
+    move.observe(listed());
+    expect(move.startNewOffer()).toBeNull();
     state.leaseEndsAt = null;
-    await settle();
-    expect(state.adopted[0]).toMatchObject({ kind: "restore", promoteRunnerId: null });
-    expect(state.opened).toEqual([deploymentId]);
-  });
-
-  it("is the same resumable machinery as a Change", async () => {
-    const first = world();
-    first.state.crashAfter = "adopt";
-    await first.move.restore(deploymentId).catch(() => undefined);
-    const second = first.relaunch();
-    await second.move.resume();
-    await second.settle();
-    expect(second.state.opened).toEqual([deploymentId]);
-    expect(second.state.adopted.map(({ kind }) => kind)).toEqual(["restore", "restore"]);
-  });
-
-  it("says the restore stopped when the person cancelled it elsewhere", async () => {
-    const { move, state, settle } = world();
-    state.crashAfter = "download";
-    await move.restore(deploymentId);
-    state.transfer!.state = "cancelled";
-    await settle();
-    expect(move.notice()).toEqual({ kind: "restore-stopped" });
-    expect(state.homes[0]!.setAside).toBe(false);
+    changeHere();
+    move.observe(listed());
+    expect(move.startNewOffer()).toBeNull();
+    // Another account's list says nothing to the account signed in now.
+    state.transfer = null;
+    move.observe(listed());
+    state.account = { issuer: "https://account.example", subject: "acct_other" };
+    expect(move.startNewOffer()).toBeNull();
   });
 
   it("starts new only when the Account abandons it", async () => {
@@ -836,59 +810,21 @@ describe("Restore here", () => {
   });
 });
 
-describe("a Restore waiting for the old lease when the Account wants a fresh sign-in", () => {
-  it("offers Sign in again instead of asking forever, and restores right after it", async () => {
-    const { move, state, settle } = world();
-    state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
-    await move.restore(deploymentId);
-    // The lease ends, and by then the sign-in is no longer recent.
-    state.leaseEndsAt = null;
-    state.notFresh = true;
-    await settle();
-    expect(move.view()).toMatchObject({ step: "waiting", problem: "sign-in" });
-    // Nothing more is asked by itself: only a sign-in gets past this.
-    expect(state.asked).toEqual(["restore"]);
-    state.notFresh = false;
-    move.signedIn();
-    await vi.waitFor(() => expect(state.asked).toEqual(["restore", "restore"]));
-    await settle();
-    expect(state.opened).toEqual([deploymentId]);
-  });
-});
-
-describe("a Restore waiting while another account is signed in", () => {
-  it("waits quietly, shows nothing to that account, and goes on when its own account is back", async () => {
-    const { move, state, settle } = world();
-    // Already past by the time the other account is signed in (the clock here is the real one).
-    state.leaseEndsAt = "2020-01-01T00:00:00.000Z";
-    await move.restore(deploymentId);
-    state.leaseEndsAt = null;
-    state.account = { issuer: "https://account.example", subject: "acct_other" };
-    await settle();
-    expect(state.asked).toEqual(["restore"]);
-    expect(move.view()).toBeNull();
-    state.account = { issuer: "https://account.example", subject: "acct_tim" };
-    move.signedIn();
-    await vi.waitFor(() => expect(state.asked).toEqual(["restore", "restore"]));
-    await settle();
-    expect(state.opened).toEqual([deploymentId]);
-  });
-});
-
-describe("a choice that waited for a sign-in", () => {
-  /** The person chose, the Account wanted a recent sign-in, and one began. */
-  async function chooseNeedingSignIn(choice: "restore" | "start-new") {
+describe("a Start new that waited for a sign-in", () => {
+  /** The person chose Start new, the Account wanted a recent sign-in, and one began. */
+  async function chooseNeedingSignIn() {
     const w = world();
     w.state.notFresh = true;
-    const ask = choice === "restore" ? w.move.restore(deploymentId) : w.move.startNew(deploymentId);
-    await expect(ask).rejects.toMatchObject({ code: "recent_sign_in_required" });
-    w.move.afterSignIn(choice, deploymentId);
+    await expect(w.move.startNew(deploymentId)).rejects.toMatchObject({
+      code: "recent_sign_in_required",
+    });
+    w.move.afterSignIn(deploymentId);
     w.state.notFresh = false;
     return w;
   }
 
-  it("starts new, not restore, once the same account signed in again", async () => {
-    const { move, state } = await chooseNeedingSignIn("start-new");
+  it("starts new once the same account signed in again", async () => {
+    const { move, state } = await chooseNeedingSignIn();
     move.signedIn();
     await vi.waitFor(() => expect(state.startedNew).toEqual([deploymentId]));
     expect(state.asked).toEqual(["abandon"]);
@@ -896,7 +832,7 @@ describe("a choice that waited for a sign-in", () => {
   });
 
   it("says when Start new can go through when the old lease still runs", async () => {
-    const { move, state } = await chooseNeedingSignIn("start-new");
+    const { move, state } = await chooseNeedingSignIn();
     state.leaseEndsAt = "2026-12-07T15:42:00.000Z";
     move.signedIn();
     await vi.waitFor(() =>
@@ -905,16 +841,8 @@ describe("a choice that waited for a sign-in", () => {
     expect(state.asked).toEqual(["abandon"]);
   });
 
-  it("restores once the same account signed in again", async () => {
-    const { move, state, settle } = await chooseNeedingSignIn("restore");
-    move.signedIn();
-    await vi.waitFor(() => expect(state.asked).toEqual(["restore"]));
-    await settle();
-    expect(state.opened).toEqual([deploymentId]);
-  });
-
   it("does nothing when a different account signs in", async () => {
-    const { move, state } = await chooseNeedingSignIn("start-new");
+    const { move, state } = await chooseNeedingSignIn();
     state.account = { issuer: "https://account.example", subject: "acct_other" };
     move.signedIn();
     await Promise.resolve();

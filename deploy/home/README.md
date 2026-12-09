@@ -49,7 +49,7 @@ To add a Linux server as a task-execution computer of an existing Home (rather t
 
 ## Backup and restore (self-hosted Linux Homes)
 
-Managed Cloud Computers run always-on encrypted backups directly from the Host to the Opensteer Account and do not install the host-level restic backup timer.
+Managed Cloud Computers do not install the host-level restic backup timer: Compute Engine takes scheduled snapshots of their disk (see [Restoring a Home's disk from a snapshot](../../docs/cloud-computer-operations.md#restoring-a-homes-disk-from-a-snapshot)).
 
 On a self-hosted Linux Home, daily restic backups run automatically once these mode-`0600` files exist in root-only `/etc/opensteer-home/secrets/` (keep independent copies off the VM):
 

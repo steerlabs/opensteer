@@ -20,6 +20,8 @@ export interface DeploymentAccessCatalogDeployment extends DesktopDeploymentSumm
   readonly accountLivenessExpiresAt: string | null;
   readonly hasAccountConnectRoute: boolean;
   readonly hasVerifiedAccountRoute: boolean;
+  /** True when the Account listing says this routed Mac's liveness lapsed. */
+  readonly mainComputerAsleep?: boolean;
   /** True when the Account listing says the person signed out on the main computer. */
   readonly mainComputerSignedOut?: boolean;
   /** The attachment key, or null for a row with no live route. */
@@ -81,6 +83,7 @@ export class DesktopAccessProjection {
           canonicalOrigin: document.canonicalOrigin,
           hasAccountConnectRoute: fromAccount && facts.hasSignedRoute,
           hasVerifiedAccountRoute: fromAccount && facts.hasVerifiedRoute,
+          ...(facts.mainComputerAsleep ? { mainComputerAsleep: true } : {}),
           ...(facts.mainComputerSignedOut ? { mainComputerSignedOut: true } : {}),
           id: document.deploymentId,
           key: facts.key,

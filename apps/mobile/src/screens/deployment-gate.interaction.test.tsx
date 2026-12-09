@@ -1,9 +1,17 @@
 // @vitest-environment happy-dom
+import type { DeploymentId } from "@opensteer/core";
+import type { ClientIssue } from "@opensteer/client/feedback";
+import { presentConnectionGate } from "@opensteer/client/feedback";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DeploymentRow } from "../client/deployment-rows.js";
 
 const navigation = vi.hoisted(() => ({ reset: vi.fn() }));
+const mobile = vi.hoisted(() => ({
+  rows: [] as DeploymentRow[],
+  selection: { deploymentId: null as string | null, hostClient: null, session: null },
+}));
 
 vi.mock("@react-navigation/elements", async () => ({
   // The bar's height a route's screens are given: none on a route without one.
@@ -21,7 +29,7 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("../navigation-ref.js", () => ({ resetToDeployments: navigation.reset }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileClient: () => ({}),
-  useMobileState: () => ({ rows: [], selection: { deploymentId: null, hostClient: null } }),
+  useMobileState: () => mobile,
 }));
 vi.mock("../ui/shell-gate.js", () => ({ useShellGate: () => undefined }));
 vi.mock("../ui/pane.js", () => ({
@@ -43,7 +51,35 @@ vi.mock("../ui/primitives.js", () => ({
   ),
 }));
 vi.mock("../ui/connection-gate.js", () => ({ ConnectionGate: () => null }));
-vi.mock("../ui/route-gate.js", () => ({ ConnectionRouteGate: () => null }));
+vi.mock("../ui/route-gate.js", () => ({
+  ConnectionRouteGate: (props: {
+    readonly issue?: ClientIssue | null;
+    readonly name?: string | null;
+  }) => {
+    const words = presentConnectionGate({
+      epoch: 0,
+      issue: props.issue ?? null,
+      lastConnectedAt: null,
+      name: props.name ?? null,
+      network: "online",
+      pathRevision: 0,
+      phase: "blocked",
+      readyRevision: 0,
+      route: "connect",
+      scope: null,
+      showInterruption: props.issue !== null && props.issue !== undefined,
+      target: "computer",
+      trying: false,
+      visibility: "foreground",
+    });
+    return (
+      <section>
+        <h1>{words.title}</h1>
+        <p>{words.detail}</p>
+      </section>
+    );
+  },
+}));
 vi.mock("./gate-asleep-line.js", () => ({ GateAsleepLine: () => null }));
 vi.mock("../iphone-apps/context.js", () => ({ useOptionalIphoneApps: () => null }));
 vi.mock("../phone-setup/removed-view.js", () => ({ RemovedView: () => null }));
@@ -57,6 +93,8 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
+  mobile.rows = [];
+  mobile.selection = { deploymentId: null, hostClient: null, session: null };
 });
 
 /*
@@ -81,5 +119,45 @@ describe("a computer that is no longer on this phone", () => {
     if (!back) throw new Error(`No way back: ${text}`);
     await act(async () => back.click());
     expect(navigation.reset).toHaveBeenCalledOnce();
+  });
+});
+
+describe("first Home sign-in vs real sign-out", () => {
+  const deploymentId = "dep_00000000-0000-4000-8000-000000000001" as DeploymentId;
+  const baseRow: DeploymentRow = {
+    accountManaged: true,
+    deploymentId,
+    kindLabel: "Server",
+    name: "Office",
+    origin: "https://office.example",
+    sessionFailure: null,
+    signIn: "host-oauth",
+    status: "needs-sign-in",
+    verification: null,
+  };
+
+  it("does not say 'You were signed out.' on first sign-in to a discovered Home", async () => {
+    mobile.rows = [baseRow];
+    mobile.selection = { deploymentId, hostClient: null, session: null };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
+    expect(container.textContent).toContain("Sign in to Office");
+    expect(container.textContent).toContain("Sign in to see your work.");
+    expect(container.textContent).not.toContain("You were signed out.");
+  });
+
+  it("still says 'You were signed out.' after a real sign-out", async () => {
+    mobile.rows = [{ ...baseRow, signedOut: true }];
+    mobile.selection = { deploymentId, hostClient: null, session: null };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<DeploymentGate deploymentId={deploymentId} />));
+    expect(container.textContent).toContain("Sign in to Office");
+    expect(container.textContent).toContain("You were signed out.");
   });
 });

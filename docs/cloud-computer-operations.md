@@ -35,6 +35,7 @@ Create an API token with `Zone:DNS:Edit` restricted to the target zone(s). Keep 
 - After starting a new reconciler, confirm the lease reported `pool_network`:
   `select host(pool_network) || '/' || masklen(pool_network) from cloud_computer_provisioner_lease;`
   (Until reported, new VM `/boot` calls get 503 and can burn their 20-minute bootstrap token.)
+- Create the Homes' snapshot schedule and set `OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE` before starting a reconciler ([google-compute.md, step 4](../deploy/home-provisioner/google-compute.md#4-snapshot-schedule-for-home-disks)); it refuses to start without the schedule.
 - Pool agent/relay ports are fixed per running pool host (never equal to each other, 25, 465, 587, or admin port); changing them requires replacing every pool host (`pool-host-replace`) simultaneously.
 
 ## Releases and pools
@@ -70,22 +71,82 @@ Alerts in [deploy/monitoring](../deploy/monitoring/README.md) link directly to t
   1. Run `show <id>` and inspect Account logs (`setup_failed`, `claim_failed`) and reconciler logs (`home-provisioner.pass.failed`).
   2. If the VM is reachable via SSH/console: `systemctl status opensteer-home-managed.service`, `journalctl -u opensteer-home-managed.service`, `sudo opensteer-home status`, `sudo opensteer-home logs <service>`.
   3. **Never-ready Home:** fix the broken release in Account first, then run `reissue-bootstrap <id>` (a failed first install after writing `config.env` never re-fetches `/boot` or runs the update timer on that VM; reissue bumps generation and powers off the bad VM with no user data lost).
-  4. **Ready Home with claim error:** fix the root cause and run `claim-retry <id>`. For an unrecoverable previously-ready Home, use [Replacing a broken Home from a snapshot](#replacing-a-broken-home-from-a-snapshot).
+  4. **Ready Home with claim error:** fix the root cause and run `claim-retry <id>`. For an unrecoverable previously-ready Home, use [Restoring a Home's disk from a snapshot](#restoring-a-homes-disk-from-a-snapshot).
 
 ### Expired bootstrap token
 
 - **Signal:** `bootstrapExpiresAt` in `show <id>` is in the past; VM logs HTTP `401` / exit code `78` in `opensteer-home-managed.service`.
-- **Action:**
-  1. Run `node dist/cloud-computer-operator-main.js reissue-bootstrap <id>` (requires a free backup target if a VM was already dispatched).
-  2. If an unverified replacement already exchanged credentials, stage the named snapshot into an unused backup target with a new restic password and pass a mode-`0600` JSON file `{"targetId":"<uuid>","password":"<pw>"}` to `reissue-bootstrap <id> <file>` (quarantines the old repository).
+- **Action:** Run `node dist/cloud-computer-operator-main.js reissue-bootstrap <id>` (requires a free backup target if a VM was already dispatched).
 
-### Replacing a broken Home from a snapshot
+### Restoring a Home's disk from a snapshot
 
-No automatic path replaces a previously-ready (`everReady`) Home.
+**Rehearse this procedure end to end on a test Home before relying on it for a customer's Home.** It follows Compute Engine's documentation; the provisioner's own tests do not run it.
 
-1. Find a snapshot ID (`8–64` lowercase hex) via `sudo opensteer-home snapshots` on the source VM (Account does not list snapshots; if the VM is gone, list via restic using the backup credentials).
-2. Run `node dist/cloud-computer-operator-main.js replace <computer-id> <snapshot-id>`.
-3. Monitor `show <computer-id>` until `phase: "ready"` and `claim.receiptAt` is non-null. The reconciler powers off the old VM and deletes it only after Account issues owner sign-in to the claimed replacement.
+A Cloud Computer's data is its VM's boot disk. Compute Engine snapshots that disk on the schedule named by `OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE` ([google-compute.md, step 4](../deploy/home-provisioner/google-compute.md#4-snapshot-schedule-for-home-disks)). This procedure puts a snapshot back as the boot disk of the **same** instance: the instance name, its reserved address, the generation, and the Home's credentials on the disk stay as they are, so Account needs no change. Everything written on the Home after the snapshot was taken is lost.
+
+Before you start:
+
+- **The snapshot must be newer than the Home's last move and credential rotation.** The restored disk carries the Home's credentials as they were when the snapshot was taken, and Account accepts only the current ones: a move onto or off this Home, or a "Start new" that replaced it, changes them. A snapshot from before that fails step 6: the Home does not reach `ready` with the recorded `deploymentId` and `hostKeyFingerprint`, or `sudo opensteer-home status` does not show `Claimed`. There is no in-place recovery from that. Restore a newer snapshot if one exists; if none does, the owner starts new ("Start new" on another of their devices) and the restored disk's Opensteer is not used again.
+- **Finish within the hour, or tell the owner first.** The main computer's lease lasts about an hour. While the Home is suspended longer than that, its owner's other devices offer "Start new"; taking it makes the restored Home's Opensteer unusable. Do steps 2 to 5 within the hour, or tell the owner before step 2 not to take "Start new" until the Home is back.
+- **Withdraw a bad update before restoring past it.** A Home restored to a snapshot from before a bad update installs that update again at its next hourly check. Before step 5, publish a fixed release, or set the feed and Account back to the release the snapshot runs ([Publishing a Home release](#publishing-a-home-release)).
+- **Point-in-time state returns on restore.** A disk snapshot restores Postgres as of when the snapshot was taken: any connected agent disconnected, person session signed out, or queued task completed after the snapshot will still be present in the restored database. Tell the owner to review **Settings → Connected agents**, **Devices / Sessions**, and queued tasks as soon as the Home comes back — and if the restore follows a security incident where an agent or session was revoked after the snapshot, revoke those rows in the restored database before unsuspending in step 5.
+
+Set `PROJECT`, `ZONE`, `DISK_TYPE` and `DISK_SIZE_GB` (the provisioner's `OPENSTEER_HOME_GCP_DISK_TYPE` and `_DISK_SIZE_GB`), `ID` (the computer ID, `cc_<uuid>`), and from `show <id>` the generation `GEN`, then `VM="os-${ID/_/-}-${GEN}"`.
+
+1. **List the computer's snapshots**, newest first (every generation's, and those of a disk restored earlier):
+
+   ```sh
+   gcloud compute snapshots list --project="$PROJECT" --sort-by=~creationTimestamp \
+     --format='csv[no-heading](name,creationTimestamp,status,sourceDisk)' \
+     | grep -E "/disks/os-${ID/_/-}-[0-9]+(-[a-z0-9]+)?\$"
+   ```
+
+   Pick a `READY` snapshot taken before the problem began and after the Home's last move or credential rotation, and set `SNAPSHOT` to its name.
+
+2. **Stop the Home:** `node dist/cloud-computer-operator-main.js suspend <id> "Restoring the Home's disk"` (the owner sees this reason while it is suspended). Wait until `show <id>` reports `phase: "suspended"`: the reconciler has withdrawn its DNS and stopped the VM (`gcloud compute instances describe "$VM" --project="$PROJECT" --zone="$ZONE" --format='value(status)'` is `TERMINATED`). A computer waiting to adopt has its open transfers cancelled by the suspension.
+3. **Create a disk from the snapshot**, named after the instance with one more part (the reconciler traces snapshots to their computer by this name), of the configured type and at least the snapshot's source size:
+
+   ```sh
+   DISK="${VM}-r$(date -u +%Y%m%d%H%M)"
+   gcloud compute disks create "$DISK" --project="$PROJECT" --zone="$ZONE" \
+     --source-snapshot="$SNAPSHOT" --type="$DISK_TYPE" --size="${DISK_SIZE_GB}GB"
+   gcloud compute disks describe "$DISK" --project="$PROJECT" --zone="$ZONE" \
+     --format='value(guestOsFeatures[].type)'
+   ```
+
+   Home VMs use Secure Boot, and the new boot disk must be UEFI-compatible like the one it replaces. If `UEFI_COMPATIBLE` is not listed, delete the disk and create it again with `--guest-os-features=UEFI_COMPATIBLE`.
+
+4. **Swap the boot disk.** Note the current boot disk first (`gcloud compute instances describe "$VM" --project="$PROJECT" --zone="$ZONE" --format='value(disks[0].source.basename())'`, usually `$VM`) as `OLD_DISK`.
+
+   ```sh
+   gcloud compute instances detach-disk "$VM" --project="$PROJECT" --zone="$ZONE" --disk="$OLD_DISK"
+   gcloud compute instances attach-disk "$VM" --project="$PROJECT" --zone="$ZONE" --disk="$DISK" --boot
+   gcloud compute instances set-disk-auto-delete "$VM" --project="$PROJECT" --zone="$ZONE" \
+     --disk="$DISK" --auto-delete
+   ```
+
+   Auto-delete matters: deleting the computer deletes its instance, and only an auto-delete disk goes with it.
+
+5. **Start the Home:** `node dist/cloud-computer-operator-main.js unsuspend <id>`. The reconciler starts the VM, publishes DNS, and attaches the snapshot schedule to the new disk once the Home is ready.
+6. **Verify:** `show <id>` reaches `phase: "ready"` with the same `deploymentId` and `hostKeyFingerprint` as before; on the VM, `sudo opensteer-home status` shows healthy services and `Claimed`. `gcloud compute disks describe "$DISK" --project="$PROJECT" --zone="$ZONE" --format='value(resourcePolicies)'` names the snapshot schedule. If Shielded VM integrity monitoring reports a failure for the new disk, relearn its baseline with `gcloud compute instances update "$VM" --project="$PROJECT" --zone="$ZONE" --shielded-learn-integrity-policy` while the VM runs.
+7. **Clean up** once the owner confirms their Opensteer: delete `OLD_DISK` (`gcloud compute disks delete "$OLD_DISK" --project="$PROJECT" --zone="$ZONE"`). Its snapshots stay until the computer is deleted, when the reconciler deletes them with the rest. If the computer is deleted first, the reconciler deletes `OLD_DISK` too: when a computer is deleted it deletes every disk named after its instances that no instance uses, before its snapshots.
+
+**If the instance itself is gone** (deleted outside the reconciler; `show <id>` names a `providerServerRef` that `gcloud compute instances describe "$VM"` does not find): suspend as in step 2, create the disk as in step 3, then create the instance again by hand with exactly what the provisioner gives a Home (`apps/home-provisioner/src/google-compute.ts`, `create`), its reserved address `${VM}-ip`, and the restored disk as its boot disk. The machine type is `OPENSTEER_HOME_GCP_MACHINE_TYPE` unless `show <id>` names a server type.
+
+```sh
+ADDRESS=$(gcloud compute addresses describe "${VM}-ip" --project="$PROJECT" \
+  --region="${ZONE%-*}" --format='value(address)')
+gcloud compute instances create "$VM" --project="$PROJECT" --zone="$ZONE" \
+  --machine-type="$MACHINE_TYPE" --subnet="$SUBNET" --address="$ADDRESS" --network-tier=PREMIUM \
+  --disk="name=$DISK,boot=yes,auto-delete=yes" \
+  --labels="opensteer-cloud-computer=$ID,opensteer-managed-by=home-provisioner,opensteer-generation=$GEN" \
+  --tags=opensteer-cloud-computers --no-service-account --no-scopes \
+  --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
+  --maintenance-policy=MIGRATE \
+  --metadata=enable-oslogin=TRUE,block-project-ssh-keys=TRUE,disable-legacy-endpoints=TRUE,serial-port-enable=FALSE
+```
+
+On a dual-stack subnet add `--stack-type=IPV4_IPV6 --ipv6-network-tier=PREMIUM`. The instance gets a new numeric ID; the reconciler finds it by name and labels and reports it to Account. Then continue from step 5. If the reserved address is gone too, reserve `${VM}-ip` again first (`gcloud compute addresses create "${VM}-ip" --project="$PROJECT" --region="${ZONE%-*}" --network-tier=PREMIUM`, then `gcloud compute addresses update "${VM}-ip" --project="$PROJECT" --region="${ZONE%-*}" --update-labels="opensteer-cloud-computer=$ID,opensteer-managed-by=home-provisioner,opensteer-generation=$GEN"`); DNS follows the new address.
 
 ### Upgrading the reconciler
 
@@ -119,7 +180,7 @@ Always stop the old pod before starting the new one (`strategy.type: Recreate`).
 - **Signal:** `show <id>` shows DNS failure, identity mismatch (`deploymentId` / `hostKeyFingerprint` changed), or `claim_failed` (`The Cloud Computer answered as a different Home`). Reconciler withdraws Home and wildcard DNS automatically on mismatch.
 - **Action:**
   1. **Foreign DNS conflict:** inspect the hostname and `*.<appHostSuffix>` in Cloudflare and remove stale unmanaged records; next pass recreates managed records.
-  2. **Identity mismatch:** do **not** manually point DNS back. Inspect `os-cc-<uuid>-<gen>` and `/etc/opensteer-home`, then rebuild with `reissue-bootstrap <id>` (never ready) or `replace <id> <snapshot-id>` (previously ready).
+  2. **Identity mismatch:** do **not** manually point DNS back. Inspect `os-cc-<uuid>-<gen>` and `/etc/opensteer-home`, then rebuild with `reissue-bootstrap <id>` (never ready) or [restore its disk from a snapshot](#restoring-a-homes-disk-from-a-snapshot) taken before the mismatch (previously ready).
 
 ### App addresses, certificates, and domain cutover
 
@@ -171,20 +232,13 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
 
 ### A Cloud Computer reports a problem
 
-- **Signal:** Digest `account.cloud_computer.unhealthy` (`codes`), `account.cloud_computer.report_missing` (> 1 h), or `account.cloud_computer.backup_overdue` (> 36 h).
-- **Action:** Run `show <id>` (`health` field). On the VM: `sudo opensteer-home status` / `sudo opensteer-home logs <service>` (service or update issues), `journalctl -u opensteer-home-backup.service` (backup issues), or check GCE instance state if no report arrived.
+- **Signal:** Digest `account.cloud_computer.unhealthy` (`codes`) or `account.cloud_computer.report_missing` (> 1 h).
+- **Action:** Run `show <id>` (`health` field). On the VM: `sudo opensteer-home status` / `sudo opensteer-home logs <service>` (service or update issues), or check GCE instance state if no report arrived.
 
 ### A Cloud Computer keeps going down
 
 - **Signal:** Digest `account.cloud_computer.unstable` (run of outages lasting at least `OPENSTEER_CLOUD_COMPUTER_NOT_READY_MINUTES`, default 30, while the current outage is under 2 minutes or the Home has been ready again for less than the configured threshold).
 - **Action:** Check `show <id>` (`phase`, `lastError`, `health`), reconciler logs (`home-provisioner.pass.failed`), and on the VM check `sudo opensteer-home status`, `journalctl -u opensteer-home-managed.service`, and `journalctl -u opensteer-home-update.service`.
-
-### Restoring a backup by hand on the VM
-
-1. Permanently stop the source VM first (prevent duplicate Host identities) and block in-flight claims on the target during cutover.
-2. Ensure `/etc/opensteer-home/secrets/backup_{repository,password,accessKeyId,secretAccessKey}` exist (or export `RESTIC_*_FILE` / `AWS_*_FILE`).
-3. Run `sudo opensteer-home restore --source-stopped [--replace] [SNAPSHOT_ID]` (omit ID for `latest`; `--replace` if overwriting an already-claimed Home).
-4. Verify `sudo opensteer-home status` shows healthy services and `Claimed`.
 
 ### Failed update and its rollback
 
@@ -193,5 +247,5 @@ App addresses (`https://<appkey>.<appHostSuffix>`) are off unless `OPENSTEER_CLO
   1. Inspect `journalctl -u opensteer-home-update.service` and `sudo opensteer-home logs <service>`.
   2. Confirm recovery with `sudo opensteer-home status`.
   3. Publish a fixed release (picked up on next hourly tick) or run `sudo opensteer-home update --retry` if the failure was machine-transient.
-  4. To manually revert a committed bad release: `sudo opensteer-home rollback` (DB migrations are expand-only and stay applied; `update.failed` prevents the timer from reinstalling the reverted release). If the previous Host cannot run on the migrated DB, restore `/etc/opensteer-home/releases/<id>/database.dump` or a restic snapshot (`opensteer-home restore --source-stopped --replace`).
-     Restoring the database dump loses every write made after it was taken.
+  4. To manually revert a committed bad release: `sudo opensteer-home rollback` (DB migrations are expand-only and stay applied; `update.failed` prevents the timer from reinstalling the reverted release). If the previous Host cannot run on the migrated DB, restore `/etc/opensteer-home/releases/<id>/database.dump` or [restore the disk from a snapshot](#restoring-a-homes-disk-from-a-snapshot) taken before the update.
+     Either loses every write made after the dump or snapshot was taken.

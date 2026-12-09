@@ -80,9 +80,9 @@
   the Home; a Home-side revocation that cannot reach the phone takes effect once the phone
   reconnects or local standing expires. Explicit device removal, sign-out, or profile erasure on
   the phone ends local standing immediately.
-- **Backups and the old VM.** "Last backup" is the newest completed deployment backup recorded by
-  the Account. A replaced VM stays powered off until the replacement completes restoring the
-  deployment backup and passes discovery, then the old VM is deleted.
+- **A Cloud Computer is protected by a daily snapshot of its disk.** Snapshots are deleted with
+  the computer. Bringing a Cloud Computer back from one is done by an operator and returns it to
+  that day: what it did after the snapshot is lost.
 - **The Linux Home verifier does not prove** public certificates, real IPv6, a pristine
   Ubuntu install, or a VM reboot during boot or restore. It proves AMD64 only when run on an
   AMD64 server in local mode.
@@ -223,8 +223,24 @@
   signed in and online, which ends sessions made at the private address; those devices sign
   in again.
 
-## Moving Opensteer, and restoring it from a backup
+## Moving Opensteer, and starting new
 
+- **A move needs both computers on until the copy arrives, and gives up after a day.** Opensteer
+  keeps no copy in the account. The computer it leaves writes one sealed copy on its own disk, and
+  the new computer downloads it straight from there over that computer's address. If either one
+  sleeps, goes offline or quits Opensteer, the download waits and continues from where it stopped
+  once both are back. A move not finished within a day of the copy being written is cancelled, and
+  Opensteer carries on where it was.
+- **A main computer not heard from for about an hour can be replaced by starting new.** Once it
+  hasn't renewed its lease in time, a Mac signed in to the account offers "Start new on this Mac":
+  a new, empty Opensteer. A computer that has been asleep or off that long qualifies, so the Mac
+  app says first that opening Opensteer on that computer brings everything back, and asks for a
+  confirmation before starting new. Starting new deletes the account's Opensteer at the account:
+  its tasks, automations and files do not come along, and it can never be opened with the account
+  again. A Mac keeps them on its disk, unshown. A Cloud Computer is not deleted and its
+  subscription goes on until its owner deletes it. Export, on that computer while it still runs,
+  is the only way to keep a copy. Until the lease runs out, Start new answers with when it can be
+  asked again.
 - **What was in flight when Opensteer moved is unknown, not failed.** A Run that was running, a
   command a Runner was sent, an automation firing, a chat message whose sending had started and an
   agent's direct effect all settle as unknown and never run again. A Run's unknown end is an
@@ -236,7 +252,7 @@
   agent's token refresh) is refused with "Opensteer is moving to {name}. Try again in a moment."
   (an OAuth client is told `temporarily_unavailable`). Signing a device out, removing it, revoking
   an agent or turning a switch off first stops the move, and is answered only once the account
-  confirms it stopped; it starts again from a new backup by itself when it was the automatic move
+  confirms it stopped; it starts again with a new copy by itself when it was the automatic move
   to a bought Cloud Computer, and otherwise waits for the person to start it again. If the other
   computer already finished, the change is refused as from a computer Opensteer moved away from,
   and the app makes it again where Opensteer is now. If the account can't be reached, the change
@@ -259,36 +275,14 @@
   Opensteer runs on next, for as long as that provider keeps an undelivered message.
 - **A move does not catch up schedules.** A run due before the archive was made does not fire on
   the new computer; the automation continues from its next time and says once what it skipped.
-- **Restoring a backup loses the work after it, and runs nothing twice.** The old computer kept
-  working after the backup, so everything it could still have done is settled as unknown, never
-  done again: queued Runs and their inputs, every command not yet answered, waiting automation
-  firings, every chat message not yet sent, and every chat message received and not yet taken in.
-  A question whose answer acts (an approval, a plugin's input, a command to run, a question to the
-  person) closes; one that only grants access stays open. Schedules continue from their next time.
-- **After a restore, everything that signs in from outside signs in again.** A backup cannot know
-  what was disconnected, removed or signed out after it. Every connected agent needs a new sign-in
-  (its name and access stay); every person's session ends; every Chrome extension pairs again; no
-  device setup code from before the backup works. Every device keeps its name, switches and
-  access, and its Runner is refused until its app binds a new sign-in with the device's own key.
-  A Mac or phone whose app is still signed in to the account does that by itself; otherwise it
-  says to sign in again, and Devices shows "Needs to sign in again". A device nobody signs in on
-  (an agent-only phone, a Linux computer) has to be added again.
-- **A device removed while it was away can come back after a restore.** A device whose removal
-  reached it has forgotten its key and stays out. One removed while it was offline, after the
-  backup, still holds its key, and the restored Opensteer doesn't know it was removed: if its app
-  is still signed in, it carries on. Remove it again under Devices.
-- **Restoring onto a Mac that was already a device may leave its device row listed** beside the
-  Mac as main computer, asking to sign in again. Remove it under Devices.
 - **One move onto a Mac at a time, for whichever account began it.** While a move onto a Mac is
-  unfinished, it goes on only while the account that began it is signed in there, and Restore here
-  for another account says it can't start until that account finishes or cancels it. A Restore
-  still waiting for the old main computer's lease is kept only while the app stays open.
-- **The old computer's messaging service is removed** by either kind of move; the new computer's
-  Host enrolls its own.
-- **A live backup is not a filesystem snapshot of every folder.** The database dump is one
+  unfinished, it goes on only while the account that began it is signed in there.
+- **The old computer's messaging service is removed** by a move; the new computer's Host enrolls
+  its own.
+- **A move's copy is not a filesystem snapshot of every folder.** The database dump is one
   consistent PostgreSQL snapshot, Host deletions of database-referenced files (`host/attachments`,
   `host/apps`, `host/media-blobs`) wait until the archive walk finishes, and a file whose size
-  changes while it is being read fails the backup (a file removed before the walker opens it is
+  changes while it is being read fails the copy (a file removed before the walker opens it is
   simply omitted). Browser profiles are not archived and stay on each computer. Concurrent writes
   to `agent-home` (by running tasks or the person) or to `host/plugins` (such as a plugin install
   or removal in progress) are not frozen against the database snapshot, so files across those trees
@@ -296,7 +290,7 @@
   exporting, which stops tasks and automations from writing, though external processes on the
   computer and person-initiated plugin or file writes outside the seal are not locked out.
 - **A main computer whose Opensteer was removed is not told so; it waits.** After "Start new"
-  (possible only once its lease ran out) or account deletion, the Account refuses its credential
+  (possible only once it hasn't renewed its lease in time) or account deletion, the Account refuses its credential
   like any credential it does not know. A Host never stops for good on a refused credential (that
   can also be a race with its own first registration), so it keeps asking and starts nothing; the
   Mac app learns of the removal from the account's own listing.
@@ -322,8 +316,8 @@
   sent by a Host that then ended and delivered only after the restarted Host's own, reads as a
   newer start: the restarted Host says it is paused because Opensteer was started on a copy, and
   works again once it is started again.
-- **A Home on your own Linux server keeps no lease,** so the Account never restores, abandons or
-  moves it. A Mac counts the same until its first lease renewal right after it links: buying a
+- **A Home on your own Linux server keeps no lease,** so the Account never starts it new elsewhere
+  or moves it. A Mac counts the same until its first lease renewal right after it links: buying a
   Cloud Computer in those seconds is refused.
 
 ## Moving Opensteer onto a Mac, and away from it

@@ -13,7 +13,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
 
   list | show <id>
   suspend <id> <reason> | unsuspend <id> | delete <id>
-  reissue-bootstrap <id> | replace <computer-id>
+  reissue-bootstrap <id>
   egress-list | egress-add <url> <username> <password-file> [public-ip]
   egress-address <id> <public-ip|clear> | egress-remove <id>
   egress-rotate <id> <username> <password-file> | egress-assign <computer-id>
@@ -27,9 +27,7 @@ export const cloudComputerOperatorUsage = `Usage: cloud-computer-operator-main.j
 Input files (keep mode 0600, delete temp files afterwards):
   egress password-file: plain password text (trailing whitespace trimmed); url is https://host:port
   backup-add JSON (region optional): {"endpoint":"https://...","bucket":"...","prefix":"...","accessKeyId":"...","secretAccessKey":"...","region":"us-east-1"}
-  backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}
-
-replace restores the newest completed Deployment backup onto a fresh VM while keeping the Deployment and its backups intact.`;
+  backup-rotate JSON:   {"prefix":"...","accessKeyId":"...","secretAccessKey":"..."}`;
 
 export async function runCloudComputerOperator(
   store: CloudComputerStore,
@@ -114,7 +112,6 @@ export async function runCloudComputerOperator(
       );
     else if (action === "unsuspend" && args.length === 0)
       result = await store.mutate(id, "operator-unsuspend");
-    else if (action === "replace" && args.length === 0) result = await store.mutate(id, "replace");
     else if (action === "reissue-bootstrap" && args.length === 0)
       result = await store.mutate(id, "reissue");
     else throw new ControlPlaneError("bad_request", cloudComputerOperatorUsage);

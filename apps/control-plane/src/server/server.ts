@@ -198,13 +198,7 @@ export async function createControlPlaneServer(
   // Which one answered a request is decided by its Host header, before any
   // request is rewritten onto the Account public origin. The machine API under
   // /v1 and /healthz belongs to neither browser vhost and stays host-agnostic.
-  const afterDelete =
-    dependencies.cloudComputers?.kickBilling || dependencies.mainComputer?.kickBackupSweep
-      ? () => {
-          dependencies.cloudComputers?.kickBilling?.();
-          dependencies.mainComputer?.kickBackupSweep?.();
-        }
-      : undefined;
+  const afterDelete = dependencies.cloudComputers?.kickBilling;
   const accountDeletion = new AccountDeletionService({
     ...(afterDelete ? { afterDelete } : {}),
     ...(dependencies.appleSignIn ? { appleSignIn: dependencies.appleSignIn } : {}),

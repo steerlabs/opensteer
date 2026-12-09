@@ -125,7 +125,6 @@ export interface AccountDeploymentMainComputerFacts {
   readonly activeHostInstanceId: string;
   readonly mainComputer: AccountDeploymentDirectoryEntry["mainComputer"];
   readonly leaseExpired: boolean;
-  readonly lastBackupAt: string | null;
   readonly transfer: AccountDeploymentDirectoryEntry["transfer"];
 }
 
@@ -139,7 +138,6 @@ export function accountDeploymentMainComputerFacts(
     activeHostInstanceId: entry.authority.hostInstanceId,
     mainComputer: entry.mainComputer,
     leaseExpired: entry.leaseExpired,
-    lastBackupAt: entry.lastBackupAt,
     transfer: entry.transfer,
   };
 }
@@ -677,7 +675,7 @@ export class AccountDeploymentDirectoryService {
                 }),
               ],
               kind: "personal",
-              ...(signedOut ? { mainComputerSignedOut: true } : {}),
+              ...(signedOut ? { mainComputerSignedOut: true } : { mainComputerAsleep: true }),
               name: deployment.name,
               personalAccessRoute: accessRoute,
               preferredEndpointOrigin: null,

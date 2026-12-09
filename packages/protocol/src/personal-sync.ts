@@ -357,11 +357,13 @@ const counts = z.object({
   unreadTaskCount: z.int().nonnegative(),
 });
 /**
- * Why this Opensteer is or is not starting work on its main computer, and its backups and move.
+ * Why this Opensteer is or is not starting work on its main computer, and its move.
  * Absent on an Opensteer that is not on an Opensteer account (a Home on its own server).
  * `waiting-to-confirm`: it could not reach the account for too long and starts nothing until it
  * does; `moving`: it is moving to another computer; `moved`: it now runs on another computer.
  * `change.step` is `stopping` once the person stopped the move and until the Account confirms.
+ * `change.step` `backing-up` is the copy being written on this computer, where the other computer
+ * copies it from.
  */
 export const MainComputerStatusSchema = z.object({
   state: z.enum(["ok", "waiting-to-confirm", "moving", "moved"]),
@@ -375,6 +377,7 @@ export const MainComputerStatusSchema = z.object({
    * it; it continues here only once started here again. Only with `waiting-to-confirm`.
    */
   startedElsewhere: z.boolean().optional(),
+  /** Always null and false: kept so older apps still parse. */
   lastBackupAt: z.iso.datetime().nullable(),
   backingUp: z.boolean(),
   change: z

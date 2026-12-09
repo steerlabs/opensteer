@@ -49,7 +49,7 @@ export function reportWords(reporting: ProblemReporting): readonly string[] {
   if (reporting.destination === "operator")
     return [
       `Every 15 minutes Opensteer, which runs this Cloud Computer, receives ${fullReport}. ${never}`,
-      "It keeps the latest one. When a report names a problem that needs someone, it also logs this computer’s id, its version and those problems’ codes. Opensteer also keeps its own record of this computer’s setup, billing and backups.",
+      "It keeps the latest one. When a report names a problem that needs someone, it also logs this computer’s id, its version and those problems’ codes. Opensteer also keeps its own record of this computer’s setup and billing, and a snapshot of its disk every day.",
     ];
   if (reporting.destination === "own")
     return [

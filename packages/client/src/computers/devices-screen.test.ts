@@ -135,7 +135,6 @@ describe("the Devices screen", () => {
       title: "Studio Mac",
       detail: "This Mac · Running",
       symbol: "laptop",
-      backedUp: null,
     });
     expect(screen({ kind: "mac", from: "exposure" }).main.detail).toBe("Online");
     expect(screen({ kind: "server", from: "exposure" }).main).toMatchObject({
@@ -147,7 +146,6 @@ describe("the Devices screen", () => {
       title: "Cloud Computer",
       detail: "Always on",
       symbol: "cloud",
-      backedUp: null,
     });
     expect(cloud.lead).toContain("runs on your Cloud Computer.");
   });
@@ -179,21 +177,16 @@ describe("the Devices screen", () => {
     expect(screen({ kind: "this-mac", from: "this-device" }, [stoppedHome]).main.detail).toMatch(
       /^Stopped on Studio Mac · since /u,
     );
-  });
-
-  it("formats backedUp when the client holds a Cloud Computer backup time, and omits it otherwise", () => {
-    const backedUp = screen({ kind: "cloud", from: "account" }, [home], {
-      lastBackupAt: "2026-11-20T10:00:00.000Z",
+    const signInHome = machine("Studio Mac", {
+      kind: "home",
+      ownership: "deployment",
+      status: "offline",
+      signInRequired: true,
     });
-    expect(backedUp.main.backedUp).toBe("Backed up 2h ago");
-    expect(
-      screen({ kind: "cloud", from: "account" }, [home], { lastBackupAt: null }).main.backedUp,
-    ).toBeNull();
-    expect(
-      screen({ kind: "this-mac", from: "this-device" }, [home], {
-        lastBackupAt: "2026-11-20T10:00:00.000Z",
-      }).main.backedUp,
-    ).toBeNull();
+    expect(screen({ kind: "mac", from: "exposure" }, [signInHome]).main).toMatchObject({
+      detail: "Needs to sign in again",
+      tone: "attention",
+    });
   });
 
   it("names the main computer in its summary as its row under Computers names it", () => {
@@ -203,12 +196,10 @@ describe("the Devices screen", () => {
 
     // A Cloud Computer's machine keeps its own name; the line says what kind of computer it is.
     const cloudHome = machine("k7q2", { kind: "home", ownership: "deployment" });
-    const cloud = screen({ kind: "cloud", from: "account" }, [cloudHome], {
-      lastBackupAt: "2026-11-20T10:00:00.000Z",
-    });
+    const cloud = screen({ kind: "cloud", from: "account" }, [cloudHome]);
     expect(cloud.main.name).toBe("k7q2");
     expect(cloud.computers.find((row) => row.main)?.title).toBe("k7q2");
-    expect(cloud.main.summary).toBe("Cloud Computer · Always on · Backed up 2h ago");
+    expect(cloud.main.summary).toBe("Cloud Computer · Always on");
 
     // When the name already says Cloud Computer, the line doesn't say it again.
     const named = machine("Opensteer Cloud Computer", { kind: "home", ownership: "deployment" });
@@ -312,7 +303,6 @@ describe("the Devices screen", () => {
       title: "Alex’s Studio",
       detail: "Online",
       symbol: "laptop",
-      backedUp: null,
     });
     expect(view.computers.map(({ title, main }) => [title, main])).toEqual([
       ["MacBook Air", false],
@@ -344,7 +334,6 @@ describe("the Devices screen", () => {
       view.lead,
       view.main.title,
       view.main.detail,
-      view.main.backedUp ?? "",
       view.alsoSignedInCaption,
       ...view.computers.flatMap((row) => [row.title, row.detail]),
       ...view.phones.flatMap((row) => [row.title, row.detail]),

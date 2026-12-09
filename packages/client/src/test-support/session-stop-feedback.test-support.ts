@@ -19,6 +19,11 @@ const unavailable = [
     // The one sentence every app says while the main computer is away.
     words: "Studio Mac is asleep",
   },
+  {
+    reason: "network outage",
+    connection: { asleep: false, phase: "recovering" },
+    words: "Not stopped. Can't reach Studio Mac.",
+  },
 ] as const;
 
 interface StopSurface {

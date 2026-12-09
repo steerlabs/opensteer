@@ -98,155 +98,6 @@
       }
     ]
   },
-  "AccountDeploymentRestoreResponseSchema": {
-    "oneOf": [
-      {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "opened"
-          },
-          "transfer": {
-            "type": "object",
-            "properties": {
-              "transferId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "change",
-                  "restore"
-                ]
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "preparing",
-                  "ready",
-                  "completed",
-                  "cancelled"
-                ]
-              },
-              "target": {
-                "anyOf": [
-                  {
-                    "oneOf": [
-                      {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "const": "device"
-                          },
-                          "deviceId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 255
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 120
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "deviceId",
-                          "name"
-                        ]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "kind": {
-                            "type": "string",
-                            "const": "cloud-computer"
-                          },
-                          "computerId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 255
-                          }
-                        },
-                        "required": [
-                          "kind",
-                          "computerId"
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "transferId",
-              "kind",
-              "state",
-              "target"
-            ]
-          },
-          "backup": {
-            "type": "object",
-            "properties": {
-              "backupId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "completedAt": {
-                "type": "string",
-                "format": "date-time",
-                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-              },
-              "sizeBytes": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "backupId",
-              "completedAt",
-              "sizeBytes"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "status",
-          "transfer",
-          "backup"
-        ],
-        "additionalProperties": false
-      },
-      {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "lease-active"
-          },
-          "leaseEndsAt": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          }
-        },
-        "required": [
-          "status",
-          "leaseEndsAt"
-        ],
-        "additionalProperties": false
-      }
-    ]
-  },
   "AccountHostSessionGrantClaimsSchema": {
     "type": "object",
     "properties": {
@@ -521,6 +372,10 @@
         "type": "string",
         "minLength": 1,
         "maxLength": 255
+      },
+      "archive": {
+        "type": "string",
+        "const": "source"
       }
     },
     "required": [
@@ -5183,6 +5038,16 @@
     ],
     "additionalProperties": false
   },
+  "CloudComputerTransferClaimRequestSchema": {
+    "type": "object",
+    "properties": {
+      "archive": {
+        "type": "string",
+        "const": "source"
+      }
+    },
+    "additionalProperties": false
+  },
   "CloudComputerTransferClaimResponseSchema": {
     "type": "object",
     "properties": {
@@ -5215,11 +5080,6 @@
               "archive": {
                 "type": "object",
                 "properties": {
-                  "backupId": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 128
-                  },
                   "sizeBytes": {
                     "type": "integer",
                     "minimum": 1,
@@ -5281,19 +5141,17 @@
                     "type": "string",
                     "format": "uri"
                   },
-                  "urlExpiresAt": {
+                  "downloadToken": {
                     "type": "string",
-                    "format": "date-time",
-                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    "pattern": "^otd_[A-Za-z0-9_-]{43}$"
                   }
                 },
                 "required": [
-                  "backupId",
                   "sizeBytes",
                   "manifest",
                   "dataKey",
                   "url",
-                  "urlExpiresAt"
+                  "downloadToken"
                 ],
                 "additionalProperties": false
               },
@@ -6367,8 +6225,7 @@
               "cloud-computer-bootstrap-expired",
               "cloud-computer-provisioning-failed",
               "main-computer-transfer-open",
-              "main-computer-restore-open",
-              "main-computer-no-backup",
+              "main-computer-update-needed",
               "main-computer-transfer-not-ready",
               "main-computer-transfer-claimed",
               "main-computer-epoch-moved",
@@ -8252,211 +8109,6 @@
     ],
     "additionalProperties": false
   },
-  "HostBackupBeginRequestSchema": {
-    "type": "object",
-    "properties": {
-      "deploymentId": {
-        "type": "string",
-        "pattern": "^dep_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "hostInstanceId": {
-        "type": "string",
-        "pattern": "^hst_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-      },
-      "epoch": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 9007199254740991
-      },
-      "archiveId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "quiesced": {
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "deploymentId",
-      "hostInstanceId",
-      "epoch",
-      "archiveId",
-      "quiesced"
-    ],
-    "additionalProperties": false
-  },
-  "HostBackupBeginResponseSchema": {
-    "type": "object",
-    "properties": {
-      "backupId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "dataKey": {
-        "type": "string",
-        "pattern": "^[A-Za-z0-9+/]{43}=$"
-      },
-      "partSizeBytes": {
-        "type": "integer",
-        "minimum": 5242880,
-        "maximum": 9007199254740991
-      }
-    },
-    "required": [
-      "backupId",
-      "dataKey",
-      "partSizeBytes"
-    ],
-    "additionalProperties": false
-  },
-  "HostBackupCompleteRequestSchema": {
-    "type": "object",
-    "properties": {
-      "parts": {
-        "minItems": 1,
-        "maxItems": 10000,
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "partNumber": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 10000
-            },
-            "etag": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            }
-          },
-          "required": [
-            "partNumber",
-            "etag"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "sizeBytes": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 9007199254740991
-      },
-      "manifest": {
-        "type": "object",
-        "properties": {
-          "archiveId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "createdAt": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-          },
-          "quiesced": {
-            "type": "boolean"
-          },
-          "sourceEpoch": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "hostVersion": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "postgresMajor": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "latestMigration": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          }
-        },
-        "required": [
-          "archiveId",
-          "createdAt",
-          "quiesced",
-          "sourceEpoch",
-          "hostVersion",
-          "postgresMajor",
-          "latestMigration"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "required": [
-      "parts",
-      "sizeBytes",
-      "manifest"
-    ],
-    "additionalProperties": false
-  },
-  "HostBackupCompleteResponseSchema": {
-    "type": "object",
-    "properties": {
-      "backupId": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128
-      },
-      "completedAt": {
-        "type": "string",
-        "format": "date-time",
-        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
-      }
-    },
-    "required": [
-      "backupId",
-      "completedAt"
-    ],
-    "additionalProperties": false
-  },
-  "HostBackupPartRequestSchema": {
-    "type": "object",
-    "properties": {
-      "partNumber": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 10000
-      }
-    },
-    "required": [
-      "partNumber"
-    ],
-    "additionalProperties": false
-  },
-  "HostBackupPartResponseSchema": {
-    "type": "object",
-    "properties": {
-      "url": {
-        "type": "string",
-        "format": "uri"
-      },
-      "headers": {
-        "type": "object",
-        "propertyNames": {
-          "type": "string"
-        },
-        "additionalProperties": {
-          "type": "string"
-        }
-      }
-    },
-    "required": [
-      "url",
-      "headers"
-    ],
-    "additionalProperties": false
-  },
   "HostedAppCapabilitiesResponseSchema": {
     "type": "object",
     "properties": {
@@ -9634,14 +9286,73 @@
   "HostTransferArchiveRequestSchema": {
     "type": "object",
     "properties": {
-      "backupId": {
+      "dataKey": {
         "type": "string",
-        "minLength": 1,
-        "maxLength": 128
+        "pattern": "^[A-Za-z0-9+/]{43}=$"
+      },
+      "downloadToken": {
+        "type": "string",
+        "pattern": "^otd_[A-Za-z0-9_-]{43}$"
+      },
+      "sizeBytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+      },
+      "manifest": {
+        "type": "object",
+        "properties": {
+          "archiveId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "quiesced": {
+            "type": "boolean"
+          },
+          "sourceEpoch": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "hostVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "postgresMajor": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "latestMigration": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "archiveId",
+          "createdAt",
+          "quiesced",
+          "sourceEpoch",
+          "hostVersion",
+          "postgresMajor",
+          "latestMigration"
+        ],
+        "additionalProperties": false
       }
     },
     "required": [
-      "backupId"
+      "dataKey",
+      "downloadToken",
+      "sizeBytes",
+      "manifest"
     ],
     "additionalProperties": false
   },
@@ -9730,6 +9441,10 @@
             ]
           }
         ]
+      },
+      "archive": {
+        "type": "string",
+        "const": "source"
       }
     },
     "required": [
@@ -11777,8 +11492,7 @@
     "type": "string",
     "enum": [
       "main-computer-transfer-open",
-      "main-computer-restore-open",
-      "main-computer-no-backup",
+      "main-computer-update-needed",
       "main-computer-transfer-not-ready",
       "main-computer-transfer-claimed",
       "main-computer-epoch-moved",

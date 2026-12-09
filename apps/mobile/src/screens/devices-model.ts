@@ -9,7 +9,6 @@ import {
   type HomeKindFact,
 } from "@opensteer/client/computers";
 import type { MachineSummary, OtherDevice } from "@opensteer/protocol";
-import type { MainComputerStatus } from "@opensteer/protocol/personal-sync";
 import type { IphoneAppsState } from "../iphone-apps/controller.js";
 import { phoneMembership } from "../phone-setup/phone-setup.js";
 import type { SFSymbolName } from "../ui/symbol.js";
@@ -87,8 +86,6 @@ export function deviceListSections(input: {
   readonly home: HomeKindFact;
   readonly deploymentName: string;
   readonly devicesAvailable: boolean;
-  readonly lastBackupAt?: string | null | undefined;
-  readonly mainComputer?: MainComputerStatus | null | undefined;
   readonly otherDevices?: readonly OtherDevice[];
   readonly now?: Date;
 }): readonly DeviceListSection[] {
@@ -100,15 +97,13 @@ export function deviceListSections(input: {
     home: input.home,
     deploymentName: input.deploymentName,
     devicesAvailable: input.devicesAvailable,
-    ...(input.lastBackupAt !== undefined ? { lastBackupAt: input.lastBackupAt } : {}),
-    mainComputer: input.mainComputer,
     ...(input.now ? { now: input.now } : {}),
   });
   const homeMachine = input.machines.find(({ id }) => id === screen.main.machineId) ?? null;
   const mainRow: DeviceListRow = {
     key: screen.main.machineId ?? "main",
     title: screen.main.title,
-    detail: [screen.main.detail, screen.main.backedUp].filter(Boolean).join(" · "),
+    detail: screen.main.detail,
     symbol:
       screen.main.symbol === "laptop"
         ? homeMachine === null
@@ -117,6 +112,7 @@ export function deviceListSections(input: {
         : homeSymbols[screen.main.symbol],
     opens:
       screen.main.machineId === null ? null : { kind: "device", machineId: screen.main.machineId },
+    ...(attention(screen.main.tone) ? { tone: "attention" as const } : {}),
   };
   const row = (device: DeviceScreenRow): DeviceListRow => {
     const tags = [
@@ -133,7 +129,7 @@ export function deviceListSections(input: {
       ...(attention(device.tone) ? { tone: "attention" as const } : {}),
     };
   };
-  const computerRows = screen.computers.map(row);
+  const computerRows = screen.computers.filter((device) => !device.main).map(row);
   const thisPhoneInList = screen.phones.some((device) => device.thisDevice);
   const syntheticHere: DeviceListRow[] = thisPhoneInList
     ? []

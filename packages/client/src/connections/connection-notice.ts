@@ -9,6 +9,8 @@ export function connectionNotice(state: ClientConnectionState): ClientIssue | nu
       ...issue,
       ...(state.name ? { name: state.name } : {}),
       ...(state.route ? { route: state.route } : {}),
+      ...(state.asleep !== undefined ? { asleep: state.asleep } : {}),
+      ...(state.signedOut ? { signedOut: true } : {}),
       target: state.target,
     }
   );

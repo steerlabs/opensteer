@@ -92,6 +92,7 @@ export function nameConnectionFromHost(
     name: verified,
     target: state.target,
     route: state.route,
+    ...(state.asleep !== undefined ? { asleep: state.asleep } : {}),
     ...(state.signedOut !== undefined ? { signedOut: state.signedOut } : {}),
   });
 }

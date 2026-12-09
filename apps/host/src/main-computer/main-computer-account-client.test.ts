@@ -74,37 +74,69 @@ describe("MainComputerAccountClient", () => {
     ]);
   });
 
-  it("aborts a backup and cancels a transfer with DELETE, accepting an empty answer", async () => {
+  it("cancels a transfer with DELETE, accepting an empty answer", async () => {
     const { account, requests } = client(() => new Response(null, { status: 204 }));
-    await account.abortBackup("bkp_1");
     await account.cancelTransfer("trf/1");
     expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
-      "DELETE https://account.example/v1/host/backups/bkp_1",
       "DELETE https://account.example/v1/host/transfers/trf%2F1",
     ]);
   });
 
-  it("returns a part's ETag, and reads an unreachable Account and a 5xx as unknown, a 4xx as a refusal", async () => {
-    const { account } = client((url) =>
-      url.hostname === "storage.example"
-        ? new Response(null, { status: 200, headers: { etag: '"e1"' } })
-        : json({ error: { code: "conflict", message: "no" } }, 409),
+  it("begins a transfer that serves its own archive, and says when that archive is ready", async () => {
+    const { account, requests } = client((url) =>
+      url.pathname.endsWith("/archive")
+        ? new Response(null, { status: 204 })
+        : json({ transferId: "dtr_1", state: "preparing" }),
     );
     expect(
-      await account.uploadPart(
-        { url: "https://storage.example/part/1", headers: {} },
-        new Uint8Array([1]),
-      ),
-    ).toBe('"e1"');
-    const refused = await account
-      .beginBackup({
+      await account.beginTransfer({
         deploymentId,
         hostInstanceId,
         epoch: 1,
+        target: { kind: "cloud-computer", computerId: "cc_1" },
+        archive: "source",
+      }),
+    ).toEqual({ transferId: "dtr_1", state: "preparing" });
+    const ready = {
+      dataKey: Buffer.alloc(32, 7).toString("base64"),
+      downloadToken: `otd_${"d".repeat(43)}`,
+      sizeBytes: 1234,
+      manifest: {
         archiveId: "arc_1",
-        quiesced: false,
-      })
-      .catch((error: unknown) => error);
+        createdAt: "2026-12-09T12:00:00.000Z",
+        quiesced: true,
+        sourceEpoch: 1,
+        hostVersion: "0.1.900",
+        postgresMajor: 17,
+        latestMigration: "0001",
+      },
+    };
+    await account.attachTransferArchive("dtr_1", ready);
+    expect(requests).toEqual([
+      {
+        url: "https://account.example/v1/host/transfers",
+        method: "POST",
+        auth: `Bearer ${hostCredential}`,
+        body: {
+          deploymentId,
+          hostInstanceId,
+          epoch: 1,
+          target: { kind: "cloud-computer", computerId: "cc_1" },
+          archive: "source",
+        },
+      },
+      {
+        url: "https://account.example/v1/host/transfers/dtr_1/archive",
+        method: "POST",
+        auth: `Bearer ${hostCredential}`,
+        body: ready,
+      },
+    ]);
+  });
+
+  it("reads an unreachable Account and a 5xx as unknown, a 4xx as a refusal", async () => {
+    const { account } = client(() => json({ error: { code: "conflict", message: "no" } }, 409));
+    const refused = await account.cancelTransfer("dtr_1").catch((error: unknown) => error);
     expect(accountUnavailable(refused)).toBe(false);
     const offline = new MainComputerAccountClient({
       accountLink: async () => ({ issuer: "https://account.example", hostCredential }),
@@ -112,12 +144,14 @@ describe("MainComputerAccountClient", () => {
         throw new TypeError("network down");
       }) as typeof globalThis.fetch,
     });
-    const error = await offline.abortBackup("bkp_1").catch((cause: unknown) => cause);
+    const error = await offline.cancelTransfer("dtr_1").catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(MainComputerAccountUnreachable);
     expect(accountUnavailable(error)).toBe(true);
     const busy = client(() => json({}, 503));
     expect(
-      accountUnavailable(await busy.account.abortBackup("bkp_1").catch((cause: unknown) => cause)),
+      accountUnavailable(
+        await busy.account.cancelTransfer("dtr_1").catch((cause: unknown) => cause),
+      ),
     ).toBe(true);
   });
 
@@ -174,7 +208,7 @@ describe("MainComputerAccountClient", () => {
       client(() =>
         json({ error: { code, message: "moved", reason: "main-computer-epoch-moved" } }, status),
       )
-        .account.abortBackup("bkp_1")
+        .account.cancelTransfer("dtr_1")
         .catch((cause: unknown) => cause);
     const moved = await refusal(409, "conflict");
     expect(moved).toBeInstanceOf(MainComputerAccountError);

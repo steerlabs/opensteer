@@ -47,17 +47,10 @@ import { PostHogTelemetryForwarder } from "../telemetry/posthog-forwarder.js";
 import { ControlPlaneTelemetryStore } from "../telemetry/telemetry-store.js";
 import { HostedAppsPublishingBridge } from "../hosted-apps/publish-token.js";
 import { MainComputerLeaseStore } from "../main-computer/lease.js";
-import { DeploymentBackupService } from "../main-computer/backups.js";
-import {
-  DeploymentTransferService,
-  leaseTransfer,
-  transferProtectedBackups,
-} from "../main-computer/transfers.js";
+import { DeploymentTransferService, leaseTransfer } from "../main-computer/transfers.js";
 import { cloudComputerTransfers } from "../main-computer/cloud-computer-transfers.js";
 import { abandonDeployment } from "../main-computer/abandon.js";
 import { ownerTransferView } from "../main-computer/owner-transfer.js";
-import { S3BackupStorage } from "../main-computer/backup-storage.js";
-import { GoogleKmsBackupKeyring, LocalBackupKeyring } from "../main-computer/keyring.js";
 
 const operationResultCleanupIntervalMilliseconds = 5 * 60 * 1_000;
 
@@ -136,7 +129,6 @@ export async function startControlPlane(
             portalOrigin: config.portalOrigin,
             cipher: cloudCipher,
             stripe,
-            transfersAvailable: Boolean(config.deploymentBackups),
             returnUrl: new URL(cloudComputerPortalPath, config.portalOrigin),
             onBillingAttention: (message) =>
               logAccountEvent(logger ?? console, "account.billing.failed", {}, message),
@@ -205,18 +197,6 @@ export async function startControlPlane(
       redirectUri: portalCallbackUri(config.portalOrigin),
       scopes: portalOAuthScopes,
     });
-    const backupConfig = config.deploymentBackups;
-    const deploymentBackups = backupConfig
-      ? new DeploymentBackupService(database, {
-          keyring:
-            backupConfig.keyring.kind === "google-kms"
-              ? new GoogleKmsBackupKeyring(backupConfig.keyring.keyName)
-              : new LocalBackupKeyring(backupConfig.keyring.key),
-          storage: new S3BackupStorage(backupConfig.storage),
-          prefix: backupConfig.storage.prefix,
-          protectedBackups: transferProtectedBackups,
-        })
-      : undefined;
     // A Cloud Computer left waiting by an abandoned Opensteer installs a new one instead.
     const freshBoot = cloudComputers
       ? async (computerId: string) => {
@@ -230,18 +210,15 @@ export async function startControlPlane(
             );
         }
       : undefined;
-    const deploymentTransfers = deploymentBackups
-      ? new DeploymentTransferService(database, {
-          backups: deploymentBackups,
-          operationKey: config.adoptionOperationKey,
-          issuer: config.publicOrigin,
-          ...(cloudComputers && cloudCipher
-            ? { cloudComputers: cloudComputerTransfers(() => runBilling(), cloudCipher) }
-            : {}),
-          settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
-          ...(freshBoot ? { freshBoot } : {}),
-        })
-      : undefined;
+    const deploymentTransfers = new DeploymentTransferService(database, {
+      operationKey: config.adoptionOperationKey,
+      issuer: config.publicOrigin,
+      ...(cloudComputers && cloudCipher
+        ? { cloudComputers: cloudComputerTransfers(() => runBilling(), cloudCipher) }
+        : {}),
+      settleConnectHandoff: (deploymentId) => connectLifecycle.settleHandoff(deploymentId),
+      ...(freshBoot ? { freshBoot } : {}),
+    });
     const server = await createControlPlaneServer(
       {
         ...(appleSignIn ? { appleSignIn } : {}),
@@ -260,10 +237,7 @@ export async function startControlPlane(
               connectLifecycle,
               ...(freshBoot ? { freshBoot } : {}),
             }),
-          ...(deploymentBackups
-            ? { backups: deploymentBackups, kickBackupSweep: () => runDeploymentBackupSweep() }
-            : {}),
-          ...(deploymentTransfers ? { transfers: deploymentTransfers } : {}),
+          transfers: deploymentTransfers,
         },
         ...(cloud && cloudComputers
           ? {
@@ -421,29 +395,25 @@ export async function startControlPlane(
     backupTimer?.unref();
     runBackupErasure();
 
-    let deploymentBackupPass: Promise<void> | undefined;
-    const runDeploymentBackupSweep = () => {
-      if (deploymentBackupPass || !deploymentBackups) return;
-      deploymentBackupPass = Promise.all([
-        deploymentBackups.sweep((error) =>
-          server.log.error({ err: error }, "Deployment backup erasure is pending"),
-        ),
-        deploymentTransfers?.sweep(),
+    // Cancels moves nobody completed in time and settles the Connect revoke a move left owed.
+    let transferPass: Promise<void> | undefined;
+    const runTransferSweep = () => {
+      if (transferPass) return;
+      transferPass = Promise.all([
+        deploymentTransfers.sweep(),
         connectLifecycle.sweepHandoffs((deploymentId, error) =>
           server.log.error({ err: error, deploymentId }, "Connect handoff after a move is pending"),
         ),
       ])
         .then(() => undefined)
-        .catch((error) => server.log.error({ err: error }, "Deployment backup sweep failed"))
+        .catch((error) => server.log.error({ err: error }, "Transfer sweep failed"))
         .finally(() => {
-          deploymentBackupPass = undefined;
+          transferPass = undefined;
         });
     };
-    const deploymentBackupTimer = deploymentBackups
-      ? setInterval(runDeploymentBackupSweep, 60_000)
-      : undefined;
-    deploymentBackupTimer?.unref();
-    runDeploymentBackupSweep();
+    const transferTimer = setInterval(runTransferSweep, 60_000);
+    transferTimer.unref();
+    runTransferSweep();
 
     let legacySweepPass: Promise<void> | undefined;
     const runLegacySweep = () => {
@@ -490,10 +460,10 @@ export async function startControlPlane(
           clearInterval(cleanup);
           clearInterval(billingTimer);
           clearInterval(backupTimer);
-          clearInterval(deploymentBackupTimer);
+          clearInterval(transferTimer);
           await billingPass;
           await backupPass;
-          await deploymentBackupPass;
+          await transferPass;
           await legacySweepPass;
           await cloudComputerClaimer?.close();
           await notificationDelivery?.close();

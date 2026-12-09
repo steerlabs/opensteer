@@ -11,7 +11,7 @@ import { useShell } from "../../app-shell.js";
 import { deploymentMutationsBlockedReason } from "../../deployment-operation.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
-import { BackupsAndExport } from "./backups.js";
+import { ExportEverything } from "./export.js";
 import { HomeAccountLinkCard } from "./home-account-link-card.js";
 import { CloudComputerEntryRow, CloudComputerPage } from "./cloud-computer.js";
 
@@ -51,7 +51,7 @@ function AccountHome() {
           />
         )}
       </SettingsGroup>
-      <BackupsAndExport />
+      <ExportEverything />
       <HomeAccountLinkCard />
       <SettingsGroup heading={null} headingId="settings-account-cloud">
         <CloudComputerEntryRow />

@@ -471,13 +471,16 @@ function GateFor({
         : said.action === "update"
           ? appUpdate.primary
           : null;
-  const unreachable =
+  const asleep =
     state.issue?.code === "connection" &&
     state.issue.reason === "unreachable" &&
-    (state.route ?? state.issue.route) !== "same-computer";
+    (state.route ?? state.issue.route) !== "same-computer" &&
+    (state.asleep ?? state.issue.asleep) !== false &&
+    state.signedOut !== true &&
+    state.issue.signedOut !== true;
   const aside = needsUpdate ? (
     <AppUpdateAside detail={appUpdate.detail} fallback={appUpdate.fallback} />
-  ) : unreachable ? (
+  ) : asleep ? (
     options.unreachableAside
   ) : null;
   return (
@@ -487,7 +490,7 @@ function GateFor({
       primary={primary ?? back}
       scope={options.scope}
       secondary={options.secondary ?? (primary === null ? null : back)}
-      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}`}
+      stateKey={`${state.phase}:${state.issue?.code ?? ""}:${state.issue?.reason ?? ""}:${state.signedOut ? "signed-out" : state.asleep === false ? "cant-reach" : state.asleep === true ? "asleep" : ""}`}
       title={said.title}
     />
   );

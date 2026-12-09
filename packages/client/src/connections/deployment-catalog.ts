@@ -124,6 +124,8 @@ const deploymentConnectionInputCommon = {
   /** Where the Home serves its apps (`https://<appkey>.<suffix>`), as its verified descriptor said. */
   appHostSuffix: z.string().refine(isAppHostSuffix).optional(),
   kind: DeploymentDisplayKindSchema,
+  /** True when the Account listing says the main computer's routed tunnel is offline/asleep. */
+  mainComputerAsleep: z.boolean().optional(),
   /** True when the Account listing says the person signed out on the main computer. */
   mainComputerSignedOut: z.boolean().optional(),
   name: boundedName,
@@ -1215,6 +1217,7 @@ function sameConnectionDefinition(
     stored.kind !== candidate.kind ||
     stored.appHostSuffix !== candidate.appHostSuffix ||
     stored.reachability !== candidate.reachability ||
+    (stored.mainComputerAsleep ?? false) !== (candidate.mainComputerAsleep ?? false) ||
     (stored.mainComputerSignedOut ?? false) !== (candidate.mainComputerSignedOut ?? false) ||
     stored.name !== candidate.name ||
     !sameConnectionSource(stored.source, candidate.source) ||

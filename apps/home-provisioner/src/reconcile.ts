@@ -144,10 +144,25 @@ export class Reconciler {
   async #sweep(desired: readonly CloudComputerDesired[], signal: AbortSignal) {
     const desiredById = new Map(desired.map((computer) => [computer.id, computer]));
     const { provider, dns, orphanGraceMs = 5 * 60_000 } = this.#options;
-    const [servers, records, addresses] = await Promise.all([
+    // Disks and snapshots are only cleaned up here, after everything else: a listing of them that
+    // fails is reported and skips that part alone.
+    const survey = async <T>(list: Promise<readonly T[]> | undefined) => {
+      try {
+        return (await list) ?? [];
+      } catch (error) {
+        if (accountRefused(error)) throw error;
+        const limited = rateLimited(error);
+        if (limited) throw limited;
+        this.#options.onError?.(error);
+        return [];
+      }
+    };
+    const [servers, records, addresses, disks, snapshots] = await Promise.all([
       provider.listManaged(signal),
       dns.listManaged(signal),
       provider.listManagedAddresses?.(signal) ?? [],
+      survey(provider.listManagedDisks?.(signal)),
+      survey(provider.listManagedSnapshots?.(signal)),
     ]);
     const present = new Set<string>();
     const cleanAfterGrace = async (
@@ -276,6 +291,37 @@ export class Reconciler {
       }
       await clean(`address:${id}/${generation}`, id, async (job) => {
         await provider.releaseAddress?.(address, job, () =>
+          this.#check(id, { operation: "orphan" }, job),
+        );
+      });
+    }
+    // An orphan's disks and then its snapshots go last, once no machine of it is left: they are
+    // what would bring it back. Its snapshots wait for a sweep that finds no disk of it, since a
+    // disk's schedule keeps taking more.
+    const withMachines = new Set(servers.map(({ id }) => id));
+    for (const disk of disks) {
+      const { id, name } = disk;
+      if (!desiredById.has(id) && withMachines.has(id)) {
+        const key = `disk:${name}`;
+        present.add(key);
+        if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, this.#now());
+        continue;
+      }
+      await clean(`disk:${name}`, id, async (job) => {
+        await provider.deleteDisk?.(disk, job, () => this.#check(id, { operation: "orphan" }, job));
+      });
+    }
+    const withDisks = new Set(disks.map(({ id }) => id));
+    for (const snapshot of snapshots) {
+      const { id, name } = snapshot;
+      if (!desiredById.has(id) && (withMachines.has(id) || withDisks.has(id))) {
+        const key = `snapshot:${name}`;
+        present.add(key);
+        if (!this.#orphanSeen.has(key)) this.#orphanSeen.set(key, this.#now());
+        continue;
+      }
+      await clean(`snapshot:${name}`, id, async (job) => {
+        await provider.deleteSnapshot?.(snapshot, job, () =>
           this.#check(id, { operation: "orphan" }, job),
         );
       });
@@ -438,6 +484,31 @@ export class Reconciler {
       }
       return settled;
     };
+    // A deleted computer's instances take only their auto-delete disks. Any other disk of it (one
+    // an operator swapped out or made from a snapshot) holds the owner's data and goes too,
+    // before its snapshots, since while it exists its schedule takes more. One an instance still
+    // uses is left in place, and the computer stays deleting until it is gone.
+    const deleteDisks = async () => {
+      if (!provider.listManagedDisks || !provider.deleteDisk) return true;
+      let settled = true;
+      for (const disk of await provider.listManagedDisks(signal)) {
+        if (disk.id !== id) continue;
+        if (!(await act((job, check) => provider.deleteDisk!(disk, job, check)))) settled = false;
+      }
+      return settled;
+    };
+    // A deleted computer's snapshots go with it, every generation's: Compute keeps them after
+    // their disk is gone, and they hold the owner's data.
+    const deleteSnapshots = async () => {
+      if (!provider.listManagedSnapshots || !provider.deleteSnapshot) return true;
+      let settled = true;
+      for (const snapshot of await provider.listManagedSnapshots(signal)) {
+        if (snapshot.id !== id) continue;
+        if (!(await act((job, check) => provider.deleteSnapshot!(snapshot, job, check))))
+          settled = false;
+      }
+      return settled;
+    };
     const receiptRecorded = computer.bootstrapReceiptRecorded === true;
     const scrubBootstrap = async (server: VmServer | undefined) => {
       if (
@@ -576,6 +647,8 @@ export class Reconciler {
         }
         let settled = vmSettled && !pending.size;
         if (settled && state === "deleted") settled = await releaseAddresses();
+        if (settled && state === "deleted") settled = await deleteDisks();
+        if (settled && state === "deleted") settled = await deleteSnapshots();
         if (state === "deleted") return report(settled ? "deleted" : "deleting");
         await scrubBootstrap(current);
         return report(settled ? "suspended" : "provisioning");
@@ -780,6 +853,18 @@ export class Reconciler {
             this.#options.onError?.(error);
           }
         }
+      }
+      // A disk without the snapshot schedule (made before it, or restored by an operator) is
+      // given it here. Like the release above, this never holds back a verified Home.
+      try {
+        await provider.ensureSnapshotSchedule?.(current.id, signal, () =>
+          this.#check(id, { operation: "mutate", revision }, signal),
+        );
+      } catch (error) {
+        if (error instanceof Superseded || accountRefused(error)) throw error;
+        const limited = rateLimited(error);
+        if (limited) throw limited;
+        this.#options.onError?.(error);
       }
       await scrubBootstrap(current);
       return report("ready");

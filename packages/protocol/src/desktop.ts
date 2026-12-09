@@ -1148,6 +1148,8 @@ export const DeploymentAccessDeploymentSchema = DesktopDeploymentSummarySchema.e
   capabilities: z.array(HostCapabilitySchema).max(32).nullable().optional(),
   attachmentKey: z.string().min(1).max(4096).nullable().optional(),
   failure: z.lazy(() => DeploymentAccessFailureSchema).nullable(),
+  /** True when the Account listing says this routed Mac's liveness lapsed. */
+  mainComputerAsleep: z.boolean().optional(),
   /** True when the Account listing says the person signed out on the main computer. */
   mainComputerSignedOut: z.boolean().optional(),
   source: DeploymentAccessSourceSchema,
@@ -1227,27 +1229,43 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
   /** Whether this Mac has a network. */
   online: z.boolean(),
   /**
-   * The account's Opensteer can be restored onto this Mac: its main computer hasn't renewed its
-   * lease in time. Null while that main computer is only asleep or away, and when this Mac is it.
+   * The account's Opensteer can be started anew on this Mac: its main computer hasn't renewed its
+   * lease in time, which a computer asleep or off for about an hour hasn't either. Null before
+   * that, and when this Mac is the main computer.
+   */
+  startNew: z
+    .strictObject({
+      deploymentId: DeploymentIdSchema,
+      computerName: z.string().trim().min(1).max(120),
+      /** What that main computer is: a Cloud Computer goes on, and is billed, until it is deleted. */
+      computerKind: z.enum(["mac", "cloud-computer"]).optional(),
+      lastSeenAt: z.iso.datetime({ offset: true }),
+    })
+    .nullable()
+    .optional(),
+  /**
+   * Sent by apps from before backups were removed, which offered Restore here. Never set now; it
+   * stays so a newer page still reads an older app's standing.
    */
   restore: z
     .strictObject({
       deploymentId: DeploymentIdSchema,
       computerName: z.string().trim().min(1).max(120),
-      /** What that main computer is: a Cloud Computer is deleted once the restore completes. */
       computerKind: z.enum(["mac", "cloud-computer"]).optional(),
       lastSeenAt: z.iso.datetime({ offset: true }),
-      /** Its newest backup; null when it has none, and then only Start new is offered. */
       lastBackupAt: z.iso.datetime({ offset: true }).nullable(),
     })
     .nullable()
     .optional(),
-  /** Opensteer moving onto this Mac, a Change aimed here or a Restore, step by step. */
+  /**
+   * Opensteer moving onto this Mac, step by step. `kind: "restore"`, `step: "waiting"` and `until`
+   * came only from apps that restored from a backup; this app sends `change`, never `waiting`,
+   * and `until: null`.
+   */
   move: z
     .strictObject({
       kind: z.enum(["change", "restore"]),
       step: z.enum(["waiting", "fetching", "adopting", "starting"]),
-      /** While `waiting`: when the old main computer's lease ends and the restore goes on. */
       until: z.iso.datetime({ offset: true }).nullable(),
       /**
        * What it waits on: a sign-in, an update, the person after downloads that never
@@ -1266,10 +1284,9 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
       kind: z.enum([
         "moved-away",
         "move-stopped",
+        /** The three `restore-*` kinds came only from apps that restored from a backup. */
         "restore-stopped",
-        /** Restore, asked before a sign-in it needed, didn't go through after it. */
         "restore-failed",
-        /** Restore here didn't start: another account's move onto this Mac is unfinished. */
         "restore-blocked",
         /** Start new, asked before a sign-in it needed: the old main computer's lease still runs. */
         "start-new-later",
@@ -1286,16 +1303,12 @@ export const DesktopMainComputerStandingSchema = z.strictObject({
 });
 export type DesktopMainComputerStanding = z.infer<typeof DesktopMainComputerStandingSchema>;
 
-/** Restore here, or Start new here, for the account's Opensteer named. */
+/** Start new here, for the account's Opensteer named. */
 export const DesktopMainComputerChoiceInputSchema = z.strictObject({
   deploymentId: DeploymentIdSchema,
 });
 export type DesktopMainComputerChoiceInput = z.infer<typeof DesktopMainComputerChoiceInputSchema>;
 /** `cancelled`: the person cancelled Touch ID, and nothing happened. */
-export const DesktopRestoreHereResultSchema = z.strictObject({
-  outcome: z.enum(["started", "cancelled"]),
-});
-export type DesktopRestoreHereResult = z.infer<typeof DesktopRestoreHereResultSchema>;
 export const DesktopStartNewHereResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({ outcome: z.literal("started") }),
   z.strictObject({ outcome: z.literal("cancelled") }),
@@ -2489,12 +2502,8 @@ export interface OpensteerDesktopBridge {
    * Absent from an older app.
    */
   addThisMac?(input: DesktopAddThisMacInput): Promise<DesktopAddThisMacResult>;
-  /** Restore the account's Opensteer onto this Mac, after Touch ID and a recent sign-in. */
-  restoreHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopRestoreHereResult>;
-  /** Start a new Opensteer here when the account's has no backup and its computer is gone. */
+  /** Start a new Opensteer here when the account's main computer is gone. */
   startNewHere?(input: DesktopMainComputerChoiceInput): Promise<DesktopStartNewHereResult>;
-  /** Stop waiting for a restore the person left the screen of. */
-  cancelRestoreWait?(): Promise<void>;
   /** After downloads that never authenticated: download Opensteer again. */
   retryMoveHere?(): Promise<void>;
   /** Stop moving Opensteer to this Mac: the move is cancelled at the account. */

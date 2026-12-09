@@ -1,8 +1,6 @@
-import { randomBytes } from "node:crypto";
 import {
   hostLeaseClockMarginMilliseconds,
   hostLeaseLifetimeMilliseconds,
-  type HostBackupCompleteRequest,
 } from "@opensteer/control-plane-protocol/main-computer";
 import { createId } from "@opensteer/core";
 import { createHostCredential, hashCredential } from "../auth/credentials.js";
@@ -10,11 +8,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
-import { MemoryBackupStorage } from "./backup-storage.js";
-import { DeploymentBackupService } from "./backups.js";
-import { LocalBackupKeyring } from "./keyring.js";
+import { abandonDeployment } from "./abandon.js";
 import { deploymentTakeover, MainComputerLeaseStore } from "./lease.js";
-import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
+import { leaseTransfer } from "./transfers.js";
 import {
   bearer,
   endLease,
@@ -178,23 +174,9 @@ integration("main computer lease", () => {
     });
   });
 
-  it("releases the lease on sign-out, records signedOut, opens Restore immediately, and clears on next lease", async () => {
+  it("releases the lease on sign-out, records signedOut, allows Start new immediately, and clears on next lease", async () => {
     const owner = await insertAccount(database);
     const { host, credential } = await insertMacDeployment(database, owner);
-    const storage = new MemoryBackupStorage();
-    const backups = new DeploymentBackupService(database, {
-      keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-      storage,
-      prefix: "deployment-backups",
-      now: () => clock,
-      protectedBackups: transferProtectedBackups,
-    });
-    const transfers = new DeploymentTransferService(database, {
-      backups,
-      operationKey: randomBytes(32).toString("base64url"),
-      issuer: testIssuer,
-      now: () => clock,
-    });
     const managedLease = new MainComputerLeaseStore(database, {
       now: () => clock,
       openTransfer: leaseTransfer,
@@ -208,37 +190,10 @@ integration("main computer lease", () => {
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: false },
     });
 
-    // Write a completed backup so Restore can open once the lease is released.
-    const archiveId = crypto.randomUUID();
-    const started = await backups.begin(bearer(credential), {
-      deploymentId: host.deploymentId,
-      hostInstanceId: host.hostInstanceId,
-      epoch: 1,
-      archiveId,
-      quiesced: false,
-    });
-    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
-    const bytes = randomBytes(32);
-    const etag = storage.put(part.url, bytes);
-    const manifest: HostBackupCompleteRequest["manifest"] = {
-      archiveId,
-      createdAt: clock.toISOString(),
-      quiesced: false,
-      sourceEpoch: 1,
-      hostVersion: "1.0.0",
-      postgresMajor: 17,
-      latestMigration: "0001_baseline",
-    };
-    await backups.complete(bearer(credential), started.backupId, {
-      parts: [{ partNumber: 1, etag }],
-      sizeBytes: bytes.byteLength,
-      manifest,
-    });
-
-    // While the lease is active, Restore must wait.
-    expect(await transfers.restore(owner, host.deploymentId)).toMatchObject({
-      status: "lease-active",
-    });
+    // While the lease is active, Start new must wait.
+    expect(
+      await abandonDeployment(database, owner, host.deploymentId, { now: () => clock }),
+    ).toMatchObject({ status: "lease-active" });
 
     // Releasing ends the lease now and marks the main computer signed out.
     await expect(
@@ -256,13 +211,9 @@ integration("main computer lease", () => {
       mainComputer: { kind: "mac", name: "Tim's MacBook Pro", signedOut: true },
     });
 
-    // Restore opens immediately without waiting an hour.
-    const opened = await transfers.restore(owner, host.deploymentId);
-    expect(opened).toMatchObject({ status: "opened", transfer: { kind: "restore" } });
-    // Cancel the restore and sign back in: the next successful lease clears signedOut.
-    if (opened.status === "opened")
-      await transfers.cancelByOwner(owner, opened.transfer.transferId);
-    // Signed in again, its Host started anew: it asks for a new lease generation.
+    // Start new would go ahead now, without waiting an hour (`deploymentTakeover` above). Signed in
+    // again instead, its Host started anew: it asks for a new lease generation, and the lease
+    // clears signedOut.
     await expect(managedLease.renew(bearer(credential), request(host))).resolves.toMatchObject({
       leaseGeneration: leaseGeneration + 1,
     });

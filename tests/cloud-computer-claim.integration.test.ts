@@ -871,21 +871,6 @@ it.skipIf(!controlPlaneUrl || !hostUrl)(
     expect(refused.status).toBe(401);
     expect(await host.store.database.selectFrom("users").select("id").execute()).toEqual([owner]);
 
-    // Replacing this Cloud Computer's VM restores Opensteer from its newest backup onto a fresh
-    // one, never from a copy of its disk (cloud-computers.integration.test.ts follows that
-    // through). With no backup yet it is refused, changes nothing, and the owner still signs in.
-    const placement = () =>
-      database
-        .selectFrom("cloudComputers")
-        .select(["generation", "deploymentId", "adoptDeploymentId"])
-        .where("id", "=", id as never)
-        .executeTakeFirstOrThrow();
-    const before = await placement();
-    await expect(cloud.mutate(id, "replace")).rejects.toThrow("This Opensteer has no backup");
-    expect(await placement()).toEqual(before);
-    const againSession = await signInToHome(await accountBrowser(buyer.id), homeOrigin);
-    expect(againSession.status, againSession.trail).toBe(200);
-    expect(await againSession.json()).toMatchObject({ session: { user: { id: owner.id } } });
     const wrongCredential = `osc_${randomBytes(32).toString("base64url")}`;
     const issuedAt = Math.floor(Date.now() / 1000);
     const assertion = (

@@ -117,7 +117,6 @@ describe("AccountDeploymentDirectoryService", () => {
           activeHostInstanceId: hostInstanceId,
           mainComputer: null,
           leaseExpired: false,
-          lastBackupAt: null,
           transfer: null,
         },
       ],
@@ -664,6 +663,61 @@ describe("AccountDeploymentDirectoryService", () => {
       accountLivenessExpiresAt: null,
       mainComputerSignedOut: true,
     });
+    expect(loaded.deployments[0]?.mainComputerAsleep).toBeUndefined();
+  });
+
+  it("marks mainComputerAsleep only when a routed Mac has a connect route whose liveness lapsed", async () => {
+    const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+    const asleepCatalog = new DeploymentCatalogStore({
+      filePath: catalogPath,
+      privateFiles: new MemoryPrivateFilesystem(),
+    });
+    const asleepService = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: asleepCatalog,
+      fetch: vi.fn(async (input: string | URL | Request) =>
+        json({ deployments: [personalDirectoryDeployment(route, "offline")] }, String(input)),
+      ),
+    });
+    await asleepService.sync();
+    expect((await asleepCatalog.load()).deployments[0]?.mainComputerAsleep).toBe(true);
+
+    // Remote access disabled (no connect route) is not asleep.
+    const disabledCatalog = new DeploymentCatalogStore({
+      filePath: catalogPath,
+      privateFiles: new MemoryPrivateFilesystem(),
+    });
+    const disabledService = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: disabledCatalog,
+      fetch: vi.fn(async (input: string | URL | Request) =>
+        json({ deployments: [personalDirectoryDeployment(route, "disabled")] }, String(input)),
+      ),
+    });
+    await disabledService.sync();
+    expect((await disabledCatalog.load()).deployments[0]?.mainComputerAsleep).toBeUndefined();
+
+    // A networked Home at its canonical origin is never marked asleep by the directory.
+    const canonicalCatalog = new DeploymentCatalogStore({
+      filePath: catalogPath,
+      privateFiles: new MemoryPrivateFilesystem(),
+    });
+    const canonicalService = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: canonicalCatalog,
+      fetch: vi.fn(async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.startsWith("https://accounts.opensteer.test/")) {
+          return json({ deployments: [directoryDeployment()] }, url);
+        }
+        return json(signDiscovery(discovery), url);
+      }),
+    });
+    await canonicalService.sync();
+    expect((await canonicalCatalog.load()).deployments[0]?.mainComputerAsleep).toBeUndefined();
   });
 });
 

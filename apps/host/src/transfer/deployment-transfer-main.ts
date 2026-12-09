@@ -17,16 +17,17 @@ import {
 
 const usage = `Usage, with the Host's own configuration in the environment:
   deployment-transfer export --output <file|-> [--quiesced] [--agent-home <dir>]
-  deployment-transfer adopt --input <file|-> --kind change|restore
+  deployment-transfer adopt --input <file|->
       (--data-key-file <file> | --unauthenticated-plain-archive)
       [--promote-runner <runnerId>] [--agent-home <dir>] [--credential-key-out <file>]
       [--transfer-id <id> (--completion-token-file <0600-file> | --completion-token <token>)
        --from-epoch <n>]
 
 export writes this Home's plaintext archive. adopt runs before the Host first starts on this
-computer, into its empty database and folders. It takes a sealed archive and the file holding its
-data key (32 bytes, base64) from the Opensteer account; nothing proves where a plain archive came
-from, so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr as one JSON
+computer, into its empty database and folders, and takes only an archive written after its Home
+was sealed for a move. It takes a sealed archive and the file holding its data key (32 bytes,
+base64) handed over through the Opensteer account; nothing proves where a plain archive came from,
+so adopting one takes --unauthenticated-plain-archive. A summary goes to stderr as one JSON
 line.
 Exit 3: the archive needs a newer Opensteer ("Update Opensteer on this computer").
 Exit 4: the archive did not authenticate under its key, or is not an archive: nothing was placed,
@@ -99,7 +100,7 @@ export async function writeFileWhole<Result>(
   }
 }
 
-/** The archive's data key as the Opensteer account hands it out: 32 bytes in base64 or base64url. */
+/** The archive's data key as the account hands it over: 32 bytes in base64 or base64url. */
 async function readDataKey(path: string): Promise<Buffer> {
   const encoded = (await readFile(path, "utf8")).trim();
   if (!/^(?:[A-Za-z0-9+/]{43}=|[A-Za-z0-9_-]{43})$/u.test(encoded))
@@ -131,7 +132,6 @@ export async function deploymentTransferMain(
       output: { type: "string" },
       input: { type: "string" },
       quiesced: { type: "boolean", default: false },
-      kind: { type: "string" },
       "promote-runner": { type: "string" },
       "agent-home": { type: "string" },
       "credential-key-out": { type: "string" },
@@ -171,7 +171,6 @@ export async function deploymentTransferMain(
   }
   if (
     !values.input ||
-    (values.kind !== "change" && values.kind !== "restore") ||
     Boolean(values["data-key-file"]) === values["unauthenticated-plain-archive"]
   ) {
     process.stderr.write(`${usage}\n`);
@@ -215,7 +214,6 @@ export async function deploymentTransferMain(
         ? { sealed: input, dataKey: await readDataKey(values["data-key-file"]) }
         : { unauthenticatedPlain: input },
       {
-        kind: values.kind,
         ...(values["promote-runner"]
           ? { promoteRunnerId: RunnerIdSchema.parse(values["promote-runner"]) }
           : {}),

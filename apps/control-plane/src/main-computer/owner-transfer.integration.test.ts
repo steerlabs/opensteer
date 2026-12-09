@@ -1,24 +1,22 @@
 import { randomBytes } from "node:crypto";
-import type { HostBackupCompleteRequest } from "@opensteer/control-plane-protocol/main-computer";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
-import { MemoryBackupStorage } from "./backup-storage.js";
-import { DeploymentBackupService } from "./backups.js";
-import { LocalBackupKeyring } from "./keyring.js";
 import {
   bearer,
   completionRequest,
   insertAccount,
   insertMacDeployment,
+  publishConnectRoute,
   resetDatabase,
+  sourceArchive,
   testHost,
   testIssuer,
 } from "./main-computer.test-support.js";
 import { ownerTransferView } from "./owner-transfer.js";
-import { DeploymentTransferService, transferProtectedBackups } from "./transfers.js";
+import { DeploymentTransferService } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
@@ -29,15 +27,7 @@ integration("what a Mac moving Opensteer onto itself reads from the Account", ()
     connectionString: databaseUrl ?? "postgresql://unconfigured",
     maxConnections: 4,
   });
-  const storage = new MemoryBackupStorage();
-  const backups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage,
-    prefix: "deployment-backups",
-    protectedBackups: transferProtectedBackups,
-  });
   const transfers = new DeploymentTransferService(database, {
-    backups,
     operationKey: randomBytes(32).toString("base64url"),
     issuer: testIssuer,
   });
@@ -65,35 +55,16 @@ integration("what a Mac moving Opensteer onto itself reads from the Account", ()
       hostInstanceId: host.hostInstanceId,
       epoch: 1,
     };
-    const begun = await transfers.begin(bearer(credential), { ...fence, target: device });
-    const archiveId = crypto.randomUUID();
-    const started = await backups.begin(bearer(credential), {
+    await publishConnectRoute(database, host.deploymentId);
+    const begun = await transfers.begin(bearer(credential), {
       ...fence,
-      archiveId,
-      quiesced: true,
+      target: device,
+      archive: "source",
     });
-    const part = await backups.signPart(bearer(credential), started.backupId, { partNumber: 1 });
-    const bytes = randomBytes(32);
-    const etag = storage.put(part.url, bytes);
-    const manifest: HostBackupCompleteRequest["manifest"] = {
-      archiveId,
-      createdAt: new Date().toISOString(),
-      quiesced: true,
-      sourceEpoch: 1,
-      hostVersion: "1.0.0",
-      postgresMajor: 17,
-      latestMigration: "0001_baseline",
-    };
-    await backups.complete(bearer(credential), started.backupId, {
-      parts: [{ partNumber: 1, etag }],
-      sizeBytes: bytes.byteLength,
-      manifest,
-    });
-    await transfers.attachArchive(bearer(credential), begun.transferId, {
-      backupId: started.backupId,
-    });
+    await transfers.attachArchive(bearer(credential), begun.transferId, sourceArchive());
     const claim = await transfers.claimForMac(owner, begun.transferId, {
       claimantKey: randomBytes(32).toString("base64url"),
+      archive: "source",
       deviceId: device.deviceId,
     });
     return { owner, host, transferId: begun.transferId, claim };
@@ -103,7 +74,7 @@ integration("what a Mac moving Opensteer onto itself reads from the Account", ()
     const { owner, host, transferId } = await claimedChange();
     const newHost = testHost(host.deploymentId);
     // The completion commits between the listing's first read and its later ones: the lock holds
-    // the listing at its backups read while the move flips underneath it.
+    // the listing at its transfers read while the move flips underneath it.
     let listing: ReturnType<ControlPlaneStore["listDeployments"]> | undefined;
     const competing = createControlPlaneDatabase({
       connectionString: databaseUrl ?? "postgresql://unconfigured",
@@ -111,13 +82,13 @@ integration("what a Mac moving Opensteer onto itself reads from the Account", ()
     });
     try {
       await competing.transaction().execute(async (tx) => {
-        await sql`lock table deployment_backups in access exclusive mode`.execute(tx);
+        await sql`lock table deployment_transfers in access exclusive mode`.execute(tx);
         listing = store.listDeployments(owner);
         await vi.waitFor(
           async () => {
             const blocked = await sql<{ count: number }>`
               select count(*)::int as count from pg_locks
-              where relation = 'deployment_backups'::regclass and not granted`.execute(database);
+              where relation = 'deployment_transfers'::regclass and not granted`.execute(database);
             expect(blocked.rows[0]!.count).toBeGreaterThan(0);
           },
           { timeout: 30_000, interval: 50 },

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createId } from "@opensteer/core";
 import type {
   AccountDeploymentAbandonResponse,
-  AccountDeploymentRestoreResponse,
+  AccountTransferClaimRequest,
   AccountTransferView,
   TransferClaim,
 } from "@opensteer/control-plane-protocol/main-computer-completion";
@@ -10,12 +10,12 @@ import type { TransferView } from "@opensteer/control-plane-protocol/main-comput
 import { z } from "zod";
 
 /**
- * Opensteer moving onto this Mac: a Change the main computer aimed at this Mac, or a Restore the
- * person asked for here once the old main computer's lease ran out. One mechanism for both:
+ * Opensteer moving onto this Mac: a Change the main computer aimed at this Mac.
  *
  *   claim → download → adopt → start → completed
  *
- * The Account is the authority at every step. Its claim hands over the sealed archive, its key and
+ * The Account is the authority at every step. Its claim hands over where the sealed archive is
+ * (on the old main computer, answered by its own Host), the token that downloads it, its key and
  * a one-use completion token; the adopted Home's Host completes the transfer itself once started,
  * and the Account's list then names that Host as the active one. Nothing here decides that a step
  * failed when it may have happened: an answer that did not arrive is asked for again, and the move
@@ -54,6 +54,10 @@ export const MoveRecordSchema = z.strictObject({
   schemaVersion: z.literal(2),
   /** The account this move is for: nothing here acts on it while another one is signed in. */
   account: MoveAccountSchema,
+  /**
+   * `restore` only in a record an app that restored from a backup wrote. The Account has cancelled
+   * every such transfer, so that move stops on the Account's word.
+   */
   kind: z.enum(["change", "restore"]),
   deploymentId: z.string().min(1).max(200),
   transferId: z.string().min(1).max(128),
@@ -106,8 +110,8 @@ export interface ListedOpensteer {
     readonly name: string;
     readonly lastSeenAt: string;
   } | null;
+  /** The main computer hasn't renewed its lease in time: Start new may replace it. */
   readonly leaseExpired: boolean;
-  readonly lastBackupAt: string | null;
   readonly transfer: TransferView | null;
 }
 
@@ -118,13 +122,9 @@ export interface MoveAccountPort {
   read(): Promise<ListedOpensteer | null>;
   /** One transfer of the account's, final states too. Throws `not_found` for one it doesn't have. */
   transfer(transferId: string): Promise<AccountTransferView>;
-  claim(
-    transferId: string,
-    body: { readonly claimantKey: string; readonly deviceId?: string },
-  ): Promise<TransferClaim>;
+  claim(transferId: string, body: AccountTransferClaimRequest): Promise<TransferClaim>;
   /** Cancels the transfer at the Account, as its owner. */
   cancel(transferId: string): Promise<void>;
-  restore(deploymentId: string): Promise<AccountDeploymentRestoreResponse>;
   abandon(deploymentId: string): Promise<AccountDeploymentAbandonResponse>;
 }
 
@@ -142,16 +142,20 @@ export interface MoveFilesPort {
     text: string,
   ): Promise<void>;
   /**
-   * Streams `url` to the archive file, resuming a partial download when the store allows, and
-   * resolves only once exactly `sizeBytes` are on disk.
+   * Streams `url` (sending `downloadToken` as its bearer) to the archive file, resuming a partial
+   * download when the source allows, and resolves only once exactly `sizeBytes` are on disk.
    */
-  download(transferId: string, url: string, sizeBytes: number, signal: AbortSignal): Promise<void>;
+  download(
+    transferId: string,
+    source: { readonly url: string; readonly downloadToken: string },
+    sizeBytes: number,
+    signal: AbortSignal,
+  ): Promise<void>;
   /** Removes this attempt's folder and everything in it. */
   removeAttempt(transferId: string): Promise<void>;
 }
 
 export interface MoveAdoptInput {
-  readonly kind: "change" | "restore";
   readonly deploymentId: string;
   readonly name: string;
   readonly hostInstanceId: string;
@@ -160,7 +164,7 @@ export interface MoveAdoptInput {
   readonly dataKeyPath: string;
   readonly completionTokenPath: string;
   readonly promoteRunnerId: string | null;
-  /** The epoch the claim moves from; a restore's backup may be older. */
+  /** The epoch the claim moves from. */
   readonly fromEpoch: number;
 }
 
@@ -206,43 +210,26 @@ export type MoveProblem =
   | "space"
   /** Opensteer couldn't be set up or started here; tried again by itself. */
   | "start"
-  /** The Account or the download couldn't be reached; tried again by itself. */
+  /**
+   * The Account, or the old main computer the archive downloads from (asleep, or briefly off the
+   * network), couldn't be reached; tried again by itself.
+   */
   | "account";
 
 /** What the screens show. */
-export type MoveView =
-  | {
-      readonly kind: "change" | "restore";
-      readonly step: "fetching" | "adopting" | "starting";
-      readonly problem: MoveProblem | null;
-      /** For `space`: the archive's size, the least this Mac needs free; null when unknown. */
-      readonly neededBytes: number | null;
-    }
-  /**
-   * Restore asked for while the old main computer's lease still runs: it continues at `until`,
-   * or, when the Account then wants a recent sign-in (`sign-in`), right after one.
-   */
-  | {
-      readonly kind: "restore";
-      readonly step: "waiting";
-      readonly until: string;
-      readonly problem: "sign-in" | null;
-      readonly neededBytes: null;
-    };
+export interface MoveView {
+  readonly step: "fetching" | "adopting" | "starting";
+  readonly problem: MoveProblem | null;
+  /** For `space`: the archive's size, the least this Mac needs free; null when unknown. */
+  readonly neededBytes: number | null;
+}
 
 /** Said once, after the fact. */
 export type MoveNotice =
   | { readonly kind: "moved-away"; readonly computerName: string | null }
   | { readonly kind: "move-stopped" }
-  | { readonly kind: "restore-stopped" }
-  | { readonly kind: "restore-failed" }
-  /** Restore here didn't start: another account's move onto this Mac is unfinished. */
-  | { readonly kind: "restore-blocked" }
   | { readonly kind: "start-new-later"; readonly until: string }
   | { readonly kind: "start-new-failed" };
-
-/** The person's two choices on the Restore screen, as one waiting for a sign-in keeps them. */
-export type MoveChoice = "restore" | "start-new";
 
 /** Why the Account turned a step down, read from its error. */
 export function classifyAccountFailure(
@@ -328,19 +315,9 @@ export interface MainComputerMoveOptions {
   /** Start new went through: the account's Opensteer is gone, and this Mac starts its own. */
   readonly startedNew?: (deploymentId: string) => void;
   readonly log?: (event: string, error: unknown) => void;
-  readonly now?: () => number;
   readonly setTimer?: (run: () => void, ms: number) => () => void;
   /** How often a started Home is asked whether it finished. */
   readonly pollMilliseconds?: number;
-}
-
-/** A Restore waiting for the old lease to end, for the account that asked for it. */
-interface WaitingRestore {
-  readonly deploymentId: string;
-  readonly until: string;
-  readonly account: MoveAccount;
-  /** The Account wanted a recent sign-in when asked again: it goes on after one. */
-  readonly signIn: boolean;
 }
 
 const firstRetryMilliseconds = 5_000;
@@ -348,24 +325,21 @@ const maxRetryMilliseconds = 5 * 60_000;
 
 /**
  * Runs one move onto this Mac at a time. `observe` hands it each fresh read of the account's list
- * (that is how a Change aimed at this Mac is noticed and how a cancelled one is seen); `restore`
- * and `startNew` are the person's two choices on the Restore screen. Single-flight: a nudge while
+ * (that is how a Change aimed at this Mac is noticed and how a cancelled one is seen); `startNew`
+ * is the person's choice when the account's main computer is gone. Single-flight: a nudge while
  * a pass runs asks for one more pass after it.
  */
 export class MainComputerMove {
   readonly #ports: MainComputerMoveOptions;
   readonly #listeners = new Set<() => void>();
-  readonly #now: () => number;
   readonly #setTimer: (run: () => void, ms: number) => () => void;
   readonly #pollMilliseconds: number;
   #record: MoveRecord | null = null;
   #loaded = false;
   #problem: MoveProblem | null = null;
-  #waiting: WaitingRestore | null = null;
   #notice: MoveNotice | null = null;
-  /** A choice the Account wanted a recent sign-in for, kept for the account that made it. */
+  /** A Start new the Account wanted a recent sign-in for, kept for the account that chose it. */
   #afterSignIn: {
-    readonly choice: MoveChoice;
     readonly deploymentId: string;
     readonly account: MoveAccount;
   } | null = null;
@@ -388,7 +362,6 @@ export class MainComputerMove {
 
   constructor(options: MainComputerMoveOptions) {
     this.#ports = options;
-    this.#now = options.now ?? Date.now;
     this.#pollMilliseconds = options.pollMilliseconds ?? 5_000;
     this.#setTimer =
       options.setTimer ??
@@ -406,40 +379,30 @@ export class MainComputerMove {
 
   /** Whether a move onto this Mac is under way for the account signed in now. */
   get active(): boolean {
-    return this.#ours() !== null || this.#waitingOurs() !== null;
+    return this.#ours() !== null;
   }
 
   view(): MoveView | null {
     const record = this.#ours();
-    if (record)
-      return {
-        kind: record.kind,
-        step: record.step,
-        problem: this.#problem,
-        neededBytes: this.#problem === "space" ? record.archiveBytes : null,
-      };
-    const waiting = this.#waitingOurs();
-    return waiting
+    return record
       ? {
-          kind: "restore",
-          step: "waiting",
-          until: waiting.until,
-          problem: waiting.signIn ? "sign-in" : null,
-          neededBytes: null,
+          step: record.step,
+          problem: this.#problem,
+          neededBytes: this.#problem === "space" ? record.archiveBytes : null,
         }
       : null;
   }
 
   /**
-   * The account's Opensteer can be restored here: the last list read says its main computer's
-   * lease ran out and no Change is open. Never while that computer is only asleep or away.
+   * A new Opensteer can be started here: the last list read says the account's main computer
+   * hasn't renewed its lease in time and no Change is open. A computer in use renews it; one
+   * asleep or off for about an hour hasn't either, so it is offered then too.
    */
-  restoreOffer(): {
+  startNewOffer(): {
     readonly deploymentId: string;
     readonly computerName: string;
     readonly computerKind: "mac" | "cloud-computer";
     readonly lastSeenAt: string;
-    readonly lastBackupAt: string | null;
   } | null {
     const listed = this.#listedOurs();
     if (!listed?.leaseExpired || !listed.mainComputer || listed.transfer?.kind === "change")
@@ -449,7 +412,6 @@ export class MainComputerMove {
       computerName: listed.mainComputer.name,
       computerKind: listed.mainComputer.kind,
       lastSeenAt: listed.mainComputer.lastSeenAt,
-      lastBackupAt: listed.lastBackupAt,
     };
   }
 
@@ -500,7 +462,6 @@ export class MainComputerMove {
       this.#holds -= 1;
       if (this.#holds > 0) return;
       void this.nudge();
-      this.#askWaitingAgain();
     };
     try {
       await this.#inFlight;
@@ -511,23 +472,22 @@ export class MainComputerMove {
   }
 
   /**
-   * The Account wanted a recent sign-in for `choice`, and one has begun: once the same account
-   * is signed in again, exactly that choice goes again by itself, and what came of it is said.
+   * The Account wanted a recent sign-in for Start new, and one has begun: once the same account
+   * is signed in again, Start new goes again by itself, and what came of it is said.
    */
-  afterSignIn(choice: MoveChoice, deploymentId: string): void {
+  afterSignIn(deploymentId: string): void {
     const account = this.#ports.account.identity();
-    this.#afterSignIn = account ? { choice, deploymentId, account } : null;
+    this.#afterSignIn = account ? { deploymentId, account } : null;
   }
 
-  /** A sign-in just finished: a step or a choice that wanted a recent one goes again now. */
+  /** A sign-in just finished: a step or a Start new that wanted a recent one goes again now. */
   signedIn(): void {
     const waiting = this.#afterSignIn;
     if (waiting) {
       this.#afterSignIn = null;
       if (sameAccount(this.#ports.account.identity(), waiting.account))
-        void this.#choose(waiting.choice, waiting.deploymentId);
+        void this.#startNewAgain(waiting.deploymentId);
     }
-    this.#askWaitingAgain();
     if (this.#problem !== "sign-in") return;
     this.#problem = null;
     this.#retry = 0;
@@ -535,46 +495,6 @@ export class MainComputerMove {
     this.#cancelTimer = null;
     this.#emit();
     void this.nudge();
-  }
-
-  /**
-   * Restore here, after the person confirmed with Touch ID. Opens the restore at the Account, or
-   * learns when the old main computer's lease ends and asks again then by itself. Another
-   * account's unfinished move onto this Mac holds the one place a move is kept: the restore
-   * isn't asked for, and the person is told so.
-   */
-  async restore(deploymentId: string): Promise<void> {
-    const account = this.#ports.account.identity();
-    const generation = this.#generation;
-    await this.#load();
-    if (!account || !this.#stillFor(account, generation)) return;
-    if (this.#record) {
-      if (this.#ours()) return this.nudge();
-      return this.#say({ kind: "restore-blocked" });
-    }
-    const answer = await this.#ports.account.restore(deploymentId);
-    // Signed out, or another account signed in, while the Account answered: nothing is begun.
-    if (!this.#stillFor(account, generation)) return;
-    if (answer.status === "lease-active") {
-      this.#waiting = { deploymentId, until: answer.leaseEndsAt, account, signIn: false };
-      this.#emit();
-      this.#schedule(Math.max(1_000, Date.parse(answer.leaseEndsAt) - this.#now()), () => {
-        void this.#askAgain(deploymentId);
-      });
-      return;
-    }
-    this.#waiting = null;
-    await this.#begin(
-      {
-        kind: "restore",
-        deploymentId,
-        transferId: answer.transfer.transferId,
-        promoteRunnerId: null,
-      },
-      account,
-      generation,
-    );
-    await this.nudge();
   }
 
   /** After downloads that never authenticated: download it again, as many times as before. */
@@ -601,39 +521,24 @@ export class MainComputerMove {
     await this.nudge();
   }
 
-  /** Stops waiting for a Restore the person no longer wants (they left the screen). */
-  cancelWaiting(): void {
-    if (!this.#waiting) return;
-    if (this.#afterSignIn?.choice === "restore") this.#afterSignIn = null;
-    this.#waiting = null;
-    this.#cancelTimer?.();
-    this.#cancelTimer = null;
-    this.#emit();
-  }
-
   /**
-   * Start new on this Mac: the account's Opensteer has no backup and its main computer is gone.
-   * Answers when the old lease ends if it hasn't yet.
+   * Start new on this Mac: the account's main computer is gone. Answers when the old lease ends
+   * if it hasn't yet.
    */
   startNew(deploymentId: string): Promise<AccountDeploymentAbandonResponse> {
     return this.#ports.account.abandon(deploymentId);
   }
 
-  async #choose(choice: MoveChoice, deploymentId: string): Promise<void> {
+  async #startNewAgain(deploymentId: string): Promise<void> {
     try {
-      if (choice === "restore") return await this.restore(deploymentId);
       const answer = await this.startNew(deploymentId);
       if (answer.status === "abandoned") return this.#ports.startedNew?.(deploymentId);
       this.#say({ kind: "start-new-later", until: answer.leaseEndsAt });
     } catch (error) {
       this.#ports.log?.("desktop.main-computer-move.choice-failed", error);
-      const waiting = choice === "restore" ? this.#waitingOurs() : null;
-      if (waiting?.deploymentId === deploymentId)
-        // A Restore waiting here goes on waiting: after another sign-in, or asked again shortly.
-        return this.#waitAgain(waiting, classifyAccountFailure(error) === "sign-in");
       // A sign-in that didn't finish says so on its own screen; anything else is said here.
       if (classifyAccountFailure(error) === "sign-in") return;
-      this.#say({ kind: choice === "restore" ? "restore-failed" : "start-new-failed" });
+      this.#say({ kind: "start-new-failed" });
     }
   }
 
@@ -670,55 +575,6 @@ export class MainComputerMove {
     return run;
   }
 
-  async #askAgain(deploymentId: string): Promise<void> {
-    const waiting = this.#waiting;
-    if (!waiting || waiting.deploymentId !== deploymentId) return;
-    // Its account isn't the one signed in now (or Sign out is under way): it waits, with no timer
-    // of its own, until that account signs in again (`signedIn`) or Sign out is over.
-    if (this.#holds > 0 || !sameAccount(this.#ports.account.identity(), waiting.account)) return;
-    try {
-      await this.restore(deploymentId);
-    } catch (error) {
-      this.#ports.log?.("desktop.main-computer-move.restore-retry-failed", error);
-      this.#waitAgain(waiting, classifyAccountFailure(error) === "sign-in");
-    }
-  }
-
-  /** A Restore of the account signed in now, left waiting with no timer: asked again now. */
-  #askWaitingAgain(): void {
-    const waiting = this.#waitingOurs();
-    if (
-      waiting &&
-      !waiting.signIn &&
-      !this.#cancelTimer &&
-      Date.parse(waiting.until) <= this.#now()
-    )
-      void this.#askAgain(waiting.deploymentId);
-  }
-
-  /**
-   * A waiting Restore that wasn't opened yet. When the Account wants a recent sign-in, only one
-   * gets past that: the screen offers Sign in again, and the restore goes on right after it for
-   * the same account. Anything else is unknown: asked again shortly, never assumed refused.
-   */
-  #waitAgain(waiting: WaitingRestore, signIn: boolean): void {
-    if (this.#waiting?.deploymentId !== waiting.deploymentId) return;
-    this.#waiting = { ...waiting, signIn };
-    if (signIn) {
-      this.#afterSignIn = {
-        choice: "restore",
-        deploymentId: waiting.deploymentId,
-        account: waiting.account,
-      };
-      this.#cancelTimer?.();
-      this.#cancelTimer = null;
-    } else
-      this.#schedule(firstRetryMilliseconds, () => {
-        void this.#askAgain(waiting.deploymentId);
-      });
-    this.#emit();
-  }
-
   async #load(): Promise<void> {
     if (this.#loaded) return;
     this.#record = await this.#ports.files.readRecord();
@@ -730,11 +586,6 @@ export class MainComputerMove {
   #ours(): MoveRecord | null {
     const record = this.#record;
     return record && sameAccount(this.#ports.account.identity(), record.account) ? record : null;
-  }
-
-  #waitingOurs(): WaitingRestore | null {
-    const waiting = this.#waiting;
-    return waiting && sameAccount(this.#ports.account.identity(), waiting.account) ? waiting : null;
   }
 
   #listedOurs(): ListedOpensteer | null {
@@ -782,7 +633,6 @@ export class MainComputerMove {
 
   async #begin(
     input: {
-      readonly kind: "change" | "restore";
       readonly deploymentId: string;
       readonly transferId: string;
       readonly promoteRunnerId: string | null;
@@ -794,6 +644,7 @@ export class MainComputerMove {
     const record: MoveRecord = {
       schemaVersion: 2,
       account: { issuer: account.issuer, subject: account.subject },
+      kind: "change",
       ...input,
       claimantKey: randomBytes(32).toString("base64url"),
       step: "fetching",
@@ -878,7 +729,6 @@ export class MainComputerMove {
     if (!runnerId || runnerId !== transfer.target.deviceId || !account) return;
     await this.#begin(
       {
-        kind: "change",
         deploymentId: listed.deploymentId,
         transferId: transfer.transferId,
         promoteRunnerId: runnerId,
@@ -949,6 +799,8 @@ export class MainComputerMove {
       claim = await this.#ports.account.claim(record.transferId, {
         claimantKey: record.claimantKey,
         ...(record.promoteRunnerId ? { deviceId: record.promoteRunnerId } : {}),
+        // This app downloads the archive from the old main computer itself.
+        archive: "source",
       });
     } catch (error) {
       const kind = classifyAccountFailure(error);
@@ -969,9 +821,11 @@ export class MainComputerMove {
       Buffer.from(claim.archive.dataKey, "base64").toString("base64url"),
     );
     await files.writeSecret(record.transferId, "completion-token", claim.completionToken);
+    // The old main computer answers the download itself: while it is asleep or off the network
+    // this throws, and the pass tries again later with the same claimant key, resuming the file.
     await files.download(
       record.transferId,
-      claim.archive.url,
+      { url: claim.archive.url, downloadToken: claim.archive.downloadToken },
       claim.archive.sizeBytes,
       this.#abort.signal,
     );
@@ -984,7 +838,6 @@ export class MainComputerMove {
     try {
       await this.#onHome(record, () =>
         this.#ports.home.adopt({
-          kind: record.kind,
           deploymentId: record.deploymentId,
           name,
           hostInstanceId: record.hostInstanceId,
@@ -1121,7 +974,7 @@ export class MainComputerMove {
     this.#record = null;
     this.#problem = null;
     this.#retry = 0;
-    this.#notice = { kind: record.kind === "restore" ? "restore-stopped" : "move-stopped" };
+    this.#notice = { kind: "move-stopped" };
     this.#emit();
     if (madeHome) await this.#resumeHome(null);
   }

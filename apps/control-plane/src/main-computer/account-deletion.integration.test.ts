@@ -4,16 +4,12 @@ import {
   ControlPlaneAccountIdSchema,
   accountDeletionPath,
   accountTransferClaimPath,
-  hostBackupCompletePath,
-  hostBackupPartsPath,
-  hostBackupsPath,
   hostLeasePath,
   hostTransferArchivePath,
   hostTransferCompletePath,
   hostTransfersPath,
-  type HostBackupCompleteRequest,
 } from "@opensteer/control-plane-protocol";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ConnectLifecycleService } from "../account/connect-lifecycle.js";
 import { MemoryConnectProvider } from "../account/memory-connect-provider.test-support.js";
 import { ControlPlaneAuthenticator, createControlPlaneAuth } from "../auth/auth.js";
@@ -22,19 +18,18 @@ import { createControlPlaneDatabase } from "../database/database.js";
 import { migrateControlPlaneToLatest } from "../database/migrations.js";
 import { ControlPlaneStore } from "../database/store.js";
 import { createControlPlaneServer } from "../server/server.js";
-import { MemoryBackupStorage } from "./backup-storage.js";
-import { DeploymentBackupService } from "./backups.js";
-import { LocalBackupKeyring } from "./keyring.js";
 import { MainComputerLeaseStore } from "./lease.js";
 import {
   bearer,
   completionRequest,
   endLease,
   insertMacDeployment,
+  publishConnectRoute,
   resetDatabase,
+  sourceArchive,
   testHost,
 } from "./main-computer.test-support.js";
-import { DeploymentTransferService, leaseTransfer, transferProtectedBackups } from "./transfers.js";
+import { DeploymentTransferService, leaseTransfer } from "./transfers.js";
 
 const databaseUrl = process.env.OPENSTEER_CONTROL_PLANE_TEST_DATABASE_URL;
 // The focused integration launcher supplies a disposable Account database.
@@ -43,27 +38,18 @@ const publicOrigin = new URL("https://account.deletion.test.invalid");
 const portalOrigin = new URL("https://portal.deletion.test.invalid");
 const authSecret = "test-auth-secret-for-account-deletion-32";
 
-integration("account deletion with main computer backups and transfers", () => {
+integration("account deletion with main computer transfers", () => {
   const database = createControlPlaneDatabase({
     connectionString: databaseUrl ?? "postgresql://unconfigured",
     maxConnections: 6,
   });
   let clock = new Date();
   const now = () => clock;
-  const storage = new MemoryBackupStorage();
   const provider = new MemoryConnectProvider();
   const connectLifecycle = new ConnectLifecycleService(database, provider, {
     managedConnectDomain: "connect.deletion.test.invalid",
   });
-  const backups = new DeploymentBackupService(database, {
-    keyring: new LocalBackupKeyring(randomBytes(32).toString("base64url")),
-    storage,
-    prefix: "deployment-backups",
-    now,
-    protectedBackups: transferProtectedBackups,
-  });
   const transfers = new DeploymentTransferService(database, {
-    backups,
     operationKey: randomBytes(32).toString("base64url"),
     issuer: publicOrigin,
     now,
@@ -77,7 +63,6 @@ integration("account deletion with main computer backups and transfers", () => {
     googleClientId: "google-client-id",
     googleClientSecret: "google-client-secret",
   });
-  const kickBackupSweep = vi.fn();
   let app: Awaited<ReturnType<typeof createControlPlaneServer>>;
   let listener: URL;
 
@@ -89,9 +74,7 @@ integration("account deletion with main computer backups and transfers", () => {
       connectLifecycle,
       mainComputer: {
         lease,
-        backups,
         transfers,
-        kickBackupSweep,
       },
       portalOrigin,
       publicOrigin,
@@ -102,9 +85,6 @@ integration("account deletion with main computer backups and transfers", () => {
 
   beforeEach(async () => {
     clock = new Date();
-    storage.objects.clear();
-    storage.uploads.clear();
-    kickBackupSweep.mockClear();
     await resetDatabase(database);
   });
 
@@ -222,45 +202,44 @@ integration("account deletion with main computer backups and transfers", () => {
     });
   });
 
-  it("deletes backups, open transfers, former instances and stored bytes on account deletion, leaving nothing readable", async () => {
+  it("deletes open transfers, their sealed keys and former instances on account deletion, leaving nothing usable", async () => {
     const account = await createSessionAccount();
     const bystander = await createSessionAccount();
     const { host, credential } = await insertMacDeployment(database, account.id);
     const other = await insertMacDeployment(database, bystander.id);
+    const target = { kind: "device", deviceId: "dev_mac_2", name: "Second Mac" } as const;
 
-    // Bystander writes a backup that must survive our account's deletion.
-    const bystanderArchive = crypto.randomUUID();
-    const bystanderStart = await backups.begin(bearer(other.credential), {
-      deploymentId: other.host.deploymentId,
-      hostInstanceId: other.host.hostInstanceId,
-      epoch: 1,
-      archiveId: bystanderArchive,
-      quiesced: false,
-    });
-    const bystanderPart = await backups.signPart(
-      bearer(other.credential),
-      bystanderStart.backupId,
-      {
-        partNumber: 1,
-      },
-    );
-    const bystanderBytes = randomBytes(32);
-    await backups.complete(bearer(other.credential), bystanderStart.backupId, {
-      parts: [{ partNumber: 1, etag: storage.put(bystanderPart.url, bystanderBytes) }],
-      sizeBytes: bystanderBytes.byteLength,
-      manifest: {
-        archiveId: bystanderArchive,
-        createdAt: clock.toISOString(),
-        quiesced: false,
-        sourceEpoch: 1,
-        hostVersion: "1.0.0",
-        postgresMajor: 17,
-        latestMigration: "0001_baseline",
-      },
-    });
+    // Each source sealed and wrote its archive for a move, and said so.
+    async function readyMove(source: { host: typeof host; credential: string }) {
+      await publishConnectRoute(database, source.host.deploymentId);
+      const begun = await http({
+        method: "POST",
+        url: hostTransfersPath,
+        headers: { authorization: bearer(source.credential) },
+        payload: {
+          deploymentId: source.host.deploymentId,
+          hostInstanceId: source.host.hostInstanceId,
+          epoch: 1,
+          target,
+          archive: "source",
+        },
+      });
+      expect(begun.statusCode).toBe(200);
+      const { transferId } = begun.json() as { transferId: string };
+      const attached = await http({
+        method: "POST",
+        url: hostTransferArchivePath(transferId),
+        headers: { authorization: bearer(source.credential) },
+        payload: sourceArchive(),
+      });
+      expect(attached.statusCode).toBe(200);
+      expect(attached.json()).toEqual({ transferId, state: "ready" });
+      return transferId;
+    }
+    // The bystander's move must survive our account's deletion.
+    const bystanderTransferId = await readyMove(other);
 
-    // Our account has a completed backup (attached to a claimed transfer), an uploading backup,
-    // and a former instance row.
+    // Our account has a ready move and a former instance row.
     await database
       .insertInto("deploymentFormerInstances")
       .values({
@@ -271,96 +250,9 @@ integration("account deletion with main computer backups and transfers", () => {
         supersededAt: clock,
       })
       .execute();
-    const begunTransfer = await http({
-      method: "POST",
-      url: hostTransfersPath,
-      headers: { authorization: bearer(credential) },
-      payload: {
-        deploymentId: host.deploymentId,
-        hostInstanceId: host.hostInstanceId,
-        epoch: 1,
-        target: { kind: "device", deviceId: "dev_mac_2", name: "Second Mac" },
-      },
-    });
-    expect(begunTransfer.statusCode).toBe(200);
-    const { transferId } = begunTransfer.json() as { transferId: string };
-    clock = new Date(clock.getTime() + 1_000);
+    const transferId = await readyMove({ host, credential });
 
-    const archiveId = crypto.randomUUID();
-    const backupStart = await http({
-      method: "POST",
-      url: hostBackupsPath,
-      headers: { authorization: bearer(credential) },
-      payload: {
-        deploymentId: host.deploymentId,
-        hostInstanceId: host.hostInstanceId,
-        epoch: 1,
-        archiveId,
-        quiesced: true,
-      },
-    });
-    const { backupId } = backupStart.json() as { backupId: string };
-    const partResp = await http({
-      method: "POST",
-      url: hostBackupPartsPath(backupId),
-      headers: { authorization: bearer(credential) },
-      payload: { partNumber: 1 },
-    });
-    const archiveBytes = randomBytes(64);
-    const etag = storage.put((partResp.json() as { url: string }).url, archiveBytes);
-    const manifest: HostBackupCompleteRequest["manifest"] = {
-      archiveId,
-      createdAt: clock.toISOString(),
-      quiesced: true,
-      sourceEpoch: 1,
-      hostVersion: "1.0.0",
-      postgresMajor: 17,
-      latestMigration: "0001_baseline",
-    };
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: hostBackupCompletePath(backupId),
-          headers: { authorization: bearer(credential) },
-          payload: {
-            parts: [{ partNumber: 1, etag }],
-            sizeBytes: archiveBytes.byteLength,
-            manifest,
-          },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: hostTransferArchivePath(transferId),
-          headers: { authorization: bearer(credential) },
-          payload: { backupId },
-        })
-      ).statusCode,
-    ).toBe(200);
-
-    // Also start an in-progress upload.
-    expect(
-      (
-        await http({
-          method: "POST",
-          url: hostBackupsPath,
-          headers: { authorization: bearer(credential) },
-          payload: {
-            deploymentId: host.deploymentId,
-            hostInstanceId: host.hostInstanceId,
-            epoch: 1,
-            archiveId: crypto.randomUUID(),
-            quiesced: false,
-          },
-        })
-      ).statusCode,
-    ).toBe(200);
-
-    // Claim the transfer before deletion so we hold a live signed download URL and completion token.
+    // Claim the transfer before deletion so we hold its key, download token and completion token.
     const claimResp = await http({
       method: "POST",
       url: accountTransferClaimPath(transferId),
@@ -368,11 +260,11 @@ integration("account deletion with main computer backups and transfers", () => {
       payload: {
         claimantKey: randomBytes(32).toString("base64url"),
         deviceId: "dev_mac_2",
+        archive: "source",
       },
     });
     expect(claimResp.statusCode).toBe(200);
     const claim = claimResp.json() as Parameters<typeof completionRequest>[0];
-    expect(storage.get(claim.archive.url)).toEqual(archiveBytes);
 
     // Delete the account.
     const deleted = await http({
@@ -382,21 +274,14 @@ integration("account deletion with main computer backups and transfers", () => {
     });
     expect(deleted.statusCode).toBe(200);
     expect(deleted.json()).toEqual({ deleted: true });
-    expect(kickBackupSweep).toHaveBeenCalledTimes(1);
 
-    // Every row for this account's Deployment, backups, open transfer and former instances is gone.
+    // Every row for this account's Deployment, its open transfer (with the sealed key and token)
+    // and former instances is gone.
     expect(
       await database
         .selectFrom("deployments")
         .select("id")
         .where("id", "=", host.deploymentId)
-        .execute(),
-    ).toEqual([]);
-    expect(
-      await database
-        .selectFrom("deploymentBackups")
-        .selectAll()
-        .where("deploymentId", "=", host.deploymentId)
         .execute(),
     ).toEqual([]);
     expect(
@@ -440,20 +325,13 @@ integration("account deletion with main computer backups and transfers", () => {
       ).statusCode,
     ).toBe(404);
 
-    // Sweep erases the deleted account's objects and aborts its uploading backup, leaving nothing readable.
-    await backups.sweep();
-    expect(storage.get(claim.archive.url)).toBeUndefined();
-    expect(storage.uploads.size).toBe(0);
-    expect(await database.selectFrom("deploymentBackupPurges").selectAll().execute()).toEqual([]);
-
-    // Bystander's backup is untouched.
-    expect(storage.objects.size).toBe(1);
+    // The bystander's move is untouched.
     expect(
       await database
-        .selectFrom("deploymentBackups")
-        .select("id")
-        .where("id", "=", bystanderStart.backupId)
+        .selectFrom("deploymentTransfers")
+        .select(["state", "sealedArchive"])
+        .where("id", "=", bystanderTransferId)
         .executeTakeFirst(),
-    ).toEqual({ id: bystanderStart.backupId });
+    ).toEqual({ state: "ready", sealedArchive: expect.stringMatching(/^hts1\./u) });
   });
 });

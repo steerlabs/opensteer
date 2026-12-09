@@ -213,7 +213,9 @@ export function DeploymentGate(props: {
                 name: row.name,
                 ...(row.sessionFailure === "account-required"
                   ? { reason: "account-required" }
-                  : {}),
+                  : row.signedOut !== true && (row.sessionFailure ?? null) === null
+                    ? { reason: "first-sign-in" }
+                    : {}),
               }
             : row.verification === "client-too-old"
               ? { code: "update-app", name: row.name }

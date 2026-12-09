@@ -1626,7 +1626,6 @@ function accountDeployment(row: DeploymentSelection): AccountDeployment {
 
 /** What the directory says of a Deployment beyond its own row. */
 interface DirectoryMainComputerFacts {
-  readonly lastBackupAt: Date | null;
   readonly transfer: TransferView | null;
 }
 
@@ -1649,29 +1648,12 @@ async function listDeploymentsIn(
     .orderBy("deployments.updatedAt", "desc")
     .execute();
   const now = new Date();
-  const backups = rows.length
-    ? await transaction
-        .selectFrom("deploymentBackups")
-        .select(["deploymentId", (eb) => eb.fn.max("completedAt").as("completedAt")])
-        .where(
-          "deploymentId",
-          "in",
-          rows.map((row) => row.id),
-        )
-        .where("state", "=", "completed")
-        .groupBy("deploymentId")
-        .execute()
-    : [];
-  const lastBackup = new Map(backups.map((row) => [row.deploymentId, row.completedAt]));
   const transfers = await openTransferViews(
     transaction,
     rows.map((row) => row.id),
   );
   return rows.map((row) =>
-    accountDeploymentDirectoryEntry(row, now, {
-      lastBackupAt: lastBackup.get(row.id) ?? null,
-      transfer: transfers.get(row.id) ?? null,
-    }),
+    accountDeploymentDirectoryEntry(row, now, { transfer: transfers.get(row.id) ?? null }),
   );
 }
 
@@ -1696,7 +1678,8 @@ function accountDeploymentDirectoryEntry(
           }
         : null,
     leaseExpired: leaseRunOut(row.leaseExpiresAt, now),
-    lastBackupAt: facts.lastBackupAt?.toISOString() ?? null,
+    // Read by released apps; the Account keeps no backups.
+    lastBackupAt: null,
     transfer: facts.transfer,
     authority: {
       canonicalOrigin: row.canonicalOrigin,

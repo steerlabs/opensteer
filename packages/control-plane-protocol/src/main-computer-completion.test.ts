@@ -6,6 +6,11 @@ import {
   mainComputerTransferProofSigningBytes,
   type MainComputerTransferProofDocument,
 } from "./main-computer-completion.js";
+import {
+  HostTransferArchiveRequestSchema,
+  TransferDownloadTokenSchema,
+  transferArchiveDownloadPath,
+} from "./main-computer.js";
 
 const document: MainComputerTransferProofDocument = {
   purpose: "opensteer-main-computer-transfer",
@@ -62,5 +67,31 @@ describe("main-computer transfer completion protocol", () => {
         epoch: 1,
       }).success,
     ).toBe(false);
+  });
+
+  it("says where the source serves its archive and what a source hands over for it", () => {
+    expect(transferArchiveDownloadPath("dtr_1/a")).toBe(
+      "/maintenance/v1/transfers/dtr_1%2Fa/archive",
+    );
+    const downloadToken = `otd_${"d".repeat(43)}`;
+    expect(TransferDownloadTokenSchema.safeParse(downloadToken).success).toBe(true);
+    expect(TransferDownloadTokenSchema.safeParse(`otc_${"d".repeat(43)}`).success).toBe(false);
+    const archive = {
+      dataKey: `${"k".repeat(43)}=`,
+      downloadToken,
+      sizeBytes: 4_096,
+      manifest: {
+        archiveId: "archive-1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        quiesced: true,
+        sourceEpoch: 1,
+        hostVersion: "1.0.0",
+        postgresMajor: 17,
+        latestMigration: "0001_baseline",
+      },
+    };
+    expect(HostTransferArchiveRequestSchema.parse(archive)).toEqual(archive);
+    // An older Host's attach names a stored backup, which nothing takes any more.
+    expect(HostTransferArchiveRequestSchema.safeParse({ backupId: "dbk_1" }).success).toBe(false);
   });
 });

@@ -1,12 +1,8 @@
 import {
-  clearPendingBackup,
   endLease,
   ensureMainComputerRow,
   readMainComputer,
   readMainComputerName,
-  readPendingBackup,
-  recordBackupCompleted,
-  recordBackupRunning,
   recordClockWrong,
   recordLeaseTaken,
   recordDeclinedCloudComputer,
@@ -16,7 +12,6 @@ import {
   sealMainComputer,
   unsealMainComputer,
   writeMainComputerChange,
-  writePendingBackup,
   type DatabaseSchema,
   type MainComputerRow,
 } from "@opensteer/database";
@@ -46,13 +41,6 @@ export interface MainComputerState {
   }): Promise<boolean>;
   seal(input: { readonly transferId: string; readonly at: Date }): Promise<void>;
   unseal(transferId: string): Promise<boolean>;
-  recordBackupRunning(at: Date | null): Promise<void>;
-  /** Also clears the pending backup `clearPendingScope`, in the same write. */
-  recordBackupCompleted(at: Date, clearPendingScope?: string): Promise<void>;
-  /** The backup of this database in flight for a scope (`backups.ts`), or null. */
-  readPendingBackup(scope: string): Promise<unknown>;
-  writePendingBackup(scope: string, record: Readonly<Record<string, unknown>>): Promise<void>;
-  clearPendingBackup(scope: string): Promise<void>;
   writeChange(change: Readonly<Record<string, unknown>> | null): Promise<void>;
   recordDeclinedCloudComputer(computerId: string): Promise<void>;
   computerName(): Promise<string | null>;
@@ -78,12 +66,6 @@ export function databaseMainComputerState(database: Kysely<DatabaseSchema>): Mai
     recordTransferCompleted: (input) => recordTransferCompleted(database, input),
     seal: (input) => sealMainComputer(database, input),
     unseal: (transferId) => unsealMainComputer(database, transferId),
-    recordBackupRunning: (at) => recordBackupRunning(database, at),
-    recordBackupCompleted: (at, clearPendingScope) =>
-      recordBackupCompleted(database, at, clearPendingScope),
-    readPendingBackup: (scope) => readPendingBackup(database, scope),
-    writePendingBackup: (scope, record) => writePendingBackup(database, scope, record),
-    clearPendingBackup: (scope) => clearPendingBackup(database, scope),
     writeChange: (change) => writeMainComputerChange(database, change),
     recordDeclinedCloudComputer: (computerId) => recordDeclinedCloudComputer(database, computerId),
     computerName: () => readMainComputerName(database),

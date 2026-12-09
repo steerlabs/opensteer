@@ -367,6 +367,7 @@ function ComputerStatus({
             {computer.status.reason ? (
               <span className="card__row-detail">{computer.status.reason}</span>
             ) : null}
+            {computer.lapse ? <span className="card__row-detail">{computer.lapse}</span> : null}
           </span>
         </div>
         {computer.address ? (
@@ -388,9 +389,6 @@ function ComputerStatus({
         </div>
         {computer.browserAddress ? (
           <SettingsRow title={cloudWords("cloud.ip.address")} detail={computer.browserAddress} />
-        ) : null}
-        {computer.lastBackup ? (
-          <SettingsRow title={cloudWords("cloud.backup.reported")} detail={computer.lastBackup} />
         ) : null}
         {computer.region ? (
           <SettingsRow title={cloudWords("cloud.region")} detail={computer.region} />

@@ -99,7 +99,29 @@ EOF_POLICY
 gcloud org-policies set-policy home-external-ip-policy.yaml
 ```
 
-### 4. Provisioner custom IAM role
+### 4. Snapshot schedule for Home disks
+
+A Home's only copy of its owner's Opensteer is its boot disk. Create one snapshot schedule (a resource policy, in the same region as the zone) and name it in the provisioner's `OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE`. The provisioner never creates or changes it: it refuses to start while the schedule does not exist, creates every Home's boot disk with it, gives it to the boot disk of a ready Home that has no snapshot schedule (one made before it, or one an operator restored), and, when a Cloud Computer is deleted, deletes every disk named after it that no instance uses (one swapped out or made by a restore) and then its snapshots, of every generation. A disk named after it that another instance still uses is left alone, and the computer stays `deleting` until an operator detaches or deletes it.
+
+```sh
+gcloud compute resource-policies create snapshot-schedule opensteer-home-snapshots \
+  --project="$PROJECT" --region="$REGION" \
+  --description="Daily snapshots of Opensteer Home boot disks" \
+  --daily-schedule --start-time=08:00 \
+  --max-retention-days=14 \
+  --on-source-disk-delete=keep-auto-snapshots \
+  --storage-location="$REGION"
+```
+
+- `--start-time` is UTC and on the hour. `--storage-location="$REGION"` keeps snapshot data in the Homes' region; a multi-region (`us`, `eu`) survives the loss of the region.
+- `--on-source-disk-delete=keep-auto-snapshots` (the default) keeps a disk's snapshots after the disk is deleted, so a Home whose instance was deleted outside the provisioner can still be restored ([Restoring a Home's disk from a snapshot](../../docs/cloud-computer-operations.md#restoring-a-homes-disk-from-a-snapshot)). The provisioner deletes them when the Cloud Computer is deleted. Until then, the snapshots of a replaced generation's disk, or of a disk swapped out by a restore, are kept and billed.
+- Compute Engine deletes a snapshot past its retention only once a newer snapshot of the same disk exists, so a live disk always keeps at least one.
+- Limits: one schedule serves at most 1,000 disks, and at most 1,000 schedules may be in use per region. Past 1,000 Homes, creating a Home fails until a second schedule exists and the provisioner is set to it. New Homes then get the new schedule; a Home whose disk already has a snapshot schedule keeps the one it has.
+- Deleted snapshots must not be kept: Compute Engine's snapshot recycle bin (Preview) keeps a deleted standard snapshot, recoverable, for three days by default, including one the provisioner deletes with its Cloud Computer. Set the project's default rule to zero days and check that no tag rule keeps snapshots longer (`gcloud beta compute snapshot-recycle-bin-policy update --set-rule=default --standard-snapshots-retention-duration-days=0 --project="$PROJECT"`, then `gcloud beta compute snapshot-recycle-bin-policy describe --project="$PROJECT"`).
+- A schedule's description, schedule, retention and labels can be changed in place (`gcloud compute resource-policies update snapshot-schedule`); anything else needs a new schedule.
+- **Monitor snapshot execution in Cloud Monitoring:** `verifySnapshotSchedule` verifies the policy exists and the provisioner can list snapshots, not that Compute Engine's daily snapshot jobs succeeded. Alert on failed scheduled snapshot operations in Cloud Logging (`protoPayload.methodName="v1.compute.disks.createSnapshot"` with non-zero `protoPayload.status.code`) so missing recovery copies are caught promptly.
+
+### 5. Provisioner custom IAM role
 
 Save as `home-provisioner-role.yaml` (if using a private OS image in another project, also grant `compute.images.useReadOnly` there; Home VMs attach no service account):
 
@@ -113,6 +135,7 @@ includedPermissions:
   - compute.addresses.list
   - compute.addresses.setLabels
   - compute.addresses.use
+  - compute.disks.addResourcePolicies
   - compute.disks.create
   - compute.disks.delete
   - compute.disks.get
@@ -132,6 +155,11 @@ includedPermissions:
   - compute.instances.start
   - compute.instances.stop
   - compute.regionOperations.get
+  - compute.resourcePolicies.get
+  - compute.resourcePolicies.use
+  - compute.snapshots.delete
+  - compute.snapshots.get
+  - compute.snapshots.list
   - compute.subnetworks.get
   - compute.subnetworks.use
   - compute.subnetworks.useExternalIp

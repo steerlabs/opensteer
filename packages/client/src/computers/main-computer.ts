@@ -5,23 +5,12 @@ import { isServiceMachine } from "./computers.js";
 import { isDeviceAsleep } from "./devices.js";
 
 /**
- * The main computer as a person reads it on every app: its backups, changing it, the move, and
+ * The main computer as a person reads it on every app: Export, changing it, the move, and
  * Opensteer paused. Web and phone both read these words, so they say the same thing.
  */
 export const mainComputerCopy = {
   label: "Main computer",
   change: "Change…",
-  "backup.never": "Not backed up yet",
-  "backup.running": "Backing up…",
-  "backup.done": "Backed up {time}",
-  "backup.now": "Back up now",
-  "backup.title": "Backups",
-  "backup.detail":
-    "Backed up {time} to Opensteer. Encrypted. Kept so you can restore on a new computer.",
-  "backup.detailNever":
-    "Not backed up yet. Backups go to Opensteer, encrypted, so you can restore on a new computer.",
-  "backup.detailRunning":
-    "Backing up to Opensteer now. Encrypted. Kept so you can restore on a new computer.",
   "export.title": "Export",
   "export.detail": "Download everything in your Opensteer",
   "export.action": "Download",
@@ -43,13 +32,11 @@ export const mainComputerCopy = {
   "change.cloudGetDetail": "Always on, even when your Mac sleeps",
   "change.noMacs": "Add another Mac to Devices to move Opensteer there.",
   "change.whatHappens": "What happens",
-  "change.pause": "Agents pause and running tasks stop while Opensteer moves.",
+  "change.pause":
+    "Agents pause and running tasks stop while Opensteer moves. Keep both computers on until it’s done.",
   "change.oldDevice":
     "{old} becomes one of your devices and keeps its own saved passwords and cards.",
   "change.oldCloud": "Your Cloud Computer is deleted and its subscription ends.",
-  "restore.secretsStay": "Saved passwords and cards stay on {old}.",
-  "restore.cloudDeleted":
-    "Saved passwords and cards aren’t restored. Your Cloud Computer is deleted with them, and its subscription ends.",
   "change.signIns":
     "AI sign-ins stay on each computer, so you may be asked to sign in to Claude, ChatGPT or Gemini again on {new}.",
   "change.history": "Tasks from before the move stay as history.",
@@ -58,8 +45,8 @@ export const mainComputerCopy = {
   "change.phone": "Change it from a computer",
   "move.title": "Moving to {target}…",
   "move.preparing": "Getting ready",
-  "move.backingUp": "Backing up · {percent}%",
-  "move.waiting": "Waiting for {target}",
+  "move.packing": "Packing up · {percent}%",
+  "move.waiting": "Waiting for {target} · keep both on",
   "move.stopping": "Stopping…",
   "move.stop": "Stop",
   "move.stopTitle": "Stop moving Opensteer?",
@@ -82,21 +69,18 @@ export const mainComputerCopy = {
   "moveHere.spaceUnknown": "This Mac is out of space. Free up space and this continues by itself.",
   "moveHere.start":
     "Opensteer couldn’t start on this Mac. It keeps trying. If this doesn’t clear up, restart this Mac.",
-  "moveHere.account": "Can’t reach your account right now. Opensteer keeps trying.",
+  "moveHere.account":
+    "Can’t reach the computer Opensteer is moving from, or your account. Keep that computer on and awake. Opensteer keeps trying.",
   "moveHere.copying": "Copying Opensteer to this Mac",
   "moveHere.settingUp": "Setting it up here",
   "moveHere.starting": "Starting it",
   "moveHere.keepOn":
-    "Keep this Mac on. If it sleeps or Opensteer quits, this continues when it’s back.",
+    "Keep both computers on while Opensteer copies. If one sleeps or Opensteer quits, this continues when it’s back.",
   "moveHere.signIn": "Sign in again to keep going",
   "moveHere.update": "Update Opensteer on this Mac to finish. It continues after the update.",
   "moveHere.tryAgain": "Try again",
   "moveHere.cancel": "Cancel",
   "notice.moveStopped": "Opensteer didn’t move to this Mac. Nothing on this Mac changed.",
-  "notice.restoreStopped": "Opensteer wasn’t restored on this Mac. Nothing on this Mac changed.",
-  "notice.restoreFailed": "Opensteer couldn’t restore here. Try again.",
-  "notice.restoreBlocked":
-    "Opensteer can’t restore here yet: another account’s Opensteer is still moving to this Mac. Sign in with that account to finish or cancel it.",
   "target.cloud": "your Cloud Computer",
   "target.thisMac": "this Mac",
   "target.unknown": "another computer",
@@ -122,7 +106,7 @@ export function byteSize(bytes: number): string {
 /**
  * Why Opensteer moving onto this Mac is held, in one sentence with what to do next: downloads
  * that never arrived intact, a full disk (with how much it needs, when known), Opensteer not
- * starting here, or the account out of reach.
+ * starting here, or the computer it moves from or the account out of reach.
  */
 export function moveHereProblemLine(
   problem: "download" | "space" | "start" | "account",
@@ -133,43 +117,6 @@ export function moveHereProblemLine(
       ? mainComputerWords("moveHere.space", { size: byteSize(neededBytes) })
       : mainComputerWords("moveHere.spaceUnknown");
   return mainComputerWords(problem === "download" ? "moveHere.download" : `moveHere.${problem}`);
-}
-
-/** "just now", "5 minutes ago", "2 hours ago", "3 days ago", else the day: "on Sep 16". */
-export function backupTimeAgo(iso: string, now = new Date()): string {
-  const at = new Date(iso).getTime();
-  if (!Number.isFinite(at)) return "";
-  const minutes = Math.floor(Math.max(0, now.getTime() - at) / 60_000);
-  const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"} ago`;
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return count(minutes, "minute");
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return count(hours, "hour");
-  const days = Math.floor(hours / 24);
-  if (days < 7) return count(days, "day");
-  return `on ${new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`;
-}
-
-/** "Backed up 2 hours ago", "Backing up…" or "Not backed up yet". */
-export function mainComputerBackupLine(
-  status: Pick<MainComputerStatus, "backingUp" | "lastBackupAt">,
-  now = new Date(),
-): string {
-  if (status.backingUp) return mainComputerWords("backup.running");
-  const time = status.lastBackupAt ? backupTimeAgo(status.lastBackupAt, now) : "";
-  return time ? mainComputerWords("backup.done", { time }) : mainComputerWords("backup.never");
-}
-
-/** The Account's Backups line: when, where, and why it is kept. */
-export function mainComputerBackupDetail(
-  status: Pick<MainComputerStatus, "backingUp" | "lastBackupAt">,
-  now = new Date(),
-): string {
-  if (status.backingUp) return mainComputerWords("backup.detailRunning");
-  const time = status.lastBackupAt ? backupTimeAgo(status.lastBackupAt, now) : "";
-  return time
-    ? mainComputerWords("backup.detail", { time })
-    : mainComputerWords("backup.detailNever");
 }
 
 /** Where Opensteer is moving or moved to, as a sentence names it. */
@@ -183,7 +130,9 @@ export interface MainComputerMoveView {
   readonly kind: "moving";
   /** "Moving to Studio Mac…": with the step and Stop, one line each at phone width. */
   readonly title: string;
-  /** The honest step: "Getting ready", "Backing up · 40%", "Waiting for Studio Mac". */
+  /**
+   * The honest step: "Getting ready", "Packing up · 40%", "Waiting for Studio Mac · keep both on".
+   */
   readonly step: string;
   /** Stop stays offered while the move can still be stopped. */
   readonly canStop: boolean;
@@ -225,8 +174,9 @@ export function mainComputerHold(
   const step =
     change === null || change.step === "preparing"
       ? mainComputerWords("move.preparing")
-      : change.step === "backing-up"
-        ? mainComputerWords("move.backingUp", { percent: Math.round(change.fraction * 100) })
+      : // `backing-up` is the archive being written on this computer, ready to be copied.
+        change.step === "backing-up"
+        ? mainComputerWords("move.packing", { percent: Math.round(change.fraction * 100) })
         : change.step === "waiting-for-other-computer"
           ? mainComputerWords("move.waiting", { target })
           : mainComputerWords("move.stopping");
@@ -364,19 +314,6 @@ export function mainComputerChangeConsequences(input: {
     mainComputerWords("change.signIns", { new: input.to }),
     mainComputerWords("change.history"),
   ];
-}
-
-/**
- * What Restore does to the computer Opensteer ran on: a backup carries no saved passwords or
- * cards, so they stay on a Mac; a Cloud Computer is deleted once the restore completes, with them.
- */
-export function mainComputerRestoreConsequence(input: {
-  readonly from: string;
-  readonly fromCloudComputer: boolean;
-}): string {
-  return input.fromCloudComputer
-    ? mainComputerWords("restore.cloudDeleted")
-    : mainComputerWords("restore.secretsStay", { old: input.from });
 }
 
 /** The name a choice is moved to, as the consequences say it. */

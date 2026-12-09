@@ -71,7 +71,6 @@ describe("desktop bridge tiers", () => {
       "connectPrivate",
       "createPersonalDeployment",
       "addThisMac",
-      "restoreHere",
       "provePresence",
       "setUpDevice",
       "bindDeviceSession",

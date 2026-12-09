@@ -59,7 +59,7 @@ export function useMainComputerHold(): MainComputerHoldView | null {
 }
 
 /**
- * The top of Devices: which computer Opensteer lives on, when it was last backed up, and Change….
+ * The top of Devices: which computer Opensteer lives on, and Change….
  * While Opensteer moves or is paused, that status stands here instead.
  */
 export function MainComputerCard({

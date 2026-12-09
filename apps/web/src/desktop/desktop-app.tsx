@@ -308,6 +308,7 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
           : selected.access === "connect"
             ? "connect"
             : "private-network",
+        asleep: selectedConnection?.mainComputerAsleep === true,
         signedOut: selectedConnection?.mainComputerSignedOut === true,
       },
       passkeys: {
@@ -350,18 +351,34 @@ function DesktopAppSurfaces({ bridge }: { readonly bridge: OpensteerDesktopBridg
 
   // Only whether this window's connection was ever ready; the surface never redraws per publish.
   const everReady = useClientConnectionEverReady(hostClient?.connection ?? null);
+  const selectedAsleep = selectedConnection?.mainComputerAsleep === true;
   const selectedSignedOut = selectedConnection?.mainComputerSignedOut === true;
+  const appliedAsleepRef = useRef<{
+    readonly client: NonNullable<typeof hostClient>;
+    readonly asleep: boolean;
+  } | null>(null);
   useEffect(() => {
-    if (!hostClient) return;
+    if (!hostClient) {
+      appliedAsleepRef.current = null;
+      return;
+    }
     const current = hostClient.connection.getSnapshot();
-    if (current.signedOut === selectedSignedOut) return;
+    // Once the connection has come up, do not re-apply the same stale asleep flag
+    // from an earlier directory snapshot; wait until the projection changes.
+    const previous = appliedAsleepRef.current;
+    const asleepChanged =
+      previous !== null && previous.client === hostClient && previous.asleep !== selectedAsleep;
+    const asleep = asleepChanged ? selectedAsleep : current.asleep;
+    appliedAsleepRef.current = { client: hostClient, asleep: selectedAsleep };
+    if (current.signedOut === selectedSignedOut && current.asleep === asleep) return;
     hostClient.connection.setPresentation({
       name: current.name,
       target: current.target,
       route: current.route,
+      ...(asleep !== undefined ? { asleep } : {}),
       signedOut: selectedSignedOut,
     });
-  }, [hostClient, selectedSignedOut]);
+  }, [hostClient, selectedAsleep, selectedSignedOut]);
   useEffect(
     () => () => {
       if (!hostClient) return;

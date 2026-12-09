@@ -46,6 +46,7 @@ import {
   cloudComputerOfferPath,
   CloudComputerReportResponseSchema,
   CloudComputerReportSchema,
+  CloudComputerTransferClaimRequestSchema,
   CloudComputerTransferClaimResponseSchema,
   CloudComputerTransferNotHoldingRequestSchema,
   CloudComputerTransferNotHoldingResponseSchema,
@@ -298,11 +299,17 @@ export function registerCloudComputerRoutes(
         "unavailable",
         "Moving Opensteer is not available on this Account",
       );
+    const body =
+      request.body === undefined || request.body === null || request.body === ""
+        ? {}
+        : request.body;
+    const parsed = CloudComputerTransferClaimRequestSchema.parse(body);
     const claim = await options.transfers.claimForCloudComputer(
       id,
       adopting.accountId,
       adopting.deploymentId,
       adopting.claimantKey,
+      parsed.archive,
     );
     return CloudComputerTransferClaimResponseSchema.parse({ claim });
   });

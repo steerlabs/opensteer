@@ -134,7 +134,6 @@ export function DevicesSettingsController(): ReactNode {
     deploymentId: useHostValue(host, selectHomeDeploymentId, null),
   });
   const homeKind = home.kind;
-  const lastBackupAt = home.computer?.lastBackupAt ?? null;
   const mainComputer = useHostValue(host, selectMainComputer, undefined);
   const stopMove = useScreenAction(host, "main-computer-change-cancel", {
     label: "stop moving Opensteer",
@@ -181,19 +180,8 @@ export function DevicesSettingsController(): ReactNode {
         home: homeKind,
         deploymentName,
         devicesAvailable,
-        lastBackupAt,
-        mainComputer,
       }),
-    [
-      deploymentName,
-      devicesAvailable,
-      here,
-      homeKind,
-      lastBackupAt,
-      mainComputer,
-      sessions.data,
-      snapshot?.machines,
-    ],
+    [deploymentName, devicesAvailable, here, homeKind, sessions.data, snapshot?.machines],
   );
   const pluginRows = useMemo(
     () =>

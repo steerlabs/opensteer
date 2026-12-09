@@ -237,7 +237,7 @@ async function renderOpensteer(): Promise<void> {
               if (search.has("mock-asleep-step")) client.mockAsleepStep();
               // `?mock-device-states`: a Device asleep and one waiting for an update.
               if (search.has("mock-device-states")) client.mockDeviceStates();
-              // `?mock-main=<scene>`: the main computer backed up, moving, paused or moved.
+              // `?mock-main=<scene>`: the main computer as usual, moving, paused or moved.
               const mainScene = mockMainComputerScenes.find(
                 (scene) => scene === search.get("mock-main"),
               );

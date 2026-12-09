@@ -122,7 +122,7 @@ describe("Settings → Problems", () => {
       "it also logs this computer’s id, its version and those problems’ codes",
     );
     expect(document.body.textContent).toContain(
-      "Opensteer also keeps its own record of this computer’s setup, billing and backups.",
+      "Opensteer also keeps its own record of this computer’s setup and billing, and a snapshot of its disk every day.",
     );
   });
 

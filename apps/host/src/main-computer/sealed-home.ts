@@ -38,7 +38,7 @@ export type WhileSealed =
   | { readonly kind: "reads" | "own-rule" | "narrows"; readonly why: string }
   | { readonly kind: "refused"; readonly why?: string; readonly as?: "oauth" | "service" };
 
-/** The move's own commands (start, Stop, a backup) answer for themselves. */
+/** The move's own commands (start, Stop) answer for themselves. */
 function governsTheMove(command: HostApiCommand): boolean {
   if (!Object.hasOwn(commandTable, command.type)) return false;
   const governed = (commandRow(command.type as Command["type"]) as CommandRow).governs(

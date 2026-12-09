@@ -1,21 +1,20 @@
 import { DeploymentIdSchema, HostInstanceIdSchema } from "@opensteer/core";
 import { z } from "zod";
 import {
-  BackupIdSchema,
-  BackupManifestSummarySchema,
+  ArchiveManifestSummarySchema,
   HostLeaseRequestSchema,
   HostTransferBeginResponseSchema,
   MainComputerKindSchema,
+  TransferDownloadTokenSchema,
   TransferIdSchema,
   TransferKindSchema,
   TransferStateSchema,
-  TransferViewSchema,
   hostTransferPath,
 } from "./main-computer.js";
 
 const Base64KeySchema = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, "A 32-byte key in base64");
 
-/** The archive is attached; the transfer is `ready`. Attaching the same backup again is a no-op. */
+/** The source's archive is written; the transfer is `ready`. */
 export const HostTransferArchiveResponseSchema = HostTransferBeginResponseSchema;
 export type HostTransferArchiveResponse = z.infer<typeof HostTransferArchiveResponseSchema>;
 
@@ -26,14 +25,12 @@ export const TransferCancelResponseSchema = z.strictObject({
 });
 export type TransferCancelResponse = z.infer<typeof TransferCancelResponseSchema>;
 
-/** Why the Account refused a lease, backup or transfer step; the HTTP status says the rest. */
+/** Why the Account refused a lease or transfer step; the HTTP status says the rest. */
 export const MainComputerRefusalReasonSchema = z.enum([
   /** Another transfer is already open for this Opensteer. */
   "main-computer-transfer-open",
-  /** A restore is open, so the old main computer may not take a new lease until it is cancelled. */
-  "main-computer-restore-open",
-  /** There is no completed backup to restore from. */
-  "main-computer-no-backup",
+  /** The Host keeps its archive with the Account, which no longer takes one: it needs an update. */
+  "main-computer-update-needed",
   /** The transfer is not `ready` (still preparing, already completed, or cancelled). */
   "main-computer-transfer-not-ready",
   /** Someone else holds a live claim on this transfer. */
@@ -61,36 +58,10 @@ export const MainComputerRefusalReasonSchema = z.enum([
 export type MainComputerRefusalReason = z.infer<typeof MainComputerRefusalReasonSchema>;
 
 /**
- * Restore, asked from an app with a recent sign-in, onto the computer the person is on. The
- * Account opens a `restore` transfer pointing at the newest completed backup only once the old main
- * computer's lease has run out; until then it answers when that will be, so the app can say so.
- */
-export const accountDeploymentRestorePath = (deploymentId: string) =>
-  `/v1/account/deployments/${encodeURIComponent(deploymentId)}/restore`;
-export const AccountDeploymentRestoreResponseSchema = z.discriminatedUnion("status", [
-  z.strictObject({
-    status: z.literal("opened"),
-    transfer: TransferViewSchema,
-    backup: z.strictObject({
-      backupId: BackupIdSchema,
-      completedAt: z.iso.datetime({ offset: true }),
-      sizeBytes: z.number().int().min(1),
-    }),
-  }),
-  z.strictObject({
-    status: z.literal("lease-active"),
-    /** When the old main computer's lease runs out, as the Account counts it. */
-    leaseEndsAt: z.iso.datetime({ offset: true }),
-  }),
-]);
-export type AccountDeploymentRestoreResponse = z.infer<
-  typeof AccountDeploymentRestoreResponseSchema
->;
-
-/**
  * Start over without the old main computer, asked from an app with a recent sign-in: allowed only
- * once its lease ran out and no completed backup exists. The account's Opensteer is then gone and
- * the app sets up a new one the first-Mac way.
+ * once that computer has not renewed its lease in time, so one that is merely being used is never
+ * left behind. The account's Opensteer is then gone and the app sets up a new one the first-Mac
+ * way.
  */
 export const accountDeploymentAbandonPath = (deploymentId: string) =>
   `/v1/account/deployments/${encodeURIComponent(deploymentId)}/abandon`;
@@ -135,25 +106,34 @@ export const AccountTransferClaimRequestSchema = z.strictObject({
   claimantKey: TransferClaimantKeySchema,
   /** The Home's id for this Mac; required when the transfer names a device target. */
   deviceId: z.string().min(1).max(255).optional(),
+  /**
+   * Sent by every app that downloads the archive from the source. An app from before that cannot
+   * adopt this transfer, so its claim cancels it (the sealed source carries on) and is refused.
+   */
+  archive: z.literal("source").optional(),
 });
 export type AccountTransferClaimRequest = z.infer<typeof AccountTransferClaimRequestSchema>;
 
 export const TransferCompletionTokenSchema = z.string().regex(/^otc_[A-Za-z0-9_-]{43}$/u);
 
-/** What a claim hands the target: the archive to adopt and the one token that completes it. */
+/**
+ * What a claim hands the target: where the source serves the archive, what opens it, and the one
+ * token that completes the transfer.
+ */
 export const TransferClaimSchema = z.strictObject({
   transferId: TransferIdSchema,
   deploymentId: DeploymentIdSchema,
   kind: TransferKindSchema,
   fromEpoch: z.number().int().min(1),
   archive: z.strictObject({
-    backupId: BackupIdSchema,
     sizeBytes: z.number().int().min(1),
-    manifest: BackupManifestSummarySchema,
-    /** The key the archive was sealed with. */
+    manifest: ArchiveManifestSummarySchema,
+    /** The key the source sealed the archive with. */
     dataKey: Base64KeySchema,
+    /** `transferArchiveDownloadPath` at the Deployment's own address, answered by the source. */
     url: z.url(),
-    urlExpiresAt: z.iso.datetime({ offset: true }),
+    /** Sent as `Authorization: Bearer` on every request to `url`. */
+    downloadToken: TransferDownloadTokenSchema,
   }),
   /** Single use; a later claim by the same claimer replaces it. */
   completionToken: TransferCompletionTokenSchema,
@@ -169,6 +149,13 @@ export type TransferClaim = z.infer<typeof TransferClaimSchema>;
  */
 export const cloudComputerTransferClaimPath = (computerId: string) =>
   `/v1/cloud-computers/${encodeURIComponent(computerId)}/transfer/claim`;
+export const CloudComputerTransferClaimRequestSchema = z.strictObject({
+  /** Absent on older adopters (from before direct source downloads): the Account refuses cleanly. */
+  archive: z.literal("source").optional(),
+});
+export type CloudComputerTransferClaimRequest = z.infer<
+  typeof CloudComputerTransferClaimRequestSchema
+>;
 export const CloudComputerTransferClaimResponseSchema = z.strictObject({
   claim: TransferClaimSchema.nullable(),
 });
@@ -235,8 +222,7 @@ export const CloudComputerTransferNotHoldingResponseSchema = z.strictObject({
   recorded: z.literal(true),
   /**
    * The reported transfer is no longer the one this Cloud Computer waits for: a newer one for it
-   * (or a restore it could adopt) is open, so it still waits for its Opensteer and goes back to
-   * claiming instead of stopping.
+   * is open, so it still waits for its Opensteer and goes back to claiming instead of stopping.
    */
   waiting: z.literal(true).optional(),
 });

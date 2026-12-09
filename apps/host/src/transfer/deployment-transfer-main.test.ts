@@ -82,8 +82,6 @@ it("requires --from-epoch whenever a transfer completion token is provided", asy
           "--input",
           join(directory, "missing.osarchive"),
           "--unauthenticated-plain-archive",
-          "--kind",
-          "restore",
           "--transfer-id",
           "dtr_1",
           "--completion-token-file",

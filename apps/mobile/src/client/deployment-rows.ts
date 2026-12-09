@@ -64,6 +64,8 @@ export interface DeploymentFacts {
   readonly credentialed: boolean;
   /** Why an automatic Personal-session exchange could not produce a credential. */
   readonly sessionFailure?: HostSessionExchangeFailure | null;
+  /** Whether the person previously signed out or lost a Host session for this Deployment. */
+  readonly signedOut?: boolean;
   /** What a live verification of the resolved route found, if one has answered. */
   readonly verification: HostVerification | null;
 }
@@ -78,6 +80,8 @@ export interface DeploymentRow {
   readonly origin: string;
   /** Non-null exactly when the status is `needs-sign-in`. */
   readonly signIn: DeploymentSignIn | null;
+  /** True when the person previously signed out or the Host rejected an active session. */
+  readonly signedOut?: boolean;
   /** The last session-exchange answer for this attachment attempt. */
   readonly sessionFailure?: HostSessionExchangeFailure | null;
   /** Non-null exactly when the status is `update-required` or `unverified`. */
@@ -119,6 +123,7 @@ export function describeDeploymentRow(
               ? "account-grant"
               : "account-sign-in",
     sessionFailure,
+    ...(facts.signedOut ? { signedOut: true } : {}),
     status,
     verification: facts.verification,
     ...(connection.source.kind === "account" &&

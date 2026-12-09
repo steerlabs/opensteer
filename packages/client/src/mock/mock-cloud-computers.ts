@@ -24,6 +24,8 @@ export const mockCloudComputerScenes = [
   "ready",
   "attention",
   "suspended",
+  /** Suspended because its payment failed: deleted on a date unless billing recovers. */
+  "lapsed",
   "refused",
   "signed-out",
   "unreachable",
@@ -121,9 +123,25 @@ export class MockCloudComputerAccount implements CloudComputerAccount {
             ? [view("needs_attention")]
             : scene === "suspended"
               ? [view("suspended")]
-              : scene === "waiting"
-                ? [view("waiting-for-opensteer", homeDeploymentId ?? mockCloudComputerDeploymentId)]
-                : [];
+              : scene === "lapsed"
+                ? [
+                    {
+                      id: mockCloudComputerId,
+                      egress: "assigned",
+                      status: "suspended",
+                      reason: "Your subscription needs attention.",
+                      reasonCode: "cloud-computer-billing-problem",
+                      lapseDeletesAt: "2027-01-08T00:00:00.000Z",
+                    },
+                  ]
+                : scene === "waiting"
+                  ? [
+                      view(
+                        "waiting-for-opensteer",
+                        homeDeploymentId ?? mockCloudComputerDeploymentId,
+                      ),
+                    ]
+                  : [];
   }
 
   async read(): Promise<DesktopCloudComputerReadResult> {

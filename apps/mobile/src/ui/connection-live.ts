@@ -72,7 +72,14 @@ export function shellIssue(state: ClientConnectionState, connection: ClientConne
 }
 
 export function connectionIssueKey(issue: ClientIssue): string {
-  return `${issue.code}:${issue.reason ?? ""}`;
+  const away = issue.signedOut
+    ? ":signed-out"
+    : issue.asleep === false
+      ? ":cant-reach"
+      : issue.asleep === true
+        ? ":asleep"
+        : "";
+  return `${issue.code}:${issue.reason ?? ""}${away}`;
 }
 
 /**
@@ -100,9 +107,12 @@ function showsLiveWhile(state: ClientConnectionState): boolean {
 export function notSentIssue(client: HostClient, done: string): ClientIssue | null {
   const snapshot = client.getSnapshot();
   if (canRespondToRequests(snapshot)) return null;
+  const connection = client.connection?.getSnapshot();
   return notSent(done, {
+    ...(connection?.asleep !== undefined ? { asleep: connection.asleep } : {}),
     name: snapshot.identityConfig?.deployment.name ?? null,
     network: snapshot.network,
+    signedOut: connection?.signedOut === true,
     target: "computer",
   });
 }
@@ -111,8 +121,10 @@ export function notSentIssue(client: HostClient, done: string): ClientIssue | nu
 export function notSent(
   done: string,
   state?: {
+    readonly asleep?: boolean;
     readonly name: string | null;
     readonly network: string;
+    readonly signedOut?: boolean;
     readonly target: "computer";
   },
 ): ClientIssue {
@@ -120,6 +132,8 @@ export function notSent(
     code: "not-sent",
     done,
     reason: state?.network === "offline" ? "offline" : "unreachable",
+    ...(state?.asleep !== undefined ? { asleep: state.asleep } : {}),
+    ...(state?.signedOut ? { signedOut: true } : {}),
     ...(state?.name ? { name: state.name } : {}),
     ...(state ? { target: state.target } : {}),
   };

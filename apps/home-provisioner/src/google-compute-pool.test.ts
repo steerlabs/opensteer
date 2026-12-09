@@ -88,7 +88,11 @@ describe("Google Compute pool host provider", () => {
     );
     expect(disk.name).toBe(profileDiskName);
     expect(disk.ref).toMatch(new RegExp(`^${profileDiskName}/[0-9]+$`, "u"));
-    expect(fake.disks.size).toBe(1);
+    // The Home's boot disk and the profile disk.
+    expect(fake.disks.size).toBe(2);
+    expect(await provider.listManagedPoolDisks(signal)).toEqual([
+      expect.objectContaining({ name: profileDiskName }),
+    ]);
 
     const createSpec: CreatePoolHostVm = {
       id: poolHostId,
@@ -278,6 +282,7 @@ describe("Google Compute pool host provider", () => {
       OPENSTEER_HOME_GCP_ZONE: "us-central1-a",
       OPENSTEER_HOME_GCP_NETWORK: "home-net",
       OPENSTEER_HOME_GCP_SUBNET: "home-subnet",
+      OPENSTEER_HOME_GCP_SNAPSHOT_SCHEDULE: "home-snapshots",
     };
     const withPool = loadConfig({
       ...baseEnv,
