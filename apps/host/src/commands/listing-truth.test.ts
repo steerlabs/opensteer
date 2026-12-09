@@ -207,4 +207,24 @@ describe("the listing tells the truth about dispatch (ruling 2)", () => {
     expect(waiting).toEqual([]);
     expect({ waiting: waiting.length, byRule: byRule.length }).toMatchSnapshot();
   });
+
+  it("marks plugins.publish and plugins.connection.set as agent-runnable, not ask in person", () => {
+    for (const type of ["plugins.publish", "plugins.connection.set"] as const) {
+      expect(commandMark(type, { scope: null, mode: "full-access" }).answer).toBe("now or ask");
+      expect(commandMark(type, { scope: "everything", mode: "full-access" }).answer).toBe(
+        "now or ask",
+      );
+      expect(commandMark(type, { scope: "selected", mode: "full-access" }).answer).toBe(
+        "now or ask",
+      );
+      expect(commandMark(type, { scope: "everything", mode: "auto" }).answer).toBe("ask");
+    }
+    // Rows whose presence stops agents still read as "ask in person".
+    expect(
+      commandMark("connection.update", { scope: "everything", mode: "full-access" }).answer,
+    ).toBe("ask in person");
+    expect(
+      commandMark("plugins.access.set", { scope: "everything", mode: "full-access" }).answer,
+    ).toBe("ask in person");
+  });
 });

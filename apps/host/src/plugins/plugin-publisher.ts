@@ -29,6 +29,7 @@ import type { Kysely, Transaction } from "kysely";
 import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
+import { presenceRequired, type PresenceWidensCheck } from "../commands/presence.js";
 import type { DefaultPlugin } from "./default-plugins.js";
 import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
 import type { PagesPart } from "./parts/pages-part.js";
@@ -61,6 +62,8 @@ export interface PublisherContext {
    * admitted agent's own standing (a Run's tool grant, a program's binding).
    */
   readonly readmit?: PluginAdmission;
+  /** The person's presence check when creating or widening a plugin's connection. */
+  readonly widens?: PresenceWidensCheck | undefined;
   readonly signal?: AbortSignal;
 }
 
@@ -157,7 +160,7 @@ export class PluginPublisher {
     const key = publishKey(context, command);
     // Agent home's files are read for a sandbox or pages part; a server admits its own placement.
     const admit = this.#admission(context, command, Boolean(sandbox || pages));
-    const { execution, binding, reservation } = await beforeEffect(
+    const { execution, binding, presenceConfirmed, reservation } = await beforeEffect(
       (async () => {
         const execution = await admit(this.#options.database);
         if (!sandbox && !home && command.pluginId)
@@ -174,6 +177,15 @@ export class PluginPublisher {
           subject: subjectOf(context),
           connection: command.connection,
         });
+        // An agent publisher delegates within its own grant and never needs presence; a person
+        // creating or widening a sandbox plugin's connection confirms before the build starts,
+        // and the engine rechecks under the binding's row lock at commit.
+        let presenceConfirmed = context.authority !== undefined;
+        if ((sandbox || home) && binding?.connection && !presenceConfirmed && binding.widens) {
+          if (!context.widens) throw presenceRequired();
+          await context.widens();
+          presenceConfirmed = true;
+        }
         const reservation = await this.#plugins.reserve({
           ownerId: owner,
           ...(command.pluginId ? { pluginId: command.pluginId } : {}),
@@ -188,7 +200,7 @@ export class PluginPublisher {
             binding?.originConnectionId ?? execution.agentConnection?.agentConnectionId ?? null,
           admit: async (tx) => void (await admit(tx)),
         });
-        return { execution, binding, reservation };
+        return { execution, binding, presenceConfirmed, reservation };
       })(),
     );
     context.authority?.registerReceipt?.(
@@ -242,6 +254,7 @@ export class PluginPublisher {
                 originConnectionId: binding.originConnectionId,
                 subject: subjectOf(context),
                 connection: binding.connection,
+                presenceConfirmed,
               },
             }
           : {}),
@@ -266,6 +279,9 @@ export class PluginPublisher {
         receipt = await commitPersonalMutation(this.#options.database, (tx) =>
           this.#plugins.commitVersion(tx, {
             ...commit,
+            ...(commit.binding && context.widens
+              ? { binding: { ...commit.binding, widens: context.widens } }
+              : {}),
             sandbox: null,
             pageSource,
             admit: async (inner) => void (await admit(inner)),

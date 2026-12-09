@@ -226,8 +226,21 @@ export interface CommandRow<K extends CommandType = CommandType> {
    * connection, or approving an app or "Allow any app" on a device (what widens is defined once,
    * in `agent-grants.ts` and `machineAccessWidens`). A change that only narrows never asks.
    * An agent's call is put to the person all the same, and approving it needs presence.
+   * `person-if-the-change-needs-it`: like `if-the-change-needs-it` when the person acts or
+   * approves a non-null `connection`, but does not turn an agent's `now` into an ask, because
+   * admission already holds an agent's delegation to its own grant and mode (`canDelegatePlugin`).
    */
-  readonly presence?: true | "unless-own-device" | "unless-own-key" | "if-the-change-needs-it";
+  readonly presence?:
+    | true
+    | "unless-own-device"
+    | "unless-own-key"
+    | "if-the-change-needs-it"
+    | "person-if-the-change-needs-it";
+}
+
+/** Whether a command row's presence requirement turns an agent's `now` into an ask in person. */
+export function presenceStopsAgent(presence: CommandRow["presence"]): boolean {
+  return presence !== undefined && presence !== "person-if-the-change-needs-it";
 }
 
 /** The screen that performs a command, filled in for the person to review. */
@@ -1024,6 +1037,8 @@ export const commandTable: CommandTable = {
     faces: one("widen-self", { lineage: true }),
     governsKinds: ["plugin", "device"],
     governs: (c) => resource("plugin", c.pluginId),
+    // Creating or widening a plugin's connection asks the person; an agent within its grant runs now.
+    presence: "person-if-the-change-needs-it",
   },
   "plugins.connection.set": {
     family: "plugins",
@@ -1033,6 +1048,8 @@ export const commandTable: CommandTable = {
     governsKinds: ["plugin"],
     governs: (command) => resource("plugin", command.pluginId),
     effect: "database",
+    // Creating or widening the plugin's connection asks the person; narrowing, removing, or an agent within its grant never.
+    presence: "person-if-the-change-needs-it",
   },
   "plugins.install": {
     family: "plugins",

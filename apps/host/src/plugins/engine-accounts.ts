@@ -2,7 +2,7 @@ import type { ResolvedAccounts } from "apps/contracts";
 import { migrateEngineProduct, lockEngineApp, readEngineLinks } from "./engine-storage.js";
 export { migrateEngineProduct };
 import { createHash } from "node:crypto";
-import { OpensteerError, UserIdSchema, type UserId } from "@opensteer/core";
+import { OpensteerError, presenceRequiredReason, UserIdSchema, type UserId } from "@opensteer/core";
 import { admitPluginPublisher, PluginStore, type DatabaseSchema } from "@opensteer/database";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import { Context, Effect, Option, Schema } from "effect";
@@ -795,6 +795,14 @@ export function engineAccounts(options: {
                 throw new StorageError();
               await plugins.commitVersion(tx, {
                 ...commit,
+                ...(commit.binding
+                  ? {
+                      binding: {
+                        ...commit.binding,
+                        presenceConfirmed: commit.binding.presenceConfirmed === true,
+                      },
+                    }
+                  : {}),
                 // What the publisher held may have narrowed while the sandbox built.
                 admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,
@@ -832,7 +840,11 @@ export function engineAccounts(options: {
                 ? Effect.die(
                     new PluginServiceError("forbidden", error.message, "PluginAuthorityChanged"),
                   )
-                : Effect.fail(homeCommitFailed(error)),
+                : error instanceof OpensteerError && error.reason === presenceRequiredReason
+                  ? Effect.die(
+                      new PluginServiceError("forbidden", error.message, "PluginPresenceRequired"),
+                    )
+                  : Effect.fail(homeCommitFailed(error)),
           ),
         );
       }),

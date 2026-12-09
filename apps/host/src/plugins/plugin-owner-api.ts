@@ -446,6 +446,7 @@ export class PluginOwnerApi {
     command: ConnectionCommand,
     subject: AuthoritySubject,
     identity: CommandIdentity,
+    widens?: PresenceWidensCheck,
   ) {
     if (!this.#options.connections)
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
@@ -455,6 +456,7 @@ export class PluginOwnerApi {
       subject,
       connection: command.connection,
       identity,
+      ...(widens ? { widens } : {}),
     });
     this.#options.changed(userId);
     return { type: command.type } as const;
@@ -518,7 +520,10 @@ export class PluginOwnerApi {
       );
     switch (command.type) {
       case "plugins.publish": {
-        const published = await publisher.publish(context, command);
+        const published = await publisher.publish(
+          widens ? { ...context, widens } : context,
+          command,
+        );
         const { pagePublished } = this.#options;
         // Counting is never part of the publication: a failed read only goes uncounted.
         if (pagePublished)
@@ -541,6 +546,7 @@ export class PluginOwnerApi {
             authoritySource: { kind: "person" },
             ...(proposal?.readmit ? { admit: proposal.readmit } : {}),
           },
+          widens,
         );
       case "plugins.install": {
         const result = await publisher.install(context, command).catch(hostError);

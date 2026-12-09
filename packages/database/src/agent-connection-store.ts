@@ -20,6 +20,7 @@ import {
   everythingAgentGrant,
   isAgentGrantCoveringResource,
   minThreadAccessMode,
+  presenceRequiredReason,
   threadAccessModeAtMost,
   type AgentGrant,
   type AgentGrantCoveringResource,
@@ -145,6 +146,32 @@ export interface PluginBindingRequest {
     | { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] }
     | null
     | undefined;
+  /**
+   * Called under the binding's row lock, against what is stored, when creating or widening a
+   * plugin's connection (`!previous` or `agentConnectionWidened`). Narrowing, removing, and an
+   * unchanged rebind never call it.
+   */
+  readonly widens?: ((tx: Kysely<DatabaseSchema>) => Promise<void>) | undefined;
+  /**
+   * Cross-process confirmation for sandbox commits: true when the person confirmed presence for
+   * this command (or an agent is delegating within its own grant); when false and `widens` is
+   * absent, creating or widening under the lock is refused with `presence-required`.
+   */
+  readonly presenceConfirmed?: boolean | undefined;
+}
+
+async function pluginBindingWidened(
+  db: Kysely<DatabaseSchema>,
+  userId: UserId,
+  previous: Pick<Selectable<AgentConnectionTable>, "grant" | "accessMode"> | undefined,
+  next: { readonly grant: AgentGrant; readonly accessMode: AgentConnection["accessMode"] },
+): Promise<boolean> {
+  if (!previous) return true;
+  const [held, candidate] = await connectionGrantsAsHeld(db, userId, [previous.grant, next.grant]);
+  return agentConnectionWidened(
+    { grant: held!, accessMode: previous.accessMode },
+    { grant: candidate!, accessMode: next.accessMode },
+  );
 }
 
 function pluginBindingRecord(database: Kysely<DatabaseSchema>, owner: UserId, pluginId: string) {
@@ -207,12 +234,34 @@ export class AgentConnectionStore {
       plugin.originConnectionId !== originConnectionId
     )
       throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-    if (!input.connection) return { originConnectionId, connection: input.connection };
+    if (!input.connection)
+      return { originConnectionId, connection: input.connection, widens: false };
     const grant = AgentGrantSchema.parse(input.connection.grant);
     assertConnectionMode("agent", input.connection.accessMode);
     assertPluginDelegation(execution, grant, input.connection.accessMode);
     await assertGrantable(this.database, input.userId, grant);
-    return { originConnectionId, connection: { grant, accessMode: input.connection.accessMode } };
+    const current =
+      plugin?.activeVersion != null
+        ? await this.database
+            .selectFrom("agentConnections")
+            .select(["grant", "accessMode"])
+            .where("userId", "=", input.userId)
+            .where("pluginId", "=", plugin.id)
+            .where("pluginVersion", "=", plugin.activeVersion)
+            .where("pluginActivationGeneration", "=", plugin.activationGeneration)
+            .where("revokedAt", "is", null)
+            .where(activePluginBinding())
+            .executeTakeFirst()
+        : undefined;
+    const widens = await pluginBindingWidened(this.database, input.userId, current, {
+      grant,
+      accessMode: input.connection.accessMode,
+    });
+    return {
+      originConnectionId,
+      connection: { grant, accessMode: input.connection.accessMode },
+      widens,
+    };
   }
 
   async bindPlugin(input: {
@@ -222,6 +271,7 @@ export class AgentConnectionStore {
     readonly subject: AuthoritySubject;
     readonly connection: Exclude<PluginBindingRequest["connection"], undefined>;
     readonly identity?: CommandIdentity;
+    readonly widens?: PluginBindingRequest["widens"];
   }): Promise<void> {
     await commitPersonalMutation(this.database, (tx) =>
       administrationCommand(tx, input.identity, async () => {
@@ -333,6 +383,25 @@ export class AgentConnectionStore {
         }
         assertConnectionMode("agent", accessMode);
         assertPluginDelegation(execution, grant, accessMode);
+      }
+      if (!inherit) {
+        const livePrevious =
+          previous &&
+          (!previous.parentConnectionId ||
+            parents.some(
+              (row) => row.id === previous.parentConnectionId && connectionActive(row, now),
+            ))
+            ? previous
+            : undefined;
+        if (await pluginBindingWidened(tx, input.userId, livePrevious, { grant, accessMode })) {
+          if (input.widens) await input.widens(tx);
+          else if (input.presenceConfirmed === false)
+            throw new OpensteerError({
+              code: "forbidden",
+              reason: presenceRequiredReason,
+              message: "Confirm it’s you to continue.",
+            });
+        }
       }
       const current = existing.find(
         (row) =>

@@ -36,7 +36,12 @@ import {
   retiredToolNames,
   type HostApiCommand,
 } from "@opensteer/protocol";
-import { commandTable, type CommandRow, type CommandType } from "@opensteer/protocol/command-table";
+import {
+  commandTable,
+  presenceStopsAgent,
+  type CommandRow,
+  type CommandType,
+} from "@opensteer/protocol/command-table";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { sql } from "kysely";
 import { expect, vi } from "vitest";
@@ -176,7 +181,10 @@ describeStore("the door with the Home's own admission", (it) => {
               code: "not_found",
               message: "That item is unavailable.",
             });
-          else if (answer === "now" && (commandTable[type] as CommandRow).presence === undefined)
+          else if (
+            answer === "now" &&
+            !presenceStopsAgent((commandTable[type] as CommandRow).presence)
+          )
             // Run at once, by a handler written for agents: here there is none, and the door never
             // falls back to the person's.
             await expect(outcome, `${agent.key} ${type}`).rejects.toMatchObject({

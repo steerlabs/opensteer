@@ -6,6 +6,7 @@ import {
   PluginAccountConsentSchema,
 } from "@opensteer/core";
 import type {
+  PluginBindingRequest,
   PluginCommitInput,
   PluginPageSource,
   PluginPublisherStanding,
@@ -284,8 +285,11 @@ export interface SandboxFiles {
  */
 export type SandboxCommit = Omit<
   PluginCommitInput,
-  "sandbox" | "pageSource" | "admit" | "identity"
-> & { readonly pageSource?: PluginPageSource };
+  "sandbox" | "pageSource" | "admit" | "identity" | "binding"
+> & {
+  readonly binding?: Omit<PluginBindingRequest, "userId" | "pluginId" | "widens">;
+  readonly pageSource?: PluginPageSource;
+};
 export const SandboxPublicationSchema = z.strictObject({
   commit: z.custom<SandboxCommit>(isRecord),
   publisher: z.custom<PluginPublisherStanding>(isRecord),

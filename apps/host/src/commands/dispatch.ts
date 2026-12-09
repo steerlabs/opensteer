@@ -37,6 +37,7 @@ import {
   commandAgentOutput,
   commandRow,
   commandTable,
+  presenceStopsAgent,
   type CommandAnsweredAsk,
   type CommandRow,
   type CommandType,
@@ -346,8 +347,8 @@ async function dispatchAdmittedAgentCommand(
 ): Promise<AgentCommandOutcome> {
   const admission = await door.admit(actor, command, holder);
   if (admission.answer === "not_found") throw notFound();
-  // An agent never proves the person present: such a command is always the person's to approve.
-  const runsNow = admission.answer === "now" && row.presence === undefined;
+  // An agent never proves the person present: a row whose presence stops agents waits for the person.
+  const runsNow = admission.answer === "now" && !presenceStopsAgent(row.presence);
   assertNoSecretPaths(row, command, runsNow);
   door.signal?.throwIfAborted();
   if (runsNow) {
@@ -429,7 +430,7 @@ async function dispatchAdmittedAgentCommand(
     status: "ask",
     // A `now` that needs the person present waits for the person too.
     reason:
-      admission.answer === "now" && row.presence !== undefined
+      admission.answer === "now" && presenceStopsAgent(row.presence)
         ? "presence"
         : (admission.reason ?? "mode"),
     ...(answers ? { answers } : {}),
@@ -479,7 +480,18 @@ export async function requirePresence(
   if (!Object.hasOwn(commandTable, command.type)) return;
   const row = commandRow(command.type) as CommandRow;
   if (row.presence === undefined) return;
-  if (row.presence === "if-the-change-needs-it" && !approving) return;
+  if (
+    (row.presence === "if-the-change-needs-it" ||
+      row.presence === "person-if-the-change-needs-it") &&
+    !approving
+  )
+    return;
+  if (
+    row.presence === "person-if-the-change-needs-it" &&
+    approving &&
+    (!("connection" in command) || command.connection == null)
+  )
+    return;
   if (!door.presence) throw presenceRequired();
   await door.presence.require({
     session: actor.session,

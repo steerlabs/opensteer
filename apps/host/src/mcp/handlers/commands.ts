@@ -38,6 +38,7 @@ import {
   commandFamilies,
   commandRow,
   commandTable,
+  presenceStopsAgent,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
@@ -837,7 +838,7 @@ export function commandMark(
     }
   });
   // The one door puts every such command to the person, whose approval proves them present.
-  if (row.presence !== undefined && answers.size > 0) return { answer: "ask in person" };
+  if (presenceStopsAgent(row.presence) && answers.size > 0) return { answer: "ask in person" };
   return { answer: answers.size === 2 ? "now or ask" : answers.has("now") ? "now" : "ask" };
 }
 

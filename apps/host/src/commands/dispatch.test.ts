@@ -14,6 +14,7 @@ import {
   commandFace,
   commandRow,
   commandTable,
+  presenceStopsAgent,
   type CommandRow,
   type CommandType,
 } from "@opensteer/protocol/command-table";
@@ -186,7 +187,11 @@ describe("dispatchCommand", () => {
         context,
       );
       // A row whose handler decides, in its own transaction, asks nothing at the door.
-      if (row.presence === undefined || row.presence === "if-the-change-needs-it") {
+      if (
+        row.presence === undefined ||
+        row.presence === "if-the-change-needs-it" ||
+        row.presence === "person-if-the-change-needs-it"
+      ) {
         await outcome;
         expect(calls).toEqual([type]);
         continue;
@@ -246,9 +251,29 @@ describe("dispatchCommand", () => {
     expect(presenceAsked).toEqual([]);
     await requirePresence(door, personActor(context), sample("session.revoke"), context, true);
     expect(presenceAsked.map((action) => action.name)).toEqual(["session.revoke"]);
+    // Approving a `person-if-the-change-needs-it` proposal asks only when it carries a non-null connection.
+    const binding = { grant: { scope: "everything" as const }, accessMode: "full-access" as const };
+    for (const command of [
+      { ...sample("plugins.publish"), connection: undefined } as HostApiCommand,
+      { ...sample("plugins.publish"), connection: null } as HostApiCommand,
+      { ...sample("plugins.connection.set"), connection: null } as HostApiCommand,
+    ]) {
+      presenceAsked.length = 0;
+      await requirePresence(door, personActor(context), command, context, true);
+      expect(presenceAsked).toEqual([]);
+    }
+    for (const command of [
+      { ...sample("plugins.publish"), connection: binding } as HostApiCommand,
+      { ...sample("plugins.connection.set"), connection: binding } as HostApiCommand,
+    ]) {
+      presenceAsked.length = 0;
+      await requirePresence(door, personActor(context), command, context, true);
+      expect(presenceAsked.map((action) => action.name)).toEqual([command.type]);
+    }
   });
 
-  it("never runs a command that needs the person present for an agent: it is the person's to approve", async () => {
+  it("never runs a command whose presence stops agents; only person-if-the-change-needs-it runs now for an admitted agent", async () => {
+    const personOnlyPresence: CommandType[] = [];
     for (const type of types) {
       const row = commandRow(type) as CommandRow;
       if (row.presence === undefined) continue;
@@ -262,10 +287,17 @@ describe("dispatchCommand", () => {
       const outcome = await dispatchCommand(run("full-access"), sample(type), door).catch(
         (error: unknown) => error,
       );
-      expect(calls).toEqual([]);
-      if (!(outcome instanceof Error))
-        expect(outcome).toMatchObject({ status: "ask", reason: "presence" });
+      if (presenceStopsAgent(row.presence)) {
+        expect(calls, type).toEqual([]);
+        if (!(outcome instanceof Error))
+          expect(outcome, type).toMatchObject({ status: "ask", reason: "presence" });
+      } else {
+        personOnlyPresence.push(type);
+        expect(calls, type).toEqual([type]);
+        expect(outcome, type).toMatchObject({ status: "done" });
+      }
     }
+    expect(personOnlyPresence.sort()).toEqual(["plugins.connection.set", "plugins.publish"]);
   });
 
   it("runs the person's command in the handler registered for its type, once", async () => {
@@ -357,7 +389,10 @@ describe("dispatchCommand", () => {
               code: "not_found",
               message: "That item is unavailable.",
             });
-          else if (answer === "now" && (commandTable[type] as CommandRow).presence === undefined)
+          else if (
+            answer === "now" &&
+            !presenceStopsAgent((commandTable[type] as CommandRow).presence)
+          )
             // Every type the rule runs has an agents' handler (`listing-truth.test.ts`); a
             // handler written for the person is never given the command: the door stops instead.
             await expect(outcome, type).rejects.toMatchObject({

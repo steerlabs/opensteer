@@ -13,9 +13,9 @@ const allowed: Readonly<Record<string, { readonly count: number; readonly reason
     reason: "The one statement itself (readConnectionStanding).",
   },
   "packages/database/src/agent-connection-store.ts": {
-    count: 6,
+    count: 7,
     reason:
-      "The owner's list, the row an edit rewrites, token creation replay, and the row used to authenticate a token. Plugin publication copies a prior binding's stored grant and compares the locked previous rows for version handover. It admits the publisher through the standing read before writing.",
+      "The owner's list, the row an edit rewrites, token creation replay, and the row used to authenticate a token. Plugin publication reads the active binding to pre-check presence widening before a sandbox build, copies a prior binding's stored grant, and compares the locked previous rows for version handover. It admits the publisher through the standing read before writing.",
   },
   "packages/database/src/device-driver-store.ts": {
     count: 2,

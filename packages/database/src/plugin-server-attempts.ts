@@ -61,13 +61,13 @@ export async function admitPluginPublisher(
   const execution = standing.command
     ? await admitPluginServerCommand(db, ownerUserId, standing.subject, standing.command)
     : await admitExecution(db, { ownerUserId, subject: standing.subject });
-  if (
-    standing.homeSource &&
-    (await admitPluginHomeSource(db, execution, activity)).answer !== "now"
-  )
-    throw raisedBeforeEffect(
-      new OpensteerError({ code: "not_found", message: commandNotFoundMessage }),
-    );
+  if (standing.homeSource) {
+    const source = await admitPluginHomeSource(db, execution, activity);
+    if (standing.command ? source.answer !== "now" : source.answer === "not_found")
+      throw raisedBeforeEffect(
+        new OpensteerError({ code: "not_found", message: commandNotFoundMessage }),
+      );
+  }
   return execution;
 }
 
