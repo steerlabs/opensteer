@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "@fastify/websocket";
 import { OpensteerError } from "@opensteer/core";
+import { apiVersionHeaders, negotiatedHostApiVersion } from "@opensteer/deployment-authority";
 import { PersonalSyncSocket, type RealtimeHub } from "@opensteer/orchestration";
 import {
   personalClientFrameMaxBytes,
   personalSocketBudget,
   ScopedClientMessageSchema,
-  scopedPersonalApiVersion,
 } from "@opensteer/protocol/personal-sync";
 import { unsupportedVersionCloseCode, type HostToClientMessage } from "@opensteer/protocol";
 import { z } from "zod";
@@ -209,7 +209,8 @@ export function attachPersonalSocket(options: {
       const parsed = ScopedClientMessageSchema.safeParse(payload);
       if (!parsed.success) {
         const version = attachVersion.safeParse(payload);
-        if (version.success && version.data.apiVersion !== scopedPersonalApiVersion) {
+        const stated = version.success ? version.data.apiVersion : undefined;
+        if (stated !== undefined && negotiatedHostApiVersion(apiVersionHeaders(stated)) === null) {
           socket.close(unsupportedVersionCloseCode, "Update Opensteer to connect to this Host.");
           return;
         }
