@@ -12,7 +12,7 @@ import {
 } from "@opensteer/deployment-authority";
 import { uiBuildStampPath } from "@opensteer/protocol";
 import { sql } from "kysely";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
 import { UiBuildService } from "./ui-build-service.js";
@@ -167,6 +167,55 @@ function update(host: PersonalRuntime) {
     platform: "web",
     idempotencyKey: randomUUID(),
   });
+}
+
+/** A connected agent with the whole Home. */
+async function agentOf(host: PersonalRuntime) {
+  return connectAgent(
+    { origin: host.hostOrigin, ownerId: await ownerOf(host), store: host.host.store },
+    { scope: "everything" },
+  );
+}
+
+/** The person's Disconnect of one connection. */
+async function disconnect(host: PersonalRuntime, connectionId: string) {
+  return unwrapRpcResult(
+    await host.api["commands.dispatch"]({
+      type: "connection.revoke",
+      connectionId,
+      idempotencyKey: randomUUID(),
+    }),
+  );
+}
+
+/** The task publishes a folder of Agent home through the command door. */
+function publishFromTask(host: PersonalRuntime, taskId: ThreadId, path: string) {
+  return say(
+    host,
+    taskId,
+    toolCall("opensteer_command", { command: { type: "ui.publish", platform: "web", path } }),
+  );
+}
+
+/** A connected agent's interface, published through the door; the agent is closed after. */
+async function publishAs(
+  host: PersonalRuntime,
+  home: string,
+  folder: string,
+  text: string,
+  release: UiRelease,
+) {
+  await writeWeb(home, folder, text, release);
+  const agent = await agentOf(host);
+  try {
+    const result = await agent.call("opensteer_command", {
+      command: { type: "ui.publish", platform: "web", path: folder },
+    });
+    expect(result.structuredContent, JSON.stringify(result)).toMatchObject({ status: "done" });
+  } finally {
+    await agent.close();
+  }
+  return agent;
 }
 
 function activeBuild(host: PersonalRuntime) {
@@ -520,143 +569,124 @@ it("starts the same update task from Settings and through the command door", asy
   );
 });
 
-it("keeps every connection behind the replaced build, so each Disconnect still reverts it", async () => {
-  const release = shipped();
-  await withHome(
-    async (host, home) => {
-      const ownerId = await ownerOf(host);
-      const agentOf = () =>
-        connectAgent(
-          { origin: host.hostOrigin, ownerId, store: host.host.store },
-          { scope: "everything" },
-        );
-      const disconnect = async (connectionId: string) =>
-        unwrapRpcResult(
-          await host.api["commands.dispatch"]({
-            type: "connection.revoke",
-            connectionId,
-            idempotencyKey: randomUUID(),
-          }),
-        );
-      const publishFromTask = (taskId: ThreadId, path: string) =>
-        say(
-          host,
-          taskId,
-          toolCall("opensteer_command", {
-            command: { type: "ui.publish", platform: "web", path },
-          }),
-        );
-      /** A connected agent's interface, published through the door. */
-      const publishAs = async (folder: string, text: string) => {
-        await writeWeb(home, folder, text, release);
-        const agent = await agentOf();
+describe("keeps every connection behind the replaced build, so each Disconnect still reverts it", () => {
+  it("keeps the agent whose interface a big update's task rebuilds behind the new build", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        const agent = await publishAs(host, home, "theirs", "Theirs", release);
+        const theirs = (await uiState(host)).web.active!;
+        expect(theirs.author).toMatchObject({ kind: "connection" });
+
+        // A big update starts the person's task, which rebuilds and publishes it.
+        release.interfaceEpoch += 1;
+        await host.restartHost();
+        const taskId = await startedTask(host, {
+          kind: "epoch",
+          epoch: release.interfaceEpoch,
+        });
+        expect((await firstTurn(host, taskId)).turn.status).toBe("completed");
+        await writeWeb(home, "updated", "Theirs, updated", release);
+        const published = await publishFromTask(host, taskId, "updated");
+        expect(published.status).toBe("completed");
+        expect(published.assistantText).not.toContain("failed");
+        const updated = await activeBuild(host);
+        expect(updated?.buildId).not.toBe(theirs.buildId);
+        // It is still that agent's interface, not the person's.
+        expect(updated).toMatchObject({
+          publisherConnectionId: null,
+          activatorConnectionId: null,
+          carriedConnectionIds: [agent.id],
+        });
+        expect(await (await page(host)).text()).toContain("Theirs, updated");
+        expect((await uiState(host)).web.active).toMatchObject({
+          buildId: updated!.buildId,
+          compatible: true,
+          behind: false,
+        });
+
+        // So that agent's Disconnect puts the standard interface back.
+        await disconnect(host, agent.id);
+        expect((await uiState(host)).web.active).toBeNull();
+        expect(await (await page(host)).text()).toContain("Standard Opensteer");
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
+
+  it("keeps the agent that made the person's interface active behind each build, not the one that asked", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        // The person's own interface, which an agent made active: that agent stands behind each
+        // build the update publishes, the second too. An agent that only asks for the update does
+        // not: the update is the Home's work.
+        await writeWeb(home, "again", "Again", release);
+        const again = await publish(host, "again", false);
+        const activator = await agentOf(host);
+        const asker = await agentOf(host);
+        let asked: ThreadId;
         try {
-          const result = await agent.call("opensteer_command", {
-            command: { type: "ui.publish", platform: "web", path: folder },
+          const activated = await activator.call("opensteer_command", {
+            command: { type: "ui.activate", platform: "web", buildId: again.buildId },
+          });
+          expect(activated.structuredContent, JSON.stringify(activated)).toMatchObject({
+            status: "done",
+          });
+          const result = await asker.call("opensteer_command", {
+            command: { type: "ui.update", platform: "web" },
           });
           expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
             status: "done",
           });
+          asked = (result.structuredContent as { result: { taskId: ThreadId } }).result.taskId;
         } finally {
-          await agent.close();
+          await activator.close();
+          await asker.close();
         }
-        return agent;
-      };
+        expect((await firstTurn(host, asked)).turn.status).toBe("completed");
+        for (const folder of ["asked", "asked-again"]) {
+          await writeWeb(home, folder, folder, release);
+          expect((await publishFromTask(host, asked, folder)).assistantText).not.toContain(
+            "failed",
+          );
+          expect(await activeBuild(host)).toMatchObject({
+            publisherConnectionId: null,
+            activatorConnectionId: null,
+            carriedConnectionIds: [activator.id],
+          });
+        }
+        await disconnect(host, asker.id);
+        expect(await (await page(host)).text()).toContain("asked-again");
+        await disconnect(host, activator.id);
+        expect((await uiState(host)).web.active).toBeNull();
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 
-      const agent = await publishAs("theirs", "Theirs");
-      const theirs = (await uiState(host)).web.active!;
-      expect(theirs.author).toMatchObject({ kind: "connection" });
-
-      // A big update starts the person's task, which rebuilds and publishes it.
-      release.interfaceEpoch += 1;
-      await host.restartHost();
-      const taskId = await startedTask(host, {
-        kind: "epoch",
-        epoch: release.interfaceEpoch,
-      });
-      expect((await firstTurn(host, taskId)).turn.status).toBe("completed");
-      await writeWeb(home, "updated", "Theirs, updated", release);
-      const published = await publishFromTask(taskId, "updated");
-      expect(published.status).toBe("completed");
-      expect(published.assistantText).not.toContain("failed");
-      const updated = await activeBuild(host);
-      expect(updated?.buildId).not.toBe(theirs.buildId);
-      // It is still that agent's interface, not the person's.
-      expect(updated).toMatchObject({
-        publisherConnectionId: null,
-        activatorConnectionId: null,
-        carriedConnectionIds: [agent.id],
-      });
-      expect(await (await page(host)).text()).toContain("Theirs, updated");
-      expect((await uiState(host)).web.active).toMatchObject({
-        buildId: updated!.buildId,
-        compatible: true,
-        behind: false,
-      });
-
-      // So that agent's Disconnect puts the standard interface back.
-      await disconnect(agent.id);
-      expect((await uiState(host)).web.active).toBeNull();
-      expect(await (await page(host)).text()).toContain("Standard Opensteer");
-
-      // The person's own interface, which an agent made active: that agent stands behind each
-      // build the update publishes, the second too. An agent that only asks for the update does
-      // not: the update is the Home's work.
-      await writeWeb(home, "again", "Again", release);
-      const again = await publish(host, "again", false);
-      const activator = await agentOf();
-      const asker = await agentOf();
-      let asked: ThreadId;
-      try {
-        const activated = await activator.call("opensteer_command", {
-          command: { type: "ui.activate", platform: "web", buildId: again.buildId },
-        });
-        expect(activated.structuredContent, JSON.stringify(activated)).toMatchObject({
-          status: "done",
-        });
-        const result = await asker.call("opensteer_command", {
-          command: { type: "ui.update", platform: "web" },
-        });
-        expect(result.structuredContent, JSON.stringify(result)).toMatchObject({
-          status: "done",
-        });
-        asked = (result.structuredContent as { result: { taskId: ThreadId } }).result.taskId;
-      } finally {
-        await activator.close();
-        await asker.close();
-      }
-      expect((await firstTurn(host, asked)).turn.status).toBe("completed");
-      for (const folder of ["asked", "asked-again"]) {
-        await writeWeb(home, folder, folder, release);
-        expect((await publishFromTask(asked, folder)).assistantText).not.toContain("failed");
-        expect(await activeBuild(host)).toMatchObject({
-          publisherConnectionId: null,
-          activatorConnectionId: null,
-          carriedConnectionIds: [activator.id],
-        });
-      }
-      await disconnect(asker.id);
-      expect(await (await page(host)).text()).toContain("asked-again");
-      await disconnect(activator.id);
-      expect((await uiState(host)).web.active).toBeNull();
-
-      // An update of an interface whose agent was disconnected publishes nothing.
-      const third = await publishAs("third", "Third");
-      const started = unwrapRpcResult(await update(host));
-      if (started.type !== "ui.update") throw new Error("Expected an update receipt");
-      expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
-      const before = (await uiState(host)).web;
-      await disconnect(third.id);
-      const refused = await publishFromTask(started.taskId, "updated");
-      expect(refused.assistantText).toContain("disconnected");
-      const after = (await uiState(host)).web;
-      expect(after.active).toBeNull();
-      expect(after.builds.map((build) => build.buildId)).toEqual(
-        before.builds.map((build) => build.buildId),
-      );
-    },
-    { uiRelease: release, engineArguments: engine },
-  );
+  it("publishes nothing for an update of an interface whose agent was disconnected", async () => {
+    const release = shipped();
+    await withHome(
+      async (host, home) => {
+        const third = await publishAs(host, home, "third", "Third", release);
+        const started = unwrapRpcResult(await update(host));
+        if (started.type !== "ui.update") throw new Error("Expected an update receipt");
+        expect((await firstTurn(host, started.taskId)).turn.status).toBe("completed");
+        const before = (await uiState(host)).web;
+        await disconnect(host, third.id);
+        await writeWeb(home, "updated", "Third, updated", release);
+        const refused = await publishFromTask(host, started.taskId, "updated");
+        expect(refused.assistantText).toContain("disconnected");
+        const after = (await uiState(host)).web;
+        expect(after.active).toBeNull();
+        expect(after.builds.map((build) => build.buildId)).toEqual(
+          before.builds.map((build) => build.buildId),
+        );
+      },
+      { uiRelease: release, engineArguments: engine },
+    );
+  });
 });
 
 it("leaves the person on the interface they had when an update fails", async () => {
