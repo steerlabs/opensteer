@@ -65,7 +65,6 @@ import { connectionState, liveMcpParent } from "./connection-liveness.js";
 import { integrationConnectionGrantTarget } from "./agent-grant-targets.js";
 import { withDatabaseTransaction } from "./connection.js";
 import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-computer-store.js";
-import { executionDate } from "./personal-transaction.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 import { cancelledAssignmentLineage } from "./work-predicates.js";
@@ -1017,7 +1016,6 @@ async function bindingFacts(
   const task = ["threads.createdBy", "threads.accessMode as taskMode"] as const;
   if (bindingId.startsWith("run:")) {
     const runId = RunIdSchema.parse(bindingId.slice(4));
-    const now = executionDate(database);
     const row = await database
       .selectFrom("runs")
       .innerJoin("threads", "threads.id", "runs.threadId")
@@ -1030,6 +1028,9 @@ async function bindingFacts(
         "runs.admittedGrantRevision",
         "runs.admittedAccessMode",
         "threads.originConnectionId",
+        // Standing is what the person or the Home has decided, read from rows: nothing here
+        // compares a clock. A lease that ran out is the Runner being late, which the entry check
+        // answers for the caller and recovery answers for the Run; it takes no authority away.
         sql<boolean>`(
           runs.status in ('queued', 'starting', 'running', 'waiting')
           and runs.finish_intent is null
@@ -1061,7 +1062,6 @@ async function bindingFacts(
                   and ps.binding_generation = runs.binding_generation
                   and ps.harness_instance_id = runs.harness_instance_id
                   and ps.status not in ('stopped', 'broken')
-                  and ps.lease_expires_at > ${now}
                   and r.revoked_at is null
               )
             )
