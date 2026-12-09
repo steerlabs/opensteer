@@ -1,9 +1,14 @@
-import { onNextNativeBrowserPlacement, useNativeBrowserLayer } from "../native-browser-overlays.js";
+import {
+  onNextNativeBrowserPlacement,
+  useNativeBrowserLayer,
+  useNativeBrowserOverlay,
+} from "../native-browser-overlays.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   createContext,
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -13,6 +18,7 @@ import {
   PaneResizeHandle,
   usePersistedPaneSize,
   type PaneSizeRange,
+  type SeamBeside,
 } from "../pane-resize-handle.js";
 import { useVisualViewportKeyboardInset } from "../visual-viewport-keyboard.js";
 import { useWorkspace } from "./workspace-context.js";
@@ -27,8 +33,13 @@ export const BesideSlot = createContext<HTMLElement | null>(null);
 
 const dockWidthKey = "opensteer.dock-width";
 const dockWidthRange: PaneSizeRange = { defaultValue: 400, max: 560, min: 340, step: 20 };
-/** The sheet in the middle keeps at least this much beside the dock: a wide remembered dock gives way. */
+/**
+ * The sheet in the middle keeps at least this much beside the dock: a wide remembered dock gives
+ * way, and the dock's seam pulled far past it puts the sheet away.
+ */
 const sheetFloor = 240;
+/** The conversation opening out across the room a put-away place leaves. */
+const openOut = { duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" } as const;
 
 /**
  * Talk is the conversation alone, in a column; Work puts a place in the
@@ -37,7 +48,9 @@ const sheetFloor = 240;
  * or out and the middle grows or shrinks to the room left, as a browser's
  * side panel does. The conversation is always the same element in the same
  * slot, so its draft, chip, scroll and focus survive every change of layout,
- * and only the person's choices change what shows.
+ * and only the person's choices change what shows. Its seam puts either side
+ * away: the conversation pulled far under its least, the place pulled far under
+ * its floor, when the conversation opens out across the room it leaves.
  */
 export function WorkspaceLayout({
   children,
@@ -46,7 +59,7 @@ export function WorkspaceLayout({
   readonly children: ReactNode;
   readonly middle: ReactNode;
 }) {
-  const { dock, layout, phone, work } = useWorkspace();
+  const { dock, layout, nav, phone, work } = useWorkspace();
   const layoutRef = useRef<HTMLDivElement | null>(null);
   const middleRef = useRef<HTMLDivElement | null>(null);
   const conversationRef = useRef<HTMLElement | null>(null);
@@ -64,27 +77,52 @@ export function WorkspaceLayout({
   const [dockPreference, commitDockPreference] = usePersistedPaneSize(dockWidthKey, dockWidthRange);
   const keyboardInset = useVisualViewportKeyboardInset();
 
+  /** The dock's width that leaves the middle at its floor, as the layout stands. */
+  const roomBeside = useCallback(() => {
+    const element = layoutRef.current;
+    if (!element) return Number.POSITIVE_INFINITY;
+    const width = Math.round(element.getBoundingClientRect().width);
+    // The sheet's gutters are the middle's own (workspace.css), read rather than repeated here.
+    const middle = middleRef.current ? getComputedStyle(middleRef.current) : null;
+    const gutters =
+      (parseFloat(middle?.paddingLeft ?? "") || 0) + (parseFloat(middle?.paddingRight ?? "") || 0);
+    return width - sheetFloor - gutters;
+  }, []);
+
   useLayoutEffect(() => {
     const element = layoutRef.current;
     if (!element) return;
-    const measure = () => {
-      const width = Math.round(element.getBoundingClientRect().width);
-      // The sheet's gutters are the middle's own (workspace.css), read rather than repeated here.
-      const middle = middleRef.current ? getComputedStyle(middleRef.current) : null;
-      const gutters =
-        (parseFloat(middle?.paddingLeft ?? "") || 0) +
-        (parseFloat(middle?.paddingRight ?? "") || 0);
-      setDockMax(
-        Math.max(dockWidthRange.min, Math.min(dockWidthRange.max, width - sheetFloor - gutters)),
-      );
-    };
+    const measure = () =>
+      setDockMax(Math.max(dockWidthRange.min, Math.min(dockWidthRange.max, roomBeside())));
     const stopResize = observeResize([element], measure);
     measure();
     return stopResize;
-  }, []);
+  }, [roomBeside]);
 
   const docked = work && !phone;
   const dockWidth = Math.min(dockPreference, dockMax);
+  // The dock's width as it shows now, which leads `dockWidth` while its seam is held.
+  const shownDock = useRef(dockWidth);
+  const showDock = useCallback((width: number) => {
+    shownDock.current = width;
+    layoutRef.current?.style.setProperty("--dock-width", `${width}px`);
+  }, []);
+
+  // Letting the seam go now would put the place away. Held until the layout no longer docks, so
+  // the place stays veiled, and the page above it, until it is gone.
+  const [yielding, setYielding] = useState(false);
+  if (yielding && !docked) setYielding(false);
+  // A desktop page stands above the app: the app comes forward for the veil to cover it.
+  const lifted = useNativeBrowserOverlay(yielding && docked);
+  const placeSeam = useMemo<SeamBeside>(
+    () => ({
+      hint: "Release to hide computer",
+      most: roomBeside,
+      onHide: nav.hideComputer,
+      onReach: setYielding,
+    }),
+    [nav.hideComputer, roomBeside],
+  );
   const conversationHidden = docked && !dock.open;
   const [slotOpen, setSlotOpen] = useState(dock.open);
   const [entering, setEntering] = useState(false);
@@ -156,11 +194,36 @@ export function WorkspaceLayout({
     };
   }, [dock.open, docked, layout, nativeLayer.live]);
   useLayoutEffect(() => () => layout.set("settled"), [layout]);
-  // Open, the conversation stands at the width kept, even when a drag put it away squeezed and it
-  // comes back before its slot closed.
+  // Open, the conversation stands at the width kept, even when a drag put either side away with the
+  // seam held past it, and it comes back before its slot closed or beside a place again.
   useLayoutEffect(() => {
-    if (dock.open) layoutRef.current?.style.setProperty("--dock-width", `${dockWidth}px`);
-  }, [dock.open, dockWidth]);
+    if (docked && dock.open) showDock(dockWidth);
+  }, [dock.open, dockWidth, docked, showDock]);
+  // Left alone when the place is put away, the conversation opens out from where it stood across
+  // the room the place leaves: its sheet is uncovered from the seam leftward, its contents already
+  // where they rest, so nothing inside it moves or scales.
+  const besidePlace = docked && dock.open;
+  const wasBesidePlace = useRef(besidePlace);
+  useLayoutEffect(() => {
+    const was = wasBesidePlace.current;
+    wasBesidePlace.current = besidePlace;
+    const conversation = conversationRef.current;
+    const room = layoutRef.current?.getBoundingClientRect();
+    if (!was || work || phone || !conversation?.animate || !room) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const box = conversation.getBoundingClientRect();
+    const from = Math.round(room.right - shownDock.current - box.left);
+    if (from < 1) return;
+    const round = getComputedStyle(conversation).borderTopLeftRadius;
+    const animation = conversation.animate(
+      [
+        { clipPath: `inset(0 0 0 ${from}px round ${round})` },
+        { clipPath: `inset(0 0 0 0 round ${round})` },
+      ],
+      openOut,
+    );
+    return () => animation.cancel();
+  }, [besidePlace, phone, work]);
   useLayoutEffect(() => {
     const inToolbar = phone || !dock.open;
     const element = inToolbar ? toolbar : conversationRef.current;
@@ -177,6 +240,7 @@ export function WorkspaceLayout({
     work ? "workspace--work" : "workspace--talk",
     !slotOpen && docked ? "workspace--dock-closed" : "",
     conversationHidden && slotOpen ? "workspace--dock-exiting" : "",
+    yielding && docked && lifted ? "workspace--yielding" : "",
     work && phone ? "workspace--phone-stage" : "",
   ];
   return (
@@ -198,13 +262,14 @@ export function WorkspaceLayout({
         <PaneResizeHandle
           ariaControls="workspace-conversation"
           ariaLabel="Resize conversation"
+          beside={placeSeam}
           max={dockMax}
           min={dockWidthRange.min}
           onCommit={commitDockPreference}
           onHide={dock.close}
           onMovingChange={layout.hold}
           range={dockWidthRange}
-          show={(width) => layoutRef.current?.style.setProperty("--dock-width", `${width}px`)}
+          show={showDock}
           side="right"
           value={dockWidth}
         />
