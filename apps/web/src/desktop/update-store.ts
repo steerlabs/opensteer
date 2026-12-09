@@ -74,7 +74,7 @@ function detach(): void {
 }
 
 function ensureStarted(explicitBridge?: DesktopUpdatesBridge | null): DesktopUpdatesBridge | null {
-  if (desktopHomeUi && explicitBridge === undefined) return null;
+  if (desktopHomeUi) return null;
   const bridge = explicitBridge !== undefined ? explicitBridge : (desktopBridge()?.updates ?? null);
   if (bridge === null) return null;
   if (bridge === activeBridge) {

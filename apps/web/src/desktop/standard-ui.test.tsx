@@ -22,6 +22,7 @@ const { ToastProvider } = await import("../components/toast.js");
 const { FinishSetupBar } = await import("../components/devices/set-up-this-mac.js");
 const { useThisDeviceLifecycle } = await import("../components/devices/this-device.js");
 const { readMacosGrants } = await import("../components/devices/macos-permission-rows.js");
+const { subscribeUpdateDownloaded } = await import("./update-store.js");
 const { MockHostClient } = await import("@opensteer/client/mock");
 const { useHostSnapshot } = await import("@opensteer/client/react");
 
@@ -265,6 +266,17 @@ describe("Opensteer's own screens in the Home's own UI", () => {
       expect(await readMacosGrants(bridge)).toBeNull();
       expect(computerUsePermissionsGet).not.toHaveBeenCalled();
       expect(checkFullDiskAccess).not.toHaveBeenCalled();
+
+      // Update subscriptions skip system reads in Home UI even when an explicit bridge is passed.
+      const updatesGet = vi.fn(async () => Promise.reject(refusal()));
+      const updatesOnChanged = vi.fn(() => () => undefined);
+      const stopUpdates = subscribeUpdateDownloaded(() => undefined, {
+        get: updatesGet,
+        onChanged: updatesOnChanged,
+      } as unknown as NonNullable<OpensteerDesktopBridge["updates"]>);
+      stopUpdates();
+      expect(updatesGet).not.toHaveBeenCalled();
+      expect(updatesOnChanged).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       host.dispose();

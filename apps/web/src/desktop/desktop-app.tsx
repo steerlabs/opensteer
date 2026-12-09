@@ -147,8 +147,11 @@ export function DesktopApp({ bridge }: { readonly bridge: OpensteerDesktopBridge
   return (
     <AppUpdateProvider bridge={bridge}>
       <ToastProvider>
-        <DesktopUpdateFeedback bridge={bridge.updates} />
-        {desktopHomeUi ? <StandardUiOffer bridge={bridge} /> : null}
+        {desktopHomeUi ? (
+          <StandardUiOffer bridge={bridge} />
+        ) : (
+          <DesktopUpdateFeedback bridge={bridge.updates} />
+        )}
         <DesktopAppSurfaces bridge={bridge} />
       </ToastProvider>
     </AppUpdateProvider>
