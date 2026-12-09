@@ -10,6 +10,7 @@ import {
   AgentConnectionStore,
   CommandRequestStore,
   TriggerStore,
+  commandAdmission,
   commandNotFoundMessage,
 } from "@opensteer/database";
 import { describeStore, type StoreFixture } from "@opensteer/database/test-support/store";
@@ -519,19 +520,6 @@ describeStore("Track B: automation commands through the one door (brief section 
       requestId: expect.any(String),
     });
 
-    // Anchor is approval-required -> firing pausing its own automation is narrow -> now!
-    const paused = await handlers.write({
-      caller: programCaller,
-      input: {
-        automationId: created.trigger.id,
-        action: "pause",
-      },
-      operationKey: "firing-pause-sup",
-    });
-    expect(paused).toMatchObject({
-      trigger: expect.objectContaining({ id: created.trigger.id, status: "paused" }),
-    });
-
     // Upgrade anchor task to full-access -> the SAME firing now creates immediately without asking!
     await database
       .updateTable("threads")
@@ -551,6 +539,123 @@ describeStore("Track B: automation commands through the one door (brief section 
     expect(nowCreate).toMatchObject({
       trigger: expect.objectContaining({ name: "Child from firing at full access" }),
     });
+
+    // Firing pausing its own automation is narrow -> now!
+    const paused = await handlers.write({
+      caller: programCaller,
+      input: {
+        automationId: created.trigger.id,
+        action: "pause",
+      },
+      operationKey: "firing-pause-sup",
+    });
+    expect(paused).toMatchObject({
+      trigger: expect.objectContaining({ id: created.trigger.id, status: "paused" }),
+    });
+
+    // Once paused, the still-running firing can no longer create automations.
+    await expect(
+      handlers.write({
+        caller: programCaller,
+        input: {
+          taskId: f.threadId,
+          name: "Child from paused firing",
+          script: scriptInput,
+          source: scheduleSource,
+        },
+        operationKey: "firing-create-paused",
+      }),
+    ).rejects.toMatchObject({ code: "not_found", message: commandNotFoundMessage });
+    expect(
+      await database
+        .selectFrom("triggers")
+        .select("id")
+        .where("name", "=", "Child from paused firing")
+        .execute(),
+    ).toEqual([]);
+  });
+
+  it("refuses a Run's trigger.create after Stop with the same refusal an ended task gets", async ({
+    storeFixture,
+  }) => {
+    const { f, database, store, triggerStore, handlers, runCaller } = await setup(
+      storeFixture,
+      "full-access",
+    );
+    await store.enqueueRunnerControl({
+      idempotencyKey: `stop-${randomUUID()}`,
+      requestedBy: f.userId,
+      runId: f.run.id,
+      threadId: f.threadId,
+      type: "run.interrupt",
+    });
+    // Still running while its Runner winds it down, but its grant is revoked.
+    expect(
+      (
+        await database
+          .selectFrom("runs")
+          .select("status")
+          .where("id", "=", f.run.id)
+          .executeTakeFirstOrThrow()
+      ).status,
+    ).toBe("running");
+
+    // 1. In-flight trigger.create reaching the store after Stop commits.
+    const createSource = {
+      kind: "schedule" as const,
+      schedule: { kind: "cron" as const, expression: "0 9 * * *", timezone: "UTC" },
+    };
+    const createCommand = {
+      type: "trigger.create" as const,
+      idempotencyKey: `stopped-create-${randomUUID()}`,
+      input: {
+        anchorThreadId: f.threadId,
+        name: "Created after Stop (in-flight)",
+        script,
+        source: createSource,
+      },
+    };
+    await expect(
+      triggerStore.create({
+        actorThreadId: f.threadId,
+        anchorThreadId: f.threadId,
+        commandIdentity: commandAdmission({
+          ownerUserId: f.userId,
+          subject: { kind: "binding", bindingId: `run:${f.run.id}` },
+          command: createCommand as never,
+        }),
+        idempotencyKey: createCommand.idempotencyKey,
+        name: createCommand.input.name,
+        createdBy: f.userId,
+        script,
+        source: createSource,
+      }),
+    ).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Task authority is no longer available",
+    });
+
+    // 2. Through the door after Stop.
+    await expect(
+      handlers.write({
+        caller: runCaller,
+        input: {
+          taskId: f.threadId,
+          name: "Created after Stop (door)",
+          script: scriptInput,
+          source: scheduleSource,
+        },
+        operationKey: "run-create-stopped",
+      }),
+    ).rejects.toMatchObject({ code: "not_found", message: commandNotFoundMessage });
+
+    expect(
+      await database
+        .selectFrom("triggers")
+        .select("id")
+        .where("name", "in", ["Created after Stop (in-flight)", "Created after Stop (door)"])
+        .execute(),
+    ).toEqual([]);
   });
 
   it("runs trigger.status.set (pause) through opensteer_command when held and returns the door's answer otherwise", async ({
