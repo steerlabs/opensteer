@@ -15,12 +15,19 @@ import { createPortal } from "react-dom";
  * Context, focus and React's own events still follow the component tree; only the DOM moves. A
  * server render has no document to draw at the end of, so there the layer is drawn in place.
  */
-export function WindowLayer({ children }: { readonly children: ReactNode }) {
-  return useSyncExternalStore(subscribe, inDocument, onServer) ? (
-    createPortal(children, document.body)
-  ) : (
-    <>{children}</>
-  );
+export function WindowLayer({
+  children,
+  inPlace = false,
+}: {
+  readonly children: ReactNode;
+  /**
+   * Opened inside another layer over the window, such as a dialog from a dialog: it is over the
+   * window already, so it is drawn where it is, in that layer and in its look.
+   */
+  readonly inPlace?: boolean;
+}) {
+  const drawn = useSyncExternalStore(subscribe, inDocument, onServer);
+  return drawn && !inPlace ? createPortal(children, document.body) : <>{children}</>;
 }
 
 const subscribe = () => () => {};

@@ -69,7 +69,7 @@ export function Dialog({ holdsSecret = false, ...props }: DialogProps) {
   );
   return (
     <NativeBrowserOverlay>
-      {nested ? content : <WindowLayer>{content}</WindowLayer>}
+      <WindowLayer inPlace={nested}>{content}</WindowLayer>
     </NativeBrowserOverlay>
   );
 }

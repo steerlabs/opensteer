@@ -1,5 +1,6 @@
+import { parse } from "@babel/parser";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
@@ -213,16 +214,105 @@ describe("layers over the window", () => {
           new RegExp(`className=[^>]*["'\`\\s]${name}["'\`\\s]`).test(text),
         );
         expect(drawers.length, `${name} is drawn somewhere`).toBeGreaterThan(0);
-        return drawers
-          .filter(
-            ({ text }) =>
-              !/from "\.{1,2}\/(\.\.\/)*window-layer\.js"|from "\.\/window-layer\.js"/.test(text),
-          )
-          .map(({ file }) => `${name}: ${relative(sourceRoot, join(sourceRoot, file))}`);
+        return drawers.flatMap(({ file, text }) =>
+          unwrapped(text, name).map((line) => `${name}: ${file}:${line}`),
+        );
       });
     expect(outside).toEqual([]);
   });
+
+  test("finds a layer drawn outside WindowLayer, however it is reached", () => {
+    const layer = `className="toast-layer"`;
+    expect(
+      unwrapped(`const a = () => <WindowLayer><div ${layer} /></WindowLayer>;`, "toast-layer"),
+    ).toEqual([]);
+    expect(
+      unwrapped(`const a = () => <section><div ${layer} /></section>;`, "toast-layer"),
+    ).toEqual([1]);
+    // Through a component, or a value, every use of which is inside one.
+    const through = `function Layer() { return <div ${layer} />; }
+      function Shown() { const layer = <Layer />; return <WindowLayer inPlace={false}>{layer}</WindowLayer>; }`;
+    expect(unwrapped(through, "toast-layer")).toEqual([]);
+    // One use outside is enough to draw it in the app.
+    expect(unwrapped(`${through}\nfunction Bare() { return <Layer />; }`, "toast-layer")).toEqual([
+      1,
+    ]);
+    // A component drawn only from another file is not known to be inside one.
+    expect(
+      unwrapped(`export function Layer() { return <div ${layer} />; }`, "toast-layer"),
+    ).toEqual([1]);
+  });
 });
+
+interface Syntax {
+  readonly type: string;
+  readonly start?: number | null;
+  readonly loc?: { readonly start: { readonly line: number } } | null;
+  readonly [key: string]: unknown;
+}
+
+/**
+ * The lines where a source draws a box with this class outside every WindowLayer. A box is inside
+ * one when a <WindowLayer> encloses it, or when the component or value that draws it is only ever
+ * used inside one.
+ */
+function unwrapped(text: string, name: string): number[] {
+  const program = parse(text, { sourceType: "module", plugins: ["typescript", "jsx"] }).program;
+  const carries = new RegExp(`(^|[^\\w-])${name}([^\\w-]|$)`);
+  const carriers: Syntax[][] = [];
+  const uses = new Map<string, Syntax[][]>();
+  const isSyntax = (value: unknown): value is Syntax =>
+    typeof value === "object" && value !== null && typeof (value as Syntax).type === "string";
+  const walk = (node: Syntax, path: readonly Syntax[]) => {
+    const here = [...path, node];
+    const parent = path.at(-1);
+    if (node.type === "JSXAttribute") {
+      const attribute = node as Syntax & { name: { name: string }; value: Syntax | null };
+      const value = attribute.value;
+      if (
+        attribute.name.name === "className" &&
+        value &&
+        carries.test(text.slice(value.start ?? 0, (value as { end?: number }).end ?? 0))
+      )
+        carriers.push(here);
+    }
+    if (
+      (node.type === "Identifier" || node.type === "JSXIdentifier") &&
+      parent?.type !== "JSXClosingElement" &&
+      parent?.["id"] !== node
+    ) {
+      const key = node["name"] as string;
+      uses.set(key, [...(uses.get(key) ?? []), here]);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "loc" || key === "extra") continue;
+      for (const child of Array.isArray(value) ? value : [value])
+        if (isSyntax(child)) walk(child, here);
+    }
+  };
+  walk(program as unknown as Syntax, []);
+  const inside = (path: readonly Syntax[], seen: ReadonlySet<string>): boolean => {
+    for (let index = path.length - 2; index >= 0; index -= 1) {
+      const at = path[index]!;
+      const opening = at["openingElement"] as { name: { name?: string } } | undefined;
+      if (at.type === "JSXElement" && opening?.name.name === "WindowLayer") return true;
+      const id = at["id"] as Syntax | null | undefined;
+      const named =
+        (at.type === "FunctionDeclaration" || at.type === "VariableDeclarator") &&
+        id?.type === "Identifier"
+          ? (id["name"] as string)
+          : null;
+      if (named === null) continue;
+      if (seen.has(named)) return false;
+      const each = uses.get(named) ?? [];
+      return each.length > 0 && each.every((use) => inside(use, new Set([...seen, named])));
+    }
+    return false;
+  };
+  return carriers
+    .filter((path) => !inside(path, new Set()))
+    .map((path) => path.at(-1)!.loc?.start.line ?? 0);
+}
 
 /** A selector list's selectors, each whole: commas inside `:is()` and the like do not part it. */
 function selectorsOf(list: string): string[] {
