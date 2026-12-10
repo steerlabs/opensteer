@@ -30,9 +30,9 @@ counts as absent; a required one absent leaves its element out.
   hold draws as a plain row (`title`, or "Open task") opening it.
 - `Tabs`, `NeedsYou`, `Tasks` (`exclude`: thread ids), `Done`: the phone's own blocks, the
   standard sidebar in that order; any order works, and a tree shows only those it names. `Tabs`
-  always draws, as the phone's places (Tasks, Tabs, External agents); `Tasks` its Recent head and
-  open tasks, an asking one first (or an empty line); `Done` nothing while empty; `NeedsYou` draws
-  nothing on the phone, where an asking task leads `Tasks` instead.
+  always draws, as the phone's places (Tabs, External agents); `Tasks` its Recent head and open
+  tasks, an asking one first (or an empty line); `Done` Done (once any), Scheduled; `NeedsYou`
+  draws nothing on the phone, where an asking task leads `Tasks` instead.
 
 A thread id is `thr_` and a UUID, as `opensteer_task_*` tools return it; a placeholder is left out.
 

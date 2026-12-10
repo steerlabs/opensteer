@@ -19,7 +19,7 @@ import { Screen } from "../ui/screen.js";
 
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
-import { HeldNewTaskPane, NewTaskPane, type TasksRoot } from "./new-task.js";
+import { HeldNewTaskPane, NewTaskPane, type HomeRoot } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
 import type { HostClient } from "@opensteer/client/host";
@@ -33,15 +33,13 @@ export type HomeScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Tasks (the route `Home`): the reader's open tasks with the composer docked
- * under them, one of the Home's two roots. The tasks stand in the shared list's
- * order — anything asking the reader first, with its question under its name —
- * and a row opens its task over this list, so Back returns here; Done and
- * Scheduled are links at the list's end. With no task open it is the
- * invitation instead: what the reader's agent should do next, and ways to
- * begin. The composer has the AI that runs the task; empty, its circle starts
- * Voice; a task once sent opens in front of it. It is the root of every
- * computer's stack and stays mounted, with its draft, under every place.
+ * Home: a new task, always, one of the Home's two roots. What the reader's
+ * agent should do next, ways to begin, and the composer with the AI that runs
+ * the task; empty, its circle starts Voice; a task once sent opens in front of
+ * it, so Back returns here. The reader's tasks — open ones, anything asking
+ * them first, then Done and Scheduled — are in the sidebar, which the Menu or a
+ * swipe from anywhere on Home opens. It is the root of every computer's stack
+ * and stays mounted, with its draft, under every place.
  *
  * Until the computer has answered once, or a saved view of it is on this
  * phone, a task can't start and there is nothing to show: the gate explains,
@@ -122,25 +120,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
     },
     [hasComposeParams, clearHomeParams, deploymentId, navigation],
   );
-  // Pressing Tasks in the dock while here goes back to the top of the list.
+  // Pressing Home in the dock while here goes back to the top of the question.
   const scroll = useRef<ScrollViewInstance>(null);
-  useTabDockScroll("Tasks", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
-  const tasks = useMemo<TasksRoot>(
-    () => ({
-      onOpenDone: () => navigation.dispatch(StackActions.push("DoneTasks", { deploymentId })),
-      onOpenScheduled: () => navigation.dispatch(StackActions.push("Schedules", { deploymentId })),
-      onOpenTask: (threadId, requestId) =>
-        navigation.dispatch(
-          StackActions.push("Thread", {
-            deploymentId,
-            threadId,
-            ...(requestId === undefined ? {} : { requestId }),
-          }),
-        ),
-      scrollRef: scroll,
-    }),
-    [deploymentId, navigation],
-  );
+  useTabDockScroll("Home", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
+  const root = useMemo<HomeRoot>(() => ({ scrollRef: scroll }), []);
   const defaultHome = live ? (
     <NewTaskPane
       autoFocus={false}
@@ -151,8 +134,8 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       key={deploymentId}
       onClearFolder={initialFolder ? () => clearHomeParams({ folder: undefined }) : undefined}
       onStarted={onStarted}
+      root={root}
       savedUserId={savedUserId}
-      tasks={tasks}
       topInset={topInset}
       voice
     />

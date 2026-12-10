@@ -3,12 +3,11 @@ import { useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated, {
-  Extrapolation,
-  interpolate,
   useAnimatedStyle,
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
+import { arrival, lift, stretch } from "./sidebar-motion.js";
 import { move } from "../ui/motion.js";
 import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
 import { useDoneRead, useUnsentReplies } from "../threads/task-list-reads.js";
@@ -118,10 +117,11 @@ function clientKey(hostClient: HostClient): number {
 }
 
 /**
- * The places the sidebar marks as the one in front, besides its tasks: the two roots, and the
- * Home's own page at its foot. Agents is a sheet over whichever of them it was opened from.
+ * The places the sidebar marks as the one in front, besides its tasks: Tabs, and the Home's own
+ * page at its foot. Home itself is a new task, which New task opens and nothing marks. Agents is
+ * a sheet over whichever place it was opened from.
  */
-export type SidebarDestination = "Deployment" | "Tabs" | "Tasks";
+export type SidebarDestination = "Deployment" | "Tabs";
 
 export interface SidebarActions {
   /** Closes the drawer and hands focus back to whatever opened it. */
@@ -134,6 +134,8 @@ export interface SidebarActions {
   readonly onAgents: (deploymentId: string) => void;
   /** The Done page: every task in Done, newest Done first. */
   readonly onOpenDone: () => void;
+  /** Tasks set to run on their own. */
+  readonly onOpenScheduled: () => void;
   /** The sheet naming the tasks just moved to Done for the reader. */
   readonly onOpenQuietlyMoved: (deploymentId: string) => void;
   /** A task, at the request named when one is. */
@@ -303,26 +305,24 @@ const listGutter = space[8];
  */
 const railHead = 172;
 
-/**
- * How the drawer's contents arrive with it: each fades in over the first part of the drawer's
- * way and settles the last few points toward its place, a beat after the one before.
- */
-const settle = { shift: 10, span: 0.6, step: 0.06 } as const;
-
-/** The list fades out under the drawer's foot into the backdrop rather than into a panel. */
+/** The list fades out under the drawer's head and foot into the glass rather than into a panel. */
 const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
 
 /**
- * The drawer: the places to go, the person's open tasks under "Recent", and
- * round controls that float over them — Close at the top trailing corner, New
- * task and a glass capsule of Search and the person at the foot. It has no
- * ground of its own: it stands on the backdrop the shell draws over the screen,
- * and a tap on any of that ground closes it. Beside iPhone Duo's vertical bar
- * the controls stand in that bar's column instead. Docked as a column it is
- * part of the screen, on the page's ground, with nothing to close.
+ * The sidebar, where the person's tasks are: the places to go besides Home
+ * (Tabs and the external agents), the open tasks under "Recent", and round
+ * controls that float over them — Close at the top trailing corner, New task
+ * and a glass capsule of Search and the person at the foot. Home is a new
+ * task's composer, so New task is the way back to it. As the drawer it has no
+ * ground of its own: it stands on the glass the drawer lays over the screen,
+ * its parts arriving on it as the drawer comes (`Arrive`, `Lift`), and a tap
+ * on any of that ground closes it. Beside iPhone Duo's vertical bar the
+ * controls stand in that bar's column instead. Docked as a column it is part
+ * of the screen, on the page's ground, with nothing to close.
  *
  * Recent is every open task — working, with anything asking the reader first,
- * then ready — until the Host moves it to Done, and Done's line.
+ * then ready — until the Host moves it to Done, then Done's line and
+ * Scheduled's.
  *
  * Only an attached Host of the Deployment underneath is read. While the
  * selection is moving to another one, or that Host has refused this phone,
@@ -540,11 +540,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), props.clearanceBottom)
     : sidebarBottom(insets.bottom, props.clearanceBottom, Platform.OS === "ios");
   const rowHeight = compact ? placeHeight.compact : placeHeight.regular;
-  // The floating controls hold their place in the window while the list comes in under them.
-  const anchor = docked ? 0 : rtl ? -props.width : props.width;
-  const fadeTint = docked ? color.background : drawerFadeTint;
   const footRoom = rail ? space[16] : footHeight + space[24];
   const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
+  const fadeTint = docked ? color.background : drawerFadeTint;
 
   const close = docked ? null : (
     <GlassSurface interactive shape="capsule" style={styles.disc}>
@@ -625,26 +623,16 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     />
   );
   const blocks: SidebarBlocks = {
-    // The places to go, with Tabs among them, settling in one after another.
+    // The places to go besides a new task, which New task at the foot opens.
     tabs:
       deploymentId === null ? null : (
         <View style={styles.places}>
-          <Settle
-            index={0}
+          <Arrive
+            order={0}
             progress={progress}
             // Clear of Close, which stands level with it.
             style={docked || rail ? undefined : { paddingEnd: closeEnd - listGutter + touchTarget }}
           >
-            <DestinationRow
-              accessibilityHint="Opens Tasks"
-              compact={compact}
-              current={destination === "Tasks"}
-              icon="house"
-              label="Tasks"
-              onPress={actions.onHome}
-            />
-          </Settle>
-          <Settle index={1} progress={progress}>
             {hostClient === null ? (
               <DestinationRow
                 accessibilityHint="Opens Tabs"
@@ -662,8 +650,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 onPress={actions.onTabs}
               />
             )}
-          </Settle>
-          <Settle index={2} progress={progress}>
+          </Arrive>
+          <Arrive order={1} progress={progress}>
             {hostClient === null ? (
               <DestinationRow
                 accessibilityHint={agentsHint}
@@ -680,7 +668,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 onPress={() => actions.onAgents(deploymentId)}
               />
             )}
-          </Settle>
+          </Arrive>
         </View>
       ),
     // A task that asks something rises to the top of Recent with its amber dot instead.
@@ -693,38 +681,45 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       const rows =
         exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
       return (
-        <Settle index={3} progress={progress}>
+        <View>
           {saved ? (
-            <View style={styles.saved}>
+            <Arrive order={2} progress={progress} style={styles.saved}>
               <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
-            </View>
+            </Arrive>
           ) : null}
           {waiting ? (
-            <View style={styles.loading}>
+            <Arrive order={2} progress={progress} style={styles.loading}>
               <PlaceholderRows />
-            </View>
+            </Arrive>
           ) : null}
           {loaded === null ? null : (
             <>
-              <View accessibilityRole="header" style={styles.recentHead}>
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  role="secondaryMedium"
-                  tone="muted"
-                >
-                  Recent
-                </AppText>
-              </View>
+              <Arrive order={2} progress={progress}>
+                <View accessibilityRole="header" style={styles.recentHead}>
+                  <AppText
+                    maxFontSizeMultiplier={controlFontScaleLimit}
+                    role="secondaryMedium"
+                    tone="muted"
+                  >
+                    Recent
+                  </AppText>
+                </View>
+              </Arrive>
               {rows.length === 0 ? (
-                <AppText role="secondary" style={styles.empty} tone="muted">
-                  {doneCount === 0 && !loaded.list.hasMore
-                    ? "Ask your agent for something and it shows up here while it works."
-                    : "You’re all caught up."}
-                </AppText>
+                <Arrive order={3} progress={progress}>
+                  <AppText role="secondary" style={styles.empty} tone="muted">
+                    {doneCount === 0 && !loaded.list.hasMore
+                      ? "Ask your agent for something and it shows up here while it works."
+                      : "You’re all caught up."}
+                  </AppText>
+                </Arrive>
               ) : (
-                rows.map((task) => (
+                // Each task a beat after the one above it, so Recent ripples in from the top.
+                rows.map((task, index) => (
                   <Animated.View key={task.threadId} layout={move}>
-                    {taskRow(task, "open", nested)}
+                    <Arrive order={3 + index} progress={progress}>
+                      {taskRow(task, "open", nested)}
+                    </Arrive>
                   </Animated.View>
                 ))
               )}
@@ -756,19 +751,24 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
               ) : null}
             </>
           )}
-        </Settle>
+        </View>
       );
     },
+    // Where finished and scheduled work is, at the end of Recent. Done shows once it holds
+    // something; Scheduled is always offered, since scheduled work does not wait on Done.
     done:
-      loaded === null || (doneCount === 0 && moved.length === 0) ? null : (
-        <Settle index={3} progress={progress}>
-          <DoneLine
-            count={doneCount}
-            moved={moved.length}
-            onOpen={actions.onOpenDone}
-            onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
-          />
-        </Settle>
+      loaded === null ? null : (
+        <Arrive order={arrival.deepest} progress={progress}>
+          {doneCount === 0 && moved.length === 0 ? null : (
+            <DoneLine
+              count={doneCount}
+              moved={moved.length}
+              onOpen={actions.onOpenDone}
+              onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
+            />
+          )}
+          <ScheduledLine onOpen={actions.onOpenScheduled} />
+        </Arrive>
       ),
     task: (threadId, title, menu, nested) => {
       if (loaded === null) return null;
@@ -780,11 +780,15 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           : undefined;
       const task = open ?? done;
       if (task === undefined) return null;
-      return taskRow(
-        title === undefined ? task : { ...task, title },
-        open === undefined ? "done" : "open",
-        nested,
-        menu,
+      return (
+        <Arrive order={3} progress={progress}>
+          {taskRow(
+            title === undefined ? task : { ...task, title },
+            open === undefined ? "done" : "open",
+            nested,
+            menu,
+          )}
+        </Arrive>
       );
     },
   };
@@ -866,10 +870,8 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         <>
           {/* Close and New task at the head of the vertical bar's column, where the screen's
               own Menu stood. */}
-          <Settle
-            anchor={anchor}
-            index={0}
-            pointerEvents="box-none"
+          <Lift
+            from="top"
             progress={progress}
             style={[
               styles.railHead,
@@ -879,11 +881,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           >
             {close}
             {newTask}
-          </Settle>
-          <Settle
-            anchor={anchor}
-            index={1}
-            pointerEvents="box-none"
+          </Lift>
+          <Lift
+            from="bottom"
             progress={progress}
             style={[
               styles.railFoot,
@@ -892,25 +892,21 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             ]}
           >
             {capsule}
-          </Settle>
+          </Lift>
         </>
       ) : (
         <>
           {close === null ? null : (
-            <Settle
-              anchor={anchor}
-              index={0}
-              pointerEvents="box-none"
+            <Lift
+              from="top"
               progress={progress}
               style={[styles.close, { end: closeEnd, top: top + (rowHeight - touchTarget) / 2 }]}
             >
               {close}
-            </Settle>
+            </Lift>
           )}
-          <Settle
-            anchor={anchor}
-            index={1}
-            pointerEvents="box-none"
+          <Lift
+            from="bottom"
             progress={progress}
             style={[
               styles.foot,
@@ -919,7 +915,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           >
             {newTask ?? <View />}
             {capsule}
-          </Settle>
+          </Lift>
         </>
       )}
     </View>
@@ -927,35 +923,54 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
 });
 
 /**
- * Part of the drawer as it comes in: it fades in and settles the last few points from the
- * leading side, a beat after the part before it, all from the drawer's progress on the UI
- * thread. A floating control is anchored as well: it holds its place in the window, against the
- * drawer's own slide, so it appears where it will stay. Docked, the progress is at rest and
- * nothing moves.
+ * Part of the list as the drawer comes: it fades in and settles the last points from the leading
+ * side, a beat after the part before it (`order`), all from the drawer's progress on the UI
+ * thread (`arrival`). Docked, the progress is at rest and nothing moves.
  */
-function Settle(props: {
-  /** How far the drawer's own slide moves this part when closed, to be held against. */
-  readonly anchor?: number;
+function Arrive(props: {
   readonly children: ReactNode;
-  readonly index: number;
-  readonly pointerEvents?: "box-none";
+  readonly order: number;
   readonly progress: SharedValue<number>;
   readonly style?: StyleProp<ViewStyle>;
 }): ReactNode {
-  const { index, progress } = props;
-  const anchor = props.anchor ?? 0;
+  const { progress } = props;
+  const start = Math.min(props.order, arrival.deepest) * arrival.step;
   const lead = I18nManager.isRTL ? 1 : -1;
   const arrive = useAnimatedStyle(() => {
-    const open = progress.value;
-    const start = index * settle.step;
-    const shown = interpolate(open, [start, start + settle.span], [0, 1], Extrapolation.CLAMP);
+    const shown = stretch(progress.value, start, start + arrival.span);
     return {
       opacity: shown,
-      transform: [{ translateX: anchor * (1 - open) + lead * settle.shift * (1 - shown) }],
+      transform: [{ translateX: lead * arrival.shift * (1 - shown) }],
+    };
+  });
+  return <Animated.View style={[props.style, arrive]}>{props.children}</Animated.View>;
+}
+
+/**
+ * A floating control as the drawer comes: it rises a few points toward the edge it floats at and
+ * grows into place, a moment after the list starts (`lift`), so the controls read as set down on
+ * the glass rather than slid in with it.
+ */
+function Lift(props: {
+  readonly children: ReactNode;
+  readonly from: "bottom" | "top";
+  readonly progress: SharedValue<number>;
+  readonly style?: StyleProp<ViewStyle>;
+}): ReactNode {
+  const { progress } = props;
+  const toward = props.from === "top" ? -1 : 1;
+  const arrive = useAnimatedStyle(() => {
+    const shown = stretch(progress.value, lift.delay, lift.delay + lift.span);
+    return {
+      opacity: shown,
+      transform: [
+        { translateY: toward * lift.rise * (1 - shown) },
+        { scale: lift.scale + (1 - lift.scale) * shown },
+      ],
     };
   });
   return (
-    <Animated.View pointerEvents={props.pointerEvents} style={[props.style, arrive]}>
+    <Animated.View pointerEvents="box-none" style={[props.style, arrive]}>
       {props.children}
     </Animated.View>
   );
@@ -1082,6 +1097,25 @@ function DoneLine(props: {
         </AppText>
       </Pressable>
     </View>
+  );
+}
+
+/**
+ * Scheduled, as one quiet line under Done: it opens the tasks set to run on their own.
+ */
+function ScheduledLine(props: { readonly onOpen: () => void }): ReactNode {
+  return (
+    <Pressable
+      accessibilityHint="Opens tasks set to run on their own"
+      accessibilityLabel="Scheduled"
+      accessibilityRole="button"
+      onPress={props.onOpen}
+      style={({ pressed }) => [styles.done, styles.scheduled, pressed && styles.pressed]}
+    >
+      <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="body" tone="muted">
+        Scheduled
+      </AppText>
+    </Pressable>
   );
 }
 
@@ -1356,7 +1390,7 @@ const styles = StyleSheet.create({
     paddingStart: listGutter + plainTaskTextInset - controlGutter - controlBorderWidth,
   },
   newTaskWords: { color: color.inkOnEmber, flexShrink: 1 },
-  // No ground of its own: it stands on the backdrop over the screen.
+  // No ground of its own: it stands on the glass over the screen.
   panel: { flex: 1, overflow: "hidden" },
   // On the face's lower trailing edge, ringed in the capsule's glass so it reads apart from it.
   personDot: {
@@ -1402,5 +1436,6 @@ const styles = StyleSheet.create({
   },
   roundPressed: { ...material.quiet, transform: [{ scale: 0.94 }] },
   saved: { paddingHorizontal: space[12], paddingTop: space[16] },
+  scheduled: { marginTop: 0, paddingStart: plainTaskTextInset },
   scroll: { flex: 1 },
 });

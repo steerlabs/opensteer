@@ -26,7 +26,7 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
 /**
- * Tabs, the Home's other root beside Tasks: the person's tabs as a phone's browser shows them,
+ * Tabs, the Home's other root beside Home's new task: the person's tabs as a phone's browser shows them,
  * a grid of cards —
  * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
  * and desktop list them, groups mixing any of them. A card opens exactly its

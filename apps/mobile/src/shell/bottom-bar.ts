@@ -7,7 +7,7 @@ import { useContentInsets } from "../ui/pane.js";
 import { useLayout } from "../ui/screen.js";
 
 /**
- * The one row at the foot of a root, where its own field (the composer on Tasks, Search tabs on
+ * The one row at the foot of a root, where its own field (the composer on Home, Search tabs on
  * Tabs) and the tab dock stand side by side. Both roots and the dock read it from here, so the
  * field and the dock share a height, a baseline and gutters to the point, on every pane.
  *

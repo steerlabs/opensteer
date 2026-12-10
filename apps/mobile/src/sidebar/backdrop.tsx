@@ -1,18 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, StyleSheet, View, type ViewStyle } from "react-native";
-import Animated, {
-  Extrapolation,
-  interpolate,
-  useAnimatedStyle,
-  type SharedValue,
-} from "react-native-reanimated";
+import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
 import { color } from "../theme.js";
 import { BackdropMaterial, backdropMaterialAvailable } from "./backdrop-material.js";
+import { frost, stretch } from "./sidebar-motion.js";
 
 /**
- * What the drawer arrives over: the screen beneath blurs and dims away as the drawer comes in,
+ * What the drawer arrives over: the screen beneath frosts and dims away as the drawer comes in,
  * following its progress on the UI thread, so a drag shows exactly as much as the finger has
- * pulled and Reduce Motion's jump to the end shows the end.
+ * pulled and Reduce Motion's jump to the end shows the end. Both are front-loaded
+ * (`sidebar-motion`): the glass is most of the way there within the first points of a swipe, so
+ * the reader sees at once what the swipe is doing.
  *
  * How the screen is blurred is the one thing that differs by platform, without a native change:
  * - iOS: React Native's own `filter: blur` needs the SwiftUI filter feature flag, which this app
@@ -60,24 +58,23 @@ function useReduceTransparency(): boolean {
 
 /**
  * The backdrop over the screen and under the drawer: the dim, and on iOS the material. It takes
- * no touches and nothing in it is read; the drawer isolates itself from what it covers. The
- * material is there only while the drawer is, so a closed drawer costs the screen nothing.
+ * no touches and nothing in it is read; the drawer isolates itself from what it covers.
+ *
+ * The material is held while the drawer can come (`ready`) — a screen a swipe opens it from, or
+ * the drawer on its way — so a swipe's first frame already has glass to frost rather than
+ * waiting a frame for it to be made. Fully clear it is not drawn at all; anywhere the drawer
+ * cannot come, it is not there.
  */
 export function SidebarBackdrop(props: {
   readonly progress: SharedValue<number>;
-  readonly visible: boolean;
+  readonly ready: boolean;
 }): ReactNode {
   const { progress } = props;
   const reduceTransparency = useReduceTransparency();
   const material = backdropMaterialAvailable && !reduceTransparency;
   const depth = material ? dimOverMaterial : dimAlone;
-  const dim = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 1], [0, depth], Extrapolation.CLAMP),
-  }));
-  // The blur is most of the way there by the time the drawer is half in, as a glance away is.
-  const blur = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 0.6], [0, 1], Extrapolation.CLAMP),
-  }));
+  const dim = useAnimatedStyle(() => ({ opacity: depth * stretch(progress.value, 0, 1) }));
+  const glass = useAnimatedStyle(() => ({ opacity: stretch(progress.value, 0, frost.end) }));
   return (
     <View
       accessibilityElementsHidden
@@ -86,8 +83,8 @@ export function SidebarBackdrop(props: {
       style={StyleSheet.absoluteFill}
       testID="sidebar-backdrop"
     >
-      {material && props.visible ? (
-        <Animated.View style={[StyleSheet.absoluteFill, blur]}>
+      {material && props.ready ? (
+        <Animated.View style={[StyleSheet.absoluteFill, glass]}>
           <BackdropMaterial />
         </Animated.View>
       ) : null}
@@ -101,10 +98,10 @@ export function SidebarBackdrop(props: {
  * platform blurs a view itself (Android 12 and later), and untouched elsewhere. Closed, it carries
  * no filter at all, so the pane draws as it always does.
  */
-export function useSidebarStageStyle(progress: SharedValue<number>, visible: boolean) {
+export function useSidebarStageStyle(progress: SharedValue<number>) {
   return useAnimatedStyle((): ViewStyle | Record<string, never> => {
     if (!androidBlur) return {};
-    const amount = visible ? progress.value : 0;
+    const amount = stretch(progress.value, 0, frost.end);
     return { filter: amount > 0.02 ? [{ blur: amount * stageBlur }] : [] };
   });
 }

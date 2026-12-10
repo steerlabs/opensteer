@@ -110,7 +110,7 @@ export function menuHeaderOptions(options: {
 /**
  * Recomputed as the stack changes, so a root's transition and Menu are in force
  * on its first frame rather than waiting on a post-mount effect. A bar has one
- * leading control: the Menu on Tasks and Tabs, which have nothing to go back
+ * leading control: the Menu on Home and Tabs, which have nothing to go back
  * to, and the native Back alone on every screen drilled into from them, the
  * sidebar one Back away. A presented flow and screens outside a Home (such as
  * Your Opensteers) keep their own leading action.
@@ -154,7 +154,7 @@ function InstallMenu(): null {
   return null;
 }
 
-const menuHint = "Shows Tasks, Tabs, external agents and your recent tasks";
+const menuHint = "Shows your tasks, Tabs and external agents";
 
 /**
  * A trailing Search in a root's bar, for finding any task. iOS draws UIKit's own bar item;
@@ -190,7 +190,7 @@ function SearchHeaderButton(props: { readonly onPress: () => void }): ReactNode 
 
 /**
  * How many questions wait on the reader: said in the Menu's name for a screen reader, and marked
- * on the dock's Tasks while Tabs is in front.
+ * on the dock's Home while Tabs is in front.
  */
 export function useMenuAttention(): number {
   return useHostValue(useSelectedHostClient(), selectAttention, 0);

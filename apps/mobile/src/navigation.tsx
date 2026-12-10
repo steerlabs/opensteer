@@ -97,8 +97,8 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * tap arrive at the same screen by the same path. The header uses the platform
  * face and stays native chrome.
  *
- * A Home's stack has two roots, which the tab dock switches between: Tasks
- * (`Home`, always at the bottom, keeping its unsent draft mounted beneath every
+ * A Home's stack has two roots, which the tab dock switches between: Home
+ * (a new task's composer, always at the bottom, keeping its unsent draft mounted beneath every
  * screen above it) and Tabs over it. They fade into each other and lead their
  * bars with the Menu (`top-level.ts`). Everything else is drilled into from
  * them, slides in, and has the native Back and its swipe.
@@ -240,14 +240,14 @@ const RootStack = createNativeStackNavigator({
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
-    // Tasks: the open tasks over the new-task composer, holding its one unsent draft. The root
-    // every other screen of a Deployment stands on. Its bar shows no title (the list or its
-    // question says what it is); "Tasks" is what Back and a screen reader name it.
-    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Tasks" } },
+    // Home: a new task's composer, holding its one unsent draft; the tasks themselves are in
+    // the sidebar. The root every other screen of a Deployment stands on. Its bar shows no
+    // title (its question says what it is); "Home" is what Back and a screen reader name it.
+    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
     // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
     // and Sign out. Opened from the sidebar footer.
     Deployment: { screen: DeploymentScreen, options: { title: "Account" } },
-    // Every task in Done, newest Done first, from the end of Tasks or the drawer's.
+    // Every task in Done, newest Done first, from Done at the end of the sidebar's Recent.
     DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
     // The tasks just moved to Done for the reader, from "+N" on that line.
     QuietlyMoved: {
@@ -261,8 +261,8 @@ const RootStack = createNativeStackNavigator({
     // The person's published apps, from All apps in New tab or the settings beside it, with
     // their compact title.
     Apps: { screen: AppsScreen, options: { title: "Apps" } },
-    // Everything set to run on its own, from Scheduled at the end of Tasks or the Home's own
-    // page, or one conversation's automations, from its menu.
+    // Everything set to run on its own, from Scheduled at the end of the sidebar's Recent or the
+    // Home's own page, or one conversation's automations, from its menu.
     Schedules: {
       screen: SchedulesScreen,
       options: ({ route }) => ({
@@ -275,8 +275,8 @@ const RootStack = createNativeStackNavigator({
     // One schedule, from Automations. Its name is the large title, set once
     // it loads.
     Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
-    // A task, over Tasks (or whatever opened it): Back returns there. One just sent from
-    // Tasks fades in where the composer was, its words settled where they were sent.
+    // A task, over Home (or whatever opened it): Back returns there. One just sent from
+    // Home fades in where the composer was, its words settled where they were sent.
     Thread: {
       screen: ThreadScreen,
       options: ({ route }) => ({
@@ -583,7 +583,7 @@ type OpensteerRootParamList = {
      */
     readonly messageId?: string | undefined;
     readonly requestId?: string;
-    /** Just sent from Tasks: it fades in over the composer rather than sliding. */
+    /** Just sent from Home: it fades in over the composer rather than sliding. */
     readonly started?: boolean;
     readonly threadId: string;
   };

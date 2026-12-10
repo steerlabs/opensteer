@@ -389,6 +389,7 @@ async function panel(host: HostClient, visible = true) {
     onDeployment: vi.fn(),
     onHome: vi.fn(),
     onOpenDone: vi.fn(),
+    onOpenScheduled: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
@@ -476,7 +477,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
       "Launch checklist, needs you, Slack · #launch, 3, 4m",
     );
     const text = container.textContent ?? "";
-    expect(text.indexOf("Tasks")).toBeLessThan(text.indexOf("Threads from elsewhere"));
+    expect(text.indexOf("Tabs")).toBeLessThan(text.indexOf("Threads from elsewhere"));
     expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Recent"));
     // Nothing asks from a strip of its own: an asking task leads Recent instead.
     expect(text).not.toContain("Needs you");
@@ -1347,8 +1348,9 @@ describe("a tree's tasks", () => {
     });
     const { container } = await panel(host);
     await vi.waitFor(() => control(container, "Task menu Archive"));
+    // The tree's own wrapper around the row, whatever the row arrives in.
     const wrapper = () =>
-      container.querySelector(`[data-task="${firstOpen.threadId}"]`)!.parentElement!;
+      container.querySelector(`[data-task="${firstOpen.threadId}"]`)!.closest("[aria-busy]")!;
     act(() => control(container, "Task menu Archive").click());
     await vi.waitFor(() =>
       expect(served.calls.some((entry) => entry.tool === "archive")).toBe(true),

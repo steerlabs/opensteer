@@ -7,10 +7,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * What the drawer arrives over. What can go wrong:
  * - the dim does not follow the drawer, so the screen is dark before the drawer moves or stays
  *   light under it;
+ * - the glass and the dim come late, so the first points of a swipe show nothing and the reader
+ *   cannot tell the drawer is coming;
  * - the dim stops short where nothing darkens what is blurred, so the list is unreadable over a
  *   white page;
- * - the material is drawn while the drawer is away, costing the screen, or ignores Reduce
- *   Transparency;
+ * - the material is missing when a swipe starts, so it frosts from nothing a frame late, or is
+ *   held where the drawer cannot come, or ignores Reduce Transparency;
  * - the backdrop takes touches or is read by a screen reader;
  * - the screen's own pane keeps a filter while the drawer is closed.
  */
@@ -92,34 +94,47 @@ afterEach(() => {
   Object.assign(harness, { material: true, os: "ios", reduceTransparency: false, version: 26 });
 });
 
-async function draw(progress: number, visible: boolean) {
+async function draw(progress: number, ready: boolean) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
   await act(async () =>
-    root.render(<SidebarBackdrop progress={{ value: progress } as never} visible={visible} />),
+    root.render(<SidebarBackdrop progress={{ value: progress } as never} ready={ready} />),
   );
   await act(async () => undefined);
   const layers = [...container.querySelectorAll<HTMLElement>("[data-opacity]")];
+  const material = container.querySelector("[data-material]");
   return {
     container,
     dim: Number(layers.at(-1)?.dataset["opacity"]),
-    material: container.querySelector("[data-material]"),
+    // The glass is the material's own layer, under the dim.
+    glass: material === null ? null : Number(layers[0]?.dataset["opacity"]),
+    material,
   };
 }
 
 describe("the drawer's backdrop", () => {
   it("dims with the drawer, from nothing closed to 0.72 over the material open", async () => {
-    expect((await draw(0, false)).dim).toBe(0);
-    const half = await draw(0.5, true);
-    expect(half.dim).toBeCloseTo(0.36);
+    expect((await draw(0, true)).dim).toBe(0);
     const open = await draw(1, true);
     expect(open.dim).toBeCloseTo(0.72);
-    expect(open.material).not.toBeNull();
+    expect(open.glass).toBeCloseTo(1);
   });
 
-  it("draws the material only while the drawer is there", async () => {
+  it("is most of the way there within the first stretch of a swipe", async () => {
+    // A quarter of the way, the dim is past half its depth and the glass nearly frosted.
+    const early = await draw(0.25, true);
+    expect(early.dim).toBeGreaterThan(0.72 / 2);
+    expect(early.glass).toBeGreaterThan(0.9);
+    // And it only deepens from there.
+    expect((await draw(0.5, true)).dim).toBeGreaterThan(early.dim);
+  });
+
+  it("holds the material while the drawer can come, clear until it does, and drops it elsewhere", async () => {
+    const ready = await draw(0, true);
+    expect(ready.material).not.toBeNull();
+    expect(ready.glass).toBe(0);
     expect((await draw(0, false)).material).toBeNull();
   });
 
@@ -142,10 +157,10 @@ describe("the drawer's backdrop", () => {
 });
 
 describe("the screen's own pane under the drawer", () => {
-  function stage(progress: number, visible: boolean): unknown {
+  function stage(progress: number): unknown {
     let style: unknown;
     function Probe(): ReactNode {
-      style = useSidebarStageStyle({ value: progress } as never, visible);
+      style = useSidebarStageStyle({ value: progress } as never);
       return null;
     }
     const root = createRoot(document.createElement("div"));
@@ -160,19 +175,19 @@ describe("the screen's own pane under the drawer", () => {
     vi.resetModules();
     const fresh = await import("./backdrop.js");
     let style: unknown;
-    function Probe(props: { progress: number; visible: boolean }): ReactNode {
-      style = fresh.useSidebarStageStyle({ value: props.progress } as never, props.visible);
+    function Probe(props: { progress: number }): ReactNode {
+      style = fresh.useSidebarStageStyle({ value: props.progress } as never);
       return null;
     }
     const root = createRoot(document.createElement("div"));
     roots.push(root);
-    act(() => root.render(<Probe progress={1} visible />));
+    act(() => root.render(<Probe progress={1} />));
     expect(style).toEqual({ filter: [{ blur: 12 }] });
-    act(() => root.render(<Probe progress={0} visible={false} />));
+    act(() => root.render(<Probe progress={0} />));
     expect(style).toEqual({ filter: [] });
   });
 
   it("is left alone on iOS, whose blur is the material over it", () => {
-    expect(stage(1, true)).toEqual({});
+    expect(stage(1)).toEqual({});
   });
 });

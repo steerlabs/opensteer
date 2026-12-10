@@ -5,14 +5,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * Tasks (the route `Home`) is the open tasks over a new task's composer, and a
- * task can't start before the computer has answered. A first launch with no
- * connection showed the composer under the pill on iOS while the web showed
+ * Home is a new task's composer, never a list — the tasks are in the sidebar —
+ * and a task can't start before the computer has answered. A first launch with
+ * no connection showed the composer under the pill on iOS while the web showed
  * the gate. A saved view keeps the composer: on a cold offline launch, before
  * any Host client exists, and as the saved list hands over to the live one.
- * The live composer is drawn as Tasks: its rows open their task over it, and
- * its links open Done and Scheduled; both composers share their row with the
- * tab dock.
+ * The live composer is drawn as Home's root; both composers share their row
+ * with the tab dock.
  *
  * Its bar has a row for its Menu and Search, and the stack lays it out below
  * it, so nothing in it clears the bar again. Beside iPhone Duo's vertical bar,
@@ -31,11 +30,9 @@ const harness = vi.hoisted(() => ({
   top: 0,
   verticalBar: false,
   dispatched: [] as { name: string; params: object }[],
-  tasks: null as null | {
-    onOpenDone: () => void;
-    onOpenScheduled: () => void;
-    onOpenTask: (threadId: string, requestId?: string) => void;
-  },
+  root: null as null | { scrollRef: unknown },
+  /** Every prop NewTaskPane was last drawn with, to show it is handed no list. */
+  pane: null as null | Record<string, unknown>,
   dockScroll: null as null | (() => void),
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -95,9 +92,10 @@ vi.mock("./deployment-gate.js", () => ({
 vi.mock("./new-task.js", () => ({
   HeldNewTaskPane: (props: { tabDock?: boolean; topInset?: number }) =>
     `held composer${props.tabDock ? " beside the dock" : ""}${props.topInset ? ` below ${props.topInset}` : ""}`,
-  NewTaskPane: (props: { tasks?: typeof harness.tasks; topInset?: number }) => {
-    harness.tasks = props.tasks ?? null;
-    return `${props.tasks ? "tasks over the " : ""}composer${props.topInset ? ` below ${props.topInset}` : ""}`;
+  NewTaskPane: (props: { root?: typeof harness.root; topInset?: number }) => {
+    harness.root = props.root ?? null;
+    harness.pane = props as Record<string, unknown>;
+    return `${props.root ? "root " : ""}composer${props.topInset ? ` below ${props.topInset}` : ""}`;
   },
 }));
 vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: harness.notificationsIntro }));
@@ -119,7 +117,8 @@ afterEach(() => {
     dockScroll: null,
     focused: true,
     options: [],
-    tasks: null,
+    pane: null,
+    root: null,
     top: 0,
     verticalBar: false,
   });
@@ -144,9 +143,9 @@ describe("Home", () => {
 
   it.each([
     { attached: true, readyRevision: 0, saved: "pending", shows: "gate" },
-    { attached: true, readyRevision: 0, saved: "saved", shows: "tasks over the composer" },
-    { attached: true, readyRevision: 0, saved: "live", shows: "tasks over the composer" },
-    { attached: true, readyRevision: 1, saved: "pending", shows: "tasks over the composer" },
+    { attached: true, readyRevision: 0, saved: "saved", shows: "root composer" },
+    { attached: true, readyRevision: 0, saved: "live", shows: "root composer" },
+    { attached: true, readyRevision: 1, saved: "pending", shows: "root composer" },
     { attached: false, readyRevision: 0, saved: "saved", shows: "held composer beside the dock" },
     { attached: false, readyRevision: 0, saved: "pending", shows: "gate" },
   ] as const)(
@@ -159,20 +158,14 @@ describe("Home", () => {
     },
   );
 
-  it("opens a task, Done and Scheduled over Tasks, so Back returns to the list", () => {
+  it("is a new task with nothing to open from it but what it starts, the tasks being in the sidebar", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
     home();
-    act(() => harness.tasks?.onOpenTask("thr_1"));
-    act(() => harness.tasks?.onOpenTask("thr_2", "req_1"));
-    act(() => harness.tasks?.onOpenDone());
-    act(() => harness.tasks?.onOpenScheduled());
-    expect(harness.dispatched).toEqual([
-      { name: "Thread", params: { deploymentId: "dep_1", threadId: "thr_1" } },
-      { name: "Thread", params: { deploymentId: "dep_1", requestId: "req_1", threadId: "thr_2" } },
-      { name: "DoneTasks", params: { deploymentId: "dep_1" } },
-      { name: "Schedules", params: { deploymentId: "dep_1" } },
-    ]);
-    // Tasks in the dock, pressed again here, has a way back to the top.
+    // Drawn as the root, with what scrolls above its composer and nothing else.
+    expect(harness.root).toEqual({ scrollRef: expect.anything() });
+    expect(Object.keys(harness.pane ?? {})).not.toContain("tasks");
+    expect(harness.dispatched).toEqual([]);
+    // Home in the dock, pressed again here, has a way back to the top.
     expect(harness.dockScroll).toEqual(expect.any(Function));
   });
 
@@ -186,7 +179,7 @@ describe("Home", () => {
 
   it("keeps its row under the Menu and clears nothing the stack already cleared", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 62 });
-    expect(home()).toBe("tasks over the composer");
+    expect(home()).toBe("root composer");
     // Its row says the connection's own trying where a title would stand.
     expect(harness.options.at(-1)).toEqual({
       headerRight: expect.any(Function),
@@ -198,7 +191,7 @@ describe("Home", () => {
   it("has no row beside the vertical bar, and clears only the status bar", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
     harness.verticalBar = true;
-    expect(home()).toBe("tasks over the composer below 24");
+    expect(home()).toBe("root composer below 24");
     expect(harness.options.at(-1)).toEqual({
       headerRight: expect.any(Function),
       headerTitle: "",

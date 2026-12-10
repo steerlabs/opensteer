@@ -6,8 +6,11 @@ import { MockHostClient } from "@opensteer/client/mock";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
- * - the places to go (Tasks, Tabs, External agents) lose their order, open the
- *   wrong place, or the one in front is not marked;
+ * - the places to go (Tabs, External agents) lose their order, open the wrong
+ *   place, or the one in front is not marked; a Tasks place comes back beside
+ *   New task, though Home is a new task and the tasks are this list;
+ * - Done or Scheduled go missing from the end of Recent, now that Home has no
+ *   links of its own to them;
  * - Tabs comes back as a list of tabs, or the places that moved to the Home's
  *   page (Automations, Apps) come back as rows of their own;
  * - the Tabs row counts what is not open, says agents are working where none
@@ -18,9 +21,10 @@ import { MockHostClient } from "@opensteer/client/mock";
  * - the person at the foot, Settings or Search open the wrong place, the
  *   person's name or a status word is drawn, or a screen reader meets them out
  *   of order;
- * - with no panel edge to tap beside it, the drawer cannot be closed: Close, or
- *   a tap on its empty ground, does nothing, or that tap takes a row's press;
- *   docked, the ground closes anything at all.
+ * - the drawer cannot be closed from its Close; over the whole window beside
+ *   the vertical bar, with no screen left showing to tap, a tap on its empty
+ *   ground does nothing, or that tap takes a row's press; elsewhere, or docked,
+ *   the ground closes anything at all.
  */
 
 const harness = vi.hoisted(() => ({
@@ -257,6 +261,7 @@ function actions(): Actions {
     onDeployment: vi.fn(),
     onHome: vi.fn(),
     onOpenDone: vi.fn(),
+    onOpenScheduled: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
@@ -270,7 +275,7 @@ function actions(): Actions {
 async function panel(
   options: {
     readonly deploymentId?: string | null;
-    readonly destination?: "Deployment" | "Tabs" | "Tasks" | null;
+    readonly destination?: "Deployment" | "Tabs" | null;
     readonly docked?: boolean;
     readonly needsYou?: number;
     readonly ownerName?: string | null;
@@ -344,26 +349,26 @@ function labelOf(button: Element): string {
 }
 
 describe("the places to go", () => {
-  it("are Tasks, Tabs and External agents, in that order, each opening its own place", async () => {
+  it("are Tabs and External agents, in that order, each opening its own place, with no Tasks beside New task", async () => {
     const { actions: chosen, container } = await panel();
     const places = [...container.querySelectorAll("button")]
       .map((button) => /^(Tasks|Tabs|External agents)\b/u.exec(labelOf(button))?.[1])
       .filter((label) => label !== undefined);
-    expect(places).toEqual(["Tasks", "Tabs", "External agents"]);
-    act(() => control(container, /^Tasks$/u).click());
-    expect(chosen.onHome).toHaveBeenCalledOnce();
+    expect(places).toEqual(["Tabs", "External agents"]);
     act(() => control(container, /^Tabs\b/u).click());
     expect(chosen.onTabs).toHaveBeenCalledOnce();
     act(() => control(container, /^External agents\b/u).click());
     expect(chosen.onAgents).toHaveBeenCalledWith("dep_1");
-    expect(control(container, /^Tasks$/u).dataset["hint"]).toBe("Opens Tasks");
+    // Home is a new task: New task is the way back to it.
+    act(() => control(container, /^New task$/u).click());
+    expect(chosen.onHome).toHaveBeenCalledOnce();
   });
 
-  it("mark only the root in front, and carry no chevrons", async () => {
+  it("mark only Tabs while it is in front, nothing on Home, and carry no chevrons", async () => {
     // External agents is a sheet over whichever root it was opened from, never the place in front.
-    for (const current of ["Tasks", "Tabs"] as const) {
+    for (const current of ["Tabs", null] as const) {
       const { container } = await panel({ destination: current });
-      for (const place of ["Tasks", "Tabs", "External agents"])
+      for (const place of ["Tabs", "External agents"])
         expect(
           control(container, new RegExp(`^${place}\\b`, "u")).getAttribute("aria-selected"),
         ).toBe(String(place === current));
@@ -475,13 +480,24 @@ describe("the drawer's head and recent tasks", () => {
     expect(container.textContent).toContain("Recent");
   });
 
+  it("ends Recent with Scheduled, which opens the tasks set to run on their own", async () => {
+    const { actions: chosen, container } = await panel();
+    const scheduled = control(container, /^Scheduled$/u);
+    const lastTask = [...container.querySelectorAll("[data-task]")].at(-1)!;
+    // After the tasks, in the reading order a screen reader follows too.
+    expect(
+      lastTask.compareDocumentPosition(scheduled) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    act(() => scheduled.click());
+    expect(chosen.onOpenScheduled).toHaveBeenCalledOnce();
+  });
+
   it("is read in order: the list, then its controls from the top: Close, New task, Search, the person", async () => {
     const { container } = await panel();
     const labels = [...container.querySelectorAll("button")].map(labelOf);
     const at = (pattern: RegExp) => labels.findIndex((label) => pattern.test(label));
     const firstTask = at(new RegExp(container.querySelector("[data-task]")!.textContent!, "u"));
     const order = [
-      at(/^Tasks$/u),
       at(/^Tabs\b/u),
       at(/^External agents\b/u),
       firstTask,

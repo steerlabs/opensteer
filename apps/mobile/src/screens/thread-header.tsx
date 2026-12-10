@@ -93,9 +93,9 @@ export function useScopedThreadHeader(
  *
  * The title is the conversation's name and where it stands, and it opens the
  * conversation's menu: Run details opens from the reply under way and from
- * each reply's menu, where the reader is already looking. The only thing that
- * trails it is the Run's page while it is folded; the other places the
- * conversation holds are in the strip under the bar.
+ * each reply's menu, where the reader is already looking. Nothing trails it:
+ * the Run's page opens over the conversation or folds above the composer, and
+ * the pages a reply's Runs used stand under that reply.
  */
 export function useThreadHeader(props: {
   readonly deploymentId: string;

@@ -9,7 +9,7 @@ import { bottomBarRim } from "./bottom-bar.js";
  * and how the dock's place for the root, pressed again, takes the root back to its start.
  */
 
-export type TabDockDestination = "Tasks" | "Tabs";
+export type TabDockDestination = "Home" | "Tabs";
 
 /** Beside the field in the bottom row, or upright in the vertical bar's column. */
 export type TabDockPlacement = "bar" | "rail";
@@ -91,8 +91,8 @@ export interface TabDockScrollRegistry {
 export const TabDockScrollContext = createContext<TabDockScrollRegistry | null>(null);
 
 /**
- * How a root goes back to its start when its own place in the dock is pressed again: Tasks to
- * the top of its list, Tabs to its foot, where the newest tabs are.
+ * How a root goes back to its start when its own place in the dock is pressed again: Home to
+ * the top of its question, Tabs to its foot, where the newest tabs are.
  */
 export function useTabDockScroll(
   destination: TabDockDestination,
