@@ -4653,12 +4653,13 @@ describe("durable mobile connection admission", () => {
     }
   });
 
-  it("settles opening and retrying a selection offline before any dial", async () => {
+  it("settles opening and retrying offline immediately while still probing in foreground, and suspends in background", async () => {
     vi.useFakeTimers();
     const port = testPort({ held: true });
+    let visibility: "foreground" | "background" = "foreground";
     const { client } = open(port.factory, undefined, {
       lifecycle: {
-        getSnapshot: () => ({ network: "offline", visibility: "foreground" }),
+        getSnapshot: () => ({ network: "offline", visibility }),
         onNetworkChange: () => () => {},
         onForeground: () => () => {},
         onBackground: () => () => {},
@@ -4673,21 +4674,188 @@ describe("durable mobile connection admission", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       expect(client.getSnapshot().selection.deploymentId).toBe(serverId);
-      expect(port.verified).toEqual([]);
+      // OS offline does not block opening UI or prevent foreground recovery probing.
       expect(opened).toBe(true);
+      expect(port.verified).toEqual(["https://route.example.com"]);
       await opening;
+
+      // Background visibility still suspends without dialing.
+      await client.deselect();
+      port.verified.length = 0;
+      visibility = "background";
       let retried = false;
-      const retrying = client.retrySelection().then(() => {
+      const retrying = client.openDeployment(serverId).then(() => {
         retried = true;
       });
       await vi.advanceTimersByTimeAsync(0);
-      await client.deselect();
       expect(retried).toBe(true);
       await retrying;
       expect(port.verified).toEqual([]);
     } finally {
       client.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("propagates attempt abort signal into verifyEpoch on a network handover", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const listeners = new Set<
+      (state: "online" | "offline" | "unknown", path: "changed" | "reachable" | "same") => void
+    >();
+    const base = testPort({ held: true });
+    const { client } = open(
+      (options) => ({
+        ...base.factory(options),
+        verifyEpoch: (_resolved, _connection, verifyOptions) => {
+          signals.push(verifyOptions?.signal);
+          return new Promise(() => {});
+        },
+      }),
+      undefined,
+      {
+        lifecycle: {
+          getSnapshot: () => ({ network: "online", visibility: "foreground" }),
+          onNetworkChange: (fn) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          onForeground: () => () => {},
+          onBackground: () => () => {},
+        },
+      },
+    );
+    try {
+      await client.initialize();
+      await client.catalog.upsert(connectComputer(1));
+      void client.openDeployment(serverId);
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      expect(signals[0]?.aborted).toBe(false);
+      for (const listener of listeners) listener("online", "changed");
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+      expect(signals[0]?.aborted).toBe(true);
+      expect(signals[1]?.aborted).toBe(false);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("requests directory recovery on network return when directory is not ready or connection is down", async () => {
+    const listeners = new Set<
+      (state: "online" | "offline" | "unknown", path: "changed" | "reachable" | "same") => void
+    >();
+    let network: "online" | "offline" | "unknown" = "offline";
+    const port = testPort({ held: true });
+    const { client } = open(port.factory, undefined, {
+      accountOrigin,
+      lifecycle: {
+        getSnapshot: () => ({ network, visibility: "foreground" }),
+        onNetworkChange: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+        onForeground: () => () => {},
+        onBackground: () => () => {},
+      },
+    });
+    try {
+      await client.initialize();
+      const request = vi.spyOn(client.directoryRefresh, "request").mockResolvedValue("refreshed");
+      network = "online";
+      for (const listener of listeners) listener("online", "reachable");
+      expect(request).toHaveBeenCalledWith("network-online");
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("refreshes the directory inline on explicit retry of an unroutable Account row and re-resolves", async () => {
+    const port = testPort({ held: true });
+    const { client, opened } = open(port.factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    let awake = false;
+    vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+      await client.catalog.upsert(
+        asInput(
+          testDeploymentConnection({
+            kind: "personal",
+            name: "Studio Mac",
+            reachable: awake,
+            route: { kind: "connect" },
+            source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+          }),
+        ),
+      );
+      return {
+        ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
+    });
+    try {
+      await client.initialize();
+      await signInTestAccount(client, opened);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.deploymentId).toBe(serverId));
+      expect(client.getSnapshot().selection.hostClient).toBeNull();
+      // Mac wakes up; tapping explicit retry refreshes the directory inline and attaches.
+      awake = true;
+      client.getSnapshot().selection.session!.connection.retry();
+      await vi.waitFor(() =>
+        expect(client.getSnapshot().selection.session?.connection.getSnapshot().phase).toBe(
+          "ready",
+        ),
+      );
+      expect(client.getSnapshot().selection.hostClient).not.toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("requests route-recovery after repeated openConnection failures on an Account deployment", async () => {
+    const port = testPort({
+      held: true,
+      configureClient: (host) => {
+        host.openConnection = async () => {
+          throw new HostTransportError("unreachable");
+        };
+      },
+    });
+    const { client, opened } = open(port.factory, undefined, {
+      accountOrigin,
+      fetch: accountFetch(),
+    });
+    vi.spyOn(client.accountDirectory, "sync").mockImplementation(async () => {
+      await client.catalog.upsert(
+        asInput(
+          testDeploymentConnection({
+            kind: "personal",
+            name: "Studio Mac",
+            source: { kind: "account", issuer: accountOrigin, subject: accountSubject },
+          }),
+        ),
+      );
+      return {
+        ownedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        mainComputers: [],
+        syncedDeploymentIds: [DeploymentIdSchema.parse(serverId)],
+        unavailable: [],
+      };
+    });
+    try {
+      await client.initialize();
+      await signInTestAccount(client, opened);
+      await vi.waitFor(() => expect(client.getSnapshot().selection.hostClient).not.toBeNull());
+      vi.useFakeTimers();
+      const request = vi.spyOn(client.directoryRefresh, "request").mockResolvedValue("refreshed");
+      // Trigger a fresh failure cycle and advance through backoff retries until attempt >= 2 fails.
+      client.getSnapshot().selection.session!.connection.retry();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(request).toHaveBeenCalledWith("route-recovery");
+    } finally {
+      vi.useRealTimers();
+      client.dispose();
     }
   });
 });

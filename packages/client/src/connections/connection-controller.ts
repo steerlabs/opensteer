@@ -68,6 +68,8 @@ export interface ClientSession {
 export interface ConnectionAttempt {
   readonly signal: AbortSignal;
   readonly epoch: number;
+  /** Zero-based consecutive attempt count within the current recovery cycle. */
+  readonly attempt: number;
   readonly intent: "automatic" | "explicit";
   admit?(lease: ConnectionLease): void;
   fail?(failure: ClientFailure): void;
@@ -102,8 +104,16 @@ export interface ConnectionControllerOptions {
   readonly keepAliveInBackground?: boolean | (() => boolean);
   readonly idleProbes?: boolean;
   readonly liveness?: RealtimeLiveness;
-  readonly backoff?: { readonly baseMs: number; readonly maximumMs: number };
+  readonly backoff?: {
+    readonly baseMs: number;
+    readonly maximumMs: number;
+    readonly offlineBaseMs?: number;
+    readonly offlineMaximumMs?: number;
+  };
 }
+
+const defaultOfflineBackoffBaseMs = 1_500;
+const defaultOfflineBackoffMaximumMs = 15_000;
 
 /** Abort reasons that end a probe without failing the lease. */
 const probeAnsweredByProgress = new Error("A frame arrived while the probe was outstanding");
@@ -124,6 +134,7 @@ class SessionConnectionController implements ConnectionController {
   readonly #listeners = new Set<() => void>();
   readonly #disposers: (() => void)[] = [];
   #state: ClientConnectionState;
+  #osNetwork: ClientNetworkState;
   #desired = false;
   #disposed = false;
   #attempt = 0;
@@ -144,9 +155,10 @@ class SessionConnectionController implements ConnectionController {
   constructor(options: ConnectionControllerOptions) {
     this.#options = options;
     const lifecycle = options.lifecycle?.getSnapshot();
+    this.#osNetwork = lifecycle?.network ?? "unknown";
     this.#state = {
       phase: "idle",
-      network: lifecycle?.network ?? "unknown",
+      network: this.#osNetwork,
       visibility: lifecycle?.visibility ?? "foreground",
       scope: null,
       epoch: 0,
@@ -171,8 +183,37 @@ class SessionConnectionController implements ConnectionController {
         options.lifecycle.onBackground(() => this.#background()),
         options.lifecycle.onForeground(() => this.#foreground()),
         options.lifecycle.onNetworkChange((network, path) => {
-          const previous = this.#state.network;
+          const previousOs = this.#osNetwork;
+          this.#osNetwork = network;
           const epoch = this.#state.epoch;
+          if (network === "offline") {
+            if (this.#lease && !this.#suspended()) {
+              // Keep a live foreground socket until an urgent probe confirms it is actually broken:
+              // OS offline signals often lag or fire transiently while packets still flow.
+              if (this.#desired && this.#state.phase !== "blocked") this.#checkLease(true);
+              return;
+            }
+            if (this.#lease && this.#suspended()) {
+              // Suspended in the background: we cannot probe the lease, so release it cleanly
+              // and transition to waiting offline so unseen viewers drop immediately.
+              this.#recovery++;
+              this.#cancel();
+              if (this.#state.epoch === epoch + 1) this.#waiting({ network });
+              return;
+            }
+            this.#publish({
+              network,
+              ...(this.#state.issue?.code === "connection"
+                ? {
+                    issue: this.#connectionIssue(
+                      this.#state.issue.reason === "unreachable",
+                      network,
+                    ),
+                  }
+                : {}),
+            });
+            return;
+          }
           this.#publish({
             network,
             pathRevision: this.#state.pathRevision + (path === "changed" ? 1 : 0),
@@ -184,18 +225,13 @@ class SessionConnectionController implements ConnectionController {
             this.#state.network !== network
           )
             return;
-          if (network === "offline") {
-            if (previous === "offline") return;
-            this.#recovery++;
-            this.#cancel();
-            if (this.#state.epoch === epoch + 1) this.#waiting();
-            return;
-          }
-          const regained = path === "reachable" || previous === "offline";
-          if (path === "changed" || (regained && !this.#controller)) this.#recovery++;
-          if (path === "changed" || regained || this.#retry) this.#attempt = 0;
-          if (path === "changed" || this.#retry || (regained && !this.#controller))
-            this.#restart(false);
+          const cameOnline = previousOs === "offline";
+          const regained = path === "reachable" || cameOnline;
+          const resetRecovery =
+            path === "changed" || (cameOnline && !this.#lease) || (regained && !this.#controller);
+          if (resetRecovery) this.#recovery++;
+          if (path === "changed" || regained || this.#retry !== null) this.#attempt = 0;
+          if (resetRecovery || this.#retry !== null) this.#restart(false);
           else if (this.#lease) this.#checkLease(true);
         }),
       );
@@ -280,10 +316,7 @@ class SessionConnectionController implements ConnectionController {
       : this.#options.keepAliveInBackground === true;
   }
   #suspended(): boolean {
-    return (
-      this.#state.network === "offline" ||
-      (this.#state.visibility === "background" && !this.#keepsAlive())
-    );
+    return this.#state.visibility === "background" && !this.#keepsAlive();
   }
   #cancel(clearScope = false): void {
     if (this.#retry) clearTimeout(this.#retry);
@@ -361,6 +394,9 @@ class SessionConnectionController implements ConnectionController {
         trying: false,
         issue: null,
         showInterruption: false,
+        // Live Host traffic overrides a stale or lagging OS offline signal so
+        // ready-gated reads, outbox sends and viewers stay unblocked.
+        ...(this.#state.network === "offline" ? { network: "online" } : {}),
         ...(this.#state.asleep ? { asleep: false } : {}),
         readyRevision: this.#state.readyRevision + 1,
         lastConnectedAt: Date.now(),
@@ -380,6 +416,7 @@ class SessionConnectionController implements ConnectionController {
       operation = this.#options.driver.connect({
         signal: controller.signal,
         epoch: this.#state.epoch,
+        attempt: this.#attempt,
         intent: explicit ? "explicit" : "automatic",
         admit,
         fail: (failure) => {
@@ -425,24 +462,24 @@ class SessionConnectionController implements ConnectionController {
       this.#hold = hold;
       unrefTimer(hold);
     }
+    const network = patch?.network ?? this.#state.network;
     this.#publish({
       phase: this.#state.readyRevision === 0 ? "connecting" : "recovering",
       issue: this.#connectionIssue(
         this.#state.issue?.code === "connection" && this.#state.issue.reason === "unreachable",
+        network,
       ),
       trying: false,
       ...patch,
     });
   }
-  #connectionIssue(unreachable = false): ClientIssue {
+  #connectionIssue(
+    unreachable = false,
+    network: ClientNetworkState = this.#state.network,
+  ): ClientIssue {
     return {
       code: "connection",
-      reason:
-        this.#state.network === "offline"
-          ? "offline"
-          : unreachable
-            ? "unreachable"
-            : "reconnecting",
+      reason: network === "offline" ? "offline" : unreachable ? "unreachable" : "reconnecting",
       ...(this.#state.name ? { name: this.#state.name } : {}),
       ...(this.#state.route ? { route: this.#state.route } : {}),
       ...(this.#state.asleep !== undefined ? { asleep: this.#state.asleep } : {}),
@@ -486,13 +523,21 @@ class SessionConnectionController implements ConnectionController {
     }
     this.#waiting({
       phase: "recovering",
-      issue: this.#connectionIssue(failure.kind === "transport"),
+      network: this.#osNetwork,
+      issue: this.#connectionIssue(failure.kind === "transport", this.#osNetwork),
       ...(explicit ? { showInterruption: true } : {}),
     });
     if (this.#state.epoch !== epoch || this.#suspended()) return;
-    const base = this.#options.backoff?.baseMs ?? 300;
     if (failure.reason === "unreadable-frame") this.#unreadable++;
-    const maximum = this.#unreadable ? 300_000 : (this.#options.backoff?.maximumMs ?? 12_000);
+    const offline = this.#osNetwork === "offline" && this.#unreadable === 0;
+    const base = offline
+      ? (this.#options.backoff?.offlineBaseMs ?? defaultOfflineBackoffBaseMs)
+      : (this.#options.backoff?.baseMs ?? 300);
+    const maximum = this.#unreadable
+      ? 300_000
+      : offline
+        ? (this.#options.backoff?.offlineMaximumMs ?? defaultOfflineBackoffMaximumMs)
+        : (this.#options.backoff?.maximumMs ?? 12_000);
     const delay =
       Math.min(maximum, base * 2 ** Math.min(Math.max(this.#attempt++, this.#unreadable - 1), 16)) *
       (0.5 + (this.#options.random ?? Math.random)() * 0.5);
@@ -534,8 +579,7 @@ class SessionConnectionController implements ConnectionController {
     if (
       this.#lease &&
       !this.#lease.reconnectOnForeground?.() &&
-      duration < (this.#options.lifecycle?.socketTrustWindowMs ?? socketTrustWindowMs) &&
-      this.#state.network !== "offline"
+      duration < (this.#options.lifecycle?.socketTrustWindowMs ?? socketTrustWindowMs)
     ) {
       this.#checkLease(false, true);
       this.#scheduleIdleProbe();
@@ -602,7 +646,9 @@ class SessionConnectionController implements ConnectionController {
       .catch((error) => {
         if (error === probeAnsweredByProgress || error === probeSuspended) return;
         if (this.#controller === controller) {
-          if (this.#probeFollowsNetwork) {
+          if (this.#osNetwork === "offline") {
+            this.#failed(classifyClientFailure(error));
+          } else if (this.#probeFollowsNetwork) {
             this.#publish({ pathRevision: this.#state.pathRevision + 1 });
             this.#restart(false);
           } else {

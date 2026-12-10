@@ -82,6 +82,7 @@ export interface MobileHostPort {
   verifyEpoch(
     resolved: ResolvedConnection,
     connection: DeploymentConnection,
+    options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<HostEpochAgreement>;
 }
 
@@ -182,10 +183,11 @@ export function createNetworkHostPort(options: {
         origin: options.origin,
         prepareSocket: () => authorization.current(),
         // Frames count as progress, so only a quiet socket is probed.
+        // Deadlines leave room for cellular jitter and openDeadlineMs escalates on retries.
         realtimeLiveness: {
-          idleMs: 12_000,
-          deadlineMs: 4_000,
-          urgentDeadlineMs: 1_500,
+          idleMs: 15_000,
+          deadlineMs: 6_000,
+          urgentDeadlineMs: 3_000,
           openDeadlineMs: 5_000,
           diagnosticCooldownMs: 15_000,
         },
@@ -213,7 +215,7 @@ export function createNetworkHostPort(options: {
      * route rather than being assumed: only an origin that *is* the canonical
      * one may be verified as canonical.
      */
-    async verifyEpoch(resolved, connection): Promise<HostEpochAgreement> {
+    async verifyEpoch(resolved, connection, verifyOptions): Promise<HostEpochAgreement> {
       let verified;
       try {
         // The expected identity is deliberately not handed to the verification:
@@ -226,6 +228,8 @@ export function createNetworkHostPort(options: {
           fetch: (input, init) => options.fetch(input, init),
           kind: resolved.origin === resolved.canonicalOrigin ? "canonical" : "direct",
           origin: resolved.origin,
+          ...(verifyOptions?.signal ? { signal: verifyOptions.signal } : {}),
+          ...(verifyOptions?.timeoutMs !== undefined ? { timeoutMs: verifyOptions.timeoutMs } : {}),
         });
       } catch (error) {
         if (error instanceof HostVersionMismatchError) return error.code;

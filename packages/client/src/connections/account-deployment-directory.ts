@@ -12,6 +12,7 @@ import {
   ListAccountDeploymentsResponseSchema,
   accountPathWithUnderstanding,
   accountProfilePath,
+  connectLivenessLifetimeMilliseconds,
   declareAccountUnderstanding,
   UpdateAccountDeploymentNameRequestSchema,
   UpdateAccountDeploymentNameResponseSchema,
@@ -321,12 +322,14 @@ export class AccountDeploymentDirectoryService {
   async issuePersonalHostSessionGrant(
     deploymentId: DeploymentId,
     input: IssuePersonalAccountHostSessionGrantRequest,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<AccountHostSessionGrant> {
     const result = await this.#accountJsonWithLease(
       `/v1/account/deployments/${encodeURIComponent(deploymentId)}/personal-session-grants`,
       {
         body: JSON.stringify(IssuePersonalAccountHostSessionGrantRequestSchema.parse(input)),
         method: "POST",
+        ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
     return {
@@ -434,6 +437,7 @@ export class AccountDeploymentDirectoryService {
       const decoded = JSON.parse(
         await readBoundedText(response, {
           maximumBytes: maximumDirectoryResponseBytes,
+          signal: controller.signal,
           sizeError: () => new Error("Account Host discovery response is too large."),
         }),
       ) as unknown;
@@ -476,17 +480,23 @@ export class AccountDeploymentDirectoryService {
 
   async #accountJsonWithLease(
     path: string,
-    input: { readonly method: "DELETE" | "GET" | "POST" | "PUT"; readonly body?: string },
+    input: {
+      readonly method: "DELETE" | "GET" | "POST" | "PUT";
+      readonly body?: string;
+      readonly signal?: AbortSignal;
+    },
   ): Promise<{
     readonly body: unknown;
     readonly identity: { readonly issuer: string; readonly subject: ControlPlaneAccountId };
     readonly signal: AbortSignal;
   }> {
+    input.signal?.throwIfAborted();
     const accountOrigin = this.#accountOrigin;
     if (accountOrigin === null) {
       throw new Error("Opensteer account isn't available yet.");
     }
     const lease = await this.#authorization.accountAuthorizationLease();
+    input.signal?.throwIfAborted();
     if (!lease || !/^Bearer [^\p{Control}\s]+$/u.test(lease.authorization)) {
       // Reported as an unauthorized Account request so every caller classifies
       // a missing credential exactly like a rejected one.
@@ -509,6 +519,9 @@ export class AccountDeploymentDirectoryService {
     const relayAccountAbort = () => controller.abort(lease.signal.reason);
     if (lease.signal.aborted) relayAccountAbort();
     else lease.signal.addEventListener("abort", relayAccountAbort, { once: true });
+    const relayCallerAbort = () => controller.abort(input.signal?.reason);
+    if (input.signal?.aborted) relayCallerAbort();
+    else input.signal?.addEventListener("abort", relayCallerAbort, { once: true });
     try {
       const response = await this.#fetch(endpoint, {
         cache: "no-store",
@@ -525,6 +538,7 @@ export class AccountDeploymentDirectoryService {
         ...(input.body === undefined ? {} : { body: input.body }),
       });
       lease.signal.throwIfAborted();
+      input.signal?.throwIfAborted();
       if (response.redirected || (response.url !== "" && response.url !== endpoint)) {
         throw new Error("Opensteer Account requests must not redirect.");
       }
@@ -536,6 +550,7 @@ export class AccountDeploymentDirectoryService {
                 JSON.parse(
                   await readBoundedText(response, {
                     maximumBytes: maximumDirectoryResponseBytes,
+                    signal: controller.signal,
                     sizeError: () => new Error("Account Host discovery response is too large."),
                   }),
                 ) as unknown,
@@ -555,10 +570,12 @@ export class AccountDeploymentDirectoryService {
       const body = JSON.parse(
         await readBoundedText(response, {
           maximumBytes: maximumDirectoryResponseBytes,
+          signal: controller.signal,
           sizeError: () => new Error("Account Host discovery response is too large."),
         }),
       ) as unknown;
       lease.signal.throwIfAborted();
+      input.signal?.throwIfAborted();
       return {
         body,
         identity: { issuer: lease.issuer, subject: lease.subject },
@@ -577,6 +594,7 @@ export class AccountDeploymentDirectoryService {
     } finally {
       clearTimeout(timeout);
       lease.signal.removeEventListener("abort", relayAccountAbort);
+      input.signal?.removeEventListener("abort", relayCallerAbort);
     }
   }
 
@@ -620,27 +638,41 @@ export class AccountDeploymentDirectoryService {
     const signedOut = deployment.mainComputer?.signedOut === true;
     try {
       if (deployment.reachability === "routed") {
+        const unroutableConnection = (input: {
+          readonly accountLivenessExpiresAt: string | null;
+          readonly personalAccessRoute: ReturnType<
+            typeof verifyPersonalHostAccessRouteEnvelope
+          > | null;
+          readonly asleep?: boolean;
+          readonly signedOut?: boolean;
+        }) =>
+          DeploymentConnectionInputSchema.parse({
+            accountLivenessExpiresAt: input.accountLivenessExpiresAt,
+            authority: authorityEnvelope,
+            bootstrapMethods: [],
+            endpoints: [
+              VerifiedAccessEndpointSchema.parse({
+                kind: "canonical",
+                origin: discovery.canonicalOrigin,
+                verifiedAt: deployment.updatedAt,
+              }),
+            ],
+            kind: "personal",
+            ...(input.signedOut ? { mainComputerSignedOut: true } : {}),
+            ...(input.asleep ? { mainComputerAsleep: true } : {}),
+            name: deployment.name,
+            personalAccessRoute: input.personalAccessRoute,
+            preferredEndpointOrigin: null,
+            reachability: "routed",
+            source,
+          });
         const projected = deployment.connectRoute;
         if (!projected) {
           return {
-            connection: DeploymentConnectionInputSchema.parse({
+            connection: unroutableConnection({
               accountLivenessExpiresAt: null,
-              authority: authorityEnvelope,
-              bootstrapMethods: [],
-              endpoints: [
-                {
-                  kind: "canonical",
-                  origin: discovery.canonicalOrigin,
-                  verifiedAt: deployment.updatedAt,
-                },
-              ],
-              kind: "personal",
-              ...(signedOut ? { mainComputerSignedOut: true } : {}),
-              name: deployment.name,
               personalAccessRoute: null,
-              preferredEndpointOrigin: null,
-              reachability: "routed",
-              source,
+              signedOut,
             }),
             deploymentId,
           };
@@ -655,42 +687,45 @@ export class AccountDeploymentDirectoryService {
         ) {
           return { deploymentId, reason: "identity-mismatch" };
         }
-        if (
-          signedOut ||
-          !deployment.lastSeenAt ||
-          Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now()
-        ) {
+        if (signedOut) {
           return {
-            connection: DeploymentConnectionInputSchema.parse({
-              accountLivenessExpiresAt: signedOut
-                ? null
-                : (deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt),
-              authority: authorityEnvelope,
-              bootstrapMethods: [],
-              endpoints: [
-                VerifiedAccessEndpointSchema.parse({
-                  kind: "canonical",
-                  origin: discovery.canonicalOrigin,
-                  verifiedAt: deployment.updatedAt,
-                }),
-              ],
-              kind: "personal",
-              ...(signedOut ? { mainComputerSignedOut: true } : { mainComputerAsleep: true }),
-              name: deployment.name,
+            connection: unroutableConnection({
+              accountLivenessExpiresAt: null,
               personalAccessRoute: accessRoute,
-              preferredEndpointOrigin: null,
-              reachability: "routed",
-              source,
+              signedOut: true,
             }),
             deploymentId,
           };
         }
-        const verified = await verifyPersonalAccessEndpoint({
-          expectedDeploymentId: deploymentId,
-          expectedDiscovery: discovery,
-          fetch: this.#fetch,
-          origin: accessRoute.document.route.origin,
-        });
+        // Account liveness is a coarse 2-minute heartbeat compared against the
+        // device clock. When it looks expired, still probe the signed Connect
+        // route with a short bounded timeout: a live cryptographically verified
+        // Host is stronger evidence than a stale heartbeat, and an unreachable
+        // route falls right back to the asleep projection.
+        const livenessExpired =
+          !deployment.lastSeenAt || Date.parse(deployment.lastSeenAt.expiresAt) <= Date.now();
+        let verified;
+        try {
+          verified = await verifyPersonalAccessEndpoint({
+            expectedDeploymentId: deploymentId,
+            expectedDiscovery: discovery,
+            fetch: this.#fetch,
+            origin: accessRoute.document.route.origin,
+            ...(livenessExpired ? { timeoutMs: 3_000 } : {}),
+          });
+        } catch (error) {
+          if (livenessExpired && !(error instanceof HostVersionMismatchError)) {
+            return {
+              connection: unroutableConnection({
+                accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? deployment.updatedAt,
+                personalAccessRoute: accessRoute,
+                asleep: true,
+              }),
+              deploymentId,
+            };
+          }
+          throw error;
+        }
         // The canonical envelope digest is what the Host itself compares, so
         // the two sides agree without depending on property order.
         if (
@@ -700,9 +735,17 @@ export class AccountDeploymentDirectoryService {
         ) {
           return { deploymentId, reason: "identity-mismatch" };
         }
+        // When a live cryptographic probe proves the Host is awake past an
+        // expired Account heartbeat, refresh the projected liveness lease so
+        // desktop and mobile both agree it is ready.
+        const accountLivenessExpiresAt = livenessExpired
+          ? new Date(
+              Date.parse(verified.endpoint.verifiedAt) + connectLivenessLifetimeMilliseconds,
+            ).toISOString()
+          : (deployment.lastSeenAt?.expiresAt ?? null);
         return {
           connection: deploymentConnectionFromVerifiedPersonalRoute({
-            accountLivenessExpiresAt: deployment.lastSeenAt?.expiresAt ?? null,
+            accountLivenessExpiresAt,
             name: deployment.name,
             source,
             verified,

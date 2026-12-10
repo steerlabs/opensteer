@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  accountDirectoryRecoveryCooldownMilliseconds,
   accountDirectoryRefreshCooldownMilliseconds,
   AccountDirectoryRefreshService,
   type AccountDirectoryRefreshEvent,
@@ -108,6 +109,45 @@ describe("AccountDirectoryRefreshService", () => {
     clock.value += 1_000;
     await expect(service.request("app-focus")).resolves.toBe("throttled");
     expect(refresh).toHaveBeenCalledOnce();
+
+    // Failed syncs use the shorter recovery cooldown instead of locking out for 5 minutes.
+    clock.value += accountDirectoryRecoveryCooldownMilliseconds - 1_000;
+    await expect(service.request("app-focus")).resolves.toBe("failed");
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the shorter recovery cooldown for recovery triggers after a successful sync without shortening ambient cooldown", async () => {
+    const clock = { value: 0 };
+    const refresh = vi.fn(async () => undefined);
+    const service = new AccountDirectoryRefreshService({
+      eligible: () => true,
+      now: () => clock.value,
+    });
+    service.attach(refresh);
+
+    await expect(service.request("app-focus")).resolves.toBe("refreshed");
+    expect(refresh).toHaveBeenCalledOnce();
+
+    clock.value += accountDirectoryRecoveryCooldownMilliseconds - 1;
+    await expect(service.request("route-recovery")).resolves.toBe("throttled");
+    await expect(service.request("network-online")).resolves.toBe("throttled");
+    await expect(service.request("host-moved")).resolves.toBe("throttled");
+
+    clock.value += 1;
+    // Ambient triggers still wait the full 5-minute window after a successful sync.
+    await expect(service.request("app-focus")).resolves.toBe("throttled");
+    await expect(service.request("heartbeat")).resolves.toBe("throttled");
+    // Recovery triggers can heal stale routes after the shorter recovery cooldown.
+    await expect(service.request("route-recovery")).resolves.toBe("refreshed");
+    expect(refresh).toHaveBeenCalledTimes(2);
+
+    clock.value += accountDirectoryRecoveryCooldownMilliseconds;
+    await expect(service.request("network-online")).resolves.toBe("refreshed");
+    expect(refresh).toHaveBeenCalledTimes(3);
+
+    clock.value += accountDirectoryRecoveryCooldownMilliseconds;
+    await expect(service.request("host-moved")).resolves.toBe("refreshed");
+    expect(refresh).toHaveBeenCalledTimes(4);
   });
 
   it("reports nothing to sync until a refresh source is attached", async () => {
