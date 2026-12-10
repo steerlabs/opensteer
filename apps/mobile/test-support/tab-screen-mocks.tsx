@@ -17,7 +17,9 @@ type Pressing = Children & {
 };
 type Typing = {
   readonly accessibilityLabel?: string;
+  readonly onBlur?: () => void;
   readonly onChangeText?: (text: string) => void;
+  readonly onFocus?: () => void;
   readonly onSubmitEditing?: () => void;
   readonly placeholder?: string;
   readonly value?: string;
@@ -55,7 +57,9 @@ export const reactNative = {
   TextInput: (props: Typing) => (
     <input
       aria-label={props.accessibilityLabel}
+      onBlur={props.onBlur}
       onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+      onFocus={props.onFocus}
       onKeyDown={(event) => {
         if (event.key === "Enter") props.onSubmitEditing?.();
       }}

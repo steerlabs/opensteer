@@ -29,7 +29,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  *   Host's organize rules expect, or a failure is swallowed;
  * - an unavailable tab hides why;
  * - the page's tab sheet replaces the page with anything but the chosen tab, or
- *   narrows to another conversation's tabs than the one the tab was opened from.
+ *   narrows to another conversation's tabs than the one the tab was opened from;
+ * - the Tabs root offers a Done with nowhere to go, or keeps no room for the
+ *   tab dock, or the sheet loses its Done or takes the dock's room.
  */
 
 const harness = vi.hoisted(() => ({
@@ -39,6 +41,11 @@ const harness = vi.hoisted(() => ({
   /** What the screen did to the stack, in order, while a test reads it. */
   order: null as string[] | null,
   canGoBack: true,
+  /** What asked the dock for room and for a way back to the foot. */
+  dockRoom: [] as boolean[],
+  dockScroll: null as null | (() => void),
+  /** Whether Search tabs last asked the dock to step aside. */
+  dockYield: false,
   state: { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] } as {
     index: number;
     routes: { key: string; name: string }[];
@@ -103,6 +110,23 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeMark,
 );
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
+vi.mock("../shell/bottom-bar.js", () => ({
+  bottomBarHeight: 48,
+  bottomBarRim: 0,
+  useBottomBar: () => ({ bottom: 8, column: {}, gap: 8, height: 48, left: 8, margin: 0, right: 8 }),
+}));
+vi.mock("../shell/tab-dock-room.js", () => ({
+  useTabDockReserve: (active: boolean) => {
+    harness.dockRoom.push(active);
+    return {};
+  },
+  useTabDockScroll: (_destination: string, scrollToStart: (() => void) | null) => {
+    harness.dockScroll = scrollToStart;
+  },
+  useTabDockYield: (active: boolean) => {
+    harness.dockYield = active;
+  },
+}));
 vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../browser/acting-dot.js", () => ({
   ActingDot: () => null,
@@ -123,7 +147,6 @@ vi.mock("../computers/app-mark.js", () => ({
     <i data-app-icon={props.app.bundleId} />
   ),
 }));
-vi.mock("../threads/task-row.js", () => ({ NeedsYouTag: () => <i>needs you</i> }));
 vi.mock("../client/mobile-client.js", () => ({
   operationDetail: (error: unknown, fallback: string) =>
     error instanceof Error ? error.message : fallback,
@@ -174,6 +197,9 @@ afterEach(() => {
   harness.goBack = 0;
   harness.order = null;
   harness.canGoBack = true;
+  harness.dockRoom = [];
+  harness.dockYield = false;
+  harness.dockScroll = null;
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
 });
@@ -408,7 +434,7 @@ describe("one mixed grid", () => {
     const { container, host } = await mount();
     const line = card(container, "Le Petit Jardin");
     const mark = [...line.querySelectorAll("button")].find(
-      (each) => each.getAttribute("aria-label") === "Build the new architecture, Needs you",
+      (each) => each.getAttribute("aria-label") === "Build the new architecture, Asking",
     );
     expect(mark).toBeDefined();
     // The mark is its own control over the picture and beside its menu, not inside the press.
@@ -474,7 +500,7 @@ describe("one mixed grid", () => {
 });
 
 describe("searching", () => {
-  it("finds tabs by title, site and group, grouped or not, and Done clears it", async () => {
+  it("finds tabs by title, site and group, grouped or not", async () => {
     const { container } = await mount();
     await search(container, "coffee");
     expect(cardLabels(container)).toEqual(["Coffee shortlist"]);
@@ -484,23 +510,49 @@ describe("searching", () => {
     expect(container.textContent).toContain("No tabs match");
     await press(button(container, "Show all tabs"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+    expect(
+      container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
+    ).toBe("");
+  });
+
+  it("clears a search with the sheet's Done before Done closes it", async () => {
+    const { container } = await mount("sheet");
     await search(container, "coffee");
     await press(button(container, "Done"));
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
     ).toBe("");
-    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
-    // Nothing searched, Done leaves Tabs.
     expect(harness.goBack).toBe(0);
     await press(button(container, "Done"));
     expect(harness.goBack).toBe(1);
   });
+});
 
-  it("stays where it is at the stack's root", async () => {
-    harness.canGoBack = false;
+describe("the Tabs root", () => {
+  it("has no Done, keeps room in its bar for the tab dock, and goes back to its foot from it", async () => {
     const { container } = await mount();
-    await press(button(container, "Done"));
-    expect(harness.goBack).toBe(0);
+    expect(container.querySelector('[aria-label="Done"]')).toBeNull();
+    expect(container.querySelector('[aria-label="New tab"]')).not.toBeNull();
+    expect(container.querySelector('input[aria-label="Search tabs"]')).not.toBeNull();
+    expect(harness.dockRoom.at(-1)).toBe(true);
+    expect(harness.dockScroll).toEqual(expect.any(Function));
+  });
+
+  it("asks the dock to step aside while Search tabs is in use, with or without a keyboard", async () => {
+    const { container } = await mount();
+    const search = container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!;
+    expect(harness.dockYield).toBe(false);
+    await act(async () => search.focus());
+    expect(harness.dockYield).toBe(true);
+    await act(async () => search.blur());
+    expect(harness.dockYield).toBe(false);
+  });
+
+  it("leaves the tab sheet its Done and the whole of its bar", async () => {
+    const { container } = await mount("sheet");
+    expect(container.querySelector('[aria-label="Done"]')).not.toBeNull();
+    expect(harness.dockRoom.every((active) => !active)).toBe(true);
+    expect(harness.dockScroll).toBeNull();
   });
 });
 
@@ -692,7 +744,7 @@ describe("the tab sheet over a tab", () => {
     const line = row(container, "Le Petit Jardin").parentElement!;
     await press(
       [...line.querySelectorAll("button")].find(
-        (each) => each.getAttribute("aria-label") === "Build the new architecture, Needs you",
+        (each) => each.getAttribute("aria-label") === "Build the new architecture, Asking",
       )!,
     );
     expect(harness.dispatch).toEqual([

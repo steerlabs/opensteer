@@ -22,6 +22,7 @@ import { loadAgentPhoneArtifact } from "../../computers/agent-phone-setup.js";
 import { act, failureWords } from "../use-action.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { deviceRoute } from "../devices/device-routes.js";
 import { SetupStage, type SetupStageProps as StageProps } from "./setup-stage.js";
 
 /**
@@ -410,7 +411,7 @@ export function AddPhoneDialog({
             <Link
               className="btn btn--primary"
               onClick={closeSetup}
-              to={`/devices/${encodeURIComponent(phase.runnerId)}`}
+              to={deviceRoute(phase.runnerId)}
             >
               Open the phone’s page
             </Link>

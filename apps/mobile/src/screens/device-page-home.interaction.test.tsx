@@ -126,7 +126,7 @@ it("says under the switches what connected agents also need, and offers Who can 
   await open(laptop, async (host) => {
     const agent = state.page!.sections.find(({ key }) => key === "agent");
     expect(agent?.footer?.text).toContain(
-      "Connected agents also need you to choose this device’s profile or app for them.",
+      "External agents also need you to choose this device’s profile or app for them.",
     );
     const reach = rows().find(({ key }) => key === "reach");
     if (reach?.kind !== "chips") throw new Error("Who can use it was not a chips row");

@@ -63,13 +63,6 @@ export interface SettingsRailItem {
   readonly description: string;
 }
 
-export interface SettingsRailModel {
-  /** Everything agents work with: what they think with, use, and sign in as. */
-  readonly agents: readonly SettingsRailItem[];
-  /** How you yourself reach this Opensteer. */
-  readonly devices: SettingsRailItem;
-}
-
 export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>> = {
   setup: {
     id: "setup",
@@ -151,11 +144,19 @@ export function settingsItem(
   return settingsItems[id];
 }
 
-export function settingsRail(kind: DeploymentDisplayKind): SettingsRailModel {
-  return {
-    agents: (["ai", "plugins", "sign-ins"] as const).map((id) => settingsItems[id]),
-    devices: settingsItem("devices", kind),
-  };
+/**
+ * Settings' sections, in two quiet groups: what this Opensteer connects to (agents, people,
+ * devices, plugins), then how it thinks, signs in and runs.
+ */
+export function settingsRail(
+  kind: DeploymentDisplayKind,
+): readonly (readonly SettingsRailItem[])[] {
+  return [
+    (["external-agents", "messaging", "devices", "plugins"] as const).map((id) =>
+      settingsItem(id, kind),
+    ),
+    (["ai", "sign-ins", "account", "general"] as const).map((id) => settingsItem(id, kind)),
+  ];
 }
 
 /** Route matching, not labels, determines which settings category owns a detail page. */

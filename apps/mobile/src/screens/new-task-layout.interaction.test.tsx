@@ -15,7 +15,6 @@ import {
 } from "../../test-support/layout-phones.js";
 import {
   coveringOf,
-  inside,
   layout,
   layoutWindow,
   overlaps,
@@ -32,14 +31,12 @@ import {
  * the default and the largest text size. The walk saw the composer standing over the heading at
  * the largest size, and the question a whole header lower than it should be under Home's bar.
  *
- * Here the heading and the composer never cover each other at rest; Home's Needs-you card, with
- * one request or many, scrolls above a composer that stays whole on screen; and the stage holds:
- * it starts right under the bar, cleared once; nothing is drawn outside the pane's insets; the
- * question stands at the optical centre of the room above the dock (0.78 : 1, or 1 : 1 under the
- * card); the bar rests as the 48-point capsule and opens for a draft or the keyboard; the ways to
- * begin sit in the dock above it at rest, centred in a wide pane, and leave when the bar opens or
- * a request waits; beside the vertical bar the content keeps 20 points from the screen's edge and
- * 8 from the bar.
+ * Here the heading and the composer never cover each other at rest, and the stage holds: it
+ * starts right under the bar, cleared once; nothing is drawn outside the pane's insets; the
+ * question stands at the optical centre of the room above the dock (0.78 : 1); the bar rests as
+ * the 48-point capsule and opens for a draft or the keyboard; the ways to begin sit in the dock
+ * above it at rest, centred in a wide pane, and leave when the bar opens; beside the vertical bar
+ * the content keeps 20 points from the screen's edge and 8 from the bar.
  */
 
 const geometry = vi.hoisted(() => ({
@@ -194,17 +191,15 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
     select({ rows: [] }),
 }));
 
-// The list Home's card leads to is not drawn here; only the card is.
+// The gate is not drawn here; only what stands once the computer has answered.
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
   useAttachedHost: () => null,
 }));
-vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, taskTextInset: 44 }));
+vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
 vi.mock("../thread/connected-agent-line.js", () => ({ ConnectedAgentLine: () => null }));
-vi.mock("../top-level.js", () => ({ openTopLevel: () => null }));
 
 const { HeldNewTaskPane, NewTaskPane } = await import("./new-task.js");
-const { NeedsYouCardView } = await import("./needs-you.js");
 const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -222,8 +217,6 @@ afterEach(() => {
 });
 
 const heading = "What do you want to get done?";
-const cardTitle = "Book flights and a hotel for the Lisbon offsite with the whole design team";
-const cardAsk = "Approve paying for the refundable fares before the prices change on Friday?";
 const suggestions = [
   {
     id: "flight",
@@ -250,7 +243,7 @@ function posture(phone: LayoutPhone) {
 async function home(
   phone: LayoutPhone,
   fontScale: number,
-  options: { readonly live?: boolean; readonly text?: string; readonly waiting?: number } = {},
+  options: { readonly live?: boolean; readonly text?: string } = {},
 ): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
@@ -278,16 +271,6 @@ async function home(
     }
   }
   const { paneTop, topInset } = posture(phone);
-  const waiting =
-    options.waiting === undefined ? undefined : (
-      <NeedsYouCardView
-        ask={cardAsk}
-        count={options.waiting}
-        onMore={() => undefined}
-        onOpen={() => undefined}
-        title={cardTitle}
-      />
-    );
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -304,7 +287,6 @@ async function home(
               name="Studio Mac"
               topInset={topInset}
               userId={"usr_mock" as never}
-              waiting={waiting}
             />
           ) : (
             <NewTaskPane
@@ -314,7 +296,6 @@ async function home(
               hostClient={liveClient}
               onStarted={() => false}
               topInset={topInset}
-              waiting={waiting}
             />
           )}
         </View>
@@ -386,9 +367,9 @@ describe("the Tasks screen's empty state", () => {
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");
-        // Where the task would run: the computer, on one line, never a path across the screen.
-        const context = textElement(container, "Studio Mac");
-        expect(frames.shown(context), "the computer's name is cut").toBe("Studio Mac");
+        // What was saved on this phone, and from which computer: whole, never cut.
+        const context = textElement(container, "Studio Mac · Saved on this phone");
+        expect(frames.cut(context), "the status line is cut").toBe(false);
         expect(
           readableAboveDock(frames, context, dock),
           "the computer's name can't be brought out from behind the composer",
@@ -418,7 +399,11 @@ describe("a message that couldn't start a task", () => {
         const frames = await layout(container, phone.window);
         expect(frames.settled, "the layout never comes to rest").toBe(true);
         expect(
-          textFaults(frames, { column: readingColumn(phone) }),
+          textFaults(frames, {
+            column: readingColumn(phone),
+            // The resting capsule says the draft by its first line, cut at its end.
+            preview: (words) => words === "Find flights to Lisbon for next weekend",
+          }),
           "a text a person reads is broken or cut",
         ).toEqual([]);
         const dock = byTestId(container, "composer-dock-stack");
@@ -433,79 +418,6 @@ describe("a message that couldn't start a task", () => {
           "the failure can't be brought out from behind the composer",
         ).toBe(true);
       });
-});
-
-describe("Home's Needs-you card above the composer", () => {
-  for (const phone of layoutPhones)
-    for (const fontScale of layoutTextSizes)
-      for (const count of [1, 12])
-        it(`leaves the composer whole under ${count} waiting on ${phone.name} at text size ${fontScale}`, async () => {
-          const { container, frames } = await home(phone, fontScale, { waiting: count });
-          expect(frames.settled, "the layout never comes to rest").toBe(true);
-          // The task and its ask give up their ends to keep to one line each; nothing else does.
-          expect(
-            textFaults(frames, {
-              column: readingColumn(phone),
-              preview: (words) => words === cardTitle || words === cardAsk,
-            }),
-            "a text a person reads is broken or cut",
-          ).toEqual([]);
-          const dock = byTestId(container, "composer-dock-stack");
-          const screen = { height: phone.window.height, width: phone.window.width, x: 0, y: 0 };
-          expect(inside(frames.frame(dock), screen), "the composer leaves the screen").toBe(true);
-          const card = container.querySelector(`[aria-label^="Needs you: "]`);
-          if (!card) throw new Error("No card");
-          expect(card.getAttribute("aria-label")).toBe(
-            count === 1
-              ? `Needs you: ${cardTitle}, ${cardAsk}`
-              : `Needs you: ${cardTitle}, ${cardAsk}, 1 of ${count}`,
-          );
-          // What the card is, said in words above it, whole, and clear of the card.
-          const label = textElement(container, "Needs you");
-          expect(frames.shown(label), "the card's label is cut").toBe("Needs you");
-          expect(bottom(frames.frame(label))).toBeLessThanOrEqual(frames.frame(card).y + 0.5);
-          expect(
-            readableAboveDock(frames, label, dock),
-            "the card's label can't be brought out from behind the composer",
-          ).toBe(true);
-          const words = [
-            textElement(container, cardTitle),
-            textElement(container, cardAsk),
-            ...(count === 1
-              ? []
-              : [
-                  textElement(container, `1 of ${count}`),
-                  textElement(container, "11 more need you"),
-                ]),
-          ];
-          for (const [index, text] of words.entries()) {
-            expect(frames.cut(text) && index > 1, `"${text.textContent}" is cut`).toBe(false);
-            expect(
-              readableAboveDock(frames, text, dock),
-              `"${text.textContent}" can't be brought out from behind the composer`,
-            ).toBe(true);
-            for (const other of words.slice(index + 1))
-              expect(
-                overlaps(frames.frame(text), frames.frame(other)),
-                `"${text.textContent}" and "${other.textContent}" overlap`,
-              ).toBe(false);
-          }
-          // The card stands first, pinned at the top of the stage, above the invitation, and
-          // neither covers the other.
-          const title = textElement(container, heading);
-          expect(frames.frame(card).y).toBeLessThan(frames.frame(title).y);
-          expect(overlaps(frames.frame(card), frames.frame(title))).toBe(false);
-          // The card stands within the screen's width: a long task gives up its end, not its row.
-          expect(right(frames.frame(card))).toBeLessThanOrEqual(
-            phone.window.width - phone.insets.right + 0.5,
-          );
-          // One thing to answer at a time: no ways to begin while a request waits.
-          expect(container.querySelector('[data-testid="starters"]')).toBeNull();
-          // The question stands halfway between the card and the dock.
-          const above = frames.frame(byTestId(container, "stage-above")).height;
-          const below = frames.frame(byTestId(container, "stage-below")).height;
-          expect(Math.abs(above - below)).toBeLessThan(1);
-        });
 });
 
 describe("Home's stage", () => {
@@ -619,16 +531,23 @@ describe("Home's stage", () => {
 
 describe("Home's composer", () => {
   for (const phone of layoutPanes)
-    it(`opens for a draft and leaves the ways to begin behind on ${phone.name}`, async () => {
+    it(`rests as the one-line capsule with a draft, leaving the ways to begin behind, on ${phone.name}`, async () => {
       const { container, frames } = await home(phone, 1, {
         live: true,
-        text: "Find flights to Lisbon",
+        text: "Find flights to Lisbon\nwith a window seat",
       });
       expect(frames.settled, "the layout never comes to rest").toBe(true);
-      expect(frames.frame(byTestId(container, "composer-bar")).height).toBeGreaterThan(48.5);
-      // Open, the bar shows which AI the task would start on.
-      expect(textElement(container, "GPT-5.6-Sol")).toBeTruthy();
+      expect(
+        Math.abs(frames.frame(byTestId(container, "composer-bar")).height - 48),
+      ).toBeLessThanOrEqual(1);
+      expect(byTestId(container, "composer-rest-line").textContent).toBe("Find flights to Lisbon");
       expect(container.querySelector('[data-testid="starters"]')).toBeNull();
+      // Focused, it opens and shows which AI the task would start on.
+      await act(async () => container.querySelector("textarea")!.focus());
+      const open = await layout(container, phone.window);
+      expect(open.frame(byTestId(container, "composer-bar")).height).toBeGreaterThan(48.5);
+      expect(container.querySelector('[data-testid="composer-rest-line"]')).toBeNull();
+      expect(textElement(container, "GPT-5.6-Sol")).toBeTruthy();
     });
 
   for (const phone of layoutPanes)

@@ -123,7 +123,7 @@ function QuietlyMoved(props: {
       if (moved) void Haptics.selectionAsync();
     });
   };
-  // Reached from the sidebar, so a task chosen here is top-level like one chosen there.
+  // Reached from the sidebar, so a task chosen here opens over Tasks as one chosen there does.
   const openTask = useCallback(
     (threadId: string) => {
       const state = navigation.getState();

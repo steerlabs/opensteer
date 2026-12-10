@@ -18,13 +18,15 @@ const web = await openMockWeb("computer-windows");
 try {
   const page = await web.browser.newPage({ viewport: { width: 1400, height: 950 } });
   await page.goto(`${web.origin}/?panel=browser`);
+  await page.getByRole("tab", { name: "Computers" }).click();
   await page.locator(".start-tile[aria-label^='Notes on']").waitFor();
   await check("window picker marks minimized and other-Space windows", async () => {
-    await page.getByRole("button", { name: "Windows of Notes on Mac mini", exact: true }).click();
-    await page.getByRole("button", { name: "Notes — Shopping list", exact: true }).waitFor();
+    // A Mac app's own windows are in its tile's menu.
+    await page.locator(".start-tile[aria-label^='Notes on']").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Notes — Shopping list", exact: true }).waitFor();
     const text = await page
-      .locator(".start-app-windows", {
-        has: page.getByRole("button", { name: "Notes — Shopping list", exact: true }),
+      .locator(".start-tile-menu", {
+        has: page.getByRole("menuitem", { name: "Notes — Shopping list", exact: true }),
       })
       .innerText();
     await page.screenshot({ animations: "disabled", path: path.join(directory, "picker.png") });
@@ -36,7 +38,7 @@ try {
     return { text };
   });
   await check("two owner tabs survive independent closing", async () => {
-    await page.getByRole("button", { name: "Notes — Shopping list", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Notes — Shopping list", exact: true }).click();
     await page.locator(".owner-view").waitFor();
     // Two windows of one app are two tabs; closing one leaves the other.
     const opened = await page.evaluate(async () => {

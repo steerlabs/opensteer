@@ -212,11 +212,11 @@ describe("a task a connected agent works itself", () => {
     expect(view("working", "running")).toMatchObject({
       state: "working",
       statusLine: "“Claude” is working",
-      stop: { label: "Stop “Claude”" },
+      stop: { label: "Stop Claude" },
     });
     expect(view("waiting", "waiting")).toMatchObject({
       state: "waiting",
-      statusLine: "“Grok” needs you",
+      statusLine: "“Grok” is asking",
     });
     expect(view("stopped", "idle")).toMatchObject({
       state: "stopped",
@@ -231,7 +231,7 @@ describe("a task a connected agent works itself", () => {
     expect(view("working", "running")?.noComposer).toBe(
       "“Claude” works this task itself. You can’t write to it here.",
     );
-    expect(view("working", "running")?.header).toBe("Connected agent · https://claude.ai");
+    expect(view("working", "running")?.header).toBe("External agent · https://claude.ai");
   });
 
   it("is idle when its session is live but quiet, and is any other task's business otherwise", () => {
@@ -243,7 +243,7 @@ describe("a task a connected agent works itself", () => {
       }),
     ).toMatchObject({
       state: "idle",
-      statusLine: "A connected agent is idle",
+      statusLine: "An external agent is idle",
       activity: { kind: "unavailable" },
     });
     expect(sessionTaskView({ thread: { status: "running" }, slot: null, acting: true })).toBeNull();
@@ -609,7 +609,7 @@ describe("what the Home itself reports for an agent's own work", () => {
       agentOperation: {
         operationId: "aop_1",
         connectionId: "mcn_home",
-        summary: "A connected agent wants to open a page in Work.",
+        summary: "An external agent wants to open a page in Work.",
         calls: "tab_open {}",
         agentReason: "To read the report",
         target: {
@@ -636,7 +636,7 @@ describe("what the Home itself reports for an agent's own work", () => {
       session: sessionSlotFromHome(work as never),
     });
     expect(view).toMatchObject({
-      summary: "A connected agent wants to open a page in Work.",
+      summary: "An external agent wants to open a page in Work.",
       agentWords: { text: "To read the report" },
       calls: { text: "tab_open {}" },
       state: "expired",
@@ -748,7 +748,7 @@ describe("outside names in agent work copy (Y3)", () => {
   const request = seed.requests[mockAgentWorkThreads.waiting]![0]!;
   const session = slot("waiting");
 
-  it("quotes an unverified agent named Opensteer in approval cards, Needs you, and tab status", () => {
+  it("quotes an unverified agent named Opensteer in approval cards, asking rows, and tab status", () => {
     const spoofedSession = {
       ...session,
       connection: {
@@ -768,7 +768,7 @@ describe("outside names in agent work copy (Y3)", () => {
       slot: spoofedSession,
       acting: false,
     })!;
-    expect(taskView.statusLine).toBe("“Opensteer” needs you");
+    expect(taskView.statusLine).toBe("“Opensteer” is asking");
     expect(taskView.noComposer).toBe(
       "“Opensteer” works this task itself. You can’t write to it here.",
     );

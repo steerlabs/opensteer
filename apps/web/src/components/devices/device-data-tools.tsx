@@ -20,13 +20,12 @@ import {
 } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
 import { deviceRoute } from "./device-routes.js";
-import { DevicesBackLink } from "./device-page.js";
-import { PageTopbar } from "../page-header.js";
 
 /** One local tool: how agents reach it, what it offers, and their access. */
 export function DeviceDataToolsPage() {
   const { deviceId = "", connectionId = "" } = useParams();
-  const { hostClient, openMobileNavigation } = useShell();
+  const { hostClient, snapshot } = useShell();
+  const machineName = snapshot.machines.find((machine) => machine.id === deviceId)?.name;
   const id = `app_device_${connectionId}`;
   const read = useSettingsRead(
     () => hostClient.rpc["devices.data-tools.get"]({ id }).then(unwrapRpcResult),
@@ -36,13 +35,11 @@ export function DeviceDataToolsPage() {
   );
   const tool = read.issue?.reason === "not_found" ? null : read.data;
   return (
-    <div className="page device-page">
-      <PageTopbar onOpenNavigation={openMobileNavigation} title={tool?.title ?? "Device tools"} />
-      <div className="page__content device-page__content">
-        <DevicesBackLink />
+    <div className="device-page">
+      <div className="device-page__content">
         <Link className="plugins-back" to={deviceRoute(deviceId)}>
           <Icon name="arrow-left" />
-          Manage device
+          {machineName ?? "Device"}
         </Link>
         <SettingsError message={read.error} />
         {tool ? (

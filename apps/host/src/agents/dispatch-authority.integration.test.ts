@@ -973,7 +973,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     ).rejects.toMatchObject({
       code: "forbidden",
       message:
-        "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.",
+        "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.",
     });
   });
 
@@ -1983,7 +1983,7 @@ describeStore("a connected agent's authority at the send", (it) => {
     const chatEnded =
       "This chat ended, so this task takes no new messages. Start a new task, or add the chat again on Messaging.";
     const agentEnded =
-      "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.";
+      "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.";
     const { database, store } = storeFixture;
     const runningChat = await storeFixture.startRunFixture("ended-steer-chat");
     const bridge = await storeFixture.createBridgeFixture("ended-steer-bridge");

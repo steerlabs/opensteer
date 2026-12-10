@@ -268,7 +268,7 @@ it("logs a status that could not be worked out instead of rejecting", async () =
   );
 });
 
-it("routes the popover's asks to the task, Needs you and Settings, from its own frame only", async () => {
+it("routes the popover's asks to the task, the first question waiting and Settings, from its own frame only", async () => {
   const { actions, call, menuBar } = fixture();
   menuBar.start();
   await menuBar.open();

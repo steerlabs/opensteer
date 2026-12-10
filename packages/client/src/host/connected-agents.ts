@@ -120,7 +120,7 @@ export class ConnectedAgentsClient {
     };
     this.read = createClientRead(client, {
       key: "connected-agents",
-      label: "connected agents",
+      label: "external agents",
       read: (signal) => readConnectedAgents(client, signal),
       subscribeInvalidation: (listener) => client.subscribeConnectionsChanged(listener),
     });

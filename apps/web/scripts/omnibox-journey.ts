@@ -27,7 +27,7 @@ const context = await web.browser.newContext({ viewport: { width: 1440, height: 
 await context.addInitScript("globalThis.__name = (value) => value;");
 const page = await context.newPage();
 const trace: Record<string, unknown>[] = [];
-const field = () => page.getByRole("combobox", { name: "Search websites and apps" });
+const field = () => page.getByRole("combobox", { name: "Search websites, apps and devices" });
 const address = () => page.getByRole("combobox", { name: "Search or enter address" });
 const rows = () => page.getByRole("option");
 const value = (input: Locator) =>
@@ -683,10 +683,11 @@ try {
       await launcher();
       await page.locator(".start-page__pill").click();
       await page.getByRole("menuitemradio").filter({ hasText: profileName }).click();
-      const tiles = page.locator(".start-page__recents .start-tile");
+      // A site's tile is in Recent, the shelf New tab opens on.
+      const tiles = page.locator(".start-library .start-tile[data-item-key^='site:']");
       await tiles.first().waitFor();
       const before = await tiles.count();
-      expectThat({ before }, before > 0 && before <= 12, "missing recent-origin tiles or too many");
+      expectThat({ before }, before > 0 && before <= 12, "missing recent-site tiles or too many");
       await tiles.first().click({ button: "right" });
       await page.getByRole("menuitem", { name: /Clear browsing history/ }).click();
       await field().pressSequentially("person-history");

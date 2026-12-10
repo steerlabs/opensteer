@@ -177,6 +177,8 @@ export const layoutReactNative = {
       "ios" in options ? options.ios : options.default,
   },
   Pressable,
+  // A pull to refresh draws nothing until it is pulled.
+  RefreshControl: () => null,
   ScrollView,
   StyleSheet: {
     absoluteFill,

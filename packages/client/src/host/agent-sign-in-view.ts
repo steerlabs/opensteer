@@ -7,7 +7,7 @@ import { sameAgentSignIns } from "./agent-sign-in.js";
 import type { SentencePart } from "./sentence-parts.js";
 import { formatRelativeTime } from "./thread-list-model.js";
 
-/** One sign-in waiting for the person, as Settings → Connected agents lists it. */
+/** One sign-in waiting for the person, as Settings → External agents lists it. */
 export interface AgentSignInRow {
   readonly requestId: string;
   readonly identity: ConnectedAgentIdentity;

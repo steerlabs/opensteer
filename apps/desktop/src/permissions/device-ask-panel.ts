@@ -96,7 +96,7 @@ export class DeviceAskPanel {
       resizable: false,
       show: false,
       skipTaskbar: true,
-      title: `${this.#options.appName} — Needs you`,
+      title: `${this.#options.appName} — Waiting for your answer`,
       transparent: true,
       ...(platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: this.#options.webPreferences,

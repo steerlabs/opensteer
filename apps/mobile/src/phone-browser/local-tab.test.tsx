@@ -56,7 +56,6 @@ vi.mock("../browser/floating-bar.js", () => ({
   edgeSwipe: (history: { canGoBack: boolean }) => (history.canGoBack ? "page" : "leave"),
 }));
 vi.mock("../browser/floating-page.js", () => ({ usePageChrome: () => null }));
-vi.mock("../navigation-header.js", () => ({ useIsTopLevel: () => true }));
 
 const admission: PhonePresentationAdmission = {
   sessionId: "session",

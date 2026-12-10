@@ -149,7 +149,7 @@ export function useWorkspace(): WorkspaceState {
   return value;
 }
 
-/** The workspace where one exists; settings pages and isolated views have none. */
+/** The workspace where one exists; a page shown by itself, outside the app, has none. */
 export function useOptionalWorkspace(): WorkspaceState | null {
   return useContext(WorkspaceContext);
 }

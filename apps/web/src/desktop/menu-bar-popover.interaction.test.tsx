@@ -64,13 +64,13 @@ describe("header", () => {
     }
   });
 
-  it("says this Mac has no Home yet, with no switches, Right now or Needs you", async () => {
+  it("says this Mac has no Home yet, with no switches, Right now or questions waiting", async () => {
     const view = await render(bridge(menuBarStates.noHome));
     try {
       expect(view.text()).toContain("This Mac isn’t added to Opensteer yet.");
       expect(view.node.querySelector("#menu-bar-this-mac")).toBeNull();
       expect(view.text()).not.toContain("Right now");
-      expect(view.text()).not.toContain("need");
+      expect(view.text()).not.toContain("waiting for your answer");
     } finally {
       await view.close();
     }
@@ -103,12 +103,12 @@ describe("header", () => {
   });
 });
 
-describe("Needs you", () => {
-  it("opens the app at Needs you for the Home that has it", async () => {
+describe("Questions waiting", () => {
+  it("opens the first question waiting, in the Home that has it", async () => {
     const value = bridge(menuBarStates.needsYou);
     const view = await render(value);
     try {
-      await act(async () => view.button("3 need you")!.click());
+      await act(async () => view.button("3 waiting for your answer")!.click());
       expect(value.openNeedsYou).toHaveBeenCalledWith("dep_home");
     } finally {
       await view.close();
@@ -118,8 +118,8 @@ describe("Needs you", () => {
   it("says it could not check, never a count, when no Home could say", async () => {
     const view = await render(bridge(menuBarStates.unreachable));
     try {
-      expect(view.text()).toContain("Couldn’t check Office Mini for what needs you");
-      expect(view.text()).not.toMatch(/\d+ needs? you/);
+      expect(view.text()).toContain("Couldn’t check Office Mini for questions waiting");
+      expect(view.text()).not.toMatch(/\d+ waiting for your answer/);
     } finally {
       await view.close();
     }

@@ -86,7 +86,7 @@ export interface AgentGroup {
   readonly summary: string;
   /** "3 subagents". */
   readonly label: string;
-  /** "1 needs you · 2 working · 1 finished". */
+  /** "1 asking · 2 working · 1 finished". */
   readonly detail: readonly AgentPhrase[];
   /** The most urgent member, whose mark the group wears. */
   readonly lead: AgentCard;
@@ -110,7 +110,7 @@ export interface AgentRoster {
 export type SubagentReader = AssignmentReader & Pick<HostSnapshot, "assignments">;
 const words: Record<AgentTone, string> = {
   working: "Working",
-  "needs-you": "Needs you",
+  "needs-you": "Asking",
   waiting: "Waiting",
   finished: "Finished",
   failed: "Couldn't finish",
@@ -165,7 +165,7 @@ export function compactAgentPhrases(card: AgentCard): readonly AgentPhrase[] {
   const [first] = card.detail;
   if (card.tone === "working" && first?.tone === "live") return [first];
   if (card.tone === "finished") return card.detail;
-  if (card.tone === "needs-you") return [{ text: "Needs you", tone: "attention" }];
+  if (card.tone === "needs-you") return [{ text: "Asking", tone: "attention" }];
   if (card.tone === "failed") return [{ text: "Couldn't finish", tone: "failed" }];
   return [{ text: card.word, tone: "quiet" }];
 }
@@ -186,7 +186,7 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
     ...(counts["needs-you"]
       ? [
           {
-            text: `${counts["needs-you"]} ${counts["needs-you"] === 1 ? "needs" : "need"} you`,
+            text: `${counts["needs-you"]} asking`,
             tone: "attention" as const,
           },
         ]
@@ -226,9 +226,7 @@ export function subagentGroup(cards: readonly AgentCard[]): AgentGroup {
           .at(-1)!,
     summary: [
       countLabel(cards.length, noun),
-      ...(counts["needs-you"]
-        ? [`${counts["needs-you"]} ${counts["needs-you"] === 1 ? "needs" : "need"} you`]
-        : []),
+      ...(counts["needs-you"] ? [`${counts["needs-you"]} asking`] : []),
       ...(["working", "finished", "failed", "stopped"] as const).flatMap((tone) =>
         counts[tone] ? [`${counts[tone]} ${tone}`] : [],
       ),

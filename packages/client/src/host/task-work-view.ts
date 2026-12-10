@@ -22,10 +22,7 @@ export function taskWorkView(thread: Pick<ThreadSummary, "work">): TaskWorkView 
   if (phase === "stopping") parts.push("Stopping");
   if (subagents > 0) parts.push(countLabel(subagents, "subagent"));
   if (tasks.working > 0) parts.push(`Waiting on ${countLabel(tasks.working, "task")}`);
-  if (tasks.needsYou > 0)
-    parts.push(
-      `${countLabel(tasks.needsYou, "task")} ${tasks.needsYou === 1 ? "needs" : "need"} you`,
-    );
+  if (tasks.needsYou > 0) parts.push(`${countLabel(tasks.needsYou, "task")} asking`);
   if (tasks.stalled > 0) parts.push(`${countLabel(tasks.stalled, "task")} stopped`);
   if (commands > 0) parts.push(`${countLabel(commands, "command")} running`);
   // Only live work spins: commands nobody awaits and stopped child tasks are said, not worked.

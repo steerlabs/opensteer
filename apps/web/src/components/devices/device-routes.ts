@@ -1,5 +1,8 @@
-/** The Devices list. Its detail pages live under it: `/devices/:deviceId`, `/devices/other/:pluginId`. */
-export const devicesRoute = "/devices";
+/**
+ * Settings › Devices. Its detail pages live under it: `/settings/devices/:deviceId`,
+ * `/settings/devices/:deviceId/tools/:connectionId`, `/settings/devices/other/:pluginId`.
+ */
+export const devicesRoute = "/settings/devices";
 
 export function computerAppAnchorId(definitionId: string): string {
   return `computer-app-${definitionId}`;

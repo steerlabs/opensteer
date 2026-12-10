@@ -71,7 +71,7 @@ function SignInInviteCard() {
         Use Opensteer from anywhere
       </h2>
       <p className="sign-in-invite__body">
-        Sign in with your Opensteer account so your phone and connected agents can reach {name} from
+        Sign in with your Opensteer account so your phone and external agents can reach {name} from
         anywhere.
       </p>
       {failure ? (

@@ -261,7 +261,7 @@ describe("the address capsule and its inline Ask / Agent pill", () => {
         for (const root of roots.splice(0)) act(() => root.unmount());
         document.body.replaceChildren();
 
-        // Waiting tab: "Needs you" pill stays whole and clear of the site at every size.
+        // Waiting tab: the "Asking" pill stays whole and clear of the site at every size.
         state.ranked = {
           agents: [{ ...leading.agents[0]!, standing: "needs-you" }],
           unnamedActing: false,
@@ -276,7 +276,7 @@ describe("the address capsule and its inline Ask / Agent pill", () => {
         expect(overlaps(waiting.frames.frame(waitingSite), waiting.frames.frame(needsPill))).toBe(
           false,
         );
-        expect(waiting.frames.cut(textElement(waiting.container, "Needs you"))).toBe(false);
+        expect(waiting.frames.cut(textElement(waiting.container, "Asking"))).toBe(false);
         expect(textFaults(waiting.frames, { column: readingColumn(phone) })).toEqual([]);
       });
 });
@@ -294,7 +294,7 @@ describe("the banner while an agent waits on the person", () => {
         state.waiting = leading.agents[0]!;
         const { container, frames } = await draw(<Foot />, phone);
         const row = frames.frame(container.querySelector('[data-testid="place-banner"]')!);
-        const words = textElement(container, `${task} needs you`);
+        const words = textElement(container, `${task} is asking`);
         expect(frames.cut(words), "whose question it is is cut").toBe(false);
         expect(inside(frames.frame(words), row)).toBe(true);
         const answer = frames.frame(container.querySelector('[aria-label="Answer"]')!);

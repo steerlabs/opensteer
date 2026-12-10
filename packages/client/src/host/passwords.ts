@@ -30,7 +30,7 @@ export function passwordsSavedOn(computerName: string): string {
 }
 
 export function passwordSignInPrivacy(site: string): string {
-  return `Opensteer fills your saved login on ${browserSiteLabel(site)}, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
+  return `Opensteer fills your saved login on ${browserSiteLabel(site)}, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
 }
 export function passwordSignInConsent(site: string, account: string): string {
   return `Let your agents sign in to ${browserSiteLabel(site)} as ${account}. ${passwordSignInPrivacy(site)}`;

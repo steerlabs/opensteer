@@ -35,6 +35,7 @@ vi.mock("react-native", () => ({
       {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
     </button>
   ),
+  I18nManager: { isRTL: false },
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1, flatten: (s: unknown) => s },
   TextInput: (props: { accessibilityLabel?: string; value: string }) => (
@@ -48,7 +49,26 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-reanimated", () => ({
   default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
 }));
-vi.mock("../ui/motion.js", () => ({ appear: undefined }));
+vi.mock("../ui/motion.js", () => ({ appear: undefined, exit: undefined }));
+// The composer's dock, as it stands: the task, then what is docked where the composer would be.
+vi.mock("./composer-dock.js", () => ({
+  ComposerDockLayout: (props: { children: (clearance: number) => ReactNode; dock: ReactNode }) => (
+    <>
+      {props.children(0)}
+      {props.dock}
+    </>
+  ),
+}));
+vi.mock("../shell/bottom-bar.js", () => ({ bottomBarHeight: 48 }));
+vi.mock("../ui/glass.js", () => ({
+  GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../ui/scroll-edge.js", () => ({
+  ScrollEdgeSurface: (props: { children?: ReactNode }) => props.children,
+}));
+vi.mock("./transcript.js", () => ({
+  StepHead: (props: { head: { label: string } }) => <p>{props.head.label}</p>,
+}));
 // The pane keeps off the bar and the screen's edges; here they take no room.
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 0 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -79,6 +99,7 @@ vi.mock("./password-approval-auth.js", () => ({
 }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  StatusDot: () => null,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
@@ -160,7 +181,7 @@ async function open(
   await act(async () => root!.render(<Pane client={host!} threadId={threadId} />));
   await vi.waitFor(() =>
     expect(container.textContent).toContain(
-      "Connected agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
+      "External agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
     ),
   );
   // Past the moment a card ignores taps for, having just arrived under a thumb.

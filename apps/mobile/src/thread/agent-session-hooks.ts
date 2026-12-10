@@ -6,7 +6,11 @@ import {
   type HostSnapshot,
   type SessionTaskView,
 } from "@opensteer/client/host";
-import { useSessionStop, useTaskActivity } from "@opensteer/client/react";
+import {
+  useSessionStop,
+  useTaskActivityRead,
+  type TaskActivityRead,
+} from "@opensteer/client/react";
 import { useCallback, useMemo } from "react";
 import { actionLine } from "../ui/client-feedback.js";
 import { useHostValue } from "../ui/mobile-client-context.js";
@@ -40,14 +44,27 @@ export function useSessionTask(
   hostClient: HostClient | null,
   threadId: string,
 ): SessionTaskView | null {
+  return useSessionTaskRead(hostClient, threadId)?.view ?? null;
+}
+
+/**
+ * The session view with how reading its steps went: still loading, or failed with a way to try
+ * again, so the pane can say which rather than show nothing.
+ */
+export function useSessionTaskRead(
+  hostClient: HostClient | null,
+  threadId: string,
+): { readonly view: SessionTaskView; readonly read: TaskActivityRead } | null {
   const thread = useSessionThread(hostClient, threadId);
   const acting = useSessionActing(hostClient, threadId);
-  const operations = useTaskActivity(hostClient, threadId, taskActivityKey(thread));
-  return useMemo(
+  const read = useTaskActivityRead(hostClient, threadId, taskActivityKey(thread));
+  const { operations } = read;
+  const view = useMemo(
     () =>
       thread === null ? null : sessionTaskOf({ threads: [thread] }, threadId, acting, operations),
     [acting, operations, thread, threadId],
   );
+  return useMemo(() => (view === null ? null : { view, read }), [read, view]);
 }
 
 /** A session task's row in Tasks: the agent's mark and what it is using; null for any other. */

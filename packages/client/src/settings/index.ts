@@ -14,31 +14,34 @@ export const settingsPages = [
   "account",
   "messaging",
   "external-agents",
+  "devices",
   "ai",
   "plugins",
   "sign-ins",
 ] as const;
 export const settingsRedirects = [
   ["/settings/account/remote-access", "/settings/account"],
-  ["/settings/account/sessions", "/devices"],
+  ["/settings/account/sessions", "/settings/devices"],
   ["/settings/devices/remote-access", "/settings/account"],
-  ["/settings/devices/sessions", "/devices"],
+  ["/settings/devices/sessions", "/settings/devices"],
   ["/settings/apps/messaging", "/settings/messaging"],
   ["/settings/apps/tools", "/settings/plugins"],
   ["/settings/ai-engines", "/settings/ai"],
   ["/settings/connections", "/settings/account"],
   ["/settings/integrations", "/settings/plugins"],
-  ["/settings/computers", "/devices"],
-  ["/settings/devices/computers", "/devices"],
+  ["/settings/computers", "/settings/devices"],
+  ["/settings/devices/computers", "/settings/devices"],
   ["/settings/remote-access", "/settings/account"],
-  ["/settings/this-device", "/devices"],
+  ["/settings/this-device", "/settings/devices"],
   ["/settings/browser-profiles", "/settings/sign-ins/browsers"],
   ["/settings/passwords", "/settings/sign-ins/passwords"],
   ["/settings/chrome", "/settings/sign-ins/chrome"],
   ["/settings/apps", "/settings/plugins"],
-  // Devices left Settings for a page of its own; its detail pages moved with it.
-  ["/settings/devices", "/devices"],
-  ["/computers", "/devices"],
+  // Devices and Account were pages of their own beside the sidebar before they joined Settings;
+  // a device's pages came with it.
+  ["/devices", "/settings/devices"],
+  ["/account", "/settings/account"],
+  ["/computers", "/settings/devices"],
   ["/channels", "/settings/messaging"],
 ] as const;
 const pagesWithoutChildren: ReadonlySet<string> = new Set([

@@ -314,7 +314,7 @@ it("puts the plugins that need the person first, whatever order the Host lists t
     }),
   );
   expect(groups).toEqual([
-    { title: "Needs you", names: needs },
+    { title: "Needs attention", names: needs },
     { title: "Installed", names: ready },
   ]);
 });

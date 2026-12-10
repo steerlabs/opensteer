@@ -1,13 +1,8 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { readTaskActivity } from "../host/agent-work.js";
 import type { AgentOperationView } from "@opensteer/core";
 import type { HostClient, HostSnapshot } from "../host/client.js";
-import {
-  connectedAgentActivity,
-  connectedAgentLive,
-  connectedAgentWorkingTasks,
-  type ConnectedAgentActivity,
-} from "../host/connected-agent-view.js";
+import { connectedAgentLive, connectedAgentWorkingTasks } from "../host/connected-agent-view.js";
 import { unwrapRpcResult } from "../host/host-session-client.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 import { shownOperations } from "../host/approved-app-names.js";
@@ -200,51 +195,14 @@ export function useConnectedAgentLive(client: HostClient, connectionId: string) 
   );
 }
 
-/**
- * A connection's Recent activity: its operations and the commands it sent, in one list. Absent
- * while it loads; unavailable when this Home cannot list it.
- */
-export function useConnectedAgentActivity(
-  client: HostClient,
-  connectionId: string,
-  /** Read again when this changes: the task the agent is working on, for one. */
-  revision: string | null,
-): ConnectedAgentActivity | undefined {
-  const [result, setResult] = useState<{
-    client: HostClient;
-    connectionId: string;
-    page: Parameters<typeof connectedAgentActivity>[0] | null;
-  }>();
-  useEffect(() => {
-    const controller = new AbortController();
-    const receive = (page: Parameters<typeof connectedAgentActivity>[0] | null) => {
-      if (!controller.signal.aborted) setResult({ client, connectionId, page });
-    };
-    void client.rpc["connections.activity"]({ connectionId }, { signal: controller.signal })
-      .then(unwrapRpcResult)
-      .then(receive, () => receive(null));
-    return () => controller.abort();
-  }, [client, connectionId, revision]);
-  // Read again, the last page stays until the new one lands: what it did never blanks.
-  const current =
-    result?.client === client && result.connectionId === connectionId ? result : undefined;
-  // The person reads Recent activity: a Mac app there goes by the name they approved.
-  const names = useApprovedAppNames(
-    client,
-    current?.page?.operations.map(({ target }) => target) ?? [],
-  );
-  return useMemo(
-    () =>
-      current === undefined
-        ? undefined
-        : current.page === null
-          ? { kind: "unavailable" as const }
-          : connectedAgentActivity({
-              ...current.page,
-              operations: shownOperations(current.page.operations, names),
-            }),
-    [current, names],
-  );
+/** A connected agent's task's operations as `useTaskActivityRead` reads them, and how that went. */
+export interface TaskActivityRead {
+  /** Its operations, as the person is shown them; undefined until read, and after a read failed. */
+  readonly operations: readonly AgentOperationView[] | undefined;
+  /** The latest read failed: what it did could not be read, which is not the same as loading. */
+  readonly failed: boolean;
+  /** Reads them again, as loading until that read answers. */
+  readonly retry: () => void;
 }
 
 export function useTaskActivity(
@@ -252,28 +210,48 @@ export function useTaskActivity(
   threadId: string,
   revision: string | null,
 ) {
+  return useTaskActivityRead(client, threadId, revision).operations;
+}
+
+/**
+ * A connected agent's task's operations, read again when `revision` changes, telling a read still
+ * under way from one that failed so a reader can offer to try again.
+ */
+export function useTaskActivityRead(
+  client: HostClient | null,
+  threadId: string,
+  revision: string | null,
+): TaskActivityRead {
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{
     client: HostClient;
     threadId: string;
+    attempt: number;
     operations: readonly AgentOperationView[] | undefined;
   }>();
   useEffect(() => {
     if (!client || revision === null) return;
     const controller = new AbortController();
     const receive = (operations?: readonly AgentOperationView[]) => {
-      if (!controller.signal.aborted) setResult({ client, threadId, operations });
+      if (!controller.signal.aborted) setResult({ client, threadId, attempt, operations });
     };
     void readTaskActivity(client, threadId, controller.signal).then(receive, () => receive());
     return () => controller.abort();
-  }, [client, threadId, revision]);
-  const operations =
+  }, [attempt, client, threadId, revision]);
+  const current =
     revision !== null && result?.client === client && result.threadId === threadId
-      ? result.operations
+      ? result
       : undefined;
+  // A retry is loading until it answers, not still the failure it is answering.
+  const retrying = current !== undefined && current.attempt !== attempt;
+  const operations = retrying ? undefined : current?.operations;
   // The person watches this task: a Mac app in its activity goes by the name they approved.
   const names = useApprovedAppNames(client, operations?.map(({ target }) => target) ?? []);
-  return useMemo(
+  const shown = useMemo(
     () => (operations ? shownOperations(operations, names) : undefined),
     [operations, names],
   );
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const failed = current !== undefined && !retrying && current.operations === undefined;
+  return useMemo(() => ({ operations: shown, failed, retry }), [shown, failed, retry]);
 }

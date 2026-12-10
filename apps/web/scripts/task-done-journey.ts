@@ -23,7 +23,7 @@ const { checks, check, abort } = journeyChecks();
 const screenshots: string[] = [];
 await mkdir(directory, { recursive: true });
 
-// Done is a view that takes the place of Tasks: one list, labelled by its heading.
+// Done is a view of Tasks: one list in the same place, labelled by the view showing.
 const tasksList = (page: Page) => page.getByRole("list", { name: "Tasks", exact: true });
 const doneList = (page: Page) => page.getByRole("list", { name: "Done", exact: true });
 const doneLine = (page: Page) => page.getByRole("button", { name: /^Done, \d+ tasks?$/u });
@@ -39,9 +39,13 @@ async function openDone(page: Page) {
   if ((await doneList(page).count()) === 0) await doneLine(page).click();
   await doneList(page).waitFor();
 }
+/** Chooses a view of Tasks from the choice beside its name. */
+async function showView(page: Page, name: string) {
+  await page.getByRole("button", { name: /^Show tasks:/u }).click();
+  await page.getByRole("menuitemradio", { name, exact: true }).click();
+}
 async function backToTasks(page: Page) {
-  if ((await doneList(page).count()) > 0)
-    await page.getByRole("button", { name: "Back to Tasks", exact: true }).click();
+  if ((await doneList(page).count()) > 0) await showView(page, "Active");
   await tasksList(page).waitFor();
 }
 const sideRow = (page: Page, id: string) => page.locator(`.side-task[data-thread-id="${id}"]`);
@@ -279,33 +283,29 @@ try {
     await groupRow(page, "done", running).waitFor();
     await groupRow(page, "done", unread).waitFor();
     const count = await doneList(page).locator(".side-task[data-thread-id]").count();
-    const heading = await page.locator("#sidebar-tasks").innerText();
-    const shown = await page.locator(".side-head--done .side-head__count").innerText();
+    const shown = await page.locator(".side-view-pick").innerText();
     expectThat(
-      { count, label, lines, heading, shown },
-      count >= 2 &&
-        label === `Done, ${count} tasks` &&
-        lines === 1 &&
-        heading === "Done" &&
-        shown === String(count),
-      "Done line count, Done view rows or heading are wrong",
+      { count, label, lines, shown },
+      count >= 2 && label === `Done, ${count} tasks` && lines === 1 && shown === "Done",
+      "Done line count, Done view rows or the view showing are wrong",
     );
-    // Back to Tasks by keyboard, then Space on the Done line opens it again.
-    const back = page.getByRole("button", { name: "Back to Tasks", exact: true });
-    await back.focus();
+    // Back to Active by keyboard, then Space on the Done line opens Done again.
+    await page.getByRole("button", { name: /^Show tasks:/u }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitemradio", { name: "Active", exact: true }).focus();
     await page.keyboard.press("Space");
     await tasksList(page).waitFor();
     expectThat(
       {},
       (await doneList(page).count()) === 0 && (await doneLine(page).count()) === 1,
-      "Back to Tasks did not bring Tasks back",
+      "Active did not bring the active tasks back",
     );
     await doneLine(page).focus();
     await page.keyboard.press("Space");
     await groupRow(page, "done", unread).waitFor();
     expectThat(
       {},
-      (await page.locator("#sidebar-tasks").innerText()) === "Done",
+      (await page.locator(".side-view-pick").innerText()) === "Done",
       "Space did not open Done",
     );
     await page.setViewportSize({ width: 390, height: 844 });
@@ -330,7 +330,7 @@ try {
     await openDone(page);
     await groupRow(page, "done", unread).click();
     await page.locator(".sidebar--open").waitFor({ state: "hidden" });
-    return { count, label, heading, shown };
+    return { count, label, shown };
   });
   await step(page, "12-no-browser-errors", async () => {
     expectThat({ errors }, errors.length === 0, "browser errors occurred");

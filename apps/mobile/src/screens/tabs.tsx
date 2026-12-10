@@ -26,12 +26,14 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
 /**
- * Tabs: the person's tabs as a phone's browser shows them, a grid of cards —
+ * Tabs, the Home's other root beside Tasks: the person's tabs as a phone's browser shows them,
+ * a grid of cards —
  * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
  * and desktop list them, groups mixing any of them. A card opens exactly its
  * tab, alone, and an agent's mark on it opens that agent's task. A page's card
  * is a small still the Home already holds of it, asked for once per card and
- * never streamed: a stream per card is what a grid must not cost on cellular.
+ * never streamed: a stream per card is what a grid must not cost on cellular. Its bar is New tab
+ * and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done with.
  */
 export function TabsScreen(props: TabsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -141,10 +143,6 @@ function TabsForReader(props: {
       navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
     [deploymentId, navigation],
   );
-  // Done leaves Tabs for wherever it was opened from; at the stack's root there is nowhere to go.
-  const done = useCallback(() => {
-    if (navigation.canGoBack()) navigation.goBack();
-  }, [navigation]);
   // A held list stays with its controls; above it, that it could not be refreshed.
   const tabsRead = useUnreadableResources(hostClient, tabKinds);
   const unreadable = tabsRead.unreadable ? (
@@ -181,12 +179,12 @@ function TabsForReader(props: {
         header={unreadable}
         hereId={hereId}
         hostClient={hostClient}
-        onDone={done}
         onNewTab={canOpen ? openApp : null}
         onOpen={open}
         onOpenAgent={openAgent}
         onNewGuestTab={browsing ? openGuest : null}
         shown={focused}
+        tabDock
       />
     </Screen>
   );

@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import Animated, { LinearTransition, useReducedMotion } from "react-native-reanimated";
-import { barRadius, color, space, touchTarget } from "../theme.js";
+import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
+import { barRadius, color, radius, space, touchTarget } from "../theme.js";
 import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, exit } from "../ui/motion.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
@@ -121,15 +122,34 @@ export function ComposerBar(props: {
 
 /**
  * A control's glyph, bare in its 44-point target the way the system draws a
- * toolbar's: the glass around it is already the button's ground.
+ * toolbar's: the glass around it is already the button's ground. It is the
+ * bottom row's one glyph size and stroke, the tab dock's too.
+ *
+ * `count` is how many things the control holds that are out of sight, such as
+ * the files and places on a draft while the bar rests as its one line: a small
+ * figure on the glyph's corner, said by the control's own name.
  */
 export function ComposerGlyph(props: {
+  readonly count?: number;
   readonly icon: SFSymbolName;
   readonly muted?: boolean;
 }): ReactNode {
+  const count = props.count ?? 0;
   return (
     <View style={[styles.glyph, props.muted === true && styles.glyphMuted]}>
-      <Symbol name={props.icon} size={21} tint={color.text} weight="medium" />
+      <Symbol
+        name={props.icon}
+        size={bottomBarGlyph.size}
+        tint={color.text}
+        weight={bottomBarGlyph.weight}
+      />
+      {count === 0 ? null : (
+        <View pointerEvents="none" style={styles.count} testID="composer-glyph-count">
+          <Text allowFontScaling={false} style={styles.countText}>
+            {count > 9 ? "9+" : String(count)}
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -148,6 +168,25 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     minHeight: restHeight,
     paddingVertical: inset,
+  },
+  // Over the glyph's top trailing corner, clear of its strokes.
+  count: {
+    alignItems: "center",
+    backgroundColor: color.textSoft,
+    borderRadius: radius.full,
+    end: space[4],
+    height: 15,
+    justifyContent: "center",
+    minWidth: 15,
+    paddingHorizontal: 3,
+    position: "absolute",
+    top: space[6],
+  },
+  countText: {
+    color: color.background,
+    fontSize: 10,
+    fontVariant: ["tabular-nums"],
+    fontWeight: "700",
   },
   frame: { borderRadius: composerBarRadius },
   glyph: {

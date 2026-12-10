@@ -51,7 +51,7 @@ describe("a device page's Agents section", () => {
       ["Browser", { kind: "policy", capability: "browser" }],
     ]);
     expect(laptop.footer).toBe(
-      "Not yet: Screen & apps, Files, Run commands (agents ask first) Connected agents also need you to choose this device’s profile or app for them.",
+      "Not yet: Screen & apps, Files, Run commands (agents ask first) External agents also need you to choose this device’s profile or app for them.",
     );
   });
 

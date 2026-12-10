@@ -13,7 +13,7 @@ import {
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
-import { notSent, notSentIssue } from "../ui/connection-live.js";
+import { notSent, notSentIssue, refreshNow } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import {
   emptyExecutionPreferences,
@@ -43,10 +43,17 @@ import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { MobileClientState } from "../client/mobile-client.js";
 import type { RootParamList } from "../navigation.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import type { ComposerEditorHandle } from "@opensteer/client/references";
 import * as Haptics from "expo-haptics";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+} from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
 import {
   newTaskDraftKey,
@@ -80,6 +87,13 @@ import { bubbleSettleMs, exit } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { HomeContextLine } from "../home/home-context-line.js";
+import {
+  hasOpenTasks,
+  OpenTasks,
+  TaskLinks,
+  useDoneCount,
+  useOpenTaskList,
+} from "../home/open-tasks.js";
 import { delay } from "@opensteer/shared/delay";
 
 const homeQuestion = "What do you want to get done?";
@@ -88,8 +102,22 @@ const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null 
   snapshot.user?.id ?? null;
 
 /**
+ * Drawn as Tasks, a root of the Home: the open tasks stand above the composer in place of the
+ * invitation while there are any, Done and Scheduled are links at their end, and the composer
+ * shares its row with the tab dock.
+ */
+export interface TasksRoot {
+  readonly onOpenDone: () => void;
+  readonly onOpenScheduled: () => void;
+  /** A task, at the question it asks when it asks one. */
+  readonly onOpenTask: (threadId: string, requestId?: string) => void;
+  /** What scrolls above the composer, for going back to its start. */
+  readonly scrollRef: Ref<ScrollViewInstance>;
+}
+
+/**
  * A new task, before it exists: made by its first message, so looking and
- * leaving leaves nothing behind. Drawn as Home, or beside a page on a wider
+ * leaving leaves nothing behind. Drawn as Tasks, or beside a page on a wider
  * window; both are views of the one Home draft. It mounts only once the
  * signed-in person is known, keyed by them, because its draft is theirs.
  */
@@ -115,8 +143,8 @@ export function NewTaskPane(props: {
   readonly voice?: boolean;
   /** Whose saved view is on screen, until the Host has said who is signed in. */
   readonly savedUserId?: UserId | null;
-  /** What waits on the person, above the invitation: Home's Needs-you card. */
-  readonly waiting?: ReactNode;
+  /** Drawn as Tasks rather than beside a page. */
+  readonly tasks?: TasksRoot | undefined;
 }): ReactNode {
   const userId = useHostSelector(props.hostClient, selectUserId) ?? props.savedUserId ?? null;
   if (userId === null) {
@@ -140,7 +168,7 @@ function NewTask(props: {
   readonly topInset?: number | undefined;
   readonly userId: UserId;
   readonly voice?: boolean;
-  readonly waiting?: ReactNode;
+  readonly tasks?: TasksRoot | undefined;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -148,6 +176,11 @@ function NewTask(props: {
   const snapshot = useHostSelector(props.hostClient, selectNewTaskHost, sameNewTaskHost);
   const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
   const suggestions = useHomeSuggestions(hostClient);
+  const tasksRoot = props.tasks ?? null;
+  const openList = useOpenTaskList(tasksRoot === null ? null : hostClient);
+  const doneCount = useDoneCount(tasksRoot === null ? null : hostClient, openList);
+  const listed = tasksRoot !== null && hasOpenTasks(openList);
+  const [refreshing, setRefreshing] = useState(false);
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
@@ -679,12 +712,100 @@ function NewTask(props: {
         }
       : null;
   const sent = held ?? starting ?? handedOff;
+  // Where a new task runs is the composer's: a section of its `+` menu, and the computer's name
+  // beside the model while it is not the main computer.
+  const composerComputers = useMemo(
+    () =>
+      computers.length > 1
+        ? {
+            away:
+              selectedComputer !== null && !selectedComputer.home ? selectedComputer.name : null,
+            choice: {
+              computers,
+              disabledReason: otherStart === null ? null : "Wait for the current change to finish.",
+              onSelect: selectComputer,
+              selectedEnvironmentId: execution.environmentId,
+            },
+          }
+        : undefined,
+    [computers, execution.environmentId, otherStart, selectComputer, selectedComputer],
+  );
+  // Under the question, only when the computer can't take a task now.
+  const contextLine = (
+    <HomeContextLine
+      detail={selectedComputer?.detail}
+      name={selectedComputer?.name ?? computerName}
+      status={
+        phase !== "ready" || (selectedComputer && !selectedComputer.online)
+          ? "offline"
+          : selectedComputer &&
+              (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
+            ? "unavailable"
+            : "live"
+      }
+    />
+  );
+  // What Send came to and what the draft carries, under that line.
+  const notices = (
+    <>
+      {activeFolder ? (
+        <View style={styles.folderCard}>
+          <View style={styles.folderRow}>
+            <AppText
+              ellipsizeMode="middle"
+              numberOfLines={1}
+              role="caption"
+              style={styles.folderPath}
+              tone={folderOutsideHome ? "default" : "muted"}
+            >
+              {`Folder: ${activeFolder}`}
+            </AppText>
+            {onClearFolder ? (
+              <Pressable
+                accessibilityLabel="Clear folder"
+                accessibilityRole="button"
+                onPress={onClearFolder}
+                style={styles.folderAction}
+              >
+                <AppText role="caption" tone="muted">
+                  Clear
+                </AppText>
+              </Pressable>
+            ) : null}
+          </View>
+          {needsOutsideConfirm ? (
+            <View style={styles.folderConfirmRow}>
+              <AppText role="caption" style={styles.folderWarning} tone="muted">
+                Outside Agent home. Review this path before starting.
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setConfirmedOutsideFolder(folderConfirmKey);
+                  setLine(null);
+                }}
+                style={styles.folderConfirmButton}
+              >
+                <AppText role="caption" tone="default">
+                  Confirm folder
+                </AppText>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
+      {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
+      {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
+    </>
+  );
 
   return (
     <FirstMessageComposer
       autoFocus={props.autoFocus}
       avoidKeyboard={props.avoidKeyboard}
       blocker={blocker}
+      computers={composerComputers}
       draft={{ drafts, key: draftKey }}
       voice={props.voice === true}
       onVoiceLine={setLine}
@@ -712,20 +833,32 @@ function NewTask(props: {
       onRemoveQuote={noop}
       onSend={(selection, committedText) => void send(null, selection, committedText)}
       pinned={
-        sent === null
-          ? (props.waiting ??
-            (hold ? (
-              <MainComputerHoldNotice
-                detail={
-                  hold.kind === "moving"
-                    ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
-                    : hold.detail
-                }
-                title={hold.title}
-              />
-            ) : null))
-          : null
+        sent === null && hold ? (
+          <MainComputerHoldNotice
+            detail={
+              hold.kind === "moving"
+                ? `${hold.step} · ${mainComputerWords("move.heldDetail")}`
+                : hold.detail
+            }
+            title={hold.title}
+          />
+        ) : null
       }
+      list={listed}
+      refreshControl={
+        listed ? (
+          <RefreshControl
+            onRefresh={() => {
+              setRefreshing(true);
+              void refreshNow(hostClient).finally(() => setRefreshing(false));
+            }}
+            refreshing={refreshing}
+            tintColor={color.muted}
+          />
+        ) : undefined
+      }
+      scrollRef={tasksRoot?.scrollRef}
+      tabDock={tasksRoot !== null}
       places={places}
       placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
@@ -739,8 +872,8 @@ function NewTask(props: {
       sending={sending}
       staged={staged}
       started={sent !== null}
-      // One thing to answer at a time: while something waits on the person, only it.
-      starters={props.waiting == null ? suggestions.starters : undefined}
+      // The open tasks are what to look at first; ways to begin are for an empty Tasks.
+      starters={listed ? undefined : suggestions.starters}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
       topInset={props.topInset}
@@ -768,86 +901,32 @@ function NewTask(props: {
             />
           ) : null}
         </View>
+      ) : listed && openList !== null && tasksRoot !== null ? (
+        <Animated.View exiting={exit}>
+          <OpenTasks
+            deploymentId={deploymentId}
+            doneCount={doneCount}
+            hostClient={hostClient}
+            list={openList}
+            notices={notices}
+            onOpenDone={tasksRoot.onOpenDone}
+            onOpenScheduled={tasksRoot.onOpenScheduled}
+            onOpenTask={tasksRoot.onOpenTask}
+            title={homeQuestion}
+            userId={userId}
+          />
+        </Animated.View>
       ) : (
         <Animated.View exiting={exit} style={styles.invitation}>
-          <FirstMessageInvitation
-            context={
-              <HomeContextLine
-                agentHome={selectedComputer === null || selectedComputer.home ? agentHome : null}
-                choice={
-                  computers.length > 1
-                    ? {
-                        computers,
-                        disabledReason:
-                          otherStart === null ? null : "Wait for the current change to finish.",
-                        onSelect: selectComputer,
-                        selectedEnvironmentId: execution.environmentId,
-                      }
-                    : undefined
-                }
-                detail={selectedComputer?.detail}
-                name={selectedComputer?.name ?? computerName}
-                status={
-                  phase !== "ready" || (selectedComputer && !selectedComputer.online)
-                    ? "offline"
-                    : selectedComputer &&
-                        (!selectedComputer.canExecuteTasks || selectedComputer.agentsStopped)
-                      ? "unavailable"
-                      : "live"
-                }
-              />
-            }
-            title={homeQuestion}
-          />
-          {activeFolder ? (
-            <View style={styles.folderCard}>
-              <View style={styles.folderRow}>
-                <AppText
-                  ellipsizeMode="middle"
-                  numberOfLines={1}
-                  role="caption"
-                  style={styles.folderPath}
-                  tone={folderOutsideHome ? "default" : "muted"}
-                >
-                  {`Folder: ${activeFolder}`}
-                </AppText>
-                {onClearFolder ? (
-                  <Pressable
-                    accessibilityLabel="Clear folder"
-                    accessibilityRole="button"
-                    onPress={onClearFolder}
-                    style={styles.folderAction}
-                  >
-                    <AppText role="caption" tone="muted">
-                      Clear
-                    </AppText>
-                  </Pressable>
-                ) : null}
-              </View>
-              {needsOutsideConfirm ? (
-                <View style={styles.folderConfirmRow}>
-                  <AppText role="caption" style={styles.folderWarning} tone="muted">
-                    Outside Agent home. Review this path before starting.
-                  </AppText>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      setConfirmedOutsideFolder(folderConfirmKey);
-                      setLine(null);
-                    }}
-                    style={styles.folderConfirmButton}
-                  >
-                    <AppText role="caption" tone="default">
-                      Confirm folder
-                    </AppText>
-                  </Pressable>
-                </View>
-              ) : null}
-            </View>
-          ) : null}
-          {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}
-          {otherStartLine ? <ActionLine line={otherStartLine} /> : null}
-          {drafts.readDraftUnsaved(deploymentId, userId, draftKey) ? <DraftUnsaved /> : null}
+          <FirstMessageInvitation context={contextLine} title={homeQuestion} />
+          {notices}
+          {tasksRoot === null || doneCount === 0 ? null : (
+            <TaskLinks
+              doneCount={doneCount}
+              onOpenDone={tasksRoot.onOpenDone}
+              onOpenScheduled={tasksRoot.onOpenScheduled}
+            />
+          )}
         </Animated.View>
       )}
     </FirstMessageComposer>
@@ -868,8 +947,10 @@ export function HeldNewTaskPane(props: {
   readonly avoidKeyboard: boolean;
   readonly topInset?: number | undefined;
   readonly voice?: boolean;
-  /** What waits on the person, above the invitation, as on the live composer. */
-  readonly waiting?: ReactNode;
+  /** What scrolls above the composer, for going back to its start. */
+  readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
+  /** Drawn as Tasks: the composer shares its row with the tab dock. */
+  readonly tabDock?: boolean;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const { drafts } = useMobileClient();
@@ -908,14 +989,15 @@ export function HeldNewTaskPane(props: {
       onRemoveQuote={noop}
       onSend={send}
       onVoiceLine={setLine}
-      pinned={props.waiting}
       placeholder="Ask Opensteer to…"
       quote={null}
       savedAttachmentKeys={[]}
+      scrollRef={props.scrollRef}
       selectionLabel="Choose AI"
       sending={false}
       staged={noAttachments}
       starters={undefined}
+      tabDock={props.tabDock === true}
       text={text}
       topInset={props.topInset}
       usageScope={{ deploymentId, userId }}
@@ -923,7 +1005,7 @@ export function HeldNewTaskPane(props: {
     >
       <View style={styles.invitation}>
         <FirstMessageInvitation
-          context={<HomeContextLine agentHome={null} name={props.name} status="held" />}
+          context={<HomeContextLine name={props.name} status="held" />}
           title={homeQuestion}
         />
         {line === null ? null : <ActionLine line={line} onDismiss={() => setLine(null)} />}

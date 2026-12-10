@@ -65,10 +65,10 @@ it.each([
       expect(document.querySelector(".place--page, .place--launcher")).not.toBeNull(),
     );
     expect(document.querySelector(".place--launcher")).toBeNull();
-    // The task's activity stays beside the picture.
+    // The task's trace stays beside the picture.
     await vi.waitFor(() =>
-      expect(document.querySelector(".session-activity")?.textContent).toContain(
-        "Run a script on Shopping",
+      expect(document.querySelector(".session-trace")?.textContent).toContain(
+        "Running a script on Shopping",
       ),
     );
   },

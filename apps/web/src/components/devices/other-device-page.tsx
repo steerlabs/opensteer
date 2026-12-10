@@ -3,7 +3,7 @@ import { unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
-import { PageHeader, PageTopbar } from "../page-header.js";
+import { PageHeader } from "../page-header.js";
 import { pluginPath } from "../plugins/plugins-area.js";
 import { SettingsError, SettingsRow } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
@@ -14,7 +14,7 @@ import { deviceRoute } from "./device-routes.js";
 /** One device that runs no Opensteer, reached through a local server on one of the computers. */
 export function OtherDevicePage() {
   const { pluginId = "" } = useParams();
-  const { hostClient, openMobileNavigation, snapshot } = useShell();
+  const { hostClient, snapshot } = useShell();
   const threadPath = useThreadPath();
   const overview = useSettingsRead(
     () => hostClient.rpc["devices.overview.get"]({}).then(unwrapRpcResult),
@@ -26,9 +26,8 @@ export function OtherDevicePage() {
     ? (snapshot.threads.find((thread) => thread.id === device.setupThreadId) ?? null)
     : null;
   return (
-    <div className="page device-page">
-      <PageTopbar onOpenNavigation={openMobileNavigation} title={device?.name ?? "Device"} />
-      <div className="page__content device-page__content">
+    <div className="device-page">
+      <div className="device-page__content">
         <DevicesBackLink />
         <SettingsError message={overview.error} />
         {device ? (

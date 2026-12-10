@@ -29,7 +29,7 @@ function link(overrides: { readonly requestId?: typeof requestId } = {}): string
 }
 
 describe("resolveApplicationLink", () => {
-  it("routes consent links to Needs you only on a known deployment", () => {
+  it("reads a link to what is waiting only on a known deployment", () => {
     const link = buildMobileNeedsYouDeepLink(deploymentId);
     expect(resolveApplicationLink(link, [deploymentId])).toEqual({
       kind: "needs-you",

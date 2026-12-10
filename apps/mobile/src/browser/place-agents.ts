@@ -50,7 +50,7 @@ export function rankPlaceAgents(
 /** An agent's standing in words, as a row in the tab's sheet says it. */
 export function standingWords(standing: PlaceStanding): string {
   return standing === "needs-you"
-    ? "Needs you"
+    ? "Asking"
     : standing === "acting"
       ? "Working here"
       : "Holds this tab";
@@ -59,7 +59,7 @@ export function standingWords(standing: PlaceStanding): string {
 /** What the capsule says once when an agent comes to lead a tab; nothing for one only holding it. */
 export function standingSentence(agent: StandingAgent): string | null {
   return agent.standing === "needs-you"
-    ? `${agent.title} needs you`
+    ? `${agent.title} is asking`
     : agent.standing === "acting"
       ? `${agent.title} is working here`
       : null;

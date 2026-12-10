@@ -711,11 +711,12 @@ try {
     await settle(page);
     const before = await layout(page);
     await page.locator(".side-done .side-done__main").click();
-    await page.locator("#sidebar-tasks", { hasText: "Done" }).waitFor();
+    await page.getByRole("list", { name: "Done", exact: true }).waitFor();
     await settle(page);
     const done = await layout(page);
-    await page.getByRole("button", { name: "Back to Tasks" }).click();
-    await page.locator("#sidebar-tasks", { hasText: "Tasks" }).waitFor();
+    await page.getByRole("button", { name: /^Show tasks:/u }).click();
+    await page.getByRole("menuitemradio", { name: "Active", exact: true }).click();
+    await page.getByRole("list", { name: "Tasks", exact: true }).waitFor();
     await settle(page);
     const back = await layout(page);
     tabsStill(before, done, "Done");

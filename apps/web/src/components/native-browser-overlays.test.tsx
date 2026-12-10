@@ -85,7 +85,6 @@ it("keeps the entire ancestor chain of a placed native well transparent while pa
           <div class="workspace workspace--work">
             <div class="workspace__middle">
               <section class="place ${placeClass}">
-                <div class="tab-agent-status">Agent working</div>
                 <div class="browser-view browser-view--native">
                   <div class="browser-toolbar surface-row"></div>
                   <div class="browser-return-note-band">
@@ -106,7 +105,6 @@ it("keeps the entire ancestor chain of a placed native well transparent while pa
     `;
     return {
       place: root.querySelector<HTMLElement>(".place")!,
-      agentStatus: root.querySelector<HTMLElement>(".tab-agent-status")!,
       view: root.querySelector<HTMLElement>(".browser-view")!,
       toolbar: root.querySelector<HTMLElement>(".browser-toolbar")!,
       returnBand: root.querySelector<HTMLElement>(".browser-return-note-band")!,
@@ -171,7 +169,7 @@ it("keeps the entire ancestor chain of a placed native well transparent while pa
       }
 
       // Non-stage chrome strips inside the transparent sheet paint their own opaque ground.
-      for (const chrome of [nodes.agentStatus, nodes.toolbar, nodes.returnBand]) {
+      for (const chrome of [nodes.toolbar, nodes.returnBand]) {
         expect(getComputedStyle(chrome).backgroundColor, chrome.className).toBe("#141416");
       }
       expect(getComputedStyle(nodes.passkeyBar).backgroundColor, "browser-passkey-bar").toBe(

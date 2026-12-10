@@ -1,0 +1,326 @@
+import { describe, expect, it } from "vitest";
+import type { BrowserHistoryEntry, PluginSummaryView } from "@opensteer/protocol";
+import { MockHostClient } from "../mock/mock-host-client.js";
+import { BrowserPreferences, startPagePinLimit } from "./browser-preferences.js";
+import { placeList } from "./places.js";
+import { unwrapRpcResult } from "./host-session-client.js";
+import {
+  siteItemKey,
+  siteItemOrigin,
+  startPageLibrary,
+  startPageRecentLimit,
+  startPageShelves,
+  togglePinnedItem,
+  type StartPageLibraryInput,
+} from "./start-page-library.js";
+import { pluginItemKey, startPageIndex, startPageResults } from "./start-page-model.js";
+
+const now = () => new Date("2026-10-19T12:00:00.000Z");
+const visit = (url: string, lastVisitAt: string): BrowserHistoryEntry => ({
+  url,
+  title: "",
+  typedCount: 0,
+  visitCount: 1,
+  lastVisitAt,
+});
+
+async function world() {
+  const client = new MockHostClient({ latencyMs: 0, now });
+  await client.load();
+  const approvedApps = await client.listApprovedComputerApps();
+  const plugins = unwrapRpcResult(await client.rpc["plugins.installed.list"]({ hasPage: true }))
+    .plugins as readonly PluginSummaryView[];
+  const mini = client.getSnapshot().machines.find((machine) => machine.name === "Mac mini")!;
+  const input = (overrides: Partial<StartPageLibraryInput> = {}): StartPageLibraryInput => {
+    const snapshot = client.getSnapshot();
+    return {
+      index: startPageIndex({ snapshot, approvedApps, plugins, localMachineId: mini.id }),
+      machines: snapshot.machines,
+      places: placeList(snapshot),
+      plugins,
+      history: [],
+      choice: { kind: "guest" },
+      localMachineId: mini.id,
+      ...overrides,
+    };
+  };
+  return { client, approvedApps, plugins, mini, input };
+}
+
+describe("New tab's library", () => {
+  it("draws sites, the person's apps, Mac apps and phones as one kind of item, each saying where it lives", async () => {
+    const { client, plugins, input } = await world();
+    try {
+      const library = startPageLibrary(input());
+      expect(library.apps.map((item) => [item.kind, item.name, item.provenance])).toEqual(
+        plugins.map((plugin) => ["opensteer-app", plugin.name, "Opensteer app"]),
+      );
+      expect(library.apps[0]?.result.action).toEqual({
+        kind: "open-tab",
+        target: { kind: "plugin", pluginId: plugins[0]!.id },
+      });
+      expect(library.computers.map((computer) => [computer.name, computer.readiness])).toEqual([
+        ["Mac mini", null],
+        ["Studio Mac", null],
+        // Computers that lend apps but have none approved yet, after every ready one.
+        ["Alex's MacBook Pro", "accessibility-required"],
+        ["Studio iMac", "offline"],
+      ]);
+      const notes = library.computers[0]!.items.find((item) => item.name === "Notes")!;
+      expect(notes).toMatchObject({ kind: "app", provenance: "Mac mini" });
+      expect(notes.result.action).toMatchObject({ kind: "open-tab", target: { kind: "window" } });
+      expect(library.phones.map((item) => [item.kind, item.name, item.provenance])).toEqual([
+        ["phone", "Pixel 7", "Phone"],
+        ["phone", "Work iPhone", "Phone"],
+      ]);
+      const site = startPageLibrary(
+        input({ history: [visit("https://www.example.com/a?b", now().toISOString())] }),
+      ).recent.find((item) => item.kind === "site")!;
+      expect(site).toMatchObject({
+        key: "site:https://www.example.com",
+        name: "example.com",
+        provenance: null,
+        art: { kind: "site", origin: "https://www.example.com" },
+      });
+      expect(site.result.action).toEqual({
+        kind: "open-url",
+        target: { identity: { kind: "guest" } },
+        url: "https://www.example.com/",
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("orders Recent by what is really known: a site's last visit, an app's open tabs, never an app that isn't open", async () => {
+    const { client, input } = await world();
+    try {
+      const places = placeList(client.getSnapshot());
+      const library = startPageLibrary(
+        input({
+          history: [
+            visit("https://news.example/one", "2026-10-19T11:00:00.000Z"),
+            visit("https://news.example/two", "2026-10-19T10:00:00.000Z"),
+            visit("https://old.example/", "2000-01-01T00:00:00.000Z"),
+          ],
+        }),
+      );
+      const keys = library.recent.map((item) => item.key);
+      // One tile a site, however many of its pages were visited.
+      expect(keys.filter((key) => key === siteItemKey("https://news.example"))).toHaveLength(1);
+      expect(keys.indexOf(siteItemKey("https://news.example"))).toBeLessThan(
+        keys.indexOf(siteItemKey("https://old.example")),
+      );
+      for (const item of library.recent.filter((item) => item.kind !== "site")) {
+        expect(item.tabs).toBeGreaterThan(0);
+        expect(item.usedAt).not.toBeNull();
+      }
+      const openApps = places.filter((place) => place.kind === "window" || place.kind === "phone");
+      expect(library.recent.some((item) => item.kind !== "site")).toBe(openApps.length > 0);
+      const closed = library.computers
+        .flatMap((computer) => computer.items)
+        .filter((item) => item.tabs === 0);
+      expect(closed.length).toBeGreaterThan(0);
+      for (const item of closed) expect(keys).not.toContain(item.key);
+      const many = startPageLibrary(
+        input({
+          history: Array.from({ length: 30 }, (_, n) =>
+            visit(`https://site${n}.example/`, now().toISOString()),
+          ),
+        }),
+      );
+      expect(many.recent).toHaveLength(startPageRecentLimit);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("counts an item's open tabs and the tasks in them", async () => {
+    const { client, input } = await world();
+    try {
+      const library = startPageLibrary(input());
+      const everything = [
+        ...library.apps,
+        ...library.computers.flatMap((computer) => computer.items),
+        ...library.phones,
+      ];
+      const places = placeList(client.getSnapshot());
+      for (const item of everything) {
+        const held = places.filter((place) =>
+          item.art.kind === "opensteer-app"
+            ? place.tab.pluginId === item.art.plugin.id
+            : item.art.kind === "phone"
+              ? place.kind === "phone" && place.device.machineId === item.art.app.machineId
+              : item.art.kind === "app" &&
+                item.art.app.target.kind === "app" &&
+                place.kind === "window" &&
+                place.device.machineId === item.art.app.machineId &&
+                place.tab.bundleId?.toLowerCase() ===
+                  item.art.app.target.app.bundleId.toLowerCase(),
+        );
+        expect(item.tabs).toBe(held.length);
+        expect(new Set(item.occupants.map((occupant) => occupant.threadId))).toEqual(
+          new Set(held.flatMap((place) => place.occupants.map((occupant) => occupant.threadId))),
+        );
+      }
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("keeps pins in the person's order, leaves them out of Recent, and skips what isn't known yet", async () => {
+    const { client, input, plugins } = await world();
+    try {
+      const site = siteItemKey("https://pinned.example");
+      const app = pluginItemKey(plugins[0]!.id);
+      const library = startPageLibrary(
+        input({
+          history: [visit("https://pinned.example/", now().toISOString())],
+          pinned: [app, "app:gone:nothing", site],
+        }),
+      );
+      expect(library.pinned.map((item) => item.key)).toEqual([app, site]);
+      expect(library.recent.map((item) => item.key)).not.toContain(site);
+      expect(togglePinnedItem([app], site)).toEqual([app, site]);
+      expect(togglePinnedItem([app, site], app)).toEqual([site]);
+      expect(siteItemOrigin("site:https://pinned.example")).toBe("https://pinned.example");
+      expect(siteItemOrigin("site:javascript:alert(1)")).toBeNull();
+      expect(siteItemOrigin("site:https://pinned.example/path")).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("shows a computer that lends apps but has none yet, and an away one by why", async () => {
+    const { client, input, mini } = await world();
+    try {
+      const empty = startPageLibrary(
+        input({ index: startPageIndex({ snapshot: client.getSnapshot() }) }),
+      );
+      expect(empty.computers.find((computer) => computer.machineId === mini.id)).toMatchObject({
+        name: "Mac mini",
+        items: [],
+        readiness: null,
+      });
+      const studio = client
+        .getSnapshot()
+        .machines.find((machine) => machine.name === "Studio Mac")!;
+      client.setMachineStatus(studio.id, "offline");
+      const away = startPageLibrary(input());
+      expect(away.computers.at(-1)).toMatchObject({ name: "Studio Mac", readiness: "offline" });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("draws a tab only for a shelf with something on it", async () => {
+    const { client, input } = await world();
+    try {
+      expect(startPageShelves(startPageLibrary(input()))).toEqual([
+        "recent",
+        "apps",
+        "computers",
+        "phones",
+      ]);
+      const bare = startPageLibrary(
+        input({
+          index: startPageIndex({ snapshot: client.getSnapshot() }),
+          places: [],
+          plugins: [],
+        }),
+      );
+      expect(startPageShelves(bare)).toEqual(["computers"]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("finds the person's own apps by name when typing, and switches to one already open", async () => {
+    const { client, plugins, mini, approvedApps } = await world();
+    try {
+      const snapshot = client.getSnapshot();
+      const plugin = plugins[0]!;
+      const index = startPageIndex({ snapshot, approvedApps, plugins, localMachineId: mini.id });
+      const rows = startPageResults(index, {
+        query: plugin.name,
+        choice: { kind: "guest" },
+        includeApps: true,
+      });
+      const open = placeList(snapshot).some((place) => place.tab.pluginId === plugin.id);
+      if (open) expect(rows.some((row) => row.place?.tab.pluginId === plugin.id)).toBe(true);
+      expect(rows.filter((row) => row.plugin?.id === plugin.id)).toHaveLength(open ? 0 : 1);
+      if (!open)
+        expect(rows.find((row) => row.plugin)).toMatchObject({
+          kind: "app",
+          detail: "Opensteer app",
+          label: `Open ${plugin.name}`,
+          action: { kind: "open-tab", target: { kind: "plugin", pluginId: plugin.id } },
+        });
+      // The phone's sheet lists no plugins, so it finds none.
+      expect(
+        startPageResults(startPageIndex({ snapshot, approvedApps }), {
+          query: plugin.name,
+          choice: { kind: "guest" },
+          includeApps: true,
+        }).some((row) => row.plugin),
+      ).toBe(false);
+    } finally {
+      client.dispose();
+    }
+  });
+});
+
+describe("pinned items", () => {
+  const memory = () => {
+    const held = new Map<string, string>();
+    return {
+      held,
+      storage: {
+        keys: () => [...held.keys()],
+        getItem: (key: string) => held.get(key) ?? null,
+        setItem: (key: string, value: string) => void held.set(key, value),
+        removeItem: (key: string) => void held.delete(key),
+      },
+    };
+  };
+
+  it("are kept per person and Opensteer, in order, one small entry each, and tell who listens", () => {
+    const { held, storage } = memory();
+    const preferences = new BrowserPreferences(storage);
+    let heard = 0;
+    preferences.subscribe(() => heard++);
+    preferences.setScope({ deploymentId: "dep", userId: "ada" });
+    expect(preferences.pinnedItems).toEqual([]);
+    preferences.pinnedItems = ["site:https://a.example", "plugin:p1", "site:https://a.example"];
+    expect(preferences.pinnedItems).toEqual(["site:https://a.example", "plugin:p1"]);
+    expect([...held.values()]).toEqual(["site:https://a.example", "plugin:p1"]);
+    expect(heard).toBe(2);
+    const again = new BrowserPreferences(storage);
+    again.setScope({ deploymentId: "dep", userId: "ada" });
+    expect(again.pinnedItems).toEqual(["site:https://a.example", "plugin:p1"]);
+    again.setScope({ deploymentId: "dep", userId: "grace" });
+    expect(again.pinnedItems).toEqual([]);
+    again.pinnedItems = Array.from({ length: 20 }, (_, n) => `plugin:${n}`);
+    expect(again.pinnedItems).toHaveLength(startPagePinLimit);
+  });
+
+  it("last the session when storage refuses them", () => {
+    const preferences = new BrowserPreferences({
+      keys: () => {
+        throw new Error("blocked");
+      },
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+      removeItem: () => {
+        throw new Error("blocked");
+      },
+    });
+    preferences.setScope({ deploymentId: "dep", userId: "ada" });
+    preferences.pinnedItems = ["plugin:p1"];
+    expect(preferences.pinnedItems).toEqual(["plugin:p1"]);
+  });
+});

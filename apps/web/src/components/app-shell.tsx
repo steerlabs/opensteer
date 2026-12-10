@@ -76,6 +76,7 @@ import {
   type HostSnapshot,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
+  type TaskAttention,
   taskAttention,
   heldThread,
   listedRowThreadId,
@@ -117,7 +118,6 @@ import { ShortcutsHelp, useWorkspaceShortcuts } from "./workspace/shortcuts.js";
 import { useNewTab } from "./workspace/start-page.js";
 import {
   canonicalPlaceSearch,
-  isSettingsPath,
   isSetupPath,
   placeSelection,
   rememberPlace,
@@ -127,6 +127,7 @@ import {
   rememberNewTab,
   taskAt,
   workspaceSide,
+  useSettingsOpen,
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
@@ -291,17 +292,33 @@ const selectNothing = () => null;
 const selectAttentionCount = (snapshot: HostSnapshot) =>
   snapshot.needsYouCount ?? taskAttention(snapshot).length;
 
-/** Asks the shell to open with Needs you showing, as the Mac menu bar does. */
+/** Asks the shell to open the first task asking something, at its question, as the Mac menu bar does. */
 export const needsYouSearchParam = "needs-you";
 
+/** The first task asking the person something, in the order Tasks lists them, with its request. */
+function firstAsk(snapshot: HostSnapshot): TaskAttention | null {
+  const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
+  for (const row of taskList(snapshot).working) {
+    const ask = asks.get(row.threadId);
+    if (ask && !row.connectedAgentTask) return ask;
+  }
+  return null;
+}
+
+const selectTasksRead = (snapshot: HostSnapshot) => snapshot.tasks !== null;
+
 export function AppShell({
+  children = <Outlet />,
   deploymentAccess = null,
   desktopBridge: suppliedDesktopBridge = null,
   desktopDeployment = null,
   hostClient,
   onNotificationTargetOpened,
   notificationTarget = null,
+  settings = null,
 }: {
+  /** The routed page beside the sidebar (Home, a task, Automations…); its outlet as a layout route. */
+  children?: ReactNode;
   deploymentAccess?: DeploymentAccessSnapshot | null;
   desktopBridge?: OpensteerDesktopBridge | null;
   desktopDeployment?: DesktopDeploymentSummary | null;
@@ -309,17 +326,20 @@ export function AppShell({
   onNotificationTargetOpened?: (() => void) | undefined;
   /** A clicked Desktop notification, for this Deployment, waiting to be opened. */
   notificationTarget?: DesktopNotificationTarget | null;
+  /** Settings' routes, drawn over the workspace while Settings is open. */
+  settings?: ReactNode;
 }) {
   const snapshot = useHostSelector(hostClient, selectHostSnapshot, sameStableHostSnapshot);
   const attention = useHostSelector(hostClient, selectAttentionCount);
   const toast = useToast();
+  // The address beneath Settings while it is open: the workspace stays exactly where it was.
   const location = useLocation();
-  const settingsMode = isSettingsPath(location.pathname);
-  // Setup, like Settings, covers the workspace: no sidebar, no place beside it.
+  const settingsOpen = useSettingsOpen();
+  // Setup covers the workspace: no sidebar, no place beside it.
   const setupMode = isSetupPath(location.pathname);
-  const fullWindow = settingsMode || setupMode;
-  const fullWindowRef = useRef(fullWindow);
-  fullWindowRef.current = fullWindow;
+  const fullWindow = setupMode;
+  const coveredRef = useRef(fullWindow || settingsOpen);
+  coveredRef.current = fullWindow || settingsOpen;
   const nav = useWorkspaceNavigation({
     deploymentId: snapshot.deploymentId,
     userId: snapshot.user?.id ?? null,
@@ -328,7 +348,7 @@ export function AppShell({
   const voice = useVoiceRuntime(hostClient, dictation, () => {
     // Settings and other full pages cover the conversation and any place beside it.
     const match = /^\/tasks\/([^/]+)/.exec(location.pathname);
-    if (settingsMode || (!match && location.pathname !== "/"))
+    if (coveredRef.current || (!match && location.pathname !== "/"))
       return { threadId: null, tabId: null };
     const selection = placeSelection(new URLSearchParams(location.search));
     return {
@@ -358,7 +378,7 @@ export function AppShell({
     actions: WebLinkFailureActions;
   } | null>(null);
   const navigateTo = useNavigate();
-  // The remembered place reopens once per viewer for the shell's life: Settings
+  // The remembered place reopens once per viewer for the shell's life: setup
   // unmounts the workspace's keys, and coming back from it is not a launch.
   const placeRestored = useRef<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -373,10 +393,10 @@ export function AppShell({
   // The shell carries the sidebar's width; its seam writes the width it is held at straight here.
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
-  const [needsYouNotification, setNeedsYouNotification] = useState<{
-    deploymentId: string;
-    id: string;
-  } | null>(null);
+  // A notification or the menu bar asked for the first question waiting, for this Deployment:
+  // it opens once the task list is read, so it lands on the question rather than an empty Home.
+  const [askWanted, setAskWanted] = useState<string | null>(null);
+  const tasksRead = useHostSelector(hostClient, selectTasksRead);
   const [accountSignIn, setAccountSignIn] = useState<{
     readonly added: boolean;
     readonly continued: boolean;
@@ -410,10 +430,11 @@ export function AppShell({
     snapshot.machines.find((machine) => machine.id === localRunnerId)?.name ??
     viewedLocalExecutionStatus?.computerName ??
     null;
-  // Every navigation closes the drawer; the destination is on screen now.
+  // Every navigation closes the drawer, Settings opening over it included; the destination is on
+  // screen now.
   useEffect(() => {
     setMobileNavigationOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, settingsOpen]);
 
   // Calling a work location "this computer" is an identity claim, so it is
   // made only from the Runner id the Desktop supervises here — and the label
@@ -455,8 +476,8 @@ export function AppShell({
       localBridge?.onAppLink?.(({ url, source }) => {
         openAppLink(
           url,
-          // Settings and setup fill the window, where a tab would open out of sight.
-          { open: fullWindowRef.current ? null : openWebLink },
+          // Settings and setup cover the workspace, where a tab would open out of sight.
+          { open: coveredRef.current ? null : openWebLink },
           { kind: "window", source },
         );
       }),
@@ -878,15 +899,16 @@ export function AppShell({
         return;
       }
       if (target.threadId === null) {
-        openConversation("/");
-        setNeedsYouNotification({ deploymentId: target.deploymentId, id: target.notificationId });
-        setSidebarCollapsed(false);
-        setMobileNavigationOpen(true);
+        setAskWanted(target.deploymentId);
         return;
       }
       openConversation(
         conversationPath(target.threadId),
-        target.messageId ? { messageId: target.messageId } : undefined,
+        target.messageId
+          ? { messageId: target.messageId }
+          : target.requestId
+            ? { focusRequest: target.requestId }
+            : undefined,
       );
     },
     [deploymentId, navigateTo, openConversation, reportActionError],
@@ -902,12 +924,10 @@ export function AppShell({
     openNotification(notificationTarget);
     onNotificationTargetOpened?.();
   }, [deploymentId, notificationTarget, onNotificationTargetOpened, openNotification]);
-  // The Mac menu bar's Needs you opens Home with Needs you showing.
+  // The Mac menu bar's count of questions waiting opens the first of them.
   useEffect(() => {
     if (!deploymentId || !new URLSearchParams(location.search).has(needsYouSearchParam)) return;
-    setNeedsYouNotification({ deploymentId, id: `menu-bar:${location.key}` });
-    setSidebarCollapsed(false);
-    setMobileNavigationOpen(true);
+    setAskWanted(deploymentId);
     void Promise.resolve(navigateTo(location.pathname, { replace: true })).catch(reportActionError);
   }, [
     deploymentId,
@@ -916,8 +936,15 @@ export function AppShell({
     location.search,
     navigateTo,
     reportActionError,
-    setSidebarCollapsed,
   ]);
+  useEffect(() => {
+    if (askWanted === null || askWanted !== deploymentId || !tasksRead) return;
+    setAskWanted(null);
+    // Answered since it was announced, nothing is left to open: Home, where new work starts.
+    const ask = firstAsk(hostClient.getSnapshot());
+    if (ask) openConversation(conversationPath(ask.threadId), { focusRequest: ask.requestId });
+    else openConversation("/");
+  }, [askWanted, deploymentId, hostClient, openConversation, tasksRead]);
 
   // Away from the window, the app's icon counts the questions waiting on this
   // person, as the collapsed sidebar does. Leaving this Deployment clears it.
@@ -1033,11 +1060,9 @@ export function AppShell({
     (!fullWindow && mobileNavigation && mobileNavigationOpen);
   const shellClassName = setupMode
     ? "app-shell app-shell--settings app-shell--setup"
-    : fullWindow
-      ? "app-shell app-shell--settings"
-      : sidebarCollapsed
-        ? "app-shell app-shell--sidebar-collapsed"
-        : "app-shell";
+    : sidebarCollapsed
+      ? "app-shell app-shell--sidebar-collapsed"
+      : "app-shell";
   const chromeEnvironment = useChromeConnectEnvironment({
     desktopBridge: localBridge,
     hostHere: localBridge
@@ -1050,7 +1075,7 @@ export function AppShell({
     [chromeEnvironment, hostClient, hostOnline],
   );
   const openShortcuts = useCallback(() => setShortcutsOpen(true), []);
-  const routes = <ShellRouteOutlet />;
+  const routes = <ShellRoutes>{children}</ShellRoutes>;
 
   if (thisDevice && localBridge && thisDevice.membership.state === "removed") {
     return (
@@ -1097,7 +1122,7 @@ export function AppShell({
           openWebLink={openWebLink}
           toggleSidebar={toggleSidebarShortcut}
         >
-          <PersonShowNavigation hostClient={hostClient} voice={voice} settingsMode={settingsMode} />
+          <PersonShowNavigation hostClient={hostClient} voice={voice} />
           {webLinkFailure ? (
             <DesktopWebLinkFailureNotice
               {...webLinkFailure}
@@ -1161,11 +1186,6 @@ export function AppShell({
                     hostClient={hostClient}
                     mobile={mobileNavigation}
                     mobileOpen={mobileNavigation && mobileNavigationOpen && drawerReady}
-                    needsYouNotificationId={
-                      needsYouNotification?.deploymentId === deploymentId
-                        ? needsYouNotification.id
-                        : null
-                    }
                     onCloseMobile={closeMobileNavigation}
                     onLoadEarlierTasks={async () => {
                       try {
@@ -1261,6 +1281,7 @@ export function AppShell({
                     whereLabel={accountSignIn.whereLabel}
                   />
                 ) : null}
+                {settings}
                 {shortcutsOpen ? (
                   <ShortcutsHelp
                     desktop={desktopWindowChrome}
@@ -1449,13 +1470,9 @@ const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
  * A task's view reads its live parts through selectors keyed to that task (`useThreadRow`,
  * `useThreadScope`), so another task, tab or assignment changing never redraws it.
  */
-function ShellRouteOutlet() {
+function ShellRoutes({ children }: { readonly children: ReactNode }) {
   const { pathname } = useLocation();
-  return (
-    <ShellScope live={pathname === "/"}>
-      <Outlet />
-    </ShellScope>
-  );
+  return <ShellScope live={pathname === "/"}>{children}</ShellScope>;
 }
 
 /**
@@ -1532,11 +1549,9 @@ export function DesktopWebLinkFailureNotice({
 function PersonShowNavigation({
   hostClient,
   voice,
-  settingsMode,
 }: {
   readonly hostClient: HostClient;
   readonly voice: VoiceController | null;
-  readonly settingsMode: boolean;
 }): ReactNode {
   const location = useLocation();
   const { nav } = useWorkspace();
@@ -1565,10 +1580,8 @@ function PersonShowNavigation({
       },
       (target) =>
         cursor.show(target, personShowFromCall(message, call), () => {
-          // Settings covers places, so a shown place opens over Home instead.
-          if (target.kind === "place")
-            if (settingsMode) nav.showPlaceWithConversation(target.destination, "/");
-            else nav.showPlace(target.destination);
+          // A shown place opens in the workspace, closing Settings if it is open over it.
+          if (target.kind === "place") nav.showPlace(target.destination);
           else if (target.kind === "thread") nav.openConversation(nav.threadPath(target.threadId));
           else nav.openConversation("/");
         }),

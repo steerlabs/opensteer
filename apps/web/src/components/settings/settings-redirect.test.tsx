@@ -20,45 +20,63 @@ describe("SettingsRedirect", () => {
       entry: "/computers/rnr_123?panel=folders#shared",
       from: "/computers",
       route: "/computers/*",
-      to: "/devices",
+      to: "/settings/devices",
     });
 
-    expect(locationOf(router)).toBe("/devices/rnr_123?panel=folders#shared");
+    expect(locationOf(router)).toBe("/settings/devices/rnr_123?panel=folders#shared");
   });
 
-  it("sends the old Settings › Devices page, and every page under it, to Devices", async () => {
+  it("sends the old Devices page, and every page under it, into Settings › Devices", async () => {
     const list = await renderRedirect({
-      entry: "/settings/devices",
-      from: "/settings/devices",
-      route: "/settings/devices/*",
-      to: "/devices",
+      entry: "/devices",
+      from: "/devices",
+      route: "/devices/*",
+      to: "/settings/devices",
     });
-    expect(locationOf(list)).toBe("/devices");
+    expect(locationOf(list)).toBe("/settings/devices");
 
     const device = await renderRedirect({
-      entry: "/settings/devices/rnr_123#computer-app-mail",
-      from: "/settings/devices",
-      route: "/settings/devices/*",
-      to: "/devices",
+      entry: "/devices/rnr_123#computer-app-mail",
+      from: "/devices",
+      route: "/devices/*",
+      to: "/settings/devices",
     });
-    expect(locationOf(device)).toBe("/devices/rnr_123#computer-app-mail");
+    expect(locationOf(device)).toBe("/settings/devices/rnr_123#computer-app-mail");
+
+    const tools = await renderRedirect({
+      entry: "/devices/rnr_123/tools/conn_1",
+      from: "/devices",
+      route: "/devices/*",
+      to: "/settings/devices",
+    });
+    expect(locationOf(tools)).toBe("/settings/devices/rnr_123/tools/conn_1");
 
     const other = await renderRedirect({
-      entry: "/settings/devices/other/plg_1",
-      from: "/settings/devices",
-      route: "/settings/devices/*",
-      to: "/devices",
+      entry: "/devices/other/plg_1",
+      from: "/devices",
+      route: "/devices/*",
+      to: "/settings/devices",
     });
-    expect(locationOf(other)).toBe("/devices/other/plg_1");
+    expect(locationOf(other)).toBe("/settings/devices/other/plg_1");
 
     // Folded into Account before Devices moved; it still lands there.
     const remote = await renderRedirect({
       entry: "/settings/devices/remote-access",
-      from: "/settings/devices",
-      route: "/settings/devices/*",
-      to: "/devices",
+      from: "/settings/devices/remote-access",
+      route: "/settings/devices/remote-access/*",
+      to: "/settings/account",
     });
     expect(locationOf(remote)).toBe("/settings/account");
+  });
+
+  it("sends the old Account page to Settings › Account", async () => {
+    const router = await renderRedirect({
+      entry: "/account",
+      from: "/account",
+      route: "/account/*",
+      to: "/settings/account",
+    });
+    expect(locationOf(router)).toBe("/settings/account");
   });
 
   it("keeps integration callback parameters on the canonical Agent tools route", async () => {

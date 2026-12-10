@@ -1,21 +1,30 @@
-/* Settings: a place of its own, and a quiet one.
+/* Settings: one dialog over the workspace, and a quiet one.
 
    The raised plate (--sheen, --edge-plate, --lift-float, --edge-accent,
    --sheen-accent, --fill-plate, --rim-selected) appears only where you are or
-   what you act on: the selected navigation item, the one primary button on a
+   what you act on: the selected section, the one primary button on a
    screen, a switch that is on, and focus. Everything you only read is flat:
    hairline groups of rows, plain status, quiet secondary buttons.
 
-   Below the shell breakpoint the navigation becomes a drawer, with the same
-   destinations and keyboard behavior at every size. */
+   The sections stand on the left, each with its own scroll, and the one open
+   on the right. On a narrow window the dialog fills the screen and the
+   sections are a list of their own that each section opens over. */
 
 .settings-layout {
-  --settings-navigation-width: 208px;
-  --settings-measure: 40rem;
-  --settings-top: var(--space-32);
+  --settings-navigation-width: 212px;
+  --settings-measure: 38rem;
+  --settings-top: var(--space-40);
   --settings-bottom: var(--space-64);
-  --settings-gutter-start: var(--space-32);
-  --settings-gutter-end: var(--space-32);
+  --settings-gutter-start: var(--space-40);
+  --settings-gutter-end: var(--space-40);
+  /* The dialog's close button stands in its top corner over the content. Where the window is too
+     narrow for the content to stop short of it (about 900 to 1000px), a section's own action at
+     the end of its title row would sit under it, the more so with a touch-sized button; the
+     content keeps at least this much clear on the close button's side. */
+  --settings-clear-close: max(
+    var(--space-40),
+    calc(var(--space-12) + var(--control-height) + var(--space-12))
+  );
 
   display: flex;
   flex: 1;
@@ -23,93 +32,81 @@
   min-height: 0;
 }
 
+/* Both sides keep the same room, so the column stays in the middle of its pane. */
+@media (min-width: 901px) {
+  .settings-layout {
+    --settings-gutter-start: var(--settings-clear-close);
+    --settings-gutter-end: var(--settings-clear-close);
+  }
+}
+
 /* ---- Navigation ---- */
 
+/* The list stands on the dialog's own ground, told from the section beside it by one hairline:
+   a second tone would make two panels of what is one place. */
 .settings-navigation {
   display: flex;
   width: var(--settings-navigation-width);
   min-height: 0;
   flex: none;
   flex-direction: column;
-  border-right: 1px solid var(--line);
-  background: var(--ground);
+  border-inline-end: 1px solid var(--line);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.settings-navigation__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-6);
-  min-height: 48px;
-  padding: var(--space-12) var(--space-8) var(--space-4);
-  flex: none;
-}
-
-.settings-navigation__back {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-6);
-  min-height: var(--control-height);
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: none;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.settings-navigation__back:hover {
+.settings-navigation__title {
+  margin: 0;
+  padding: var(--space-20) var(--space-20) var(--space-12);
   color: var(--text);
-}
-
-.settings-navigation__back svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-}
-
-/* The drawer's own way out; a docked rail has nothing to close. */
-.settings-navigation__close {
-  display: none;
-  flex: none;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  line-height: 1.3;
 }
 
 .settings-navigation__links {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: var(--space-4) var(--space-8) var(--space-16);
+  gap: var(--space-2);
+  padding: 0 var(--space-10) var(--space-16);
 }
 
+/* Two groups, told apart by the space between them rather than a caption. */
 .settings-navigation__group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-2);
 }
 
-/* Names what the links under it are for. */
-.settings-navigation__caption {
-  padding: var(--space-14) var(--space-10) var(--space-4);
-  color: var(--muted);
-  font-size: var(--text-xs);
-  line-height: 1.4;
+.settings-navigation__group + .settings-navigation__group,
+.settings-navigation__link + .settings-navigation__group {
+  margin-top: var(--space-16);
 }
 
+/* A section: its glyph and its name. The one open is a quiet fill with its words and glyph at
+   full strength, as the sidebar marks the task in front; nothing else marks it. */
 .settings-navigation__link {
   display: flex;
   align-items: center;
+  gap: var(--space-10);
   min-width: 0;
-  min-height: var(--control-height);
-  padding: 0 calc(var(--space-10) - 1px);
-  border: 1px solid transparent;
-  border-radius: var(--radius-xs);
+  min-height: 32px;
+  padding: 0 var(--space-10);
+  border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-size: var(--text-lg);
   line-height: 1.3;
-  transition: background-color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.settings-navigation__link svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--muted);
+  transition: color var(--duration-fast) var(--ease-out);
 }
 
 .settings-navigation__link:hover {
@@ -119,30 +116,21 @@
 }
 
 .settings-navigation__link.is-active {
-  border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
-  box-shadow: var(--edge-plate), var(--lift-float);
+  background-color: var(--fill-plate-hover);
   color: var(--text);
   font-weight: var(--weight-medium);
 }
 
-/* The small ember mark that says "you are here". */
-.settings-navigation__link.is-active::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  flex: none;
-  margin-inline-end: var(--space-8);
-  border-radius: 50%;
-  background: var(--ember);
+.settings-navigation__link:hover svg,
+.settings-navigation__link.is-active svg {
+  color: var(--text);
 }
 
 .settings-navigation__account {
   display: flex;
   margin-top: auto;
-  padding: var(--space-10) var(--space-8) var(--space-12);
+  padding: var(--space-10);
   flex-direction: column;
-  border-top: 1px solid var(--line);
 }
 
 /* Where this Opensteer is: its name and where that is from here. */
@@ -152,7 +140,7 @@
   flex-direction: column;
   gap: 1px;
   padding: var(--space-6) var(--space-10);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   font-size: var(--text-sm);
 }
 
@@ -177,10 +165,6 @@
   font-size: var(--text-xs);
 }
 
-.settings-navigation__scrim {
-  display: none;
-}
-
 /* ---- Content ---- */
 
 .settings-layout__main {
@@ -192,12 +176,43 @@
   flex-direction: column;
 }
 
-/* A section page holds its topbar still and scrolls only its content, so the
-   one scroll owner is `.settings-content`, never the page around it. */
+/* A section page holds its narrow-window bar still and scrolls only its
+   content, so the one scroll owner is `.settings-content`, never the page
+   around it. */
 .settings {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+/* The way back to the list of sections, only on a narrow window. */
+.settings__bar {
+  display: none;
+}
+
+.settings__list {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: var(--control-height);
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.settings__list:hover {
+  color: var(--text);
+  background-color: var(--fill-quiet);
+}
+
+.settings__list svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 /* A settings page shown by itself, outside the app shell (a connected agent's
@@ -217,26 +232,27 @@
   overscroll-behavior: contain;
 }
 
+/* Moving between sections only fades the new one in; the dialog and its list stay put. */
 .settings-content__inner {
   display: flex;
   flex-direction: column;
   gap: var(--space-24);
-  animation: rise-in var(--duration-med) var(--ease-out);
+  animation: fade-in var(--duration-fast) var(--ease-out);
 }
 
+/* The column stands in the middle of its pane, the same room on either side. */
 .settings-content__inner,
-.settings-layout__main .page__inner,
-.settings-layout__main .device-page__content {
+.settings-layout__main .page__inner {
   width: 100%;
   max-width: var(--settings-measure);
+  margin-inline: auto;
   padding: var(--settings-top) var(--settings-gutter-end) var(--settings-bottom)
     var(--settings-gutter-start);
 }
 
 @media (min-width: 901px) {
   .settings-content__inner,
-  .settings-layout__main .page__inner,
-  .settings-layout__main .device-page__content {
+  .settings-layout__main .page__inner {
     max-width: calc(
       var(--settings-measure) + var(--settings-gutter-start) + var(--settings-gutter-end)
     );
@@ -247,7 +263,7 @@
 .settings-layout .settings-section__title,
 .settings-layout .page__title {
   font-family: var(--font-display);
-  font-size: var(--display-lg);
+  font-size: var(--display-md);
   font-weight: var(--weight-medium);
   letter-spacing: -0.01em;
   line-height: 1.25;
@@ -283,10 +299,11 @@
 
 /* ---- Rows: flat, in hairline groups ---- */
 
+/* A group is a step lighter than the ground it stands on. */
 .settings-layout .card {
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--fill-sheet);
+  border-radius: var(--radius-md);
+  background: var(--fill-match);
   box-shadow: none;
 }
 
@@ -391,11 +408,6 @@
 
 .settings-layout .settings-choice__title {
   font-weight: var(--weight-normal);
-}
-
-/* The page names itself in its serif title; the narrow topbar only carries the way back. */
-.settings-layout .settings .topbar__title {
-  visibility: hidden;
 }
 
 /* A switch is flat until it is on. */
@@ -543,62 +555,39 @@
   margin-top: var(--space-4);
 }
 
-/* ---- Native window chrome ---- */
+/* ---- Narrow windows ---- */
 
-html.electron-shell .settings-navigation__header {
-  min-height: calc(var(--desktop-titlebar-height) + 38px);
-  padding-top: var(--desktop-titlebar-height);
-  app-region: drag;
-  user-select: none;
-}
-
-html.electron-shell .settings-navigation__header :is(a, button) {
-  app-region: no-drag;
-}
-
-/* With no title strip beside a docked navigation, the page's top band is the
-   strip: the connection pill sits in it, clear of the title and its actions. */
 @media (min-width: 901px) {
-  .settings-layout {
-    --settings-top: var(--space-56);
-  }
-
   .settings-layout__main > .connection-pill {
     top: var(--space-12);
   }
 }
 
-/* Beside a docked navigation the page topbar is nowhere near the window
-   controls, so it drops the leading inset desktop.css gives every topbar. */
-@media (min-width: 901px) {
-  html.electron-shell .settings-layout__main .topbar {
-    padding-left: var(--space-12);
-  }
-}
-
-/* ---- Narrow windows ---- */
-
 @media (max-width: 900px) {
   .settings-layout {
-    --settings-top: var(--space-24);
+    --settings-top: var(--space-16);
     --settings-bottom: calc(var(--space-48) + env(safe-area-inset-bottom, 0px));
     --settings-gutter-start: calc(var(--space-16) + env(safe-area-inset-left, 0px));
     --settings-gutter-end: calc(var(--space-16) + env(safe-area-inset-right, 0px));
+
+    position: relative;
   }
 
   .settings-content__inner {
     max-width: none;
   }
 
-  /* Hidden, not merely off-screen, while closed: a drawer nobody can see must
-     not take keyboard focus. Visibility waits for the slide to finish. */
+  /* The list of sections lies over the section it opens, the way a pushed
+     screen comes back. Hidden, not merely off-screen, while a section shows:
+     a list nobody can see must not take keyboard focus. */
   .settings-navigation {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: var(--layer-drawer);
-    width: min(280px, 82vw);
-    border-right-color: var(--rim-plate);
-    background: var(--surface-elevated);
+    position: absolute;
+    inset: 0;
+    z-index: var(--layer-raised);
+    width: 100%;
+    border-right: 0;
+    background: var(--sheen) var(--surface-elevated);
+    padding-top: env(safe-area-inset-top, 0px);
     padding-left: env(safe-area-inset-left, 0px);
     visibility: hidden;
     transform: translateX(-102%);
@@ -610,40 +599,38 @@ html.electron-shell .settings-navigation__header :is(a, button) {
   .settings-navigation--open {
     visibility: visible;
     transform: translateX(0);
-    box-shadow: var(--lift-float);
     transition:
       transform var(--duration-med) var(--ease-out),
       visibility 0s;
   }
 
-  .settings-navigation__header {
-    padding-top: calc(var(--space-12) + env(safe-area-inset-top, 0px));
+  .settings-navigation__title {
+    padding-block: var(--space-16) var(--space-12);
+    font-size: var(--display-sm);
   }
 
-  .settings-navigation__close {
-    display: inline-grid;
-  }
-
-  /* Keep drawer controls below native window buttons, even in narrow windows. */
-  html.electron-shell .settings-navigation__header {
-    height: auto;
-    min-height: calc(var(--desktop-titlebar-height) + var(--touch-target));
-    padding-top: var(--desktop-titlebar-height);
-    padding-bottom: var(--space-6);
+  .settings-navigation__link {
+    min-height: var(--touch-target);
   }
 
   .settings-navigation__account {
     padding-bottom: calc(var(--space-12) + env(safe-area-inset-bottom, 0px));
   }
 
-  .settings-navigation__scrim {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: var(--layer-drawer-scrim);
-    border: 0;
-    background: var(--scrim);
-    animation: fade-in var(--duration-med) var(--ease-out);
+  .settings__bar {
+    display: flex;
+    align-items: center;
+    flex: none;
+    min-height: calc(var(--touch-target) + var(--space-8));
+    padding: calc(var(--space-6) + env(safe-area-inset-top, 0px))
+      calc(var(--space-56) + env(safe-area-inset-right, 0px)) var(--space-2)
+      calc(var(--space-8) + env(safe-area-inset-left, 0px));
+  }
+
+  /* The window's own buttons sit where the bar starts in the desktop app. */
+  html.electron-shell .settings__bar,
+  html.electron-shell .settings-navigation {
+    padding-top: var(--desktop-titlebar-height);
   }
 }
 
@@ -654,7 +641,7 @@ html.electron-shell .settings-navigation__header :is(a, button) {
 }
 
 @media (any-pointer: coarse) {
-  .settings-navigation__back,
+  .settings__list,
   .settings-navigation__link {
     min-height: var(--touch-target);
   }
@@ -893,7 +880,6 @@ button.card__row > .card__row-body {
 }
 @media (max-width: 900px) {
   :root:dir(rtl) .settings-navigation {
-    inset: 0 0 0 auto;
     transform: translateX(102%);
   }
   :root:dir(rtl) .settings-navigation--open {
@@ -2105,11 +2091,6 @@ a.connected-agents__row:focus-visible {
   padding: 0;
 }
 
-.connected-agents__work {
-  flex: none;
-  white-space: nowrap;
-}
-
 [aria-labelledby="connected-agent-now"],
 [aria-labelledby="connected-agent-earlier"] {
   margin-block: var(--space-12);
@@ -2153,14 +2134,6 @@ a.connected-agents__row:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-6);
-}
-
-.connected-agent__session .session-activity {
-  margin-block: var(--space-8) 0;
-}
-
-.connected-agent__session .session-op__body {
-  overflow-wrap: anywhere;
 }
 
 .connected-agent__session .request-stack {
@@ -2230,22 +2203,6 @@ a.connected-agents__row:focus-visible {
   overflow-wrap: anywhere;
 }
 
-/* ---- A page of its own beside the sidebar (Devices, Account) ----
-
-   Settings' type, rows and measure without its navigation: the column sits
-   in the middle of the main pane, as Automations and Apps do. */
-
-.settings-layout--page .settings-content__inner,
-.settings-layout--page .device-page__content {
-  margin-inline: auto;
-}
-
-@media (min-width: 901px) {
-  .settings-layout--page {
-    --settings-top: var(--space-32);
-  }
-}
-
 /* ---- Account ---- */
 
 .account-person {
@@ -2264,6 +2221,9 @@ a.connected-agents__row:focus-visible {
 
 .settings-layout .account-person__name {
   margin: 0;
+  font-size: var(--display-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 

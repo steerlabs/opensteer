@@ -169,7 +169,7 @@ function PluginDetail(props: { deploymentId: string; host: HostClient; pluginId:
                 kind: "status",
                 tone: "attention",
                 label: `${run.schedule} is waiting for you${run.expiresAt ? ` until ${when(run.expiresAt)}` : ""}`,
-                detail: `${run.approval ? `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}\n` : ""}Answer it in Needs you.`,
+                detail: `${run.approval ? `It wants to run ${run.approval.tool} with exactly:\n${JSON.stringify(run.approval.arguments, null, 2)}\n` : ""}Answer it in Tasks.`,
               },
             ]),
             ...(runs.more

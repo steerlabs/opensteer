@@ -512,7 +512,7 @@ function statusLine(
   surfaces: readonly SurfaceItem[],
   options: { readonly composingLabel?: (threadId: string) => string | null },
 ): string | null {
-  if (state === "needs-you") return "Needs you";
+  if (state === "needs-you") return "Asking";
   if (state === "waiting") return "Waiting on someone";
   if (state === "idle") return null;
   const acting = surfaces.find((item) => item.acting);

@@ -5,7 +5,7 @@ import { hostsDeployment, isDeviceAsleep } from "@opensteer/client/computers";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { useShell } from "../../app-shell.js";
 import { useHomeKind } from "../../devices/home-facts.js";
-import { deviceRoute } from "../../devices/device-routes.js";
+import { deviceRoute, devicesRoute } from "../../devices/device-routes.js";
 import { SectionHeader, SettingsGroup, SettingsRow, type SettingsView } from "../primitives.js";
 
 function targetRoute(row: SetupViewRow): string {
@@ -13,9 +13,8 @@ function targetRoute(row: SetupViewRow): string {
     case "ai":
       return "/settings/ai";
     case "devices":
-      return "/devices";
     case "add-mac":
-      return "/devices";
+      return devicesRoute;
     case "phone":
       return "/settings/account";
     case "chrome":
@@ -31,7 +30,7 @@ function targetRoute(row: SetupViewRow): string {
     case "passwords":
       return "/settings/sign-ins/passwords";
     case "device":
-      return row.deviceId ? deviceRoute(row.deviceId) : "/devices";
+      return row.deviceId ? deviceRoute(row.deviceId) : devicesRoute;
   }
 }
 

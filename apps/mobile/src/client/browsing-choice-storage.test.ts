@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { BrowserPreferences } from "@opensteer/client/host";
 import { createBrowsingChoiceStorage } from "./browsing-choice-storage.js";
 
 const prior = "opensteer.browse-with.v1:prior";
@@ -114,4 +115,58 @@ test("retries a read and merges pending choices when another file appeared befor
   expect(file.create).toHaveBeenCalledExactlyOnceWith({ intermediates: true, overwrite: false });
   expect(storage.getItem(next)).toBe("phone");
   expect(JSON.parse(bytes)).toEqual({ [prior]: "mobile", [next]: "phone" });
+});
+
+test("keeps New tab pins, in order, across a restart for the same person", () => {
+  let bytes = "";
+  const file = {
+    get exists() {
+      return bytes !== "";
+    },
+    get size() {
+      return bytes.length;
+    },
+    textSync() {
+      if (bytes === "") throw new Error("ENOENT: no such file or directory");
+      return bytes;
+    },
+    create: vi.fn(),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const scope = { deploymentId: "dep", userId: "user" } as const;
+  const before = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  before.setScope(scope);
+  before.pinnedItems = ["site:https://example.com", "plugin:trip"];
+  expect(Object.keys(JSON.parse(bytes))).toEqual([
+    "opensteer.pinned.v1:dep:user:0",
+    "opensteer.pinned.v1:dep:user:1",
+  ]);
+  const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  after.setScope(scope);
+  expect(after.pinnedItems).toEqual(["site:https://example.com", "plugin:trip"]);
+  after.pinnedItems = ["plugin:trip"];
+  const again = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  again.setScope(scope);
+  expect(again.pinnedItems).toEqual(["plugin:trip"]);
+});
+
+test("ignores keys that are neither a browsing choice nor a pin", () => {
+  let bytes = JSON.stringify({ "opensteer.other.v1:x": "y" });
+  const file = {
+    exists: true,
+    get size() {
+      return bytes.length;
+    },
+    textSync: () => bytes,
+    create: vi.fn(),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const storage = createBrowsingChoiceStorage(file);
+  expect(storage.keys()).toEqual([]);
+  storage.setItem("opensteer.other.v1:z", "w");
+  expect(storage.getItem("opensteer.other.v1:z")).toBeNull();
 });

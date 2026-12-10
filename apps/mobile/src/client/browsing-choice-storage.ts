@@ -3,9 +3,13 @@ import type { BrowserPreferencesStorage } from "@opensteer/client/host";
 import { isMissingDocument } from "../platform/private-filesystem.js";
 
 const maxBytes = 64 * 1024;
+const prefixes = ["opensteer.browse-with.v1:", "opensteer.pinned.v1:"] as const;
 const schema = z.record(z.string().max(255), z.string().max(512));
 
-/** Only explicit identity choices persist here. Recent-site history has a separate owner. */
+/**
+ * Only explicit choices persist here: the profile new tabs browse with, and what the person pinned
+ * on New tab. Recent-site history has a separate owner.
+ */
 export function createBrowsingChoiceStorage(file: {
   readonly exists: boolean;
   readonly size: number;
@@ -87,7 +91,7 @@ export function createBrowsingChoiceStorage(file: {
   };
 
   const supported = (key: string) =>
-    key.startsWith("opensteer.browse-with.v1:") && key.length <= 255;
+    prefixes.some((prefix) => key.startsWith(prefix)) && key.length <= 255;
   const update = (key: string, value: string | null) => {
     edits.set(key, value);
     load();

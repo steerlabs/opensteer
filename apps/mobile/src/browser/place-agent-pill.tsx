@@ -83,7 +83,7 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   const wide = props.wide === true;
   const label =
     standing === "needs-you"
-      ? "Needs you"
+      ? "Asking"
       : wide && lead !== null
         ? lead.title
         : ranked.agents.length > 1

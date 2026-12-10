@@ -1,38 +1,34 @@
 import {
-  connectedAgentConnected,
-  connectedAgentIdentity,
-  connectedAgentNamePart,
-  connectedAgentPhase,
-  formatTimeAgo,
-  taskActivityKey,
-  type ConnectedAgentActivityItem,
+  agentSignInRow,
+  formatRelativeTime,
+  type ConnectedAgentRosterLine,
   type HostClient,
 } from "@opensteer/client/host";
 import {
-  useConnectedAgentActivity,
+  useActiveConnectedAgentSessions,
+  useAgentSignIns,
+  useConnectedAgentRoster,
   useConnectedAgents,
-  useHostSelector,
+  useMinuteClock,
 } from "@opensteer/client/react";
-import type { AgentConnection } from "@opensteer/protocol";
-import { useId, useMemo, useState } from "react";
-import { Link } from "react-router";
-import { SentenceText } from "../ui/address-text.js";
+import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Link, useNavigate } from "react-router";
+import { sessionActionLabel, useOpenSessionTask, useStopSession } from "./agent-work.js";
+import { ActionLine } from "./action-line.js";
+import { AgentRowContent, AgentRowState } from "./agent-row.js";
+import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
-import { AgentMark } from "./settings/agent-mark.js";
+import { ConnectAgentHere, rosterLineShape } from "./settings/sections/external-agents.js";
 
 const settingsPath = "/settings/external-agents";
-/** Agents whose activity is read when the panel opens, most recently used first; the rest are
- * listed by name and when they were last used, each a tap from its own page. */
-const readAgents = 4;
-/** Each agent's newest stored operations: what it last did, not a log. */
-const shownActivity = 3;
-
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 /**
- * The header's door to connected agents: what each did lately, from the Home's stored operations.
- * Nothing is read until it opens, and nothing here acts on an agent; Settings does.
+ * The header's door to the agents connected to this Opensteer. Its dot says, without opening it,
+ * that one works (green) or that one asks something or waits to connect (amber). Open, it lists
+ * every agent on one row each; a row opens that agent's session as a task opens, and Connect
+ * opens right here, over the workspace.
  */
 export function AgentsMenu({
   client,
@@ -43,22 +39,41 @@ export function AgentsMenu({
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const id = useId();
   const close = () => setOpen(false);
+  const signIns = useAgentSignIns(client);
+  const { view } = useActiveConnectedAgentSessions(client);
+  const working = view.agents.filter(
+    ({ state }) => state === "working" || state === "active",
+  ).length;
+  const asking = view.agents.filter(({ state }) => state === "needs-you").length;
+  const waiting = signIns?.length ?? 0;
+  const said = [
+    working > 0 ? `${working} working` : null,
+    asking > 0 ? `${asking} asking` : null,
+    waiting > 0 ? `${waiting} asking to connect` : null,
+  ].filter((part): part is string => part !== null);
+  const label = said.length > 0 ? `External agents, ${said.join(", ")}` : "External agents";
+  const dot = asking > 0 || waiting > 0 ? "asking" : working > 0 ? "working" : null;
   return (
     <>
       <button
         aria-controls={open ? id : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label="Agents"
-        className="icon-btn"
+        aria-label={label}
+        className="icon-btn agents-button"
+        data-agents-button
         onClick={() => setOpen((value) => !value)}
         ref={setAnchor}
-        title="Agents"
+        title={label}
         type="button"
       >
-        <Icon name="link" />
+        <Icon name="agents" />
+        {dot ? (
+          <span aria-hidden className={`agents-button__dot agents-button__dot--${dot}`} />
+        ) : null}
       </button>
       {open && anchor ? (
         <Popover
@@ -66,207 +81,243 @@ export function AgentsMenu({
           below
           className="popover--agents"
           id={id}
-          label="Agents"
+          label="External agents"
           onClose={close}
           role="dialog"
         >
           <AgentsPanel
             client={client}
+            onConnect={() => {
+              close();
+              setConnecting(true);
+            }}
             onNavigate={() => {
               close();
               onNavigate();
             }}
+            signIns={signIns}
           />
         </Popover>
+      ) : null}
+      {connecting ? (
+        <ConnectAgentHere
+          client={client}
+          onClose={() => {
+            setConnecting(false);
+            anchor?.focus();
+          }}
+        />
       ) : null}
     </>
   );
 }
 
+/** What the arrow keys move between: each row and the two controls at its foot. */
+const roving = "[data-rove]";
+
 function AgentsPanel({
   client,
+  onConnect,
   onNavigate,
+  signIns,
 }: {
   readonly client: HostClient;
+  readonly onConnect: () => void;
   readonly onNavigate: () => void;
+  readonly signIns: readonly AgentConnectionPendingSignIn[] | null;
 }) {
-  const { connections, readFailed, error, revoked } = useConnectedAgents(client);
-  const connected = useMemo(() => {
-    const now = new Date();
-    return (connections ?? [])
-      .filter((connection) =>
-        connectedAgentConnected(connectedAgentPhase(connection, revoked, now)),
-      )
-      .sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? ""));
-  }, [connections, revoked]);
+  const roster = useConnectedAgentRoster(client);
+  const { error, readFailed } = useConnectedAgents(client);
+  const now = useMinuteClock(true);
+  const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn, new Date(now)));
+  const active = roster?.filter((line) => line.state !== "quiet") ?? [];
+  const quiet = roster?.filter((line) => line.state === "quiet") ?? [];
+  const leading = waiting.length + active.length;
+  // The panel opens before the list is read, with focus on what it holds then (Connect). When the
+  // rows arrive and the person has not moved yet, focus goes to the first of them.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const moved = useRef(false);
+  const listed = roster !== null && (roster.length > 0 || waiting.length > 0);
+  useEffect(() => {
+    if (!listed || moved.current) return;
+    panelRef.current?.querySelector<HTMLElement>(`.agents-menu__list ${roving}`)?.focus();
+  }, [listed]);
+  // The Popover roves through every control; here the arrows move between rows only, so a row's
+  // Stop is reached with Tab and never stands in the way of the next agent.
+  const rove = (event: KeyboardEvent<HTMLDivElement>) => {
+    moved.current = true;
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>(roving)];
+    if (items.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const index = items.findIndex((item) => item === document.activeElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (index + 1) % items.length
+            : index <= 0
+              ? items.length - 1
+              : index - 1;
+    items[next]?.focus();
+  };
   return (
-    <div className="agents-menu">
-      <div className="agents-menu__head">
-        <h2 className="agents-menu__title">Agents</h2>
-        <Link className="agents-menu__manage" onClick={onNavigate} to={settingsPath}>
-          Manage
-          <Icon name="chevron-right" />
-        </Link>
-      </div>
-      {connections === null ? (
+    <div
+      className="agents-menu"
+      onKeyDown={rove}
+      onPointerDown={() => {
+        moved.current = true;
+      }}
+      ref={panelRef}
+    >
+      {roster === null ? (
         error || readFailed ? (
           <p className="agents-menu__note" role="alert">
             Couldn’t read your agents.
           </p>
         ) : (
-          <p className="agents-menu__note">Loading…</p>
+          <p className="agents-menu__note" role="status">
+            Loading…
+          </p>
         )
-      ) : connected.length === 0 ? (
-        <p className="agents-menu__note">
-          No agents connected.{" "}
-          <Link onClick={onNavigate} to={settingsPath}>
-            Connect one
-          </Link>
-        </p>
+      ) : roster.length === 0 && waiting.length === 0 ? (
+        <p className="agents-menu__note">Connect an agent to see its work here.</p>
       ) : (
-        <ul className="agents-menu__list">
-          {connected.map((connection, index) => (
-            <AgentActivity
-              client={client}
-              connection={connection}
-              key={connection.id}
-              onNavigate={onNavigate}
-              read={index < readAgents}
-            />
+        <ul aria-label="External agents" className="agents-menu__list">
+          {waiting.map((row) => (
+            <li className="agents-menu__item" key={row.requestId}>
+              <Link
+                className="agent-row agents-menu__row"
+                data-rove
+                onClick={onNavigate}
+                to={`${settingsPath}/waiting/${encodeURIComponent(row.requestId)}`}
+              >
+                <AgentRowContent
+                  distinction={null}
+                  end={<span className="agents-menu__review">Review</span>}
+                  identity={row.identity}
+                  line={{ parts: row.lineParts, tone: "asking" }}
+                  nameParts={row.nameParts}
+                  placeParts={[]}
+                  quoteName
+                  working={false}
+                />
+              </Link>
+            </li>
+          ))}
+          {active.map((line) => (
+            <RosterItem key={line.connectionId} line={line} now={now} onOpen={onNavigate} />
+          ))}
+          {leading > 0 && quiet.length > 0 ? (
+            <li aria-hidden className="agents-menu__rule" role="presentation" />
+          ) : null}
+          {quiet.map((line) => (
+            <RosterItem key={line.connectionId} line={line} now={now} onOpen={onNavigate} />
           ))}
         </ul>
       )}
+      <div className="agents-menu__foot">
+        <button className="agents-menu__connect" data-rove onClick={onConnect} type="button">
+          <Icon name="plus" />
+          Connect
+        </button>
+        <Link
+          aria-label="Manage agents"
+          className="icon-btn agents-menu__manage"
+          data-rove
+          onClick={onNavigate}
+          title="Manage agents"
+          to={settingsPath}
+        >
+          <Icon name="settings" />
+        </Link>
+      </div>
     </div>
   );
 }
 
-function AgentActivity({
-  client,
-  connection,
-  onNavigate,
-  read,
-}: {
-  readonly client: HostClient;
-  readonly connection: AgentConnection;
-  readonly onNavigate: () => void;
-  /** Its activity is read; otherwise it is listed by name alone. */
-  readonly read: boolean;
-}) {
-  const identity = connectedAgentIdentity(connection);
-  return (
-    <li className="agents-menu__agent">
-      {read ? (
-        <AgentWithActivity client={client} connection={connection} onNavigate={onNavigate} />
-      ) : (
-        <AgentLink
-          connection={connection}
-          identity={identity}
-          latest={connection.lastUsedAt}
-          onNavigate={onNavigate}
-        />
-      )}
-    </li>
-  );
-}
-
 /**
- * The Home republishes a connected agent's session task as each of its operations is admitted or
- * settles: that is when what it last did may have changed, so the list is read again then.
+ * One agent: opening it opens its session as any task opens, landing on its question when it asks
+ * one. An agent with no session to open opens its page. While it works, its Stop takes the place of
+ * the dot when the row is hovered or focused.
  */
-function useWorkRevision(client: HostClient, connectionId: string): string {
-  return useHostSelector(client, (snapshot) =>
-    snapshot.activeTasks
-      .flatMap(({ thread }) =>
-        thread.externalWork?.connection.id === connectionId
-          ? [`${thread.id}:${taskActivityKey(thread)}`]
-          : [],
-      )
-      .join(","),
-  );
-}
-
-function AgentWithActivity({
-  client,
-  connection,
-  onNavigate,
+function RosterItem({
+  line,
+  now,
+  onOpen,
 }: {
-  readonly client: HostClient;
-  readonly connection: AgentConnection;
-  readonly onNavigate: () => void;
+  readonly line: ConnectedAgentRosterLine;
+  readonly now: number;
+  readonly onOpen: () => void;
 }) {
-  const identity = connectedAgentIdentity(connection);
-  const activity = useConnectedAgentActivity(
-    client,
-    connection.id,
-    useWorkRevision(client, connection.id),
-  );
-  const items = activity?.kind === "ready" ? activity.items.slice(0, shownActivity) : [];
+  const { hostClient } = useShell();
+  const navigate = useNavigate();
+  const openSession = useOpenSessionTask();
+  const live = line.state === "working" || line.state === "asking";
+  const stop = useStopSession(line.threadId ?? "", live ? line.sessionId : null);
+  const shape = rosterLineShape(line);
+  const open = () => {
+    onOpen();
+    if (line.threadId === null) {
+      void navigate(`${settingsPath}/${encodeURIComponent(line.connectionId)}`);
+      return;
+    }
+    const waiting =
+      line.state === "asking"
+        ? (hostClient
+            .getSnapshot()
+            .waitingRequests.find(
+              ({ request }) =>
+                request.originatingThreadId === line.threadId &&
+                (line.sessionId === null || request.originatingAgentSessionId === line.sessionId),
+            ) ?? null)
+        : null;
+    openSession(line.threadId, waiting);
+  };
+  const canStop = live && line.threadId !== null && line.sessionId !== null;
   return (
-    <>
-      <AgentLink
-        connection={connection}
-        identity={identity}
-        latest={items[0]?.at ?? connection.lastUsedAt}
-        onNavigate={onNavigate}
-      />
-      {activity?.kind === "unavailable" ? (
-        <p className="agents-menu__event agents-menu__event--note">Couldn’t read what it did.</p>
-      ) : items.length > 0 ? (
-        <ul className="agents-menu__activity">
-          {items.map((item) => (
-            <ActivityLine item={item} key={item.id} />
-          ))}
-        </ul>
-      ) : null}
-    </>
-  );
-}
-
-function AgentLink({
-  connection,
-  identity,
-  latest,
-  onNavigate,
-}: {
-  readonly connection: AgentConnection;
-  readonly identity: ReturnType<typeof connectedAgentIdentity>;
-  readonly latest: string | null;
-  readonly onNavigate: () => void;
-}) {
-  return (
-    <Link
-      className="agents-menu__who"
-      onClick={onNavigate}
-      to={`${settingsPath}/${encodeURIComponent(connection.id)}`}
+    <li
+      className={canStop ? "agents-menu__item agents-menu__item--stoppable" : "agents-menu__item"}
     >
-      <AgentMark identity={identity} token={connection.credential === "token"} />
-      <span className="agents-menu__name">
-        <SentenceText
-          parts={[connectedAgentNamePart({ name: identity.label, who: identity.who })]}
-          quoteNames={!connection.bridge}
+      <button
+        className="agent-row agents-menu__row"
+        data-connection-id={line.connectionId}
+        data-rove
+        data-state={line.state}
+        onClick={open}
+        type="button"
+      >
+        <AgentRowContent
+          distinction={line.distinction}
+          end={
+            <AgentRowState
+              time={line.lastUsedAt ? formatRelativeTime(line.lastUsedAt, new Date(now)) : null}
+              tone={shape.tone}
+            />
+          }
+          identity={line.agent}
+          line={shape.line}
+          nameParts={line.nameParts}
+          placeParts={shape.placeParts}
+          working={line.state === "working"}
         />
-      </span>
-      <span className="agents-menu__when">
-        {latest ? formatTimeAgo(latest, new Date()) : "Not used yet"}
-      </span>
-    </Link>
-  );
-}
-
-function ActivityLine({ item }: { readonly item: ConnectedAgentActivityItem }) {
-  return (
-    <li className="agents-menu__event">
-      <span className="agents-menu__action">
-        {item.action}
-        {item.tone === "ok" ? null : (
-          <span className={`agents-menu__outcome agents-menu__outcome--${item.tone}`}>
-            {item.outcome}
-          </span>
-        )}
-      </span>
-      <time className="agents-menu__time" dateTime={item.at}>
-        {clock.format(new Date(item.at))}
-      </time>
+      </button>
+      {canStop ? (
+        <button
+          aria-label={sessionActionLabel("work.stop", line.agent, line.distinction ?? undefined)}
+          className="agents-menu__stop"
+          disabled={stop.running}
+          onClick={() => void stop.run()}
+          title={sessionActionLabel("work.stop", line.agent, line.distinction ?? undefined)}
+          type="button"
+        >
+          <Icon name="stop" />
+        </button>
+      ) : null}
+      {stop.line ? <ActionLine line={stop.line} wrap /> : null}
     </li>
   );
 }

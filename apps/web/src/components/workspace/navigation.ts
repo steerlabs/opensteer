@@ -1,10 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useNavigate, useNavigationType, type To } from "react-router";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  type Location,
+  type NavigationType,
+  type To,
+} from "react-router";
 import { z } from "zod";
 import {
   parseNavigationInput,
   type TabDestination as SurfaceDestination,
 } from "@opensteer/client/host";
+import { redirectSettingsPath } from "@opensteer/client/settings";
 import { TabIdSchema, type TabId } from "@opensteer/core";
 
 /**
@@ -263,11 +280,111 @@ export function rememberPlace(scope: PlaceMemoryScope, destination: SurfaceDesti
   }
 }
 
-/* ---- The hook every control uses ---- */
+/* ---- Settings, drawn over the workspace ---- */
 
-export function isSettingsPath(pathname: string): boolean {
-  return pathname === "/settings" || pathname.startsWith("/settings/");
+/**
+ * Whether this address is Settings: a section under `/settings`, or an older address of one
+ * (`/devices`, `/account`…) on its way there.
+ */
+export function opensSettings(pathname: string): boolean {
+  return (
+    pathname === "/settings" ||
+    pathname.startsWith("/settings/") ||
+    (redirectSettingsPath(pathname)?.startsWith("/settings/") ?? false)
+  );
 }
+
+/**
+ * Settings, as the root of the app holds it. The workspace keeps rendering the address it was
+ * left at (its background) while Settings is open over it; only the dialog reads the real one.
+ */
+export interface SettingsLayer {
+  /** Whether Settings is open over the workspace. */
+  readonly open: boolean;
+  /**
+   * How the address last changed. Rendered against its background, the workspace would be told
+   * every change was a pop; this is what the router really did.
+   */
+  readonly navigationType: { readonly current: NavigationType };
+}
+
+export const SettingsLayerContext = createContext<SettingsLayer | null>(null);
+
+/** The address Settings shows, while it is open; only the dialog's routes read it. */
+export const SettingsAddressContext = createContext<Location | null>(null);
+
+/** Whether Settings is open over the workspace this is part of. */
+export function useSettingsOpen(): boolean {
+  return useContext(SettingsLayerContext)?.open ?? false;
+}
+
+const home: Location = {
+  hash: "",
+  key: "default",
+  pathname: "/",
+  search: "",
+  state: null,
+};
+
+/** The same address with the same history state: the browser keeps a copy of the state, not it. */
+function sameEntry(a: Location, b: Location): boolean {
+  if (a.pathname !== b.pathname || a.search !== b.search || a.hash !== b.hash) return false;
+  try {
+    return JSON.stringify(a.state ?? null) === JSON.stringify(b.state ?? null);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The two addresses the app renders at once: the workspace's background, the last address that
+ * was not Settings (Home for a window opened on Settings), and Settings' own while it is open.
+ *
+ * The background keeps its identity while it stands, so closing Settings onto it (a push of the
+ * same address) changes nothing beneath. A workspace that keeps its own address up to date under
+ * Settings (Home naming its draft, a closed tab's place succeeding) replaces the entry: that
+ * moves the background, and Settings is put back over it in the same turn.
+ */
+export function useSettingsAddresses(): {
+  readonly background: Location;
+  readonly settings: Location | null;
+  readonly layer: SettingsLayer;
+} {
+  const location = useLocation();
+  const type = useNavigationType();
+  const navigate = useNavigate();
+  const navigationType = useRef(type);
+  navigationType.current = type;
+  const held = useRef<{ background: Location; settings: Location | null }>({
+    background: opensSettings(location.pathname) ? home : location,
+    settings: null,
+  });
+  const before = held.current;
+  let next: { background: Location; settings: Location | null };
+  let restore: Location | null = null;
+  if (opensSettings(location.pathname))
+    next = { background: before.background, settings: location };
+  else if (before.settings && type === "REPLACE") {
+    next = { background: location, settings: before.settings };
+    restore = before.settings;
+  } else
+    next = {
+      // Closing Settings onto the address beneath it leaves the workspace as it was.
+      background:
+        before.settings && sameEntry(before.background, location) ? before.background : location,
+      settings: null,
+    };
+  if (next.background !== before.background || next.settings !== before.settings)
+    held.current = next;
+  useLayoutEffect(() => {
+    if (restore) void navigate(restore, { replace: true, state: restore.state });
+  }, [navigate, restore]);
+  const open = held.current.settings !== null;
+  const layer = useMemo(() => ({ open, navigationType }), [open]);
+  return { background: held.current.background, settings: held.current.settings, layer };
+}
+
+/* ---- The hook every control uses ---- */
 
 /**
  * The setup screen: this computer, its AI and a phone, over the whole window.
@@ -312,7 +429,7 @@ export interface WorkspaceNavigation {
     to: string,
     options?: { readonly replace?: boolean; readonly state?: unknown },
   ) => void;
-  /** Back from Settings to the conversation and place left for it, or Home if opened there. */
+  /** Closes Settings onto the conversation and place beneath it, or Home if it opened there. */
   readonly leaveSettings: () => void;
   /** Writes into the current entry's history state, keeping the rest of it and the address. */
   readonly mergeEntryState: (patch: Readonly<Record<string, unknown>>) => void;
@@ -396,7 +513,11 @@ interface Address {
 export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNavigation {
   const navigate = useNavigate();
   const location = useLocation();
-  const navigationType = useNavigationType();
+  const routedType = useNavigationType();
+  const layer = useContext(SettingsLayerContext);
+  const navigationType = layer ? layer.navigationType.current : routedType;
+  const settingsOpen = useRef(false);
+  settingsOpen.current = layer?.open ?? false;
   const { search } = location;
   const { deploymentId, userId } = scope;
   const [placeOpening, setPlaceOpening] = useState(0);
@@ -415,8 +536,9 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   // Includes choices made synchronously since the last router render.
   const latest = useRef<Address>(location);
   const seen = useRef(location);
-  const settingsReturn = useRef<Address>({ pathname: "/", search: "" });
-  if (seen.current !== location) {
+  // By entry, not identity: under Settings the address beneath is handed down afresh each time
+  // Settings moves, and it has not moved.
+  if (seen.current.key !== location.key) {
     if (
       (latest.current.search !== location.search ||
         latest.current.pathname !== location.pathname ||
@@ -426,8 +548,6 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
         navigationType === "POP")
     )
       placeEpoch.current += 1;
-    if (!isSettingsPath(seen.current.pathname) && navigationType !== "REPLACE")
-      settingsReturn.current = seen.current;
     seen.current = location;
     latest.current = location;
   }
@@ -437,11 +557,13 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     },
     [],
   );
-  // An explicit choice of what is already shown adds no entry.
+  // An explicit choice of what is already shown adds no entry. Under Settings nothing of the
+  // workspace is shown, so choosing even the address beneath it is a step of its own.
   const go = useCallback(
     (to: Address, state?: unknown, replace = false) => {
       const current = latest.current;
       const same =
+        !settingsOpen.current &&
         to.pathname === current.pathname &&
         to.search === current.search &&
         (to.hash ?? "") === (current.hash ?? "");
@@ -493,10 +615,11 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
     },
     [go],
   );
-  const leaveSettings = useCallback<WorkspaceNavigation["leaveSettings"]>(
-    () => void navigate(settingsReturn.current),
-    [navigate],
-  );
+  // The workspace sees only the address beneath Settings, so that is where closing lands.
+  const leaveSettings = useCallback<WorkspaceNavigation["leaveSettings"]>(() => {
+    const { pathname, search: beneath, hash, state } = seen.current;
+    void navigate({ pathname, search: beneath, hash }, { state });
+  }, [navigate]);
   const openConversation = useCallback<WorkspaceNavigation["openConversation"]>(
     (path, options) => {
       // A path may carry its own query (All tasks' filter); the place shown stays beside it.

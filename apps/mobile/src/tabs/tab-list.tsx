@@ -64,14 +64,15 @@ import { TabPicture } from "../screens/tab-picture.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
-import { NeedsYouTag } from "../threads/task-row.js";
 import { ActionLine, RowSubtitle } from "../ui/action-line.js";
 import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
+import { bottomBarHeight, bottomBarRim, useBottomBar } from "../shell/bottom-bar.js";
+import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
+import { useTabDockReserve, useTabDockScroll, useTabDockYield } from "../shell/tab-dock-room.js";
 import { appear, enter, exit } from "../ui/motion.js";
-import { useContentInsets } from "../ui/pane.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import {
@@ -158,8 +159,13 @@ export interface TabListProps {
   readonly onNewTab: (() => void) | null;
   /** The new-tab page browsing as Guest, from holding `+`; null where no browser can. */
   readonly onNewGuestTab?: (() => void) | null;
-  /** Done, once any search is cleared. */
-  readonly onDone: () => void;
+  /**
+   * Done, once any search is cleared, where the grid was opened over something to return to;
+   * absent on the Tabs root, which has nothing to be done with.
+   */
+  readonly onDone?: (() => void) | undefined;
+  /** The Tabs root: its bar shares its row with the tab dock, and the dock's Tabs returns to the foot. */
+  readonly tabDock?: boolean;
   /** The tab this device is showing, marked as selected and scrolled to. */
   readonly selectedTabId?: TabId | null;
 }
@@ -181,7 +187,12 @@ export function TabList(props: TabListProps): ReactNode {
   const layout = useTabLayout(hostClient);
   const spans = useTabListSpans(hostClient);
   const signIns = useHostSelector(hostClient, selectSignIns);
-  const insets = useContentInsets();
+  const bottomBar = useBottomBar();
+  const tabDock = props.tabDock === true;
+  const reserve = useTabDockReserve(tabDock);
+  // While Search tabs is in use the dock steps aside and the field takes the row.
+  const [searching, setSearching] = useState(false);
+  useTabDockYield(tabDock && searching);
   const keyboardVisible = useKeyboardVisible();
   const reduceMotion = useReducedMotion();
   // Each tab's and group's own action: the card says how it went, after the menu is gone.
@@ -464,14 +475,21 @@ export function TabList(props: TabListProps): ReactNode {
           },
     [onNewGuestTab],
   );
-  const done = useCallback(() => {
-    if (query !== "") {
-      setQuery("");
-      Keyboard.dismiss();
-      return;
-    }
-    props.onDone();
-  }, [props, query]);
+  const { onDone } = props;
+  const done = useMemo(
+    () =>
+      onDone === undefined
+        ? null
+        : () => {
+            if (query !== "") {
+              setQuery("");
+              Keyboard.dismiss();
+              return;
+            }
+            onDone();
+          },
+    [onDone, query],
+  );
   const showAll = useCallback(() => {
     setFilter(everyTab);
     setQuery("");
@@ -508,6 +526,8 @@ export function TabList(props: TabListProps): ReactNode {
   // the rows and chrome settle, until the person scrolls. A narrowed grid reads from its top.
   const list = useRef<FlatList<GridRow>>(null);
   const touched = useRef(false);
+  // Tabs in the dock, pressed again here, goes back to the foot, where the newest tabs are.
+  useTabDockScroll("Tabs", tabDock ? () => list.current?.scrollToEnd({ animated: true }) : null);
   const [contentHeight, setContentHeight] = useState(0);
   const measureContent = useCallback((_width: number, height: number) => {
     const next = Math.round(height);
@@ -557,7 +577,7 @@ export function TabList(props: TabListProps): ReactNode {
               key={cell.key}
               menu={tabActions}
               moving={moving}
-              needsYou={signInSet.has(cell.tabId)}
+              signInWaiting={signInSet.has(cell.tabId)}
               onClose={close}
               onOpen={moving === null ? onOpen : placeBefore}
               onOpenAgent={props.onOpenAgent}
@@ -743,8 +763,14 @@ export function TabList(props: TabListProps): ReactNode {
           <View
             style={[
               styles.bar,
-              { paddingBottom: keyboardVisible ? space[8] : Math.max(insets.bottom, space[12]) },
+              bottomBar.column,
+              {
+                paddingBottom: keyboardVisible ? space[8] : bottomBar.bottom,
+                paddingLeft: bottomBar.left,
+                paddingRight: bottomBar.right,
+              },
             ]}
+            testID="tabs-bar"
           >
             <GlassSurface interactive shape="capsule" style={styles.round}>
               <Pressable
@@ -766,45 +792,53 @@ export function TabList(props: TabListProps): ReactNode {
               >
                 <Symbol
                   name="plus"
-                  size={19}
+                  size={bottomBarGlyph.size}
                   tint={props.onNewTab === null ? color.muted : color.text}
-                  weight="semibold"
+                  weight={bottomBarGlyph.weight}
                 />
               </Pressable>
             </GlassSurface>
-            <GlassSurface shape="capsule" style={styles.search}>
-              <Symbol name="magnifyingglass" size={15} tint={color.muted} />
-              <TextInput
-                accessibilityLabel="Search tabs"
-                autoCapitalize="none"
-                autoCorrect={false}
-                clearButtonMode="while-editing"
-                keyboardAppearance="dark"
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                onChangeText={setQuery}
-                placeholder="Search tabs"
-                placeholderTextColor={color.muted}
-                returnKeyType="search"
-                selectionColor={color.ember}
-                style={styles.searchInput}
-                value={query}
-              />
-            </GlassSurface>
-            <Pressable
-              accessibilityHint={query === "" ? undefined : "Clears the search"}
-              accessibilityLabel="Done"
-              accessibilityRole="button"
-              onPress={done}
-              style={({ pressed }) => [styles.done, pressed && styles.pressed]}
-            >
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                role="secondaryMedium"
-                style={styles.doneText}
+            {/* On the Tabs root the field ends short of the tab dock beside it, and takes the
+                room back while the dock is away. */}
+            <Animated.View style={[styles.searchSlot, reserve]}>
+              <GlassSurface shape="capsule" style={styles.search}>
+                <Symbol name="magnifyingglass" size={15} tint={color.muted} />
+                <TextInput
+                  accessibilityLabel="Search tabs"
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  clearButtonMode="while-editing"
+                  keyboardAppearance="dark"
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  onBlur={() => setSearching(false)}
+                  onChangeText={setQuery}
+                  onFocus={() => setSearching(true)}
+                  placeholder="Search tabs"
+                  placeholderTextColor={color.muted}
+                  returnKeyType="search"
+                  selectionColor={color.ember}
+                  style={styles.searchInput}
+                  value={query}
+                />
+              </GlassSurface>
+            </Animated.View>
+            {done === null ? null : (
+              <Pressable
+                accessibilityHint={query === "" ? undefined : "Clears the search"}
+                accessibilityLabel="Done"
+                accessibilityRole="button"
+                onPress={done}
+                style={({ pressed }) => [styles.done, pressed && styles.pressed]}
               >
-                Done
-              </AppText>
-            </Pressable>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  role="secondaryMedium"
+                  style={styles.doneText}
+                >
+                  Done
+                </AppText>
+              </Pressable>
+            )}
           </View>
         </View>
       </View>
@@ -1224,7 +1258,8 @@ interface TabCardProps {
   readonly hostClient: HostClient;
   readonly menu: (place: PlaceItem) => readonly (readonly NativeMenuOption[])[];
   readonly moving: Moving | null;
-  readonly needsYou: boolean;
+  /** A sign-in in this tab waits on the person. */
+  readonly signInWaiting: boolean;
   readonly onClose: (tabId: TabId, title: string) => void;
   readonly onOpen: (tabId: TabId) => void;
   readonly onOpenAgent: (threadId: string) => void;
@@ -1256,7 +1291,13 @@ const TabCard = memo(function TabCard(
   const agents = useRankedPlaceAgents(hostClient, place.key);
   const lead = agents.agents[0];
   const acting = lead?.standing === "acting" || agents.unnamedActing;
-  const waiting = props.needsYou || lead?.standing === "needs-you";
+  // What the tab waits on the person for, in the plain words a task row would use.
+  const asking = props.signInWaiting
+    ? "Waiting for you to sign in"
+    : lead?.standing === "needs-you"
+      ? "Waiting for your answer"
+      : null;
+  const waiting = asking !== null;
   // The tab's picture: one this device just took, the Home's kept one, or a still asked for
   // again when the tab changed, an agent started or stopped in it, or the grid was come back to.
   const picture = useTabPreview(hostClient, tab, {
@@ -1346,7 +1387,7 @@ const TabCard = memo(function TabCard(
               ? `Opens this ${tabKindNoun[tab.kind].toLowerCase()}`
               : "Puts the tab being moved before this one"
           }
-          accessibilityLabel={[title, ...detail, props.needsYou ? "needs you" : null]
+          accessibilityLabel={[title, ...detail, asking?.toLocaleLowerCase() ?? null]
             .filter((part) => part !== null)
             .join(", ")}
           accessibilityRole="button"
@@ -1410,7 +1451,7 @@ const TabCard = memo(function TabCard(
           </View>
         )}
         {/* Over the picture and beside its press, so each mark is its own target. */}
-        {marks.length === 0 && !props.needsYou && !agents.unnamedActing ? null : (
+        {marks.length === 0 && asking === null && !agents.unnamedActing ? null : (
           <View pointerEvents="box-none" style={styles.onPicture}>
             <View style={styles.marks}>
               {marks.map((agent) => (
@@ -1418,7 +1459,23 @@ const TabCard = memo(function TabCard(
               ))}
               {marks.length === 0 && agents.unnamedActing ? <ActingDot grouped /> : null}
             </View>
-            {props.needsYou ? <NeedsYouTag /> : null}
+            {asking === null ? null : (
+              <View
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                style={styles.asking}
+              >
+                <View style={styles.askingDot} />
+                <AppText
+                  maxFontSizeMultiplier={1}
+                  numberOfLines={1}
+                  role="caption"
+                  style={styles.askingText}
+                >
+                  {asking}
+                </AppText>
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -1500,7 +1557,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     gap: space[8],
-    paddingHorizontal: space[12],
     paddingTop: space[8],
   },
   body: {
@@ -1510,6 +1566,22 @@ const styles = StyleSheet.create({
   },
   // Cards share a row's width equally, whatever their words.
   card: { flex: 1, minWidth: 0 },
+  // What the tab waits on the person for, over the picture's foot: the amber dot and its words.
+  asking: {
+    alignItems: "center",
+    backgroundColor: color.scrimBadge,
+    borderColor: color.lineStrong,
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    flexShrink: 1,
+    gap: space[4],
+    marginStart: space[4],
+    paddingHorizontal: space[6],
+    paddingVertical: space[2],
+  },
+  askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 6, width: 6 },
+  askingText: { color: color.amber, flexShrink: 1, fontSize: 11, lineHeight: 14 },
   cardActing: { borderColor: color.green },
   cardFrame: {
     backgroundColor: color.surface,
@@ -1573,7 +1645,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: color.ember,
     borderRadius: radius.full,
-    height: touchTarget,
+    height: bottomBarHeight,
     justifyContent: "center",
     paddingHorizontal: space[16],
   },
@@ -1699,17 +1771,24 @@ const styles = StyleSheet.create({
   popover: { left: space[12], marginBottom: space[8], width: 230 },
   popoverGlass: { overflow: "hidden", paddingVertical: space[4] },
   pressed: { opacity: 0.72 },
-  round: { height: touchTarget, width: touchTarget },
+  // Each piece of the bar is the composer's glass: 48 points inside its hairline rim.
+  round: {
+    borderColor: color.lineStrong,
+    borderWidth: bottomBarRim,
+    height: bottomBarHeight,
+    width: bottomBarHeight,
+  },
   roundPress: { alignItems: "center", flex: 1, justifyContent: "center" },
   search: {
     alignItems: "center",
-    flex: 1,
+    borderColor: color.lineStrong,
+    borderWidth: bottomBarRim,
     flexDirection: "row",
     gap: space[6],
-    height: touchTarget,
-    minWidth: 0,
+    height: bottomBarHeight,
     paddingHorizontal: space[14],
   },
+  searchSlot: { flex: 1, minWidth: 0 },
   searchInput: { ...type.secondary, color: color.text, flex: 1, minWidth: 0, paddingVertical: 0 },
   switcher: { flex: 1 },
   titleLine: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },

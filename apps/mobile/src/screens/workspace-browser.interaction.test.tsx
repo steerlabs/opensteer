@@ -62,8 +62,6 @@ const state = vi.hoisted(() => ({
   dispatch: vi.fn(),
   goBack: vi.fn(),
   openSidebar: vi.fn(),
-  /** Opened from the sidebar, so the page is top-level and its bar leads with the Menu. */
-  topLevel: false,
   pinch: null as null | {
     readonly onActivate: (event: { focalX: number; focalY: number }) => void;
     readonly onDeactivate: () => void;
@@ -140,11 +138,9 @@ vi.mock("@react-navigation/native", async () => {
       useSyncExternalStore(subscribe, () => state.focusEpoch);
       return state.focused;
     },
-    // The page's own stack: a screen over it while it is not drawn, and Home
-    // under it when a test opens it top-level, straight from the sidebar.
+    // The page's own stack: a screen over it while it is not drawn.
     useNavigationState: (select: (navigation: object) => unknown) => {
       const routes = [
-        ...(state.topLevel ? [{ key: "home", name: "Home" }] : []),
         { key: "page", name: "WorkspaceBrowser" },
         ...(state.drawn ? [] : [{ key: "over", name: "Thread" }]),
       ];
@@ -726,7 +722,6 @@ afterEach(() => {
   state.dispatch.mockReset();
   state.goBack.mockReset();
   state.openSidebar.mockReset();
-  state.topLevel = false;
   state.setOptions.mockReset();
   state.safeArea = { bottom: 0, left: 0, right: 0, top: 0 };
   state.setParams.mockReset();
@@ -2568,15 +2563,6 @@ describe("a page beside its agent's thread", () => {
     expect(state.goBack).toHaveBeenCalledOnce();
   });
 
-  it("leads with the Menu where the page was chosen from the sidebar, which has nothing to go back to", async () => {
-    state.topLevel = true;
-    const { container } = await openPage();
-    expect(element(container, "Back")).toBeNull();
-    press(container, "Menu");
-    expect(state.openSidebar).toHaveBeenCalledOnce();
-    expect(state.goBack).not.toHaveBeenCalled();
-  });
-
   it("leaves Back to the vertical bar with no row over the page, keeping the inline pill in the capsule", async () => {
     const lastOptions = () =>
       Object.assign({}, ...state.setOptions.mock.calls.map(([value]) => value as object)) as {
@@ -2876,8 +2862,8 @@ describe("the tab's own agents", () => {
       occupants: [{ acting: true, threadId: "thread-agent" }, { threadId: "thread-trip" }],
       waiting: ["thread-trip"],
       dot: "amber",
-      words: "Needs you",
-      accessible: "Tokyo trip, Needs you, and 1 more. In this tab",
+      words: "Asking",
+      accessible: "Tokyo trip, Asking, and 1 more. In this tab",
     },
     {
       name: "only holding the tab",
@@ -2933,8 +2919,8 @@ describe("the tab's own agents", () => {
       ],
     } as unknown as HostSnapshot;
     await opened.render();
-    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels needs you"]);
-    expect(pill(opened.container)?.textContent).toBe("Needs you");
+    expect(announced()).toEqual(["Tokyo trip is working here", "Compare hotels is asking"]);
+    expect(pill(opened.container)?.textContent).toBe("Asking");
   });
 
   it("still announces to a screen reader with Reduce Motion on", async () => {
@@ -2948,7 +2934,7 @@ describe("the tab's own agents", () => {
     expect(banner(quiet.container)).toBeNull();
     for (const root of roots.splice(0)) act(() => root.unmount());
     const { container } = await openHeld([{ threadId: "thread-trip" }], undefined, ["thread-trip"]);
-    expect(banner(container)?.textContent).toContain("Tokyo trip needs you");
+    expect(banner(container)?.textContent).toContain("Tokyo trip is asking");
     press(banner(container)!, "Answer");
     expect(state.dispatch).toHaveBeenLastCalledWith({
       name: "Thread",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   grantDevices,
@@ -9,7 +9,11 @@ import {
   chatFacts,
   chatTasksNow,
   connectedAgentConnected,
-  connectedAgentNamePart,
+  connectedAgentDistinctions,
+  connectedAgentLabelMaxLength,
+  connectedAgentRosterName,
+  renameConnectedAgent,
+  sessionAgent,
   showConnectedAgentStatus,
   connectedAgentActivity,
   connectionsRead,
@@ -27,6 +31,7 @@ import {
   type ConnectedAgentStatus,
   type HostClient,
 } from "@opensteer/client/host";
+import type { AgentConnection } from "@opensteer/protocol";
 import {
   useConnectedAgents,
   useConnectedAgentWork,
@@ -210,12 +215,13 @@ export function ConnectedAgentPage({
       >
         <div className="connected-agent__header">
           <AgentMark identity={detail.row.identity} large />
-          <h1 className="settings-section__title">
-            <SentenceText
-              parts={[connectedAgentNamePart({ name: agent, who })]}
-              quoteNames={!connection.bridge}
-            />
-          </h1>
+          <AgentName
+            connection={connection}
+            distinction={
+              connectedAgentDistinctions(agents.connections ?? []).get(connection.id) ?? null
+            }
+            onRename={connected && !connection.bridge && agents.update ? agents.update : null}
+          />
         </div>
         {chat ? null : <AgentWhoLine nameShown={agent !== who.heading} who={who} />}
         <AgentWithdrawnNotice
@@ -256,7 +262,13 @@ export function ConnectedAgentPage({
             onRunEnded={() => void agents.refresh?.()}
           />
         ) : null}
-        <ConnectedAgentNowSection client={client} work={work} />
+        <ConnectedAgentNowSection
+          client={client}
+          distinction={
+            connectedAgentDistinctions(agents.connections ?? []).get(connection.id) ?? undefined
+          }
+          work={work}
+        />
         <ConnectedAgentEarlierSection activeAgents={work.view.agents} history={history} />
         {detail.editable && !(editingAccess || dirty || profileError !== null) ? (
           <SettingsGroup heading={null} headingId="connected-agent-access">
@@ -471,6 +483,123 @@ export function ConnectedAgentPage({
         ) : null}
       </ReadGate>
     </>
+  );
+}
+
+/**
+ * The agent's name, plain as in the person's own list, beside the quiet word that tells it from a
+ * same-named one. Pressing it renames the connection in place: Enter or leaving the field saves,
+ * Escape keeps the name it had.
+ */
+function AgentName({
+  connection,
+  distinction,
+  onRename,
+}: {
+  readonly connection: AgentConnection;
+  readonly distinction: string | null;
+  readonly onRename: Parameters<typeof renameConnectedAgent>[0]["update"] | null;
+}) {
+  const agent = sessionAgent(connection, connection.verificationWithdrawnAt);
+  const name = connectedAgentRosterName(agent);
+  // A name the person gave that is not already what it is called reads beside it.
+  const own = connection.label.trim();
+  const quiet =
+    distinction ??
+    (own && own.toLocaleLowerCase() !== agent.name.trim().toLocaleLowerCase() ? own : null);
+  const [renaming, setRenaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const nameRef = useRef<HTMLButtonElement | null>(null);
+  // Enter saves, and the field leaving with it must not save a second time.
+  const settled = useRef(false);
+  const finish = () => {
+    setRenaming(false);
+    requestAnimationFrame(() => nameRef.current?.focus());
+  };
+  const save = async (value: string) => {
+    if (!onRename || settled.current) return;
+    settled.current = true;
+    setSaving(true);
+    const result = await renameConnectedAgent({ update: onRename }, connection, value);
+    setSaving(false);
+    if (result.kind === "invalid") {
+      settled.current = false;
+      setError(`A name needs 1 to ${connectedAgentLabelMaxLength} characters.`);
+      return;
+    }
+    if (result.kind === "failed") {
+      settled.current = false;
+      setError("Couldn’t rename it. Try again.");
+      return;
+    }
+    setError(null);
+    finish();
+  };
+  if (renaming && onRename)
+    return (
+      <div className="connected-agent__rename">
+        <span className="text-input">
+          <input
+            aria-describedby={error ? "connected-agent-rename-error" : undefined}
+            aria-invalid={error ? true : undefined}
+            aria-label="Name"
+            autoFocus
+            defaultValue={own || agent.name}
+            disabled={saving}
+            maxLength={connectedAgentLabelMaxLength}
+            onBlur={(event) => void save(event.currentTarget.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void save(event.currentTarget.value);
+              } else if (event.key === "Escape") {
+                // Escape leaves the field, not the Settings around it.
+                event.preventDefault();
+                event.stopPropagation();
+                settled.current = true;
+                setError(null);
+                finish();
+              }
+            }}
+          />
+        </span>
+        {error ? (
+          <div id="connected-agent-rename-error">
+            <SettingsError message={error} />
+          </div>
+        ) : null}
+      </div>
+    );
+  const label = (
+    <>
+      <SentenceText parts={name.parts} quoteNames={false} />
+      {quiet ? <span className="connected-agent__distinction">{quiet}</span> : null}
+    </>
+  );
+  return (
+    <h1 className="settings-section__title">
+      {onRename ? (
+        <button
+          aria-label={`Rename ${name.text}`}
+          className="connected-agent__name"
+          onClick={() => {
+            settled.current = false;
+            setError(null);
+            setRenaming(true);
+          }}
+          ref={nameRef}
+          title="Rename"
+          type="button"
+        >
+          {label}
+          <Icon className="connected-agent__pencil" name="pencil" />
+        </button>
+      ) : (
+        label
+      )}
+    </h1>
   );
 }
 

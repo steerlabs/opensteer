@@ -58,10 +58,54 @@ vi.mock(
   "react-native",
   async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
 );
-vi.mock(
-  "react-native-reanimated",
-  async () => (await import("../../test-support/yoga-frames.js")).layoutReanimated,
-);
+vi.mock("react-native-reanimated", async () => {
+  const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
+  // Transitions are builders; at rest they change no frame.
+  const chain: object = new Proxy({}, { get: () => () => chain });
+  return {
+    ...base,
+    default: { ...base.default, createAnimatedComponent: (component: unknown) => component },
+    LinearTransition: chain,
+  };
+});
+vi.mock("react-native-keyboard-controller", async () => {
+  const { ScrollView } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    KeyboardChatScrollView: ScrollView,
+    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
+  };
+});
+// Glass draws a surface of the size it is given; the native effect is not what this reads.
+vi.mock("expo-glass-effect", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    GlassView: (props: { children?: ReactNode; style?: unknown }) => (
+      <View style={props.style}>{props.children}</View>
+    ),
+    isGlassEffectAPIAvailable: () => false,
+    isLiquidGlassAvailable: () => false,
+  };
+});
+// A trace row as the transcript draws one: a glyph's slot, then its words in the trace's measure.
+vi.mock("./transcript.js", async () => {
+  const { Text, View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    StepHead: (props: {
+      readonly head: { readonly label: string; readonly detail: string };
+      readonly places?: ReactNode;
+    }) => (
+      <View style={{ alignItems: "center", flexDirection: "row", gap: 6, minHeight: 28 }}>
+        {props.places ?? <View style={{ height: 14, width: 24 }} />}
+        <View style={{ flex: 1 }}>
+          <Text numberOfLines={2} style={{ fontSize: 14, lineHeight: 19 }}>
+            {props.head.detail ? `${props.head.label} ${props.head.detail}` : props.head.label}
+          </Text>
+        </View>
+        <View style={{ width: 16 }} />
+      </View>
+    ),
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => geometry.insets,
   useSafeAreaFrame: () => ({ height: 0, width: 0, x: 0, y: 0 }),
@@ -160,6 +204,7 @@ vi.mock("../ui/mobile-client-context.js", async (actual) => ({
 }));
 
 const { AgentSessionPane, useSessionTask } = await import("./agent-session.js");
+const { bottomBarHeight } = await import("../shell/bottom-bar.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -217,8 +262,21 @@ async function draw(phone: (typeof phones)[number], fontScale: number) {
   const frames = await layout(container, phone.window);
   // A layout that never comes to rest is a measure loop: the phone's main thread stays busy.
   expect(frames.settled, "the layout never comes to rest").toBe(true);
+  // The trace's rows are a task's own trace rows, one quiet line a step as a work log is, whose
+  // text sizes are the transcript's to keep; and the bar's line is the step under way, whose
+  // whole words are in the trace above it. Everything else is read whole.
+  const lines = new Set(
+    [
+      ...container.querySelectorAll(
+        '[data-testid="session-trace"] [data-rn="Text"], [data-testid="agent-session-footer"] [data-rn="Text"]',
+      ),
+    ].map((text) => (text.textContent ?? "").replace(/[\u2068\u2069]/gu, "").trim()),
+  );
   expect(
-    textFaults(frames, { column: readingColumn(phone) }),
+    textFaults(frames, {
+      column: readingColumn(phone),
+      preview: (words) => lines.has(words),
+    }).filter((fault) => ![...lines].some((line) => fault.endsWith(`in "${line}"`))),
     "a text a person reads is broken or cut",
   ).toEqual([]);
   return { container, frames };
@@ -264,7 +322,27 @@ function expectClear(
     inside(frame, { height: Infinity, width: phone.window.width, x: 0, y: 0 }),
     `${what} runs off the side of the screen`,
   ).toBe(true);
-  expect(coveringOf(container, frames, element).length, `something is drawn over ${what}`).toBe(0);
+  // The bar floats over the foot of the task as the composer does, and the task scrolls out
+  // from under it (asked once, below): what passes under it at rest is not covered.
+  const dock = container.querySelector('[data-testid="composer-dock"]')?.parentElement ?? null;
+  const covering = coveringOf(container, frames, element).filter(
+    (other) => dock === null || !(other.contains(dock) || dock.contains(other)),
+  );
+  expect(covering.length, `something is drawn over ${what}`).toBe(0);
+}
+
+/** The task's last line scrolls clear of the bar: its content keeps the bar's room at its foot. */
+function expectScrollsClearOfBar(container: Element, frames: Frames) {
+  const footer = container.querySelector('[data-testid="agent-session-footer"]')!;
+  const content = container.querySelector(
+    '[data-testid="agent-session"] [data-rn="ScrollContent"]',
+  )!;
+  const words = content.firstElementChild!;
+  const room = frames.frame(content).y + frames.frame(content).height;
+  const end = frames.frame(words).y + frames.frame(words).height;
+  expect(room - end, "the task's last line can't scroll clear of the bar").toBeGreaterThanOrEqual(
+    frames.frame(footer).height,
+  );
 }
 
 describe("what a person reads and presses in a connected agent's task", () => {
@@ -272,18 +350,19 @@ describe("what a person reads and presses in a connected agent's task", () => {
     for (const fontScale of textSizes)
       it(`stays clear on ${phone.name} at text size ${fontScale}`, async () => {
         const { container, frames } = await draw(phone, fontScale);
-        // Who is using what, and the way there.
-        const using = container.querySelector('[aria-label^="Open "][role="link"]');
-        if (!using) throw new Error(`No place link: ${container.textContent}`);
-        expectClear(container, frames, phone, using, "the place the agent is using");
-        for (const words of ["Using now", "Open the page"]) {
+        // The trace starts the task, right under the bar: no prompt of its own above it.
+        const trace = container.querySelector('[data-testid="session-trace"] [data-rn="Text"]');
+        if (!trace) throw new Error(`No trace: ${container.textContent}`);
+        expectClear(container, frames, phone, trace, "the trace's first line");
+        expectScrollsClearOfBar(container, frames);
+        for (const words of ["Open the page"]) {
           const text = textElement(container, words);
           expect(frames.cut(text), `"${words}" is cut`).toBe(false);
           expectClear(container, frames, phone, text, `"${words}"`);
         }
         // The agent's whole message, every choice and Dismiss.
         for (const words of [
-          "Connected agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
+          "External agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
           "The site signed you out.",
           "Sign in to TAP Air Portugal in the Travel tab, then tap Done.",
           "allow",
@@ -294,9 +373,6 @@ describe("what a person reads and presses in a connected agent's task", () => {
           expect(frames.cut(text), `"${words}" is cut`).toBe(false);
           expectClear(container, frames, phone, text, `"${words}"`);
         }
-        // The place's words wrap rather than being cut to a stub.
-        const placeWords = [...using.querySelectorAll('[data-rn="Text"]')].at(-1)!;
-        expect(frames.cut(placeWords), "the place the agent is using is cut").toBe(false);
         // Each choice scrolls with the task, not in a box of its own, and is a touch high.
         const pane = container.querySelector(
           '[data-testid="agent-session"] [data-rn="ScrollView"]',
@@ -320,16 +396,16 @@ describe("what a person reads and presses in a connected agent's task", () => {
             `"${words}" is smaller than a touch`,
           ).toBeGreaterThanOrEqual(43.5);
         }
-        // The footer stands where a composer would: it says the agent's state whole and leaves
-        // the task most of the screen.
-        const state = textElement(container, "“\u2068Claude\u2069” is working");
-        expect(frames.cut(state), "the agent's state is cut").toBe(false);
+        // The bar stands where a composer would: one thin line of where the agent stands, which
+        // keeps to its one line, and the task keeps the rest of the screen.
         const footer = container.querySelector('[data-testid="agent-session-footer"]')!;
-        expect(frames.frame(footer).height, "the footer takes the task's room").toBeLessThanOrEqual(
-          phone.window.height * 0.4,
+        expect(frames.frame(footer).height, "the bar is more than one line").toBeLessThanOrEqual(
+          bottomBarHeight + 16 + 0.5,
         );
+        const status = footer.querySelector('[data-rn="Text"]')!;
+        expectClear(container, frames, phone, status, "the agent's state");
         // The agent's state and its Stop, above the screen's own bottom edge.
-        const stop = container.querySelector('[aria-label="Stop “\u2068Claude\u2069”"]');
+        const stop = container.querySelector('[aria-label="Stop Claude"]');
         if (!stop) throw new Error("No Stop");
         expectClear(container, frames, phone, stop, "Stop");
         expect(frames.frame(stop).y + frames.frame(stop).height).toBeLessThanOrEqual(

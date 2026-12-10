@@ -83,7 +83,8 @@ export function ComposerPills(props: {
         <View onLayout={fit.onPill} style={styles.pill}>
           <EngineMark driverKind={props.driverKind ?? ""} />
           <Text
-            ellipsizeMode="tail"
+            // The model alone, short of room as a last resort, keeps both ends of its name.
+            ellipsizeMode={fit.form === props.modelLabel ? "middle" : "tail"}
             maxFontSizeMultiplier={controlFontScaleLimit}
             numberOfLines={1}
             onLayout={fit.onText}

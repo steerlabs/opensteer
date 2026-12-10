@@ -119,7 +119,28 @@ const AgentOperationDecisionViewSchema = z.discriminatedUnion("by", [
   z.object(AgentOperationDecisionSchema.options[4].shape),
 ]);
 
-/** One operation as the person's activity list shows it. */
+/** The longest failure line an operation's view carries, as a native step's error line. */
+export const agentOperationFailureMaxLength = 240;
+
+/**
+ * Why an operation failed, or what was lost when its outcome is unknown, as one line the Home
+ * cleaned and bounded. `home`: the Home's own sentence. `work`: the first line of the error the
+ * work itself returned (a script's exception, an app that would not do what was asked). That
+ * line can quote a page, an app or the agent, so it is drawn as text from outside, never as
+ * Opensteer's words.
+ */
+export const AgentOperationFailureSchema = z.object({
+  from: z.enum(["home", "work"]),
+  words: z.string().min(1).max(agentOperationFailureMaxLength),
+});
+export type AgentOperationFailure = z.infer<typeof AgentOperationFailureSchema>;
+
+/**
+ * One operation as the person's activity list shows it.
+ *
+ * `failure` and `tabId` came after the first release of this view: both are optional, and a
+ * value this app cannot read (a newer Home's) reads as absent, so the row still shows.
+ */
 export const AgentOperationViewSchema = z.object({
   id: AgentOperationIdSchema,
   sessionId: AgentSessionIdSchema,
@@ -137,6 +158,10 @@ export const AgentOperationViewSchema = z.object({
   createdAt: z.iso.datetime({ offset: true }),
   handedOffAt: z.iso.datetime({ offset: true }).nullable(),
   completedAt: z.iso.datetime({ offset: true }).nullable(),
+  /** For a failed or unknown operation, when the Home kept why. */
+  failure: AgentOperationFailureSchema.optional().catch(undefined),
+  /** The browser tab it worked in, when the Home recorded it with the outcome. */
+  tabId: TabIdSchema.optional().catch(undefined),
 });
 export type AgentOperationView = z.infer<typeof AgentOperationViewSchema>;
 

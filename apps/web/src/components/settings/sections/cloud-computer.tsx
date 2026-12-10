@@ -22,6 +22,7 @@ import { Dialog } from "../../dialog.js";
 import { Icon } from "../../icon.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { useHomeKind } from "../../devices/home-facts.js";
+import { devicesRoute } from "../../devices/device-routes.js";
 
 export const cloudComputerPath = "/settings/account/cloud-computer";
 
@@ -596,7 +597,7 @@ function ReadyActions({
               <button
                 className="btn btn--small"
                 disabled={unlisted}
-                onClick={() => open("/devices")}
+                onClick={() => open(devicesRoute)}
                 type="button"
               >
                 {cloudWords("cloud.ready.start")}

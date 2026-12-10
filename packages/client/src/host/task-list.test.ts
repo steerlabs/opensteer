@@ -504,7 +504,7 @@ describe("taskRowLabel", () => {
       "The best one is the down blend.",
     );
     expect(list.working.map((row) => taskRowLabel(row))).toEqual([
-      "Reply to Ana, needs you: Approve sending the reply",
+      "Reply to Ana, asking: Approve sending the reply",
       "Landlord: Waiting",
       "Check prices, working",
     ]);
@@ -707,7 +707,7 @@ describe("doneTaskList", () => {
   });
 });
 
-it("keeps Needs you visible when its decision is outside the loaded page", () => {
+it("keeps an asking task visible when its decision is outside the loaded page", () => {
   const task = entry(999, "Waiting for approval", "idle", 1, 1);
   const state = snapshot([{ ...task, thread: { ...task.thread, pendingRequests: 1 } }]);
   const rows = taskList({ ...state, needsYou: { ...base.needsYou!, entries: [] } });

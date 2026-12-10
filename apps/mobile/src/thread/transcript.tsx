@@ -1367,13 +1367,15 @@ function ReasoningRow(props: {
  * what happened, what it happened to. `expanded` marks a row that opens in
  * place; a row without it opens its step's sheet.
  */
-function StepHead(props: {
+export function StepHead(props: {
   readonly compact?: boolean;
   readonly places?: ReactNode;
   readonly expanded?: boolean;
   readonly head: ActivityStepHead;
   readonly highlighted: boolean;
   readonly onPress?: () => void;
+  /** The mark's ink where the step's own tone doesn't say it, such as a step waiting on the reader. */
+  readonly tint?: string;
 }): ReactNode {
   const { head } = props;
   const showDetail = head.detail !== "" && props.expanded !== true;
@@ -1387,7 +1389,7 @@ function StepHead(props: {
           <Symbol
             name={props.compact === true ? toneSymbol(head) : activitySymbol[head.icon]}
             size={props.compact === true ? 12 : 14}
-            tint={failed ? failedInk : toneColor(head.tone)}
+            tint={props.tint ?? (failed ? failedInk : toneColor(head.tone))}
             weight="medium"
           />
         </View>

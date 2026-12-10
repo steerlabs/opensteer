@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { testUnsentSessionStops } from "../../../../packages/client/src/test-support/session-stop-feedback.test-support.js";
 
 vi.mock("react-native", () => ({
+  I18nManager: { isRTL: false },
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
   AppState: { addEventListener: () => ({ remove: () => undefined }), currentState: "active" },
   Platform: { OS: "ios", Version: "26", select: (options: { ios?: unknown }) => options.ios },
@@ -24,9 +25,59 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: {
+    accessibilityHint?: string;
+    accessibilityLabel?: string;
+    children?: ReactNode;
+    testID?: string;
+  }) => (
+    <div
+      aria-description={props.accessibilityHint}
+      aria-label={props.accessibilityLabel}
+      data-testid={props.testID}
+    >
+      {props.children}
+    </div>
   ),
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
+}));
+vi.mock("../ui/motion.js", () => ({ appear: {}, exit: {} }));
+// The composer's dock, as it stands: the task, then what is docked where the composer would be.
+vi.mock("./composer-dock.js", () => ({
+  ComposerDockLayout: (props: { children: (clearance: number) => ReactNode; dock: ReactNode }) => (
+    <>
+      {props.children(0)}
+      {props.dock}
+    </>
+  ),
+}));
+vi.mock("../shell/bottom-bar.js", () => ({ bottomBarHeight: 48 }));
+vi.mock("../ui/glass.js", () => ({
+  GlassSurface: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+}));
+vi.mock("../ui/scroll-edge.js", () => ({
+  ScrollEdgeSurface: (props: { children?: ReactNode }) => props.children,
+}));
+// A trace row as the transcript draws one: its words, and a button where it opens.
+vi.mock("./transcript.js", () => ({
+  StepHead: (props: {
+    head: { label: string; detail: string };
+    expanded?: boolean;
+    onPress?: () => void;
+  }) => {
+    const words = [props.head.label, props.expanded ? "" : props.head.detail]
+      .filter(Boolean)
+      .join(" ");
+    return props.onPress ? (
+      <button aria-expanded={props.expanded} data-step onClick={props.onPress}>
+        {words}
+      </button>
+    ) : (
+      <p data-step>{words}</p>
+    );
+  },
 }));
 // The pane keeps off the bar and the screen's edges; here they take no room.
 vi.mock("@react-navigation/elements", () => ({ useHeaderHeight: () => 0 }));
@@ -47,6 +98,9 @@ vi.mock(
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   SectionLabel: (props: { children?: ReactNode }) => <h2>{props.children}</h2>,
+  StatusDot: (props: { tone: string; live?: boolean }) => (
+    <i data-dot={props.tone} data-live={props.live === true} />
+  ),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../report-mail.js", () => ({ contactSupport: vi.fn() }));
@@ -185,25 +239,129 @@ describe("a connected agent's own task on the phone", () => {
     expect(showTab).toHaveBeenLastCalledWith(tab.tabId);
   });
 
-  it.each([390, 1440])("reads the task activity and has no composer at %d px", async (width) => {
-    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
+  it.each([390, 1440])(
+    "starts at the trace of what it did, in a task's own rows, with no composer at %d px",
+    async (width) => {
+      vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
+      const client = seeded();
+      const read = vi.fn(client.rpc["threads.activity"]);
+      Object.defineProperty(client.rpc, "threads.activity", { value: read, configurable: true });
+      const threadId = idOf(client, "Find flights to Lisbon");
+      const page = await render(client, threadId);
+      expect(read).toHaveBeenCalledWith({ threadId }, { signal: expect.any(AbortSignal) });
+      await vi.waitFor(() =>
+        expect(page.querySelector('[data-testid="session-trace"]')).not.toBeNull(),
+      );
+      const rows = [...page.querySelectorAll("[data-step]")].map((row) => row.textContent);
+      // One line for the whole of its work, then where it worked, then each step there.
+      expect(rows[0]).toBe("Working · \u2068Travel\u2069 · 5 steps");
+      expect(rows[1]).toBe("\u2068Travel\u2069 · \u2068Studio Mac\u2069");
+      expect(rows).toContain("Listed tabs in Travel");
+      expect(rows).toContain("Couldn’t run a script on Travel");
+      expect(rows).toContain("Running a script on Travel");
+      // Why it could not, on the line under the step, never inside it.
+      const unsure = [...page.querySelectorAll('[data-testid^="session-step:"]')].find((step) =>
+        step.textContent?.includes("so it can’t say whether this happened"),
+      );
+      expect(unsure?.querySelector("[data-step]")?.textContent).not.toContain("can’t say");
+      // Nothing is invented above the trace, and nobody types into another agent's task.
+      expect(page.querySelector('[data-testid="agent-session"]')?.textContent).toMatch(
+        /^Working · /u,
+      );
+      expect(page.querySelector("textarea, input")).toBeNull();
+    },
+  );
+
+  it("says a slow read of its steps is loading, and a failed one with Try again", async () => {
     const client = seeded();
-    const read = vi.fn(client.rpc["threads.activity"]);
-    Object.defineProperty(client.rpc, "threads.activity", { value: read, configurable: true });
     const threadId = idOf(client, "Find flights to Lisbon");
-    const page = await render(client, threadId);
-    expect(read).toHaveBeenCalledWith({ threadId }, { signal: expect.any(AbortSignal) });
-    const text = page.textContent ?? "";
-    expect(text).toContain("Listed tabs in \u2068Travel\u2069 on \u2068Studio Mac\u2069");
-    expect(text).toContain("Reading only · Done");
-    expect(text).toContain("Allowed by you · Failed");
-    expect(text).toContain("Uncertain");
-    expect(text).toContain("can’t say whether this happened");
-    expect(text).toContain("“\u2068Claude\u2069” is working");
-    expect(text).toContain(
-      "“\u2068Claude\u2069” works this task itself. You can’t write to it here.",
+    const retry = vi.fn();
+    function Unread(props: { readonly failed: boolean }) {
+      const view = useSessionTask(client, threadId)!;
+      return (
+        <AgentSessionPane
+          deploymentId="dep_mock"
+          hostClient={client}
+          read={{ failed: props.failed, retry }}
+          threadId={threadId}
+          title="t"
+          view={{ ...view, trace: null }}
+        />
+      );
+    }
+    const page = mountMobile();
+    await act(async () => root!.render(<Unread failed={false} />));
+    expect(page.textContent).not.toContain("Loading steps…");
+    await vi.waitFor(() => expect(page.textContent).toContain("Loading steps…"));
+    await act(async () => root!.render(<Unread failed />));
+    expect(page.textContent).not.toContain("Loading steps…");
+    expect(page.textContent).toContain("Couldn't load this agent’s steps.");
+    await act(async () => button(page, "Try again")!.click());
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("folds the whole trace to its one line and opens it again", async () => {
+    const client = seeded();
+    const page = await render(client, idOf(client, "Find flights to Lisbon"));
+    await vi.waitFor(() => expect(page.querySelectorAll("[data-step]").length).toBeGreaterThan(2));
+    const head = page.querySelector<HTMLButtonElement>("button[data-step]")!;
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => head.click());
+    expect(page.querySelectorAll("[data-step]")).toHaveLength(1);
+    await act(async () => head.click());
+    expect(page.querySelectorAll("[data-step]").length).toBeGreaterThan(2);
+  });
+
+  it("stands one thin bar where the composer would: its state, its clock, and Stop", async () => {
+    const client = seeded();
+    const page = await render(client, idOf(client, "Find flights to Lisbon"));
+    const bar = page.querySelector('[data-testid="agent-session-footer"]')!;
+    await vi.waitFor(() =>
+      expect(bar.textContent).toContain("Running a script on \u2068Travel\u2069"),
     );
-    expect(page.querySelector("textarea, input")).toBeNull();
+    expect(bar.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("green");
+    expect(bar.textContent).toMatch(/\d+:\d\d/u);
+    expect(button(page, "Stop Claude")).toBeDefined();
+    // That nobody writes here is said to a screen reader, not drawn as a second line.
+    expect(bar.textContent).not.toContain("works this task itself");
+    expect(bar.querySelector("[aria-description]")?.getAttribute("aria-description")).toBe(
+      "“Claude” works this task itself. You can’t write to it here.",
+    );
+  });
+
+  it("names the agent in the bar over it, with its tab and Access, not the task's title", async () => {
+    const client = seeded({ question: true });
+    const threadId = idOf(client, "Find flights to Lisbon");
+    const onHeader = vi.fn();
+    const container = mountMobile();
+    function WithHeader() {
+      const view = useSessionTask(client, threadId)!;
+      return (
+        <AgentSessionPane
+          deploymentId="dep_mock"
+          hostClient={client}
+          onHeader={onHeader}
+          threadId={threadId}
+          title="Find flights to Lisbon"
+          view={view}
+        />
+      );
+    }
+    await act(async () => root!.render(<WithHeader />));
+    await vi.waitFor(() =>
+      expect(onHeader).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          connectionLabel: null,
+          agent: expect.objectContaining({
+            name: "\u2068Claude\u2069",
+            distinction: null,
+            connectionId: expect.any(String),
+            place: expect.objectContaining({ tabId: "mock-tab-1-0" }),
+          }),
+        }),
+      ),
+    );
+    expect(container.textContent).not.toContain("Using now");
   });
 
   it("ends the agent's session with Stop, bound to the session the person saw", async () => {
@@ -216,7 +374,7 @@ describe("a connected agent's own task on the phone", () => {
     )!.stop!.sessionId;
     const dispatch = vi.spyOn(client, "dispatch");
     const page = await render(client, threadId);
-    await act(async () => button(page, "Stop “\u2068Claude\u2069”")!.click());
+    await act(async () => button(page, "Stop Claude")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.session.stop", threadId, agentSessionId: sessionId }),
     );
@@ -235,8 +393,10 @@ describe("a connected agent's own task on the phone", () => {
   it("says a stopped task is stopped and offers no Stop", async () => {
     const client = seeded();
     const page = await render(client, idOf(client, "Renew the parking permit"));
-    expect(page.textContent).toContain("Stopped by you");
-    expect(page.textContent).toContain("You didn’t allow it");
+    const bar = page.querySelector('[data-testid="agent-session-footer"]')!;
+    expect(bar.textContent).toContain("Stopped by you");
+    expect(bar.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("muted");
+    await vi.waitFor(() => expect(page.textContent).toContain("You didn’t allow it"));
     expect(button(page, "Stop Errand")).toBeUndefined();
   });
 
@@ -250,6 +410,12 @@ describe("a connected agent's own task on the phone", () => {
     const card = [...page.querySelectorAll("div")].find((node) =>
       node.getAttribute("data-testid")?.startsWith("operation-request:"),
     );
+    // It stands under the step that asks, inside the trace.
+    expect(card?.closest('[data-testid="session-trace"]')).not.toBeNull();
+    const step = card?.parentElement?.parentElement?.querySelector(
+      '[data-testid^="session-step:"] [data-step]',
+    );
+    expect(step?.textContent).toContain("Run a script on");
     expect(card?.textContent).toContain("“\u2068Grok\u2069”Run a script in Shopping?");
     expect(page.textContent).toContain("“\u2068Grok\u2069” says:");
     expect(page.textContent).toContain("Buy the $12 phone case you asked for.");
@@ -274,7 +440,7 @@ describe("a connected agent's own task on the phone", () => {
     const page = await render(client, threadId);
     await vi.waitFor(() =>
       expect(page.textContent).toContain(
-        "Connected agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
+        "External agent Claude asks in “\u2068Find flights to Lisbon\u2069”",
       ),
     );
     const card = page.querySelector('[data-testid="question-card"]')!;
@@ -288,18 +454,12 @@ describe("a connected agent's own task on the phone", () => {
     expect(button(page, "Don’t allow")).toBeUndefined();
   });
 
-  it("opens the page the question is about, and the place the agent is using, in one tap", async () => {
+  it("opens the page the question is about in one tap", async () => {
     const client = seeded({ question: true });
     const threadId = idOf(client, "Find flights to Lisbon");
     const page = await render(client, threadId);
     await vi.waitFor(() => expect(button(page, "Open the page")).toBeDefined());
     await act(async () => button(page, "Open the page")!.click());
-    expect(showTab).toHaveBeenLastCalledWith("mock-tab-1-0");
-    const using = [...page.querySelectorAll("button")].find((b) =>
-      b.getAttribute("aria-label")?.startsWith("Open "),
-    )!;
-    expect(using.getAttribute("aria-label")).not.toBe("Open the page");
-    await act(async () => using.click());
     expect(showTab).toHaveBeenLastCalledWith("mock-tab-1-0");
   });
 
@@ -307,7 +467,6 @@ describe("a connected agent's own task on the phone", () => {
     const client = seeded();
     const page = await render(client, idOf(client, "Renew the parking permit"));
     expect(button(page, "Open the page")).toBeUndefined();
-    expect(page.textContent).not.toContain("Using now");
   });
 });
 
@@ -319,7 +478,7 @@ testUnsentSessionStops(
     "phone task": async () => {
       const client = seeded({ livePanel: "one" });
       const shown = await render(client, mockAgentWorkThreads.shopping);
-      return { client, shown, stop: button(shown, "Stop “\u2068ChatGPT\u2069”") };
+      return { client, shown, stop: button(shown, "Stop ChatGPT") };
     },
   },
 );

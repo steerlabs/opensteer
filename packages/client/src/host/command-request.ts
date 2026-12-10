@@ -143,7 +143,7 @@ const screenLabels: Readonly<Record<string, string>> = {
   "automation-secrets": "the automation's Secrets",
   "browser-profiles": "Browser profiles",
   chrome: "Chrome",
-  "connected-agent": "Connected agents",
+  "connected-agent": "External agents",
   "device-access": "Devices",
   "device-apps": "Devices",
   "general-settings": "General settings",

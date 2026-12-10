@@ -16,7 +16,6 @@ import {
   type AgentOperationOutcome,
   type AgentOperationState,
   type AgentOperationTarget,
-  type AgentOperationView,
   type AgentSessionEndReason,
   type AgentSessionId,
   type HarnessInstanceId,
@@ -30,6 +29,7 @@ import {
 } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { agentOperationView } from "./agent-operation-view.js";
 import type { RequestStore } from "./request-store.js";
 import {
   requireBrowserPoolAdmission,
@@ -1514,23 +1514,7 @@ export async function listAgentOperations(
   const page = rows.slice(0, input.limit);
   const last = page.at(-1);
   return {
-    operations: page.map((row): AgentOperationView => ({
-      id: row.id,
-      sessionId: row.sessionId,
-      taskId: row.threadId,
-      tool: row.tool,
-      target: row.target,
-      mode: row.mode,
-      effect: row.effect,
-      state: row.state,
-      decision: row.decision,
-      outcome: row.outcome,
-      ending: row.ending,
-      requestId: row.requestId,
-      createdAt: row.createdAt.toISOString(),
-      handedOffAt: row.handedOffAt?.toISOString() ?? null,
-      completedAt: row.completedAt?.toISOString() ?? null,
-    })),
+    operations: page.map(agentOperationView),
     nextBefore:
       rows.length > input.limit && last ? `${last.createdAt.toISOString()}|${last.id}` : null,
   };

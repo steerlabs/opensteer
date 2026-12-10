@@ -22,11 +22,10 @@ import {
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
+import { useBottomBar } from "../shell/bottom-bar.js";
+import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
 import { move } from "../ui/motion.js";
-import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
-import { useContentInsets } from "../ui/pane.js";
-import { useReadingColumn } from "../ui/screen.js";
 
 // The controller still derives its ref from the pre-0.88 ScrollView class type.
 const KeyboardDockScrollView = KeyboardChatScrollView as ComponentType<
@@ -61,22 +60,31 @@ const DockKeyboardContext = createContext<DockKeyboard>({ follow: false, settle:
  *
  * `avoidKeyboard` is false where a parent already keeps this pane clear of
  * the keyboard: following it here too would lift the dock twice.
+ *
+ * Its bar is a root's bottom row (`useBottomBar`). On Tasks (`tabDock`) what is
+ * docked keeps room at its trailing end for the tab dock beside the bar, and
+ * takes that room back while the tab dock is away. There the row stands on
+ * the ground rather than over the content: what scrolls fades out just above
+ * the row and the whole width under it, the dock's column included, is the
+ * ground, so no line of the list is ever read beside, between or through the
+ * bar and the dock.
  */
 export function ComposerDockLayout(props: {
   readonly avoidKeyboard: boolean;
   readonly children: (clearance: number) => ReactNode;
   /** The notices, requests, queued words and composer standing over the content. */
   readonly dock: ReactNode;
+  /** A root's own composer, sharing its row with the tab dock. */
+  readonly tabDock?: boolean;
 }): ReactNode {
-  const insets = useContentInsets();
-  const duoBottomBarInset = useDuoBottomBarInset();
-  const column = useReadingColumn();
+  const bar = useBottomBar();
+  const reserve = useTabDockReserve(props.tabDock === true);
   const [height, setHeight] = useState(firstGuess);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.height;
     setHeight((current) => (current === next ? current : next));
   }, []);
-  const bottom = deriveComposerBottomInset(insets.bottom, duoBottomBarInset);
+  const { bottom } = bar;
   const clearance = height + bottom;
   const keyboard = useMemo(
     () => ({ follow: props.avoidKeyboard, settle: bottom - space[8] }),
@@ -88,30 +96,34 @@ export function ComposerDockLayout(props: {
         {props.children(clearance)}
         <OverDock>
           <Animated.View layout={move} pointerEvents="box-none" style={styles.dock}>
-            <View pointerEvents="none" style={[styles.scrim, dockScrimStyle]} />
+            {props.tabDock === true ? (
+              <>
+                <View
+                  pointerEvents="none"
+                  style={[styles.fade, dockFadeStyle]}
+                  testID="composer-dock-fade"
+                />
+                <View pointerEvents="none" style={styles.ground} testID="composer-dock-ground" />
+              </>
+            ) : (
+              <View pointerEvents="none" style={[styles.scrim, dockScrimStyle]} />
+            )}
             <View
               pointerEvents="box-none"
               style={[
-                column,
-                {
-                  paddingBottom: bottom,
-                  // Tighter than the content's gutter: the bar floats over the page
-                  // rather than sitting in its column, and a floating thing that
-                  // lines up with the text under it reads as part of it.
-                  paddingLeft: space[8] + insets.left,
-                  paddingRight: space[8] + insets.right,
-                },
+                bar.column,
+                { paddingBottom: bottom, paddingLeft: bar.left, paddingRight: bar.right },
               ]}
               testID="composer-dock"
             >
-              <View
+              <Animated.View
                 onLayout={measure}
                 pointerEvents="box-none"
-                style={styles.stack}
+                style={[styles.stack, reserve]}
                 testID="composer-dock-stack"
               >
                 {props.dock}
-              </View>
+              </Animated.View>
             </View>
           </Animated.View>
         </OverDock>
@@ -205,9 +217,26 @@ const dockScrimStyle = {
   backgroundImage: `linear-gradient(to bottom, rgba(8, 8, 8, 0) 0%, rgba(8, 8, 8, 0.88) 28%, ${color.background} 62%, ${color.background} 100%)`,
 };
 
+/** How far above the row what scrolls fades into the ground, past the row's own air. */
+const rootFade = space[16];
+
+/** Clear above, the ground by the time it reaches the row's air. */
+const dockFadeStyle = {
+  backgroundImage: `linear-gradient(to bottom, rgba(8, 8, 8, 0) 0%, ${color.background} 100%)`,
+};
+
 const styles = StyleSheet.create({
   dock: { alignItems: "center", bottom: 0, left: 0, position: "absolute", right: 0 },
+  fade: { height: rootFade, left: 0, position: "absolute", right: 0, top: -rootFade },
   fill: { flex: 1 },
+  ground: {
+    backgroundColor: color.background,
+    bottom: 0,
+    left: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
+  },
   scrim: { bottom: 0, left: 0, position: "absolute", right: 0, top: -space[12] },
   stack: { gap: space[8], paddingTop: space[8] },
 });

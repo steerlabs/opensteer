@@ -1,10 +1,18 @@
-import { listedRowThreadId, type HostClient } from "@opensteer/client/host";
+import { listedRowThreadId, workWords, type HostClient } from "@opensteer/client/host";
+import type { TabId } from "@opensteer/core";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
+import type {
+  NativeStackHeaderItem,
+  NativeStackNavigationOptions,
+} from "@react-navigation/native-stack";
 import { useCallback, useLayoutEffect, useState, type ReactElement, type ReactNode } from "react";
-import { Platform, StyleSheet, View } from "react-native";
-import { headerFontScaleLimit, space } from "../theme.js";
-import { sameThreadHeader, type ThreadHeaderState } from "../thread/thread-pane.js";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { color, headerFontScaleLimit, space, touchTarget } from "../theme.js";
+import {
+  sameThreadHeader,
+  type SessionHeader,
+  type ThreadHeaderState,
+} from "../thread/thread-pane.js";
 import { TaskStateIndicator } from "../thread/task-status.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { openTopLevel } from "../top-level.js";
@@ -13,13 +21,16 @@ import { useAssignmentStopLine } from "../thread/reviewed-stop.js";
 import { ThreadName, ThreadSubtitle } from "../thread/thread-subtitle.js";
 import { AppText } from "../ui/primitives.js";
 import { BarControl } from "../ui/bar-control.js";
-import { useBarTitleWidth } from "../ui/bar-title.js";
+import { barItemWidth, useBarTitleWidth } from "../ui/bar-title.js";
 import { barOverContentOptions } from "../ui/bar-over-content.js";
 import { retryConnection } from "../ui/connection-live.js";
 import { useBarConnectionStatus } from "../ui/connection-status.js";
 import { GlassSurface, useLiquidGlass } from "../ui/glass.js";
 import { useHostUserId } from "../ui/mobile-client-context.js";
 import { useConnectionInBar } from "../ui/shell-gate.js";
+import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { useShowTab } from "../tabs/viewer-open.js";
+import { ExternalAgentMark } from "./external-agent-mark.js";
 
 interface ScopedHeader {
   readonly header: ThreadHeaderState;
@@ -104,8 +115,27 @@ export function useThreadHeader(props: {
   const navigation = useNavigation();
   const glass = useLiquidGlass();
   const { deploymentId, fallbackTitle, header, hostClient, threadId, savedSubtitle } = props;
+  const showTab = useShowTab(deploymentId, threadId ?? undefined);
   useLayoutEffect(() => {
     const attached = hostClient !== null && threadId !== null;
+    const agent = attached && !savedSubtitle ? header?.agent : undefined;
+    if (agent !== undefined) {
+      // A connected agent's own task: its bar names the agent, with Access and its tab.
+      navigation.setOptions({
+        ...sessionTrailingOptions(
+          sessionActions(agent, {
+            onAccess: (connectionId) =>
+              navigation.navigate("ConnectedAgent", { deploymentId, connectionId }),
+            onPlace: showTab,
+          }),
+        ),
+        ...barOverContentOptions(glass),
+        headerTransparent: true,
+        headerTitle: () => <SessionTitle agent={agent} />,
+        title: agent.name,
+      });
+      return;
+    }
     navigation.setOptions({
       ...(attached && header !== null && !savedSubtitle ? {} : trailingOptions(null)),
       ...barOverContentOptions(glass),
@@ -147,7 +177,151 @@ export function useThreadHeader(props: {
               title: header.title,
             }),
     });
-  }, [deploymentId, fallbackTitle, glass, header, hostClient, navigation, threadId, savedSubtitle]);
+  }, [
+    deploymentId,
+    fallbackTitle,
+    glass,
+    header,
+    hostClient,
+    navigation,
+    showTab,
+    threadId,
+    savedSubtitle,
+  ]);
+}
+
+/** One of a connected agent's bar items. */
+interface SessionAction {
+  readonly key: string;
+  readonly label: string;
+  readonly hint: string;
+  readonly symbol: SFSymbolName;
+  readonly tint?: string;
+  readonly onPress: () => void;
+}
+
+/**
+ * What trails a connected agent's name: the tab it works in, while it does, ringed green while it
+ * works there, as a task's live page is; then Access, its page, where what it may use is.
+ */
+function sessionActions(
+  agent: SessionHeader,
+  open: {
+    readonly onAccess: (connectionId: string) => void;
+    readonly onPlace: (tabId: TabId) => void;
+  },
+): readonly SessionAction[] {
+  const { connectionId, place } = agent;
+  return [
+    ...(place === null
+      ? []
+      : [
+          {
+            key: "place",
+            label: workWords("work.openPlace", { place: place.title }),
+            hint: "Opens the tab it works in",
+            symbol: "rectangle.on.rectangle" as const,
+            ...(agent.working ? { tint: color.green } : {}),
+            onPress: () => open.onPlace(place.tabId),
+          },
+        ]),
+    ...(connectionId === null
+      ? []
+      : [
+          {
+            key: "access",
+            label: "Access",
+            hint: "Opens what it can use",
+            symbol: "shield" as const,
+            onPress: () => open.onAccess(connectionId),
+          },
+        ]),
+  ];
+}
+
+/**
+ * The items as the bar's own: UIKit's bar buttons on iOS, drawn in its glass and placed by it;
+ * the same symbols as touch targets in the trailing slot elsewhere. Both slots are always
+ * written, as `trailingOptions` writes them.
+ */
+function sessionTrailingOptions(actions: readonly SessionAction[]): NativeStackNavigationOptions {
+  const items = actions.map((action): NativeStackHeaderItem => ({
+    accessibilityHint: action.hint,
+    accessibilityLabel: action.label,
+    icon: { name: action.symbol, type: "sfSymbol" },
+    label: action.label,
+    onPress: action.onPress,
+    ...(action.tint === undefined ? {} : { tintColor: action.tint }),
+    type: "button",
+    variant: "plain",
+  }));
+  const drawn =
+    actions.length === 0 ? null : (
+      <BarControl>
+        <View style={styles.actions}>
+          {actions.map((action) => (
+            <Pressable
+              accessibilityHint={action.hint}
+              accessibilityLabel={action.label}
+              accessibilityRole="button"
+              key={action.key}
+              onPress={action.onPress}
+              style={styles.action}
+            >
+              <Symbol name={action.symbol} size={19} tint={action.tint ?? color.text} />
+            </Pressable>
+          ))}
+        </View>
+      </BarControl>
+    );
+  return {
+    headerRight: () => drawn,
+    unstable_headerRightItems: () => items,
+  };
+}
+
+/**
+ * A connected agent's name in the bar, where a task's title would be: its mark, ringed while it
+ * works, its plain name, and the quiet word that tells it from a same-named one. It opens no
+ * menu: nothing about another agent's task is the person's to rename or mark done.
+ */
+function SessionTitle(props: { readonly agent: SessionHeader }): ReactNode {
+  const { agent } = props;
+  const actions = (agent.place === null ? 0 : 1) + (agent.connectionId === null ? 0 : 1);
+  const maxWidth = useBarTitleWidth(actions * barItemWidth);
+  const glass = useLiquidGlass();
+  return (
+    <View
+      accessibilityLabel={[agent.name, agent.distinction, agent.working ? "working" : null]
+        .filter(Boolean)
+        .join(", ")}
+      accessibilityRole="header"
+      accessible
+      style={[styles.session, glass ? { width: maxWidth } : { maxWidth }]}
+      testID="session-title"
+    >
+      <ExternalAgentMark
+        initial={agent.initial}
+        providerId={agent.providerId}
+        size={22}
+        working={agent.working}
+      />
+      <AppText
+        ellipsizeMode="middle"
+        maxFontSizeMultiplier={headerFontScaleLimit}
+        numberOfLines={1}
+        role="title"
+        style={styles.sessionName}
+      >
+        {agent.name}
+        {agent.distinction === null ? null : (
+          <AppText inline style={styles.sessionDistinction}>
+            {` · ${agent.distinction}`}
+          </AppText>
+        )}
+      </AppText>
+    </View>
+  );
 }
 
 /**
@@ -343,7 +517,17 @@ export function ThreadTitlePill(
 const capsuleInset = space[12];
 
 const styles = StyleSheet.create({
+  action: {
+    alignItems: "center",
+    height: touchTarget,
+    justifyContent: "center",
+    width: touchTarget,
+  },
+  actions: { alignItems: "center", flexDirection: "row" },
   capsule: { paddingHorizontal: capsuleInset },
+  session: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  sessionDistinction: { color: color.muted, fontWeight: "400" },
+  sessionName: { flexShrink: 1 },
   title: { alignItems: "center", flexDirection: "row", gap: space[4] },
   leading: { justifyContent: "flex-start" },
   // Material's title leads; iOS centres it in the bar.

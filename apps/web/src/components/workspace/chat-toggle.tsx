@@ -30,7 +30,7 @@ export function ChatToggle({ hostClient }: { readonly hostClient: HostClient }) 
   const label = dock.open
     ? "Hide the conversation"
     : dot
-      ? "Show the conversation, a task needs you"
+      ? "Show the conversation, a task is asking something"
       : "Show the conversation";
   return (
     <span className="chat-toggle" data-chat-toggle="">

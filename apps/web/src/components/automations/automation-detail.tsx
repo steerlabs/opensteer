@@ -46,7 +46,7 @@ import {
   watchState,
   type Tone,
 } from "@opensteer/client/host";
-import { machineOf } from "./automations-page.js";
+import { machineOf } from "./use-automations.js";
 import { AreaLink, useAreaNavigate } from "../workspace/area-link.js";
 
 /** Routed page for one automation: what it does, when, how it has gone, and its controls. */

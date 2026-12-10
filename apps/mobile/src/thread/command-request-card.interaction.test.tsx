@@ -309,7 +309,7 @@ describe("a command an agent proposed, on the phone", () => {
     ["automation", "Automations", "Schedules"],
     ["browser-profiles", "Browser profiles", "BrowserProfiles"],
     ["chrome", "Chrome", "Chrome"],
-    ["connected-agent", "Connected agents", "SettingsExternalAgents"],
+    ["connected-agent", "External agents", "SettingsExternalAgents"],
     ["device-access", "Devices", "SettingsDevices"],
     ["device-apps", "Devices", "SettingsDevices"],
     ["general-settings", "General settings", "SettingsGeneral"],

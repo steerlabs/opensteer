@@ -369,7 +369,7 @@ function rowOf(
       tone === "waiting"
         ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
         : tone === "needs-you" && asks.length === 0
-          ? "Needs you"
+          ? "Waiting for your answer"
           : taskLine(entry, tone, asks, surface, work),
     workLine: work.line,
     badge: work.badge,
@@ -464,7 +464,7 @@ export function taskTime(row: TaskRow, now: number): string | null {
 
 /**
  * The row read aloud as one sentence: its title, then the state its mark
- * shows, then what is happening. "Reply to Ana about the contract, needs you:
+ * shows, then what is happening. "Reply to Ana about the contract, asking:
  * Approve sending the reply to Ana".
  */
 export function taskRowLabel(row: TaskRow): string {
@@ -480,7 +480,7 @@ export function taskRowLabel(row: TaskRow): string {
 function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
   switch (tone) {
     case "needs-you":
-      return "needs you";
+      return "asking";
     case "working":
       return "working";
     case "waiting":

@@ -65,7 +65,7 @@ describe("Running now with the tasks a conversation handed out", () => {
     const next = withHandedOut(listed, [task("task:1", "thr_1", { tone: "needs-you" })])!;
     expect(next.rows.map(({ card }) => card.key)).toEqual(["task:1", "a", "a.1", "b"]);
     expect(next.lead?.key).toBe("task:1");
-    expect(next.name).toBe("Running now: 3 subagents, 1 task, 1 needs you, 3 working");
+    expect(next.name).toBe("Running now: 3 subagents, 1 task, 1 asking, 3 working");
     // A nested subagent that asks moves with the one that started it.
     const nested = withHandedOut(
       model([row(card("a")), row(card("b")), row(card("b.1", { tone: "needs-you" }), 1)]),

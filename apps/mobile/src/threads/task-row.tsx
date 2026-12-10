@@ -28,15 +28,7 @@ import {
   View,
   type AccessibilityActionEvent,
 } from "react-native";
-import {
-  color,
-  controlFontScaleLimit,
-  headerFontScaleLimit,
-  material,
-  radius,
-  space,
-  touchTarget,
-} from "../theme.js";
+import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
@@ -48,27 +40,51 @@ import { ExternalAgentMark } from "../screens/external-agent-mark.js";
 import type { sessionRowOf } from "../thread/agent-session-model.js";
 
 /**
- * One of the reader's tasks, as the sidebar, search and Done
- * all draw it, from the shared task list (`taskList` in `@opensteer/client/host`)
- * and nothing else, on one line: its subject mark, title, and state — "Needs you", a spinner,
- * waiting or failure words, with a separate unread dot and finished time.
+ * One of the reader's tasks, from the shared task list (`taskList` in `@opensteer/client/host`)
+ * and nothing else, in one of two forms.
+ *
+ * Plain (`plain`), as Tasks and the drawer's recent tasks draw it: the title on the ground, at
+ * reading size and regular weight, bright while it wants the reader (asking, or finished and
+ * unread) and soft otherwise. One small mark in a fixed leading column says its state, so every
+ * title starts on the same edge: an amber dot while it asks something, the working spinner while
+ * it works, an ember dot once it finished unread, nothing once read. A task that asks says what
+ * in one muted line under its title; no other row has a second line.
+ *
+ * Full, as search and Done draw it: its subject mark, title and state — an amber dot while it
+ * asks something, a spinner, waiting or failure words, with a separate unread dot and finished
+ * time — and what it asks, in amber, under its title.
  *
  * Setting a finished task aside, or bringing one back, is a long press: the
  * same native menu a task's bubble in a conversation opens, and an action a
  * screen reader offers on the row itself.
  */
 
-/** The column a row's mark sits in, at the mark's own width. */
+/** The column a full row's mark sits in, at the mark's own width. */
 const markColumn = 20;
 
-/** Where a row's words start, past the mark's column; other text in a task list lines up here. */
+/** Where a full row's words start, past the mark's column; other text in a task list lines up here. */
 export const taskTextInset = space[12] + markColumn + space[12];
+
+/**
+ * The leading column a plain row's one mark stands in, from the row's own edge: the mark is
+ * centred in it, so the title, and anything that lines up with the titles, starts this far in.
+ */
+export const plainTaskTextInset = 24;
+
+/** A plain row's least height: one line at reading size with calm air above and below. */
+export const plainRowHeight = 52;
+
+/** What an asking row says when neither its caller nor the task names the question. */
+export const askFallback = "Waiting for your answer";
 
 /** Where a row is listed, which decides the one thing a long press can do with it. */
 export type TaskShelf = "open" | "done";
 
 export interface TaskRowProps {
-  /** A live row's one second line: the amber ask of a task that needs the reader. */
+  /**
+   * What an asking task asks, as its second line. Without one the row says its own line, or
+   * that it is waiting for an answer.
+   */
   readonly ask?: string | null;
   /** The reader has an unsent reply here. */
   readonly drafted?: boolean;
@@ -81,10 +97,17 @@ export interface TaskRowProps {
   readonly onOpen: (threadId: string) => void;
   readonly onSetDone: (row: TaskRow, done: boolean) => void;
   readonly row: TaskRow;
+  /** Who started it, said by a full row; a plain row leaves it out. */
   readonly origin?: readonly SentencePart[] | undefined;
+  /**
+   * The calm form, for a list read at a glance (Tasks, the drawer): the title on the ground
+   * with one mark of state in a leading column, and a second line only for what an asking task
+   * asks. No subject mark, no time, no words of state.
+   */
+  readonly plain?: boolean | undefined;
   readonly selected: boolean;
   readonly shelf: TaskShelf;
-  /** When it stopped, from `taskTime`, read by the list as it draws. */
+  /** When it stopped, from `taskTime`, read by the list as it draws; a plain row leaves it out. */
   readonly time: string | null;
 }
 
@@ -92,7 +115,8 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const { row, time } = props;
   const menu = useRef<MenuComponentRef>(null);
   const move = shelfMove(row);
-  const needsYou = row.tone === "needs-you";
+  const asking = row.tone === "needs-you";
+  const plain = props.plain === true;
   // The native menu sizes itself to what it holds, so a row inside it is
   // given the width the list gave the row.
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
@@ -102,44 +126,93 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const line = useTaskDoneLine(props.hostClient, row.threadId);
   // A connected agent's own task wears the agent's mark and says what it is using.
   const session = props.session ?? null;
-  const ask = props.ask ?? null;
+  const ask = asking ? askOf(props.ask ?? null, row) : null;
   const said = ask ?? row.workLine ?? (session ? phoneSentence(session.lineParts) : null);
   const subtitle = line === null ? said : line;
-  const startedBy = props.origin ? phoneSentence(props.origin) : null;
+  const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
+  const drafted = props.drafted === true;
 
-  const content = (
-    <Pressable
-      accessibilityActions={move === null ? [] : [{ label: move.label, name: "move" }]}
-      accessibilityHint="Opens this task"
-      accessibilityLabel={`${taskRowLabel(row)}${row.unread && needsYou ? ", unread" : ""}${
-        props.drafted === true ? `, ${draftPenLabel}` : ""
-      }${startedBy ? ` — ${startedBy}` : ""}`}
-      accessibilityRole="button"
-      accessibilityState={{ selected: props.selected }}
-      onAccessibilityAction={(event: AccessibilityActionEvent) => {
-        if (event.nativeEvent.actionName === "move" && move !== null) {
-          props.onSetDone(row, move.done);
-        }
-      }}
-      onLongPress={
-        // Android's menu opens from this handle; iOS opens its context menu
-        // from the long press itself.
-        move !== null && Platform.OS === "android" ? () => menu.current?.show() : undefined
+  const pressable = {
+    accessibilityActions: move === null ? [] : [{ label: move.label, name: "move" }],
+    accessibilityHint: "Opens this task",
+    accessibilityLabel: `${ask === null ? taskRowLabel(row) : askingLabel(row, ask)}${
+      drafted ? `, ${draftPenLabel}` : ""
+    }${startedBy ? ` — ${startedBy}` : ""}`,
+    accessibilityRole: "button",
+    accessibilityState: { selected: props.selected },
+    onAccessibilityAction: (event: AccessibilityActionEvent) => {
+      if (event.nativeEvent.actionName === "move" && move !== null) {
+        props.onSetDone(row, move.done);
       }
-      onPress={() => props.onOpen(row.threadId)}
-      onPressIn={props.onPressIn === undefined ? undefined : () => props.onPressIn?.(row.threadId)}
+    },
+    onLongPress:
+      // Android's menu opens from this handle; iOS opens its context menu
+      // from the long press itself.
+      move !== null && Platform.OS === "android" ? () => menu.current?.show() : undefined,
+    onPress: () => props.onOpen(row.threadId),
+    onPressIn: props.onPressIn === undefined ? undefined : () => props.onPressIn?.(row.threadId),
+  } as const;
+
+  const content = plain ? (
+    <Pressable
+      {...pressable}
+      style={({ pressed }) => [
+        styles.plain,
+        inMenu && { width },
+        props.selected && styles.plainSelected,
+        pressed && styles.pressed,
+      ]}
+    >
+      <View style={styles.plainLine}>
+        <View style={styles.plainMark} testID="task-row-mark">
+          {session === null ? (
+            <PlainMark live={props.live} row={row} />
+          ) : (
+            <ExternalAgentMark
+              initial={session.agent.initial}
+              providerId={session.agent.providerId}
+              size={plainMarkSize}
+            />
+          )}
+        </View>
+        <AppText
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          role="body"
+          style={[
+            styles.grow,
+            asking || row.unread || props.selected ? styles.bright : styles.title,
+          ]}
+        >
+          {row.title}
+        </AppText>
+        {drafted ? <DraftPen /> : null}
+      </View>
+      {line !== null ? (
+        <View style={styles.plainSecond}>
+          <RowSubtitle line={line} subtitle={null} />
+        </View>
+      ) : ask === null ? null : (
+        <View style={styles.plainSecond}>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="secondary"
+            tone="muted"
+          >
+            {ask}
+          </AppText>
+        </View>
+      )}
+    </Pressable>
+  ) : (
+    <Pressable
+      {...pressable}
       style={({ pressed }) => [
         styles.row,
         inMenu && { width },
         props.selected && styles.selected,
-        needsYou && styles.needsYou,
-        needsYou && props.selected && styles.needsYouSelected,
-        pressed &&
-          (needsYou
-            ? styles.needsYouPressed
-            : props.selected
-              ? styles.selectedPressed
-              : styles.pressed),
+        pressed && (props.selected ? styles.selectedPressed : styles.pressed),
       ]}
     >
       {session === null ? (
@@ -190,14 +263,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
           )}
         </View>
       )}
-      <TaskRowState
-        asked={ask !== null && line === null}
-        drafted={props.drafted === true}
-        live={props.live}
-        row={row}
-        shelf={props.shelf}
-        time={time}
-      />
+      <TaskRowState drafted={drafted} live={props.live} row={row} shelf={props.shelf} time={time} />
     </Pressable>
   );
 
@@ -232,16 +298,12 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
 
 /**
  * State in its own words; unread is never used as task identity. A task with
- * nothing to say draws nothing, so its title keeps the row's width. Under its
- * amber ask, a task that needs the reader wears the compact attention mark
- * rather than "Needs you": the ask already says it, and the title keeps the
- * width.
+ * nothing to say draws nothing, so its title keeps the row's width. A task that
+ * asks something wears an amber dot: the ask under its title says the rest, and
+ * the title keeps the width.
  */
 export function TaskRowState(
-  props: Pick<TaskRowProps, "drafted" | "live" | "row" | "shelf" | "time"> & {
-    /** The row draws the amber ask under its title. */
-    readonly asked?: boolean;
-  },
+  props: Pick<TaskRowProps, "drafted" | "live" | "row" | "shelf" | "time">,
 ): ReactNode {
   const { live, row, shelf, time } = props;
   const drafted = props.drafted === true;
@@ -249,11 +311,7 @@ export function TaskRowState(
   // Once the pill says the connection is interrupted, "working" holds still.
   const tone =
     row.tone === "needs-you" ? (
-      props.asked === true ? (
-        <NeedsYouMark />
-      ) : (
-        <NeedsYouTag />
-      )
+      <AskingDot />
     ) : row.tone === "working" ? (
       reducedMotion || !live ? (
         <Symbol name="circle.dotted" size={16} tint={color.ember} />
@@ -292,26 +350,42 @@ export function TaskRowState(
   );
 }
 
-/** The one loud thing a list says: a question only the reader can answer. */
-export function NeedsYouTag(): ReactNode {
-  // It grows only as far as a bar's label: past that it would crowd out the
-  // title, and the amber ask under the title already says it.
-  return (
-    <View style={styles.tag}>
-      <AppText maxFontSizeMultiplier={headerFontScaleLimit} role="caption" style={styles.tagText}>
-        Needs you
-      </AppText>
-    </View>
-  );
+/** Something asked of the reader, beside the amber words that say what. */
+function AskingDot(): ReactNode {
+  return <View style={styles.asking} />;
 }
 
 /**
- * "Needs you" as a mark, beside the amber ask that says it in words: the
- * attention symbol the Home's card and the sidebar's count wear, so a shape,
- * not colour alone, carries it.
+ * A plain row's one mark of state: amber while it asks, the working spinner (still, under Reduce
+ * Motion or once the connection is interrupted) while it works or waits on its work, an ember dot
+ * once it finished unread, and nothing once it has been read.
  */
-function NeedsYouMark(): ReactNode {
-  return <Symbol name="exclamationmark.circle" size={16} tint={color.amber} weight="semibold" />;
+function PlainMark(props: { readonly live: boolean; readonly row: TaskRow }): ReactNode {
+  const { live, row } = props;
+  const reducedMotion = useReducedMotion();
+  if (row.tone === "needs-you") return <View style={[styles.plainDot, styles.askingFill]} />;
+  if (row.tone === "working" || row.tone === "waiting")
+    return reducedMotion || !live || row.tone === "waiting" ? (
+      <Symbol name="circle.dotted" size={14} tint={color.ember} />
+    ) : (
+      <ActivityIndicator color={color.ember} size="small" style={styles.plainSpinner} />
+    );
+  if (row.unread) return <View style={[styles.plainDot, styles.unreadFill]} />;
+  return null;
+}
+
+/** What an asking row says under its title: its caller's ask, its own line, or that it waits. */
+function askOf(ask: string | null, row: TaskRow): string {
+  const said = ask ?? row.line;
+  return said.trim() === "" ? askFallback : said;
+}
+
+/** An asking row, read out with what it asks rather than a state word. */
+function askingLabel(row: TaskRow, ask: string): string {
+  const head = row.unread ? `${row.title}, unread` : row.title;
+  return ask === askFallback
+    ? `${head}, ${askFallback.toLocaleLowerCase()}`
+    : `${head}, asks: ${ask}`;
 }
 
 export function UnreadDot(): ReactNode {
@@ -353,6 +427,7 @@ function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
     left.drafted === right.drafted &&
     left.ask === right.ask &&
     left.origin === right.origin &&
+    left.plain === right.plain &&
     left.hostClient === right.hostClient &&
     (left.row.tone !== "working" || left.live === right.live) &&
     left.onOpen === right.onOpen &&
@@ -479,18 +554,39 @@ export function setTaskDone(
   } else confirm();
 }
 
+/** A plain row's mark: a dot's width, small beside a title at reading size. */
+const plainMarkSize = 16;
+
 const styles = StyleSheet.create({
   bright: { color: color.text },
+  askingFill: { backgroundColor: color.amber },
   ask: { color: color.amber },
   grow: { flex: 1, minWidth: 0 },
   state: { alignItems: "center", flexDirection: "row", gap: space[8], flexShrink: 0 },
   workCount: { alignItems: "center", flexDirection: "row", gap: space[4] },
-  needsYou: {
-    ...material.attention,
-    marginVertical: space[2],
+  asking: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
+  // On the list's ground, with air around one line at reading size and no rim, chosen or not.
+  plain: {
+    borderRadius: radius.md,
+    cursor: "pointer",
+    gap: space[2],
+    justifyContent: "center",
+    minHeight: plainRowHeight,
+    paddingEnd: space[12],
+    paddingVertical: space[8],
   },
-  needsYouPressed: { ...material.attentionPressed },
-  needsYouSelected: { backgroundColor: material.selected.backgroundColor },
+  plainDot: { borderRadius: radius.full, height: 8, width: 8 },
+  plainLine: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  plainMark: {
+    alignItems: "center",
+    justifyContent: "center",
+    marginEnd: -space[8],
+    width: plainTaskTextInset,
+  },
+  plainSecond: { paddingStart: plainTaskTextInset },
+  // The platform spinner, at a dot's quiet weight beside the title.
+  plainSpinner: { transform: [{ scale: 0.7 }] },
+  plainSelected: { backgroundColor: material.selected.backgroundColor },
   selectedPressed: { ...material.platePressed },
   pressed: { ...material.quiet },
   quiet: { color: color.muted },
@@ -509,14 +605,8 @@ const styles = StyleSheet.create({
   // The platform spinner is a little larger than the state slot.
   spinner: { transform: [{ scale: 0.8 }] },
   strong: { color: color.text, fontWeight: "600" },
-  tag: {
-    backgroundColor: color.amber,
-    borderRadius: radius.full,
-    paddingHorizontal: space[8],
-    paddingVertical: space[2],
-  },
-  tagText: { color: color.inkOnAmber, fontWeight: "700" },
   time: { color: color.mutedDim, fontVariant: ["tabular-nums"] },
   title: { color: color.textSoft },
   unread: { backgroundColor: color.ember, borderRadius: radius.full, height: 7, width: 7 },
+  unreadFill: { backgroundColor: color.ember },
 });

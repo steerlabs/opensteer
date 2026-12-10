@@ -37,7 +37,7 @@ export function TaskFamilyButton({
     ? `${earlier} earlier`
     : [
         `${running} task${running === 1 ? "" : "s"} running`,
-        ...(needsYou ? ["one needs you"] : []),
+        ...(needsYou ? ["one is asking"] : []),
         ...(automations ? [`${automations} automation${automations === 1 ? "" : "s"}`] : []),
       ].join(", ");
   return (
@@ -122,7 +122,7 @@ function FamilyPanel({
       type="button"
       className="task-family__row picker__row"
       key={task.threadId}
-      aria-label={`${task.title}, ${task.needsYou ? "Needs you" : task.word}`}
+      aria-label={`${task.title}, ${task.needsYou ? "Asking" : task.word}`}
       onClick={() => open(task.threadId)}
     >
       <TaskMark size={20} mark={task.mark} />
@@ -142,7 +142,7 @@ function FamilyPanel({
           <TaskLineState
             moving={task.moving}
             tone={task.tone}
-            word={task.needsYou ? "Needs you" : task.word}
+            word={task.needsYou ? "Asking" : task.word}
           />
         </span>
       )}

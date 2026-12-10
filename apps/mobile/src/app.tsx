@@ -541,7 +541,9 @@ export function App(): ReactNode {
         },
         present: (state) => {
           sidebarRef.current?.close();
-          const target = state.routes[1];
+          // Over the Home already shown, the destination enters over it and keeps it mounted;
+          // a destination that is Tasks itself returns to it.
+          const target = state.routes[1] ?? state.routes[0];
           const base = state.routes[0];
           const shown = navigationRef.getRootState()?.routes[0];
           if (

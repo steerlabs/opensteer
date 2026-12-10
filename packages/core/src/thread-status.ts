@@ -5,7 +5,7 @@ import type { Run, ThreadStatus } from "./models.js";
  * and the apps' line are this one sentence.
  */
 export const agentEndedForPersonMessage =
-  "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.";
+  "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.";
 /** What a chat's task says once its chat has ended: it takes no new work, and why. */
 export const chatEndedMessage =
   "This chat ended, so this task takes no new messages. Start a new task, or add the chat again on Messaging.";

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 import type { ConnectAgentSheet } from "./external-agent-setup-sheet.js";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactElement } from "react";
 
 type ConnectAgentSheetProps = ComponentProps<typeof ConnectAgentSheet>;
 
@@ -98,18 +98,19 @@ describe("Connected agents on the phone", () => {
     // With agents listed, no hero line under it.
     expect(section("connect")?.footer).toBeUndefined();
     expect(section("connected")?.title).toBe("Connected");
+    // The person's own list: names drawn plainly, never in quotation marks.
     expect(lines("connected")).toEqual([
-      ["“Grok”", "Shopping profile · Supervised"],
+      ["Grok", "Shopping profile · Supervised"],
       ["Claude", "Everything · Full access"],
-      ["“Trip planner”", "Tasks · Auto"],
+      ["Trip planner", "Tasks · Auto"],
       ["Errand", "Nothing chosen · Supervised"],
-      ["“Claude Code”", "Tasks · Auto"],
+      ["Claude Code", "Tasks · Auto"],
       ["ChatGPT", "Nothing chosen · Supervised"],
     ]);
     expect(lines("disconnected")).toEqual([
-      ["“Shop helper”", "Check its last action"],
-      ["“Old notes agent”", "Disconnected"],
-      ["“Old search agent”", "Expired"],
+      ["Shop helper", "Check its last action"],
+      ["Old notes agent", "Disconnected"],
+      ["Old search agent", "Expired"],
     ]);
     const grok = section("connected")!.rows[0] as Extract<NativeSettingsRow, { kind: "button" }>;
     expect(grok).toMatchObject({ opens: true });
@@ -119,6 +120,31 @@ describe("Connected agents on the phone", () => {
       deploymentId: "deployment-a",
       connectionId: "mcn_00000000-0000-4000-8000-000000000001",
     });
+  });
+
+  it("reads each agent as the list of agents does: ringed while it works, told apart by a word", async () => {
+    const seeded = mockConnectedAgents("seeded").connections;
+    const claude = seeded.find(({ label }) => label === "Claude")!;
+    const twin = {
+      ...claude,
+      id: "mcn_00000000-0000-4000-8000-0000000000f1",
+      credential: "token" as const,
+    };
+    const client = new MockHostClient({ latencyMs: 0, connections: [...seeded, twin] });
+    client.mockAgentWork();
+    await open(client);
+    await vi.waitFor(() => expect(section("connected")?.rows.length).toBe(7));
+    const rows = section("connected")!.rows as Extract<NativeSettingsRow, { kind: "button" }>[];
+    const claudes = rows.filter(
+      ({ label }) => label.startsWith("Claude") && label !== "Claude Code",
+    );
+    expect(claudes.map(({ label }) => label)).toEqual(["Claude", "Claude · Token"]);
+    // At work, its row says the step under way rather than what it can use, and its mark is ringed.
+    await vi.waitFor(() =>
+      expect((claudes[0]!.lead as ReactElement<{ working: boolean }>).props.working).toBe(true),
+    );
+    expect(claudes[0]!.detail).not.toBe("Everything · Full access");
+    expect((claudes[1]!.lead as ReactElement<{ working: boolean }>).props.working).toBe(false);
   });
 
   it("lists chats with the connected agents, each opening as the connected agent it is", async () => {
@@ -150,7 +176,7 @@ describe("Connected agents on the phone", () => {
     );
     await vi.waitFor(() => expect(section("connected")?.rows).toHaveLength(6));
     // Without includeRevoked an older Home leaves a stopped connection off the list.
-    expect(section("disconnected")?.rows.map((row) => row.label)).toEqual(["“Shop helper”"]);
+    expect(section("disconnected")?.rows.map((row) => row.label)).toEqual(["Shop helper"]);
   });
 
   it("draws placeholders until the list arrives, and Try again when it can't be read", async () => {
@@ -168,7 +194,7 @@ describe("Connected agents on the phone", () => {
     expect(section("connected")?.rows.every((row) => row.kind === "placeholder")).toBe(true);
     await act(async () => fail!(new Error("offline")));
     await vi.waitFor(() =>
-      expect(section("connected")?.footer?.text).toBe("Couldn’t load your connected agents."),
+      expect(section("connected")?.footer?.text).toBe("Couldn’t load your external agents."),
     );
     await act(async () => section("connected")!.footer!.link!.onPress());
     await vi.waitFor(() => expect(section("connected")).toBeUndefined());
@@ -239,7 +265,7 @@ describe("Connected agents on the phone", () => {
     });
     await vi.waitFor(() =>
       expect(section("read-failed")?.rows.map((row) => row.label)).toEqual([
-        "Couldn’t read your connected agents.",
+        "Couldn’t read your external agents.",
         "Try again",
       ]),
     );

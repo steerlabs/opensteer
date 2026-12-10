@@ -56,7 +56,7 @@ import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { MacOsPermissionReviewDialog } from "../macos-permission-review-dialog.js";
 import { MachineAccessSection } from "../machine-access/machine-access-section.js";
-import { PageHeader, PageTopbar } from "../page-header.js";
+import { PageHeader } from "../page-header.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { SettingsError } from "../settings/primitives.js";
 import { cancelDeviceSetup, deviceStatusLine, pendingEnrollmentId } from "./device-access.js";
@@ -73,14 +73,13 @@ import { useToast } from "../toast.js";
 
 export function DevicePage() {
   const { deviceId } = useParams();
-  const { openMobileNavigation, snapshot } = useShell();
+  const { snapshot } = useShell();
   const deploymentName = useDeploymentName();
   const machine = snapshot.machines.find((candidate) => candidate.id === deviceId);
   if (!machine) {
     return (
-      <div className="page device-page">
-        <PageTopbar onOpenNavigation={openMobileNavigation} title="Device" />
-        <div className="page__content device-page__content">
+      <div className="device-page">
+        <div className="device-page__content">
           <DevicesBackLink />
           <PageHeader title="Device not found" />
           <p className="card__empty">This device isn’t one of {deploymentName}’s any more.</p>
@@ -102,7 +101,7 @@ function PendingDeviceDetail({
   readonly enrollmentId: string;
   readonly machine: MachineSummary;
 }) {
-  const { hostClient, openMobileNavigation } = useShell();
+  const { hostClient } = useShell();
   const navigate = useNavigate();
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -134,9 +133,8 @@ function PendingDeviceDetail({
   }
 
   return (
-    <div className="page device-page">
-      <PageTopbar onOpenNavigation={openMobileNavigation} title={machine.name} />
-      <div className="page__content device-page__content">
+    <div className="device-page">
+      <div className="device-page__content">
         <DevicesBackLink />
         <header className="computer-header">
           <DeviceArt art={computerGlyph(machine)} />
@@ -306,8 +304,7 @@ export function DeviceRemoveDialog({
 
 function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   const homeKind = useHomeKind();
-  const { desktopBridge, desktopDeployment, hostClient, openMobileNavigation, snapshot } =
-    useShell();
+  const { desktopBridge, desktopDeployment, hostClient, snapshot } = useShell();
   const toast = useToast();
   const navigate = useNavigate();
   const deploymentName = useDeploymentName();
@@ -706,9 +703,8 @@ function DeviceDetail({ machine }: { readonly machine: MachineSummary }) {
   };
 
   return (
-    <div className="page device-page">
-      <PageTopbar onOpenNavigation={openMobileNavigation} title={machine.name} />
-      <div className="page__content device-page__content">
+    <div className="device-page">
+      <div className="device-page__content">
         <DevicesBackLink />
         <header className="computer-header">
           <DeviceArt art={computerGlyph(machine)} />
@@ -1116,7 +1112,9 @@ function NotificationsHere({ deploymentId }: { readonly deploymentId: string }) 
             <span className="card__row-title" id="device-notifications">
               Notifications
             </span>
-            <span className="card__row-detail">Tell you when your agent needs you or finishes</span>
+            <span className="card__row-detail">
+              Tell you when your agent asks something or finishes
+            </span>
           </span>
           <span className="card__row-actions">
             <input
@@ -1138,9 +1136,10 @@ function NotificationsHere({ deploymentId }: { readonly deploymentId: string }) 
   );
 }
 
+/** The quiet way back from one device to the list, as Plugins' pages have. */
 export function DevicesBackLink() {
   return (
-    <Link className="page__back" to={devicesRoute}>
+    <Link className="plugins-back" to={devicesRoute}>
       <Icon name="arrow-left" />
       Devices
     </Link>

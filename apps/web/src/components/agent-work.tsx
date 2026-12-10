@@ -1,54 +1,76 @@
 import {
-  accessModeOptions,
   connectedAgentNamePart,
+  formatTimeAgo,
   isolatedPlainSentence,
+  joinSentenceParts,
   mutationIdempotencyKey,
   sessionActionParts,
+  sessionClock,
   sessionSlotFromHome,
-  agentSessionSlot,
   operationRequestView,
   requestDecision,
-  requestsWaitingOn,
-  needsYouAgentRequest,
   sessionActingIn,
   sessionTaskView,
-  tabAgentLine,
-  tabNeedsYouParts,
   taskActivityKey,
   watchPage,
   watchSessionPlace,
   threadInDirectory,
-  type OperationGlyph,
   type OperationRequestView,
   type RequestView,
   type SessionAgent,
+  type SessionStepState,
+  type SessionTraceStep,
+  type SessionTraceStretch,
   type SentencePart,
   type HostClient,
   type SessionTaskView,
   workWords,
 } from "@opensteer/client/host";
-import { useHostSelector, useSessionStop, useTaskActivity } from "@opensteer/client/react";
+import {
+  useHostSelector,
+  useMinuteClock,
+  useSessionStop,
+  useSyncingPlaceholder,
+  useTaskActivityRead,
+} from "@opensteer/client/react";
 import { type Request, type RequestResponse } from "@opensteer/core";
-import type { NeedsYouEntry } from "@opensteer/protocol";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { followWatch } from "./workspace/watch-follow.js";
 import { ActionLine } from "./action-line.js";
+import { StepHead } from "./agent-activity.js";
 import { useOptionalShell, useShell } from "./app-shell.js";
-import { Icon, type IconName } from "./icon.js";
+import { Icon } from "./icon.js";
+import { Unavailable } from "./references/unavailable.js";
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { taskAppWatch } from "./workspace/task-app-watch.js";
 import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 import { actionLine, requestAnswer, useAction } from "./use-action.js";
 
+/** How reading a session's steps went: a failed read offers to try again. */
+export interface SessionTraceRead {
+  readonly failed: boolean;
+  readonly retry: () => void;
+}
+
+/** A connected agent's own task: its view, and how reading its steps went. */
+export interface SessionTask {
+  readonly view: SessionTaskView;
+  readonly read: SessionTraceRead;
+}
+
 /** The view for a connected agent's own task, or null for any other task. */
-export function useSessionTask(hostClient: HostClient, threadId: string): SessionTaskView | null {
+export function useSessionTask(hostClient: HostClient, threadId: string): SessionTask | null {
   const thread = useHostSelector(
     hostClient,
     useCallback((current) => threadInDirectory(threadId, current), [threadId]),
   );
-  const operations = useTaskActivity(hostClient, threadId, taskActivityKey(thread));
+  const { operations, failed, retry } = useTaskActivityRead(
+    hostClient,
+    threadId,
+    taskActivityKey(thread),
+  );
   // Working only while the Home says its session works: an open session is a lease.
   const acting = useHostSelector(
     hostClient,
@@ -56,11 +78,12 @@ export function useSessionTask(hostClient: HostClient, threadId: string): Sessio
   );
   if (!thread) return null;
   const slot = sessionSlotFromHome(thread.externalWork, operations);
-  return sessionTaskView({
+  const view = sessionTaskView({
     thread,
     slot,
     acting,
   });
+  return view ? { view, read: { failed, retry } } : null;
 }
 
 export function useStopSession(threadId: string, sessionId: string | null) {
@@ -143,9 +166,22 @@ export function useOpenSessionTask() {
   };
 }
 
+/** The time, each second while `active`: for a clock that counts a step under way. */
+function useSecondClock(active: boolean): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
 /**
- * Where a task's composer would be: the agent's state and Stop. The person can't write to a
- * task another agent works itself.
+ * Where a task's composer would be: one thin line saying how the agent stands, how long its step
+ * has run (or when it last worked), and Stop. The person steers that agent from its own app, so
+ * there is nothing to type here; that is said to assistive technology, not drawn.
  */
 export function SessionTaskBar({
   threadId,
@@ -155,28 +191,43 @@ export function SessionTaskBar({
   readonly view: SessionTaskView;
 }) {
   const stop = useStopSession(threadId, view.stop?.sessionId ?? null);
+  const { status } = view;
+  const since = status.tone === "working" || status.tone === "asking" ? status.since : null;
+  const second = useSecondClock(since !== null);
+  const minute = useMinuteClock(since === null && status.at !== null);
+  const time =
+    since !== null
+      ? sessionClock(since, new Date(second))
+      : status.at
+        ? formatTimeAgo(status.at, new Date(minute))
+        : null;
   return (
-    <div className="session-bar" role="status" aria-live="polite">
+    <div aria-description={view.noComposer} className="session-bar" title={view.noComposer}>
       <div className="session-bar__row">
-        <AgentMark identity={view.agent} />
-        <span className="session-bar__body">
-          <span className="session-bar__status">
-            <SentenceText parts={view.statusLineParts} />
-          </span>
-          <span className="session-bar__note">
-            <SentenceText parts={view.noComposerParts} />
-          </span>
+        <span aria-hidden className={`session-bar__dot session-bar__dot--${status.tone}`} />
+        <span aria-live="polite" className="session-bar__status" role="status">
+          {/* The task's own line names the agent in a sentence; a step names its place plainly. */}
+          <SentenceText
+            parts={status.parts}
+            {...(status.parts === view.statusLineParts ? {} : { quoteNames: false })}
+          />
         </span>
+        {time ? (
+          <span className="session-bar__time" {...(since === null ? {} : { "aria-hidden": true })}>
+            {time}
+          </span>
+        ) : null}
         {view.stop ? (
           <button
-            className="btn btn--small session-bar__stop"
+            aria-label={view.stop.label}
+            className="btn btn--small btn--ghost session-bar__stop"
             disabled={stop.running}
             onClick={() => void stop.run()}
-            title={isolatedPlainSentence(view.stop.detailParts)}
+            title={view.stop.detail}
             type="button"
           >
             <Icon name="stop" />
-            <SentenceText parts={view.stop.labelParts} />
+            {workWords("tab.stop")}
           </button>
         ) : null}
       </div>
@@ -185,69 +236,129 @@ export function SessionTaskBar({
   );
 }
 
-const glyphIcons: Readonly<Record<OperationGlyph, IconName>> = {
-  globe: "globe",
-  app: "app",
-  plugin: "puzzle",
-  list: "list",
-};
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** The agent's operations as they happen, oldest first, in place of a transcript. */
-export function SessionActivity({
+/**
+ * A connected agent's session read as a task's own trace: each stretch under the place it worked
+ * in, each step a frameless row with its mark, the step under way shimmering, a failure's reason on
+ * the line under it. Stretches before the latest fold behind the session's summary, as a finished
+ * stretch of a task's own work does. While its operations are being read nothing is drawn, and
+ * only a slow read says so, as a task's own transcript does; a read that failed says so and
+ * offers to try again.
+ */
+export function SessionTrace({
+  read,
   view,
-  showIdentity = true,
-  showMode = false,
 }: {
+  readonly read?: SessionTraceRead;
   readonly view: SessionTaskView;
-  readonly showIdentity?: boolean;
-  readonly showMode?: boolean;
 }) {
+  const [open, setOpen] = useState(false);
+  const trace = view.trace;
+  const failed = !trace && read?.failed === true;
+  const loading = useSyncingPlaceholder(!trace && !failed, 0);
+  if (failed)
+    return <Unavailable inline onRetry={read!.retry} unloaded={workWords("work.activityName")} />;
+  if (!trace)
+    return loading ? (
+      <p className="session-trace__empty" role="status">
+        {workWords("work.activityLoading")}
+      </p>
+    ) : null;
+  const { stretches, summary } = trace;
+  if (stretches.length === 0 || !summary)
+    return <p className="session-trace__empty">{workWords("work.activityEmpty")}</p>;
+  const earlier = stretches.slice(0, -1);
+  const latest = stretches.at(-1)!;
+  const foldable = earlier.length > 0;
+  const head = (
+    <>
+      <span
+        className={`trace-step__icon trace-step__icon--${summary.live ? "neutral" : summary.tone}`}
+      >
+        <Icon name={summary.icon} />
+      </span>
+      <span className="work-group__label">{summary.settledLabel}</span>
+      <span className="trace-step__detail trace-step__detail--prose">
+        <SentenceText
+          parts={joinSentenceParts([summary.placesParts, [summary.stepsLabel]])}
+          quoteNames={false}
+        />
+      </span>
+      {summary.errors > 0 ? (
+        <span className="trace-errors">{`· ${summary.errors} failed`}</span>
+      ) : null}
+      {foldable ? (
+        <span aria-hidden className="trace-step__chevron">
+          <Icon name="chevron-right" />
+        </span>
+      ) : null}
+    </>
+  );
   return (
-    <section aria-label={view.header} className="session-activity">
-      {showIdentity ? (
-        <p className="session-activity__header">
-          <AgentMark identity={view.agent} />
-          <span>{view.header}</span>
+    <section aria-label={view.header} className="session-trace">
+      <div className={open && foldable ? "work-group work-group--open" : "work-group"}>
+        <div className="trace-step__row">
+          {foldable ? (
+            <button
+              aria-expanded={open}
+              className="trace-step__head work-group__head"
+              onClick={() => setOpen(!open)}
+              type="button"
+            >
+              {head}
+            </button>
+          ) : (
+            <div className="trace-step__head work-group__head">{head}</div>
+          )}
+        </div>
+        {open && foldable ? (
+          <div className="work-group__list">
+            {earlier.map((stretch) => (
+              <SessionStretch key={stretch.key} stretch={stretch} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <SessionStretch stretch={latest} />
+    </section>
+  );
+}
+
+/** Where a stretch of the session happened, then its steps in order on one guide. */
+function SessionStretch({ stretch }: { readonly stretch: SessionTraceStretch }) {
+  return (
+    <div className="session-trace__stretch">
+      <div className="trace-place session-trace__place">
+        <span className="trace-place__stop">
+          <Icon name={stretch.place.icon} />
+        </span>
+        <span className="trace-place__title">
+          <SentenceText parts={stretch.place.parts} quoteNames={false} />
+        </span>
+      </div>
+      <div className="trace-step__lines trace-step__lines--timeline session-trace__steps">
+        {stretch.steps.map((step) => (
+          <SessionStep key={step.id} step={step} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A step that did not go as asked says why on the line under it, not squeezed beside it. */
+const saysWhyBelow: ReadonlySet<SessionStepState> = new Set(["failed", "refused", "unknown"]);
+
+function SessionStep({ step }: { readonly step: SessionTraceStep }) {
+  const below = saysWhyBelow.has(step.state) && step.detailParts !== null;
+  const times = step.count > 1 ? workWords("op.times", { count: step.count }) : "";
+  return (
+    <div className={`trace-step trace-step--compact session-step session-step--${step.state}`}>
+      <StepHead head={below ? { ...step.head, detail: times } : step.head} listed mark />
+      {below ? (
+        <p className="session-step__why">
+          {step.explanation ?? <SentenceText parts={step.detailParts!} quoteNames={false} />}
         </p>
       ) : null}
-      {view.activity.kind === "unavailable" ? (
-        <p className="session-activity__empty">{workWordsUnavailable}</p>
-      ) : view.activity.rows.length === 0 ? (
-        <p className="session-activity__empty">{workWordsEmpty}</p>
-      ) : (
-        <ol className="session-activity__list">
-          {view.activity.rows.map((row) => {
-            const mode = showMode
-              ? accessModeOptions.find((option) => option.mode === row.mode)?.label
-              : null;
-            return (
-              <li className="session-op" key={row.id}>
-                <Icon className="session-op__glyph" name={glyphIcons[row.glyph]} />
-                <span className="session-op__body">
-                  <span className="session-op__action">
-                    <SentenceText parts={row.actionParts ?? [row.action]} quoteNames={false} />
-                  </span>
-                  {mode ? <span className="session-op__by">{mode}</span> : null}
-                  {row.allowedBy && row.allowedBy !== mode ? (
-                    <span className="session-op__by">{row.allowedBy}</span>
-                  ) : null}
-                  {row.detail ? <span className="session-op__detail">{row.detail}</span> : null}
-                </span>
-                <span
-                  className={`chip session-op__outcome session-op__outcome--${row.outcome.tone}`}
-                >
-                  {row.outcome.label}
-                </span>
-                <time className="session-op__time" dateTime={row.at}>
-                  {timeFormat.format(new Date(row.at))}
-                </time>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -387,73 +498,4 @@ export function OperationRequestPanel({
       {answer.line ? <ActionLine line={answer.line} wrap /> : null}
     </fieldset>
   );
-}
-
-/**
- * On a tab a connected agent's own task uses: who, for which task, and Stop. While the task
- * waits on the person, Answer back to the Request in the task stands beside that Stop.
- */
-export function TabAgentStatus({
-  occupant,
-}: {
-  readonly occupant: { readonly threadId: string; readonly title: string } | null;
-}) {
-  const { snapshot } = useShell();
-  const workspace = useOptionalWorkspace();
-  const slot = occupant ? agentSessionSlot(snapshot, occupant.threadId) : null;
-  const line = tabAgentLine({
-    occupant,
-    slot,
-  });
-  const stop = useStopSession(occupant?.threadId ?? "", line?.stop?.sessionId ?? null);
-  if (!line) return null;
-  const waiting =
-    occupant && line.stop ? requestsWaitingOn(snapshot.waitingRequests, occupant.threadId) : [];
-  const asked = waiting[0]?.request ?? null;
-  const needsYou = isolatedPlainSentence(tabNeedsYouParts(slot?.connection));
-  return (
-    <div className={`tab-agent-status${asked ? " tab-agent-status--needs-you" : ""}`} role="status">
-      <span>
-        <SentenceText parts={line.lineParts} />
-      </span>
-      {asked && occupant && workspace ? (
-        <button
-          aria-label={`${needsYou}. ${workWords("tab.answer")}`}
-          className="btn btn--small btn--primary"
-          onClick={() =>
-            workspace.nav.openConversation(workspace.nav.threadPath(occupant.threadId), {
-              focusRequest: asked.id,
-            })
-          }
-          title={needsYou}
-          type="button"
-        >
-          {workWords("tab.answer")}
-        </button>
-      ) : null}
-      {/* A question waiting takes nothing from the row: Stop stays beside Answer. */}
-      {line.stop ? (
-        <button
-          className="btn btn--small"
-          disabled={stop.running}
-          onClick={() => void stop.run()}
-          type="button"
-        >
-          <Icon name="stop" />
-          {workWords("tab.stop")}
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-const workWordsUnavailable = workWords("work.activityUnavailable");
-const workWordsEmpty = workWords("work.activityEmpty");
-
-/** Name both a direct approval and a question the connected agent asked. */
-export function useNeedsYouAgentRequest(entry: NeedsYouEntry) {
-  const snapshot = useOptionalShell()?.snapshot;
-  if (!snapshot || entry.kind !== "request") return null;
-  const { request } = entry;
-  return needsYouAgentRequest(request, agentSessionSlot(snapshot, request.originatingThreadId));
 }

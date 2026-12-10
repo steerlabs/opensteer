@@ -13,7 +13,7 @@ export function cardUseTitle(site: string): string {
  * that page can read it.
  */
 export function cardUsePrivacy(site: string): string {
-  return `Opensteer fills your saved card on ${browserSiteLabel(site)} for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
+  return `Opensteer fills your saved card on ${browserSiteLabel(site)} for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.`;
 }
 export function cardUseConsent(site: string, expiresAt: string): string {
   const deadline = new Date(expiresAt).toLocaleTimeString([], {

@@ -1,5 +1,4 @@
 import { OmniboxResults, useOmnibox, omniboxChoosable as choosable } from "../browser/omnibox.js";
-import { threadMark } from "@opensteer/client/host";
 import {
   memo,
   useCallback,
@@ -17,7 +16,6 @@ import { useNavigate } from "react-router";
 import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
 import {
-  approvedAppTarget,
   newTabTarget,
   pageOpenTarget,
   profileAwayWords,
@@ -25,25 +23,35 @@ import {
   sameIdentity,
   startPageChoice,
   startPageIndex,
+  startPageLibrary,
+  startPageShelfNames,
+  startPageShelves,
   placeList,
+  threadMark,
   webSearchUrl,
   type BrowserIdentityChoice,
   type BrowserIdentityOpenInput,
   type HostClient,
   type HostSnapshot,
-  type PlaceItem,
-  type StartPageGroup,
+  type StartPageComputer,
+  type StartPageItem,
   type StartPageProfileChoice,
   type StartPageResult,
+  type StartPageShelf,
 } from "@opensteer/client/host";
 import {
   computerNotReadyStatus,
   computerReasonWords,
   type ComputerNotReady,
 } from "@opensteer/client/integrations";
-import { useHostSelector, usePlaceList } from "@opensteer/client/react";
+import {
+  useHostSelector,
+  usePlaceList,
+  usePluginsList,
+  useStartPagePins,
+} from "@opensteer/client/react";
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
-import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   browserPoolRefusalWords,
@@ -52,6 +60,9 @@ import {
 } from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
+import { ownAppsFilter, useAppCover } from "../apps/own-apps.js";
+import { deviceRoute, devicesRoute } from "../devices/device-routes.js";
+import { IconGlyph } from "../icon-glyph.js";
 import { computerIcon } from "../computers/device-art.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { useHereId } from "../computers/here.js";
@@ -59,7 +70,7 @@ import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
 import { SiteMark } from "../site-mark.js";
 import { useToastToolbar } from "../toast.js";
-import { TaskMark } from "./task-mark.js";
+import { TaskMark, WorkingRing } from "./task-mark.js";
 import { ProfileAvatar } from "./identity.js";
 import {
   destinationPlaceKey,
@@ -184,6 +195,11 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
 /** Read once per client and kept for the next start page, so it never opens empty-handed. */
 const approvedAppsCache = new WeakMap<HostClient, readonly ApprovedComputerApp[]>();
 
+/** The shelf last chosen, kept while this window is open: New tab comes back to it. */
+const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
+
+const noPlugins: readonly PluginSummaryView[] = [];
+
 type Refusal =
   | { readonly kind: "message"; readonly text: string; readonly pick?: boolean }
   | {
@@ -192,20 +208,23 @@ type Refusal =
       readonly text: string;
     };
 
-/** How many app tiles a computer's row shows before All apps: the first computer's more. */
-const appsShown = { first: 5, other: 3 } as const;
-
 /** A computer's own page: its apps, and the steps when it needs its owner. */
-function computerPage(machineId: string): string {
-  return `/devices/${encodeURIComponent(machineId)}`;
+const computerPage = deviceRoute;
+
+interface TileMenu {
+  readonly item: StartPageItem;
+  readonly anchor: HTMLElement;
+  readonly x: number;
+  readonly y: number;
 }
 
 /**
- * New tab: one field for websites and apps, the profile it browses with, the
- * selected profile's recent sites, and the apps and phones the person may
- * open. Typing replaces the tiles with one list whose rows say what Enter
+ * New tab: one field for websites and apps, the profile it browses with, what
+ * the person pinned, and the library — Recent, their apps, each computer's
+ * apps, their phones — where a site, an app and a phone are the same kind of
+ * tile. Typing replaces the tiles with one list whose rows say what Enter
  * does. Nothing here changes any browser until the person opens something,
- * and what opens is exactly what the row said.
+ * and what opens is exactly what the tile or row said.
  */
 export const StartPage = memo(function StartPage({
   from,
@@ -223,6 +242,8 @@ export const StartPage = memo(function StartPage({
   readonly trailing: ReactNode;
 }) {
   const { nav, startPage } = useWorkspace();
+  const plugins = usePluginsList(hostClient, ownAppsFilter).state.plugins ?? noPlugins;
+  const pins = useStartPagePins(hostClient);
   const localMachineId = useHereId();
   const toolbarRef = useToastToolbar();
   const navigate = useNavigate();
@@ -234,7 +255,7 @@ export const StartPage = memo(function StartPage({
     [snapshot.deploymentId, snapshot.user?.id],
   );
   const inputRef = useRef<HTMLInputElement | null>(null);
-  // Where the keyboard goes when the row it was on folds or opens up.
+  // Where the keyboard goes when the tile or line it was on leaves.
   const toField = useRef(() => inputRef.current);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
@@ -252,12 +273,10 @@ export const StartPage = memo(function StartPage({
   const [pending, setPending] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [recentMenu, setRecentMenu] = useState<{
-    readonly anchor: HTMLElement;
-    readonly x: number;
-    readonly y: number;
-  } | null>(null);
+  const [menu, setMenu] = useState<TileMenu | null>(null);
+  const [shelf, setShelf] = useState<StartPageShelf>(
+    () => rememberedShelf.get(hostClient) ?? "recent",
+  );
   const pickerRef = useRef<HTMLButtonElement | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -302,8 +321,8 @@ export const StartPage = memo(function StartPage({
   }, [connected, hostClient, scope.deploymentId, scope.userId]);
 
   const index = useMemo(
-    () => startPageIndex({ snapshot, places, approvedApps, localMachineId, choice }),
-    [approvedApps, choice, localMachineId, places, snapshot],
+    () => startPageIndex({ snapshot, places, approvedApps, plugins, localMachineId, choice }),
+    [approvedApps, choice, localMachineId, places, plugins, snapshot],
   );
   const historyRevision = useSyncExternalStore(
     hostClient.browserHistory.subscribe,
@@ -324,18 +343,37 @@ export const StartPage = memo(function StartPage({
   });
   const { raw: query, setText: setQuery, rows: results } = omnibox;
   const profileId = choice.kind === "profile" ? choice.profileId : null;
-  const recents = useMemo(() => {
-    const seen = new Set<string>();
-    return hostClient.browserHistory
-      .entries(profileId)
-      .flatMap((entry) => {
-        const origin = new URL(entry.url).origin;
-        if (seen.has(origin)) return [];
-        seen.add(origin);
-        return [{ origin }];
-      })
-      .slice(0, 12);
-  }, [hostClient, profileId, historyRevision, scope]);
+  const library = useMemo(
+    () =>
+      startPageLibrary({
+        index,
+        machines: snapshot.machines,
+        places,
+        plugins,
+        history: hostClient.browserHistory.entries(profileId),
+        choice,
+        pinned: pins.pinned,
+        localMachineId,
+      }),
+    [
+      choice,
+      historyRevision,
+      hostClient,
+      index,
+      localMachineId,
+      pins.pinned,
+      places,
+      plugins,
+      profileId,
+      snapshot.machines,
+    ],
+  );
+  const shelves = startPageShelves(library);
+  const shown = shelves.includes(shelf) ? shelf : (shelves[0] ?? null);
+  const choose = (next: StartPageShelf) => {
+    rememberedShelf.set(hostClient, next);
+    setShelf(next);
+  };
   const selected =
     index.profiles.find((profile) => sameIdentity(profile.identity, choice)) ??
     index.profiles.at(-1)!;
@@ -418,7 +456,7 @@ export const StartPage = memo(function StartPage({
     if (pending !== null) return;
     setRefusal(null);
     if (result.notReady) {
-      // Its row already says why; one its owner can fix opens the computer's page, with the steps.
+      // Its tile already says why; one its owner can fix opens the computer's page, with the steps.
       if (choosable(result) && action.kind === "open-tab" && "computerId" in action.target)
         void navigate(computerPage(action.target.computerId ?? ""));
       return;
@@ -499,11 +537,67 @@ export const StartPage = memo(function StartPage({
     void navigate(`/settings/sign-ins/browsers${adding ? "?new" : ""}`);
   };
   const browsing = snapshot.browserAvailable && snapshot.browserPlacements.length > 0;
-  const occupants = useMemo(() => {
-    const byKey = new Map<string, PlaceItem>();
-    for (const place of places) if (place.kind !== "page") byKey.set(place.key, place);
-    return byKey;
-  }, [places]);
+
+  const tile = (item: StartPageItem, detail: string | null) => (
+    <StartTile
+      detail={detail}
+      hostClient={hostClient}
+      item={item}
+      key={item.key}
+      onMenu={(anchor, x, y) => setMenu({ item, anchor, x, y })}
+      onOpen={() => void run(item.result)}
+      onPin={() => pins.toggle(item.key)}
+      pending={pending === item.result.key}
+      pinned={pins.pinned.includes(item.key)}
+      profileId={profileId}
+      rescue={toField}
+      snapshot={snapshot}
+    />
+  );
+
+  const panel = (current: StartPageShelf) => {
+    switch (current) {
+      case "recent":
+        return (
+          <TileGrid lines={2}>{library.recent.map((item) => tile(item, item.provenance))}</TileGrid>
+        );
+      case "apps":
+        return (
+          <TileGrid lines={1}>
+            {library.apps.map((item) => tile(item, null))}
+            <QuietTile
+              glyph={<AllAppsGlyph />}
+              label="All apps"
+              onClick={() => nav.openConversation("/apps")}
+            />
+          </TileGrid>
+        );
+      case "computers":
+        return library.computers.map((computer) => (
+          <ComputerShelf
+            computer={computer}
+            key={`${computer.machineId}:${computer.readiness === null ? "ready" : computerNotReadyStatus(computer.readiness).tone}`}
+            onAddApp={() => void navigate(computerPage(computer.machineId))}
+            rescue={toField}
+          >
+            {computer.items.map((item) => tile(item, null))}
+          </ComputerShelf>
+        ));
+      case "phones": {
+        const away = library.phones.some((item) => item.result.notReady);
+        return (
+          <TileGrid lines={away ? 2 : 1}>
+            {library.phones.map((item) =>
+              tile(
+                item,
+                item.result.notReady ? computerNotReadyStatus(item.result.notReady).label : null,
+              ),
+            )}
+          </TileGrid>
+        );
+      }
+    }
+  };
 
   return (
     <div className="browser-view start-page-view">
@@ -537,10 +631,10 @@ export const StartPage = memo(function StartPage({
             )}
             <input
               {...omnibox.inputProps}
-              aria-label="Search websites and apps"
+              aria-label="Search websites, apps and devices"
               className="start-page__input"
               enterKeyHint="go"
-              placeholder="Search websites and apps"
+              placeholder="Search websites, apps and devices"
               ref={inputRef}
             />
             {query ? (
@@ -576,18 +670,13 @@ export const StartPage = memo(function StartPage({
               <Icon className="start-page__chevron" name="chevron-down" />
             </button>
             {firstRun ? (
-              <>
-                <span aria-hidden className="start-page__dot">
-                  ·
-                </span>
-                <button
-                  className="start-page__link"
-                  onClick={() => void navigate("/settings/sign-ins/chrome")}
-                  type="button"
-                >
-                  Use Chrome sign-ins
-                </button>
-              </>
+              <button
+                className="start-page__link"
+                onClick={() => void navigate("/settings/sign-ins/chrome")}
+                type="button"
+              >
+                Use Chrome sign-ins
+              </button>
             ) : null}
           </div>
 
@@ -646,132 +735,49 @@ export const StartPage = memo(function StartPage({
                   No computer can browse right now.{" "}
                   <button
                     className="start-page__link"
-                    onClick={() => void navigate("/devices")}
+                    onClick={() => void navigate(devicesRoute)}
                     type="button"
                   >
                     Devices
                   </button>
                 </p>
               ) : null}
-              {recents.length > 0 ? (
-                <section aria-label={`Recent sites · ${selected.presentation.name}`}>
-                  <ul className="start-page__recents">
-                    {recents.slice(0, 12).map((recent) => {
-                      const host = new URL(recent.origin).host.replace(/^www\./u, "");
-                      const result: StartPageResult = {
-                        key: `recent:${recent.origin}`,
-                        kind: "recent",
-                        title: host,
-                        detail: null,
-                        label: "",
-                        available: selected.available,
-                        action: {
-                          kind: "open-url",
-                          target: { identity: choice },
-                          url: `${recent.origin}/`,
-                        },
-                      };
-                      return (
-                        <li key={recent.origin}>
-                          <button
-                            aria-label={`${host} — open in ${selected.presentation.name}`}
-                            className="start-tile"
-                            data-start-tile=""
-                            onClick={() => void run(result)}
-                            onContextMenu={(event) => {
-                              event.preventDefault();
-                              setRecentMenu({
-                                anchor: event.currentTarget,
-                                x: event.clientX,
-                                y: event.clientY,
-                              });
-                            }}
-                            onKeyDown={(event) => {
-                              if (
-                                event.key === "ContextMenu" ||
-                                (event.key === "F10" && event.shiftKey)
-                              ) {
-                                event.preventDefault();
-                                const box = event.currentTarget.getBoundingClientRect();
-                                setRecentMenu({
-                                  anchor: event.currentTarget,
-                                  x: box.left + 8,
-                                  y: box.bottom,
-                                });
-                              }
-                            }}
-                            title={host}
-                            type="button"
-                          >
-                            <span className="start-tile__site">
-                              <SiteMark
-                                favicon={hostClient.browserHistory.icon(
-                                  profileId,
-                                  hostClient.browserHistory.iconRef(profileId, recent.origin),
-                                )}
-                              />
-                            </span>
-                            <span className="start-tile__label">{host}</span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              ) : null}
-              {index.groups.length > 0 ? (
-                <section aria-labelledby={`${listId}-apps`} className="start-page__apps">
-                  <h2 className="start-page__heading" id={`${listId}-apps`}>
-                    Apps &amp; devices
+              {library.pinned.length > 0 ? (
+                <section aria-labelledby={`${listId}-pinned`} className="start-shelf">
+                  <h2 className="start-shelf__heading" id={`${listId}-pinned`}>
+                    Pinned
                   </h2>
-                  {/* Rows that open, then the computers that can't, in a list of their own:
-                      one changing never moves the others under the keyboard. */}
-                  {index.groups
-                    .filter((group) => group.readiness === null)
-                    .map((group, order) => (
-                      <AppRow
-                        hostClient={hostClient}
-                        snapshot={snapshot}
-                        first={order === 0}
-                        expanded={expanded.has(`${group.kind}:${group.machineId}`)}
-                        group={group}
-                        index={index}
-                        key={`${group.kind}:${group.machineId}`}
-                        occupants={occupants}
-                        onAddApp={() => void navigate(computerPage(group.machineId))}
-                        onOpen={(result) => void run(result)}
-                        onToggle={() =>
-                          setExpanded((current) => {
-                            const next = new Set(current);
-                            const key = `${group.kind}:${group.machineId}`;
-                            if (next.has(key)) next.delete(key);
-                            else next.add(key);
-                            return next;
-                          })
-                        }
-                        pending={pending}
-                        rescue={toField}
-                      />
-                    ))}
-                  {index.groups.some((group) => group.readiness !== null) ? (
-                    <div className="start-apps__away">
-                      {index.groups.map((group) =>
-                        group.readiness === null ? null : (
-                          <AwayRow
-                            group={group}
-                            // A line that stops or starts being a button is a new control, so
-                            // one that held the keyboard hands it on as it goes.
-                            key={`${group.kind}:${group.machineId}:${computerNotReadyStatus(group.readiness).tone}`}
-                            onOpen={() => void navigate(computerPage(group.machineId))}
-                            readiness={group.readiness}
-                            rescue={toField}
-                          />
-                        ),
-                      )}
-                    </div>
-                  ) : null}
+                  <TileGrid lines={2}>
+                    {library.pinned.map((item) => tile(item, item.provenance))}
+                  </TileGrid>
                 </section>
               ) : null}
+              {shown === null ? null : shelves.length > 1 ? (
+                <section aria-label="Library" className="start-shelf start-library">
+                  <ShelfTabs
+                    current={shown}
+                    idOf={(name) => `${listId}-${name}`}
+                    onChoose={choose}
+                    shelves={shelves}
+                  />
+                  <div
+                    aria-labelledby={`${listId}-${shown}-tab`}
+                    className="start-library__panel"
+                    id={`${listId}-${shown}-panel`}
+                    key={shown}
+                    role="tabpanel"
+                  >
+                    {panel(shown)}
+                  </div>
+                </section>
+              ) : (
+                <section
+                  aria-label={startPageShelfNames[shown]}
+                  className="start-shelf start-library"
+                >
+                  {panel(shown)}
+                </section>
+              )}
             </>
           )}
         </div>
@@ -791,46 +797,38 @@ export const StartPage = memo(function StartPage({
           profiles={index.profiles}
         />
       ) : null}
-      {recentMenu ? (
-        <Popover
-          anchor={recentMenu.anchor}
-          at={recentMenu}
-          className="popover--surface"
-          label="Recent sites"
-          onClose={() => setRecentMenu(null)}
-        >
-          <div className="picker__section">
-            <button
-              className="picker__row"
-              onClick={() => {
-                void act(
-                  hostClient,
-                  {
-                    label: "clear recent sites",
-                    done: "cleared",
-                    happened: "recent sites were cleared",
-                  },
-                  () => hostClient.browserHistory.clear(profileId),
-                ).catch((error: unknown) => {
-                  if (mounted.current)
-                    setRefusal({ kind: "message", text: failureWords(error) ?? "" });
-                });
-                setRecentMenu(null);
-                inputRef.current?.focus();
-              }}
-              role="menuitem"
-              type="button"
-            >
-              <span className="picker__check picker__check--icon">
-                <Icon name="trash" />
-              </span>
-              <span className="picker__label-stack">
-                <span className="picker__label">Clear browsing history</span>
-                <span className="picker__detail">For {selected.presentation.name}</span>
-              </span>
-            </button>
-          </div>
-        </Popover>
+      {menu ? (
+        <TileMenuPopover
+          hostClient={hostClient}
+          menu={menu}
+          onClearHistory={() => {
+            void act(
+              hostClient,
+              {
+                label: "clear recent sites",
+                done: "cleared",
+                happened: "recent sites were cleared",
+              },
+              () => hostClient.browserHistory.clear(profileId),
+            ).catch((error: unknown) => {
+              if (mounted.current) setRefusal({ kind: "message", text: failureWords(error) ?? "" });
+            });
+            setMenu(null);
+            inputRef.current?.focus();
+          }}
+          onClose={() => setMenu(null)}
+          onOpen={(result) => {
+            setMenu(null);
+            void run(result);
+          }}
+          onPin={() => {
+            pins.toggle(menu.item.key);
+            setMenu(null);
+          }}
+          pinned={pins.pinned.includes(menu.item.key)}
+          profileName={selected.presentation.name}
+          windowsAvailable={snapshot.ownerViewWindowsAvailable === true}
+        />
       ) : null}
     </div>
   );
@@ -844,6 +842,7 @@ function unavailableWords(
   if (snapshot.connection !== "connected")
     return "Opensteer is reconnecting. Try again in a moment.";
   if (result.action.kind === "switch-to-place") return `${result.title} isn’t available right now.`;
+  if (result.action.kind === "open-tab") return `${result.title} can’t open right now.`;
   if (selected.presentation.kind === "profile" && !selected.presentation.available)
     return `${selected.presentation.name} isn’t available anymore. Choose another profile.`;
   const away = profileAwayWords(selected);
@@ -853,308 +852,160 @@ function unavailableWords(
   return `${selected.presentation.name}’s computer isn’t available right now.`;
 }
 
-/* ---- Results ---- */
+/* ---- The library ---- */
 
-/* ---- Apps & devices ---- */
-
-function AppWindows({
-  app,
-  hostClient,
-  machineName,
-  onOpen,
+/**
+ * Recent, Apps, Computers, Phones: a tab list whose arrows move and choose at
+ * once, as a segmented control does.
+ */
+function ShelfTabs({
+  current,
+  idOf,
+  onChoose,
+  shelves,
 }: {
-  readonly app: ApprovedComputerApp;
-  readonly hostClient: HostClient;
-  readonly machineName: string;
-  readonly onOpen: (result: StartPageResult) => void;
+  readonly current: StartPageShelf;
+  readonly idOf: (shelf: StartPageShelf) => string;
+  readonly onChoose: (shelf: StartPageShelf) => void;
+  readonly shelves: readonly StartPageShelf[];
 }) {
-  const [windows, setWindows] = useState<readonly OwnerWindowInfo[]>([]);
-  const [expanded, setExpanded] = useState(false);
-  const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const popupId = useId();
-  useEffect(() => {
-    let cancelled = false;
-    if (app.target.kind === "app")
-      void hostClient
-        .listComputerAppWindows(app.machineId, app.target.app)
-        .then((windows) => {
-          if (!cancelled) setWindows(windows);
-        })
-        .catch(() => {
-          if (!cancelled) setWindows([]);
-        });
-    return () => {
-      cancelled = true;
-    };
-  }, [app, hostClient]);
-  if (windows.length < 2 || app.target.kind !== "app") return null;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = shelves.indexOf(current);
+    const next =
+      event.key === "ArrowRight"
+        ? shelves[(at + 1) % shelves.length]
+        : event.key === "ArrowLeft"
+          ? shelves[(at - 1 + shelves.length) % shelves.length]
+          : event.key === "Home"
+            ? shelves[0]
+            : event.key === "End"
+              ? shelves.at(-1)
+              : undefined;
+    if (!next) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onChoose(next);
+    listRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`${idOf(next)}-tab`)}`)?.focus();
+  };
   return (
-    <div className="start-app-windows-toggle">
-      <button
-        ref={toggleRef}
-        aria-haspopup="dialog"
-        aria-controls={expanded ? popupId : undefined}
-        aria-expanded={expanded}
-        aria-label={`Windows of ${app.name} on ${machineName}`}
-        className="start-app-windows__toggle"
-        data-start-tile=""
-        onClick={() => setExpanded((value) => !value)}
-        type="button"
-      >
-        {windows.length} windows
-      </button>
-      {expanded && toggleRef.current ? (
-        <Popover
-          anchor={toggleRef.current}
-          className="start-app-windows"
-          id={popupId}
-          label={`Windows of ${app.name}`}
-          onClose={() => setExpanded(false)}
+    <div
+      aria-label="Library"
+      className="start-library__tabs"
+      onKeyDown={onKeyDown}
+      ref={listRef}
+      role="tablist"
+    >
+      {shelves.map((shelf) => (
+        <button
+          aria-controls={shelf === current ? `${idOf(shelf)}-panel` : undefined}
+          aria-selected={shelf === current}
+          className={shelf === current ? "start-library__tab is-on" : "start-library__tab"}
+          id={`${idOf(shelf)}-tab`}
+          key={shelf}
+          onClick={() => onChoose(shelf)}
+          role="tab"
+          tabIndex={shelf === current ? 0 : -1}
+          type="button"
         >
-          <ul>
-            {windows.map((window) => (
-              <li key={window.windowId}>
-                <button
-                  aria-label={`${app.name} — ${window.title || "Untitled window"}`}
-                  data-start-tile=""
-                  onClick={() =>
-                    onOpen({
-                      key: `window:${app.connectionId}:${window.windowId}`,
-                      kind: "app",
-                      title: `${app.name} — ${window.title || "Untitled window"}`,
-                      detail: machineName,
-                      label: "Open window",
-                      available: true,
-                      app,
-                      action: {
-                        kind: "open-tab",
-                        target: {
-                          kind: "window",
-                          computerId: DeviceIdSchema.parse(app.machineId),
-                          windowId: window.windowId,
-                        },
-                      },
-                    })
-                  }
-                  type="button"
-                >
-                  <span>{window.title || "Untitled window"}</span>
-                  {window.minimized ? (
-                    <small>Minimized</small>
-                  ) : window.onScreen === false ? (
-                    <small>Other Space</small>
-                  ) : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Popover>
-      ) : null}
-    </div>
-  );
-}
-
-function AppRow({
-  hostClient,
-  expanded,
-  first,
-  group,
-  index,
-  occupants,
-  snapshot,
-  onAddApp,
-  onOpen,
-  onToggle,
-  pending,
-  rescue,
-}: {
-  readonly hostClient: HostClient;
-  readonly expanded: boolean;
-  readonly first: boolean;
-  readonly group: StartPageGroup;
-  readonly index: ReturnType<typeof startPageIndex>;
-  readonly occupants: ReadonlyMap<string, PlaceItem>;
-  readonly snapshot: HostSnapshot;
-  /** The computer's own page, where its owner approves another app. */
-  readonly onAddApp: () => void;
-  readonly onOpen: (result: StartPageResult) => void;
-  readonly onToggle: () => void;
-  readonly pending: string | null;
-  readonly rescue: { readonly current: () => HTMLElement | null };
-}) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useFocusRescue(ref, rescue);
-  const limit = first ? appsShown.first : appsShown.other;
-  const more = group.items.length > limit + 1;
-  const shown = more && !expanded ? group.items.slice(0, limit) : group.items;
-  const phone = group.kind === "phone";
-  return (
-    <div className="start-apps__row" ref={ref}>
-      <div className="start-apps__caption">
-        <Icon name={phone ? "phone" : "laptop"} />
-        <span>{phone ? "Phone" : group.label}</span>
-      </div>
-      <ul className="start-apps__tiles">
-        {shown.map((app) => {
-          const indexed = index.apps.find((candidate) => candidate.app === app);
-          const held =
-            [...occupants.values()].find(
-              (place) =>
-                place.device.machineId === app.machineId &&
-                (place.kind === "window" && app.target.kind === "app"
-                  ? place.tab.bundleId?.toLowerCase() === app.target.app.bundleId.toLowerCase()
-                  : place.kind === "phone" && app.target.kind === "phone"),
-            ) ?? null;
-          // A phone has one tab, which this switches to; an app opens another window tab.
-          const open = phone ? held : null;
-          const occupant = held?.occupants[0] ?? null;
-          const available = open
-            ? open.availability !== "unavailable"
-            : (indexed?.available ?? false);
-          const result: StartPageResult = open
-            ? {
-                key: `open:${app.connectionId}`,
-                kind: "tab",
-                title: app.name,
-                detail: phone ? null : group.label,
-                label: "Switch to view",
-                available,
-                action: {
-                  kind: "switch-to-place",
-                  destination: open.destination,
-                  placeKey: open.key,
-                },
-                place: open,
-              }
-            : {
-                key: `open:${app.connectionId}`,
-                kind: phone ? "phone" : "app",
-                title: app.name,
-                detail: phone ? null : group.label,
-                label: phone ? `Open ${app.name}` : `Open ${app.name} · ${group.label}`,
-                available,
-                action: { kind: "open-tab", target: approvedAppTarget(app) },
-                app,
-              };
-          return (
-            <li key={app.connectionId}>
-              <button
-                aria-label={
-                  phone
-                    ? `${app.name}${open ? ", open" : ""}`
-                    : `${app.name} on ${group.label}${open ? ", open" : ""}`
-                }
-                className={available ? "start-tile" : "start-tile is-unavailable"}
-                data-start-tile=""
-                onClick={() => onOpen(result)}
-                title={phone ? app.name : `${app.name} · ${group.label}`}
-                type="button"
-              >
-                <span className="start-tile__app">
-                  {pending === result.key ? (
-                    <span aria-hidden className="spinner" />
-                  ) : app.target.kind === "app" ? (
-                    <AppMark
-                      iconPng={app.iconPng ?? undefined}
-                      identity={app.target.app}
-                      machineId={app.machineId}
-                    />
-                  ) : (
-                    <PhoneDrawing />
-                  )}
-                  {occupant ? (
-                    <span className="start-tile__mark">
-                      <TaskMark size={16} mark={threadMark(occupant.threadId, snapshot)} />
-                    </span>
-                  ) : null}
-                </span>
-                <span className="start-tile__label">{app.name}</span>
-              </button>
-              {app.target.kind === "app" && snapshot.ownerViewWindowsAvailable && available ? (
-                <AppWindows
-                  app={app}
-                  hostClient={hostClient}
-                  machineName={group.label}
-                  onOpen={onOpen}
-                />
-              ) : null}
-            </li>
-          );
-        })}
-        {!phone && (!more || expanded) && shown.length < 24 ? (
-          <li>
-            <button
-              aria-label={`Add an app on ${group.label}`}
-              className="start-tile"
-              data-start-tile=""
-              onClick={onAddApp}
-              type="button"
-            >
-              <span aria-hidden className="start-tile__app start-tile__all">
-                <Icon name="plus" />
-              </span>
-              <span className="start-tile__label">Add app</span>
-            </button>
-          </li>
-        ) : null}
-        {more ? (
-          <li>
-            <button
-              aria-expanded={expanded}
-              className="start-tile"
-              data-start-tile=""
-              onClick={onToggle}
-              type="button"
-            >
-              <span aria-hidden className="start-tile__app start-tile__all">
-                <AllAppsGlyph />
-              </span>
-              <span className="start-tile__label">{expanded ? "Fewer" : "All apps"}</span>
-            </button>
-          </li>
-        ) : null}
-      </ul>
+          {startPageShelfNames[shelf]}
+        </button>
+      ))}
     </div>
   );
 }
 
 /**
- * A computer that can't show its apps now, folded to its name and why. One
- * that is only away offers nothing to do; one waiting on its owner opens its
- * page, where the steps are. Its apps unfold in their own row when it's back.
+ * Equal tiles, six across at full width, fewer as the pane narrows. `lines`
+ * is 2 where a tile may say where it lives, so every name shares a baseline.
  */
-function AwayRow({
-  group,
+function TileGrid({ children, lines }: { readonly children: ReactNode; readonly lines: 1 | 2 }) {
+  return (
+    <ul className="start-grid" data-lines={lines}>
+      {children}
+    </ul>
+  );
+}
+
+/**
+ * One computer in the Computers shelf: its name, its apps, and Add app. One
+ * that can't show its apps now is its name and why, on one line; one waiting
+ * on its owner opens its page, where the steps are.
+ */
+function ComputerShelf({
+  children,
+  computer,
+  onAddApp,
+  rescue,
+}: {
+  readonly children: ReactNode;
+  readonly computer: StartPageComputer;
+  readonly onAddApp: () => void;
+  readonly rescue: { readonly current: () => HTMLElement | null };
+}) {
+  const ref = useRef<HTMLElement | null>(null);
+  useFocusRescue(ref, rescue);
+  if (computer.readiness !== null)
+    return (
+      <AwayComputer
+        name={computer.name}
+        onOpen={onAddApp}
+        readiness={computer.readiness}
+        rescue={rescue}
+      />
+    );
+  return (
+    <section
+      aria-label={computer.name}
+      className="start-computer"
+      ref={(node) => {
+        ref.current = node;
+      }}
+    >
+      <h3 className="start-computer__name">{computer.name}</h3>
+      <TileGrid lines={1}>
+        {children}
+        <QuietTile
+          glyph={<Icon name="plus" />}
+          label="Add app"
+          labelFor={`Add an app on ${computer.name}`}
+          onClick={onAddApp}
+        />
+      </TileGrid>
+    </section>
+  );
+}
+
+function AwayComputer({
+  name,
   onOpen,
   readiness,
   rescue,
 }: {
-  readonly group: StartPageGroup;
+  readonly name: string;
   readonly onOpen: () => void;
   readonly readiness: ComputerNotReady;
   readonly rescue: { readonly current: () => HTMLElement | null };
 }) {
   const ref = useRef<HTMLElement | null>(null);
   useFocusRescue(ref, rescue);
-  const phone = group.kind === "phone";
   const status = computerNotReadyStatus(readiness);
-  const why = computerReasonWords(readiness, { machine: group.label, phone, target: "its apps" });
+  const why = computerReasonWords(readiness, { machine: name, phone: false, target: "its apps" });
   const line = (
     <>
-      <span className="start-apps__caption">
-        <Icon name={phone ? "phone" : "laptop"} />
-        <span>{group.label}</span>
-      </span>
-      <span className="start-apps__status">
-        <span aria-hidden className={`start-apps__dot start-apps__dot--${status.tone}`} />
+      <span className="start-computer__name">{name}</span>
+      <span className="start-computer__status">
+        {status.tone === "attention" ? (
+          <span aria-hidden className="start-computer__asking" />
+        ) : null}
         {status.label}
       </span>
     </>
   );
   return status.tone === "attention" ? (
     <button
-      aria-label={`${group.label}, ${status.label}`}
-      className="start-apps__row start-apps__row--away"
+      aria-label={`${name}, ${status.label}`}
+      className="start-computer start-computer--away"
       data-start-tile=""
       onClick={onOpen}
       ref={(node) => {
@@ -1166,9 +1017,339 @@ function AwayRow({
       {line}
     </button>
   ) : (
-    <div className="start-apps__row start-apps__row--away" title={why}>
+    <div className="start-computer start-computer--away" title={why}>
       {line}
     </div>
+  );
+}
+
+/** All apps, Add app: a way somewhere, drawn as a quiet tile at the end of its row. */
+function QuietTile({
+  glyph,
+  label,
+  labelFor,
+  onClick,
+}: {
+  readonly glyph: ReactNode;
+  readonly label: string;
+  readonly labelFor?: string;
+  readonly onClick: () => void;
+}) {
+  return (
+    <li className="start-grid__cell">
+      <button
+        aria-label={labelFor}
+        className="start-tile start-tile--quiet"
+        data-start-tile=""
+        onClick={onClick}
+        type="button"
+      >
+        <span aria-hidden className="start-tile__icon">
+          <span className="start-tile__plate">{glyph}</span>
+        </span>
+        <span className="start-tile__name">{label}</span>
+      </button>
+    </li>
+  );
+}
+
+/**
+ * Anything New tab opens — a site, the person's app, a Mac app, a phone — as
+ * one tile: its picture, its name, and where it lives when kinds mix. What is
+ * happening there now sits on the picture: how many tabs it is open in, and
+ * the task working in it. Pin sits in its corner while it is pointed at or
+ * focused; the context menu (or Shift+F10) offers the same and more.
+ */
+function StartTile({
+  detail,
+  hostClient,
+  item,
+  onMenu,
+  onOpen,
+  onPin,
+  pending,
+  pinned,
+  profileId,
+  rescue,
+  snapshot,
+}: {
+  /** The quiet second line: where it lives, or why it can't open. */
+  readonly detail: string | null;
+  readonly hostClient: HostClient;
+  readonly item: StartPageItem;
+  readonly onMenu: (anchor: HTMLElement, x: number, y: number) => void;
+  readonly onOpen: () => void;
+  readonly onPin: () => void;
+  readonly pending: boolean;
+  readonly pinned: boolean;
+  readonly profileId: string | null;
+  readonly rescue: { readonly current: () => HTMLElement | null };
+  readonly snapshot: HostSnapshot;
+}) {
+  const ref = useRef<HTMLLIElement | null>(null);
+  useFocusRescue(ref, rescue);
+  const { result } = item;
+  const occupant = item.occupants[0] ?? null;
+  const available = result.available || (result.notReady !== undefined && choosable(result));
+  const where = item.kind === "app" ? `${item.name} on ${item.provenance}` : item.name;
+  const live = [
+    item.tabs === 1 ? "open" : item.tabs > 1 ? `open in ${item.tabs} tabs` : null,
+    occupant ? (occupant.acting ? "a task is working here" : "a task is here") : null,
+    result.notReady ? computerNotReadyStatus(result.notReady).label : null,
+  ].filter(Boolean);
+  return (
+    <li className="start-grid__cell" ref={ref}>
+      <button
+        aria-busy={pending || undefined}
+        aria-label={[where, ...live].join(", ")}
+        className={available ? "start-tile" : "start-tile is-unavailable"}
+        data-item-key={item.key}
+        data-start-tile=""
+        onClick={() => {
+          if (!pending) onOpen();
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onMenu(event.currentTarget, event.clientX, event.clientY);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+            event.preventDefault();
+            const box = event.currentTarget.getBoundingClientRect();
+            onMenu(event.currentTarget, box.left + 8, box.bottom);
+          }
+        }}
+        title={detail ? `${item.name} · ${detail}` : item.name}
+        type="button"
+      >
+        <span aria-hidden className="start-tile__icon">
+          {pending ? (
+            <span className="start-tile__plate">
+              <span className="spinner" />
+            </span>
+          ) : (
+            <TileArt hostClient={hostClient} item={item} profileId={profileId} />
+          )}
+          {occupant ? (
+            <span className="start-tile__task">
+              <TaskMark mark={threadMark(occupant.threadId, snapshot)} size={14} />
+              {occupant.acting ? (
+                <WorkingRing mark={threadMark(occupant.threadId, snapshot)} />
+              ) : null}
+            </span>
+          ) : null}
+          {item.tabs > 1 ? <span className="start-tile__count">{item.tabs}</span> : null}
+        </span>
+        <span className="start-tile__name">{breakableName(item)}</span>
+        {detail ? <span className="start-tile__where">{detail}</span> : null}
+      </button>
+      <button
+        aria-label={`Pin ${item.name}`}
+        aria-pressed={pinned}
+        className="start-tile__pin"
+        onClick={onPin}
+        tabIndex={-1}
+        title={pinned ? "Unpin" : "Pin"}
+        type="button"
+      >
+        <Icon name="pushpin" />
+      </button>
+    </li>
+  );
+}
+
+/** A host name may break after a dot rather than run past its tile; nothing is cut. */
+function breakableName(item: StartPageItem): ReactNode {
+  if (item.kind !== "site") return item.name;
+  const parts = item.name.split(".");
+  return parts.map((part, at) => (
+    <span key={at}>
+      {part}
+      {at < parts.length - 1 ? (
+        <>
+          .<wbr />
+        </>
+      ) : null}
+    </span>
+  ));
+}
+
+function TileArt({
+  hostClient,
+  item,
+  profileId,
+}: {
+  readonly hostClient: HostClient;
+  readonly item: StartPageItem;
+  readonly profileId: string | null;
+}) {
+  const { art } = item;
+  switch (art.kind) {
+    case "site":
+      return (
+        <span className="start-tile__plate start-tile__site">
+          <SiteMark
+            favicon={hostClient.browserHistory.icon(
+              profileId,
+              hostClient.browserHistory.iconRef(profileId, art.origin),
+            )}
+          />
+        </span>
+      );
+    case "opensteer-app":
+      return <OwnAppArt hostClient={hostClient} plugin={art.plugin} />;
+    case "app":
+      return art.app.target.kind === "app" ? (
+        <span className="start-tile__app">
+          <AppMark
+            iconPng={art.app.iconPng ?? undefined}
+            identity={art.app.target.app}
+            machineId={art.app.machineId}
+          />
+        </span>
+      ) : null;
+    case "phone":
+      return (
+        <span className="start-tile__app">
+          <PhoneDrawing />
+        </span>
+      );
+  }
+}
+
+/** One of the person's own apps: its cover's colours and glyph, as the Apps page draws it. */
+function OwnAppArt({
+  hostClient,
+  plugin,
+}: {
+  readonly hostClient: HostClient;
+  readonly plugin: PluginSummaryView;
+}) {
+  const cover = useAppCover(hostClient, plugin);
+  return (
+    <span className="start-tile__app start-tile__own-app" style={cover.style}>
+      <IconGlyph icon={cover.icon} />
+    </span>
+  );
+}
+
+/**
+ * What a tile offers besides opening: pin or unpin it, a Mac app's own
+ * windows when it has several, and for a site the profile's history.
+ */
+function TileMenuPopover({
+  hostClient,
+  menu,
+  onClearHistory,
+  onClose,
+  onOpen,
+  onPin,
+  pinned,
+  profileName,
+  windowsAvailable,
+}: {
+  readonly hostClient: HostClient;
+  readonly menu: TileMenu;
+  readonly onClearHistory: () => void;
+  readonly onClose: () => void;
+  readonly onOpen: (result: StartPageResult) => void;
+  readonly onPin: () => void;
+  readonly pinned: boolean;
+  readonly profileName: string;
+  readonly windowsAvailable: boolean;
+}) {
+  const { item } = menu;
+  const app = item.art.kind === "app" ? item.art.app : null;
+  const [windows, setWindows] = useState<readonly OwnerWindowInfo[]>([]);
+  useEffect(() => {
+    if (!app || app.target.kind !== "app" || !windowsAvailable || !item.result.available) return;
+    let cancelled = false;
+    void hostClient.listComputerAppWindows(app.machineId, app.target.app).then(
+      (listed) => {
+        if (!cancelled) setWindows(listed);
+      },
+      () => {
+        if (!cancelled) setWindows([]);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [app, hostClient, item.result.available, windowsAvailable]);
+  return (
+    <Popover
+      anchor={menu.anchor}
+      at={menu}
+      className="popover--surface start-tile-menu"
+      label={item.name}
+      onClose={onClose}
+    >
+      <div className="picker__section">
+        <button className="picker__row" onClick={onPin} role="menuitem" type="button">
+          <span className="picker__check picker__check--icon">
+            <Icon name="pushpin" />
+          </span>
+          <span className="picker__label">{pinned ? "Unpin" : "Pin"}</span>
+        </button>
+      </div>
+      {app && app.target.kind === "app" && windows.length > 1 ? (
+        <div className="picker__section">
+          {windows.map((window) => {
+            const title = window.title || "Untitled window";
+            return (
+              <button
+                aria-label={`${app.name} — ${title}`}
+                className="picker__row"
+                key={window.windowId}
+                onClick={() =>
+                  onOpen({
+                    key: item.key,
+                    kind: "app",
+                    title: `${app.name} — ${title}`,
+                    detail: item.provenance,
+                    label: "Open window",
+                    available: true,
+                    app,
+                    action: {
+                      kind: "open-tab",
+                      target: {
+                        kind: "window",
+                        computerId: DeviceIdSchema.parse(app.machineId),
+                        windowId: window.windowId,
+                      },
+                    },
+                  })
+                }
+                role="menuitem"
+                type="button"
+              >
+                <span className="picker__label-stack">
+                  <span className="picker__label">{title}</span>
+                  {window.minimized ? (
+                    <span className="picker__detail">Minimized</span>
+                  ) : window.onScreen === false ? (
+                    <span className="picker__detail">Other Space</span>
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+      {item.kind === "site" ? (
+        <div className="picker__section">
+          <button className="picker__row" onClick={onClearHistory} role="menuitem" type="button">
+            <span className="picker__check picker__check--icon">
+              <Icon name="trash" />
+            </span>
+            <span className="picker__label-stack">
+              <span className="picker__label">Clear browsing history</span>
+              <span className="picker__detail">For {profileName}</span>
+            </span>
+          </button>
+        </div>
+      ) : null}
+    </Popover>
   );
 }
 

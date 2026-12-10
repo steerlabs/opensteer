@@ -5,16 +5,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * Home is a new task's composer, and a task can't start before the computer
- * has answered. A first launch with no connection showed the composer under
- * the pill on iOS while the web showed the gate. A saved view keeps the
- * composer: on a cold offline launch, before any Host client exists, and as
- * the saved list hands over to the live one. What waits on the reader stands
- * above the live composer's invitation, while something does.
+ * Tasks (the route `Home`) is the open tasks over a new task's composer, and a
+ * task can't start before the computer has answered. A first launch with no
+ * connection showed the composer under the pill on iOS while the web showed
+ * the gate. A saved view keeps the composer: on a cold offline launch, before
+ * any Host client exists, and as the saved list hands over to the live one.
+ * The live composer is drawn as Tasks: its rows open their task over it, and
+ * its links open Done and Scheduled; both composers share their row with the
+ * tab dock.
  *
- * Home's bar has a row for its Menu, and the stack lays Home out below it, so
- * nothing in Home clears it again. Beside iPhone Duo's vertical bar, where the
- * Menu stands in that bar, Home has no row and clears only the status bar.
+ * Its bar has a row for its Menu and Search, and the stack lays it out below
+ * it, so nothing in it clears the bar again. Beside iPhone Duo's vertical bar,
+ * where the Menu stands in that bar, it has no row and clears only the status
+ * bar.
  */
 
 const harness = vi.hoisted(() => ({
@@ -27,13 +30,19 @@ const harness = vi.hoisted(() => ({
   saved: "pending" as "pending" | "saved" | "live",
   top: 0,
   verticalBar: false,
-  waiting: true,
+  dispatched: [] as { name: string; params: object }[],
+  tasks: null as null | {
+    onOpenDone: () => void;
+    onOpenScheduled: () => void;
+    onOpenTask: (threadId: string, requestId?: string) => void;
+  },
+  dockScroll: null as null | (() => void),
 }));
 vi.mock("@react-navigation/native", () => ({
-  StackActions: { push: () => ({}) },
+  StackActions: { push: (name: string, params: object) => ({ name, params }) },
   useIsFocused: () => harness.focused,
   useNavigation: () => ({
-    dispatch: () => undefined,
+    dispatch: (action: { name: string; params: object }) => harness.dispatched.push(action),
     isFocused: () => true,
     setOptions: (options: object) => harness.options.push(options),
   }),
@@ -53,9 +62,15 @@ vi.mock("../ui/connection-gate.js", () => ({
   Gated: (props: { children: unknown; gate: unknown }) => props.gate ?? props.children,
 }));
 vi.mock("../ui/screen.js", () => ({ Screen: (props: { children: unknown }) => props.children }));
+vi.mock("../navigation-header.js", () => ({
+  searchHeaderOptions: (onPress: () => void) => ({ headerRight: onPress }),
+}));
+vi.mock("../shell/tab-dock-room.js", () => ({
+  useTabDockScroll: (_destination: string, scrollToStart: () => void) => {
+    harness.dockScroll = scrollToStart;
+  },
+}));
 vi.mock("../ui/mobile-client-context.js", () => ({
-  // Whether a request waits on the reader (`needsYouShown`).
-  useHostValue: (client: unknown) => client !== null && harness.waiting,
   useMobileSelector: (select: (snapshot: unknown) => unknown) =>
     select({
       rows: [{ deploymentId: "dep_1", name: "Mac mini", signIn: null }],
@@ -78,18 +93,12 @@ vi.mock("./deployment-gate.js", () => ({
       : null,
 }));
 vi.mock("./new-task.js", () => ({
-  HeldNewTaskPane: (props: { waiting?: unknown; topInset?: number }) => [
-    props.waiting,
-    `held composer${props.topInset ? ` below ${props.topInset}` : ""}`,
-  ],
-  NewTaskPane: (props: { waiting?: unknown; topInset?: number }) => [
-    props.waiting,
-    `composer${props.topInset ? ` below ${props.topInset}` : ""}`,
-  ],
-}));
-vi.mock("./needs-you.js", () => ({
-  NeedsYouCard: (props: { deploymentId: string }) => `waiting on ${props.deploymentId}: `,
-  needsYouShown: () => true,
+  HeldNewTaskPane: (props: { tabDock?: boolean; topInset?: number }) =>
+    `held composer${props.tabDock ? " beside the dock" : ""}${props.topInset ? ` below ${props.topInset}` : ""}`,
+  NewTaskPane: (props: { tasks?: typeof harness.tasks; topInset?: number }) => {
+    harness.tasks = props.tasks ?? null;
+    return `${props.tasks ? "tasks over the " : ""}composer${props.topInset ? ` below ${props.topInset}` : ""}`;
+  },
 }));
 vi.mock("./notifications-intro.js", () => ({ useNotificationsIntro: harness.notificationsIntro }));
 vi.mock("./setup-ai.js", () => ({ useAiSetup: () => false }));
@@ -105,7 +114,15 @@ afterEach(() => {
   document.body.replaceChildren();
   harness.phoneSetup.mockClear();
   harness.notificationsIntro.mockClear();
-  Object.assign(harness, { focused: true, options: [], top: 0, verticalBar: false, waiting: true });
+  Object.assign(harness, {
+    dispatched: [],
+    dockScroll: null,
+    focused: true,
+    options: [],
+    tasks: null,
+    top: 0,
+    verticalBar: false,
+  });
 });
 
 function home(): string {
@@ -127,10 +144,10 @@ describe("Home", () => {
 
   it.each([
     { attached: true, readyRevision: 0, saved: "pending", shows: "gate" },
-    { attached: true, readyRevision: 0, saved: "saved", shows: "waiting on dep_1: composer" },
-    { attached: true, readyRevision: 0, saved: "live", shows: "waiting on dep_1: composer" },
-    { attached: true, readyRevision: 1, saved: "pending", shows: "waiting on dep_1: composer" },
-    { attached: false, readyRevision: 0, saved: "saved", shows: "held composer" },
+    { attached: true, readyRevision: 0, saved: "saved", shows: "tasks over the composer" },
+    { attached: true, readyRevision: 0, saved: "live", shows: "tasks over the composer" },
+    { attached: true, readyRevision: 1, saved: "pending", shows: "tasks over the composer" },
+    { attached: false, readyRevision: 0, saved: "saved", shows: "held composer beside the dock" },
     { attached: false, readyRevision: 0, saved: "pending", shows: "gate" },
   ] as const)(
     "shows the $shows when attached is $attached, ever ready is $readyRevision and the saved view is $saved",
@@ -142,16 +159,37 @@ describe("Home", () => {
     },
   );
 
-  it("draws no card while nothing waits on the reader", () => {
-    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", waiting: false });
-    expect(home()).toBe("composer");
+  it("opens a task, Done and Scheduled over Tasks, so Back returns to the list", () => {
+    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    home();
+    act(() => harness.tasks?.onOpenTask("thr_1"));
+    act(() => harness.tasks?.onOpenTask("thr_2", "req_1"));
+    act(() => harness.tasks?.onOpenDone());
+    act(() => harness.tasks?.onOpenScheduled());
+    expect(harness.dispatched).toEqual([
+      { name: "Thread", params: { deploymentId: "dep_1", threadId: "thr_1" } },
+      { name: "Thread", params: { deploymentId: "dep_1", requestId: "req_1", threadId: "thr_2" } },
+      { name: "DoneTasks", params: { deploymentId: "dep_1" } },
+      { name: "Schedules", params: { deploymentId: "dep_1" } },
+    ]);
+    // Tasks in the dock, pressed again here, has a way back to the top.
+    expect(harness.dockScroll).toEqual(expect.any(Function));
+  });
+
+  it("ends its bar with Search, which opens every task to search", () => {
+    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    home();
+    const options = harness.options.at(-1) as { headerRight: () => void };
+    act(() => options.headerRight());
+    expect(harness.dispatched).toEqual([{ name: "TaskSearch", params: { deploymentId: "dep_1" } }]);
   });
 
   it("keeps its row under the Menu and clears nothing the stack already cleared", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 62 });
-    expect(home()).toBe("waiting on dep_1: composer");
+    expect(home()).toBe("tasks over the composer");
     // Its row says the connection's own trying where a title would stand.
     expect(harness.options.at(-1)).toEqual({
+      headerRight: expect.any(Function),
       headerTitle: expect.any(Function),
       headerTransparent: false,
     });
@@ -160,7 +198,11 @@ describe("Home", () => {
   it("has no row beside the vertical bar, and clears only the status bar", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
     harness.verticalBar = true;
-    expect(home()).toBe("waiting on dep_1: composer below 24");
-    expect(harness.options.at(-1)).toEqual({ headerTitle: "", headerTransparent: true });
+    expect(home()).toBe("tasks over the composer below 24");
+    expect(harness.options.at(-1)).toEqual({
+      headerRight: expect.any(Function),
+      headerTitle: "",
+      headerTransparent: true,
+    });
   });
 });

@@ -303,13 +303,6 @@
   max-width: calc(100vw - 24px);
   font-size: var(--text-lg);
 }
-.start-app-windows__toggle {
-  width: 100%;
-  padding: 2px 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
 .start-app-windows ul {
   list-style: none;
   padding: 4px 0;

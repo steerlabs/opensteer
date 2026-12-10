@@ -124,7 +124,7 @@ describe("other devices in settings", () => {
     } as OtherDevice;
     expect(otherDevicesSettingsRows([device], new Set(["thr_setup"]))).toEqual([
       {
-        detail: "Needs you",
+        detail: "Asking",
         key: "living-room-tv",
         name: "Living room TV",
         opens: { kind: "task", threadId: "thr_setup" },

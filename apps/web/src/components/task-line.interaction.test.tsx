@@ -284,7 +284,7 @@ describe("tasks one turn handed out together", () => {
       ...node.querySelectorAll<HTMLButtonElement>("button.agent-step__head[aria-expanded]"),
     ].find((button) => button.getAttribute("aria-label")?.includes(" tasks: "))!;
     expect(group.getAttribute("aria-label")).toBe(
-      "3 tasks: 1 needs you, 1 working, 1 finished. Hide tasks",
+      "3 tasks: 1 asking, 1 working, 1 finished. Hide tasks",
     );
   });
 

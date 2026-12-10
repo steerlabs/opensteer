@@ -106,9 +106,7 @@ vi.mock("../thread/answer-pill.js", () => ({
 vi.mock("../browser/agent-marks.js", () => ({ AgentMarks: () => null }));
 vi.mock("../thread/task-status.js", () => ({ taskHeading: () => null }));
 
-const { NeedsYouStrip } = await import("../sidebar/needs-you-strip.js");
 const { ConnectedAgentLine } = await import("../thread/connected-agent-line.js");
-const { NeedsYouScreen } = await import("./needs-you.js");
 const { PlaceAgentRow } = await import("../browser/place-agent-row.js");
 const { TaskRowView } = await import("../threads/task-row.js");
 
@@ -139,145 +137,6 @@ async function render(element: ReactNode) {
   await act(async () => root!.render(element));
   return container;
 }
-
-describe("Needs you on the phone", () => {
-  it("names a direct operation by its agent and the Home's question, with the agent's mark", async () => {
-    const client = seeded();
-    await client.loadEarlierNeedsYou();
-    const page = await render(
-      <NeedsYouScreen
-        {...({ route: { params: { deploymentId: "dep" } } } as Parameters<
-          typeof NeedsYouScreen
-        >[0])}
-      />,
-    );
-    await vi.waitFor(() =>
-      expect(page.textContent).toContain("“\u2068Grok\u2069”: Run a script in Shopping?"),
-    );
-    expect(page.querySelector('[data-mark="G"]')).not.toBeNull();
-    const threadId = mockAgentWorkThreads.waiting;
-    const sessionId = client.getSnapshot().threads.find(({ id }) => id === threadId)!.externalWork!
-      .sessionId;
-    const request = client
-      .getSnapshot()
-      .waitingRequests.find(
-        ({ request }) => request.originatingAgentSessionId === sessionId,
-      )!.request;
-    const open = [...page.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Run a script in Shopping?"),
-    )!;
-    await act(async () => open.click());
-    // A row of the list pushes its task, so Back returns to the list.
-    expect(state.dispatch).toHaveBeenCalledWith({
-      payload: {
-        name: "Thread",
-        params: { deploymentId: "dep", requestId: request.id, threadId },
-      },
-      type: "PUSH",
-    });
-    const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () =>
-      page
-        .querySelector<HTMLButtonElement>('button[aria-label="Stop “\u2068Grok\u2069”"]')!
-        .click(),
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "agent.session.stop",
-        threadId,
-        agentSessionId: sessionId,
-      }),
-    );
-    // Every other Request keeps its own title.
-    expect(page.textContent).toContain("Book a table for Friday");
-  });
-
-  it("shows a connected agent's question with its mark and session Stop", async () => {
-    const client = seeded({ question: true });
-    await client.loadEarlierNeedsYou();
-    const page = await render(
-      <NeedsYouScreen
-        {...({ route: { params: { deploymentId: "dep" } } } as Parameters<
-          typeof NeedsYouScreen
-        >[0])}
-      />,
-    );
-    const question = [...page.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Claude · Sign in to TAP Air Portugal in the Travel tab"),
-    );
-    expect(question).toBeDefined();
-    expect(question?.querySelector("[data-mark]")).not.toBeNull();
-    expect(page.querySelector('button[aria-label="Stop Claude"]')).not.toBeNull();
-    await act(async () => question!.click());
-    expect(state.dispatch).toHaveBeenLastCalledWith({
-      payload: {
-        name: "Thread",
-        params: {
-          deploymentId: "dep",
-          requestId: client
-            .getSnapshot()
-            .waitingRequests.find(
-              ({ request }) => request.originatingThreadId === mockAgentWorkThreads.working,
-            )!.request.id,
-          threadId: mockAgentWorkThreads.working,
-        },
-      },
-      type: "PUSH",
-    });
-  });
-
-  it("quotes and bidi-isolates an RTL + digit agent name in Needs you", async () => {
-    const rtlAgent = "\u0639\u0645\u064A\u0644 2";
-    const client = seeded({ question: true });
-    for (const thread of client.getSnapshot().threads) {
-      if (thread.externalWork?.connection) {
-        (thread.externalWork.connection as { label: string; clientName: string }).label = rtlAgent;
-        (thread.externalWork.connection as { label: string; clientName: string }).clientName =
-          rtlAgent;
-      }
-    }
-    await client.loadEarlierNeedsYou();
-    const page = await render(
-      <NeedsYouScreen
-        {...({ route: { params: { deploymentId: "dep" } } } as Parameters<
-          typeof NeedsYouScreen
-        >[0])}
-      />,
-    );
-    await vi.waitFor(() =>
-      expect(page.textContent).toContain(`“\u2068${rtlAgent}\u2069”: Run a script in Shopping?`),
-    );
-  });
-});
-
-it("says the one thing an agent waits on above Tasks, and opens Needs you", async () => {
-  const client = seeded({ livePanel: "needs-you" });
-  const onOpen = vi.fn();
-  const page = await render(<NeedsYouStrip client={client} onOpen={onOpen} />);
-  const count = client.getSnapshot().needsYou!.count;
-  const strip = page.querySelector<HTMLButtonElement>("button")!;
-  if (count === 1) {
-    expect(strip.getAttribute("aria-label")).toBe("Needs you: Claude · Run a script in Travel?");
-    expect(strip.textContent).toContain("Run a script in Travel?");
-  } else expect(strip.getAttribute("aria-label")).toBe(`${count} need you`);
-  await act(async () => strip.click());
-  expect(onOpen).toHaveBeenCalledOnce();
-});
-
-it("draws nothing above Tasks while nothing waits", async () => {
-  const client = seeded({ livePanel: "one" });
-  const snapshot = client.getSnapshot();
-  const nothing = {
-    ...snapshot,
-    needsYou: snapshot.needsYou && { ...snapshot.needsYou, count: 0, entries: [] },
-  };
-  const quiet = {
-    subscribe: () => () => {},
-    getSnapshot: () => nothing,
-  } as unknown as typeof client;
-  const page = await render(<NeedsYouStrip client={quiet} onOpen={vi.fn()} />);
-  expect(page.textContent).toBe("");
-});
 
 it("keeps an unconfirmed Stop across observers until a Stop is confirmed", async () => {
   const client = seeded({ livePanel: "one" });
@@ -397,7 +256,7 @@ describe("a tab's agents, in its sheet on the phone", () => {
         tabId={tabId}
       />,
     );
-    expect(page.textContent).toContain("Claude · Needs you");
+    expect(page.textContent).toContain("Claude · Asking");
     await act(async () => buttonNamed(page, "Stop “\u2068Claude\u2069”")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "agent.session.stop", threadId }),

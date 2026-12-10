@@ -100,7 +100,7 @@ import { UsageNotice } from "./usage-notice.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
-import { SessionActivity, SessionTaskBar, useSessionTask } from "./agent-work.js";
+import { SessionTaskBar, SessionTrace, useSessionTask } from "./agent-work.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
@@ -453,11 +453,12 @@ const ThreadView = memo(function ThreadView({
   // another one, and nothing that finishes late lands in the wrong one.
   const composerKey = `${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`;
   // A connected agent's own task shows its direct activity and published pages.
-  const sessionView = useSessionTask(hostClient, thread.id);
-  const sessionTask = sessionView !== null;
+  const sessionTask = useSessionTask(hostClient, thread.id);
+  const sessionView = sessionTask?.view ?? null;
+  const agentsOwnTask = sessionView !== null;
   const publishedPages = useMemo(
-    () => (sessionTask ? entries.filter((entry) => entry.kind === "plugin") : []),
-    [entries, sessionTask],
+    () => (agentsOwnTask ? entries.filter((entry) => entry.kind === "plugin") : []),
+    [entries, agentsOwnTask],
   );
   useEffect(() => {
     setActivityView(null);
@@ -1512,6 +1513,7 @@ const ThreadView = memo(function ThreadView({
                 onPictureYield={setPictureYielded}
                 onUnfold={runPage.page === null ? null : unfoldRunPage}
                 pageOpen={pageHere && pageStands}
+                session={sessionView}
                 threadId={thread.id}
                 title={title}
                 titleRef={headerTitleRef}
@@ -1603,9 +1605,9 @@ const ThreadView = memo(function ThreadView({
                       !sessionView ? (
                         <EmptyThread voice={voiceThread} />
                       ) : null}
-                      {sessionView ? (
+                      {sessionTask ? (
                         <>
-                          <SessionActivity view={sessionView} />
+                          <SessionTrace read={sessionTask.read} view={sessionTask.view} />
                           {publishedPages.length > 0 ? (
                             <AgentTranscript
                               attachmentReader={hostClient}
@@ -2113,8 +2115,8 @@ function EmptyThread({ voice = false }: { readonly voice?: boolean }) {
       <h2 className="hero__title">{voice ? "Talk to Opensteer" : "What can I help you with?"}</h2>
       <p className="hero__subtitle">
         {voice
-          ? "Say what you need. It gets on with it, starts tasks for bigger work, and tells you when it needs you."
-          : "Describe the outcome you want. Your agent works in this task’s folder and checks in when it needs you."}
+          ? "Say what you need. It gets on with it, starts tasks for bigger work, and asks you when it needs an answer."
+          : "Describe the outcome you want. Your agent works in this task’s folder and asks you when it needs an answer."}
       </p>
     </div>
   );

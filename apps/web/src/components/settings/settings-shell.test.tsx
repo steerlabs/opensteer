@@ -16,9 +16,6 @@ import { describe, expect, it, vi } from "vitest";
 import { ShellContext, useShell } from "../app-shell.js";
 import { defaultSettingsSection, settingsSectionForPath } from "./copy.js";
 import { SettingsNotFound, SettingsSectionRoute, SettingsShell } from "./settings-shell.js";
-import { AccountPage } from "../account/account-page.js";
-import { DevicesListPage } from "../devices/devices-list-page.js";
-import { PageArea } from "../page-area.js";
 
 const noOp = () => undefined;
 
@@ -55,28 +52,57 @@ describe("Settings navigation", () => {
   });
 });
 
-describe("Device settings placement", () => {
-  it("leaves Devices out of Settings: it is a page of its own beside the sidebar", () => {
-    for (const placement of ["personal-remote", "self-hosted"] as const) {
-      const settings = renderSettings(placementFixtures()[placement], "/settings/general");
-      expect(settings).toContain("For your agents");
-      expect(settings).not.toContain('href="/settings/devices"');
-      expect(settings).not.toContain('href="/devices"');
-
-      const devices = renderSettings(placementFixtures()[placement], "/devices");
-      expect(devices).toContain(">Devices<");
-      expect(devices).toContain("settings-layout--page");
-      expect(devices).not.toContain("settings-navigation");
-      expect(devices).not.toContain("Your devices");
-    }
+describe("Settings over the workspace", () => {
+  it("is one dialog named by the open section, with a close button and no way Back", () => {
+    const html = renderSettings(placementFixtures().browser, "/settings/devices");
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('aria-modal="true"');
+    expect(html).toContain('aria-labelledby="settings-title"');
+    expect(html).toMatch(
+      /<h2 class="dialog__title visually-hidden" id="settings-title">Devices<\/h2>/u,
+    );
+    expect(html).toContain('aria-label="Close"');
+    expect(html).not.toContain(">Back<");
+    expect(html).not.toContain("topbar");
   });
 
+  it("lists every section in two groups, Devices among them, and keeps which Opensteer this is", () => {
+    for (const placement of ["personal-remote", "self-hosted"] as const) {
+      const settings = renderSettings(placementFixtures()[placement], "/settings/general");
+      const links = [
+        ...settings.matchAll(/class="settings-navigation__link[^"]*" href="([^"]+)"/gu),
+      ];
+      expect(links.map(([, href]) => href)).toEqual([
+        "/settings/setup",
+        "/settings/external-agents",
+        "/settings/messaging",
+        "/settings/devices",
+        "/settings/plugins",
+        "/settings/ai",
+        "/settings/sign-ins",
+        "/settings/account",
+        "/settings/general",
+      ]);
+      expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(2);
+      expect(settings).not.toContain("For your agents");
+      expect(settings).toContain("settings-navigation__connection-name");
+
+      const devices = renderSettings(placementFixtures()[placement], "/settings/devices");
+      expect(devices).toContain("Loading devices");
+      expect(devices).toContain(
+        'class="settings-navigation__link is-active" href="/settings/devices"',
+      );
+    }
+  });
+});
+
+describe("Device settings placement", () => {
   it("keeps no Remote access switch on Account, and where you're signed in on Devices", () => {
     const context = placementFixtures()["personal-remote"];
     const landing = renderSettings(context, "/settings/account");
     expect(landing).not.toContain("Remote access");
     expect(landing).not.toContain("Signed-in devices");
-    expect(renderSettings(context, "/devices")).toContain("Loading devices");
+    expect(renderSettings(context, "/settings/devices")).toContain("Loading devices");
     // The Cloud Computer is the Account's one page of its own.
     expect(landing.match(/href="\/settings\/account\/[^"]*"/gu) ?? []).toEqual([
       'href="/settings/account/cloud-computer"',
@@ -84,7 +110,7 @@ describe("Device settings placement", () => {
     // External agents have their own page and load only when it opens.
     expect(landing).not.toContain("external agents");
     expect(renderSettings(context, "/settings/external-agents")).toContain(
-      "Loading connected agents…",
+      "Loading external agents…",
     );
   });
 
@@ -126,8 +152,7 @@ describe("Settings identity honesty", () => {
         "/settings/general",
         "/settings/account",
         "/settings/ai-engines",
-        "/devices",
-        "/account",
+        "/settings/devices",
       ]) {
         const html = renderSettings(context, path);
         expect(html, `${placement}${path} keeps the placeholder out`).not.toContain(
@@ -139,7 +164,7 @@ describe("Settings identity honesty", () => {
 
   it("renders no person identity or destructive Account action for a machine owner", () => {
     const context = placementFixtures()["personal-this-computer"];
-    const html = ["/settings/general", "/devices", "/settings/account", "/account"]
+    const html = ["/settings/general", "/settings/devices", "/settings/account"]
       .map((path) => renderSettings(context, path))
       .join("\n");
 
@@ -200,15 +225,12 @@ function renderSettings(overrides: Partial<ShellContext>, path: string): string 
             </ShellContext>
           }
         >
-          <Route element={<PageArea />}>
-            <Route element={<DevicesListPage />} path="devices" />
-            <Route element={<AccountPage />} path="account" />
-          </Route>
           <Route element={<SettingsShell />} path="settings">
             <Route index element={<SettingsSectionRoute section="ai-engines" />} />
             <Route element={<SettingsSectionRoute section="ai-engines" />} path="ai-engines" />
             <Route element={<SettingsSectionRoute section="account" />} path="account/*" />
             <Route element={<SettingsSectionRoute section="general" />} path="general" />
+            <Route element={<SettingsSectionRoute section="devices" />} path="devices/*" />
             <Route
               element={<SettingsSectionRoute section="external-agents" />}
               path="external-agents"

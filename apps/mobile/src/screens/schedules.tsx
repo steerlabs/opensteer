@@ -34,8 +34,8 @@ export type SchedulesScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Automations: everything set to run on this Deployment on its own, from the
- * sidebar like Tabs, in the web's groups — what needs you, what comes up,
+ * Automations: everything set to run on this Deployment on its own, from
+ * Scheduled at the end of Tasks, in the web's groups — what waits on the person, what comes up,
  * what repeats, what waits for an event, what is paused, and Opensteer's own
  * upkeep. A row opens the automation; its thread is one tap from there.
  *

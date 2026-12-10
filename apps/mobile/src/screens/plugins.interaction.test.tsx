@@ -378,7 +378,7 @@ it("puts the plugins that need the person first, whatever order the Host lists t
     .sections.filter(({ key }) => key === "attention" || key === "installed")
     .map((section) => ({ title: section.title, names: section.rows.map(({ label }) => label) }));
   expect(groups).toEqual([
-    { title: "Needs you", names: needs },
+    { title: "Needs attention", names: needs },
     { title: "Installed", names: ready },
   ]);
 });

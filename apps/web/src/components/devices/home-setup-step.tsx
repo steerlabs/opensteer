@@ -235,7 +235,7 @@ export function HomeSetupStep({
       <SetupGroup title="On this Mac">
         <SwitchRow
           checked={notifications}
-          detail="Tell you when your agent needs you or finishes"
+          detail="Tell you when your agent asks something or finishes"
           disabled={saving}
           label="Notifications"
           onChange={setNotifications}

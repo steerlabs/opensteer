@@ -1,15 +1,5 @@
 import { useNavigation } from "@react-navigation/native";
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import type { HostInstance } from "react-native";
-import {
-  attentionBadge,
-  menuHint,
-  menuLabel,
-  useIsTopLevel,
-  useIsPresented,
-  useMenuAttention,
-} from "../navigation-header.js";
-import { useSidebarControl, useSidebarDocked } from "../sidebar/sidebar-context.js";
+import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
 import { ToolbarButton, toolbarRoom } from "./toolbar.js";
 
@@ -68,51 +58,20 @@ export function useNativeBarAway(away = true): void {
 }
 
 /**
- * The way out, one control standing for the leading control the native bar would have had:
- * the Menu where the page is top-level (opened from the sidebar), else Back alone, as every
- * screen opened from inside another leads with Back; the sidebar is one Back away. The
+ * The way out, one control standing for the leading control the native bar would have had: Back,
+ * as every screen opened from inside another leads with Back; the sidebar is one Back away. The
  * vertical bar holds it instead, unless the native bar is put away even there (`ownRow`).
  */
 export function ToolbarLeave(props: { readonly ownRow?: boolean }): ReactNode {
   const navigation = useNavigation();
   const verticalBar = useContext(PlaceBarContext).verticalBar;
-  const topLevel = useIsTopLevel();
   if (verticalBar && props.ownRow !== true) return null;
-  if (topLevel) return <ToolbarMenuButton />;
   return (
     <ToolbarButton
       accessibilityHint="Returns to the previous screen"
       label="Back"
       onPress={() => navigation.goBack()}
       symbol="chevron.left"
-    />
-  );
-}
-
-/** The Menu, only where a drawer sidebar can open from this screen. */
-function ToolbarMenuButton(): ReactNode {
-  const sidebar = useSidebarControl();
-  const docked = useSidebarDocked();
-  const presented = useIsPresented();
-  if (sidebar === null || docked || presented) return null;
-  return <ToolbarMenu sidebar={sidebar} />;
-}
-
-function ToolbarMenu({
-  sidebar,
-}: {
-  readonly sidebar: NonNullable<ReturnType<typeof useSidebarControl>>;
-}): ReactNode {
-  const attention = useMenuAttention();
-  const button = useRef<HostInstance>(null);
-  return (
-    <ToolbarButton
-      accessibilityHint={menuHint}
-      {...(attention === 0 ? {} : { badge: attentionBadge(attention) })}
-      label={menuLabel(attention)}
-      onPress={() => sidebar.open(button.current)}
-      ref={button}
-      symbol="line.3.horizontal"
     />
   );
 }

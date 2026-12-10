@@ -66,7 +66,7 @@ interface ShownRead extends HomeRead {
  * reach and never waits for one. Reads of a Home only add to it, each
  * published as it answers: this Mac's switches in the Home the window shows,
  * the tasks this Mac's own Home is running, shells on this Mac, and each
- * Home's Needs you. It informs the person; quitting and updating read activity
+ * Home's count of questions waiting for the person. It informs the person; quitting and updating read activity
  * for themselves.
  */
 export class DesktopMenuBarService {
@@ -171,7 +171,7 @@ export class DesktopMenuBarService {
   /**
    * The status item's glyph from what main already holds, without reading a
    * Home or anything that could wait: the person's Stop as it is now, the
-   * Needs you counts last heard, and reachability as last worked out.
+   * counts of questions waiting last heard, and reachability as last worked out.
    */
   icon(): MenuBarStatus["icon"] {
     return {

@@ -1,6 +1,6 @@
 /**
- * Where the menu bar opens the app: Home with Needs you showing (the shell's
- * `needsYouSearchParam`), or Settings.
+ * Where the menu bar opens the app: the first task asking the person something,
+ * at its question (the shell's `needsYouSearchParam`), or Settings.
  */
 export const appRoutes = { needsYou: "/?needs-you", settings: "/settings" } as const;
 

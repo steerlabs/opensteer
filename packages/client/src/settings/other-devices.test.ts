@@ -36,7 +36,7 @@ describe("otherDeviceLine", () => {
       issue: "Waiting for approval",
     });
     expect(otherDeviceLine(offline, true)).toEqual({
-      detail: "Needs you",
+      detail: "Asking",
       tone: "attention",
       opens: toTask,
     });

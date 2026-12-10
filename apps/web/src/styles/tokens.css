@@ -169,6 +169,8 @@
      tint and takes the plate's top light. */
   --edge-tint: inset 0 1px 0 rgb(var(--light) / 10%);
   --lift-float: 0 12px 32px -16px rgb(0 0 0 / 60%);
+  /* A whole place standing over the window (Settings): a longer, softer fall than a float's. */
+  --lift-dialog: 0 32px 80px -24px rgb(0 0 0 / 70%);
   /* The same lift for a shape only a filter can follow. */
   --lift-float-drop: drop-shadow(0 10px 12px rgb(0 0 0 / 34%));
   /* The colour a row's fill composites to over the page, for a badge's

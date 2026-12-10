@@ -27,7 +27,11 @@ export function PageTopbar({
     <header className={mobileOnly ? "topbar topbar--mobile-only" : "topbar"}>
       <SidebarRestoreButton />
       <button
-        aria-label={attention > 0 ? `Open navigation, ${attention} need you` : "Open navigation"}
+        aria-label={
+          attention > 0
+            ? `Open navigation, ${attention} waiting for your answer`
+            : "Open navigation"
+        }
         className="icon-btn topbar__navigation"
         onClick={onOpenNavigation}
         type="button"

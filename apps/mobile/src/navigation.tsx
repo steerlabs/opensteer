@@ -37,7 +37,6 @@ import { DevicePageScreen } from "./screens/device-page.js";
 import { ConversationActivityScreen } from "./screens/conversation-activity.js";
 import { DeploymentScreen } from "./screens/deployment.js";
 import { DeploymentsScreen, deploymentsOptions } from "./screens/deployments.js";
-import { NeedsYouScreen } from "./screens/needs-you.js";
 import { HomeScreen } from "./screens/home.js";
 import { NotificationsIntroScreen } from "./screens/notifications-intro.js";
 import { SetupAiScreen, type SetupAiParams } from "./screens/setup-ai.js";
@@ -75,6 +74,7 @@ import { RequestSheetScreen } from "./thread/request-sheet.js";
 import { FileViewerScreen, type FileViewerParams } from "./thread/file-viewer.js";
 import { NewThreadScreen, ThreadSettingsScreen } from "./screens/thread-settings.js";
 import { RunningNowScreen } from "./screens/running-now.js";
+import { AgentsScreen } from "./screens/agents.js";
 import { SubagentScreen } from "./screens/subagent.js";
 import { ThreadStepScreen } from "./screens/thread-step.js";
 import { MessageHistoryScreen } from "./screens/message-history.js";
@@ -97,7 +97,11 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * tap arrive at the same screen by the same path. The header uses the platform
  * face and stays native chrome.
  *
- * Home keeps its unsent draft mounted beneath the screens above it.
+ * A Home's stack has two roots, which the tab dock switches between: Tasks
+ * (`Home`, always at the bottom, keeping its unsent draft mounted beneath every
+ * screen above it) and Tabs over it. They fade into each other and lead their
+ * bars with the Menu (`top-level.ts`). Everything else is drilled into from
+ * them, slides in, and has the native Back and its swipe.
  *
  * The drawer is the stack's own `layout` (`SidebarShell`): one navigator, one
  * history, with the drawer or docked column around it.
@@ -236,31 +240,29 @@ const RootStack = createNativeStackNavigator({
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
-    // Home: the new-task composer, holding its one unsent draft.
-    // The root every top-level screen of a Deployment stands on. Its bar shows no title (its
-    // question says what it is); "Home" is what Back and a screen reader name it.
-    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
+    // Tasks: the open tasks over the new-task composer, holding its one unsent draft. The root
+    // every other screen of a Deployment stands on. Its bar shows no title (the list or its
+    // question says what it is); "Tasks" is what Back and a screen reader name it.
+    Home: { screen: HomeScreen, options: { headerTitle: "", title: "Tasks" } },
     // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
     // and Sign out. Opened from the sidebar footer.
     Deployment: { screen: DeploymentScreen, options: { title: "Account" } },
-    // Everything waiting on the person, from the sidebar's pill or Home's card.
-    NeedsYou: { screen: NeedsYouScreen, options: { headerLargeTitle: true, title: "Needs you" } },
-    // Every task in Done, newest Done first, from the last line of the drawer's Tasks.
+    // Every task in Done, newest Done first, from the end of Tasks or the drawer's.
     DoneTasks: { screen: DoneTasksScreen, options: { headerLargeTitle: true, title: "Done" } },
     // The tasks just moved to Done for the reader, from "+N" on that line.
     QuietlyMoved: {
       screen: QuietlyMovedScreen,
       options: sheet("QuietlyMoved", "Moved to Done for you"),
     },
-    // Every tab this person may see, from the sidebar. A tab opened from here
-    // is shown alone.
-    // The tab switcher opens at its foot, where the newest tabs are, so its title stays compact.
+    // Tabs: every tab this person may see, the Home's other root, from the dock or the sidebar.
+    // A tab opened from here is shown alone, over it. The grid opens at its foot, where the
+    // newest tabs are, so its title stays compact.
     Tabs: { screen: TabsScreen, options: { title: "Tabs" } },
-    // The person's published apps, a page of the Home's like the settings beside it,
-    // with their compact title.
+    // The person's published apps, from All apps in New tab or the settings beside it, with
+    // their compact title.
     Apps: { screen: AppsScreen, options: { title: "Apps" } },
-    // Everything set to run on its own, a page of the Home's, or one
-    // conversation's automations, from its menu.
+    // Everything set to run on its own, from Scheduled at the end of Tasks or the Home's own
+    // page, or one conversation's automations, from its menu.
     Schedules: {
       screen: SchedulesScreen,
       options: ({ route }) => ({
@@ -273,20 +275,28 @@ const RootStack = createNativeStackNavigator({
     // One schedule, from Automations. Its name is the large title, set once
     // it loads.
     Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
-    // A task just started from Home is top-level, so it fades in where New
-    // task was, the composer where it was.
-    Thread: { screen: ThreadScreen, options: { title: "Thread" } },
+    // A task, over Tasks (or whatever opened it): Back returns there. One just sent from
+    // Tasks fades in where the composer was, its words settled where they were sent.
+    Thread: {
+      screen: ThreadScreen,
+      options: ({ route }) => ({
+        title: "Thread",
+        ...(isRecord(route.params) && route.params["started"] === true
+          ? { animation: "fade" as const, animationDuration: 220 }
+          : {}),
+      }),
+    },
     // A subagent's own read-only conversation, pushed over the one that started
     // it; its own header names it, and Back returns to the parent.
     Subagent: { screen: SubagentScreen, options: { title: "Subagent" } },
     // A task before it exists: the first message makes it, then the task's
     // own screen replaces this one.
     // Every task on the Deployment, narrowed by the search field in its bar,
-    // from the sidebar's magnifying glass.
+    // from Search in the bar of Tasks or the sidebar's.
     TaskSearch: { screen: TaskSearchScreen, options: { title: "Search" } },
-    // Exactly one tab of any kind, by its tabId, from Tabs, the sidebar or a
-    // conversation. The native Back (and swipe, and Android's back) returns,
-    // and leaving stops nothing.
+    // Exactly one tab of any kind, by its tabId, from Tabs or a conversation;
+    // from anywhere else it lands over Tabs. The native Back (and swipe, and
+    // Android's back) returns, and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
     // The one tab grid, from the Tabs button in a tab's bar, with that tab
@@ -388,6 +398,13 @@ const RootStack = createNativeStackNavigator({
     RunningNow: {
       screen: RunningNowScreen,
       options: sheet("RunningNow", "Running now"),
+    },
+    // Every agent the person connected, from the drawer: one list that opens part-way and grows.
+    // A row closes it and opens that agent's work in the Thread screen a task opens in; its
+    // bar is the sheet's own navigation bar (`withSheetChrome`), as the model picker's is.
+    Agents: {
+      screen: withSheetChrome(AgentsScreen),
+      options: sheet("Agents", "External agents"),
     },
     SettingsSetup: { screen: SettingsSetupScreen, options: { title: "Set up Opensteer" } },
     SettingsAiSharing: { screen: SettingsAiSharingScreen, options: { title: "AI sharing" } },
@@ -566,9 +583,12 @@ type OpensteerRootParamList = {
      */
     readonly messageId?: string | undefined;
     readonly requestId?: string;
+    /** Just sent from Tasks: it fades in over the composer rather than sliding. */
+    readonly started?: boolean;
     readonly threadId: string;
   };
   readonly RunningNow: { readonly deploymentId: string; readonly threadId: string };
+  readonly Agents: { readonly deploymentId: string };
   readonly MessageHistory: {
     readonly deploymentId: string;
     readonly messageId: string;

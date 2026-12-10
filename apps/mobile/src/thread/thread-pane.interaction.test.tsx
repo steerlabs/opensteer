@@ -6117,6 +6117,9 @@ it("hands a new task to its transcript, with the page Ask started it from, witho
       />,
     ),
   );
+  // At rest the bar is one line, the page counted on its `+`; open, the page is on the message.
+  expect(text(container)).not.toContain("Research page");
+  await act(async () => container.querySelector<HTMLTextAreaElement>("textarea")!.focus());
   expect(text(container)).toContain("Research page");
   const flashes: string[] = [];
   const observer = new MutationObserver((records) => {
@@ -6523,6 +6526,7 @@ describe("a new task Ask started", () => {
         included(),
       ]),
     );
+    await act(async () => first.container.querySelector<HTMLTextAreaElement>("textarea")!.focus());
     await type(first.container, "Message", "Compare these");
     await act(async () => first.drafts.flush());
     expect(text(first.container)).toContain("Research page");
@@ -6530,6 +6534,7 @@ describe("a new task Ask started", () => {
 
     const again = await open(files);
     expect(field(again.container)).toBe("Compare these");
+    await act(async () => again.container.querySelector<HTMLTextAreaElement>("textarea")!.focus());
     expect(text(again.container)).toContain("Research page");
     await press(again.container, "Remove Research page");
     await act(async () => again.root.render(<div />));
@@ -7200,7 +7205,7 @@ it("hides the composer and shows the ended notice on the phone when the task's c
     ],
     [
       "agent",
-      "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.",
+      "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.",
     ],
   ] as const) {
     const snap = snapshotFor({ entries: [], run: null, threadId: workId });

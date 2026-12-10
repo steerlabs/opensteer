@@ -22,9 +22,9 @@ import { PluginConnectDialog } from "./plugin-connect.js";
 import { PluginFormFields } from "./plugin-form-fields.js";
 
 /**
- * The card for `plugin.account`, `plugin.approval` and `plugin.input`, the
- * same in a task and in Needs you. Answers go through the ordinary Request
- * reply; an account is answered by linking one.
+ * The card for `plugin.account`, `plugin.approval` and `plugin.input`, under
+ * the task that asked. Answers go through the ordinary Request reply; an
+ * account is answered by linking one.
  */
 export function ThreadPluginAction({
   disabled,

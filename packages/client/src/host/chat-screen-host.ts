@@ -41,10 +41,14 @@ export const chatScreenReads = [
 export const chatScreenHooks = {
   useConnectedAgents:
     "Sends and reads only what these lists hold: its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
+  useConnectReach:
+    "Says where agents reach this Home for Connect an agent: it hands the client only to usePersonalRemoteAccess; sends nothing of its own.",
+  useConnectAgentFlow:
+    "The phone's Connect an agent: reads the lists above and makes a token or expects a sign-in (createAccessToken, expectAgentConnection), as the Connected agents screen did before it was shared with the Agents list.",
+  useConnectedAgentRoster:
+    "Reads the connections and each agent's latest session's steps (threads.activity), again when the Home publishes that task, for the list of agents; sends nothing.",
   useConnectedAgentLive:
     "Reads what a connected agent's task is doing now (connections.activity) for Watch; sends nothing.",
-  useConnectedAgentActivity:
-    "Reads what a connected agent did and asked (connections.activity) for Recent activity, again when its live task changes; sends nothing.",
   useLiveTasks:
     "Reads the tasks' live state the Home pushes for every task (the snapshot's task directory), so a chat's Stop ends when its Run does; sends nothing.",
   useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",
