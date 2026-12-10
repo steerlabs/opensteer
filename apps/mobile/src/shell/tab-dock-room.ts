@@ -49,7 +49,7 @@ export function useTabDockReserve(active: boolean) {
   const away = useSharedValue(0);
   const reserved = room?.reserved ?? away;
   const reserve = active && room !== null ? room.reserve : 0;
-  return useAnimatedStyle(() => ({ marginEnd: reserve * reserved.value }), [reserve]);
+  return useAnimatedStyle(() => ({ marginEnd: reserve * reserved.value }));
 }
 
 /**

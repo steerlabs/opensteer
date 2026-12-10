@@ -255,7 +255,7 @@ async function tasks(
         <TabDockLayer
           covered={false}
           current="Home"
-          onSelect={() => undefined}
+          onSelect={() => true}
           placement={placement}
         >
           <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>

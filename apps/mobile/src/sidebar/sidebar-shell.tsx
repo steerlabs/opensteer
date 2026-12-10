@@ -447,12 +447,14 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       const home = latest.current.routes[0];
       const deployment =
         home !== undefined && isRecord(home.params) ? home.params["deploymentId"] : undefined;
-      if (typeof deployment !== "string") return;
+      if (typeof deployment !== "string") return false;
       const action = openTopLevel(latest.current, {
         name: to,
         params: { deploymentId: deployment },
       });
-      if (action !== null) props.navigation.dispatch(action);
+      if (action === null) return false;
+      props.navigation.dispatch(action);
+      return true;
     },
     [props.navigation],
   );
