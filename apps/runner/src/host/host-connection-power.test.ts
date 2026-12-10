@@ -16,9 +16,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
-import { ReconnectingHostConnection } from "./host-connection.js";
+import { CausallyOrderedRunnerSink, ReconnectingHostConnection } from "./host-connection.js";
 
 const tempRoots: string[] = [];
 
@@ -333,6 +333,37 @@ describe("ReconnectingHostConnection planned stop notification", () => {
       expect(performance.now() - started).toBeLessThan(5_000);
       expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(1);
     } finally {
+      abort.abort();
+      await running;
+      await host.close();
+    }
+  });
+  it("goes on stopping when the notice itself cannot be sent", async () => {
+    const host = await startMockPowerHost(false, true);
+    const { connection, connected } = await createPowerConnection({
+      device: { form: "server", platform: "linux" },
+      hostUrl: host.url,
+      platform: "linux",
+    });
+    const send = CausallyOrderedRunnerSink.prototype.send;
+    const stalled = vi
+      .spyOn(CausallyOrderedRunnerSink.prototype, "send")
+      .mockImplementation(function (this: CausallyOrderedRunnerSink, message, options) {
+        // Stuck behind queued data that never drains.
+        return message.type === "runner.stopping"
+          ? new Promise<void>(() => undefined)
+          : send.call(this, message, options);
+      });
+    const ready = connected();
+    const abort = new AbortController();
+    const running = connection.run(abort.signal);
+    try {
+      await ready;
+      const started = performance.now();
+      await connection.notifyStopping();
+      expect(performance.now() - started).toBeLessThan(5_000);
+    } finally {
+      stalled.mockRestore();
       abort.abort();
       await running;
       await host.close();

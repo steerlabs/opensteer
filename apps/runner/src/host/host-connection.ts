@@ -738,10 +738,12 @@ export class ReconnectingHostConnection {
       this.#stoppingWaiters.set(requestId, resolve);
     });
     try {
-      await active.sink.send({ requestId, type: "runner.stopping" });
-      await withTimeout(recorded, stoppingRecordTimeoutMs, {
-        timeoutError: () => new Error("The Home did not record the planned stop"),
-      });
+      // A send stalled behind queued data counts against the same deadline.
+      await withTimeout(
+        active.sink.send({ requestId, type: "runner.stopping" }).then(() => recorded),
+        stoppingRecordTimeoutMs,
+        { timeoutError: () => new Error("The Home did not record the planned stop") },
+      );
     } catch {
       // The stop goes ahead: a Run it loses still resumes, counted as a crash.
     } finally {

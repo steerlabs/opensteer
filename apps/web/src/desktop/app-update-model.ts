@@ -194,15 +194,23 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
 }
 
 /**
- * The update the last restart left uninstalled, while it is on offer again and
- * not yet downloaded; once it is, the next step is the usual restart.
+ * The update the last restart left uninstalled. It shows from launch, before
+ * (or without) a successful check, until it is downloaded again, the download
+ * fails, or a newer release replaces it.
  */
 export function notAppliedUpdate(state: DesktopUpdateState): string | null {
-  return state.notAppliedVersion &&
-    state.status === "available" &&
-    state.availableVersion === state.notAppliedVersion
-    ? state.notAppliedVersion
-    : null;
+  const missed = state.notAppliedVersion;
+  if (!missed || (state.availableVersion && state.availableVersion !== missed)) return null;
+  switch (state.status) {
+    case "idle":
+    case "checking":
+    case "available":
+      return missed;
+    case "error":
+      return state.failed === "check" ? missed : null;
+    default:
+      return null;
+  }
 }
 
 export function desktopUpdateMessage(state: DesktopUpdateState): string {

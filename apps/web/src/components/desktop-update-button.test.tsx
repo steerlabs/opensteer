@@ -133,6 +133,15 @@ it("offers stage, progress, install, and settings actions through the unified up
   expect(container.textContent).toContain("Update 0.1.397 didn't install. Try again.");
   await act(async () => button().click());
   expect(bridge.update).toHaveBeenLastCalledWith("stage");
+  // It says so from launch, before any check and when an offline check fails.
+  show({ status: "idle", availableVersion: null, notAppliedVersion: "0.1.397" });
+  expect(button().getAttribute("aria-label")).toBe(
+    "Update 0.1.397 didn't install. Click to retry.",
+  );
+  show({ status: "error", failed: "check", availableVersion: null, notAppliedVersion: "0.1.397" });
+  expect(button().getAttribute("aria-label")).toBe(
+    "Update 0.1.397 didn't install. Click to retry.",
+  );
   // Downloaded again, the next step is the usual restart.
   show({ status: "downloaded", notAppliedVersion: "0.1.397" });
   expect(button().getAttribute("aria-label")).toBe("Restart to update 0.1.397");
