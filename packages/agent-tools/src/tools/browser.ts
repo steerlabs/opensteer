@@ -7,14 +7,13 @@ import { StandardCdpModeSchema } from "@opensteer/protocol/standard-cdp";
 import { ComputerUseOutputSchema } from "./computer-outputs.js";
 import { directInput, directOutput } from "./tabs.js";
 
-import { OperationKeySchema, BrowserAccessSuggestionInputSchema } from "./inputs.js";
+import { OperationKeySchema } from "./inputs.js";
 import {
   BrowserProfileListOutputSchema,
   CopyChromeCookiesOutputSchema,
   UseSavedLoginOutputSchema,
   UseCardOutputSchema,
   SessionPersonOutputSchema,
-  RequestCreationOutputSchema,
 } from "./outputs.js";
 export const browser_profile_list = defineAgentTool({
   name: "browser_profile_list",
@@ -101,23 +100,6 @@ export const saved_login_request = defineAgentTool({
   callers: ["run", "connection"] as const,
 });
 
-export const browser_profile_request = defineAgentTool({
-  name: "browser_profile_request",
-  opensRequest: true,
-  title: "Request a browser profile",
-  description:
-    "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. An available profile just opens. Signed-out work does not need a new profile: a profile browses signed-out sites with an aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles; when fulfilled, open the profile the result names.",
-  input: z
-    .strictObject({
-      reason: z.string().trim().min(1).max(500),
-      suggestion: BrowserAccessSuggestionInputSchema,
-    })
-    .safeExtend({ operationKey: OperationKeySchema.optional() }),
-  output: RequestCreationOutputSchema,
-  access: "write",
-  callers: ["run", "program"] as const,
-});
-
 /** Where a connected agent's browser work happens: a tab it can see, or a profile shared with it. */
 const browserPlace = {
   tabId: TabIdSchema.optional(),
@@ -167,7 +149,6 @@ export const browserTools = [
   browser_use,
   browser_connect,
   browser_profile_list,
-  browser_profile_request,
   saved_login_request,
   chrome_cookies_request,
   card_request,

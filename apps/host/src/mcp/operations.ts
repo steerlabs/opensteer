@@ -42,7 +42,7 @@ export function callerListScope(caller: AgentCaller): AgentThreadListScope {
     : { kind: "personal" };
 }
 const actions = {
-  computer_access_request: "device.access.request",
+  access_request: "device.access.request",
   opensteer_task_delegate: "thread.delegate",
   opensteer_task_send: "thread.message",
   send_to_person: "person.message",

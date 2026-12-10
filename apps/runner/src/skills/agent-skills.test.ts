@@ -53,14 +53,14 @@ describe("Runner Agent Skills", () => {
     const references = files.flatMap((text) =>
       [
         ...text.matchAll(
-          /`((?:browser|opensteer|tab|app|person|computer|integration|plugin|saved|chrome|card)_[a-z_]+|(?:send|show)_to_person|ask_person)`/gu,
+          /`((?:access|browser|opensteer|tab|app|person|computer|integration|plugin|saved|chrome|card)_[a-z_]+|(?:send|show)_to_person|ask_person)`/gu,
         ),
       ].map((match) => match[1]!),
     );
     expect(references).toEqual(
       expect.arrayContaining([
         "browser_profile_list",
-        "browser_profile_request",
+        "access_request",
         "tab_open",
         "opensteer_plugin_list",
         "opensteer_plugin_publish",
@@ -172,7 +172,7 @@ describe("Runner Agent Skills", () => {
     expect(skill).toContain("the common refusals are:");
     expect(skill).not.toContain("and the only ones");
     expect(skill).not.toContain("is the alias you used");
-    expect(skill).toContain("If `computer_access_request` is listed for this Run");
+    expect(skill).toContain("If `access_request` is listed for this Run");
     expect(skill).toContain(
       "Otherwise return the exact Mac alias and access needed to the delegating task.",
     );

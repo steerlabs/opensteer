@@ -27,7 +27,7 @@ it.each(["device-access-off", "device-offline"] as const)(
     expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
     expect(result.content[0]!.text).toContain("apps");
     expect(result.content[0]!.text).toMatch(
-      reason === "device-access-off" ? /computer_access_request/u : /do not request access/iu,
+      reason === "device-access-off" ? /\baccess_request\b/u : /do not request access/iu,
     );
     expect(
       agentToolFailure(

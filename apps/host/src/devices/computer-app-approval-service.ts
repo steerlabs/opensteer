@@ -69,7 +69,7 @@ import {
 } from "../computer-use/computer-use-service.js";
 import { computerToolRefs, unknownComputerUseMac, unknownPhone } from "./computer-use-discovery.js";
 
-/** What the approval surfaces and `app_access_request` need of sessions. */
+/** What the approval surfaces and `access_request` need of sessions. */
 export type ComputerUseApprovalGateway = DeviceComputerUseGateway;
 
 /** An app or a phone a removal took back, which any session holding it must stop using. */

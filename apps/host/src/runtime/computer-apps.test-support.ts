@@ -695,9 +695,12 @@ export async function grantAccess(
     readonly integration: string;
   },
 ) {
-  const held = gateway.call("app_access_request", {
-    access: input.access,
-    dataApp: input.integration.replace(/^(?:apple|iphone)-/u, ""),
+  const held = gateway.call("access_request", {
+    ask: {
+      kind: "data-app",
+      access: input.access,
+      dataApp: input.integration.replace(/^(?:apple|iphone)-/u, ""),
+    },
     reason: `Use ${input.integration}`,
   });
   const request = await vi.waitFor(

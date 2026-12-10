@@ -3341,7 +3341,7 @@ async function createRequestInTransaction(
     )
       throw new OpensteerError({
         code: "bad_request",
-        message: "Use computer_access_request for device access.",
+        message: "Use access_request for device access.",
       });
     const payload = input.payload;
     const deviceId = payload.machineId;

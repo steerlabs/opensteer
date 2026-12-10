@@ -6,6 +6,7 @@ import {
   withoutUnofferedGuidance,
   withoutUnofferedTools,
 } from "./results.js";
+import { accessRequestCall } from "./tools/access.js";
 
 const connection = { tools: new Set(["computer_list"]) };
 
@@ -35,7 +36,7 @@ describe("connection tool refusals", () => {
         code: "forbidden",
         reason: "target-unavailable",
         message: "That private target exists.",
-        next: "Use computer_access_request.",
+        next: "Use access_request.",
       },
       connection,
     );
@@ -49,8 +50,8 @@ describe("connection tool refusals", () => {
       computerId: "device",
       capability: "apps" as const,
     };
-    expect(normalizeToolError(blocked).next).toContain("computer_access_request");
-    expect(normalizeToolError(blocked, connection).next).not.toContain("computer_access_request");
+    expect(normalizeToolError(blocked).next).toContain("access_request");
+    expect(normalizeToolError(blocked, connection).next).not.toContain("access_request");
     expect(
       normalizeToolError({ ...blocked, next: "Use computer_list." }, connection).next,
     ).toContain("computer_list");
@@ -64,7 +65,7 @@ it("normalizes both MCP channels to one ToolError and discards internal control 
   const result = agentToolFailureResult({
     code: "forbidden",
     message: "Access denied",
-    next: "Use computer_access_request with computerId=rnr_example.",
+    next: "Use access_request with computerId=rnr_example.",
     computerId: "rnr_example",
     capability: "apps",
     reason: "internal-reason",
@@ -74,7 +75,7 @@ it("normalizes both MCP channels to one ToolError and discards internal control 
     error: {
       code: "access_denied",
       message: "Access denied",
-      next: "Use computer_access_request with computerId=rnr_example.",
+      next: "Use access_request with computerId=rnr_example.",
     },
   };
   expect(result).toEqual({
@@ -116,7 +117,7 @@ describe("text Opensteer wrote for its own agents, as a connection reads it", ()
         {
           code: "bad_request",
           message: "Supply the one plugin namespace from plugin_search.",
-          next: "Call app_access_request first.",
+          next: "Call access_request first.",
         },
         { tools: offered },
       ),
@@ -131,7 +132,7 @@ describe("text Opensteer wrote for its own agents, as a connection reads it", ()
     const blocked = {
       code: "access_required",
       message: "Phone needs access for this task.",
-      next: 'Request access with app_access_request {computerId:"dev_1", access:"read-write"}; the owner can approve from any Opensteer app.',
+      next: `Request access with ${accessRequestCall({ kind: "phone", computerId: "dev_1", access: "read-write" })}; the owner can approve from any Opensteer app.`,
     };
     const value = { code: "x", message: "Use tab_list.", next: "Then computer_apps." };
     const shown = withoutUnofferedGuidance(
@@ -149,7 +150,7 @@ describe("text Opensteer wrote for its own agents, as a connection reads it", ()
       },
       offered,
     );
-    expect(JSON.stringify(shown)).not.toMatch(/app_access_request|plugin_search/u);
+    expect(JSON.stringify(shown)).not.toMatch(/access_request|plugin_search/u);
     expect(shown.items[0]!.blocked).toEqual({
       code: "access_required",
       message: "Phone needs access for this task.",

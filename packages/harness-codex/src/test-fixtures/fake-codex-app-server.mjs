@@ -3997,9 +3997,9 @@ await cdp("DOM.setFileInputFiles", { files: ["/etc/hosts"], objectId: found.resu
   // saves the profile's state while in use.
   if (profileId) {
     report.accessAlreadyAvailable = await tools
-      .call("browser_profile_request", {
+      .call("access_request", {
+        ask: { kind: "browser-profile", profileId },
         reason: "List the mattress",
-        suggestion: { kind: "existing", profileId },
       })
       .then(
         (result) => ({ result }),
@@ -4150,11 +4150,11 @@ async function browserProfilesTurn(input) {
       });
     if (plan.request) {
       const input = {
+        ask: plan.request.ask ?? { kind: "browser-profile", name: "brex-ops" },
         reason: "Create an isolated profile for the fixture account",
-        suggestion: plan.request.suggestion ?? { kind: "new", suggestedName: "brex-ops" },
       };
-      report.request = await call("browser_profile_request", input, 9001);
-      if (plan.request.replay) report.replayed = await call("browser_profile_request", input, 9001);
+      report.request = await call("access_request", input, 9001);
+      if (plan.request.replay) report.replayed = await call("access_request", input, 9001);
       if (report.request.status === "pending") return report;
     }
     let tabId = plan.tabId;

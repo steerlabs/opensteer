@@ -69,7 +69,7 @@ type Located = PluginHostProvider & {
   readonly installationName: string;
   readonly serverId: string;
   readonly connectionId: string | null;
-  /** A data app's name for app_access_request, or a server's name. */
+  /** A data app's name for access_request, or a server's name. */
   readonly requestName: string;
   /** The app's own title, without its device. */
   readonly title: string;

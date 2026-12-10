@@ -2665,6 +2665,23 @@ function computerStepNamesPlace(tool: ToolEntry): boolean {
 type HomeStep = (tool: ToolEntry, step: ToolStep) => ToolPresentation;
 type StepWords = readonly [active: string, done: string];
 
+/** What `access_request` asked for, by its ask's kind. */
+const accessAsks = new Map<string, readonly [StepWords, ActivityIcon]>([
+  ["computer", [["Asking for computer access", "Asked for computer access"], "laptop"]],
+  [
+    "full_disk_access",
+    [["Asking for full access to a Mac", "Asked for full access to a Mac"], "laptop"],
+  ],
+  ["app", [["Asking for an app", "Asked for an app"], "laptop"]],
+  ["phone", [["Asking for a phone", "Asked for a phone"], "laptop"]],
+  ["data-app", [["Asking for an app's data", "Asked for an app's data"], "puzzle"]],
+  [
+    "plugin-account",
+    [["Requesting a connected account", "Requested a connected account"], "puzzle"],
+  ],
+  ["browser-profile", [["Asking for a browser profile", "Asked for a browser profile"], "browser"]],
+]);
+
 /** A step that reads the same whatever it was given. */
 function said([activeLabel, label]: StepWords, icon: ActivityIcon): HomeStep {
   return () => present({ activeLabel, hint: "", icon, kind: "tool", label });
@@ -2841,6 +2858,23 @@ const homeSteps = new Map<string, HomeStep>([
   [
     "plugin_account_request",
     said(["Requesting a connected account", "Requested a connected account"], "puzzle"),
+  ],
+  [
+    "access_request",
+    (_tool, step) => {
+      const [[activeLabel, label], icon] = accessAsks.get(step.action ?? "") ?? [
+        ["Asking for access", "Asked for access"] as StepWords,
+        "laptop" as ActivityIcon,
+      ];
+      return present({
+        activeLabel,
+        hint: step.subject ?? "",
+        hintKind: "prose",
+        icon,
+        kind: "tool",
+        label,
+      });
+    },
   ],
   ["computer_list", said(["Looking up computers", "Looked up computers"], "laptop")],
   [

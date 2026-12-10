@@ -625,7 +625,7 @@ integration.sequential("iPhone integrations Host contract", () => {
     expect(JSON.stringify(off.raw)).toContain(
       "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
     );
-    expect(JSON.stringify(off.raw)).not.toContain("computer_access_request");
+    expect(JSON.stringify(off.raw)).not.toContain("access_request");
     // Discover says the same reason, word for word, on the app, its tools and a tool by id.
     const refusal = (off.raw.structuredContent as { error: unknown }).error;
     expect(await discoverReasons(agent, world.macPath("list_events"))).toEqual(
@@ -1801,7 +1801,7 @@ integration.sequential("iPhone integrations Host contract", () => {
         error: {
           code: "access_denied",
           message: "Calendar on Test iPhone allows reading only.",
-          next: `To create_event, call app_access_request with dataApp "calendar", computerId "${phone.runnerId}" and access "read-write"; do not retry this call until it is fulfilled.`,
+          next: `To create_event, call access_request {"ask":{"kind":"data-app","dataApp":"calendar","computerId":"${phone.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
         },
       },
     });
@@ -2244,9 +2244,8 @@ async function grant(
   connectionId: string,
   access: IntegrationAccess,
 ) {
-  const held = gateway.call("app_access_request", {
-    access,
-    dataApp: "calendar",
+  const held = gateway.call("access_request", {
+    ask: { kind: "data-app", access, dataApp: "calendar" },
     reason: "Use phone Calendar",
   });
   const pending = () =>

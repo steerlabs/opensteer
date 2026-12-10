@@ -51,7 +51,7 @@ export class DeviceAccessRefusal extends OpensteerError {
                 ? `Agents can't use ${machineName ?? "this device"}. Do not request access.`
                 : capability === "agents"
                   ? "Agents access is off. The person can turn it on in Opensteer."
-                  : `${capability} is off. Use computer_access_request if needed.`,
+                  : `${capability} is off. Use access_request if needed.`,
       details: {
         machineId,
         ...(capability === "agents" ? {} : { capability }),

@@ -1,12 +1,12 @@
 # Computer access and refusals
 
-`computer_list` includes access-off devices without granting SSH. For an online disabled switch or `device-access-off`, call `computer_access_request` (`computerId`, `access`: `browser`|`apps`|`files`, `reason`). Never request for `device-offline` or re-ask after Not now in this task. Fulfillment resumes in a new Run with rebuilt routes.
+`computer_list` includes access-off devices without granting SSH. For an online disabled switch or `device-access-off`, call `access_request` (`ask: { kind: "computer", computerId, access }` with `access`: `browser`|`apps`|`files`, and a `reason`). Never request for `device-offline` or re-ask after Not now in this task. Fulfillment resumes in a new Run with rebuilt routes.
 
 ## macOS Full Disk Access
 
 The note reports per Mac whether macOS Full Disk Access is on for that computer's Runner process (required for separately authorized commands to read protected files; grants nothing by itself). When off, protected reads fail with `Operation not permitted` — retrying with `sudo`, alternate paths, or copies will not fix it.
 
-If `computer_access_request` is listed for this Run, call it with `access: "full_disk_access"`, the Mac's `computerId`, and a one-sentence reason. Otherwise return the exact Mac alias and access needed to the delegating task. Wait for the result; if declined, carry on without those folders without re-asking. Once on, rerun in a new session.
+If `access_request` is listed for this Run, call it with `ask: { kind: "computer", computerId, access: "full_disk_access" }` for that Mac and a one-sentence reason. Otherwise return the exact Mac alias and access needed to the delegating task. Wait for the result; if declined, carry on without those folders without re-asking. Once on, rerun in a new session.
 
 ## Refusals are settings
 

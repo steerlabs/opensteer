@@ -176,9 +176,7 @@ describe("RunnerRuntime", () => {
         request.on("end", () => {
           response.writeHead(200, {
             "content-type": "application/json",
-            ...(body.includes("plugin_account_request")
-              ? { "x-opensteer-request-pending": "1" }
-              : {}),
+            ...(body.includes("access_request") ? { "x-opensteer-request-pending": "1" } : {}),
           });
           response.end('{"jsonrpc":"2.0","id":1,"result":{"content":[]}}');
         });
@@ -220,7 +218,7 @@ describe("RunnerRuntime", () => {
               authorization: `Bearer ${context.agentTools.token}`,
               "content-type": "application/json",
             },
-            body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plugin_account_request"}}',
+            body: '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"access_request"}}',
           })
         ).arrayBuffer();
         const initialSteer = await runtime.handleCommand(

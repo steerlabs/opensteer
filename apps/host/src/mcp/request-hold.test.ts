@@ -86,7 +86,7 @@ describe("Request hold", () => {
         reason: "Read project",
       },
     } as Request;
-    await expect(f.hold.wait({ ...f.input, tool: "computer_access_request" })).rejects.toThrow();
+    await expect(f.hold.wait({ ...f.input, tool: "access_request" })).rejects.toThrow();
     expect(f.stopHeldRun).toHaveBeenCalledWith(f.input.caller.claims, "device-access");
     expect(f.markToolDelivered).not.toHaveBeenCalled();
   });

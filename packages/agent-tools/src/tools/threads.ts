@@ -13,6 +13,7 @@ import {
   RunIdSchema,
   ModelSelectionSchema,
   ProviderSessionIdSchema,
+  ThreadAccessModeSchema,
   ThreadFolderSchema,
   ThreadIdSchema,
   ThreadTitleSchema,
@@ -153,6 +154,9 @@ export const opensteer_task_delegate = defineAgentTool({
       taskId: ThreadIdSchema.optional().describe(
         "Finished task to continue; omit new-task selectors.",
       ),
+      accessMode: ThreadAccessModeSchema.optional().describe(
+        "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+      ),
       topLevel: z
         .boolean()
         .optional()
@@ -165,6 +169,13 @@ export const opensteer_task_delegate = defineAgentTool({
         context.addIssue({
           code: "custom",
           message: "An existing task keeps its execution selection and folder",
+        });
+      }
+      if (input.taskId && input.accessMode) {
+        context.addIssue({
+          code: "custom",
+          message: "An existing task keeps its access mode",
+          path: ["accessMode"],
         });
       }
     })

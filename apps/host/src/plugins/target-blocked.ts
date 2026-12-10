@@ -1,5 +1,6 @@
 import type { EngineAccountMetadata } from "./engine-protocol.js";
 import type { Blocked } from "@opensteer/core";
+import { accessRequestCall } from "@opensteer/agent-tools/tools";
 
 export function pluginTargetBlocked(input: {
   id: string;
@@ -28,11 +29,11 @@ export function pluginTargetBlocked(input: {
           input.connection === true
             ? "The person can connect or link this account in Plugins. Continue without this plugin until it is connected."
             : input.canRequestAccount === false
-              ? "The person can connect or link this account in Plugins. Only a task Run can ask with plugin_account_request; continue without this plugin until it is connected."
+              ? "The person can connect or link this account in Plugins. Only a task Run can ask with access_request; continue without this plugin until it is connected."
               : missing
                   .map(
                     ([requirement, { scope }]) =>
-                      `Call plugin_account_request ${JSON.stringify({ pluginId: input.id, requirement, scope, reason: "<why you need it>" })}.`,
+                      `Call ${accessRequestCall({ kind: "plugin-account", pluginId: input.id, requirement, scope })}.`,
                   )
                   .join(" ")
                   .slice(0, 2000),

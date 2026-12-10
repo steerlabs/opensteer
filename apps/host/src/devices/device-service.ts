@@ -162,7 +162,7 @@ export interface EngineCapabilityQuery extends RunToolContext {
   readonly ownerUserId: UserId;
 }
 
-/** What `callTool`, the rpc surface and `app_access_request` need of sessions. */
+/** What `callTool`, the rpc surface and `access_request` need of sessions. */
 export type ComputerUseGateway = RoutedComputerUseGateway;
 
 type ComputerPlacement = NonNullable<
@@ -1289,7 +1289,7 @@ export class DeviceService {
           "failed",
           caller.session
             ? `${connection.runnerName} allows seeing only. The person can share it with read-write access under Connected agents; do not retry this call until they do.`
-            : `${connection.runnerName} allows seeing only. Ask for read-write access to act: call app_access_request {computerId, access, reason} with access "read-write"; do not retry this call until it is fulfilled.`,
+            : `${connection.runnerName} allows seeing only. Ask for read-write access to act: call access_request for it with access "read-write"; do not retry this call until it is fulfilled.`,
         );
       throw refused(
         "forbidden",

@@ -1,4 +1,5 @@
 import { normalizeToolError } from "@opensteer/agent-tools";
+import { accessRequestCall } from "@opensteer/agent-tools/tools";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
 import { deviceCapabilityName } from "./device-capabilities.js";
 import type { Blocked } from "@opensteer/core";
@@ -115,7 +116,7 @@ export function deviceAppBlocked(
       code: "access_denied",
       message: `${input.name} allows reading only.`,
       next: input.canAsk
-        ? `To ${input.operation}, call app_access_request with dataApp "${input.dataApp}", computerId "${input.computerId}" and access "read-write"; do not retry this call until it is fulfilled.`
+        ? `To ${input.operation}, call ${accessRequestCall({ kind: "data-app", dataApp: input.dataApp, computerId: input.computerId, access: "read-write" })}; do not retry this call until it is fulfilled.`
         : "Use its read operations. The person can allow changes in the device's settings in Opensteer.",
     };
   return blocked;
@@ -130,7 +131,7 @@ export function localTargetBlocked(
   if (!readiness || readiness.code === "READY") return undefined;
   if (readiness.code === "ACCESS_GRANT_REQUIRED" && readiness.requiredAccess === null)
     throw new Error("Access-grant readiness must name its required access");
-  // Only a data app is asked for with app_access_request; a server's access is the person's to
+  // Only a data app is asked for with access_request; a server's access is the person's to
   // set in Plugins.
   const ask = canAsk && "dataApp" in target;
   const ownerAction = (access: string) =>
@@ -149,7 +150,7 @@ export function localTargetBlocked(
         code: "access_required",
         message: `${name} requires an access grant.`,
         next: ask
-          ? `Call app_access_request ${JSON.stringify({ ...target, access: readiness.requiredAccess, reason: "<why you need it>" })}.`
+          ? `Call ${accessRequestCall({ kind: "data-app", ...target, access: readiness.requiredAccess ?? "read-write" })}.`
           : ownerAction(readiness.requiredAccess ?? "read-write"),
       };
     case "USER_AUTHORIZATION_REQUIRED":
@@ -158,7 +159,7 @@ export function localTargetBlocked(
         code: "setup_required",
         message: `${name} needs the person's setup or approval.`,
         next: ask
-          ? `Call app_access_request ${JSON.stringify({ ...target, access: "read-write", reason: "<why you need it>" })}; the person can finish setup in Opensteer.`
+          ? `Call ${accessRequestCall({ kind: "data-app", ...target, access: "read-write" })}; the person can finish setup in Opensteer.`
           : ownerAction("read-write"),
       };
     case "INTEGRATION_UNAVAILABLE":

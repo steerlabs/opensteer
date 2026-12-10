@@ -29,7 +29,7 @@ it("names the missing plugin account without suggesting credentials or another i
   expect(BlockedSchema.parse(blocked)).toEqual({
     code: "sign_in_required",
     message: "Mail needs a connected account.",
-    next: 'Call plugin_account_request {"pluginId":"plugin-mail","requirement":"mail","scope":"user","reason":"<why you need it>"}.',
+    next: 'Call access_request {"ask":{"kind":"plugin-account","pluginId":"plugin-mail","requirement":"mail","scope":"user"},"reason":"<why you need it>"}.',
   });
   expect(
     pluginTargetBlocked({ ...input, readiness: { mail: { state: "usable", consent: null } } }),
@@ -54,7 +54,7 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
     // Only a data app is asked for; a server's access is the person's to allow in Plugins.
     expect(blocked.next).toBe(
       "dataApp" in target
-        ? `Call app_access_request ${JSON.stringify({ ...target, access: "read-write", reason: "<why you need it>" })}.`
+        ? `Call access_request ${JSON.stringify({ ask: { kind: "data-app", ...target, access: "read-write" }, reason: "<why you need it>" })}.`
         : "Ask the person to allow read-write access to this server in Plugins in Opensteer.",
     );
     // An agent that cannot ask (a connected agent has no task to ask from) is never told to.
@@ -63,7 +63,7 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
       code: "access_required",
       next: expect.stringMatching(/^Ask the person .*Opensteer/),
     });
-    expect(cannotAsk?.next).not.toMatch(/task|owner|app_access_request/u);
+    expect(cannotAsk?.next).not.toMatch(/task|owner|access_request/u);
     const readOnly = localTargetBlocked(
       { ...readiness, code: "READ_ONLY_TASK", requiredAccess: null },
       "Local",
@@ -73,7 +73,7 @@ it.each([{ dataApp: "Calendar", computerId: "dev_mac" }, { server: "Issues" }])(
       code: "read_only_task",
       next: expect.stringContaining("cannot raise this task's ceiling"),
     });
-    expect(readOnly.next).not.toContain("app_access_request");
+    expect(readOnly.next).not.toContain("access_request");
     expect(
       localTargetBlocked({ ...readiness, code: "READY", requiredAccess: null }, "Local", target),
     ).toBeUndefined();

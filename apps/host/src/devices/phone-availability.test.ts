@@ -114,7 +114,7 @@ describe("phone display availability", () => {
         expect(result.blocked?.next).toContain("Work Mac");
       if (kind === "access-off")
         expect(result.blocked?.next).toContain(
-          'computer_access_request {computerId:"dev_travel", access:"apps"',
+          'access_request {"ask":{"kind":"computer","computerId":"dev_travel","access":"apps"}',
         );
       expect(phoneDiscovery({ ...facts, blockedByOwner: true }).blocked?.code).toBe(
         "blocked_by_owner",
@@ -203,7 +203,7 @@ describe("phone display availability", () => {
       blocked: {
         code: "access_required",
         message: "Travel iPhone needs access for this task.",
-        next: 'Request access with app_access_request {computerId:"dev_travel", access:"read-write", reason:"<why you need it>"}; the owner can approve from any Opensteer app.',
+        next: 'Request access with access_request {"ask":{"kind":"phone","computerId":"dev_travel","access":"read-write"},"reason":"<why you need it>"}; the owner can approve from any Opensteer app.',
       },
     });
   });

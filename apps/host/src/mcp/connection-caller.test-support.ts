@@ -175,6 +175,7 @@ export async function serveMcp(
     },
     isEnvironmentConnected: options.connected ?? (() => true),
     canRunHarness: () => true,
+    assertAccessMode: () => {},
     ...(options.tabs ? { tabs: options.tabs } : {}),
   } as unknown as ConstructorParameters<typeof ProductToolHandlers>[0]);
   let service!: OpensteerMcpService;

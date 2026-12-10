@@ -7,7 +7,7 @@ import {
   opensteer_task_update,
   opensteer_task_interrupt,
   opensteer_delegation_cancel,
-  computer_access_request,
+  access_request,
 } from "@opensteer/agent-tools/tools";
 import {
   ThreadReadOutputSchema,
@@ -97,9 +97,9 @@ const ProductToolRequestUnionSchema = z.discriminatedUnion("type", [
     targetRequestId: RequestIdSchema,
     type: z.literal("request.withdraw"),
   }),
-  computer_access_request.input.safeExtend({
+  access_request.input.safeExtend({
     ...requestBase,
-    type: z.literal("computer.access.request"),
+    type: z.literal("access.request"),
   }),
 
   z.strictObject({ ...requestBase, type: z.literal("browser.session.list") }),
@@ -196,7 +196,7 @@ const ProductToolResultUnionSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...responseBase,
     result: RequestCreationResultSchema,
-    type: z.literal("computer.access.request.result"),
+    type: z.literal("access.request.result"),
   }),
   z.strictObject({
     ...responseBase,
@@ -303,6 +303,7 @@ export class ProductToolsTestClient {
       deviceAccess: unavailableDefaults as never,
       machineFullDiskAccess: unavailableDefaults as never,
       canRunHarness: () => true,
+      assertAccessMode: () => {},
       isEnvironmentConnected: () => true,
       execution: unavailableDefaults as never,
       ...options,
@@ -510,7 +511,7 @@ export class ProductToolsTestClient {
       [
         "thread.delegate",
         "thread.message",
-        "computer.access.request",
+        "access.request",
         "trigger.control",
         "browser.tab.read",
         "browser.tab.write",

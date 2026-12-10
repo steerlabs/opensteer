@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import { z } from "zod";
 import { sql } from "kysely";
-import { plugin_account_request } from "../packages/agent-tools/src/tools/plugins.js";
+import { access_request } from "../packages/agent-tools/src/tools/access.js";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../packages/access/src/index.js";
 import { type RequestId } from "../packages/core/src/index.js";
 import {
@@ -871,16 +871,16 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
       jti: randomUUID(),
     },
   };
-  const request = await handlers.handlers().plugin_account_request!({
-    caller,
-    input: {
-      pluginId: target.plugin,
-      requirement: target.requirement,
-      scope: target.scope,
-      reason: "Read the account",
-    },
-    operationKey: randomUUID(),
-  });
+  const ask = {
+    kind: "plugin-account",
+    pluginId: target.plugin,
+    requirement: target.requirement,
+    scope: target.scope,
+  } as const;
+  const request = await handlers.requestAccount(
+    { caller, input: { ask, reason: "Read the account" }, operationKey: randomUUID() },
+    ask,
+  );
   const original = await database
     .selectFrom("runs")
     .selectAll()
@@ -918,7 +918,7 @@ test("one-click completion commits a reviewed managed link, fulfils its Request 
   const connected = await oauth.returned(started.attemptId, proof!, personal.userId);
   expect(connected).toMatchObject({ status: "completed", account: expect.stringMatching(/^acc_/) });
   expect(
-    await store.requests.get(plugin_account_request.output.parse(request).requestId as RequestId),
+    await store.requests.get(access_request.output.parse(request).requestId as RequestId),
   ).toMatchObject({
     status: "fulfilled",
   });

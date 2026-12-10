@@ -1,6 +1,6 @@
 # Accounts and approvals
 
-Never ask for service secrets in chat, put them in tool arguments/source, or search files for tokens. Call plugin_account_request with pluginId, requirement, scope and the task's reason. The person chooses a new account or an existing saved account in Needs you. Reusing the same provider's saved account for another plugin still needs their consent. Installing a plugin needs no approval; linking an account always does. An agent can ask to remove a link with the `plugins.account.unlink` command, subject to its grant and mode.
+Never ask for service secrets in chat, put them in tool arguments/source, or search files for tokens. Call access_request with `ask: { kind: "plugin-account", pluginId, requirement, scope }` and the task's reason; a blocked plugin's `next` gives the exact call. The person chooses a new account or an existing saved account in Needs you. Reusing the same provider's saved account for another plugin still needs their consent. Installing a plugin needs no approval; linking an account always does. An agent can ask to remove a link with the `plugins.account.unlink` command, subject to its grant and mode.
 
 The account card names the plugin and its author, the declared credential destinations and whether code receives a real value or a sealed handle. Linking trusts plugin code: setup runs with the account before tool approval. A changed declaration requires a fresh consent snapshot. Decline means continue without it; don't ask again unless the person asks.
 

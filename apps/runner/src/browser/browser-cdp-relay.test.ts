@@ -89,7 +89,7 @@ describe("BrowserCdpRelay", () => {
             JSON.stringify({
               error: {
                 code: "forbidden",
-                message: "browser is off. Use computer_access_request if needed.",
+                message: "browser is off. Use access_request if needed.",
                 reason: "device-access-off",
                 machineId: deviceRefusalMachine,
                 capability: "browser",
@@ -141,7 +141,7 @@ describe("BrowserCdpRelay", () => {
       });
       expect(await deviceRefusal.json()).toEqual({
         error: {
-          message: "browser is off. Use computer_access_request if needed.",
+          message: "browser is off. Use access_request if needed.",
           reason: "device-access-off",
           machineId: deviceRefusalMachine,
           capability: "browser",

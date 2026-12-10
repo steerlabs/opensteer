@@ -56,7 +56,7 @@ const tool = (name: string, description: string, readOnly = true) => ({
 const accessRequired = (dataApp: string): Blocked => ({
   code: "access_required",
   message: `${dataApp} on Test iPhone requires an access grant.`,
-  next: `Call app_access_request {"dataApp":"${dataApp}","computerId":"dev_phone","access":"read","reason":"<why you need it>"}.`,
+  next: `Call access_request {"ask":{"kind":"data-app","dataApp":"${dataApp}","computerId":"dev_phone","access":"read"},"reason":"<why you need it>"}.`,
 });
 const provider = (
   id: string,
@@ -288,7 +288,7 @@ describe("local apps an agent cannot use now", () => {
         { path: namespaceOf(calendar), app: calendar.name, blocked: reason },
       ]);
       expect(occurrences(found, reason.message)).toBe(1);
-      expect(occurrences(found, "app_access_request")).toBe(1);
+      expect(occurrences(found, "access_request")).toBe(1);
       expect(found.unavailableApps).toEqual([]);
     }
   });

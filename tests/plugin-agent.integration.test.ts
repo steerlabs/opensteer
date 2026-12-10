@@ -339,6 +339,12 @@ function createPluginMcp(pluginService = service) {
   if (pluginService === service) handlers = pluginHandlers;
   const lookups = {
     ...pluginHandlers.handlers(),
+    // As agentToolHandlers routes it: a plugin-account ask goes to the plugin domain.
+    access_request: (c: ToolCall<"access_request">) => {
+      const { ask } = c.input;
+      if (ask.kind !== "plugin-account") throw new Error("Only plugin-account asks are wired here");
+      return pluginHandlers.requestAccount(c, ask);
+    },
     opensteer_plugin_activate: (c: ToolCall<"opensteer_plugin_activate">) =>
       commands.opensteer_command({
         ...c,
@@ -697,8 +703,11 @@ test.each(["trigger", "watch"] as const)(
     for (const [name, input] of [
       ["opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }],
       [
-        "plugin_account_request",
-        { pluginId: plugin, requirement: "service", scope: "user", reason: "Read" },
+        "access_request",
+        {
+          ask: { kind: "plugin-account", pluginId: plugin, requirement: "service", scope: "user" },
+          reason: "Read",
+        },
       ],
     ] as const)
       await expect(call(caller, name, input)).rejects.toThrow();
@@ -967,10 +976,8 @@ test("connected plugin discovery and calls enforce the selected installation and
     call(writer, "opensteer_plugin_install", { source: { kind: "catalog", catalogId: "fixture" } }),
   ).rejects.toThrow();
   await expect(
-    call(writer, "plugin_account_request", {
-      pluginId: plugin,
-      requirement: "service",
-      scope: "user",
+    call(writer, "access_request", {
+      ask: { kind: "plugin-account", pluginId: plugin, requirement: "service", scope: "user" },
       reason: "Read",
     }),
   ).rejects.toThrow();
@@ -2493,10 +2500,8 @@ test("removing a Workspace plugin scrubs resolved account Requests and completed
   if (installed.status !== "installed") throw new Error("Workspace fixture did not install");
   const pluginId = installed.plugin.id;
   const canary = "Synthetic private Workspace content";
-  const pending = await call(caller, "plugin_account_request", {
-    pluginId,
-    requirement: "service",
-    scope: "user",
+  const pending = await call(caller, "access_request", {
+    ask: { kind: "plugin-account", pluginId, requirement: "service", scope: "user" },
     reason: canary,
   });
   const requestId = RequestIdSchema.parse(pending.requestId);
@@ -2730,10 +2735,13 @@ test.each(["off", "remove", "unlink", "delete account"] as const)(
       },
       ownerContext,
     );
-    const accountRequest = await call(caller, "plugin_account_request", {
-      pluginId,
-      requirement: target.requirement,
-      scope: target.scope,
+    const accountRequest = await call(caller, "access_request", {
+      ask: {
+        kind: "plugin-account",
+        pluginId,
+        requirement: target.requirement,
+        scope: target.scope,
+      },
       reason: "Review this link",
     });
     let earlier: Record<string, unknown> | undefined;
@@ -3153,10 +3161,13 @@ test("account Request pins disclosure and a person-reviewed link fulfils it", as
       }),
     ]),
   );
-  const result = await call(caller, "plugin_account_request", {
-    pluginId: target.plugin,
-    requirement: target.requirement,
-    scope: target.scope,
+  const result = await call(caller, "access_request", {
+    ask: {
+      kind: "plugin-account",
+      pluginId: target.plugin,
+      requirement: target.requirement,
+      scope: target.scope,
+    },
     reason: "Read this account",
   });
   const request = (await store.requests.get(z.custom<RequestId>().parse(result.requestId)))!;

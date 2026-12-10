@@ -42,6 +42,7 @@ integration("explicit show_to_person", () => {
       deviceAccess: {} as never,
       machineFullDiskAccess: {} as never,
       canRunHarness: () => true,
+      assertAccessMode: () => {},
       isEnvironmentConnected: () => true,
       execution: {} as never,
       tabs: {
