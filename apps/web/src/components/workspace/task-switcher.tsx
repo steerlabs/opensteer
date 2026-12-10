@@ -39,8 +39,6 @@ export function TaskSwitcher({
     [threadId],
   );
   const currentThreadId = useHostSelector(hostClient, selectListed);
-  const needsYou = list.working.filter((row) => row.tone === "needs-you");
-  const working = list.working.filter((row) => row.tone !== "needs-you");
   const choose = (path: string) => {
     nav.openConversation(path);
     dock.show();
@@ -69,8 +67,8 @@ export function TaskSwitcher({
   return (
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
-        {section("Waiting for your answer", needsYou)}
-        {section("Working", working)}
+        {/* In the list's own order: a task asking the person shows its badge, not a new place. */}
+        {section("Working", list.working)}
         {section("Ready", list.ready)}
       </div>
       <button
