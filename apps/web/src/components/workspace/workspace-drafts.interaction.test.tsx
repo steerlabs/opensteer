@@ -622,12 +622,12 @@ describe("the draft's places", () => {
   describe("a Mac app or phone in the middle", () => {
     const macMini = "rnr_11111111-1111-4111-8111-111111111111";
     const studioMac = "rnr_88888888-8888-4888-8888-888888888888";
-    async function openTile(label: string) {
+    async function openTile(label: string, place: string) {
       if (!document.querySelector(".start-page"))
         await act(async () =>
           element<HTMLButtonElement>(".side-section--tabs .side-new__main").click(),
         );
-      const tile = await startTile(label);
+      const tile = await startTile(label, place);
       const open = vi.spyOn(client, "openTab");
       try {
         await act(async () => {
@@ -683,10 +683,10 @@ describe("the draft's places", () => {
 
     it("carries the app in front on the Mac it is shown from, whichever Mac that is", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       await vi.waitFor(() => expect(chip()).toBe(keynote.title), { timeout: 1000 });
-      await openTile("Notes on");
+      await openTile("Notes on", "Mac mini");
       await vi.waitFor(() => expect(chip()).toBe(viewed(macMini, "com.apple.Notes").title), {
         timeout: 1000,
       });
@@ -733,10 +733,10 @@ describe("the draft's places", () => {
 
     it("freezes on typing, keeps its app when another place is shown, and a removal sticks", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       await write(field(), "About this");
-      await openTile("Notes on");
+      await openTile("Notes on", "Mac mini");
       // A frozen draft's chips are its own state, so the render showing Notes is final.
       const notes = viewed(macMini, "com.apple.Notes");
       await until("Notes was never shown", () =>
@@ -753,7 +753,7 @@ describe("the draft's places", () => {
 
     it("lets its automatic app go when its tab closes", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       await write(field(), "About this");
       expect(chip()).toBe(keynote.title);
@@ -801,7 +801,7 @@ describe("the draft's places", () => {
 
     it("takes no app from a Mac that is not ready, and follows it again once it is", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       expect(chip()).toBe(keynote.title);
       await act(async () => client.setComputerUseReadiness(studioMac, "unavailable"));
@@ -814,7 +814,7 @@ describe("the draft's places", () => {
 
     it("an automatic app alone does not enable Send; an explicit pick alone does", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       expect(chip()).toBe(keynote.title);
       expect(sendEnabled()).toBe(false);
@@ -836,7 +836,7 @@ describe("the draft's places", () => {
 
     it("never picks up an app on a task's reply", async () => {
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       expect(chip()).not.toBeNull();
       const threadId = firstTaskId();
       await click(element(`.side-task[data-thread-id="${threadId}"] .side-task__main`));
@@ -851,7 +851,7 @@ describe("the draft's places", () => {
     it("retries the app it carried with identical content and key, again after a reload", async () => {
       const { dispatch, reconnect } = networkDownUntilReload();
       await mount("/?panel=browser", sentOnly);
-      await openTile("Keynote on");
+      await openTile("Keynote on", "Studio Mac");
       const keynote = viewed(studioMac, "com.apple.Keynote");
       await write(field(), "Can you see my screen?");
       await click(element(".composer__send"));

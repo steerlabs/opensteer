@@ -35,7 +35,8 @@ import {
   write,
   typeInto,
   pressEnter,
-  showShelf,
+  startPlace,
+  startPlaces,
   startTile,
   firstTaskId,
   setRoot,
@@ -693,7 +694,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     await mount("/?panel=browser", {
       shell: { deploymentAccess, desktopBridge, desktopDeployment },
     });
-    await click(await startTile("Notes on"));
+    await click(await startTile("Notes on", "Mac mini"));
     await until("Notes was never shown as an owner view", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
@@ -714,7 +715,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     });
     // Another Mac's app is never brought forward from here.
     await click(element(".side-section--tabs .side-new__main"));
-    await click(await startTile("Keynote on Studio"));
+    await click(await startTile("Keynote on Studio", "Studio Mac"));
     await until("Keynote was never shown as an owner view", () => {
       expect(element(".place").getAttribute("data-place-key")).not.toBe(notesKey);
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Keynote/u);
@@ -724,7 +725,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
 
   it("never offers it without the desktop's bridge, whatever the computer", async () => {
     await mount("/?panel=browser", { shell: { deploymentAccess, desktopDeployment } });
-    await click(await startTile("Notes on"));
+    await click(await startTile("Notes on", "Mac mini"));
     await until("Notes was never shown as an owner view", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
@@ -981,7 +982,7 @@ describe("the v7 web review's findings", () => {
       await client.browserHistory.clear("bpr_00000000-0000-4000-8000-000000000001");
       return opening;
     });
-    await click(await startTile("Calendar on"));
+    await click(await startTile("Calendar on", "Mac mini"));
     await until("Calendar's own view never took the middle", () => {
       expect(element(".owner-view").getAttribute("aria-label")).toContain("Calendar");
       expect(new URLSearchParams(history.at(-1)!.search).has("tab")).toBe(true);
@@ -1070,7 +1071,6 @@ describe("the v7 web review's findings", () => {
     )!;
     await click(row);
     expect(document.activeElement).toBe(field);
-    await showShelf("Recent");
     const tile = await until("New tab never listed the visited site", () =>
       element<HTMLButtonElement>(".start-tile[data-item-key='site:https://example.com']"),
     );
@@ -1101,50 +1101,54 @@ describe("the v7 web review's findings", () => {
 describe("a computer that can't show its apps, on the start page", () => {
   const machine = (name: string) =>
     client.getSnapshot().machines.find((candidate) => candidate.name === name)!;
-  const names = (selector: string) =>
-    [...document.querySelectorAll(`${selector} .start-computer__name`)].map(
-      (node) => node.textContent,
-    );
-  const ready = () => names(".start-computer:not(.start-computer--away)");
-  const away = () => names(".start-computer--away");
-  const awayLine = (name: string) =>
-    [...document.querySelectorAll<HTMLElement>(".start-computer--away")].find(
-      (node) => node.querySelector(".start-computer__name")?.textContent === name,
-    )!;
+  /** Where the place named `name` stands among the places. */
+  const at = (name: string) => startPlaces().findIndex((place) => place.startsWith(`${name}, `));
+  /** What the place named `name` says on its tab: how many it holds, or why it can't show them. */
+  const says = (name: string) => startPlaces()[at(name)]?.slice(name.length + 2);
+  const ready = ["Your apps, 5 apps", "Mac mini, 2 apps", "Studio Mac, 1 app", "Phones, 2 phones"];
   async function openStartPage() {
     await mount("/?panel=browser");
     if (!document.querySelector(".start-page"))
       await click(element(".side-section--tabs .side-new__main"));
-    await until("New tab never listed its computers", () =>
-      expect(document.querySelector(".start-library__tab")).not.toBeNull(),
+    await until("New tab never listed its places", () =>
+      expect(startPlaces().slice(0, 4)).toEqual(ready),
     );
-    await showShelf("Computers");
   }
   async function setStatus(name: string, status: "online" | "offline" | "update-pending") {
     await act(async () => client.setMachineStatus(machine(name).id, status));
   }
-  /** A computer's readiness changes; the start page folds it once it is drawn so. */
+  /** A computer's readiness changes; its place says so once it is drawn so. */
   async function needsOwner(name: string) {
     await act(async () => client.setComputerUseReadiness(machine(name).id, "permission-required"));
-    await until(`The start page never folded ${name}`, () => expect(away()).toContain(name));
+    await until(`${name} never said it needs its owner`, () =>
+      expect(says(name)).toBe("Needs permission"),
+    );
   }
+  const phoneTile = async () =>
+    element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']", await startPlace("Phones"));
 
-  it("an offline computer folds into one quiet line after the rest; its apps are found but never opened, and unfold in their own place when it's back", async () => {
+  it("an offline computer moves after the rest and says why; its apps stay in view but never open, and it moves back when it returns", async () => {
     await openStartPage();
     const asked = vi.spyOn(client, "openTab");
-    await until("New tab never listed the ready computers", () =>
-      expect(ready()).toEqual(["Mac mini", "Studio Mac"]),
-    );
 
     await setStatus("Studio Mac", "offline");
-    await until("Studio Mac never folded", () => expect(away()).toContain("Studio Mac"));
-    expect(ready()).toEqual(["Mac mini"]);
-    expect(document.querySelector(".start-tile[aria-label^='Keynote on Studio']")).toBeNull();
-    const line = awayLine("Studio Mac");
-    expect(element(".start-computer__status", line).textContent).toBe("Offline");
-    // Nothing to do there but wait, so nothing on it is offered.
-    expect(line.matches("button, a, [tabindex], [data-start-tile]")).toBe(false);
-    expect(line.querySelector("button, a, [tabindex], [data-start-tile]")).toBeNull();
+    await until("Studio Mac never moved after the phones", () =>
+      expect(at("Studio Mac")).toBeGreaterThan(at("Phones")),
+    );
+    expect(says("Studio Mac")).toBe("Offline");
+    expect(at("Mac mini")).toBeLessThan(at("Phones"));
+    const studio = await startPlace("Studio Mac");
+    expect(element(".start-notice", studio).textContent).toBe(
+      "OfflineYou can open its apps once it’s back online.",
+    );
+    // Nothing to do there but wait, so nothing but its apps is offered.
+    expect(studio.querySelector("button:not(.start-tile, .start-tile__pin), a")).toBeNull();
+    // Its apps stay in view, saying why they won't open, and choosing one asks nothing.
+    const keynoteTile = element<HTMLButtonElement>(".start-tile[aria-label^='Keynote on']", studio);
+    expect(keynoteTile.getAttribute("aria-label")).toBe("Keynote on Studio Mac, Offline");
+    expect(keynoteTile.classList.contains("is-unavailable")).toBe(true);
+    await click(keynoteTile);
+    expect(asked).not.toHaveBeenCalled();
 
     // Typing still finds Keynote and says why where Enter's action would be; the keyboard passes
     // over it to the search, and choosing it asks nothing.
@@ -1168,12 +1172,11 @@ describe("a computer that can't show its apps, on the start page", () => {
     expect(asked).not.toHaveBeenCalled();
     expect(document.querySelector(".start-page__refusal")).toBeNull();
 
-    // A phone that goes says why under its name, in place of where it lives.
+    // A phone that goes says why under its name.
     await click(element(".start-page__clear"));
     await setStatus("Pixel 7", "offline");
-    await showShelf("Phones");
-    const pixel = await until("Pixel 7 never said it was offline", () => {
-      const tile = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']");
+    const pixel = await until("Pixel 7 never said it was offline", async () => {
+      const tile = await phoneTile();
       expect(element(".start-tile__where", tile).textContent).toBe("Its Mac is offline");
       return tile;
     });
@@ -1183,44 +1186,48 @@ describe("a computer that can't show its apps, on the start page", () => {
 
     await setStatus("Studio Mac", "online");
     await setStatus("Pixel 7", "online");
-    await until("Pixel 7 never came back", () =>
-      expect(document.querySelector(".start-tile__where")).toBeNull(),
+    await until("Pixel 7 never came back", async () =>
+      expect((await phoneTile()).querySelector(".start-tile__where")).toBeNull(),
     );
-    await showShelf("Computers");
-    await until("Studio Mac never unfolded", () =>
-      expect(ready()).toEqual(["Mac mini", "Studio Mac"]),
+    await until("Studio Mac never moved back", () =>
+      expect(startPlaces().slice(0, 4)).toEqual(ready),
     );
-    await click(await startTile("Keynote on Studio"));
+    await click(await startTile("Keynote on Studio", "Studio Mac"));
     await until("Keynote's own view never took the middle", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toContain("Keynote"),
     );
     expect(asked).toHaveBeenCalledTimes(1);
   });
 
-  it("a computer waiting on its owner folds into a line that opens its page, where the steps are", async () => {
+  it("a computer waiting on its owner says what it needs, and its notice and its apps open its page, where the steps are", async () => {
     await openStartPage();
     const mini = machine("Mac mini");
     await needsOwner("Mac mini");
-    expect(ready()).toEqual(["Studio Mac"]);
-    const line = awayLine("Mac mini") as HTMLButtonElement;
-    expect(line.tagName).toBe("BUTTON");
-    expect(element(".start-computer__status", line).textContent).toBe("Needs permission");
-    expect(line.getAttribute("aria-label")).toBe("Mac mini, Needs permission");
-    expect(line.title).toBe("Allow Screen Recording on Mac mini to see its apps.");
-    // The arrows reach it like any tile.
-    expect(line.dataset.startTile).toBe("");
+    expect(at("Mac mini")).toBeGreaterThan(at("Phones"));
+    const panel = await startPlace("Mac mini");
+    expect(element("button.start-notice", panel).textContent).toBe(
+      "Needs permissionAllow Screen Recording on Mac mini to see its apps.",
+    );
+    // No Add app while it can't show its apps.
+    expect(panel.querySelector(".start-places__action")).toBeNull();
 
     await setStatus("Pixel 7", "update-pending");
-    await showShelf("Phones");
-    await until("Pixel 7 never said it needs an update", () =>
-      expect(element(".start-tile[aria-label^='Pixel 7'] .start-tile__where").textContent).toBe(
-        "Needs update",
-      ),
+    await until("Pixel 7 never said it needs an update", async () =>
+      expect(element(".start-tile__where", await phoneTile()).textContent).toBe("Needs update"),
     );
 
-    await showShelf("Computers");
-    await click(awayLine("Mac mini"));
-    expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
+    // Its apps lead to the steps.
+    const devicePage = `/settings/devices/${encodeURIComponent(mini.id)}`;
+    const notes = await startTile("Notes on", "Mac mini");
+    expect(notes.getAttribute("aria-label")).toMatch(/^Notes on Mac mini, .*Needs permission$/u);
+    await click(notes);
+    expect(history.at(-1)!.path).toBe(devicePage);
+
+    // And so does its notice.
+    await act(async () => goTo!(-1));
+    await until("The start page never came back", () => expect(history.at(-1)!.path).toBe("/"));
+    await click(element("button.start-notice", await startPlace("Mac mini")));
+    expect(history.at(-1)!.path).toBe(devicePage);
   });
 
   it("typed, an app whose computer waits on its owner says so, the keyboard reaches it, and Enter opens the computer's page", async () => {
@@ -1245,32 +1252,45 @@ describe("a computer that can't show its apps, on the start page", () => {
     expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
   });
 
-  it("a line that stops needing its owner and is only away hands the keyboard to the search field", async () => {
+  it("a way on that goes from under the keyboard hands it to the search field", async () => {
     await openStartPage();
+    // Add app goes once the computer can't show its apps.
+    const add = element<HTMLButtonElement>(".start-places__action", await startPlace("Mac mini"));
+    await act(async () => add.focus());
+    expect(document.activeElement).toBe(add);
     await needsOwner("Mac mini");
-    const line = awayLine("Mac mini");
-    await act(async () => line.focus());
-    expect(document.activeElement).toBe(line);
+    expect(add.isConnected).toBe(false);
+    expect(document.activeElement).toBe(element(".start-page__input"));
+
+    // The notice stops being a way on once there is nothing for its owner to do but wait.
+    const settings = element<HTMLButtonElement>(
+      "button.start-notice",
+      await startPlace("Mac mini"),
+    );
+    await act(async () => settings.focus());
+    expect(document.activeElement).toBe(settings);
     await setStatus("Mac mini", "offline");
     await until("Mac mini never said it was offline", () =>
-      expect(element(".start-computer__status", awayLine("Mac mini")).textContent).toBe("Offline"),
+      expect(says("Mac mini")).toBe("Offline"),
     );
+    expect(settings.isConnected).toBe(false);
     expect(document.activeElement).toBe(element(".start-page__input"));
   });
 
-  it("a tile that folds under the keyboard hands it to the search field; a tile that stays keeps it", async () => {
+  it("a tile whose computer goes keeps its place and the keyboard, saying why it won't open", async () => {
     await openStartPage();
-    const keynote = await startTile("Keynote on Studio");
+    const keynote = await startTile("Keynote on Studio", "Studio Mac");
     await act(async () => keynote.focus());
     expect(document.activeElement).toBe(keynote);
     await setStatus("Studio Mac", "offline");
-    await until("Keynote never folded", () => expect(keynote.isConnected).toBe(false));
-    expect(document.activeElement).toBe(element(".start-page__input"));
-
-    const notes = await startTile("Notes on Mac mini");
-    await act(async () => notes.focus());
+    await until("Keynote never said its computer is offline", () =>
+      expect(keynote.getAttribute("aria-label")).toBe("Keynote on Studio Mac, Offline"),
+    );
+    expect(keynote.isConnected).toBe(true);
+    expect(document.activeElement).toBe(keynote);
     await setStatus("Studio Mac", "online");
-    await until("Studio Mac never unfolded", () => expect(ready()).toContain("Studio Mac"));
-    expect(document.activeElement).toBe(notes);
+    await until("Studio Mac never came back", () => expect(says("Studio Mac")).toBe("1 app"));
+    expect(keynote.getAttribute("aria-label")).toBe("Keynote on Studio Mac");
+    expect(document.activeElement).toBe(keynote);
   });
 });

@@ -16,6 +16,7 @@ import { useNavigate } from "react-router";
 import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
 import {
+  chosenStartPagePlace,
   newTabTarget,
   pageOpenTarget,
   profileAwayWords,
@@ -25,8 +26,6 @@ import {
   startPageIndex,
   startPageLibrary,
   startPagePinLimitReason,
-  startPageShelfNames,
-  startPageShelves,
   placeList,
   threadMark,
   webSearchUrl,
@@ -34,17 +33,11 @@ import {
   type BrowserIdentityOpenInput,
   type HostClient,
   type HostSnapshot,
-  type StartPageComputer,
   type StartPageItem,
   type StartPageProfileChoice,
   type StartPageResult,
-  type StartPageShelf,
 } from "@opensteer/client/host";
-import {
-  computerNotReadyStatus,
-  computerReasonWords,
-  type ComputerNotReady,
-} from "@opensteer/client/integrations";
+import { computerNotReadyStatus, computerReasonWords } from "@opensteer/client/integrations";
 import {
   useHostSelector,
   usePlaceList,
@@ -82,6 +75,7 @@ import {
   type StartPageLink,
 } from "./navigation.js";
 import { useFocusRescue } from "./occupant-marks.js";
+import { StartPlaces } from "./start-places.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /* ---- The person's last explicit choice of profile, per deployment and user ---- */
@@ -201,9 +195,6 @@ const approvedAppsCache = new WeakMap<
   { readonly scopeKey: string; readonly apps: readonly ApprovedComputerApp[] }
 >();
 
-/** The shelf last chosen, kept while this window is open: New tab comes back to it. */
-const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
-
 const noApprovedApps: readonly ApprovedComputerApp[] = [];
 const noRemovedDevices: NonNullable<HostSnapshot["removedDevices"]> = [];
 
@@ -227,11 +218,12 @@ interface TileMenu {
 
 /**
  * New tab: one field for websites and apps, the profile it browses with, what
- * the person pinned, and the library — Recent, their apps, each computer's
- * apps, their phones — where a site, an app and a phone are the same kind of
- * tile. Typing replaces the tiles with one list whose rows say what Enter
- * does. Nothing here changes any browser until the person opens something,
- * and what opens is exactly what the tile or row said.
+ * the person pinned, Recent across every kind, and the places the rest live —
+ * their own apps, each computer, their phones — listed beside what the chosen
+ * one holds. A site, an app and a phone are the same kind of tile. Typing
+ * replaces the tiles with one list whose rows say what Enter does. Nothing
+ * here changes any browser until the person opens something, and what opens
+ * is exactly what the tile or row said.
  */
 export const StartPage = memo(function StartPage({
   from,
@@ -288,8 +280,14 @@ export const StartPage = memo(function StartPage({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menu, setMenu] = useState<TileMenu | null>(null);
-  const [shelf, setShelf] = useState<StartPageShelf>(
-    () => rememberedShelf.get(hostClient) ?? "recent",
+  // The place whose apps show: the person's last choice, kept for the next New tab.
+  const [placeKey, setPlaceKey] = useState(() => hostClient.browserPreferences.lastStartPagePlace);
+  const choosePlace = useCallback(
+    (key: string) => {
+      setPlaceKey(key);
+      hostClient.browserPreferences.lastStartPagePlace = key;
+    },
+    [hostClient],
   );
   const pickerRef = useRef<HTMLButtonElement | null>(null);
   const mounted = useRef(true);
@@ -436,15 +434,10 @@ export const StartPage = memo(function StartPage({
   useEffect(() => {
     if (library.gone.length > 0) forgetPins(library.gone);
   }, [forgetPins, library.gone]);
-  const shelves = startPageShelves(library);
-  const shown = shelves.includes(shelf) ? shelf : (shelves[0] ?? null);
-  const choose = (next: StartPageShelf) => {
-    rememberedShelf.set(hostClient, next);
-    setShelf(next);
-  };
   const selected =
     index.profiles.find((profile) => sameIdentity(profile.identity, choice)) ??
     index.profiles.at(-1)!;
+  const place = chosenStartPagePlace(library.places, placeKey);
   const leave = useCallback(() => nav.leaveLauncher(from), [from, nav]);
   useEffect(
     () =>
@@ -624,50 +617,6 @@ export const StartPage = memo(function StartPage({
     />
   );
 
-  const panel = (current: StartPageShelf) => {
-    switch (current) {
-      case "recent":
-        return (
-          <TileGrid lines={2}>{library.recent.map((item) => tile(item, item.provenance))}</TileGrid>
-        );
-      case "apps":
-        return (
-          <TileGrid lines={1}>
-            {library.apps.map((item) => tile(item, null))}
-            <QuietTile
-              glyph={<AllAppsGlyph />}
-              label="All apps"
-              onClick={() => nav.openConversation("/apps")}
-            />
-          </TileGrid>
-        );
-      case "computers":
-        return library.computers.map((computer) => (
-          <ComputerShelf
-            computer={computer}
-            key={`${computer.machineId}:${computer.readiness === null ? "ready" : computerNotReadyStatus(computer.readiness).tone}`}
-            onAddApp={() => void navigate(computerPage(computer.machineId))}
-            rescue={toField}
-          >
-            {computer.items.map((item) => tile(item, null))}
-          </ComputerShelf>
-        ));
-      case "phones": {
-        const away = library.phones.some((item) => item.result.notReady);
-        return (
-          <TileGrid lines={away ? 2 : 1}>
-            {library.phones.map((item) =>
-              tile(
-                item,
-                item.result.notReady ? computerNotReadyStatus(item.result.notReady).label : null,
-              ),
-            )}
-          </TileGrid>
-        );
-      }
-    }
-  };
-
   return (
     <div className="browser-view start-page-view">
       <div className="browser-toolbar surface-row start-page__bar" ref={toolbarRef}>
@@ -722,6 +671,7 @@ export const StartPage = memo(function StartPage({
             ) : null}
           </form>
 
+          {/* Who a page opens as, quietly under the field it applies to. */}
           <div className="start-page__with">
             <span className="start-page__with-label">Browse with</span>
             <button
@@ -812,41 +762,30 @@ export const StartPage = memo(function StartPage({
                 </p>
               ) : null}
               {library.pinned.length > 0 ? (
-                <section aria-labelledby={`${listId}-pinned`} className="start-shelf">
-                  <h2 className="start-shelf__heading" id={`${listId}-pinned`}>
-                    Pinned
-                  </h2>
-                  <TileGrid lines={2}>
-                    {library.pinned.map((item) => tile(item, item.provenance))}
-                  </TileGrid>
-                </section>
+                <Shelf id={`${listId}-pinned`} name="Pinned">
+                  <TileGrid>{library.pinned.map((item) => tile(item, item.provenance))}</TileGrid>
+                </Shelf>
               ) : null}
-              {shown === null ? null : shelves.length > 1 ? (
-                <section aria-label="Library" className="start-shelf start-library">
-                  <ShelfTabs
-                    current={shown}
-                    idOf={(name) => `${listId}-${name}`}
-                    onChoose={choose}
-                    shelves={shelves}
+              {library.recent.length > 0 ? (
+                <Shelf id={`${listId}-recent`} name="Recent">
+                  <TileGrid>{library.recent.map((item) => tile(item, item.provenance))}</TileGrid>
+                </Shelf>
+              ) : null}
+              {place ? (
+                <Shelf id={`${listId}-places`} name="Apps and devices">
+                  <StartPlaces
+                    chosen={place}
+                    idBase={listId}
+                    labelledBy={`${listId}-places`}
+                    onAllApps={() => nav.openConversation("/apps")}
+                    onChoose={choosePlace}
+                    onComputer={(machineId) => void navigate(computerPage(machineId))}
+                    places={library.places}
+                    renderItem={tile}
+                    rescue={toField}
                   />
-                  <div
-                    aria-labelledby={`${listId}-${shown}-tab`}
-                    className="start-library__panel"
-                    id={`${listId}-${shown}-panel`}
-                    key={shown}
-                    role="tabpanel"
-                  >
-                    {panel(shown)}
-                  </div>
-                </section>
-              ) : (
-                <section
-                  aria-label={startPageShelfNames[shown]}
-                  className="start-shelf start-library"
-                >
-                  {panel(shown)}
-                </section>
-              )}
+                </Shelf>
+              ) : null}
             </>
           )}
         </div>
@@ -925,202 +864,35 @@ function unavailableWords(
 /* ---- The library ---- */
 
 /**
- * Recent, Apps, Computers, Phones: a tab list whose arrows move and choose at
- * once, as a segmented control does.
+ * One section of New tab under its quiet name: Pinned, Recent, Apps and
+ * devices. Every section is on the page at once, one under the next.
  */
-function ShelfTabs({
-  current,
-  idOf,
-  onChoose,
-  shelves,
-}: {
-  readonly current: StartPageShelf;
-  readonly idOf: (shelf: StartPageShelf) => string;
-  readonly onChoose: (shelf: StartPageShelf) => void;
-  readonly shelves: readonly StartPageShelf[];
-}) {
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const at = shelves.indexOf(current);
-    const next =
-      event.key === "ArrowRight"
-        ? shelves[(at + 1) % shelves.length]
-        : event.key === "ArrowLeft"
-          ? shelves[(at - 1 + shelves.length) % shelves.length]
-          : event.key === "Home"
-            ? shelves[0]
-            : event.key === "End"
-              ? shelves.at(-1)
-              : undefined;
-    if (!next) return;
-    event.preventDefault();
-    event.stopPropagation();
-    onChoose(next);
-    listRef.current?.querySelector<HTMLElement>(`#${CSS.escape(`${idOf(next)}-tab`)}`)?.focus();
-  };
-  return (
-    <div
-      aria-label="Library"
-      className="start-library__tabs"
-      onKeyDown={onKeyDown}
-      ref={listRef}
-      role="tablist"
-    >
-      {shelves.map((shelf) => (
-        <button
-          aria-controls={shelf === current ? `${idOf(shelf)}-panel` : undefined}
-          aria-selected={shelf === current}
-          className={shelf === current ? "start-library__tab is-on" : "start-library__tab"}
-          id={`${idOf(shelf)}-tab`}
-          key={shelf}
-          onClick={() => onChoose(shelf)}
-          role="tab"
-          tabIndex={shelf === current ? 0 : -1}
-          type="button"
-        >
-          {startPageShelfNames[shelf]}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/**
- * Equal tiles, six across at full width, fewer as the pane narrows. `lines`
- * is 2 where a tile may say where it lives, so every name shares a baseline.
- */
-function TileGrid({ children, lines }: { readonly children: ReactNode; readonly lines: 1 | 2 }) {
-  return (
-    <ul className="start-grid" data-lines={lines}>
-      {children}
-    </ul>
-  );
-}
-
-/**
- * One computer in the Computers shelf: its name, its apps, and Add app. One
- * that can't show its apps now is its name and why, on one line; one waiting
- * on its owner opens its page, where the steps are.
- */
-function ComputerShelf({
+function Shelf({
   children,
-  computer,
-  onAddApp,
-  rescue,
+  id,
+  name,
 }: {
   readonly children: ReactNode;
-  readonly computer: StartPageComputer;
-  readonly onAddApp: () => void;
-  readonly rescue: { readonly current: () => HTMLElement | null };
+  readonly id: string;
+  readonly name: string;
 }) {
-  const ref = useRef<HTMLElement | null>(null);
-  useFocusRescue(ref, rescue);
-  if (computer.readiness !== null)
-    return (
-      <AwayComputer
-        name={computer.name}
-        onOpen={onAddApp}
-        readiness={computer.readiness}
-        rescue={rescue}
-      />
-    );
   return (
-    <section
-      aria-label={computer.name}
-      className="start-computer"
-      ref={(node) => {
-        ref.current = node;
-      }}
-    >
-      <h3 className="start-computer__name">{computer.name}</h3>
-      <TileGrid lines={1}>
-        {children}
-        <QuietTile
-          glyph={<Icon name="plus" />}
-          label="Add app"
-          labelFor={`Add an app on ${computer.name}`}
-          onClick={onAddApp}
-        />
-      </TileGrid>
+    <section aria-labelledby={id} className="start-shelf">
+      <h2 className="start-shelf__heading" id={id}>
+        {name}
+      </h2>
+      {children}
     </section>
   );
 }
 
-function AwayComputer({
-  name,
-  onOpen,
-  readiness,
-  rescue,
-}: {
-  readonly name: string;
-  readonly onOpen: () => void;
-  readonly readiness: ComputerNotReady;
-  readonly rescue: { readonly current: () => HTMLElement | null };
-}) {
-  const ref = useRef<HTMLElement | null>(null);
-  useFocusRescue(ref, rescue);
-  const status = computerNotReadyStatus(readiness);
-  const why = computerReasonWords(readiness, { machine: name, phone: false, target: "its apps" });
-  const line = (
-    <>
-      <span className="start-computer__name">{name}</span>
-      <span className="start-computer__status">
-        {status.tone === "attention" ? (
-          <span aria-hidden className="start-computer__asking" />
-        ) : null}
-        {status.label}
-      </span>
-    </>
-  );
-  return status.tone === "attention" ? (
-    <button
-      aria-label={`${name}, ${status.label}`}
-      className="start-computer start-computer--away"
-      data-start-tile=""
-      onClick={onOpen}
-      ref={(node) => {
-        ref.current = node;
-      }}
-      title={why}
-      type="button"
-    >
-      {line}
-    </button>
-  ) : (
-    <div className="start-computer start-computer--away" title={why}>
-      {line}
-    </div>
-  );
-}
-
-/** All apps, Add app: a way somewhere, drawn as a quiet tile at the end of its row. */
-function QuietTile({
-  glyph,
-  label,
-  labelFor,
-  onClick,
-}: {
-  readonly glyph: ReactNode;
-  readonly label: string;
-  readonly labelFor?: string;
-  readonly onClick: () => void;
-}) {
-  return (
-    <li className="start-grid__cell">
-      <button
-        aria-label={labelFor}
-        className="start-tile start-tile--quiet"
-        data-start-tile=""
-        onClick={onClick}
-        type="button"
-      >
-        <span aria-hidden className="start-tile__icon">
-          <span className="start-tile__plate">{glyph}</span>
-        </span>
-        <span className="start-tile__name">{label}</span>
-      </button>
-    </li>
-  );
+/**
+ * Equal tiles in rows of up to eight, on the field's own edges; a narrower
+ * pane holds fewer to a row. A row is as tall as its tallest tile, so only a
+ * row where something says where it lives keeps a line for it.
+ */
+function TileGrid({ children }: { readonly children: ReactNode }) {
+  return <ul className="start-grid">{children}</ul>;
 }
 
 /**
@@ -1213,7 +985,7 @@ function StartTile({
           ) : null}
           {item.tabs > 1 ? <span className="start-tile__count">{item.tabs}</span> : null}
         </span>
-        <span className="start-tile__name">{breakableName(item)}</span>
+        <span className="start-tile__name">{item.name}</span>
         {detail ? <span className="start-tile__where">{detail}</span> : null}
       </button>
       <button
@@ -1230,22 +1002,6 @@ function StartTile({
       </button>
     </li>
   );
-}
-
-/** A host name may break after a dot rather than run past its tile; nothing is cut. */
-function breakableName(item: StartPageItem): ReactNode {
-  if (item.kind !== "site") return item.name;
-  const parts = item.name.split(".");
-  return parts.map((part, at) => (
-    <span key={at}>
-      {part}
-      {at < parts.length - 1 ? (
-        <>
-          .<wbr />
-        </>
-      ) : null}
-    </span>
-  ));
 }
 
 function TileArt({
@@ -1458,16 +1214,6 @@ function PhoneDrawing() {
       />
       <rect x="4.5" y="4.5" width="19" height="35" rx="2.5" fill="#6f93d6" />
       <rect x="11" y="2.6" width="6" height="1.2" rx="0.6" fill="#8ea6cf" />
-    </svg>
-  );
-}
-
-function AllAppsGlyph() {
-  return (
-    <svg aria-hidden viewBox="0 0 18 18">
-      {[3, 9, 15].flatMap((y) =>
-        [3, 9, 15].map((x) => <circle cx={x} cy={y} key={`${x}-${y}`} r="1.6" />),
-      )}
     </svg>
   );
 }

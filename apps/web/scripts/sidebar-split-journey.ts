@@ -1257,13 +1257,11 @@ try {
         "opening the start page moved New tab or added a row",
       );
       // The start page's phone opens a tab under New tab, the start page going with it.
-      // Phones are a tab of New tab's library, beside Recent, Apps and Computers.
+      // Phones are one of New tab's places, beside the person's own apps and the computers.
       const main = fitted.page.locator("main");
-      const phones = main.getByRole("tab", { name: "Phones", exact: true });
-      if ((await phones.count()) > 0) await phones.click();
+      await main.getByRole("tab", { name: /^Phones, / }).click();
       const phone = main
-        .getByRole("tabpanel")
-        .or(main.getByRole("region", { name: "Phones", exact: true }))
+        .getByRole("tabpanel", { name: /^Phones, / })
         .getByRole("button", { name: /^Pixel 7\b/u })
         .first();
       await phone.waitFor();

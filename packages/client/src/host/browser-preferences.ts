@@ -23,6 +23,7 @@ export class BrowserPreferences {
   #enabled = true;
   #choice: BrowserIdentityChoice | null = null;
   #pinned: readonly string[] | null = null;
+  #place: string | null = null;
   readonly #listeners = new Set<() => void>();
   #unwatchStorage: (() => void) | null = null;
   readonly storage: BrowserPreferencesStorage | undefined;
@@ -49,6 +50,7 @@ export class BrowserPreferences {
     this.#choice = null;
     this.#enabled = true;
     this.#pinned = null;
+    this.#place = null;
     this.#notify();
     try {
       const key = this.#key();
@@ -94,6 +96,37 @@ export class BrowserPreferences {
     } catch {
       /* The in-memory choice still applies. */
     }
+  }
+  /**
+   * The place New tab last showed the apps of because the person chose it (`StartPagePlace.key`),
+   * so the next New tab opens on it. Kept on this device for this person and this Opensteer.
+   */
+  get lastStartPagePlace(): string | null {
+    try {
+      const key = this.#placeKey();
+      const raw = key ? this.storage?.getItem(key) : null;
+      if (raw && raw.length <= startPagePinKeyMax) return raw;
+    } catch {
+      /* A preference never prevents opening. */
+    }
+    return this.#place;
+  }
+  set lastStartPagePlace(place: string | null) {
+    this.#place = place;
+    try {
+      const key = this.#placeKey();
+      if (key) {
+        if (place) this.storage?.setItem(key, place);
+        else this.storage?.removeItem(key);
+      }
+    } catch {
+      /* The in-memory choice still applies. */
+    }
+  }
+  #placeKey(): string | null {
+    return this.#scope
+      ? `opensteer.new-tab-place.v1:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}`
+      : null;
   }
   /**
    * The New tab items the person pinned, in their order: item keys from

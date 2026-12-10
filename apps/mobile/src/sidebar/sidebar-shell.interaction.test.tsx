@@ -386,8 +386,11 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.drawer.swipeOpen).toBe(false);
     expect(lastPanel().selectedThreadId).toBe("thread-a");
     // A sheet over a root leaves it in charge.
-    await render([home, tabs, { key: "sheet", name: "OpenApp" }]);
+    await render([home, tabs, { key: "sheet", name: "NewThread" }]);
     expect(harness.drawer.swipeOpen).toBe(true);
+    // New tab is a page drilled into, as a tab is: its own swipe goes back to the grid.
+    await render([home, tabs, { key: "new-tab", name: "OpenApp" }]);
+    expect(harness.drawer.swipeOpen).toBe(false);
     // Phone setup over Home is a step to finish, not somewhere to be.
     await render([home, { key: "setup", name: "SetUpPhone" }]);
     expect(harness.drawer.swipeOpen).toBe(false);
@@ -505,7 +508,7 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dock).toMatchObject({ covered: false, current: "Tabs" });
     // A sheet or modal over a root sends the dock away, the root kept marked beneath it, and
     // closing it brings the dock back.
-    await render([home, tabs, { key: "sheet", name: "OpenApp" }]);
+    await render([home, tabs, { key: "sheet", name: "NewThread" }]);
     expect(harness.dock).toMatchObject({ covered: true, current: "Tabs" });
     await render([home, tabs]);
     expect(harness.dock).toMatchObject({ covered: false, current: "Tabs" });
@@ -520,7 +523,7 @@ describe("the sidebar as the window changes shape", () => {
       expect(harness.dock, name).toMatchObject({ covered: true, current: "Home" });
     }
     // A card pushed inside a sheet is still part of what is presented over the root.
-    await render([home, { key: "sheet", name: "OpenApp" }, { key: "inner", name: "Apps" }]);
+    await render([home, { key: "sheet", name: "NewThread" }, { key: "inner", name: "Apps" }]);
     expect(harness.dock?.covered).toBe(true);
     await render([home]);
     expect(harness.dock).toMatchObject({ covered: false, current: "Home" });
@@ -528,6 +531,8 @@ describe("the sidebar as the window changes shape", () => {
     await render([home, threadA]);
     expect(harness.dock?.current).toBeNull();
     await render([home, tabs, { key: "tab", name: "WorkspaceBrowser", params: tabBRoute }]);
+    expect(harness.dock?.current).toBeNull();
+    await render([home, tabs, { key: "new-tab", name: "OpenApp" }]);
     expect(harness.dock?.current).toBeNull();
     await render([
       home,

@@ -1,6 +1,6 @@
 import type { HostClient } from "@opensteer/client/host";
 import { memo, useCallback, useRef, type ReactNode } from "react";
-import { Image, Pressable, StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
+import { Pressable, StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
@@ -18,6 +18,7 @@ import {
   space,
   touchTarget,
 } from "../theme.js";
+import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
@@ -87,11 +88,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
   const address = props.site === null ? "Address" : `Address, ${props.site}`;
   const glyph =
     props.favicon !== null ? (
-      <Image
-        accessibilityIgnoresInvertColors
-        source={{ uri: props.favicon }}
-        style={styles.favicon}
-      />
+      <FaviconImage favicon={props.favicon} style={styles.favicon} />
     ) : props.secure ? (
       <Symbol name="lock" size={12} tint={color.muted} weight="semibold" />
     ) : null;
@@ -255,11 +252,7 @@ export function AddressEditor(props: {
                 <Symbol name="globe" size={15} tint={color.textSoft} />
               </View>
             ) : (
-              <Image
-                accessibilityIgnoresInvertColors
-                source={{ uri: tab.favicon }}
-                style={styles.suggestionIcon}
-              />
+              <FaviconImage favicon={tab.favicon} style={styles.suggestionIcon} />
             )}
             <View style={styles.suggestionWords}>
               <AppText numberOfLines={1} role="secondaryMedium">

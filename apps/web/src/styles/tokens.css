@@ -21,6 +21,8 @@
   /* Ink for text sitting on a filled ember surface. */
   --ink-on-ember: #1b120e;
   --text-soft: #cecbc7;
+  /* Behind a site icon drawn only in dark marks, which would vanish into these surfaces. */
+  --favicon-backing: #e9e7e4;
   --muted: #8e8a86;
   --muted-dim: #898581;
   --line: rgb(255 255 255 / 7%);

@@ -1,11 +1,19 @@
 import { useState } from "react";
-import type { BrowserFavicon } from "@opensteer/client/host";
+import { faviconInk, type BrowserFavicon } from "@opensteer/client/host";
 import { Icon } from "./icon.js";
 
-/** A neutral tile stays beneath the site's icon as it decodes and fades in. */
+/**
+ * A neutral tile stays beneath the site's icon as it decodes and fades in. An icon whose marks
+ * are nearly all dark would vanish into these dark surfaces, so it says so (`data-ink`) and
+ * stands on a light backing once shown; every other icon stands on its own.
+ */
 export function SiteMark({ favicon }: { readonly favicon: BrowserFavicon }) {
   return (
-    <span aria-hidden className="site-mark">
+    <span
+      aria-hidden
+      className="site-mark"
+      data-ink={favicon && faviconInk(favicon) === "dark" ? "dark" : undefined}
+    >
       <Icon name="globe" />
       {favicon ? <SiteImage key={favicon} src={favicon} /> : null}
     </span>

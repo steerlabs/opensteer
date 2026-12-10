@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import type { Locator } from "playwright-core";
+import { startPageRecentLimit } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
 import type { TabId } from "@opensteer/core";
 import { expectThat, finishJourney, journeyChecks, openMockWeb } from "./mock-web-journey.js";
@@ -683,11 +684,17 @@ try {
       await launcher();
       await page.locator(".start-page__pill").click();
       await page.getByRole("menuitemradio").filter({ hasText: profileName }).click();
-      // A site's tile is in Recent, the shelf New tab opens on.
-      const tiles = page.locator(".start-library .start-tile[data-item-key^='site:']");
+      // A site's tile is in Recent, New tab's first section.
+      const tiles = page
+        .getByRole("region", { name: "Recent", exact: true })
+        .locator(".start-tile[data-item-key^='site:']");
       await tiles.first().waitFor();
       const before = await tiles.count();
-      expectThat({ before }, before > 0 && before <= 12, "missing recent-site tiles or too many");
+      expectThat(
+        { before },
+        before > 0 && before <= startPageRecentLimit,
+        "missing recent-site tiles or too many",
+      );
       await tiles.first().click({ button: "right" });
       await page.getByRole("menuitem", { name: /Clear browsing history/ }).click();
       await field().pressSequentially("person-history");

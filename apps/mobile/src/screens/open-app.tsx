@@ -1,4 +1,5 @@
 import {
+  chosenStartPagePlace,
   newTabProfiles,
   newTabTarget,
   normalizeNavigationInput,
@@ -9,16 +10,12 @@ import {
   startPageLibrary,
   startPagePinLimitReason,
   startPageResults,
-  startPageShelfNames,
-  startPageShelves,
   type BrowserIdentityChoice,
   type HostClient,
   type HostSnapshot,
-  type StartPageComputer,
   type StartPageItem,
   type StartPageProfileChoice,
   type StartPageResult,
-  type StartPageShelf,
   webSearchUrl,
 } from "@opensteer/client/host";
 import { browserPoolRefusalWords } from "@opensteer/client/feedback";
@@ -31,7 +28,12 @@ import {
 } from "@opensteer/client/react";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
 import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  CommonActions,
+  StackActions,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import {
   useCallback,
   useEffect,
@@ -54,42 +56,33 @@ import {
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated from "react-native-reanimated";
+import { ToolbarLeave } from "../browser/place-bar.js";
 import { tabRoute } from "../browser/surface-route.js";
+import { Toolbar, ToolbarCapsule } from "../browser/toolbar.js";
 import { MacAppIcon } from "../computers/app-mark.js";
 import { useHereDeviceId } from "../computers/here-device.js";
-import {
-  color,
-  controlFontScaleLimit,
-  material,
-  radius,
-  space,
-  touchTarget,
-  type,
-} from "../theme.js";
+import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { NativeMenu } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { EdgeFade } from "../ui/edge-fade.js";
 import { readLine, useScreenAction, useScreenRead } from "../ui/client-feedback.js";
-import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
 import { appear } from "../ui/motion.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText } from "../ui/primitives.js";
-import { SheetBar } from "../ui/sheet-bar.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import {
   LibraryTile,
-  QuietTile,
   ShelfHeading,
-  ShelfTabs,
   TileGrid,
-  tileMetrics,
   libraryInset,
+  tileMetrics,
   type TileMenuEntry,
-  type TileMetrics,
 } from "./new-tab-library.js";
+import { NewTabPlaces } from "./new-tab-places.js";
 import { AppCoverMark, ownAppsFilter, useOwnApp } from "./own-apps.js";
 
 export type OpenAppScreenProps = StaticScreenProps<{
@@ -98,12 +91,13 @@ export type OpenAppScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * New tab: one field for websites, apps and devices at the foot of the sheet, where a thumb is,
- * with the profile sites open with just above it. Over it, what the person pinned, then the
- * library — Recent, their own apps, each computer's apps, their phones — where a site, an app and
- * a phone are the same tile. Typing replaces them with what matches. A choice opens as a tab in
- * the one list and shows it over the screen this came from; the Host reuses a window's or
- * phone's one tab, so nothing opens twice.
+ * New tab: a page of its own, as a phone browser's is, with the bar a tab has at its foot, where a
+ * thumb is — Back, then one field for websites, apps and devices where a tab's address stands —
+ * and the profile sites open with just above it. Over it, what the person pinned, Recent across
+ * every kind, then the places the rest live — their own apps, each computer, their phones — as a
+ * line of chips over what the chosen one holds. A site, an app and a phone are the same tile.
+ * Typing replaces them with what matches. A choice opens as a tab in the one list, which takes
+ * this page's place; the Host reuses a window's or phone's one tab, so nothing opens twice.
  */
 export function OpenAppScreen(props: OpenAppScreenProps): ReactNode {
   const { deploymentId, guest } = props.route.params;
@@ -136,13 +130,18 @@ const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noRemovedDevices;
 
-/** The shelf last chosen, kept while the app runs: New tab comes back to it. */
-const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
-
 const noRemovedDevices: readonly { readonly id: string }[] = [];
 
-/** The sheet's side margins: the stage the tiles are laid in. */
-const sheetEdge = space[16];
+/**
+ * Recent's most rows on a phone, so the places are in reach under it: the rest are a few letters
+ * away in the field.
+ */
+const recentRows = 2;
+/** How far above the foot the page fades into its ground. */
+const footFade = space[24];
+
+/** The page's side margins: the stage the tiles are laid in. */
+const pageEdge = space[16];
 
 function OpenApp(props: {
   readonly deploymentId: string;
@@ -167,6 +166,15 @@ function OpenApp(props: {
   const scoped = connected && scopeDeploymentId !== null && userId !== null;
   const hereId = useHereDeviceId(deploymentId);
   const pins = useStartPagePins(hostClient);
+  // The place whose apps show: the person's last choice, kept for the next new tab.
+  const [placeKey, setPlaceKey] = useState(() => hostClient.browserPreferences.lastStartPagePlace);
+  const choosePlace = useCallback(
+    (key: string) => {
+      setPlaceKey(key);
+      hostClient.browserPreferences.lastStartPagePlace = key;
+    },
+    [hostClient],
+  );
   const approved = useScreenRead(hostClient, {
     key: "approved-computer-apps",
     label: "your apps",
@@ -175,7 +183,7 @@ function OpenApp(props: {
   const approvedApps = approved.data;
   const approvedAppsFresh =
     scoped && approved.status === "ready" && !approved.stale && !approved.refreshing;
-  // The person's own apps, read while this sheet is open; each opens its page as a tab.
+  // The person's own apps, read while New tab is open; each opens its page as a tab.
   const { plugins, fresh: pluginsFresh } = useStartPagePlugins(hostClient, ownAppsFilter, {
     connected,
     deploymentId: scopeDeploymentId,
@@ -187,15 +195,12 @@ function OpenApp(props: {
   const [windows, setWindows] = useState<Windows>(new Map());
   const [opening, setOpening] = useState<Opening | null>(null);
   const [query, setQuery] = useState("");
-  const [shelf, setShelf] = useState<StartPageShelf>(
-    () => rememberedShelf.get(hostClient) ?? "recent",
-  );
   const [stage, setStage] = useState<number | null>(null);
-  const width = stage ?? window.width - insets.left - insets.right - 2 * sheetEdge;
+  const width = stage ?? window.width - insets.left - insets.right - 2 * pageEdge;
   const metrics = useMemo(() => tileMetrics(width, window.fontScale), [width, window.fontScale]);
   const measure = useCallback(
     (event: LayoutChangeEvent) =>
-      setStage(Math.round(event.nativeEvent.layout.width) - 2 * sheetEdge),
+      setStage(Math.round(event.nativeEvent.layout.width) - 2 * pageEdge),
     [],
   );
   const mounted = useRef(true);
@@ -309,15 +314,7 @@ function OpenApp(props: {
   useEffect(() => {
     if (library.gone.length > 0) forgetPins(library.gone);
   }, [forgetPins, library.gone]);
-  const shelves = startPageShelves(library);
-  const shown = shelves.includes(shelf) ? shelf : (shelves[0] ?? null);
-  const chooseShelf = useCallback(
-    (next: StartPageShelf) => {
-      rememberedShelf.set(hostClient, next);
-      setShelf(next);
-    },
-    [hostClient],
-  );
+  const place = chosenStartPagePlace(library.places, placeKey);
   const results = useMemo(
     () =>
       typing
@@ -376,30 +373,42 @@ function OpenApp(props: {
       hostClient.getSnapshot().deploymentId === deploymentId,
     [deploymentId, hostClient, navigation],
   );
+  /**
+   * The chosen tab takes this page's place, fading in where it stood, as a phone browser's new tab
+   * becomes the page typed into it. Over a tab, that tab's screen shows it, as choosing in its Tabs
+   * does, so a tab is never stacked on a tab; anywhere else it replaces this page.
+   */
   const show = useCallback(
     (tabId: TabId) => {
-      // This sheet goes first, so the tab opens over the screen it came from.
-      navigation.goBack();
-      navigation.dispatch(StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId)));
+      const state = navigation.getState();
+      const under = state?.routes[state.index - 1];
+      if (under?.name === "WorkspaceBrowser") {
+        navigation.setOptions({ animation: "fade" });
+        navigation.dispatch({
+          ...CommonActions.setParams({ editAddress: false, popup: false, tabId }),
+          source: under.key,
+        });
+        navigation.goBack();
+        return;
+      }
+      navigation.dispatch(
+        StackActions.replace("WorkspaceBrowser", {
+          ...tabRoute(deploymentId, tabId),
+          arrival: "new-tab",
+        }),
+      );
     },
     [deploymentId, navigation],
   );
-  /** Leaves this sheet for another screen, which opens over the one it came from. */
-  const leaveFor = useCallback(
-    (action: ReturnType<typeof StackActions.push>) => {
-      navigation.goBack();
-      navigation.dispatch(action);
-    },
-    [navigation],
-  );
+  // A computer's page and All apps open over New tab, and Back returns to it.
   const openComputer = useCallback(
     (machineId: string) =>
-      leaveFor(StackActions.push("SettingsDeviceDetail", { deploymentId, machineId })),
-    [deploymentId, leaveFor],
+      navigation.dispatch(StackActions.push("SettingsDeviceDetail", { deploymentId, machineId })),
+    [deploymentId, navigation],
   );
   const openAllApps = useCallback(
-    () => leaveFor(StackActions.push("Apps", { deploymentId })),
-    [deploymentId, leaveFor],
+    () => navigation.dispatch(StackActions.push("Apps", { deploymentId })),
+    [deploymentId, navigation],
   );
   // Why Pin did nothing, said at the foot where an open's refusal is; each refusal is its own.
   const [pinRefusal, setPinRefusal] = useState<ActionLineValue | null>(null);
@@ -589,62 +598,18 @@ function OpenApp(props: {
     );
   };
 
-  const panel = (current: StartPageShelf): ReactNode => {
-    switch (current) {
-      case "recent":
-        return (
-          <TileGrid metrics={metrics}>
-            {library.recent.map((item) => tileFor(item, item.provenance, true))}
-          </TileGrid>
-        );
-      case "apps":
-        return (
-          <TileGrid metrics={metrics}>
-            {library.apps.map((item) => tileFor(item, null, false))}
-            <QuietTile
-              accessibilityHint="Shows every one of your apps"
-              glyph="square.grid.2x2"
-              label="All apps"
-              metrics={metrics}
-              onPress={openAllApps}
-            />
-          </TileGrid>
-        );
-      case "computers":
-        return (
-          <View style={styles.computers}>
-            {library.computers.map((computer) => (
-              <ComputerShelf
-                computer={computer}
-                key={computer.machineId}
-                metrics={metrics}
-                onAddApp={() => openComputer(computer.machineId)}
-              >
-                {computer.items.map((item) => tileFor(item, null, false))}
-              </ComputerShelf>
-            ))}
-          </View>
-        );
-      case "phones": {
-        const away = library.phones.some((item) => item.result.notReady !== undefined);
-        return (
-          <TileGrid metrics={metrics}>
-            {library.phones.map((item) =>
-              tileFor(
-                item,
-                item.result.notReady === undefined
-                  ? null
-                  : computerNotReadyStatus(item.result.notReady).label,
-                away,
-              ),
-            )}
-          </TileGrid>
-        );
-      }
-    }
-  };
+  const recent = library.recent.slice(0, metrics.columns * recentRows);
+  // A line for where each lives only in a row where something says it (a Mac app's computer, a
+  // phone), so a row of sites stays short and each row's names stay level.
+  const rowSays = (items: readonly StartPageItem[]): readonly boolean[] =>
+    items.map((_, index) => {
+      const start = index - (index % metrics.columns);
+      return items.slice(start, start + metrics.columns).some((item) => item.provenance !== null);
+    });
+  const recentWhere = rowSays(recent);
+  const pinnedWhere = rowSays(library.pinned);
 
-  // The chrome at the foot: its height is the sheet's foot, so nothing is left under it.
+  // The chrome at the foot: its height is the page's foot, so nothing is left under it.
   const [footHeight, setFootHeight] = useState(touchTarget + space[48]);
   const measureFoot = useCallback(
     (event: LayoutChangeEvent) => setFootHeight(Math.round(event.nativeEvent.layout.height)),
@@ -656,9 +621,8 @@ function OpenApp(props: {
     <KeyboardAvoidingView
       automaticOffset
       behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={[styles.sheet, { paddingTop: insets.top }]}
+      style={[styles.screen, { paddingTop: insets.top }]}
     >
-      <SheetBar onClose={() => navigation.goBack()} title="New tab" />
       {/* Beside iPhone Duo's vertical bar the content keeps clear of the bar's column, as the bar does. */}
       <View style={[styles.flex, { marginLeft: insets.left, marginRight: insets.right }]}>
         <ScrollView
@@ -687,162 +651,100 @@ function OpenApp(props: {
                 <View testID="new-tab-pinned">
                   <ShelfHeading>Pinned</ShelfHeading>
                   <TileGrid metrics={metrics}>
-                    {library.pinned.map((item) => tileFor(item, item.provenance, true))}
+                    {library.pinned.map((item, index) =>
+                      tileFor(item, item.provenance, pinnedWhere[index]!),
+                    )}
                   </TileGrid>
                 </View>
               )}
-              {shown === null ? (
-                library.pinned.length > 0 ? null : (
-                  <View style={styles.empty}>
-                    <AppText role="secondary" style={styles.centred} tone="muted">
-                      {browsing
-                        ? "Type a website or a search below."
-                        : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
-                    </AppText>
-                  </View>
-                )
-              ) : (
-                <View
-                  accessibilityLabel={shelves.length > 1 ? undefined : startPageShelfNames[shown]}
-                >
-                  {shelves.length > 1 ? (
-                    <ShelfTabs current={shown} onChoose={chooseShelf} shelves={shelves} />
-                  ) : null}
-                  {/* A new shelf fades in where the last one stood; nothing moves. */}
-                  <Animated.View entering={appear} key={shown} style={styles.panel}>
-                    {panel(shown)}
-                  </Animated.View>
+              {recent.length === 0 ? null : (
+                <View testID="new-tab-section:recent">
+                  <ShelfHeading>Recent</ShelfHeading>
+                  <TileGrid metrics={metrics}>
+                    {recent.map((item, index) =>
+                      tileFor(item, item.provenance, recentWhere[index]!),
+                    )}
+                  </TileGrid>
                 </View>
               )}
+              {place === null ? null : (
+                <NewTabPlaces
+                  chosen={place}
+                  edge={pageEdge}
+                  metrics={metrics}
+                  onAllApps={openAllApps}
+                  onChoose={choosePlace}
+                  onComputer={openComputer}
+                  places={library.places}
+                  renderItem={tileFor}
+                />
+              )}
+              {library.pinned.length === 0 && recent.length === 0 && place === null ? (
+                <View style={styles.empty}>
+                  <AppText role="secondary" style={styles.centred} tone="muted">
+                    {browsing
+                      ? "Type a website or a search below."
+                      : "On your Mac, choose the apps Opensteer may use. They appear here to open from your phone."}
+                  </AppText>
+                </View>
+              ) : null}
             </>
           )}
         </ScrollView>
+        {/* The foot stands on the page's own ground, so tiles scroll under it and out of sight;
+            a short fade above it says the page goes on. Its bar is a tab's, where a tab's is, so
+            the field is where the chosen tab's address then stands. */}
         <View
           onLayout={measureFoot}
-          pointerEvents="box-none"
-          style={[
-            styles.foot,
-            { paddingBottom: keyboardVisible ? space[8] : Math.max(insets.bottom, space[12]) },
-          ]}
+          style={[styles.foot, { paddingBottom: keyboardVisible ? 0 : insets.bottom }]}
         >
+          <View pointerEvents="none" style={styles.footFade}>
+            <EdgeFade edge="bottom" height={footFade} tint={color.background} />
+          </View>
           {line !== null ? (
-            <View style={styles.footLine}>
+            <View style={styles.overField}>
               <ActionLine line={line} onDismiss={dismiss} />
             </View>
           ) : null}
           {selected === null ? null : (
-            <BrowseWith onPick={pick} profiles={profiles} selected={selected} />
+            <View style={styles.overField}>
+              <BrowseWith onPick={pick} profiles={profiles} selected={selected} />
+            </View>
           )}
-          <GlassSurface shape="capsule" style={styles.omnibox}>
-            {openingKey === "address" ? (
-              <ActivityIndicator color={color.muted} />
-            ) : (
-              <Symbol name="magnifyingglass" size={16} tint={color.muted} />
-            )}
-            <TextInput
-              accessibilityLabel={prompt}
-              autoCapitalize="none"
-              autoCorrect={false}
-              clearButtonMode="while-editing"
-              enterKeyHint="go"
-              inputMode={browsing ? "url" : "search"}
-              keyboardAppearance="dark"
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              onChangeText={setQuery}
-              onSubmitEditing={submit}
-              placeholder={prompt}
-              placeholderTextColor={color.muted}
-              returnKeyType="go"
-              selectionColor={color.ember}
-              style={styles.omniInput}
-              testID="new-tab-field"
-              value={query}
-            />
-          </GlassSurface>
+          <Toolbar edge="bottom" testID="new-tab-bar">
+            <ToolbarLeave ownRow />
+            <ToolbarCapsule style={styles.grow}>
+              <View style={styles.fieldGlyph}>
+                {openingKey === "address" ? (
+                  <ActivityIndicator color={color.muted} size="small" />
+                ) : (
+                  <Symbol name="magnifyingglass" size={15} tint={color.muted} weight="medium" />
+                )}
+              </View>
+              <TextInput
+                accessibilityLabel={prompt}
+                autoCapitalize="none"
+                autoCorrect={false}
+                clearButtonMode="while-editing"
+                enterKeyHint="go"
+                inputMode={browsing ? "url" : "search"}
+                keyboardAppearance="dark"
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                onChangeText={setQuery}
+                onSubmitEditing={submit}
+                placeholder={prompt}
+                placeholderTextColor={color.muted}
+                returnKeyType="go"
+                selectionColor={color.ember}
+                style={styles.fieldInput}
+                testID="new-tab-field"
+                value={query}
+              />
+            </ToolbarCapsule>
+          </Toolbar>
         </View>
       </View>
     </KeyboardAvoidingView>
-  );
-}
-
-/**
- * One computer on the Computers shelf: its name, its apps, and Add app, which opens its page where
- * apps are added. One that can't show its apps now is its name and why, on one quiet line; one
- * waiting on its owner opens that page, where the steps are.
- */
-function ComputerShelf(props: {
-  readonly children: ReactNode;
-  readonly computer: StartPageComputer;
-  readonly metrics: TileMetrics;
-  readonly onAddApp: () => void;
-}): ReactNode {
-  const { computer } = props;
-  if (computer.readiness !== null) {
-    const status = computerNotReadyStatus(computer.readiness);
-    const why = computerReasonWords(computer.readiness, {
-      machine: computer.name,
-      phone: false,
-      target: "its apps",
-    });
-    const words = (
-      <>
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="secondaryMedium"
-          style={styles.shrink}
-          tone="muted"
-        >
-          {computer.name}
-        </AppText>
-        {status.tone === "attention" ? <View style={styles.asking} /> : null}
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="secondary"
-          tone="muted"
-        >
-          {status.label}
-        </AppText>
-      </>
-    );
-    return status.tone === "attention" ? (
-      <Pressable
-        accessibilityHint={why}
-        accessibilityLabel={`${computer.name}, ${status.label}`}
-        accessibilityRole="button"
-        onPress={props.onAddApp}
-        style={({ pressed }) => [styles.away, pressed && styles.dimmed]}
-        testID={`new-tab-computer:${computer.machineId}`}
-      >
-        {words}
-      </Pressable>
-    ) : (
-      <View
-        accessibilityLabel={`${computer.name}, ${status.label}. ${why}`}
-        accessible
-        style={styles.away}
-        testID={`new-tab-computer:${computer.machineId}`}
-      >
-        {words}
-      </View>
-    );
-  }
-  return (
-    <View testID={`new-tab-computer:${computer.machineId}`}>
-      <ShelfHeading>{computer.name}</ShelfHeading>
-      <TileGrid metrics={props.metrics}>
-        {props.children}
-        <QuietTile
-          accessibilityHint={`Opens ${computer.name}, where its apps are added`}
-          accessibilityLabel={`Add an app on ${computer.name}`}
-          glyph="plus"
-          label="Add app"
-          metrics={props.metrics}
-          onPress={props.onAddApp}
-        />
-      </TileGrid>
-    </View>
   );
 }
 
@@ -1031,32 +933,32 @@ function MatchCover(props: {
 }
 
 const styles = StyleSheet.create({
-  asking: { backgroundColor: color.amber, borderRadius: 3, height: 6, width: 6 },
-  away: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-    paddingHorizontal: libraryInset,
-  },
   centred: { textAlign: "center" },
-  computers: { gap: space[24] },
   dimmed: { opacity: 0.45 },
   disc: { alignItems: "center", borderRadius: 9, height: 18, justifyContent: "center", width: 18 },
   discText: { color: color.inkOnEmber, fontSize: 10, fontWeight: "700", lineHeight: 13 },
   empty: { alignItems: "center", paddingHorizontal: space[16], paddingVertical: space[32] },
   flex: { flex: 1, minWidth: 0 },
+  // The field as a tab's address field is, glyph and words alike.
+  fieldGlyph: { paddingEnd: space[8], paddingStart: space[14] },
+  fieldInput: {
+    alignSelf: "stretch",
+    color: color.text,
+    flex: 1,
+    fontSize: 16,
+    minWidth: 0,
+    paddingEnd: space[12],
+  },
   foot: {
+    backgroundColor: color.background,
     bottom: 0,
-    gap: space[4],
     left: 0,
-    paddingBottom: space[12],
-    paddingHorizontal: sheetEdge,
-    paddingTop: space[8],
+    paddingTop: space[4],
     position: "absolute",
     right: 0,
   },
-  footLine: { paddingHorizontal: libraryInset },
+  footFade: { height: footFade, left: 0, position: "absolute", right: 0, top: -footFade },
+  grow: { flex: 1, minWidth: 0 },
   guestDisc: { backgroundColor: color.surfaceRaised },
   match: {
     alignItems: "center",
@@ -1085,27 +987,13 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
-  omniInput: { ...type.body, color: color.text, flex: 1, minWidth: 0, paddingVertical: 0 },
-  omnibox: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[10],
-    height: 50,
-    paddingHorizontal: libraryInset,
-  },
-  // Shelves stand 32 apart; the first starts just under the sheet's bar.
-  page: { gap: space[32], paddingHorizontal: sheetEdge, paddingTop: space[12] },
-  panel: { paddingTop: space[12] },
-  sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
-  shrink: { flexShrink: 1 },
-  // Its words start where the field's own words do.
-  with: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[6],
-    minHeight: touchTarget,
-    paddingHorizontal: libraryInset,
-  },
+  // What stands over the bar (the profile line, a refusal) starts on the page's one edge.
+  overField: { paddingHorizontal: pageEdge + libraryInset },
+  // Shelves stand 28 apart; the first starts a little under the status bar, as a browser's own
+  // start page does.
+  page: { gap: space[28], paddingHorizontal: pageEdge, paddingTop: space[16] },
+  screen: { backgroundColor: color.background, flex: 1 },
+  with: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
   withMenu: { alignSelf: "flex-start" },
   withName: { flexShrink: 1, fontWeight: "600" },
   words: { flex: 1, gap: space[2], minWidth: 0 },

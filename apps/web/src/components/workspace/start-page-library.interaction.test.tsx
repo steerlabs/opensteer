@@ -16,7 +16,9 @@ import {
   history,
   mount,
   placeParams,
-  showShelf,
+  startPlace,
+  startPlaces,
+  startShelf,
   until,
 } from "./workspace.interaction.test-support.js";
 
@@ -38,81 +40,85 @@ function withoutApps(source: MockHostClient) {
   return source;
 }
 
-const tabs = () =>
-  [...document.querySelectorAll<HTMLButtonElement>("[role=tab]")].map((tab) => tab.textContent);
-const selectedTab = () => element<HTMLButtonElement>("[role=tab][aria-selected=true]");
-const grid = () => element<HTMLElement>("[role=tabpanel]");
+/** Each section's name, top to bottom: Pinned, Recent, Apps and devices. */
+const headings = () =>
+  [...document.querySelectorAll<HTMLElement>(".start-shelf__heading")].map(
+    (heading) => heading.textContent,
+  );
+const shelf = startShelf;
 /** The pin control in the corner of the tile named `label`. */
 const pinOf = (label: string, scope: ParentNode = document) =>
   element<HTMLButtonElement>(
     ".start-tile__pin",
     element(`.start-tile[aria-label^='${label}']`, scope).closest(".start-grid__cell")!,
   );
-const tileNames = (scope: ParentNode = grid()) =>
+const tileNames = (scope: ParentNode = document) =>
   [...scope.querySelectorAll(".start-tile .start-tile__name")].map((node) => node.textContent);
 
 describe("New tab's library", () => {
-  it("shows Recent first, and each shelf behind a tab the arrows move between", async () => {
+  it("shows Recent, then each place with how many it holds: own apps, ready computers, phones, then those away", async () => {
     await openStartPage();
-    await until("New tab never drew its shelves", () =>
-      expect(tabs()).toEqual(["Recent", "Apps", "Computers", "Phones"]),
+    await until("New tab never listed its places", () =>
+      expect(startPlaces()).toEqual([
+        "Your apps, 5 apps",
+        "Mac mini, 2 apps",
+        "Studio Mac, 1 app",
+        "Phones, 2 phones",
+        "Alex's MacBook Pro, Needs permission",
+        "Studio iMac, Offline",
+      ]),
     );
-    expect(selectedTab().textContent).toBe("Recent");
-    expect(grid().getAttribute("aria-labelledby")).toBe(selectedTab().id);
-    expect(selectedTab().getAttribute("aria-controls")).toBe(grid().id);
-    // Recent mixes kinds, each saying where it lives.
-    const recent = [...grid().querySelectorAll<HTMLElement>(".start-tile")];
+    expect(headings()).toEqual(["Recent", "Apps and devices"]);
+    for (const heading of document.querySelectorAll<HTMLElement>(".start-shelf__heading"))
+      expect(heading.closest("section")?.getAttribute("aria-labelledby")).toBe(heading.id);
+    // The places are tabs named by their heading, one chosen and reached by Tab, over its panel.
+    const list = element<HTMLElement>("[role=tablist]", shelf("Apps and devices"));
+    expect(list.getAttribute("aria-labelledby")).toBe(
+      element(".start-shelf__heading", shelf("Apps and devices")).id,
+    );
+    const tabs = [...list.querySelectorAll<HTMLElement>("[role=tab]")];
+    expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual([
+      "true",
+      ...Array.from({ length: 5 }, () => "false"),
+    ]);
+    expect(tabs.map((tab) => tab.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+    const panel = element<HTMLElement>("[role=tabpanel]", shelf("Apps and devices"));
+    expect(tabs.every((tab) => tab.getAttribute("aria-controls") === panel.id)).toBe(true);
+    expect(panel.getAttribute("aria-labelledby")).toBe(tabs[0]!.id);
+
+    // Recent mixes kinds: a Mac app or a phone says where it lives; a site and the person's own
+    // app live here and say nothing.
+    const recent = [...shelf("Recent").querySelectorAll<HTMLElement>(".start-tile")];
     expect(recent.length).toBeGreaterThan(0);
-    expect(
-      recent
-        .filter((tile) => !tile.dataset.itemKey?.startsWith("site:"))
-        .every((tile) => tile.querySelector(".start-tile__where")),
-    ).toBe(true);
-
-    await act(async () => {
-      selectedTab().focus();
-      selectedTab().dispatchEvent(
-        new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }),
+    const elsewhere = (tile: HTMLElement) => /^(app|phone):/u.test(tile.dataset.itemKey ?? "");
+    expect(recent.some(elsewhere)).toBe(true);
+    for (const tile of recent)
+      expect(tile.querySelector(".start-tile__where") !== null, tile.dataset.itemKey).toBe(
+        elsewhere(tile),
       );
-    });
-    expect(selectedTab().textContent).toBe("Apps");
-    expect(document.activeElement).toBe(selectedTab());
-    await act(async () => {
-      selectedTab().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "End" }));
-    });
-    expect(selectedTab().textContent).toBe("Phones");
-    expect(tileNames()).toEqual(["Pixel 7", "Work iPhone"]);
 
-    await showShelf("Computers");
-    expect(
-      [
-        ...grid().querySelectorAll(
-          ".start-computer:not(.start-computer--away) .start-computer__name",
-        ),
-      ].map((node) => node.textContent),
-    ).toEqual(["Mac mini", "Studio Mac"]);
-    // Each computer ends with the way to add another app.
-    expect(
-      [...grid().querySelectorAll<HTMLButtonElement>(".start-tile--quiet")].map((tile) =>
-        tile.getAttribute("aria-label"),
-      ),
-    ).toEqual(["Add an app on Mac mini", "Add an app on Studio Mac"]);
-
-    // The shelf is kept for the next New tab.
-    await click(element(".side-section--tabs .side-new__main"));
-    expect(selectedTab().textContent).toBe("Computers");
+    // A place holds one kind, and says nothing more under each name.
+    const phones = await startPlace("Phones");
+    expect(tileNames(phones)).toEqual(["Pixel 7", "Work iPhone"]);
+    expect(phones.querySelector(".start-tile__where")).toBeNull();
+    // A ready computer leads on to adding another app there.
+    const macMini = await startPlace("Mac mini");
+    expect(tileNames(macMini)).toEqual(["Calendar", "Notes"]);
+    expect(element(".start-places__action", macMini).getAttribute("aria-label")).toBe(
+      "Add an app on Mac mini",
+    );
   });
 
-  it("lists the person's own apps under Apps, and a tile opens its app as a tab", async () => {
+  it("opens on the person's own apps, and a tile opens its app as a tab", async () => {
     await openStartPage();
-    await showShelf("Apps");
     const tile = await until("New tab never listed the person's apps", () => {
-      const found = grid()
+      const found = element<HTMLElement>("[role=tabpanel]", shelf("Apps and devices"))
         .querySelector(".start-tile__own-app")
         ?.closest<HTMLButtonElement>(".start-tile");
       expect(found).toBeTruthy();
       return found!;
     });
+    expect(startPlaces()[0]).toMatch(/^Your apps, /u);
     const opened = vi.spyOn(client, "openTab");
     await click(tile);
     expect(opened).toHaveBeenCalledWith({ kind: "plugin", pluginId: expect.any(String) });
@@ -124,33 +130,99 @@ describe("New tab's library", () => {
 
   it("opens All apps beside the start page, keeping it", async () => {
     await openStartPage();
-    await showShelf("Apps");
     const before = history.at(-1)!;
-    const all = await until("Apps never ended with All apps", () =>
-      [...grid().querySelectorAll<HTMLButtonElement>(".start-tile")].find(
-        (button) => button.textContent === "All apps",
-      )!,
-    );
+    const all = element<HTMLButtonElement>(".start-places__action", await startPlace("Your apps"));
+    expect(all.textContent).toBe("All apps");
     await click(all);
     expect(history.at(-1)!.path).toBe("/apps");
     expect(placeParams(history.at(-1)!.search)).toBe(placeParams(before.search));
     expect(document.querySelector(".start-page")).not.toBeNull();
   });
 
-  it("draws no Apps tab when the person has no apps", async () => {
+  it("lists no Your apps when the person has none, and opens on the computer at hand", async () => {
     await openStartPage({ hostClient: withoutApps });
-    await until("New tab never drew its shelves", () => expect(tabs()).toContain("Computers"));
-    expect(tabs()).not.toContain("Apps");
+    await until("New tab never listed its places", () =>
+      expect(startPlaces()[0]).toBe("Mac mini, 2 apps"),
+    );
+    expect(startPlaces().some((place) => place.startsWith("Your apps, "))).toBe(false);
+    expect(document.querySelector(".start-place[aria-selected=true]")?.textContent).toContain(
+      "Mac mini",
+    );
+  });
+
+  it("moves between places with the arrow keys, Home and End, and opens on the one last chosen", async () => {
+    await openStartPage();
+    await until("New tab never listed its places", () => expect(startPlaces()).toHaveLength(6));
+    const chosen = () => document.querySelector<HTMLElement>(".start-place[aria-selected=true]")!;
+    const press = (key: string) =>
+      act(async () => {
+        document.activeElement!.dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key }),
+        );
+      });
+    await act(async () => chosen().focus());
+    await press("ArrowDown");
+    expect(chosen().getAttribute("aria-label")).toBe("Mac mini, 2 apps");
+    expect(document.activeElement).toBe(chosen());
+    // What the place holds follows at once.
+    expect(tileNames(element("[role=tabpanel]", shelf("Apps and devices")))).toEqual([
+      "Calendar",
+      "Notes",
+    ]);
+    await press("End");
+    expect(chosen().getAttribute("aria-label")).toBe("Studio iMac, Offline");
+    await press("ArrowRight");
+    expect(chosen().getAttribute("aria-label")).toMatch(/^Your apps, /u);
+    await press("ArrowUp");
+    expect(chosen().getAttribute("aria-label")).toBe("Studio iMac, Offline");
+    await press("Home");
+    await press("ArrowRight");
+    await press("ArrowRight");
+    expect(chosen().getAttribute("aria-label")).toBe("Studio Mac, 1 app");
+    expect(document.activeElement).toBe(chosen());
+
+    // The next New tab opens on it.
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never closed", () =>
+      expect(document.querySelector(".start-page")).toBeNull(),
+    );
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never opened on Studio Mac", () =>
+      expect(chosen().getAttribute("aria-label")).toBe("Studio Mac, 1 app"),
+    );
+  });
+
+  it("says why a computer can't show its apps in one notice, itself the way to its settings when its owner can fix it", async () => {
+    await openStartPage();
+    const asking = await startPlace("Alex's MacBook Pro");
+    expect(asking.querySelector(".start-places__action")).toBeNull();
+    // One control, named by what it says and described by where it goes.
+    const notice = element<HTMLButtonElement>("button.start-notice", asking);
+    expect(notice.textContent).toBe(
+      "Needs permissionAllow Accessibility on Alex's MacBook Pro to see its apps.",
+    );
+    expect(notice.title).toBe("Open Alex's MacBook Pro in Settings");
+    expect(asking.querySelectorAll("button:not(.start-tile, .start-tile__pin)")).toHaveLength(1);
+    await click(notice);
+    await until("The notice never opened the computer's page", () =>
+      expect(history.at(-1)!.path).toMatch(/^\/settings\/devices\//u),
+    );
+    await openStartPage();
+    // Away, it says what that means for its apps, and offers nothing to press.
+    const away = await startPlace("Studio iMac");
+    expect(element(".start-notice", away).textContent).toBe(
+      "OfflineYou can open its apps once it’s back online.",
+    );
+    expect(element(".start-notice", away).tagName).toBe("DIV");
+    expect(away.querySelector("button:not(.start-tile)")).toBeNull();
   });
 
   it("pins any tile above the library, in order, and unpins it from its menu", async () => {
     await openStartPage();
     const pinned = () => document.querySelector<HTMLElement>("section[aria-labelledby$='-pinned']");
     expect(pinned()).toBeNull();
-    await showShelf("Phones");
-    await click(pinOf("Work iPhone"));
-    await showShelf("Computers");
-    await click(pinOf("Notes on"));
+    await click(pinOf("Work iPhone", await startPlace("Phones")));
+    await click(pinOf("Notes on", await startPlace("Mac mini")));
     await until("Nothing was pinned", () =>
       expect(tileNames(pinned()!)).toEqual(["Work iPhone", "Notes"]),
     );
@@ -208,22 +280,22 @@ describe("New tab's library", () => {
       expect(client.browserPreferences.pinnedItems).toEqual([...sites, away]),
     );
 
-    await showShelf("Phones");
-    const free = pinOf("Work iPhone");
+    const phones = await startPlace("Phones");
+    const free = pinOf("Work iPhone", phones);
     expect(free.getAttribute("aria-disabled")).toBeNull();
     await click(free);
     expect(client.browserPreferences.pinnedItems).toHaveLength(startPagePinLimit);
 
-    const full = pinOf("Pixel 7");
+    const full = pinOf("Pixel 7", phones);
     expect(full.getAttribute("aria-disabled")).toBe("true");
     expect(full.title).toBe(`You can pin up to ${startPagePinLimit}`);
     await click(full);
     expect(client.browserPreferences.pinnedItems).not.toContain(
-      element<HTMLElement>(".start-tile[aria-label^='Pixel 7']", grid()).dataset.itemKey,
+      element<HTMLElement>(".start-tile[aria-label^='Pixel 7']", phones).dataset.itemKey,
     );
     expect(client.browserPreferences.pinnedItems).toHaveLength(startPagePinLimit);
 
-    const tile = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']", grid());
+    const tile = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']", phones);
     await act(async () => {
       tile.focus();
       tile.dispatchEvent(
@@ -254,8 +326,9 @@ describe("New tab's library", () => {
         return source;
       },
     });
-    await showShelf("Computers");
-    await until("New tab never drew Mac mini's apps", () => expect(tileNames()).toContain("Notes"));
+    await until("New tab never drew Mac mini's apps", async () =>
+      expect(tileNames(await startPlace("Mac mini"))).toContain("Notes"),
+    );
     initialApps = await client.listApprovedComputerApps();
     const notes = initialApps.find(
       (app): app is ApprovedComputerApp & { readonly target: { readonly kind: "app" } } =>

@@ -28,6 +28,8 @@ export type TabRoute = {
    * the sheet closes so the tab acts on it as its own bar would; cleared once acted on.
    */
   readonly chosen?: PlaceChoice | undefined;
+  /** Chosen in New tab, so it takes New tab's place rather than being pushed over it. */
+  readonly arrival?: "new-tab";
 };
 
 /** A choice made in a sheet over a tab: ask about it, or open one agent's task. */

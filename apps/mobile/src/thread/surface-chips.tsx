@@ -17,7 +17,7 @@ import type {
   TabId,
 } from "@opensteer/core";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
-import { Image, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import {
   color,
   controlFontScaleLimit,
@@ -27,6 +27,7 @@ import {
   space,
   touchTarget,
 } from "../theme.js";
+import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
@@ -324,11 +325,7 @@ function PlaceStop(props: {
     return (
       <View style={{ flexDirection: "row" }}>
         {page.favicon !== null ? (
-          <Image
-            accessibilityIgnoresInvertColors
-            source={{ uri: page.favicon }}
-            style={styles.favicon}
-          />
+          <FaviconImage favicon={page.favicon} style={styles.favicon} />
         ) : (
           <Symbol name="globe" size={12} tint={color.muted} />
         )}
@@ -360,11 +357,7 @@ function PlaceStop(props: {
       <View style={styles.stopMark}>
         <View style={[styles.stopLine, styles.stopLineAbove]} />
         {page.favicon !== null ? (
-          <Image
-            accessibilityIgnoresInvertColors
-            source={{ uri: page.favicon }}
-            style={styles.favicon}
-          />
+          <FaviconImage favicon={page.favicon} style={styles.favicon} />
         ) : (
           <Symbol name="globe" size={12} tint={color.muted} />
         )}
@@ -469,11 +462,7 @@ export function SurfaceChip(props: {
       }
     >
       {props.favicon !== null ? (
-        <Image
-          accessibilityIgnoresInvertColors
-          source={{ uri: props.favicon }}
-          style={styles.favicon}
-        />
+        <FaviconImage favicon={props.favicon} style={styles.favicon} />
       ) : (
         <Symbol
           name={props.glyph}
