@@ -1330,6 +1330,29 @@ export const RunnerPowerSleepingSchema = z.strictObject({
 });
 export type RunnerPowerSleeping = z.infer<typeof RunnerPowerSleepingSchema>;
 
+/**
+ * Capability advertised by Runners that tell the Home when they were asked to
+ * stop: an app update, a quit, a restart. The Runner stays connected until the
+ * Home records it (`host.stopping.recorded`), and the Home counts a Run lost
+ * only once its Runner disconnects, so a Run lost with this boot resumes as a
+ * restart, not a crash.
+ */
+export const runnerPlannedStopCapability = "runner-planned-stop-v1" as const;
+
+export const RunnerStoppingSchema = z.strictObject({
+  ...fencedMessageBase,
+  requestId: CorrelationIdSchema,
+  type: z.literal("runner.stopping"),
+});
+export type RunnerStopping = z.infer<typeof RunnerStoppingSchema>;
+
+/** The Home's answer to `runner.stopping`, once the stop is recorded (or could not be). */
+export const HostStoppingRecordedSchema = z.strictObject({
+  ...fencedMessageBase,
+  requestId: CorrelationIdSchema,
+  type: z.literal("host.stopping.recorded"),
+});
+
 export const runnerRestartingCloseCode = 4012;
 
 /**
@@ -2376,6 +2399,7 @@ export const RunnerOperationalMessageSchema = z.discriminatedUnion("type", [
     proven: z.boolean(),
   }),
   RunnerPowerSleepingSchema,
+  RunnerStoppingSchema,
   RunnerAgentsStoppedSchema,
   RunnerAgentsResumedSchema,
   RunnerDeviceFactsSchema,
@@ -2411,6 +2435,7 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...fencedMessageBase, type: z.literal("host.shell.probe-full-disk-access") }),
   HostDeviceAskSchema,
   HostDeviceAskClearSchema,
+  HostStoppingRecordedSchema,
   z.strictObject({
     ...fencedMessageBase,
     type: z.literal("host.thread.stop.recheck"),
@@ -2437,6 +2462,8 @@ export const HostToRunnerMessageSchema = z.discriminatedUnion("type", [
     environmentIds: z.array(EnvironmentIdSchema).max(100),
     heartbeatIntervalMs: z.number().int().min(1_000).max(300_000),
     acceptsPowerState: z.literal(true).optional(),
+    /** The Home records `runner.stopping` and answers `host.stopping.recorded`. */
+    acceptsPlannedStop: z.literal(true).optional(),
     /** The Home understands `runner.device.facts` and may send `host.device.ask`. */
     acceptsDeviceFacts: z.literal(true).optional(),
     /** The Home understands `runner.agents.stopped` and `runner.agents.resumed`. */

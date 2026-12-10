@@ -366,7 +366,7 @@ import { WatchService } from "../triggers/watch-service.js";
 import { withDevelopmentDatabaseReset } from "./development-database.js";
 import { LocalBootstrapService } from "./local-bootstrap.js";
 
-/** How long a Runner's sleep record may hold its message lane. */
+/** How long a Runner's sleep or planned-stop record may hold its message lane. */
 const sleepRecordBudgetMs = 5_000;
 // Refreshed on every start while the Host is unclaimed, so the window only ever
 // matters to a Host that has been left running and untouched for a year.
@@ -3109,6 +3109,20 @@ export async function createHostRuntime(
               .catch(reportMutationFailure);
           }
           if (changed) void runnerChanged(true);
+        },
+        onPlannedStop: async (identity) => {
+          // Same deadline as the sleep record. The Runner stays connected until this
+          // answers (for at most two seconds), so the Runs it stops resume as restarts.
+          await withDatabaseOperationSignal(
+            AbortSignal.timeout(sleepRecordBudgetMs),
+            Date.now() + sleepRecordBudgetMs,
+            () =>
+              store.recordRunnerStopping({
+                bootId: identity.bootId,
+                connectionGeneration: identity.connectionGeneration,
+                runnerId: identity.runnerId,
+              }),
+          );
         },
         authorize: async (identity) => authorizeRunnerRegistration(store, identity),
         onEvent: async (identity, event) => {

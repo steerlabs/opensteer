@@ -141,7 +141,11 @@ export interface VerticalStack {
     readonly downForMs?: number;
     readonly whileDown?: () => Promise<void>;
   }): Promise<void>;
-  restartRunner(agentsStoppedSince?: string | null): Promise<void>;
+  /** `planned`: the Runner first says it was asked to stop, as an update or a quit does. */
+  restartRunner(
+    agentsStoppedSince?: string | null,
+    options?: { readonly planned?: boolean },
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -328,7 +332,11 @@ export interface PersonalVerticalRuntime {
     replacementRunId?: RunId,
   ): Promise<VerticalTurn>;
   restartHost(): Promise<void>;
-  restartRunner(agentsStoppedSince?: string | null): Promise<void>;
+  /** `planned`: the Runner first says it was asked to stop, as an update or a quit does. */
+  restartRunner(
+    agentsStoppedSince?: string | null,
+    options?: { readonly planned?: boolean },
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -400,7 +408,7 @@ export function createPersonalVerticalStack(
       );
     },
     restartHost: () => runtime.restartHost(),
-    restartRunner: (mode) => runtime.restartRunner(mode),
+    restartRunner: (mode, options) => runtime.restartRunner(mode, options),
     close: () => runtime.close(),
   };
 }

@@ -104,8 +104,41 @@ it("offers stage, progress, install, and settings actions through the unified up
   expect(container.querySelector('[role="status"]')?.textContent).toBe(
     "Update downloaded. Restart to install it.",
   );
+  // Restarting asks first, plainly; Cancel leaves everything as it was.
+  const callsBeforeRestart = bridge.update.mock.calls.length;
   await act(async () => button().click());
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(dialog()?.textContent).toContain("Install update 0.1.397 and restart Opensteer?");
+  expect(dialog()?.textContent).toContain(
+    "Running tasks will pause and continue after the restart.",
+  );
+  const dialogButton = (label: string) =>
+    [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent === label,
+    )!;
+  await act(async () => dialogButton("Cancel").click());
+  expect(dialog()).toBeNull();
+  expect(bridge.update).toHaveBeenCalledTimes(callsBeforeRestart);
+  await act(async () => button().click());
+  await act(async () => dialogButton("Restart").click());
+  expect(dialog()).toBeNull();
   expect(bridge.update).toHaveBeenLastCalledWith("install");
+
+  // An update the last restart did not install says so, and retries the same way.
+  show({ status: "available", notAppliedVersion: "0.1.397" });
+  expect(button().getAttribute("aria-label")).toBe(
+    "Update 0.1.397 didn't install. Click to retry.",
+  );
+  expect(button().classList).toContain("sidebar__update--danger");
+  expect(container.textContent).toContain("Update 0.1.397 didn't install. Try again.");
+  await act(async () => button().click());
+  expect(bridge.update).toHaveBeenLastCalledWith("stage");
+  // Downloaded again, the next step is the usual restart.
+  show({ status: "downloaded", notAppliedVersion: "0.1.397" });
+  expect(button().getAttribute("aria-label")).toBe("Restart to update 0.1.397");
+  // A newer release on offer is just an update.
+  show({ status: "available", availableVersion: "0.1.398", notAppliedVersion: "0.1.397" });
+  expect(button().getAttribute("aria-label")).toBe("Download update 0.1.398");
 
   show({ status: "error", failed: "download" });
   expect(button().getAttribute("aria-label")).toBe("Update failed. Try again");

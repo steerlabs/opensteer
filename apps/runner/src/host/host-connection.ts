@@ -31,6 +31,7 @@ import {
   pluginSyncCapability,
   runFileTransferProofPayload,
   runnerDeviceFactsCapability,
+  runnerPlannedStopCapability,
   runnerPowerStateCapability,
   triggerStopGenerationCapability,
   attemptStopStateCapability,
@@ -139,6 +140,12 @@ const maximumQueuedInboundItems = 64;
 const maxBrowserModuleMessageBytes = 8 * 1024 * 1024 + 16 * 1024;
 const maximumBufferedOutboundBytes = 8 * 1024 * 1024;
 const handshakeTimeoutMs = 15_000;
+/**
+ * How long a stopping Runner stays connected for the Home to record that the
+ * stop was planned. Work stops meanwhile; the Home answers in milliseconds, and
+ * one that does not delays the disconnect by at most this long.
+ */
+const stoppingRecordTimeoutMs = 2_000;
 const wakeProbeTimeoutMs = 2_500;
 const connectionOperationStopWaitMs = 15_000;
 const maximumReconnectDelayMs = 30_000;
@@ -424,6 +431,8 @@ export class ReconnectingHostConnection {
     string,
     (credentials: RefreshedRunCredentials | undefined) => void
   >();
+  /** The planned stop this Runner announced and the Home has not yet recorded. */
+  readonly #stoppingWaiters = new Map<string, () => void>();
   /** On-demand proxy token renewals this connection has asked for and not yet been answered. */
   readonly #proxyTokenWaiters = new Map<
     string,
@@ -443,12 +452,15 @@ export class ReconnectingHostConnection {
   #reenroll = false;
   #socket: WebSocket | undefined;
   #authenticatedSocket: WebSocket | undefined;
-  /** Authenticated sink for the active primary socket, so power transitions send fenced frames once. */
+  /** Authenticated sink for the active primary socket, so power and stop notices send fenced frames once. */
   #activeSink:
     | {
+        readonly acceptsPlannedStop: boolean;
+        readonly acceptsPowerState: boolean;
         readonly sink: CausallyOrderedRunnerSink;
         readonly socket: WebSocket;
         sleepingSent: boolean;
+        stoppingSent: boolean;
       }
     | undefined;
   readonly #agentsStoppedSince: string | null | undefined;
@@ -702,11 +714,39 @@ export class ReconnectingHostConnection {
   notifySleeping(): Promise<void> {
     if (!this.#supportsPowerState()) return Promise.resolve();
     const active = this.#activeSink;
-    if (!active || active.socket !== this.#socket) return Promise.resolve();
+    if (!active?.acceptsPowerState || active.socket !== this.#socket) return Promise.resolve();
     if (active.socket.readyState !== WebSocket.OPEN || active.sleepingSent)
       return Promise.resolve();
     active.sleepingSent = true;
     return active.sink.send({ type: "runner.power.sleeping" }).catch(() => undefined);
+  }
+
+  /**
+   * Tells the Home this Runner was asked to stop and resolves once the Home has
+   * recorded it, so Runs it loses resume as a restart rather than count as a
+   * crash. Shutdown keeps the connection open until this resolves: the Home
+   * counts a loss only once the Runner disconnects. Never rejects, and gives up
+   * after `stoppingRecordTimeoutMs`.
+   */
+  async notifyStopping(): Promise<void> {
+    const active = this.#activeSink;
+    if (!active?.acceptsPlannedStop || active.socket !== this.#socket) return;
+    if (active.socket.readyState !== WebSocket.OPEN || active.stoppingSent) return;
+    active.stoppingSent = true;
+    const requestId = CorrelationIdSchema.parse(randomUUID());
+    const recorded = new Promise<void>((resolve) => {
+      this.#stoppingWaiters.set(requestId, resolve);
+    });
+    try {
+      await active.sink.send({ requestId, type: "runner.stopping" });
+      await withTimeout(recorded, stoppingRecordTimeoutMs, {
+        timeoutError: () => new Error("The Home did not record the planned stop"),
+      });
+    } catch {
+      // The stop goes ahead: a Run it loses still resumes, counted as a crash.
+    } finally {
+      this.#stoppingWaiters.delete(requestId);
+    }
   }
 
   notifyAwake(): void {
@@ -873,8 +913,14 @@ export class ReconnectingHostConnection {
       if (disallowed) {
         throw new Error(`This Runner's enrollment does not allow the ${disallowed.module} module`);
       }
-      if (welcome.acceptsPowerState && this.#supportsPowerState())
-        this.#activeSink = { sink, sleepingSent: false, socket };
+      this.#activeSink = {
+        acceptsPlannedStop: welcome.acceptsPlannedStop === true,
+        acceptsPowerState: welcome.acceptsPowerState === true && this.#supportsPowerState(),
+        sink,
+        sleepingSent: false,
+        socket,
+        stoppingSent: false,
+      };
       if (welcome.acceptsAgentStop && this.#agentsStoppedSince)
         await sink.send({ type: "runner.agents.stopped", stoppedAt: this.#agentsStoppedSince });
       await this.#onConnected?.({
@@ -1072,6 +1118,7 @@ export class ReconnectingHostConnection {
           ? [agentHomeFilesCapability]
           : []),
         ...(this.#supportsPowerState() ? [runnerPowerStateCapability] : []),
+        runnerPlannedStopCapability,
         ...(this.#agentsStoppedSince === undefined ? [] : [runnerAgentStopCapability]),
         ...(agents
           ? ([
@@ -1780,6 +1827,9 @@ export class ReconnectingHostConnection {
             );
             this.#credentialWaiters.delete(message.requestId);
             break;
+          case "host.stopping.recorded":
+            this.#stoppingWaiters.get(message.requestId)?.();
+            break;
           case "host.proxy-token.renewed":
             this.#proxyTokenWaiters.get(message.requestId)?.({
               browserCdp: message.browserCdp,
@@ -1839,6 +1889,8 @@ export class ReconnectingHostConnection {
       }
       this.#ticketWaiters.clear();
       this.#credentialWaiters.clear();
+      for (const recorded of this.#stoppingWaiters.values()) recorded();
+      this.#stoppingWaiters.clear();
       this.#proxyTokenWaiters.clear();
       await Promise.allSettled(supervision);
       await work.close();
@@ -1862,7 +1914,8 @@ type RunnerWorkMessage = Exclude<
       | "host.auxiliary.ticket"
       | "host.device.ask"
       | "host.device.ask.clear"
-      | "host.plugins.sync";
+      | "host.plugins.sync"
+      | "host.stopping.recorded";
   }
 >;
 

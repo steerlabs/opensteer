@@ -260,6 +260,26 @@ it.each(["throw", "reject", "watchdog"])(
   },
 );
 
+it("still installs the update when a step had to be forced to stop", async () => {
+  const { shutdown, application, log } = fixture();
+  const recover = vi.fn();
+  shutdown.setUpdateRecovery(recover);
+  shutdown.add({
+    component: "runner",
+    step: "graceful",
+    order: 1,
+    timeoutMs: 100,
+    stop: () => Promise.reject(new Error("Couldn't confirm that one task on this Mac stopped.")),
+  });
+  const install = vi.fn(({ markArmed }: { markArmed(): void }) => markArmed());
+  void shutdown.requestUpdate(install);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(install).toHaveBeenCalledOnce();
+  expect(recover).not.toHaveBeenCalled();
+  expect(application.exit).not.toHaveBeenCalled();
+  expect(log).toHaveBeenCalledWith("desktop.shutdown.update-after-forced-stop", {});
+});
+
 it("gives Squirrel handoff its own timeout budget separate from shutdown steps", async () => {
   const { shutdown, application } = fixture();
   const recover = vi.fn();

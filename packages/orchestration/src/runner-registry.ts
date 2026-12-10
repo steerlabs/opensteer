@@ -32,6 +32,7 @@ import {
   type HostPluginsSync,
   attemptStopStateCapability,
   runnerDeviceFactsCapability,
+  runnerPlannedStopCapability,
   runnerPowerStateCapability,
   runnerAgentStopCapability,
   runnerRestartingCloseCode,
@@ -367,6 +368,12 @@ export interface RunnerRegistryHooks {
   onDeviceFacts?(identity: RunnerIdentity, facts: DeviceFacts): Promise<void>;
   /** Recorded when a Runner announces sleep or clears an unrealized sleep announcement. */
   onSleepRecorded?(identity: RunnerIdentity, asleepSince: Date | null): Promise<void>;
+  /**
+   * The Runner was asked to stop (an update, a quit, a restart). Runs this boot
+   * loses are then a planned restart, not a crash. The Runner stays connected
+   * until this is recorded, so it is awaited on the message lane.
+   */
+  onPlannedStop?(identity: RunnerIdentity): Promise<void>;
   /**
    * A module said what it can actually do. Readiness never comes from a
    * heartbeat, so this is the only way a module becomes routable.
@@ -897,6 +904,9 @@ export class RunnerRegistry {
         heartbeatIntervalMs: Math.min(15_000, Math.floor(this.#executionLeaseMs / 4)),
         ...(identity.capabilities.includes(runnerPowerStateCapability)
           ? { acceptsPowerState: true as const }
+          : {}),
+        ...(identity.capabilities.includes(runnerPlannedStopCapability) && this.#hooks.onPlannedStop
+          ? { acceptsPlannedStop: true as const }
           : {}),
         ...(identity.capabilities.includes(runnerDeviceFactsCapability)
           ? { acceptsDeviceFacts: true as const }
@@ -3063,6 +3073,19 @@ export class RunnerRegistry {
             await this.#recordSleep(connection, new Date(connection.sleepAnnouncedAtMs));
           }
         }
+        break;
+      case "runner.stopping":
+        if (!connection.identity.capabilities.includes(runnerPlannedStopCapability)) break;
+        // Without the record a lost Run still resumes; it only counts toward the
+        // crash limit. Either way the Runner hears back and goes on stopping.
+        await this.#runHook(() => this.#hooks.onPlannedStop?.(connection.identity)).catch(
+          () => undefined,
+        );
+        await connection.peer.send({
+          ...connection.identity.fence,
+          requestId: message.requestId,
+          type: "host.stopping.recorded",
+        });
         break;
       case "runner.agents.stopped":
       case "runner.agents.resumed": {

@@ -146,6 +146,8 @@ export const RunnerCapabilitySchema = z.enum([
   "agent-home-files-v1",
   // Reports computer power transitions (such as going to sleep) on the primary connection.
   "runner-power-state-v1",
+  // Says it was asked to stop (update, quit, restart) before it starts stopping.
+  "runner-planned-stop-v1",
   "trigger-stop-generation-v1",
   "attempt-stop-state-v1",
   // Tells the Home when the person stopped agents on its computer, and when they resume.

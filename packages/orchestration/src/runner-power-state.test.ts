@@ -1,7 +1,9 @@
 import { createId, type RunnerId } from "@opensteer/core";
 import {
+  runnerPlannedStopCapability,
   runnerPowerStateCapability,
   type HostToRunnerMessage,
+  type RunnerStopping,
   type RunnerConnectionFence,
 } from "@opensteer/protocol";
 import { randomUUID } from "node:crypto";
@@ -34,7 +36,7 @@ class MemoryPeer implements RunnerPeer {
 function makeIdentity(
   runnerId: RunnerId,
   generation: number,
-  options: { readonly powerCapable?: boolean } = {},
+  options: { readonly powerCapable?: boolean; readonly plannedStopCapable?: boolean } = {},
 ): RunnerIdentity {
   const connectionId = `rcn_${randomUUID()}` as RunnerConnectionFence["connectionId"];
   const connectionLeaseId = `rls_${randomUUID()}` as RunnerConnectionFence["connectionLeaseId"];
@@ -49,7 +51,10 @@ function makeIdentity(
   return {
     allowedModules: ["browser", "integrations"],
     bootId,
-    capabilities: options.powerCapable === false ? [] : [runnerPowerStateCapability],
+    capabilities: [
+      ...(options.powerCapable === false ? [] : [runnerPowerStateCapability]),
+      ...(options.plannedStopCapable ? [runnerPlannedStopCapability] : []),
+    ],
     connectionGeneration: generation,
     connectionId,
     connectionLeaseId,
@@ -252,6 +257,88 @@ describe("RunnerRegistry asleep state machine", () => {
       expect(registry.isRunnerAsleep(removedId)).toBe(true);
       await registry.revoke(removedId);
       expect(registry.isRunnerAsleep(removedId)).toBe(false);
+    } finally {
+      await registry.close();
+    }
+  });
+});
+
+describe("RunnerRegistry planned stops", () => {
+  it("records runner.stopping only from a Runner that advertised it, then answers", async () => {
+    const recorded: RunnerIdentity[] = [];
+    let answeredBeforeRecord = false;
+    let capablePeer!: MemoryPeer;
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: async (_identity, event) => event.ordinal,
+        onPlannedStop: async (identity) => {
+          answeredBeforeRecord = capablePeer.sent.some(
+            (message) => message.type === "host.stopping.recorded",
+          );
+          recorded.push(identity);
+        },
+      },
+    });
+    try {
+      const capable = makeIdentity(createId("runner"), 1, { plannedStopCapable: true });
+      capablePeer = new MemoryPeer("capable");
+      await registry.register(capable, capablePeer);
+      expect(capablePeer.sent.find((message) => message.type === "host.welcome")).toMatchObject({
+        acceptsPlannedStop: true,
+      });
+      const requestId = randomUUID() as RunnerStopping["requestId"];
+      await registry.handle(capablePeer, { ...capable.fence, requestId, type: "runner.stopping" });
+      expect(recorded).toEqual([capable]);
+      // The Runner hears back only once the stop is recorded.
+      expect(answeredBeforeRecord).toBe(false);
+      expect(capablePeer.sent.at(-1)).toEqual({
+        ...capable.fence,
+        requestId,
+        type: "host.stopping.recorded",
+      });
+
+      // An older Runner is neither told nor believed.
+      const legacy = makeIdentity(createId("runner"), 1);
+      const legacyPeer = new MemoryPeer("legacy");
+      await registry.register(legacy, legacyPeer);
+      expect(legacyPeer.sent.find((message) => message.type === "host.welcome")).not.toHaveProperty(
+        "acceptsPlannedStop",
+      );
+      const sentBefore = legacyPeer.sent.length;
+      await registry.handle(legacyPeer, {
+        ...legacy.fence,
+        requestId: randomUUID() as RunnerStopping["requestId"],
+        type: "runner.stopping",
+      });
+      expect(recorded).toEqual([capable]);
+      expect(legacyPeer.sent).toHaveLength(sentBefore);
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("still answers when the record fails, so the Runner goes on stopping", async () => {
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: async (_identity, event) => event.ordinal,
+        onPlannedStop: async () => {
+          throw new Error("The database is unavailable");
+        },
+      },
+    });
+    try {
+      const identity = makeIdentity(createId("runner"), 1, { plannedStopCapable: true });
+      const peer = new MemoryPeer("capable");
+      await registry.register(identity, peer);
+      const requestId = randomUUID() as RunnerStopping["requestId"];
+      await registry.handle(peer, { ...identity.fence, requestId, type: "runner.stopping" });
+      expect(peer.sent.at(-1)).toEqual({
+        ...identity.fence,
+        requestId,
+        type: "host.stopping.recorded",
+      });
     } finally {
       await registry.close();
     }

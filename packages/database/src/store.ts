@@ -695,6 +695,13 @@ export class OpensteerStore {
   ): Promise<boolean> {
     return runnerStore.setDeviceAsleep(this.#database, runnerId, asleepSince, connectionGeneration);
   }
+  async recordRunnerStopping(input: {
+    readonly runnerId: RunnerId;
+    readonly bootId: string;
+    readonly connectionGeneration: number;
+  }): Promise<boolean> {
+    return runnerStore.recordRunnerStopping(this.#database, input);
+  }
   async authenticateRunnerConnection(
     descriptor: RunnerDescriptor,
   ): Promise<RunnerConnectionRecord> {

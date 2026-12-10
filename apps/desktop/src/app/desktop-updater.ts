@@ -11,6 +11,11 @@ import {
 } from "@opensteer/protocol/desktop";
 import type { DesktopUpdates } from "../config.js";
 import type { DesktopUpdateHandoffControls, ShutdownLog } from "./desktop-shutdown.js";
+import {
+  readNotAppliedUpdate,
+  recordUpdateInstall,
+  recordUpdateInstallFailed,
+} from "./update-install-record.js";
 import { z } from "zod";
 
 /**
@@ -200,9 +205,12 @@ export class DesktopUpdater {
     channel: DesktopUpdateChannel;
     save(channel: DesktopUpdateChannel): Promise<void>;
   };
+  /** Where a restart to update says what it installs, for the next launch to check. */
+  readonly #installRecordPath: string | undefined;
 
   constructor(options: {
     readonly updates: Pick<DesktopUpdates, "owner" | "repo" | "host"> | undefined;
+    readonly installRecordPath?: string;
     readonly preference?: {
       channel: DesktopUpdateChannel;
       save(channel: DesktopUpdateChannel): Promise<void>;
@@ -214,6 +222,7 @@ export class DesktopUpdater {
     readonly log: ShutdownLog;
   }) {
     this.#log = options.log;
+    this.#installRecordPath = options.installRecordPath;
     this.#preference = options.preference ?? { channel: "stable", save: async () => undefined };
     const supportedPlatform =
       app.isPackaged &&
@@ -355,6 +364,7 @@ export class DesktopUpdater {
       if (this.#checkable()) void this.#check(false);
     };
     schedule(desktopUpdateFirstCheckMs);
+    void this.#checkLastInstall(signal);
     const resume = () => {
       if (this.#stopped || untilStale(desktopUpdateResumeCooldownMs) > 0) return;
       wakePending = true;
@@ -372,6 +382,49 @@ export class DesktopUpdater {
       },
       { once: true },
     );
+  }
+
+  /**
+   * Records the update the installer is taking over, right before the handoff,
+   * so the next launch can tell whether it installed.
+   */
+  async recordInstallStart(): Promise<void> {
+    const record = this.#installRecord();
+    if (!this.#installRecordPath || !record) return;
+    await recordUpdateInstall(this.#installRecordPath, record).catch(() =>
+      this.#log("desktop.update.install-record-failed", {}),
+    );
+  }
+
+  /** The update did not install and the old version is about to relaunch: say so at once. */
+  recordInstallFailed(): void {
+    const record = this.#installRecord();
+    if (this.#installRecordPath && record)
+      recordUpdateInstallFailed(this.#installRecordPath, record);
+  }
+
+  #installRecord() {
+    const targetVersion = this.#downloaded?.version ?? this.#state.availableVersion;
+    return targetVersion
+      ? { fromVersion: this.#state.currentVersion, targetVersion, startedAt: Date.now() }
+      : null;
+  }
+
+  /** Whether the last restart to update left this launch on the old version. */
+  async #checkLastInstall(signal: AbortSignal): Promise<void> {
+    const recordPath = this.#installRecordPath;
+    if (!recordPath) return;
+    const last = await readNotAppliedUpdate(recordPath, this.#state.currentVersion);
+    if (!last || signal.aborted) return;
+    if (last.pendingMs > 0) {
+      // The installer usually ends this process before then.
+      const timer = setTimeout(() => void this.#checkLastInstall(signal), last.pendingMs);
+      timer.unref?.();
+      signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+      return;
+    }
+    this.#log("desktop.update.not-applied", {});
+    this.#set({ notAppliedVersion: last.version });
   }
 
   /** The person's check: always a fresh one, after any background check finishes. */

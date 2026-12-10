@@ -2,6 +2,7 @@ import { parseRunnerConfig } from "@opensteer/config";
 import {
   RunnerBootIdSchema,
   RunnerToHostMessageSchema,
+  runnerPlannedStopCapability,
   runnerPowerStateCapability,
   type RunnerDescriptor,
   type RunnerDevice,
@@ -28,12 +29,14 @@ afterEach(async () => {
   }
 });
 
-async function startMockPowerHost(acceptsPowerState: boolean) {
+async function startMockPowerHost(acceptsPowerState: boolean, acceptsPlannedStop = false) {
   const server = createServer();
   const wss = new WebSocketServer({ noServer: true });
   const received: RunnerToHostMessage[] = [];
   const descriptors: RunnerDescriptor[] = [];
   const sockets: WebSocket[] = [];
+  /** `runner.stopping` frames the test answers when it chooses. */
+  const stops: { readonly socket: WebSocket; readonly frame: RunnerToHostMessage }[] = [];
   let generation = 0;
 
   server.on("upgrade", (request, socket, head) => {
@@ -57,6 +60,7 @@ async function startMockPowerHost(acceptsPowerState: boolean) {
       ws.on("message", (data) => {
         const parsed = RunnerToHostMessageSchema.parse(JSON.parse(String(data)));
         received.push(parsed);
+        if (parsed.type === "runner.stopping") stops.push({ socket: ws, frame: parsed });
         if (parsed.type === "runner.enroll" || parsed.type === "runner.authenticate") {
           descriptors.push(parsed.descriptor);
           generation += 1;
@@ -65,6 +69,10 @@ async function startMockPowerHost(acceptsPowerState: boolean) {
               ...(acceptsPowerState &&
               parsed.descriptor.capabilities.includes(runnerPowerStateCapability)
                 ? { acceptsPowerState: true }
+                : {}),
+              ...(acceptsPlannedStop &&
+              parsed.descriptor.capabilities.includes(runnerPlannedStopCapability)
+                ? { acceptsPlannedStop: true }
                 : {}),
               allowedModules: ["shell"],
               bootId: parsed.descriptor.bootId,
@@ -95,6 +103,14 @@ async function startMockPowerHost(acceptsPowerState: boolean) {
   }
 
   return {
+    /** Records every planned stop heard so far, as the Home does. */
+    answerStops(): void {
+      for (const { socket, frame } of stops.splice(0)) {
+        if (frame.type !== "runner.stopping") continue;
+        const { type: _type, ...fenced } = frame;
+        socket.send(JSON.stringify({ ...fenced, type: "host.stopping.recorded" }));
+      }
+    },
     descriptors,
     flushSocket,
     received,
@@ -242,4 +258,84 @@ describe("ReconnectingHostConnection power sleep notification", () => {
       }
     },
   );
+});
+
+describe("ReconnectingHostConnection planned stop notification", () => {
+  it("waits for the Home to record the stop, once per connection", async () => {
+    const host = await startMockPowerHost(false, true);
+    const { connection, connected } = await createPowerConnection({
+      device: { form: "server", platform: "linux" },
+      hostUrl: host.url,
+      platform: "linux",
+    });
+    const ready = connected();
+    const abort = new AbortController();
+    const running = connection.run(abort.signal);
+    try {
+      await ready;
+      // Every Runner can be asked to stop, whatever its computer.
+      expect(host.descriptors[0]?.capabilities).toContain(runnerPlannedStopCapability);
+      let recorded = false;
+      const stopping = connection.notifyStopping().then(() => {
+        recorded = true;
+      });
+      await connection.notifyStopping();
+      await host.flushSocket(host.sockets[0]);
+      expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(1);
+      expect(recorded).toBe(false);
+      host.answerStops();
+      await stopping;
+      expect(recorded).toBe(true);
+    } finally {
+      abort.abort();
+      await running;
+      await host.close();
+    }
+  });
+
+  it("stops without asking a Home that does not record planned stops", async () => {
+    const host = await startMockPowerHost(false, false);
+    const { connection, connected } = await createPowerConnection({
+      device: { form: "server", platform: "linux" },
+      hostUrl: host.url,
+      platform: "linux",
+    });
+    const ready = connected();
+    const abort = new AbortController();
+    const running = connection.run(abort.signal);
+    try {
+      await ready;
+      await connection.notifyStopping();
+      await host.flushSocket(host.sockets[0]);
+      expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(0);
+    } finally {
+      abort.abort();
+      await running;
+      await host.close();
+    }
+  });
+
+  it("goes on stopping when the Home never answers", async () => {
+    const host = await startMockPowerHost(false, true);
+    const { connection, connected } = await createPowerConnection({
+      device: { form: "server", platform: "linux" },
+      hostUrl: host.url,
+      platform: "linux",
+    });
+    const ready = connected();
+    const abort = new AbortController();
+    const running = connection.run(abort.signal);
+    try {
+      await ready;
+      const started = performance.now();
+      await connection.notifyStopping();
+      // Bounded by the record timeout, never by the Home.
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(host.received.filter((frame) => frame.type === "runner.stopping")).toHaveLength(1);
+    } finally {
+      abort.abort();
+      await running;
+      await host.close();
+    }
+  });
 });

@@ -169,12 +169,12 @@ export class DesktopShutdown {
         this.#log("desktop.shutdown.update-skipped", {});
         this.#updateRejected?.(new Error("macOS ended the app before the update could finish."));
         this.#updateRejected = undefined;
-      } else if (install && failed) {
-        clearTimeout(watchdog);
-        exitFailed();
-        return;
       } else if (install) {
         clearTimeout(watchdog);
+        // A step that had to be forced does not cancel the update: the person asked
+        // for it, and the next launch contains whatever outlived its stop before it
+        // runs anything. Relaunching the old version instead would only repeat this.
+        if (failed) this.#log("desktop.shutdown.update-after-forced-stop", {});
         // Electron closes windows before before-quit. The caller destroys them
         // after cleanup; allow Squirrel's subsequent app.quit through unchanged.
         this.#installing = true;

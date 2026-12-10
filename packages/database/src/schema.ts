@@ -599,6 +599,8 @@ interface RunnerTable {
   device: JsonColumn<RunnerDevice | null>;
   /** Stable OS boot identity from the Runner's last signed hello; null until reported. */
   machineBootId: Generated<string | null>;
+  /** The last Runner boot that said it was asked to stop; its lost Runs are restarts, not crashes. */
+  stoppingBootId: Generated<string | null>;
   connectionGeneration: ColumnType<string, number | string, number | string>;
   enrolledAt: Timestamp;
   lastSeenAt: NullableTimestamp;
@@ -1035,6 +1037,8 @@ export interface RunAttemptTable {
   runnerId: RunnerId | null;
   runnerBootId: string | null;
   machineBootId: Generated<string | null>;
+  /** A recovery from a stop its Runner was asked for (an update, a quit), not from a crash. */
+  afterPlannedStop: Generated<boolean>;
   /** The selection the attempt was dispatched with. */
   modelSelection: JsonColumn<ModelSelection | null>;
   dispatchedAt: NullableTimestamp;

@@ -1,18 +1,19 @@
 import { resolveDesktopAppBranding } from "@opensteer/protocol/desktop";
 import {
   desktopUpdateMessage,
-  runDesktopUpdate,
   setDesktopUpdateChannel,
   useDesktopUpdateActivity,
 } from "../../../desktop/update-store.js";
 import { useDesktopUpdatesBridge } from "../../app-update.js";
+import { useDesktopUpdateCommand } from "../../desktop-update-button.js";
 import { SettingsRow } from "../primitives.js";
 
 export function DesktopUpdatesRow() {
   const updates = useDesktopUpdatesBridge();
   const activity = useDesktopUpdateActivity(updates);
+  const command = useDesktopUpdateCommand(updates);
   const update = activity.state;
-  if (!updates || !update) return null;
+  if (!updates || !update) return command.dialog;
 
   const remoteReserved = update.reservedBy === "remote";
   const channelDisabled =
@@ -27,7 +28,7 @@ export function DesktopUpdatesRow() {
 
   const runAction = (mode: "check" | "stage" | "install") => {
     if (actionDisabled) return;
-    void runDesktopUpdate(mode, updates).catch(() => undefined);
+    command.run(mode, update.availableVersion);
   };
 
   const primary =
@@ -53,6 +54,7 @@ export function DesktopUpdatesRow() {
           </button>
         }
       />
+      {command.dialog}
       <SettingsRow
         title="Get Beta updates"
         detail={

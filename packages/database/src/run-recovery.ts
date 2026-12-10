@@ -41,6 +41,35 @@ import {
 import { lineageExecutionStanding } from "./execution-authority.js";
 import { messageFromRow } from "./thread-row-mappers.js";
 
+/** A Run resumes on its own after up to this many crashes in `crashWindowMs`… */
+const crashLimit = 3;
+const crashWindowMs = 5 * 60_000;
+/**
+ * …and after up to this many recoveries of any kind in `recoveryWindowMs`, so
+ * a Runner that keeps being stopped cannot resume a Run forever.
+ */
+const recoveryLimit = 10;
+const recoveryWindowMs = 30 * 60_000;
+
+/**
+ * Whether `attempt` was lost because its Runner was asked to stop (an update, a
+ * quit, a restart) rather than to a crash: the Runner records its boot as
+ * stopping before it stops any work.
+ */
+async function lostToPlannedStop(
+  transaction: Transaction<DatabaseSchema>,
+  attempt: Pick<RunAttemptRow, "runnerBootId" | "runnerId">,
+): Promise<boolean> {
+  if (attempt.runnerId === null || attempt.runnerBootId === null) return false;
+  const runner = await transaction
+    .selectFrom("runners")
+    .select("id")
+    .where("id", "=", attempt.runnerId)
+    .where("stoppingBootId", "=", attempt.runnerBootId)
+    .executeTakeFirst();
+  return runner !== undefined;
+}
+
 export async function recoverLostRunTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: {
@@ -139,19 +168,27 @@ export async function recoverLostRunTransaction(
     });
   }
   if (!current || !lost || session.providerSessionReference === null) return fail("failed");
+  // Restarts someone asked for (an update, a quit) do not count as crashes, but
+  // every recovery counts toward the overall limit.
+  const plannedStop = await lostToPlannedStop(transaction, lost);
   const recentRecoveries = await transaction
     .selectFrom("runAttempts")
-    .select("id")
+    .select(["afterPlannedStop", "startedAt"])
     .where("runId", "=", run.id)
     .where(sql<boolean>`reason = 'recovery'`)
-    .where("startedAt", ">=", new Date(input.now.getTime() - 5 * 60_000))
-    .limit(3)
+    .where("startedAt", ">=", new Date(input.now.getTime() - recoveryWindowMs))
+    .orderBy("startedAt", "desc")
+    .limit(recoveryLimit)
     .execute();
-  if (recentRecoveries.length >= 3) {
+  const crashSince = input.now.getTime() - crashWindowMs;
+  const recentCrashes = recentRecoveries.filter(
+    (attempt) => !attempt.afterPlannedStop && attempt.startedAt.getTime() >= crashSince,
+  ).length;
+  if (recentRecoveries.length >= recoveryLimit || (!plannedStop && recentCrashes >= crashLimit)) {
     return fail("failed", {
       ...input.failure,
       message:
-        "This Run was interrupted repeatedly: three recoveries in five minutes. Continue it explicitly when its computer is stable.",
+        "This task was interrupted too many times in a short while, so Opensteer stopped resuming it. Send a message to continue.",
     });
   }
   const children = await readFinishChildren(transaction, run.id);
@@ -198,7 +235,7 @@ export async function recoverLostRunTransaction(
   );
   if (!reusable) {
     const facts = [
-      input.failure.code === "runner_restarted"
+      plannedStop || input.failure.code === "runner_restarted"
         ? "Opensteer restarted while you were working on this, and your turn was cut off."
         : "The computer running this task stopped responding, and your turn was cut off.",
       "",
@@ -500,6 +537,7 @@ export async function completeRunReplacement(
     await tx
       .insertInto("runAttempts")
       .values({
+        afterPlannedStop: await lostToPlannedStop(tx, replaced),
         id: successorId,
         ordinal: current.ordinal + 1,
         reason: "recovery",

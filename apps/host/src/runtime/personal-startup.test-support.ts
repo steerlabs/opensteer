@@ -82,7 +82,11 @@ export interface PersonalRuntime {
     readonly downForMs?: number;
     readonly whileDown?: () => Promise<void>;
   }): Promise<void>;
-  restartRunner(agentsStoppedSince?: string | null): Promise<void>;
+  /** `planned`: the Runner first says it was asked to stop, as an update or a quit does. */
+  restartRunner(
+    agentsStoppedSince?: string | null,
+    options?: { readonly planned?: boolean },
+  ): Promise<void>;
   close(): Promise<void>;
 }
 export async function startPersonalRuntime(input: {
@@ -672,7 +676,9 @@ export async function startPersonalRuntime(input: {
           timeoutError: () => new Error("Runner did not reattach after Host restart"),
         });
       },
-      async restartRunner(mode) {
+      async restartRunner(mode, options) {
+        // As the Runner does when it is told to stop: the Home records the stop first.
+        if (options?.planned) await connection?.notifyStopping();
         await stopRunner(true);
         if (mode !== undefined) bootMode = mode;
         await startRunner();
