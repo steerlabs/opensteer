@@ -207,7 +207,7 @@ describe("New tab's library", () => {
     expect(togglePinnedItem(full, "plugin:0")).toEqual(full.slice(1));
   });
 
-  it("calls a pin gone only once what it names is read and certainly not there", async () => {
+  it("calls a pin gone only once what it names comes from a fresh read and is certainly not there", async () => {
     const { client, input, approvedApps, mini } = await world();
     try {
       const machines = client.getSnapshot().machines;
@@ -231,14 +231,51 @@ describe("New tab's library", () => {
         later,
       ];
       const removedDevices = [{ id: "dev_removed" }];
-      // Nothing read yet: only what can never open is gone.
-      expect(startPageLibrary(input({ pinned, removedDevices })).gone).toEqual([
-        removedPhone,
-        malformed,
-      ]);
+      // Cached lists may still draw what they hold, but nothing is pruned without a fresh read.
+      const cached = startPageLibrary(
+        input({
+          pinned,
+          removedDevices,
+          fresh: { plugins: false, approvedApps: false, removedDevices: false },
+        }),
+      );
+      expect(cached.pinned.map((item) => item.key)).toEqual([lent]);
+      expect(cached.gone).toEqual([malformed]);
+      // Each kind is pruned only when its own list comes from a fresh read.
       expect(
         startPageLibrary(
-          input({ pinned, removedDevices, known: { plugins: true, approvedApps: true } }),
+          input({
+            pinned,
+            removedDevices,
+            fresh: { plugins: true, approvedApps: false, removedDevices: false },
+          }),
+        ).gone,
+      ).toEqual([uninstalled, malformed]);
+      expect(
+        startPageLibrary(
+          input({
+            pinned,
+            removedDevices,
+            fresh: { plugins: false, approvedApps: true, removedDevices: false },
+          }),
+        ).gone,
+      ).toEqual([unlent, malformed]);
+      expect(
+        startPageLibrary(
+          input({
+            pinned,
+            removedDevices,
+            fresh: { plugins: false, approvedApps: false, removedDevices: true },
+          }),
+        ).gone,
+      ).toEqual([removedPhone, malformed]);
+      expect(
+        startPageLibrary(
+          input({
+            pinned,
+            removedDevices,
+            fresh: { plugins: true, approvedApps: true, removedDevices: true },
+          }),
         ).gone,
       ).toEqual([uninstalled, unlent, removedPhone, malformed]);
     } finally {
@@ -441,9 +478,12 @@ describe("pinned items", () => {
       },
     });
     preferences.setScope({ deploymentId: "dep", userId: "ada" });
+    const stop = preferences.subscribe(() => undefined);
     preferences.pinnedItems = ["plugin:p1"];
     expect(preferences.pinnedItems).toEqual(["plugin:p1"]);
     preferences.togglePinnedItem("plugin:p2");
+    expect(preferences.pinnedItems).toEqual(["plugin:p1", "plugin:p2"]);
+    stop();
     expect(preferences.pinnedItems).toEqual(["plugin:p1", "plugin:p2"]);
   });
 });

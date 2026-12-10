@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
-import { pluginItemKey, siteItemKey, startPagePinLimit } from "@opensteer/client/host";
+import {
+  approvedAppItemKey,
+  pluginItemKey,
+  siteItemKey,
+  startPagePinLimit,
+} from "@opensteer/client/host";
+import type { ApprovedComputerApp } from "@opensteer/protocol";
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
   click,
@@ -234,5 +240,91 @@ describe("New tab's library", () => {
     );
     expect(pin.disabled).toBe(true);
     expect(pin.textContent).toBe(`PinYou can pin up to ${startPagePinLimit}`);
+  });
+
+  it("keeps cached apps visible on reopen without forgetting a new pin until a fresh read succeeds", async () => {
+    let initialApps: readonly ApprovedComputerApp[] = [];
+    let addedApp!: ApprovedComputerApp;
+    let approvedReply!: () => Promise<readonly ApprovedComputerApp[]>;
+    await openStartPage({
+      hostClient: (source) => {
+        const original = source.listApprovedComputerApps.bind(source);
+        approvedReply = () => original();
+        vi.spyOn(source, "listApprovedComputerApps").mockImplementation(() => approvedReply());
+        return source;
+      },
+    });
+    await showShelf("Computers");
+    await until("New tab never drew Mac mini's apps", () => expect(tileNames()).toContain("Notes"));
+    initialApps = await client.listApprovedComputerApps();
+    const notes = initialApps.find((app) => app.target.kind === "app" && app.name === "Notes")!;
+    addedApp = {
+      ...notes,
+      connectionId: "conn_added_mail",
+      name: "Mail",
+      target: {
+        kind: "app",
+        app: {
+          ...notes.target.app,
+          bundleId: "com.apple.mail",
+          name: "Mail",
+        },
+      },
+    };
+    const addedKey = approvedAppItemKey(addedApp);
+    const reallyGone = `app:${notes.machineId}:com.example.really-gone`;
+
+    // Close New Tab so StartPage unmounts while its approved-apps cache stays warm.
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never closed", () =>
+      expect(document.querySelector(".start-page")).toBeNull(),
+    );
+
+    // Another window approves Mail and pins it while this window only holds the cached list.
+    client.browserPreferences.pinnedItems = [addedKey];
+    const pendingFresh = Promise.withResolvers<readonly ApprovedComputerApp[]>();
+    approvedReply = () => pendingFresh.promise;
+
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never reopened with cached apps", () =>
+      expect(tileNames()).toContain("Notes"),
+    );
+    // Cached apps display right away, and the new pin survives while the fresh read is in flight.
+    await act(async () => {});
+    expect(client.browserPreferences.pinnedItems).toEqual([addedKey]);
+
+    // Once the fresh read brings Mail, the kept pin draws in Pinned.
+    await act(async () => pendingFresh.resolve([...initialApps, addedApp]));
+    await until("Mail never drew in Pinned after the fresh read", () =>
+      expect(tileNames(element<HTMLElement>("section[aria-labelledby$='-pinned']"))).toContain(
+        "Mail",
+      ),
+    );
+    expect(client.browserPreferences.pinnedItems).toEqual([addedKey]);
+
+    // Reopen with a failing read: cached apps stay visible and an unconfirmed pin is still kept.
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never closed", () =>
+      expect(document.querySelector(".start-page")).toBeNull(),
+    );
+    client.browserPreferences.pinnedItems = [addedKey, reallyGone];
+    approvedReply = () => Promise.reject(new Error("Host restarting"));
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never reopened with cached apps on failure", () =>
+      expect(tileNames()).toContain("Notes"),
+    );
+    await act(async () => {});
+    expect(client.browserPreferences.pinnedItems).toEqual([addedKey, reallyGone]);
+
+    // Reopen with a fresh successful read lacking the removed app: now it is forgotten.
+    await click(element('.side-section--tabs [aria-label="Close New tab"]'));
+    await until("New tab never closed", () =>
+      expect(document.querySelector(".start-page")).toBeNull(),
+    );
+    approvedReply = () => Promise.resolve([...initialApps, addedApp]);
+    await click(element(".side-section--tabs .side-new__main"));
+    await until("The gone pin was never forgotten after a fresh read", () =>
+      expect(client.browserPreferences.pinnedItems).toEqual([addedKey]),
+    );
   });
 });

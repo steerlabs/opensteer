@@ -149,9 +149,12 @@ export class BrowserPreferences {
     return () => {
       this.#listeners.delete(listener);
       if (this.#listeners.size > 0) return;
-      this.#unwatchStorage?.();
-      this.#unwatchStorage = null;
-      this.#pinned = null;
+      if (this.#unwatchStorage) {
+        this.#unwatchStorage();
+        this.#unwatchStorage = null;
+        // Drop the in-memory copy only when storage can supply it again on the next mount.
+        if (this.#storedPins() !== null) this.#pinned = null;
+      }
     };
   };
   #notify(): void {

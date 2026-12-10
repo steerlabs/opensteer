@@ -48,11 +48,11 @@ import {
 import {
   useHostSelector,
   usePlaceList,
-  usePluginsList,
   useStartPagePins,
+  useStartPagePlugins,
 } from "@opensteer/client/react";
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
-import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   browserPoolRefusalWords,
@@ -186,6 +186,7 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&
     left.removedDevices === right.removedDevices &&
+    left.loadedResources === right.loadedResources &&
     left.ownerViewWindowsAvailable === right.ownerViewWindowsAvailable &&
     left.connection === right.connection &&
     left.deploymentShape === right.deploymentShape &&
@@ -194,13 +195,15 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
   );
 }
 
-/** Read once per client and kept for the next start page, so it never opens empty-handed. */
-const approvedAppsCache = new WeakMap<HostClient, readonly ApprovedComputerApp[]>();
+/** Read once per client and scope and kept for display on the next start page, never for pruning. */
+const approvedAppsCache = new WeakMap<
+  HostClient,
+  { readonly scopeKey: string; readonly apps: readonly ApprovedComputerApp[] }
+>();
 
 /** The shelf last chosen, kept while this window is open: New tab comes back to it. */
 const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
 
-const noPlugins: readonly PluginSummaryView[] = [];
 const noApprovedApps: readonly ApprovedComputerApp[] = [];
 const noRemovedDevices: NonNullable<HostSnapshot["removedDevices"]> = [];
 
@@ -246,8 +249,6 @@ export const StartPage = memo(function StartPage({
   readonly trailing: ReactNode;
 }) {
   const { nav, startPage } = useWorkspace();
-  const pluginsList = usePluginsList(hostClient, ownAppsFilter).state;
-  const plugins = pluginsList.plugins ?? noPlugins;
   const pins = useStartPagePins(hostClient);
   const localMachineId = useHereId();
   const toolbarRef = useToastToolbar();
@@ -259,6 +260,14 @@ export const StartPage = memo(function StartPage({
     () => ({ deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null }),
     [snapshot.deploymentId, snapshot.user?.id],
   );
+  const connected = snapshot.connection === "connected";
+  const scopeKey =
+    scope.deploymentId && scope.userId ? JSON.stringify([scope.deploymentId, scope.userId]) : null;
+  const { plugins, fresh: pluginsFresh } = useStartPagePlugins(hostClient, ownAppsFilter, {
+    connected,
+    deploymentId: scope.deploymentId,
+    userId: scope.userId,
+  });
   const inputRef = useRef<HTMLInputElement | null>(null);
   // Where the keyboard goes when the tile or line it was on leaves.
   const toField = useRef(() => inputRef.current);
@@ -296,20 +305,39 @@ export const StartPage = memo(function StartPage({
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
-  // Null until read: only a read list can say a pinned app is no longer lent.
-  const [approvedApps, setApprovedApps] = useState<readonly ApprovedComputerApp[] | null>(
-    () => approvedAppsCache.get(hostClient) ?? null,
-  );
-  const connected = snapshot.connection === "connected";
+  // Cached apps keep New tab from opening empty-handed, while `fresh` turns true only after a
+  // read completes during this opening for this person and Opensteer.
+  const [approvedAppsState, setApprovedAppsState] = useState<{
+    readonly client: HostClient;
+    readonly scopeKey: string;
+    readonly apps: readonly ApprovedComputerApp[];
+    readonly fresh: boolean;
+  } | null>(() => {
+    if (!scopeKey) return null;
+    const cached = approvedAppsCache.get(hostClient);
+    return cached && cached.scopeKey === scopeKey
+      ? { client: hostClient, scopeKey, apps: cached.apps, fresh: false }
+      : null;
+  });
   useEffect(() => {
-    if (!connected || !scope.userId) return;
+    if (!connected || !scopeKey) return;
+    setApprovedAppsState((held) => {
+      if (held && held.client === hostClient && held.scopeKey === scopeKey) {
+        return held.fresh ? { ...held, fresh: false } : held;
+      }
+      const cached = approvedAppsCache.get(hostClient);
+      return cached && cached.scopeKey === scopeKey
+        ? { client: hostClient, scopeKey, apps: cached.apps, fresh: false }
+        : null;
+    });
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const read = (failures: number) =>
       void hostClient.listApprovedComputerApps().then(
         (apps) => {
-          approvedAppsCache.set(hostClient, apps);
-          if (current) setApprovedApps(apps);
+          if (!current) return;
+          approvedAppsCache.set(hostClient, { scopeKey, apps });
+          setApprovedAppsState({ client: hostClient, scopeKey, apps, fresh: true });
         },
         // Meanwhile the tiles stay as last known and typing still finds open places.
         // A Host or Runner restarting (an update does both) refuses reads for a moment,
@@ -324,7 +352,17 @@ export const StartPage = memo(function StartPage({
       current = false;
       clearTimeout(retry);
     };
-  }, [connected, hostClient, scope.deploymentId, scope.userId]);
+  }, [connected, hostClient, scopeKey]);
+  const matchingApprovedApps =
+    scopeKey !== null &&
+    approvedAppsState?.client === hostClient &&
+    approvedAppsState.scopeKey === scopeKey
+      ? approvedAppsState
+      : null;
+  const approvedApps = matchingApprovedApps?.apps ?? null;
+  const approvedAppsFresh = connected && matchingApprovedApps?.fresh === true;
+  const removedDevicesFresh =
+    connected && scopeKey !== null && snapshot.loadedResources.includes("machine");
 
   const index = useMemo(
     () =>
@@ -368,15 +406,15 @@ export const StartPage = memo(function StartPage({
         choice,
         pinned: pins.pinned,
         localMachineId,
-        known: {
-          // Every page of them: a later page may hold the pinned one.
-          plugins: pluginsList.plugins !== null && pluginsList.cursor === null,
-          approvedApps: approvedApps !== null,
+        fresh: {
+          plugins: pluginsFresh,
+          approvedApps: approvedAppsFresh,
+          removedDevices: removedDevicesFresh,
         },
         removedDevices: snapshot.removedDevices ?? noRemovedDevices,
       }),
     [
-      approvedApps,
+      approvedAppsFresh,
       choice,
       historyRevision,
       hostClient,
@@ -385,9 +423,9 @@ export const StartPage = memo(function StartPage({
       pins.pinned,
       places,
       plugins,
-      pluginsList.cursor,
-      pluginsList.plugins,
+      pluginsFresh,
       profileId,
+      removedDevicesFresh,
       snapshot.machines,
       snapshot.removedDevices,
     ],

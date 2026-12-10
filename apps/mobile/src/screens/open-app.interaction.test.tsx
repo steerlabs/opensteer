@@ -624,6 +624,84 @@ it("keeps a pin it cannot judge: an app on a computer that is offline", async ()
   expect(w.host.browserPreferences.pinnedItems).toEqual([removed]);
 });
 
+it("keeps cached apps visible on reopen without forgetting a new pin until a fresh read succeeds", async () => {
+  const w = await setup();
+  const basePlugins = await listed(w.host);
+  const newPlugin: PluginSummaryView = {
+    ...basePlugins[0]!,
+    id: "plg_added_in_other_window",
+    name: "Weather board",
+  };
+  const addedKey = pluginItemKey(newPlugin.id);
+  const goneKey = pluginItemKey("plg_really_gone");
+
+  const originalRpc = w.host.rpc["plugins.installed.list"];
+  let pluginsReply: () => ReturnType<typeof originalRpc> = () => originalRpc({ hasPage: true });
+  Object.defineProperty(w.host.rpc, "plugins.installed.list", {
+    value: () => pluginsReply(),
+  });
+
+  // First opening warms the shared PluginsList cache.
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+
+  // Close the sheet (unmount) while another window installs and pins Weather board.
+  await act(async () => root!.unmount());
+  root = createRoot(container);
+  w.host.browserPreferences.pinnedItems = [addedKey];
+  const pendingFresh = Promise.withResolvers<Awaited<ReturnType<typeof originalRpc>>>();
+  pluginsReply = () => pendingFresh.promise;
+
+  // Reopen the sheet: cached apps draw immediately, and the new pin stays while the fresh read runs.
+  await w.render();
+  await act(async () => {});
+  expect(shelves()).toContain("Apps");
+  expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey]);
+
+  // Once the fresh read brings Weather board, the kept pin draws in Pinned.
+  const okResult = await originalRpc({ hasPage: true });
+  expect(okResult.ok).toBe(true);
+  if (!okResult.ok) return;
+  await act(async () =>
+    pendingFresh.resolve({
+      ...okResult,
+      data: { ...okResult.data, plugins: [...basePlugins, newPlugin] },
+    }),
+  );
+  await waitFor(
+    () =>
+      container
+        .querySelector('[data-testid="new-tab-pinned"]')
+        ?.textContent?.includes("Weather board") === true,
+    "Weather board drew in Pinned after the fresh read",
+  );
+  expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey]);
+
+  // Reopen with a failing read: cached apps stay visible and no pin is forgotten.
+  await act(async () => root!.unmount());
+  root = createRoot(container);
+  w.host.browserPreferences.pinnedItems = [addedKey, goneKey];
+  pluginsReply = () => Promise.reject(new Error("Host unavailable"));
+  await w.render();
+  await act(async () => {});
+  expect(shelves()).toContain("Apps");
+  expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey, goneKey]);
+
+  // Reopen with a fresh successful read lacking the removed app: now it is forgotten.
+  await act(async () => root!.unmount());
+  root = createRoot(container);
+  pluginsReply = async () => ({
+    ...okResult,
+    data: { ...okResult.data, plugins: [...basePlugins, newPlugin] },
+  });
+  await w.render();
+  await waitFor(
+    () => w.host.browserPreferences.pinnedItems.length === 1,
+    "the gone pin was forgotten after a fresh read",
+  );
+  expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey]);
+});
+
 it("keeps a pin through the phone's own storage, so it is there after a restart", async () => {
   let bytes = "";
   const file = {

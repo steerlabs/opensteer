@@ -26,11 +26,11 @@ import { computerNotReadyStatus, computerReasonWords } from "@opensteer/client/i
 import {
   useHostSelector,
   usePlaceList,
-  usePluginsList,
   useStartPagePins,
+  useStartPagePlugins,
 } from "@opensteer/client/react";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
-import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
   useCallback,
@@ -127,6 +127,10 @@ interface Opening {
 
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
+const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
+const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
+const selectMachinesLoaded = (snapshot: HostSnapshot) =>
+  snapshot.loadedResources.includes("machine");
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
@@ -135,7 +139,6 @@ const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noR
 /** The shelf last chosen, kept while the app runs: New tab comes back to it. */
 const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
 
-const noPlugins: readonly PluginSummaryView[] = [];
 const noRemovedDevices: readonly { readonly id: string }[] = [];
 
 /** The sheet's side margins: the stage the tiles are laid in. */
@@ -156,6 +159,12 @@ function OpenApp(props: {
   const browserProfileHomes = useHostSelector(hostClient, selectHomes);
   const browsing = useHostSelector(hostClient, selectBrowsing);
   const connection = useHostSelector(hostClient, selectConnection);
+  const currentDeploymentId = useHostSelector(hostClient, selectDeploymentId);
+  const userId = useHostSelector(hostClient, selectUserId);
+  const machinesLoaded = useHostSelector(hostClient, selectMachinesLoaded);
+  const connected = connection === "connected";
+  const scopeDeploymentId = currentDeploymentId === deploymentId ? deploymentId : null;
+  const scoped = connected && scopeDeploymentId !== null && userId !== null;
   const hereId = useHereDeviceId(deploymentId);
   const pins = useStartPagePins(hostClient);
   const approved = useScreenRead(hostClient, {
@@ -164,9 +173,15 @@ function OpenApp(props: {
     read: () => hostClient.listApprovedComputerApps(),
   });
   const approvedApps = approved.data;
+  const approvedAppsFresh =
+    scoped && approved.status === "ready" && !approved.stale && !approved.refreshing;
   // The person's own apps, read while this sheet is open; each opens its page as a tab.
-  const pluginsList = usePluginsList(hostClient, ownAppsFilter).state;
-  const plugins = pluginsList.plugins ?? noPlugins;
+  const { plugins, fresh: pluginsFresh } = useStartPagePlugins(hostClient, ownAppsFilter, {
+    connected,
+    deploymentId: scopeDeploymentId,
+    userId,
+  });
+  const removedDevicesFresh = scoped && machinesLoaded;
   const removedDevices = useHostSelector(hostClient, selectRemoved);
   const places = usePlaceList(hostClient);
   const [windows, setWindows] = useState<Windows>(new Map());
@@ -262,16 +277,16 @@ function OpenApp(props: {
         pinned: pins.pinned,
         places,
         plugins,
-        known: {
-          // Every page of them: a later page may hold the pinned one.
-          plugins: pluginsList.plugins !== null && pluginsList.cursor === null,
-          approvedApps: approvedApps !== null,
+        fresh: {
+          plugins: pluginsFresh,
+          approvedApps: approvedAppsFresh,
+          removedDevices: removedDevicesFresh,
         },
         removedDevices,
       }),
     // Each history change may bring new recents.
     [
-      approvedApps,
+      approvedAppsFresh,
       browsing,
       choice,
       hereId,
@@ -281,10 +296,10 @@ function OpenApp(props: {
       pins.pinned,
       places,
       plugins,
-      pluginsList.cursor,
-      pluginsList.plugins,
+      pluginsFresh,
       profileId,
       removedDevices,
+      removedDevicesFresh,
       revision,
     ],
   );
