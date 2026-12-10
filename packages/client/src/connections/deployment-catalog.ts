@@ -328,6 +328,7 @@ export async function verifyAccessEndpoint(
     const serialized = await readBoundedText(response, {
       fatalUtf8: true,
       maximumBytes: maxHostDiscoveryDocumentBytes,
+      signal: controller.signal,
       sizeError: () => new Error("Host discovery document exceeds its size limit."),
     });
     let decoded: unknown;
@@ -416,78 +417,108 @@ export async function verifyPersonalAccessEndpoint(options: {
   const abortFromCaller = () => controller.abort(options.signal?.reason);
   if (options.signal?.aborted) abortFromCaller();
   else options.signal?.addEventListener("abort", abortFromCaller, { once: true });
+  // Both discovery documents are unauthenticated GETs on the same HTTPS origin;
+  // fetching them concurrently halves latency and timeout cost while keeping
+  // every cryptographic check identical and error precedence deterministic.
   try {
-    const response = await (options.fetch ?? globalThis.fetch.bind(globalThis))(endpoint, {
-      cache: "no-store",
-      credentials: "omit",
-      headers: { accept: "application/json" },
-      method: "GET",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      signal: controller.signal,
-    }).catch((cause: unknown) => {
-      throw new ClientOperationError("Connection verification did not complete.", "transient", {
-        cause,
-        reason: "transport-unreachable",
-        provenance: "transport",
-        kind: "transport",
-        retryable: true,
+    const fetchRoute = async (): Promise<PersonalHostAccessRouteEnvelope> => {
+      const response = await (options.fetch ?? globalThis.fetch.bind(globalThis))(endpoint, {
+        cache: "no-store",
+        credentials: "omit",
+        headers: { accept: "application/json" },
+        method: "GET",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        signal: controller.signal,
+      }).catch((cause: unknown) => {
+        controller.signal.throwIfAborted();
+        throw new ClientOperationError("Connection verification did not complete.", "transient", {
+          cause,
+          reason: "transport-unreachable",
+          provenance: "transport",
+          kind: "transport",
+          retryable: true,
+        });
       });
-    });
-    if (response.redirected || (response.url !== "" && response.url !== endpoint)) {
-      throw new Error("Personal access-route verification must not redirect.");
-    }
-    if (!response.ok) {
-      throw new Error(`Personal access-route verification returned HTTP ${response.status}.`);
-    }
-    if (response.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "application/json") {
-      throw new Error("Personal access-route verification did not return application/json.");
-    }
-    const decoded = JSON.parse(
-      await readBoundedText(response, {
-        fatalUtf8: true,
-        maximumBytes: maxHostDiscoveryDocumentBytes,
-        sizeError: () => new Error("Host discovery document exceeds its size limit."),
-      }),
-    ) as unknown;
-    const accessRoute = verifyPersonalHostAccessRouteEnvelope(
-      PersonalHostAccessRouteEnvelopeSchema.parse(decoded),
-    );
-    if (accessRoute.document.route.origin !== origin) {
-      throw new Error(
-        "Personal access-route attestation does not match the requested HTTPS route.",
+      if (response.redirected || (response.url !== "" && response.url !== endpoint)) {
+        throw new Error("Personal access-route verification must not redirect.");
+      }
+      if (!response.ok) {
+        throw new Error(`Personal access-route verification returned HTTP ${response.status}.`);
+      }
+      if (response.headers.get("content-type")?.split(";", 1)[0]?.trim() !== "application/json") {
+        throw new Error("Personal access-route verification did not return application/json.");
+      }
+      const decoded = JSON.parse(
+        await readBoundedText(response, {
+          fatalUtf8: true,
+          maximumBytes: maxHostDiscoveryDocumentBytes,
+          signal: controller.signal,
+          sizeError: () => new Error("Host discovery document exceeds its size limit."),
+        }),
+      ) as unknown;
+      const accessRoute = verifyPersonalHostAccessRouteEnvelope(
+        PersonalHostAccessRouteEnvelopeSchema.parse(decoded),
       );
+      if (accessRoute.document.route.origin !== origin) {
+        throw new Error(
+          "Personal access-route attestation does not match the requested HTTPS route.",
+        );
+      }
+      const discovery = HostDiscoveryDocumentSchema.parse(accessRoute.document.authority);
+      if (
+        options.expectedDeploymentId !== undefined &&
+        discovery.deploymentId !== DeploymentIdSchema.parse(options.expectedDeploymentId)
+      ) {
+        throw new Error("Personal access route belongs to another Deployment.");
+      }
+      if (
+        options.expectedDiscovery &&
+        !sameDiscoveryDocument(
+          discovery,
+          HostDiscoveryDocumentSchema.parse(options.expectedDiscovery),
+        )
+      ) {
+        throw new Error("Personal access route does not match the expected Host authority.");
+      }
+      return accessRoute;
+    };
+    const fetchDescriptor = (): Promise<VerifiedHostEndpoint> =>
+      verifyAccessEndpoint({
+        ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
+        ...(options.expectedDeploymentId === undefined
+          ? {}
+          : { expectedDeploymentId: options.expectedDeploymentId }),
+        ...(options.expectedDiscovery === undefined
+          ? {}
+          : { expectedDiscovery: options.expectedDiscovery }),
+        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+        kind: "direct",
+        ...(options.now === undefined ? {} : { now: options.now }),
+        origin,
+        signal: controller.signal,
+        timeoutMs,
+      });
+    const [routeResult, descriptorResult] = await Promise.allSettled([
+      fetchRoute(),
+      fetchDescriptor(),
+    ]);
+    controller.signal.throwIfAborted();
+    // Deterministic error precedence matching sequential verification regardless of
+    // arrival order: the signed personal-access-route must verify before descriptor
+    // errors (including protocol version mismatch) are surfaced.
+    if (routeResult.status === "rejected") {
+      throw routeResult.reason;
     }
+    if (descriptorResult.status === "rejected") {
+      throw descriptorResult.reason;
+    }
+    const accessRoute = routeResult.value;
+    const descriptor = descriptorResult.value;
     const discovery = HostDiscoveryDocumentSchema.parse(accessRoute.document.authority);
-    if (
-      options.expectedDeploymentId !== undefined &&
-      discovery.deploymentId !== DeploymentIdSchema.parse(options.expectedDeploymentId)
-    ) {
-      throw new Error("Personal access route belongs to another Deployment.");
+    if (!sameDiscoveryDocument(descriptor.discovery, discovery)) {
+      throw new Error("Access endpoint Host identity does not match the expected Deployment Host.");
     }
-    if (
-      options.expectedDiscovery &&
-      !sameDiscoveryDocument(
-        discovery,
-        HostDiscoveryDocumentSchema.parse(options.expectedDiscovery),
-      )
-    ) {
-      throw new Error("Personal access route does not match the expected Host authority.");
-    }
-    const descriptor = await verifyAccessEndpoint({
-      ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
-      ...(options.expectedDeploymentId === undefined
-        ? {}
-        : { expectedDeploymentId: options.expectedDeploymentId }),
-      expectedDiscovery: discovery,
-      expectedHostKeyFingerprint: hostKeyFingerprint(accessRoute.publicKey.spki),
-      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-      kind: "direct",
-      ...(options.now === undefined ? {} : { now: options.now }),
-      origin,
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    });
     if (descriptor.discoveryEnvelope.publicKey.spki !== accessRoute.publicKey.spki) {
       throw new Error("Personal access route and Host discovery use different signing keys.");
     }

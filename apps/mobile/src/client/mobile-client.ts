@@ -12,6 +12,7 @@ import {
 import {
   clientLoginId,
   createConnectionController,
+  type ConnectionAttempt,
   type ConnectionController,
   type ClientScope,
 } from "@opensteer/client/connections";
@@ -645,6 +646,25 @@ export class MobileClient {
         await this.#syncDirectory();
       }),
     );
+    if (this.#lifecycle) {
+      let lastNetwork = this.#lifecycle.getSnapshot().network;
+      this.#detach.push(
+        this.#lifecycle.onNetworkChange((network, path) => {
+          const previous = lastNetwork;
+          lastNetwork = network;
+          if (network === "offline" || !this.#initialized || this.#disposed) return;
+          const regained = previous === "offline" || path === "changed" || path === "reachable";
+          if (!regained) return;
+          const needsDirectory =
+            this.#directoryState.status !== "ready" ||
+            (this.#attachedDeploymentId !== null &&
+              this.#connection?.getSnapshot().phase !== "ready");
+          if (needsDirectory) {
+            void this.directoryRefresh.request("network-online").catch(noop);
+          }
+        }),
+      );
+    }
   }
 
   getSnapshot = (): MobileClientState => this.#state;
@@ -1557,7 +1577,7 @@ export class MobileClient {
     // socket is probed and replaced within idle + deadline (35 s). Background
     // pauses the probe.
     const connection = createConnectionController({
-      backoff: { baseMs: 300, maximumMs: 5_000 },
+      backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 1_500, offlineMaximumMs: 15_000 },
       liveness: { idleMs: realtimeIdleProbeMs, deadlineMs: realtimeIdleProbeDeadlineMs },
       ...(this.#lifecycle ? { lifecycle: this.#lifecycle } : {}),
       presentation: {
@@ -1573,12 +1593,7 @@ export class MobileClient {
           if (!this.#hostClient || this.#attachmentGeneration !== this.#fence.generation) {
             this.#disposeHostClient();
             try {
-              outcome = await this.#attachSelectionOnce(
-                id,
-                selectionAttempt,
-                options,
-                attempt.signal,
-              );
+              outcome = await this.#attachSelectionOnce(id, selectionAttempt, options, attempt);
             } catch (error) {
               first({ kind: "session-failed", error });
               throw error;
@@ -1598,7 +1613,18 @@ export class MobileClient {
             });
           if (outcome.kind !== "attached" || !this.#hostClient)
             throw new HostTransportError("unreachable");
-          return this.#hostClient.openConnection(attempt);
+          try {
+            return await this.#hostClient.openConnection(attempt);
+          } catch (error) {
+            if (
+              !attempt.signal.aborted &&
+              this.#attachedSource?.kind === "account" &&
+              (attempt.intent === "explicit" || attempt.attempt >= 2)
+            ) {
+              void this.directoryRefresh.request("route-recovery").catch(noop);
+            }
+            throw error;
+          }
         },
       },
     });
@@ -1636,9 +1662,12 @@ export class MobileClient {
     id: DeploymentId,
     attempt: number,
     options: AttachmentOptions = {},
-    signal?: AbortSignal,
+    connectionAttempt?: Pick<ConnectionAttempt, "attempt" | "intent" | "signal">,
   ): Promise<AttachmentOutcome> {
+    const signal = connectionAttempt?.signal;
     const current = () => !signal?.aborted && this.#isCurrentSelection(id, attempt);
+    const verifyTimeoutMs = Math.min(20_000, 10_000 + (connectionAttempt?.attempt ?? 0) * 5_000);
+    let recoveredRoute = false;
     let catalog: DeploymentCatalog;
     // An external catalog writer can overtake either fence read. Reassert this
     // explicit selection and resolve again; a route and a credential from two
@@ -1667,6 +1696,19 @@ export class MobileClient {
       // settled unavailable or signed-out selection from an invalidated route.
       this.#attachmentGeneration = generation;
       if (resolution.kind === "unroutable") {
+        if (resolution.accountOwned && !recoveredRoute) {
+          recoveredRoute = true;
+          if (
+            connectionAttempt?.intent === "explicit" &&
+            this.accountDirectory.accountOrigin !== null &&
+            this.oauth.accountIdentity() !== null
+          ) {
+            await this.directoryRefresh.refreshNow("route-recovery").catch(noop);
+            if (!current()) return { kind: "superseded" };
+            continue;
+          }
+          void this.directoryRefresh.request("route-recovery").catch(noop);
+        }
         await this.#republish();
         return { kind: "unroutable" };
       }
@@ -1676,10 +1718,18 @@ export class MobileClient {
         id,
         attempt,
         current,
+        { ...(signal ? { signal } : {}), timeoutMs: verifyTimeoutMs },
       );
       if (typeof verification === "string") {
         if (verification === "superseded") return { kind: "superseded" };
         if (generation !== this.#fence.generation) continue;
+        if (
+          verification === "unreachable" &&
+          resolution.selected.connection.source.kind === "account" &&
+          (connectionAttempt?.intent === "explicit" || (connectionAttempt?.attempt ?? 0) >= 1)
+        ) {
+          void this.directoryRefresh.request("route-recovery").catch(noop);
+        }
         return verification === "unreachable"
           ? { kind: "unroutable" }
           : { kind: "verification-failed", verification };
@@ -1747,6 +1797,7 @@ export class MobileClient {
             attempt,
             generation,
             this.#authorizationEpoch,
+            signal,
           );
           if (!established) {
             if (!current()) return { kind: "superseded" };
@@ -2139,10 +2190,17 @@ export class MobileClient {
       unroutable = true;
     }
     // Read after the refresh, so a selection that moved during it is seen.
-    if ((await this.catalog.load()).selectedDeploymentId !== deploymentId) {
+    const catalog = await this.catalog.load();
+    if (catalog.selectedDeploymentId !== deploymentId) {
       return { kind: "superseded" };
     }
-    if (unroutable || selected === null) return { kind: "unroutable" };
+    if (unroutable || selected === null) {
+      const accountOwned = catalog.deployments.some(
+        ({ authority, source }) =>
+          authority.document.deploymentId === deploymentId && source.kind === "account",
+      );
+      return { kind: "unroutable", accountOwned };
+    }
     // Total, and not redundant with the check above: the two reads are separate
     // moments, and only this one is the resolution actually in hand.
     if (selected.resolved.deploymentId !== deploymentId) return { kind: "superseded" };
@@ -2518,6 +2576,7 @@ export class MobileClient {
     attempt: number,
     generation: number,
     authorizationEpoch: number,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     if (
       selected.resolved.access !== "connect" ||
@@ -2525,7 +2584,10 @@ export class MobileClient {
     ) {
       return false;
     }
-    const established = await this.sessionExchange.establish(selected.resolved);
+    const established = await this.sessionExchange.establish(
+      selected.resolved,
+      signal ? { signal } : undefined,
+    );
     const session = personalSessionFrom(selected.resolved.deploymentId, established);
     return this.#operations.run(async () => {
       if (!this.#isCurrentAuthorization(deploymentId, attempt, generation, authorizationEpoch)) {
@@ -2662,7 +2724,9 @@ export class MobileClient {
     }
     try {
       const resolved = resolveConnection(connection, null, { authorization });
-      const verified = await this.#host.verifyEpoch(resolved, connection);
+      const verified = await this.#host.verifyEpoch(resolved, connection, {
+        timeoutMs: deadlineMs,
+      });
       if (typeof verified === "string") return null;
       const result = await withTimeout(
         client.rpc["attention.get"](includeDeviceAccessRequests),
@@ -2725,9 +2789,15 @@ export class MobileClient {
     deploymentId: DeploymentId,
     attempt: number,
     current?: () => boolean,
+    verifyOptions?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<ProtocolVerificationOutcome> {
-    const agreement = await this.#host.verifyEpoch(selected.resolved, selected.connection);
+    const agreement = await this.#host.verifyEpoch(
+      selected.resolved,
+      selected.connection,
+      verifyOptions,
+    );
     if (
+      verifyOptions?.signal?.aborted ||
       current?.() === false ||
       !this.#isCurrentSelection(deploymentId, attempt) ||
       generation !== this.#fence.generation
@@ -2752,9 +2822,11 @@ export class MobileClient {
       await this.#republish();
       return agreement;
     }
-    this.#verification.delete(deploymentId);
-    await this.#republish();
+    if (this.#verification.delete(deploymentId)) {
+      await this.#republish();
+    }
     if (
+      verifyOptions?.signal?.aborted ||
       current?.() === false ||
       !this.#isCurrentSelection(deploymentId, attempt) ||
       generation !== this.#fence.generation
@@ -3015,7 +3087,7 @@ function idleDirectoryState(): MobileDirectoryState {
 type Resolution =
   | { readonly kind: "resolved"; readonly selected: SelectedAttachment }
   | { readonly kind: "superseded" }
-  | { readonly kind: "unroutable" };
+  | { readonly kind: "unroutable"; readonly accountOwned: boolean };
 
 interface AttachmentOptions {
   readonly establishPersonal?: boolean;

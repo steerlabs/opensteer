@@ -83,7 +83,7 @@ export function createMobileLifecycle(options: {
     const path =
       transport && nextTransport && nextTransport !== transport
         ? "changed"
-        : state === "online" &&
+        : (state === "online" || (state === "unknown" && snapshot.network === "offline")) &&
             (snapshot.network !== "online" ||
               (reading.isInternetReachable === true && lastReading?.isInternetReachable !== true))
           ? "reachable"
@@ -186,13 +186,16 @@ function transportOf({ type }: NetworkReading): string | undefined {
 }
 
 /**
- * A reading with neither field set says nothing, and "unknown" is the honest
- * answer: the client treats it as worth trying, which is right when the phone
- * has not told us otherwise.
+ * Only an explicitly disconnected radio (or an explicit `isInternetReachable: false`
+ * with no connected radio) counts as offline. When the radio is connected but the OS
+ * has not yet validated internet reachability — e.g. Android's `NET_CAPABILITY_VALIDATED`
+ * exponential backoff after leaving a tunnel — return `"unknown"` so the client tries
+ * immediately rather than waiting minutes for OS validation to catch up.
  */
 export function networkStateOf(reading: NetworkReading): ClientNetworkState {
-  if (reading.isInternetReachable === false) return "offline";
   if (reading.isConnected === false) return "offline";
+  if (reading.isConnected === true && reading.isInternetReachable === false) return "unknown";
+  if (reading.isInternetReachable === false) return "offline";
   if (reading.isConnected === true || reading.isInternetReachable === true) return "online";
   return "unknown";
 }

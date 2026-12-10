@@ -51,8 +51,12 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 const foreground = () => vi.advanceTimersByTimeAsync(50);
 
 describe("networkStateOf", () => {
-  it("reads an unreachable internet as offline even when a radio is connected", () => {
-    expect(networkStateOf({ isConnected: true, isInternetReachable: false })).toBe("offline");
+  it("treats a connected radio with unvalidated internet as unknown, and a disconnected radio as offline", () => {
+    expect(networkStateOf({ isConnected: true, isInternetReachable: false })).toBe("unknown");
+    expect(networkStateOf({ isConnected: false, isInternetReachable: false })).toBe("offline");
+    expect(networkStateOf({ isConnected: false })).toBe("offline");
+    expect(networkStateOf({ isInternetReachable: false })).toBe("offline");
+    expect(networkStateOf({ isConnected: true, isInternetReachable: true })).toBe("online");
   });
 });
 
@@ -258,9 +262,26 @@ describe("createMobileLifecycle", () => {
       "online changed",
       "foreground",
       "online reachable",
-      "offline same",
+      "unknown same",
       "online reachable",
     ]);
+    lifecycle.dispose();
+  });
+
+  it("publishes unknown reachable when cellular attaches after offline before OS validation finishes", async () => {
+    const appState = new FakeAppState();
+    const network = new FakeNetwork();
+    network.reading = { type: "NONE", isConnected: false, isInternetReachable: false };
+    const lifecycle = createMobileLifecycle({ appState, network });
+    await settle();
+    expect(lifecycle.getSnapshot().network).toBe("offline");
+    const seen: string[] = [];
+    lifecycle.onNetworkChange((state, path) => seen.push(`${state} ${path}`));
+
+    network.emit({ type: "CELLULAR", isConnected: true, isInternetReachable: false });
+    network.emit({ type: "CELLULAR", isConnected: true, isInternetReachable: true });
+
+    expect(seen).toEqual(["unknown reachable", "online reachable"]);
     lifecycle.dispose();
   });
 
