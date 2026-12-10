@@ -192,12 +192,17 @@ export async function runRunnerDaemon(
   let connection: ReconnectingHostConnection | undefined;
   const externalAbort = () => {
     const stop = () => shutdown.abort(signal?.reason ?? new Error("Runner stopping"));
-    const runtime = connection && started?.agents?.runtime;
-    if (runtime && !shutdown.signal.aborted) {
-      void runtime.drainTerminalJournals().then(stop, stop);
-    } else {
+    if (!connection || shutdown.signal.aborted) {
       stop();
+      return;
     }
+    // Being told to stop is a planned stop (losing the lock below is not). Work
+    // stops at once, but the Runner stays connected until the Home has recorded
+    // it, so the Runs this stop interrupts resume as a restart, not a crash.
+    const runtime = started?.agents?.runtime;
+    void Promise.allSettled([connection.notifyStopping(), runtime?.drainTerminalJournals()]).then(
+      stop,
+    );
   };
   if (signal?.aborted) externalAbort();
   else signal?.addEventListener("abort", externalAbort, { once: true });

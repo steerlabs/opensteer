@@ -105,6 +105,11 @@ import { applyPhoneLayouts, phoneLayoutsMigrationName } from "./phone-layouts-mi
 export { phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
 import { applyDirectMessages, directMessagesMigrationName } from "./direct-messages-migration.js";
 export { directMessagesMigrationName } from "./direct-messages-migration.js";
+import {
+  applyPlannedRunnerStops,
+  plannedRunnerStopsMigrationName,
+} from "./planned-runner-stops-migration.js";
+export { plannedRunnerStopsMigrationName } from "./planned-runner-stops-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1552,6 +1557,7 @@ export function migrationProvider(options?: {
               [uiUpdatesMigrationName]: { up: applyUiUpdates },
               [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
               [directMessagesMigrationName]: { up: applyDirectMessages },
+              [plannedRunnerStopsMigrationName]: { up: applyPlannedRunnerStops },
             }
           : {}),
       };

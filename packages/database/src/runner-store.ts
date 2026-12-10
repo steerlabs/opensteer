@@ -2516,6 +2516,30 @@ export async function setDeviceAsleep(
     return true;
   });
 }
+/**
+ * Records that this Runner boot was asked to stop. Runs it loses are then
+ * resumed as a restart and never count toward the crash limit. Fenced to the
+ * live connection so a superseded socket cannot speak for the current boot.
+ */
+export async function recordRunnerStopping(
+  database: Kysely<DatabaseSchema>,
+  input: {
+    readonly runnerId: RunnerId;
+    readonly bootId: string;
+    readonly connectionGeneration: number;
+  },
+): Promise<boolean> {
+  return commitPersonalMutation(database, async (tx) => {
+    const result = await tx
+      .updateTable("runners")
+      .set({ stoppingBootId: input.bootId })
+      .where("id", "=", input.runnerId)
+      .where("connectionGeneration", "=", String(input.connectionGeneration))
+      .where("revokedAt", "is", null)
+      .executeTakeFirst(databaseOperationOptions());
+    return result.numUpdatedRows > 0n;
+  });
+}
 export async function authenticateRunnerConnection(
   database: Kysely<DatabaseSchema>,
   descriptor: RunnerDescriptor,

@@ -193,11 +193,33 @@ export function desktopAppUpdateRemedy(activity: DesktopUpdateActivity): Desktop
   }
 }
 
+/**
+ * The update the last restart left uninstalled. It shows from launch, before
+ * (or without) a successful check, until it is downloaded again, the download
+ * fails, or a newer release replaces it.
+ */
+export function notAppliedUpdate(state: DesktopUpdateState): string | null {
+  const missed = state.notAppliedVersion;
+  if (!missed || (state.availableVersion && state.availableVersion !== missed)) return null;
+  switch (state.status) {
+    case "idle":
+    case "checking":
+    case "available":
+      return missed;
+    case "error":
+      return state.failed === "check" ? missed : null;
+    default:
+      return null;
+  }
+}
+
 export function desktopUpdateMessage(state: DesktopUpdateState): string {
   const channel = state.channel === "stable" ? "Stable" : "Beta";
   if (state.reservedBy === "remote") {
     return "Another device is updating Opensteer on this computer.";
   }
+  const missed = notAppliedUpdate(state);
+  if (missed) return `Update ${missed} didn't install. Try again.`;
   switch (state.status) {
     case "ahead":
       return `${channel} selected — you're on ${state.currentVersion}; latest is ${state.latestVersion}. Updates resume after ${channel} passes it.`;

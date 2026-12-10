@@ -847,7 +847,7 @@ integration.sequential("Run recovery acceptance", () => {
       },
     });
     expect(JSON.stringify((await row(current.active, runId)).failure)).toMatch(
-      /three|repeated|five minutes/iu,
+      /interrupted too many times/iu,
     );
     expect(
       (await attempts(current.active, runId)).filter(
@@ -855,6 +855,81 @@ integration.sequential("Run recovery acceptance", () => {
       ),
     ).toHaveLength(3);
     expect(await recoveryMessages(current.active, current.threadId)).toHaveLength(3);
+  }, 180_000);
+  it("7b. counts only crashes toward the crash limit, not restarts the Runner was asked for", async () => {
+    const current = await start();
+    const { runId } = await held(current);
+    // Six restarts, alternating updates and crashes: each one resumes the Run,
+    // where four crashes in a row would end it.
+    for (let ordinal = 2; ordinal <= 7; ordinal += 1) {
+      await current.active.restartRunner(undefined, { planned: ordinal % 2 === 0 });
+      const message = await recovery(current, runId, ordinal);
+      expect(textOf(message.content)).toContain("Opensteer restarted while you were working");
+      await waitFor(
+        async () =>
+          (await current.captures()).filter((entry) => entry.recoveryTurn).length === ordinal &&
+          (await attempts(current.active, runId))[ordinal - 1]?.startedAt !== null,
+        `recovery ${ordinal - 1} started`,
+      );
+    }
+    const marked = await current.active.host.store.database
+      .selectFrom("runAttempts")
+      .select("afterPlannedStop")
+      .where("runId", "=", runId)
+      .orderBy("ordinal")
+      .execute();
+    expect(marked.map((attempt) => attempt.afterPlannedStop)).toEqual([
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+    ]);
+    // A fourth crash within five minutes still ends it.
+    await current.active.restartRunner();
+    await waitFor(
+      async () => terminal.includes((await row(current.active, runId)).status),
+      "crash-loop guard",
+    );
+    expect(await row(current.active, runId)).toMatchObject({ status: "failed" });
+    expect(JSON.stringify((await row(current.active, runId)).failure)).toMatch(
+      /interrupted too many times/iu,
+    );
+    expect(await recoveryMessages(current.active, current.threadId)).toHaveLength(6);
+  }, 360_000);
+  it("7c. stops resuming after ten recoveries in half an hour, planned or not", async () => {
+    const current = await start();
+    const { runId } = await held(current);
+    // Ten recent updates, as if something kept restarting the computer's Runner.
+    const now = new Date();
+    await current.active.host.store.database
+      .insertInto("runAttempts")
+      .values(
+        Array.from({ length: 10 }, (_, index) => ({
+          afterPlannedStop: true,
+          endedAt: now,
+          id: createId("runAttempt"),
+          ordinal: 100 + index,
+          outcome: "interrupted" as const,
+          reason: "recovery" as const,
+          runId,
+          status: "superseded" as const,
+          supersededAt: now,
+        })),
+      )
+      .execute();
+    await current.active.restartRunner(undefined, { planned: true });
+    await waitFor(
+      async () => terminal.includes((await row(current.active, runId)).status),
+      "recovery limit",
+    );
+    expect(await row(current.active, runId)).toMatchObject({ status: "failed" });
+    expect(JSON.stringify((await row(current.active, runId)).failure)).toMatch(
+      /interrupted too many times/iu,
+    );
+    expect(await recoveryMessages(current.active, current.threadId)).toHaveLength(0);
   }, 180_000);
   it("8. queues an expired execution and runs its recovery once after reattach", async () => {
     const current = await start({

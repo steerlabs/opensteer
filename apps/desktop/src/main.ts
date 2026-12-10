@@ -532,6 +532,7 @@ async function runDesktop(
   let onUpdateFailure: ((failure: DesktopUpdateFailureReport) => void) | undefined;
   const updater = new DesktopUpdater({
     updates: loaded.config.updates,
+    installRecordPath: path.join(loaded.config.dataDirectory, "update-install.json"),
     log: reportEvent,
     onFailure: (failure) => onUpdateFailure?.(failure),
     preference: await loadDesktopUpdatePreference(
@@ -2577,8 +2578,9 @@ async function runDesktop(
     quit: () => quitRouting.actions.hide(),
   });
   let updateReady = false;
-  const installUpdate = (controls: { readonly markArmed: () => void }) =>
-    handOffDesktopUpdate({
+  const installUpdate = async (controls: { readonly markArmed: () => void }) => {
+    await updater.recordInstallStart();
+    await handOffDesktopUpdate({
       isReady: () => updateReady,
       verifyArchive: () => updater.hasReadyArchive(),
       destroyWindows: () => {
@@ -2586,7 +2588,9 @@ async function runDesktop(
       },
       controls,
     });
+  };
   shutdown.setUpdateRecovery(() => {
+    updater.recordInstallFailed();
     app.relaunch();
   });
   const hiddenRelaunchPath = path.join(loaded.config.dataDirectory, "relaunch-hidden.json");

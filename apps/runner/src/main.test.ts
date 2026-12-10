@@ -79,6 +79,50 @@ it("contains the Runner, reports shutdown proof, and releases the lock when plug
   expect(await readdir(directory)).not.toContain(".runner.lock");
 });
 
+it("stops work at once but stays connected until the Home records a planned stop", async () => {
+  const directory = await temporaryDirectory();
+  const order: string[] = [];
+  const connected = Promise.withResolvers<AbortSignal>();
+  const recorded = Promise.withResolvers<void>();
+  vi.spyOn(ReconnectingHostConnection.prototype, "run").mockImplementationOnce(
+    async (signal: AbortSignal) => {
+      connected.resolve(signal);
+      if (!signal.aborted)
+        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    },
+  );
+  vi.spyOn(ReconnectingHostConnection.prototype, "notifyStopping").mockImplementationOnce(
+    async () => {
+      order.push("stopping");
+      await recorded.promise;
+    },
+  );
+  vi.spyOn(RunnerRuntime.prototype, "drainTerminalJournals").mockImplementationOnce(async () => {
+    order.push("work stopped");
+  });
+  const stop = new AbortController();
+  const daemon = runRunnerDaemon(
+    {
+      ...configEnvironment(),
+      OPENSTEER_COMPUTER_USE_BRIDGE_URL: undefined,
+      OPENSTEER_NODE_EXECUTABLE: process.execPath,
+      OPENSTEER_RUNNER_DATA_DIR: directory,
+      OPENSTEER_RUNNER_ENROLLMENT_TOKEN: "s".repeat(32),
+      OPENSTEER_RUNNER_MODULES: "agents",
+    },
+    stop.signal,
+  );
+  const connection = await connected.promise;
+  stop.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(order).toEqual(["stopping", "work stopped"]);
+  // The Home counts a lost Run only once the Runner disconnects.
+  expect(connection.aborted).toBe(false);
+  recorded.resolve();
+  await daemon;
+  expect(connection.aborted).toBe(true);
+});
+
 describe("Runner configuration", () => {
   it("keeps every bridge token and the enrollment token only in memory once parsed", () => {
     const environment: NodeJS.ProcessEnv = {
