@@ -23,7 +23,7 @@ To make an app, command-line tool or network device on the person's computer usa
 
 ## Device data apps
 
-Device data apps are Calendar, Contacts, Reminders and Messages on a Mac, and Calendar, Contacts, Reminders, Photos and Location on an iPhone; their tools appear in `plugin_search` under their own namespaces. These and `app_access_request` concern apps on the person's devices, not published plugins. To get one that is not listed yet, or read-write on one, call `app_access_request` with `dataApp`, the `computerId` it is on when known, `access` and a one-sentence `reason`. The person answers in Needs you. Read [Apple Messages](references/apple-messages.md) before querying, exporting or sending in Messages.
+Device data apps are Calendar, Contacts, Reminders and Messages on a Mac, and Calendar, Contacts, Reminders, Photos and Location on an iPhone; their tools appear in `plugin_search` under their own namespaces. These concern apps on the person's devices, not published plugins. To get one that is not listed yet, or read-write on one, call `access_request` with `ask: { kind: "data-app", dataApp, access }`, adding the `computerId` it is on when known, and a one-sentence `reason`. The person answers in Needs you. Read [Apple Messages](references/apple-messages.md) before querying, exporting or sending in Messages.
 
 ## Background work and skills
 
@@ -31,4 +31,4 @@ Use `plugin_resources` to read schedules and runs, live-first workflow history (
 
 Use `plugin_skills` for account-dependent live skills: `{}` lists, `{app}` lists one namespace, `{app,name}` reads a skill and `{app,name,file}` reads a reference. Packaged text skills also arrive natively from the active version without starting the engine.
 
-The person alone links accounts and enters credentials and server secrets, finishes manual webhook setup (which can reveal a signing secret), and confirms provider-side webhook cleanup. Agents can request account consent through `plugin_account_request` and explain which Plugins control needs attention. These decisions attest consent or external setup; an agent must not attest them for the person.
+The person alone links accounts and enters credentials and server secrets, finishes manual webhook setup (which can reveal a signing secret), and confirms provider-side webhook cleanup. Agents can request account consent through `access_request` (kind `plugin-account`) and explain which Plugins control needs attention. These decisions attest consent or external setup; an agent must not attest them for the person.

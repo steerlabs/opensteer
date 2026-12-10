@@ -124,7 +124,7 @@ const pluginArguments = z.strictObject({ path: z.string(), input: z.unknown().no
 
 export const connectionTaskCreateInput = z
   .strictObject(opensteer_task_create.input.shape)
-  .omit({ aiAccountId: true, model: true })
+  .omit({ aiAccountId: true, model: true, accessMode: true })
   .safeExtend({
     computerId: DeviceIdSchema.optional().describe(
       "Computer to run on: a device id from opensteer_state (devices) with canRunTasks; omitted: the Home computer.",

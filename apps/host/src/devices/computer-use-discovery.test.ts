@@ -119,7 +119,7 @@ describe("computer access", () => {
       blocked: {
         code: "access_required",
         message: "Pixel needs access for this task.",
-        next: 'Request access with app_access_request {computerId:"rnr_pixel", access:"read-write", reason:"<why you need it>"}; the owner can approve from any Opensteer app.',
+        next: 'Request access with access_request {"ask":{"kind":"phone","computerId":"rnr_pixel","access":"read-write"},"reason":"<why you need it>"}; the owner can approve from any Opensteer app.',
       },
     });
   });

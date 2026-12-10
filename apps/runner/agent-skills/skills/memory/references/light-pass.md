@@ -114,8 +114,8 @@ You never message the person directly. Each item they need to hear about gets it
 - **Later news on that item:** `opensteer_task_send` to that task with `delivery: "queue"`. If the
   task is Done, start a new task for the same item and update its link.
 - **A source you can't read:** one item and task telling the person what to fix. Use the
-  discovery result's guidance. An item task can use `plugin_account_request` for a plugin
-  account, `computer_apps` and `app_access_request` for a device app, or `opensteer_plugin_start`
+  discovery result's guidance. An item task can use `access_request` for a plugin account
+  or, with `computer_apps`, for a device app, or `opensteer_plugin_start`
   for a stopped plugin server. Never call a source clear when you couldn't read it.
 
 ## Home suggestions

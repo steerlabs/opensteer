@@ -262,7 +262,7 @@ integration("device data apps as plugin tools", () => {
       expect(text).not.toContain("This task runs read-only.");
       // Messages was never granted to this task: its read asks for the grant.
       expect(JSON.stringify(seen.messages), text).toContain('"code":"access_required"');
-      expect(JSON.stringify(seen.messages), text).toContain("app_access_request");
+      expect(JSON.stringify(seen.messages), text).toContain("Call access_request");
       // Reminders is granted: what keeps its read is the Mac's missing permission.
       expect(JSON.stringify(seen.reminders), text).toContain(
         "Reminders needs macOS full access to reminders for Opensteer Computer Use on Studio Mac.",
@@ -369,7 +369,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
       blocked: {
         code: "access_denied",
         message: expect.stringContaining("allows reading only"),
-        next: expect.stringContaining("app_access_request"),
+        next: expect.stringContaining("call access_request"),
       },
     });
     // The write it may not make is named without its input type or signature.
@@ -378,7 +378,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
     ).not.toHaveProperty("input");
     const blockedDescription = await gateway.call("plugin_describe", { paths: [createEvent] });
     expect((blockedDescription.items as { blocked?: unknown }[])[0]).toMatchObject({
-      blocked: { code: "access_denied", next: expect.stringContaining('dataApp "calendar"') },
+      blocked: { code: "access_denied", next: expect.stringContaining('"dataApp":"calendar"') },
     });
     expect((blockedDescription.items as object[])[0]).not.toHaveProperty("signature");
     let sent = helper.invocations.length;
@@ -393,7 +393,7 @@ return { events, cloud: await tools.fixture.read({ amount: 2 }) };`,
         error: {
           code: "access_denied",
           message: "Calendar on Studio Mac allows reading only.",
-          next: `To create_event, call app_access_request with dataApp "calendar", computerId "${computer.runnerId}" and access "read-write"; do not retry this call until it is fulfilled.`,
+          next: `To create_event, call access_request {"ask":{"kind":"data-app","dataApp":"calendar","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
         },
       },
     });
@@ -439,7 +439,7 @@ return { found, described, refused };`,
     expect(program.refused).toMatchObject({
       code: "access_denied",
       message: "Calendar on Studio Mac allows reading only.",
-      recovery: { instructions: expect.stringContaining("app_access_request") },
+      recovery: { instructions: expect.stringContaining("call access_request") },
     });
     expect(helper.invocations).toHaveLength(sent);
 
@@ -654,23 +654,20 @@ return { found, described, refused };`,
         },
       },
     });
+    const ask = { kind: "data-app", dataApp: "calendar", access: "read-write" } as const;
     const call = {
       caller,
       operationKey: "trigger-calendar-access",
-      input: {
-        dataApp: "calendar",
-        access: "read-write",
-        reason: "Use this tool on the morning schedule",
-      },
+      input: { ask, reason: "Use this tool on the morning schedule" },
     } as const;
-    const asked = await handlers.app_access_request(call);
+    const asked = await handlers.requestAppAccess(call, ask);
     expect(asked).toMatchObject({
       kind: "integration.access",
       status: "pending",
       replayed: false,
       next: expect.stringContaining("A later occurrence can check access"),
     });
-    expect(await handlers.app_access_request(call)).toMatchObject({
+    expect(await handlers.requestAppAccess(call, ask)).toMatchObject({
       requestId: asked.requestId,
       replayed: true,
       status: "pending",

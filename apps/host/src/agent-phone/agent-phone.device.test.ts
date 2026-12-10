@@ -2058,10 +2058,9 @@ describe.sequential(`Agent Phone on Android API ${api}, end to end`, () => {
       expect(narrow).toMatchObject({ access: "read" });
       expect(Object.keys(phoneCommands(narrow)).sort()).toEqual(["observe", "release"]);
       const asked = resultJson(
-        await call(agentA3, "app_access_request", {
-          access: "read-write",
+        await call(agentA3, "access_request", {
+          ask: { kind: "phone", access: "read-write", computerId: runnerId },
           reason: "Pay the restaurant bill.",
-          computerId: runnerId,
         }),
       );
       expect(asked).toMatchObject({ kind: "computer.app.access", status: "pending" });

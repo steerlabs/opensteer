@@ -51,7 +51,7 @@ describe("native tab binding", () => {
     const blocked = {
       code: "access_required",
       message: "Pixel needs access for this task.",
-      next: 'Use app_access_request {computerId:"rnr_pixel", access:"read-write", reason:"Check calendar"}.',
+      next: 'Use access_request {"ask":{"kind":"phone","computerId":"rnr_pixel","access":"read-write"},"reason":"Check calendar"}.',
     };
     const options: NativeTabBindingOptions = {
       selfDeviceId: async (id) => DeviceIdSchema.parse(id),

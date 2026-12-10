@@ -973,8 +973,8 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         questions: [{ question: "Which one?", multiSelect: true }],
       }),
       call("opensteer_task_list"),
-      call("browser_profile_request", {
-        suggestion: { kind: "existing", profileId: hiddenProfile },
+      call("access_request", {
+        ask: { kind: "browser-profile", profileId: hiddenProfile },
         reason: "Open a page",
       }),
     ]);

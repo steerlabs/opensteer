@@ -87,14 +87,14 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `integration.computer.setup.request` | an app approval to set up ← `input.runnerId`, app | approve | ask | ask | ask | ask | today's `app_access_request` is this ask (`h/devices.ts:180`) |
+| `integration.computer.setup.request` | an app approval to set up ← `input.runnerId`, app | approve | ask | ask | ask | ask | today's `access_request` (kind `app`) is this ask (`h/devices.ts:180`) |
 | `integration.computer.setup.respond` | a setup Request ← `setupRequestId`; allow approve (+secrets) / decline narrow | approve / narrow | ask | ask | ask | ask | allow face points at the same Request; re-authenticates the session (`dev-routes:274-283`) |
 | `integration.computer.setup.set` | an approval's settings ← `input.connectionId` | approve | ask | ask | ask | ask |  |
 | `integration.computer.setup.cancel` | a pending setup ← `requestId` | narrow | now | ask | now | now |  |
 | `integration.computer.session.stop` | a computer-use session ← `sessionId` | narrow | now | ask | now | now | the person's app ends a session from its live view (AD10: was the RPC `integration.computer.session.stop`); `computerUse.stop` unchanged |
 | `integration.computer.policy.set` | a device's computer-use approval policy (`appApproval:"ask"` only) | narrow | now | ask | now | nf |  |
 | `integration.computer.app.block` | a Mac app approval ← `connectionId` | narrow | now | ask | now | now | store takes an identity already |
-| `integration.grant.create` | which installation may use a device-data account ← `input.connectionId`,`installationId` | approve | ask | ask | ask | ask | today's `app_access_request {dataApp}` |
+| `integration.grant.create` | which installation may use a device-data account ← `input.connectionId`,`installationId` | approve | ask | ask | ask | ask | today's `access_request` (kind `data-app`) |
 | `integration.grant.revoke` | same ← `grantId` | narrow | now | ask | now | now | `dev-admin:42` takes an identity; only the tool whitelist (`h/administration.ts:43-53`) blocks it |
 | `integration.disconnect` | a device-app connection ← `connectionId` | narrow | now | ask | now | now | `dev-admin:50` |
 | `settings.plugin.enabled.set` | a plugin target ← `target`; `false` narrow / `true` approve | narrow / approve | now/ask | ask | now/ask | now/ask | store takes an identity; handler does not pass it (`server.ts:1746`) |
@@ -148,9 +148,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `plugins.version.activate` | a plugin version ← `pluginId`,`version` | widen-self | now | ask | now | now | Changes the active version of an existing plugin. A selected grant must cover the plugin. A connection asks when the plugin belongs to another lineage (X11). |
 | `plugins.remove` | a plugin ← `pluginId` | destroy | now | ask | now | ask | ; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `plugins.access.set` | agents' access to a plugin ← `pluginId`,`access`; lower narrow / higher approve | narrow / approve | now/ask | ask | now/ask | now/ask |  |
-| `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `plugin_account_request` |
+| `plugins.account.create` | an API-key account ← `pluginId`, fields | secret | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
 | `plugins.account.remove` | a plugin account | narrow | now | ask | now | now |  |
-| `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `plugin_account_request` |
+| `plugins.account.link` | link an account to a plugin | approve | ask | ask | ask | ask | today's `access_request` (kind `plugin-account`) |
 | `plugins.account.unlink` | same | narrow | now | ask | now | now |  |
 | `plugins.schedule.configure` | a plugin schedule ← `pluginId`,`scheduleId`; enable widen-self / disable narrow | widen-self / narrow | now | ask | now | now | A fresh schedule runs under its enabler. A connection asks before re-enabling a schedule from another lineage. Each firing uses the recorded enabler's authority, limited by the mode at configure time. |
 | `plugins.schedule.run` | a plugin scheduled run | widen-self | now | ask | now | now | Running a schedule early uses its recorded enabler's authority. A connection needs write access and asks if another lineage enabled the schedule. A schedule nobody enabled lends no authority, so its firing is declined. |

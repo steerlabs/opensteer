@@ -923,6 +923,32 @@ describe("Opensteer's own steps", () => {
   const opensteer = (name: string, args: Record<string, unknown> = {}) =>
     toolPresentation(tool({ arguments: args, tool: { name, namespace: "opensteer" } }));
 
+  it.each([
+    [{ kind: "computer", computerId: "dev_1", access: "apps" }, "Asked for computer access"],
+    [
+      { kind: "computer", computerId: "dev_1", access: "full_disk_access" },
+      "Asked for full access to a Mac",
+    ],
+    [{ kind: "app", app: "Slack", access: "read-write" }, "Asked for an app"],
+    [{ kind: "phone", computerId: "dev_1", access: "read" }, "Asked for a phone"],
+    [{ kind: "data-app", dataApp: "calendar", access: "read" }, "Asked for an app's data"],
+    [
+      { kind: "plugin-account", pluginId: "gmail", requirement: "google", scope: "user" },
+      "Requested a connected account",
+    ],
+    [{ kind: "browser-profile", name: "Work" }, "Asked for a browser profile"],
+    // A kind a newer Home asks for still reads as an ask.
+    [{ kind: "something-new" }, "Asked for access"],
+  ])("says what access_request asked for, with the agent's reason: %j", (ask, label) => {
+    const reason = "Read tomorrow's meetings.";
+    expect(opensteer("access_request", { ask, reason })).toMatchObject({
+      label,
+      hint: reason,
+      hintKind: "prose",
+      kind: "tool",
+    });
+  });
+
   it("keeps a plugin call's model output inside its collapsed body", () => {
     const entry = tool({
       arguments: { calls: { path: "tools.mail.list_messages", input: { query: "mail" } } },

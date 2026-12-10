@@ -98,7 +98,7 @@ export const plugin_call = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through plugin_account_request; never collect secrets in chat. ${pending}`,
+  description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. ${pending}`,
   input: z.strictObject({ ...directInput, calls: z.union([call, z.array(call).min(1).max(100)]) }),
   output: directExecutionOutput,
 });
@@ -269,22 +269,6 @@ export const opensteer_plugin_remove = defineAgentTool({
   input: z.strictObject({ pluginId: id }),
   output: opensteer_command.output,
 });
-export const plugin_account_request = defineAgentTool({
-  name: "plugin_account_request",
-  title: "Request a plugin account",
-  access: "read",
-  callers: ["run", "program"],
-  opensRequest: true,
-  description:
-    "Ask the person in Needs you to link an account to a plugin requirement. Account linking includes use of an existing saved account. Leave credentials to the person. When a request is pending, continue other work and wait for its answer.",
-  input: z.strictObject({
-    pluginId: id,
-    requirement: id,
-    scope: z.enum(["app", "user"]),
-    reason: z.string().min(1).max(4000),
-  }),
-  output: z.object({ status: z.string(), requestId: id, next: z.string() }),
-});
 export const opensteer_plugin_catalog = defineAgentTool({
   name: "opensteer_plugin_catalog",
   title: "Find catalog plugins",
@@ -376,5 +360,4 @@ export const pluginTools = [
   opensteer_plugin_export,
   opensteer_plugin_activate,
   opensteer_plugin_remove,
-  plugin_account_request,
 ] as const;

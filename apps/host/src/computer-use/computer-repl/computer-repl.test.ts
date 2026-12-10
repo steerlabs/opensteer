@@ -296,7 +296,7 @@ describe("computer REPL worker boundary", () => {
       service.execute(context, "await apps()", undefined, invoke);
     // The person's own automation program also reports unknown effects; it holds the request tool.
     const program = await run({ runId: runId(), generation: 1, reportUnknownEffects: true });
-    expect(output(program)).toContain("Use computer_access_request if needed.");
+    expect(output(program)).toContain("Use access_request if needed.");
     const agent = await run({
       runId: runId(),
       generation: 1,
@@ -306,7 +306,7 @@ describe("computer REPL worker boundary", () => {
     expect(output(agent)).toContain(
       "Screen & apps access is off on Studio Mac. The person can turn it on in Opensteer.",
     );
-    expect(output(agent)).not.toContain("computer_access_request");
+    expect(output(agent)).not.toContain("access_request");
   });
   it("has no Node, network, filesystem or ambient timer capabilities", async () => {
     const { run } = setup();
@@ -466,7 +466,7 @@ describe("computer REPL worker boundary", () => {
     const blocked = {
       code: "access_required",
       message: "Pixel needs access for this task.",
-      next: 'Use app_access_request {computerId:"rnr_pixel", access:"read-write", reason:"Check calendar"}.',
+      next: 'Use access_request {"ask":{"kind":"phone","computerId":"rnr_pixel","access":"read-write"},"reason":"Check calendar"}.',
     };
     const { run } = setup(async () => ({
       value: [{ id: "connection", computerId: "rnr_pixel", name: "Pixel", blocked }],

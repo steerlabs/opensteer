@@ -56,7 +56,8 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
       "This tab lost its browser connection. Open it again with the same tabId; discover lists the tabs shared with you.",
   },
   "This browser profile is already available. Open a page with tab_open": {
-    reason: "requestAccess is reached only from browser_profile_request, whose callers are Runs.",
+    reason:
+      "requestAccess is reached only from access_request's browser-profile ask, whose callers are Runs.",
   },
   "This tab has ended or is unavailable. Use tab_list": {
     reason: "#usableAgentSession, for a Run binding.",
@@ -76,7 +77,7 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     reason:
       "#finish is the broker's own lifecycle, and an internal error reads as a generic failure to any agent.",
   },
-  "Apps access is off on ${phone.name}. Use computer_access_request": {
+  "Apps access is off on ${phone.name}. Use access_request": {
     reason: "phoneDeviceUnavailableDetail, for the person's own agents.",
     connection: "Apps access is off on ${phone.name}. The person can turn it on in Opensteer.",
   },
@@ -84,11 +85,11 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
     reason: "The computer REPL guest library's lookupNext, for a task's context.",
     connection: "Use target, or call discover to see what is shared with you.",
   },
-  "app_access_request {computerId, app, access, reason}": {
-    reason: "computerAppRequestShape is used only by app_access_request, a Run tool.",
+  'access_request with ask {kind:"app", computerId, app, access}': {
+    reason: "computerAppRequestShape is used only by access_request, a Run tool.",
   },
-  "app_access_request {computerId, access, reason}": {
-    reason: "phoneRequestShape is used only by app_access_request, a Run tool.",
+  'access_request with ask {kind:"phone", computerId, access}': {
+    reason: "phoneRequestShape is used only by access_request, a Run tool.",
   },
   "No phone display set up for agents has computerId ${computerId}. Call computer_apps": {
     reason: "unknownPhone is a not_found refusal; a connection reads the fixed not_found message.",
@@ -103,19 +104,19 @@ const runOnly: Readonly<Record<string, RunOnly>> = {
       connection:
         "The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet.`",
     },
-  "Request access with app_access_request {computerId:${JSON.stringify(facts.computerId)}": {
+  'Request access with ${accessRequestCall({ kind: "app"': {
     reason: "computerAppDiscovery, for the person's own agents.",
     connection: "? connectionAccessRequired",
   },
-  "Request access with app_access_request {computerId:${JSON.stringify(facts.phone.computerId)}": {
+  'Request access with ${accessRequestCall({ kind: "phone"': {
     reason: "phoneDiscovery, for the person's own agents.",
     connection: "? connectionAccessRequired",
   },
-  "Ask with computer_access_request {computerId:${JSON.stringify(phone.computerId)}": {
+  'Ask with ${accessRequestCall({ kind: "computer"': {
     reason: "phoneProblem access-off, for the person's own agents.",
     connection: "Ask the person to turn on Apps access for ${phone.name} in Opensteer.",
   },
-  "${connection.runnerName} allows seeing only. Ask for read-write access to act: call app_access_request":
+  "${connection.runnerName} allows seeing only. Ask for read-write access to act: call access_request":
     {
       reason: "#callComputerOperation, for a Run.",
       connection:
@@ -153,8 +154,13 @@ function sentencesNamingUnofferedTools() {
       if (code.startsWith("//") || code.startsWith("*") || code.startsWith("/*")) continue;
       for (const literal of line.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/gu) ??
         [])
-        // Prose only: a bare tool name is an identifier, not a sentence anyone reads.
-        if (names.test(literal) && /\s/u.test(literal)) found.push(literal.slice(1, -1));
+        // Prose only: a bare tool name is an identifier, not a sentence anyone reads. A sentence
+        // that renders its ask with accessRequestCall names access_request too.
+        if (
+          names.test(literal.replaceAll("accessRequestCall(", "access_request(")) &&
+          /\s/u.test(literal)
+        )
+          found.push(literal.slice(1, -1));
     }
   return found;
 }
@@ -215,12 +221,12 @@ it("tells a connected agent what the person decides, never a request tool", () =
   ];
   for (const text of texts) {
     expect(text.length).toBeGreaterThan(0);
-    expect(text).not.toMatch(/app_access_request|computer_access_request|computer_apps/u);
+    expect(text).not.toMatch(/access_request|computer_apps/u);
   }
   // The person's own agents keep every word.
-  expect(JSON.stringify(computerAppDiscovery(app))).toContain("app_access_request");
-  expect(pendingOnComputerNextAction("Studio")).toContain("app_access_request");
+  expect(JSON.stringify(computerAppDiscovery(app))).toContain('access_request {\\"ask\\"');
+  expect(pendingOnComputerNextAction("Studio")).toMatch(/\baccess_request\b/u);
   expect(phoneDeviceUnavailableDetail({ name: "Pixel", availability: accessOff })).toBe(
-    "Apps access is off on Pixel. Use computer_access_request if needed.",
+    "Apps access is off on Pixel. Use access_request if needed.",
   );
 });

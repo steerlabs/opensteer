@@ -1235,6 +1235,7 @@ describeStore("computerId placement and live facts", (it) => {
       browser: {} as never,
       browserSources: {} as never,
       canRunHarness: () => true,
+      assertAccessMode: () => {},
       commands: {} as never,
       deploymentId: createId("deployment"),
       deviceAccess: {} as never,

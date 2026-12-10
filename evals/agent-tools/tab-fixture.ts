@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { ToolError } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
+import { accessRequestCall } from "@opensteer/agent-tools/tools";
 import type { BrowserFixture } from "./cases.js";
 
 /** Tab state shared by the fake Host's tab tools and the fake Browser Harness. */
@@ -120,7 +121,7 @@ export class TabFixture {
       return failure(
         "access_denied",
         `Browser access is off on ${computer}.`,
-        `Use computer_access_request with computerId=${computerId} and access=browser.`,
+        `Call ${accessRequestCall({ kind: "computer", computerId, access: "browser" })}.`,
       );
     return undefined;
   }

@@ -50,7 +50,7 @@ function findTab(id) {
 }
 function online(t) {
   if (state.offlineComputers.includes(t.computer)) throw coded('computer_offline', t.computer + ' is offline. Reconnect that computer to use this tab.');
-  if (state.accessRequiredComputers.includes(t.computer)) throw coded('access_denied', 'Browser access is off on ' + t.computer + '. Use computer_access_request.');
+  if (state.accessRequiredComputers.includes(t.computer)) throw coded('access_denied', 'Browser access is off on ' + t.computer + '. Use access_request with ask kind "computer" and access "browser".');
 }
 function openPage(tabId) { return record('openPage', {tabId}, () => {
   const t = findTab(tabId);

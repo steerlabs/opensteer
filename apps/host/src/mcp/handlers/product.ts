@@ -7,7 +7,9 @@ import {
   isAbsoluteThreadFolder,
   normalizeThreadFolder,
   RunnerIdSchema,
+  threadAccessModeAtMost,
   utf8Prefix,
+  type ThreadAccessMode,
 } from "@opensteer/core";
 import { requestResult } from "../request-result.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
@@ -22,7 +24,7 @@ type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   input: ToolCall<"opensteer_task_delegate">["input"] & { create?: true };
 };
 import type { DeviceAccessService } from "../../administration/device-access-service.js";
-import { threadWaitMaxMs } from "@opensteer/agent-tools/tools";
+import { threadWaitMaxMs, type AccessAskOf } from "@opensteer/agent-tools/tools";
 import { toolRequestAnswerer } from "@opensteer/agent-tools/outputs";
 import {
   readAgentThreadRecent,
@@ -170,6 +172,27 @@ function taskDetail(caller: AgentCaller, thread: Thread) {
   };
 }
 
+type ProductAccessModeCheck = (
+  environmentId: EnvironmentId,
+  driverKind: HarnessId,
+  accessMode: ThreadAccessMode,
+) => void;
+
+/**
+ * A new task's access mode: its delegator's own, or one the delegator names at or below it.
+ * Delegation narrows and never raises, so a helper can be handed less than the task that
+ * started it holds.
+ */
+function delegatedAccessMode(
+  caller: AgentCaller,
+  requested: ThreadAccessMode | undefined,
+): ThreadAccessMode {
+  if (!requested) return caller.accessMode;
+  if (!threadAccessModeAtMost(requested, caller.accessMode))
+    throw forbidden("A delegated task's access mode cannot exceed this task's");
+  return requested;
+}
+
 export class ProductToolHandlers {
   /** Home commands through the one door (rule 2, A3), set by the handler table that has it. */
   #door: CommandTools | undefined;
@@ -274,6 +297,7 @@ export class ProductToolHandlers {
     | "requestAccess"
   >;
   readonly #canRunHarness: (environmentId: EnvironmentId, driverKind: HarnessId) => boolean;
+  readonly #assertAccessMode: ProductAccessModeCheck;
   readonly #commands: CommandService;
   readonly #requestResponseVault: RequestResponseVault | undefined;
   readonly #questionNotices: Pick<TaskQuestionNotices, "wait"> | undefined;
@@ -309,6 +333,8 @@ export class ProductToolHandlers {
       | "requestAccess"
     >;
     readonly canRunHarness: (environmentId: EnvironmentId, driverKind: HarnessId) => boolean;
+    /** Refuses a mode the engine there cannot keep (`assertAccessModeEnforceable`). */
+    readonly assertAccessMode: ProductAccessModeCheck;
     readonly commands: CommandService;
     readonly requestResponseVault?: RequestResponseVault;
     readonly questionNotices?: Pick<TaskQuestionNotices, "wait">;
@@ -332,6 +358,7 @@ export class ProductToolHandlers {
     this.#machineFullDiskAccess = options.machineFullDiskAccess;
     this.#browser = options.browser;
     this.#canRunHarness = options.canRunHarness;
+    this.#assertAccessMode = options.assertAccessMode;
     this.#commands = options.commands;
     this.#requestResponseVault = options.requestResponseVault;
     this.#questionNotices = options.questionNotices;
@@ -1547,6 +1574,7 @@ export class ProductToolHandlers {
       ...(input.aiAccountId === undefined ? {} : { harnessInstanceId: input.aiAccountId }),
       ...(input.model === undefined ? {} : { modelSelection: input.model }),
       ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.accessMode === undefined ? {} : { accessMode: input.accessMode }),
     };
     if (
       prior.type !== "thread.create" ||
@@ -1594,7 +1622,7 @@ export class ProductToolHandlers {
       environmentId,
       harnessInstanceId,
       modelSelection,
-      accessMode: caller.accessMode,
+      accessMode: delegatedAccessMode(caller, input.accessMode),
       ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
@@ -1640,7 +1668,7 @@ export class ProductToolHandlers {
       environmentId: environment.id,
       harnessInstanceId: placement.harnessInstanceId,
       modelSelection: placement.modelSelection,
-      accessMode: caller.accessMode,
+      accessMode: delegatedAccessMode(caller, input.accessMode),
       ...(normalizedFolder ? { folder: normalizedFolder } : {}),
       title: input.title ?? provisionalThreadTitle(input.message),
       ...(!input.title ? { generateTitle: true as const } : {}),
@@ -1783,7 +1811,7 @@ export class ProductToolHandlers {
             requestId: requestId,
             requestFingerprint: fingerprint(input),
           },
-          accessMode: existingThread?.accessMode ?? caller.accessMode,
+          accessMode: existingThread?.accessMode ?? delegatedAccessMode(caller, input.accessMode),
           ...(existingThread ? { threadId: existingThread.id } : {}),
           createdBy: claims.requestedBy,
           environmentId: environment.id,
@@ -1822,6 +1850,9 @@ export class ProductToolHandlers {
         ) {
           throw badRequest(`Selected computer cannot run ${harness.driverKind} AI accounts`);
         }
+        // A mode the delegator chose is a promise the task's own engine has to keep.
+        if (input.accessMode)
+          this.#assertAccessMode(environment.id, harness.driverKind, delegateInput.accessMode);
         const delegated = await this.#commands.delegateAdmittedThread({
           admission: mutationAdmission(
             caller,
@@ -1909,13 +1940,13 @@ export class ProductToolHandlers {
     return chromeCookiesAgentResult(result, request);
   }
 
-  async computer_access_request({
-    caller,
-    input,
-    operationKey,
-  }: ToolCall<"computer_access_request">) {
+  /** A device switch, or macOS Full Disk Access, asked through `access_request`. */
+  async requestComputerAccess(
+    { caller, input, operationKey }: ToolCall<"access_request">,
+    ask: AccessAskOf<"computer">,
+  ) {
     const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
-    const callId = operationId(activeCaller, operationKey, "computer_access_request");
+    const callId = operationId(activeCaller, operationKey, "access_request");
     const origin =
       activeCaller.kind === "run"
         ? ({ originatingRunId: activeCaller.claims.runId } as const)
@@ -1923,7 +1954,7 @@ export class ProductToolHandlers {
           ? ({ originatingOccurrenceId: activeCaller.program.occurrenceId } as const)
           : ({ originatingWatchActivationId: activeCaller.program.activationId } as const);
     const threadId = callerThread(activeCaller).id;
-    if (input.access === "full_disk_access") {
+    if (ask.access === "full_disk_access") {
       const runnerId =
         activeCaller.kind === "run"
           ? activeCaller.claims.runnerId
@@ -1933,7 +1964,7 @@ export class ProductToolHandlers {
       if (!runnerId) throw conflict("Selected computer is not available.");
       const result = await this.#machineFullDiskAccess.request({
         callId,
-        computerId: RunnerIdSchema.parse(input.computerId),
+        computerId: RunnerIdSchema.parse(ask.computerId),
         reason: input.reason,
         claims:
           activeCaller.kind === "run"
@@ -1959,14 +1990,12 @@ export class ProductToolHandlers {
       };
     }
     if (caller.kind === "run") {
-      await this.#store.admitRunToolCall(
-        runAdmission(caller, "computer_access_request", input, callId),
-      );
+      await this.#store.admitRunToolCall(runAdmission(caller, "access_request", input, callId));
     }
     const result = await this.#deviceAccess.request({
       callId,
-      machineId: input.computerId,
-      access: input.access,
+      machineId: ask.computerId,
+      access: ask.access,
       reason: input.reason,
       claims:
         caller.kind === "run"
@@ -1989,13 +2018,13 @@ export class ProductToolHandlers {
     };
   }
 
-  async browser_profile_request({
-    caller,
-    input,
-    operationKey,
-  }: ToolCall<"browser_profile_request">) {
+  /** A browser profile, asked through `access_request`. */
+  async requestBrowserProfile(
+    { caller, input, operationKey }: ToolCall<"access_request">,
+    ask: AccessAskOf<"browser-profile">,
+  ) {
     const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
-    const requestId = operationId(activeCaller, operationKey, "browser_profile_request");
+    const requestId = operationId(activeCaller, operationKey, "access_request");
 
     const result = await this.#browser.requestAccess({
       callId: requestId,
@@ -2006,7 +2035,11 @@ export class ProductToolHandlers {
         : activeCaller.program.kind === "trigger"
           ? { originatingOccurrenceId: activeCaller.program.occurrenceId }
           : { originatingWatchActivationId: activeCaller.program.activationId }),
-      suggestion: input.suggestion,
+      suggestion: ask.profileId
+        ? { kind: "existing", profileId: ask.profileId }
+        : ask.name
+          ? { kind: "new", suggestedName: ask.name }
+          : { kind: "user_choice" },
       threadId: callerThread(activeCaller).id,
     });
     return {

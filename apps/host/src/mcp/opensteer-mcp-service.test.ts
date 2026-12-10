@@ -287,7 +287,7 @@ describe("Opensteer MCP spine", () => {
         requestId,
         replayed: false,
       }),
-      browser_profile_request: async () => pending,
+      access_request: async () => pending,
       plugin_call: async () => ({
         executionId: "plugin-pending",
         status: "pending",
@@ -355,10 +355,10 @@ describe("Opensteer MCP spine", () => {
                       arguments: { site: "example.com", reason: "Check email" },
                     }
                   : {
-                      name: "browser_profile_request",
+                      name: "access_request",
                       arguments: {
+                        ask: { kind: "browser-profile", name: "Personal" },
                         reason: "Check email",
-                        suggestion: { kind: "new", suggestedName: "Personal" },
                       },
                     },
         }),
@@ -396,7 +396,7 @@ describe("Opensteer MCP spine", () => {
         };
       });
       Object.assign(f.handlers, {
-        browser_profile_request: async () => ({
+        access_request: async () => ({
           requestId: request.id,
           kind: "browser.access",
           next: "The person was asked.",
@@ -413,8 +413,8 @@ describe("Opensteer MCP spine", () => {
         const call = client
           .callTool(
             {
-              name: "browser_profile_request",
-              arguments: { reason: "Read email", suggestion: { kind: "user_choice" } },
+              name: "access_request",
+              arguments: { ask: { kind: "browser-profile" }, reason: "Read email" },
             },
             undefined,
             { timeout: 2000 },
@@ -552,7 +552,7 @@ describe("Opensteer MCP spine", () => {
     const realNow = Date.now;
     const clock = vi.spyOn(Date, "now");
     Object.assign(f.handlers, {
-      browser_profile_request: async () => {
+      access_request: async () => {
         clock.mockImplementation(() => realNow() + shortRequestHoldMs);
         return {
           requestId: request.id,
@@ -567,8 +567,8 @@ describe("Opensteer MCP spine", () => {
     try {
       const result = await client.callTool(
         {
-          name: "browser_profile_request",
-          arguments: { reason: "Read email", suggestion: { kind: "user_choice" } },
+          name: "access_request",
+          arguments: { ask: { kind: "browser-profile" }, reason: "Read email" },
         },
         undefined,
         { timeout: 2000 },

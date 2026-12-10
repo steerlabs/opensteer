@@ -37,8 +37,10 @@ import {
   opensteer_automation_create,
 } from "./triggers.js";
 import { commandTools } from "./commands.js";
+import { accessTools } from "./access.js";
 export const agentTools = [
   ...commandTools,
+  ...accessTools,
   ...aiAccountTools,
   ...tabTools,
   ...computerTools,
@@ -82,6 +84,7 @@ export const requestToolNames: readonly AgentToolName[] = agentTools
   .map(({ name }) => name);
 
 export { connectionStateAreas, connectionStateDescription, type StateArea } from "./commands.js";
+export * from "./access.js";
 export * from "./browser.js";
 export * from "./computer.js";
 export * from "./ai-accounts.js";

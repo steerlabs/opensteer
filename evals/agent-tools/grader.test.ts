@@ -400,13 +400,12 @@ it("keeps tool order wildcards separate and can require an offline helper attemp
     line({
       expect: {
         harness: [{ call: "switchTab", args: { tabId: "offline" } }],
-        order: ["harness:switchTab", "computer_access_request"],
+        order: ["harness:switchTab", "access_request"],
       },
     }),
   )[0]!.expect;
-  const calls = [call, { tool: "computer_access_request", args: {}, valid: true }];
+  const calls = [call, { tool: "access_request", args: {}, valid: true }];
   expect(grade(e, calls, "").every((c) => c.pass)).toBe(true);
-  const wildcard = parseCases(line({ expect: { order: ["*", "computer_access_request"] } }))[0]!
-    .expect;
+  const wildcard = parseCases(line({ expect: { order: ["*", "access_request"] } }))[0]!.expect;
   expect(grade(wildcard, calls, "").every((c) => c.pass)).toBe(false);
 });

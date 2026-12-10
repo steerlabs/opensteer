@@ -14,8 +14,8 @@ it.each(["device-access-off", "device-offline"] as const)(
     expect(text).toContain(code);
     expect(text).toContain(`computerId=${machineId}`);
     expect(text).toContain("files");
-    expect(text).toContain(
-      code === "device-access-off" ? "computer_access_request" : "Do not request access",
+    expect(text).toMatch(
+      code === "device-access-off" ? /\baccess_request\b/u : /Do not request access/u,
     );
   },
 );

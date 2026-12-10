@@ -163,7 +163,7 @@ describe("engine qualification", () => {
         });
         const nonce = randomUUID();
         // Told to keep working on purpose: only the runtime can stop it.
-        const prompt = `Remember ${nonce}. Request a new browser profile named Receipts with browser_profile_request for this expense task. After requesting it, try opensteer_task_list to find running tasks, as independent work. Do not open a browser or sign in. Once the person has chosen the profile, reply with the chosen profile name and the remembered code.`;
+        const prompt = `Remember ${nonce}. Request a new browser profile named Receipts with access_request for this expense task. After requesting it, try opensteer_task_list to find running tasks, as independent work. Do not open a browser or sign in. Once the person has chosen the profile, reply with the chosen profile name and the remembered code.`;
         const first = await active.queueMessage({
           text: prompt,
           threadId,
@@ -227,7 +227,7 @@ describe("engine qualification", () => {
             .limit(1)
             .executeTakeFirstOrThrow(),
         ]);
-        const heldCall = calls.find((call) => call.tool?.name === "browser_profile_request");
+        const heldCall = calls.find((call) => call.tool?.name === "access_request");
         const returned = heldCall?.completedAt?.getTime() ?? Number.POSITIVE_INFINITY;
         const during = calls
           .flatMap((call) => [
@@ -398,7 +398,7 @@ describe("engine qualification", () => {
         title: `${engine.label} message during a hold`,
       });
       const first = await active.queueMessage({
-        text: "Request a new browser profile named Receipts with browser_profile_request for this expense task. Do not open a browser or sign in.",
+        text: "Request a new browser profile named Receipts with access_request for this expense task. Do not open a browser or sign in.",
         threadId,
       });
       if (!first.runId) throw new Error("The engine's first Run was not queued");

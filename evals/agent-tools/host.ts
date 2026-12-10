@@ -115,7 +115,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     computer_list: async () => unavailable(),
     computer_use: async () => unavailable(),
     computer_apps: async () => unavailable(),
-    computer_access_request: async () => unavailable(),
+    access_request: async () => unavailable(),
     opensteer_plugin_list: async () => unavailable(),
     opensteer_plugin_install: async () => unavailable(),
     opensteer_plugin_catalog: async () => unavailable(),
@@ -129,7 +129,6 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     plugin_resume: async () => unavailable(),
     opensteer_plugin_export: async () => unavailable(),
     opensteer_plugin_activate: async () => unavailable(),
-    plugin_account_request: async () => unavailable(),
     opensteer_plugin_remove: async () => unavailable(),
     browser_use: async () => unavailable(),
     browser_connect: async () => unavailable(),
@@ -168,13 +167,11 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     saved_login_request: async () => unavailable(),
     chrome_cookies_request: async () => unavailable(),
     card_request: async () => unavailable(),
-    browser_profile_request: async () => unavailable(),
     opensteer_automation_list: (call) => triggers.read(call),
     opensteer_automation_read: (call) => triggers.read(call),
     opensteer_automation_create: (call) => triggers.write(call),
     opensteer_automation_update: (call) => triggers.write(call),
     opensteer_automation_control: (call) => triggers.write(call),
-    app_access_request: async () => unavailable(),
   };
   const authenticateEvalCaller = async (token: string) => {
     if (token !== agentToken) throw refused("unauthorized", "Invalid eval credential");

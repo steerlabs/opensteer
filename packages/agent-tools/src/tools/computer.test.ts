@@ -1,43 +1,14 @@
-import { createId } from "@opensteer/core";
 import { expect, it } from "vitest";
-import { requestToolNames, toolsFor } from "../index.js";
-import { app_access_request, computer_access_request, computer_use } from "./computer.js";
+import { toolsFor } from "../index.js";
+import { computer_use } from "./computer.js";
 
-it("offers local access requests and computer_use to Runs, Trigger occurrences, and watches (T5 / Y9)", () => {
+it("offers computer_use to Trigger occurrences and watches (T5 / Y9)", () => {
   const accessMode = "full-access";
-  expect(toolsFor({ kind: "run", accessMode })).toContain(app_access_request);
-  expect(toolsFor({ kind: "program", program: { kind: "trigger" }, accessMode })).toContain(
-    app_access_request,
-  );
-  expect(toolsFor({ kind: "program", program: { kind: "watch" }, accessMode })).toContain(
-    app_access_request,
-  );
   expect(toolsFor({ kind: "program", program: { kind: "trigger" }, accessMode })).toContain(
     computer_use,
   );
   expect(toolsFor({ kind: "program", program: { kind: "watch" }, accessMode })).toContain(
     computer_use,
-  );
-  expect(toolsFor({ kind: "connection", accessMode })).not.toContain(app_access_request);
-});
-
-it("exposes computer access to Runs and automation scripts, never connections, as a durable Request (T5)", () => {
-  expect(toolsFor({ kind: "run", accessMode: "full-access" })).toContain(computer_access_request);
-  expect(toolsFor({ kind: "program", accessMode: "full-access" })).toContain(
-    computer_access_request,
-  );
-  expect(toolsFor({ kind: "connection", accessMode: "full-access" })).not.toContain(
-    computer_access_request,
-  );
-  expect(requestToolNames).toContain("computer_access_request");
-  const input = {
-    computerId: createId("runner"),
-    access: "full_disk_access",
-    reason: "Read the task's project",
-  };
-  expect(computer_access_request.input.parse(input)).toEqual(input);
-  expect(computer_access_request.input.safeParse({ ...input, allowForTask: true }).success).toBe(
-    false,
   );
 });
 
@@ -59,10 +30,7 @@ it("keeps excluded tools out of the program tool surface while unlocking script 
     "send_to_person",
     "ask_person",
     "computer_use",
-    "browser_profile_request",
-    "computer_access_request",
-    "plugin_account_request",
-    "app_access_request",
+    "access_request",
     "opensteer_request_answer",
     "opensteer_request_withdraw",
     "opensteer_delegation_cancel",

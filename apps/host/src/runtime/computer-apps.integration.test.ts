@@ -213,9 +213,8 @@ integration("computer apps", () => {
     closers.unshift(() => gateway.close());
 
     const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("app_access_request", {
-        access: "read",
-        dataApp: "messages",
+      gateway.call("access_request", {
+        ask: { kind: "data-app", access: "read", dataApp: "messages" },
         reason: "Read recent conversations",
       }),
     );
@@ -280,9 +279,8 @@ integration("computer apps", () => {
     );
     await setComputerApp(host, computer, writeSetup, writeSetup.id);
     const writeHeld = await startHeldRequest(host, run.runId, () =>
-      gateway.call("app_access_request", {
-        access: "read-write",
-        dataApp: "messages",
+      gateway.call("access_request", {
+        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
         reason: "Send a message",
       }),
     );
@@ -349,7 +347,7 @@ integration("computer apps", () => {
         error: {
           code: "access_denied",
           message: "Apple Messages on Studio Mac allows reading only.",
-          next: `To send_message, call app_access_request with dataApp "messages", computerId "${computer.runnerId}" and access "read-write"; do not retry this call until it is fulfilled.`,
+          next: `To send_message, call access_request {"ask":{"kind":"data-app","dataApp":"messages","computerId":"${computer.runnerId}","access":"read-write"},"reason":"<why you need it>"}; do not retry this call until it is fulfilled.`,
         },
       },
     });
@@ -461,9 +459,8 @@ integration("computer apps", () => {
       { headers: host.ownerHeaders },
     );
     const pendingHeld = await startHeldRequest(host, run.runId, () =>
-      gateway.call("app_access_request", {
-        access: "read-write",
-        dataApp: "messages",
+      gateway.call("access_request", {
+        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
         reason: "Send a follow-up",
       }),
     );
@@ -605,9 +602,8 @@ integration("computer apps", () => {
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
     const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("app_access_request", {
-        access: "read",
-        dataApp: "messages",
+      gateway.call("access_request", {
+        ask: { kind: "data-app", access: "read", dataApp: "messages" },
         reason: "Read recent conversations",
       }),
     );

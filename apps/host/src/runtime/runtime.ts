@@ -151,7 +151,7 @@ import { QuietTasks } from "../threads/quiet-tasks.js";
 import { AdministrationService } from "../administration/administration-service.js";
 import { AdministrationToolHandlers } from "../mcp/handlers/administration.js";
 import { HarnessCatalogReconciliationOwner } from "../agents/harness-catalogs.js";
-import { ThreadService } from "../threads/thread-service.js";
+import { ThreadService, assertAccessModeEnforceable } from "../threads/thread-service.js";
 import {
   ConnectionOAuth,
   connectionCommandEffects,
@@ -4209,6 +4209,8 @@ export async function createHostRuntime(
       browser,
       canRunHarness: (environmentId, driverKind) =>
         runners.canRunHarness(environmentId, driverKind),
+      assertAccessMode: (environmentId, driverKind, accessMode) =>
+        assertAccessModeEnforceable(runners, environmentId, driverKind, accessMode),
       commands,
       isEnvironmentConnected: (environmentId) => runners.isAvailable(environmentId),
 

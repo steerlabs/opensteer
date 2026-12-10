@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { immediateRequestResult, requestResult as domainRequestResult } from "../request-result.js";
-import type { z } from "zod";
 import { connectionComputerKinds } from "@opensteer/agent-tools";
-import type { AppAccessRequestInputSchema } from "@opensteer/agent-tools/tools";
+import type { AccessAskOf } from "@opensteer/agent-tools/tools";
 import type { IntegrationRequester } from "@opensteer/database";
 import { isPhoneDisplayDefinitionId, type PhoneDisplayDefinitionId } from "@opensteer/core";
 import {
@@ -403,10 +402,14 @@ export class DeviceToolHandlers {
       : this.#overview(requester, run);
   }
 
-  async app_access_request(call: ToolCall<"app_access_request">) {
+  /** One Mac app, a whole phone or one device data app, asked through `access_request`. */
+  async requestAppAccess(
+    call: ToolCall<"access_request">,
+    ask: AccessAskOf<"app" | "phone" | "data-app">,
+  ) {
     const caller = call.caller;
-    const { operationKey: _operationKey, ...input } = call.input;
-    const callId = operationId(caller, call.operationKey, "app_access_request");
+    const { reason } = call.input;
+    const callId = operationId(caller, call.operationKey, "access_request");
     if (caller.kind === "connection")
       throw refused(
         "forbidden",
@@ -426,14 +429,14 @@ export class DeviceToolHandlers {
         : caller.program.kind === "trigger"
           ? caller.program.runnerId
           : undefined;
-    if (input.dataApp === undefined) {
+    if (ask.kind !== "data-app") {
       return (
         (await this.#replay(origin, callId)) ??
-        (input.app === undefined
-          ? this.#requestPhone({ origin, requestedBy, threadId }, input, callId)
+        (ask.kind === "phone"
+          ? this.#requestPhone({ origin, requestedBy, threadId }, { ...ask, reason }, callId)
           : this.#requestComputerApp(
               { origin, requestedBy, threadId, ...(runnerId ? { runnerId } : {}) },
-              { ...input, app: input.app },
+              { ...ask, reason },
               callId,
             ))
       );
@@ -443,14 +446,14 @@ export class DeviceToolHandlers {
     const asker: AccessAsker = {
       origin,
       callId,
-      reason: input.reason,
+      reason,
       requestedBy,
       threadId,
     };
     const outcome = await this.#access.requestDataApp(asker, {
-      dataApp: input.dataApp,
-      computerId: input.computerId,
-      access: input.access,
+      dataApp: ask.dataApp,
+      computerId: ask.computerId,
+      access: ask.access,
     });
     return accessResult(outcome, caller.kind === "run");
   }
@@ -468,10 +471,7 @@ export class DeviceToolHandlers {
       readonly threadId: ThreadId;
       readonly runnerId?: RunnerId;
     },
-    input: { readonly app: string; readonly computerId?: DeviceId | undefined } & Pick<
-      z.infer<typeof AppAccessRequestInputSchema>,
-      "access" | "reason"
-    >,
+    input: Omit<AccessAskOf<"app">, "kind"> & { readonly reason: string },
     callId: string,
   ) {
     const { machines: macs, phones } =
@@ -491,7 +491,7 @@ export class DeviceToolHandlers {
       if (phone)
         throw refused(
           "bad_request",
-          `${phone.name} is a phone, which is asked for whole: call ${phoneRequestShape} without app.`,
+          `${phone.name} is a phone, which is asked for whole: call ${phoneRequestShape}.`,
         );
       if (macs.length === 0) throw refused("conflict", noComputerUseMac);
       throw refused(
@@ -533,7 +533,7 @@ export class DeviceToolHandlers {
       readonly requestedBy: UserId;
       readonly threadId: ThreadId;
     },
-    input: Omit<z.infer<typeof AppAccessRequestInputSchema>, "operationKey">,
+    input: Omit<AccessAskOf<"phone">, "kind"> & { readonly reason: string },
     callId: string,
   ) {
     const { machines, phones } = await this.#devices.computerAppApprovals.computerUseInventory(
@@ -548,7 +548,7 @@ export class DeviceToolHandlers {
           ? `${mac.name} is a Mac, whose apps are asked for one at a time: call ${computerAppRequestShape}.`
           : phones.length === 0
             ? noPhone
-            : unknownPhone(input.computerId ?? ""),
+            : unknownPhone(input.computerId),
       );
     }
     const created = await this.#devices.computerAppApprovals.requestComputerAppAccess({
