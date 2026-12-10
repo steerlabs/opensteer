@@ -310,12 +310,12 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       .where("id", "=", current.id)
       .executeTakeFirstOrThrow();
     const clonedIds = new Map<object, string>();
-    const cloneSession = async () => {
+    const cloneSession = async (signedInAt: Date | null = null) => {
       const token = randomUUID();
       const id = createId("authSession");
       await home.runtime.store.database
         .insertInto("authSessions")
-        .values({ ...originalSession, id, token, deviceId: null, signedInAt: null })
+        .values({ ...originalSession, id, token, deviceId: null, signedInAt })
         .execute();
       const cookie = `opensteer.session=${encodeURIComponent(`${token}.${createHmac("sha256", home.config.authSecret).update(token).digest("base64")}`)}`;
       const headers = { ...home.ownerHeaders, cookie };
@@ -538,13 +538,19 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     console.info(
       "STEP 5a/6b: removal from another session ends bound HTTP session (401), Runner reports 4010, heal forgets identity",
     );
-    sessionHeaders = otherHeaders;
+    const secondHeaders = await cloneSession(new Date());
+    sessionHeaders = secondHeaders;
     const second = await service.setUpDevice({
       deploymentId,
       enrollmentToken: await mint("second"),
       runnerName: "New identity",
     });
     expect(second.runner.runnerId).not.toBe(runnerId);
+    expect(
+      (
+        await testRpcData(home.origin, "sessions.list", {}, { headers: secondHeaders })
+      ).sessions.find((session) => session.current)?.deviceId,
+    ).toBe(second.runner.runnerId);
     const secondIdentity = JSON.parse(await readFile(identityPath, "utf8")) as {
       privateKeyPem: string;
       runnerId: string;
@@ -573,9 +579,13 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
       expect(await response.json()).toEqual({ outcome: "removed" });
     }
     await waitForRemoval();
+    expect(
+      (await testRpcRequest(home.origin, "sessions.list", {}, { headers: secondHeaders })).status,
+    ).toBe(401);
     await service.shutdown();
     service.dispose();
     service = createService();
+    sessionHeaders = await cloneSession(new Date());
     const third = await service.setUpDevice({
       deploymentId,
       enrollmentToken: await mint("third"),
@@ -599,6 +609,7 @@ it("enrolls, binds, preserves access, removes and heals a real desktop Runner ag
     await service.shutdown();
     service.dispose();
     await writeFile(membershipFile, '{"version":5,"runners":{}}', { mode: 0o600 });
+    sessionHeaders = otherHeaders;
     await command({
       type: "machine.revoke",
       machineId: third.runner.runnerId!,

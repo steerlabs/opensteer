@@ -144,22 +144,22 @@ function newHome() {
 }
 
 describe("the main window's UI for its Home", () => {
-  it("shows an active compatible build at its own origin from the next safe moment, keeping the window's place", async () => {
+  it("shows an active compatible build at its own origin right away, keeping the window's place", async () => {
     const { ui, home, window } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
-    // Found while the person may be typing: the window waits for a safe moment.
-    expect(window.loads).toEqual([]);
-    expect(ui.state()).toEqual({ available: true, standard: false });
-    await ui.focus();
     expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+    expect(ui.state()).toEqual({ available: true, standard: false });
     expect(ui.files(deployment)?.file("index.html")).not.toBeNull();
     expect(ui.files(createId("deployment") as DeploymentId)).toBeNull();
     expect(ui.admits(origin)).toBe(true);
     expect(ui.admits(desktopHomeUiOrigin(createId("deployment") as DeploymentId))).toBe(false);
     expect(ui.servedOrigin()).toBe(origin);
     expect(await ui.entryUrl()).toBe(`${origin}/`);
+    // A subsequent focus while nothing changed does not reload again.
+    await ui.focus();
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
   });
 
   it("stays on Opensteer's own UI without an active build, or with one the Home no longer accepts", async () => {
@@ -198,29 +198,23 @@ describe("the main window's UI for its Home", () => {
     expect(ui.files(deployment)).toBeNull();
   });
 
-  it("switches to a new build only at the next safe moment, and asks at most once a minute", async () => {
+  it("switches to a new build as soon as a check finds it, while focus polls at most once a minute", async () => {
     const { ui, home, window, advance } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
     await ui.attach(deployment);
-    await ui.focus();
     expect(window.loads).toHaveLength(1);
+    const served = ui.files(deployment);
+    expect(served?.file("index.html")).not.toBeNull();
     home.active = { n: 2, compatible: true };
     // Within a minute of the last check, focus asks nothing.
     await ui.focus();
     expect(home.get).toHaveBeenCalledOnce();
+    expect(window.loads).toHaveLength(1);
     advance(60_000);
     await ui.focus();
     expect(home.get).toHaveBeenCalledTimes(2);
     expect(home.file).toHaveBeenCalledTimes(2);
-    // Found while the person may be typing: nothing reloads yet.
-    expect(window.loads).toHaveLength(1);
-    // The Home reconnecting is no safe moment either.
-    await ui.attach(deployment);
-    expect(window.loads).toHaveLength(1);
-    const served = ui.files(deployment);
-    expect(served?.file("index.html")).not.toBeNull();
-    await ui.focus();
     expect(window.loads).toEqual([
       `${origin}/workspaces/one?tab=2`,
       `${origin}/workspaces/one?tab=2`,
@@ -228,14 +222,137 @@ describe("the main window's UI for its Home", () => {
     expect(ui.files(deployment)).not.toBe(served);
   });
 
-  it("never switches Opensteer's own UI when an attachment's check answers", async () => {
+  it("refreshes immediately on homeChanged without waiting for the focus throttle, and ignores unrelated changes", async () => {
     const { ui, home, window } = await setup();
-    const { deployment } = newHome();
-    home.active = { n: 1, compatible: true };
-    await ui.attach(deployment);
+    const { deployment, origin } = newHome();
     await ui.attach(deployment);
     expect(window.loads).toEqual([]);
+
+    // Agent publishes build 1 while the window is open: homeChanged switches immediately.
+    home.active = { n: 1, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+    const served1 = ui.files(deployment);
+    expect(served1?.file("index.html")).not.toBeNull();
+
+    // An unrelated settings change (same build active) does not reload or refetch files.
+    await ui.homeChanged(deployment);
+    expect(window.loads).toHaveLength(1);
+    expect(home.file).toHaveBeenCalledTimes(1);
+
+    // An event for another Home is ignored.
+    home.active = { n: 2, compatible: true };
+    await ui.homeChanged(createId("deployment") as DeploymentId);
+    expect(window.loads).toHaveLength(1);
+
+    // Publishing build 2 on the attached Home switches immediately.
+    await ui.homeChanged(deployment);
+    expect(window.loads).toEqual([
+      `${origin}/workspaces/one?tab=2`,
+      `${origin}/workspaces/one?tab=2`,
+    ]);
+    expect(ui.files(deployment)).not.toBe(served1);
+
+    // Reverting to standard (or Disconnect) switches back immediately.
+    home.active = null;
+    await ui.homeChanged(deployment);
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+    expect(ui.admits(origin)).toBe(false);
+    expect(ui.files(deployment)).toBeNull();
+  });
+
+  it("re-checks when homeChanged arrives while another check is already in flight", async () => {
+    const home = new FakeHome();
+    let releaseFirst!: () => void;
+    let calls = 0;
+    const source: HomeUiSource = {
+      get: async () => {
+        calls += 1;
+        if (calls === 1) {
+          // Capture the initial `active: null` result before holding the first check.
+          const initial = await home.get();
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return initial;
+        }
+        return home.get();
+      },
+      manifest: home.manifest,
+      file: home.file,
+    };
+    const { ui, window } = await setup({ source });
+    const { deployment, origin } = newHome();
+    const attaching = ui.attach(deployment);
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
+
+    // Build 1 publishes while attach()'s check is still in flight (which captured active: null).
+    home.active = { n: 1, compatible: true };
+    const changed = ui.homeChanged(deployment);
+    releaseFirst();
+    await Promise.all([attaching, changed]);
+    expect(calls).toBe(2);
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+    expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+    expect(ui.admits(origin)).toBe(true);
+  });
+
+  it("re-checks when reload() arrives during an in-flight applying check", async () => {
+    const home = new FakeHome();
+    let releaseFirst!: () => void;
+    let calls = 0;
+    const source: HomeUiSource = {
+      get: async () => {
+        calls += 1;
+        if (calls === 1) {
+          const initial = await home.get();
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return initial;
+        }
+        return home.get();
+      },
+      manifest: home.manifest,
+      file: home.file,
+    };
+    const { ui, window } = await setup({ source });
+    const { deployment, origin } = newHome();
+    const attaching = ui.attach(deployment);
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf("function"));
+
+    home.active = { n: 1, compatible: true };
+    const reloading = ui.reload();
+    releaseFirst();
+    await Promise.all([attaching, reloading]);
+    expect(calls).toBe(2);
+    // Only reload()'s forced load runs after the fresh check finishes.
+    expect(window.loads).toEqual([`${origin}/workspaces/one?tab=2`]);
+    expect(ui.admits(origin)).toBe(true);
+  });
+
+  it("keeps Standard Opensteer and system screens intact when homeChanged fires", async () => {
+    const { ui, home, window } = await setup();
+    const { deployment, origin } = newHome();
+    home.active = { n: 1, compatible: true };
+    await ui.attach(deployment);
+    expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+
+    // Explicit View → Standard Opensteer stays on stock when a new build publishes.
+    await ui.setStandard(true);
+    home.active = { n: 2, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+    expect(ui.admits(origin)).toBe(false);
+
+    // Switching back to custom uses the freshly cached build 2; opening a system screen stays on stock too.
+    await ui.setStandard(false);
+    expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+    await ui.openStandard("/settings/passwords");
+    home.active = { n: 3, compatible: true };
+    await ui.homeChanged(deployment);
+    expect(window.current).toBe("app://opensteer/settings/passwords");
+    expect(ui.admits(origin)).toBe(false);
   });
 
   it("remembers Standard Opensteer per Home and switches at once", async () => {
@@ -352,9 +469,8 @@ describe("the main window's UI for its Home", () => {
     const { ui, home, window, log } = await setup();
     const { deployment, origin } = newHome();
     home.active = { n: 1, compatible: true };
-    await ui.attach(deployment);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await ui.focus();
+    await ui.attach(deployment);
     expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
@@ -822,16 +938,15 @@ describe("the main window's UI for its Home", () => {
     controllers.push(ui);
     ui.setWindow(win);
 
-    await ui.attach(homeA.deployment);
     // Start switching from stock to Home A's custom UI, holding load() before commit so window.url() is still stock.
-    const focusing = ui.focus();
+    const attaching = ui.attach(homeA.deployment);
     await vi.waitFor(() => expect(loads).toEqual([`${homeA.origin}/workspaces/1`]));
     expect(win.url()).toBe("app://opensteer/workspaces/1");
     expect(ui.admits(homeA.origin)).toBe(true);
 
     // Choose Standard Opensteer while the custom load is still pending.
     await ui.setStandard(true);
-    await focusing;
+    await attaching;
     await ui.settled();
 
     expect(ui.admits(homeA.origin)).toBe(false);
@@ -958,4 +1073,43 @@ it("lets a closed window go without forgetting the window that replaced it", asy
   ui.releaseWindow(replacement);
   await ui.reload();
   expect(replacement.loads).toHaveLength(1);
+});
+
+it("immediately switches a served Home UI to Standard Opensteer when main requires a system screen, and returns at the next safe moment", async () => {
+  const { ui, home, window } = await setup();
+  const { deployment, origin } = newHome();
+  home.active = { n: 1, compatible: true };
+  await ui.attach(deployment);
+  expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+  expect(ui.admits(origin)).toBe(true);
+
+  await ui.setSystemRequired(true);
+  expect(ui.admits(origin)).toBe(false);
+  expect(ui.servedOrigin()).toBeNull();
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  expect(await ui.entryUrl()).toBe("app://opensteer/");
+
+  // Focus and homeChanged do not switch back while a blocking system state still holds.
+  await ui.focus();
+  await ui.homeChanged(deployment);
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+
+  // Once cleared, post-enrollment screens stay on Standard until the next safe moment,
+  // even if an unrelated settings push or connection-status re-attach triggers a check.
+  await ui.setSystemRequired(false);
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  await ui.homeChanged(deployment);
+  await ui.attach(deployment);
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  await ui.focus();
+  expect(window.current).toBe(`${origin}/workspaces/one?tab=2`);
+  expect(ui.admits(origin)).toBe(true);
+
+  // If Standard Opensteer is explicitly preferred, clearing systemRequired + focusing stays on Standard.
+  await ui.setStandard(true);
+  await ui.setSystemRequired(true);
+  await ui.setSystemRequired(false);
+  await ui.focus();
+  expect(window.current).toBe("app://opensteer/workspaces/one?tab=2");
+  expect(ui.admits(origin)).toBe(false);
 });

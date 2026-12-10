@@ -2230,6 +2230,14 @@ export async function createHostRuntime(
       dataDirectory,
       files,
       pages: pagesPart,
+      // A layout's sidebar tool is read as it is published; plugin calls start later on.
+      ownerTools: {
+        callTool: (owner, input, signal) => {
+          if (!pluginExecutions)
+            throw new OpensteerError({ code: "conflict", message: "Plugins are not ready yet." });
+          return pluginExecutions.callOwner(owner, input, signal);
+        },
+      },
       appAddresses: hostAppRealOrigins(config),
       startTask: (task) => {
         if (!startUiUpdateTask)
@@ -2461,6 +2469,12 @@ export async function createHostRuntime(
           // A replaced binding's cleanup is driven now, and the owner's connections are reread.
           realtime.publishConnectionsChanged(reaction.ownerUserId);
           connectionMaintenance?.wake();
+          break;
+        case "pluginPageChanged":
+          pluginsChanged(reaction.ownerUserId, {
+            pluginIds: [reaction.pluginId],
+            viewPluginIds: [reaction.pluginId],
+          });
           break;
         case "runnerRevoked":
           // Whoever removed it, and whether it was connected or not.

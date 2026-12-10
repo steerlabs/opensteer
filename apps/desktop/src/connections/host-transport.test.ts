@@ -580,7 +580,7 @@ describe("DesktopHostTransport", () => {
     }
   });
 
-  it("enrolls this computer only for Opensteer's own UI, and sends a Home UI's other commands as they are", async () => {
+  it("enrolls this computer for whichever UI the window shows, and sends other commands as they are", async () => {
     const selected = deployment("Home", "https://home.connect.opensteer.test", "personal");
     const id = selected.authority.document.deploymentId;
     const request = vi.fn(async () => Response.json({ ok: true, data: {} }));
@@ -624,15 +624,6 @@ describe("DesktopHostTransport", () => {
     };
     try {
       const homeUi = desktopHomeUiOrigin(id);
-      const refused = await dispatch(homeUi, enroll);
-      expect(refused.status).toBe(403);
-      expect(await refused.json()).toMatchObject({
-        ok: false,
-        error: { code: "forbidden", message: expect.stringContaining("system-ui-required") },
-      });
-      expect(prepared).not.toHaveBeenCalled();
-      expect(request).not.toHaveBeenCalled();
-
       const ordinary = await dispatch(homeUi, {
         type: "thread.archive",
         threadId: "thr_1",
@@ -642,8 +633,13 @@ describe("DesktopHostTransport", () => {
       expect(request).toHaveBeenCalledOnce();
       expect(prepared).not.toHaveBeenCalled();
 
-      expect((await dispatch("app://opensteer", enroll)).status).toBe(200);
+      // Main completes the enrollment itself for the Home's own UI as for Opensteer's own.
+      expect((await dispatch(homeUi, enroll)).status).toBe(200);
       expect(prepared).toHaveBeenCalledExactlyOnceWith(id);
+      expect(
+        (await dispatch("app://opensteer", { ...enroll, idempotencyKey: "again" })).status,
+      ).toBe(200);
+      expect(prepared).toHaveBeenCalledTimes(2);
     } finally {
       transport.dispose();
     }
@@ -3834,6 +3830,76 @@ it("pipes /v1/media binary frames over MessagePort with deployment fencing and o
     expect(networkSocket.close).toHaveBeenCalledWith(1_000, "Client closed");
     expect(port.closed).toBe(true);
   } finally {
+    transport.dispose();
+  }
+});
+
+it("observes non-empty host.resource frames on /v1/realtime including reconnect replies", async () => {
+  const selected = deployment("Example", "https://deployment.example.test");
+  const deploymentId = selected.authority.document.deploymentId;
+  let events: HostNetworkSocketEvents | undefined;
+  const transport = desktopHostTransport({
+    catalog: catalogStore([selected], deploymentId),
+    network: {
+      openWebSocket: (_input, value) => {
+        events = value;
+        return socket();
+      },
+      request: async () => new Response("{}"),
+    },
+  });
+  const observed: Array<{
+    readonly deploymentId: DeploymentId;
+    readonly kinds: readonly string[];
+  }> = [];
+  const unsubscribe = transport.observeRealtimeResources((event) => {
+    observed.push(event);
+  });
+  try {
+    await transport.openWebSocket(
+      7,
+      { expectedDeploymentId: deploymentId, path: "/v1/realtime" },
+      vi.fn(),
+    );
+    events!.open();
+    // Empty attach/watch replies mean nothing moved and are ignored.
+    events!.message(
+      JSON.stringify({
+        type: "host.resource",
+        subscriptionId: "shell",
+        generation: 1,
+        revisions: {},
+        reply: true,
+      }),
+    );
+    // Reconnect replies with non-empty revisions report changes made while the socket was down.
+    events!.message(
+      JSON.stringify({
+        type: "host.resource",
+        subscriptionId: "shell",
+        generation: 1,
+        revisions: { settings: "3" },
+        reply: true,
+      }),
+    );
+    // Live pushes notify observers with the deployment and resource kinds.
+    events!.message(
+      JSON.stringify({
+        type: "host.resource",
+        subscriptionId: "shell",
+        generation: 1,
+        revisions: { settings: "4", tab: "9" },
+      }),
+    );
+    // Unrelated frames and malformed JSON never break delivery or notify observers.
+    events!.message(JSON.stringify({ type: "host.synchronized", subscriptionId: "shell" }));
+    events!.message('{"type":"host.resource",');
+    expect(observed).toEqual([
+      { deploymentId, kinds: ["settings"] },
+      { deploymentId, kinds: ["settings", "tab"] },
+    ]);
+  } finally {
+    unsubscribe();
     transport.dispose();
   }
 });

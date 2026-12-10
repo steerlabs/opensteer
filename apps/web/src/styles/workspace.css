@@ -27,6 +27,7 @@
 }
 
 .workspace__middle {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   min-width: 0;
@@ -35,6 +36,29 @@
 
 .workspace__middle[hidden] {
   display: none;
+}
+
+/* The dock's seam pulled far enough that letting go puts the place away: the
+   place recedes under the ground it will leave, below the seam saying so. */
+.workspace__middle::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--layer-pane) - 1);
+  background: var(--ground);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-med) var(--ease-out);
+}
+
+.workspace--yielding > .workspace__middle::after {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace__middle::after {
+    transition: none;
+  }
 }
 
 .workspace__conversation {

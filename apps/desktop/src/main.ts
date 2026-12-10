@@ -154,7 +154,8 @@ import {
   showDesktopHomeUiMenu,
   showDesktopUpdateMenuItem,
 } from "./app/application-menu.js";
-import { DesktopHomeUi, isHomeUiUrl } from "./home-ui/desktop-home-ui.js";
+import { DesktopHomeUi } from "./home-ui/desktop-home-ui.js";
+import { homeUiSystemUiRequired } from "./home-ui/home-ui-gate.js";
 import { HomeUiBuildCache } from "./home-ui/home-ui-cache.js";
 import { HomeUiPreferencesFile } from "./home-ui/home-ui-preferences.js";
 import { forwardedHomeUiSource } from "./home-ui/home-ui-source.js";
@@ -550,7 +551,7 @@ async function runDesktop(
     timeoutMs: 3_000,
     stop: () => downloads.close(),
   });
-  const usbDevices = new DesktopUsbDeviceAccess();
+  const usbDevices = new DesktopUsbDeviceAccess(admitsHomeUi);
   const phoneAdb = new AgentPhoneAdbServer({ isGranted: (device) => usbDevices.isGranted(device) });
   const detachPhoneAdb = usbDevices.onRevoked((device) => phoneAdb.revoke(device));
   const appOriginPolicy = new DesktopAppOriginPolicy();
@@ -1055,6 +1056,12 @@ async function runDesktop(
     assertSessionAllowed: async (deploymentId: string) => {
       if (!deviceLifecycle) throw new Error("Device membership is still loading.");
       await deviceLifecycle.assertSessionAllowed(deploymentId);
+    },
+    onSessionEstablished: async (
+      attachment: import("@opensteer/client/auth").SelectedAttachment,
+    ) => {
+      if (attachment.resolved.access !== "owner")
+        await deviceLifecycle?.sessionEstablished(attachment.resolved.deploymentId);
     },
     onSessionEnded: async (attachment: import("@opensteer/client/auth").SelectedAttachment) => {
       if (attachment.resolved.access !== "owner")
@@ -2424,20 +2431,61 @@ async function runDesktop(
     if (!resumesAtLaunch(manifest?.deploymentId ?? null, marks)) return;
     await personal.resumeIfConfigured();
   })().catch((error) => reportNonFatal("desktop.personal.resume-failed", error));
+  // Resolves once the initial Home-UI system-gate evaluation completes so the first
+  // window entry URL knows both the cached build and whether Standard UI is required.
+  let firstHomeUiSystemCheck: Promise<void> = Promise.resolve();
   const mainWindows = new ElectronWindowFactory(loaded.config, {
     log: reportEvent,
     policy: appOriginPolicy,
     entry: {
-      url: () => desktopHomeUi.entryUrl(),
+      url: async () => {
+        await firstHomeUiSystemCheck;
+        return desktopHomeUi.entryUrl();
+      },
       failed: (url, error) => desktopHomeUi.entryFailed(url, error),
     },
     onCreated: (window) => {
       const contents = window.webContents;
       workspaceContents = contents;
       appWindow = window;
+      // Chromium treats `loadURL` to an identical URL with a `#fragment` as a
+      // same-document scroll instead of a full navigation, which would skip
+      // reloading when switching custom builds on a hashed route.
+      const reloadContents = (): Promise<void> =>
+        new Promise<void>((resolve, reject) => {
+          const cleanup = () => {
+            contents.off("did-finish-load", onFinish);
+            contents.off("did-fail-load", onFail);
+            contents.off("destroyed", onDestroyed);
+          };
+          const onFinish = () => {
+            cleanup();
+            resolve();
+          };
+          const onFail = (
+            _event: Electron.Event,
+            errorCode: number,
+            errorDescription: string,
+            _validatedURL: string,
+            isMainFrame: boolean,
+          ) => {
+            if (!isMainFrame) return;
+            cleanup();
+            reject(new Error(`ERR_FAILED (${errorCode}): ${errorDescription}`));
+          };
+          const onDestroyed = () => {
+            cleanup();
+            reject(new Error("WebContents destroyed before reload finished."));
+          };
+          contents.on("did-finish-load", onFinish);
+          contents.on("did-fail-load", onFail);
+          contents.once("destroyed", onDestroyed);
+          contents.reload();
+        });
       const homeUiWindow = {
         url: () => contents.getURL(),
-        load: (url: string) => contents.loadURL(url),
+        load: (url: string) =>
+          url === contents.getURL() && url.includes("#") ? reloadContents() : contents.loadURL(url),
       };
       desktopHomeUi.setWindow(homeUiWindow);
       contents.once("destroyed", () => desktopHomeUi.releaseWindow(homeUiWindow));
@@ -2459,15 +2507,9 @@ async function runDesktop(
         detachMcpAuthorization();
         detachMcpAuthorization = mcpAuthorizationLinks.attach((target) => {
           if (contents.isDestroyed()) return;
-          // Consent to an agent connection is Opensteer's own screen: the Home's own UI gives
-          // way, and the stock page receives the target when it has loaded.
-          if (isHomeUiUrl(contents.getURL())) {
-            void desktopHomeUi
-              .openStandard(undefined)
-              .catch((error: unknown) => reportNonFatal("desktop.home-ui.consent-failed", error));
-            return;
-          }
-          if (admittedDesktopUi(contents.getURL(), admitsHomeUi)?.kind === "stock")
+          // Whichever UI the window shows asks the person. One that is no longer the window's
+          // UI is passed over: the page that replaces it attaches when it has loaded.
+          if (admittedDesktopUi(contents.getURL(), admitsHomeUi) !== null)
             contents.send(desktopBridgeChannels.mcpAuthorization, target);
         });
       });
@@ -2862,20 +2904,52 @@ async function runDesktop(
   const detachHomeUiMenu = desktopHomeUi.subscribe((state) =>
     showDesktopHomeUiMenu(Menu.getApplicationMenu(), state),
   );
-  // The Home the window is attached to: asked for its own UI when it is selected and when
-  // it connects, each a safe moment to switch the window.
+  // The Home the window is attached to: asked for its own UI when it is selected, when it
+  // connects, and whenever its `"settings"` resource changes over `/v1/realtime`, applying
+  // any new active build right away. Attachment runs synchronously on change so any previous
+  // Home UI loses authority at once and `#restoring` starts before `entryUrl()`. Blocking
+  // system states (setup, sign-in, removal) are evaluated in parallel and keep or switch the
+  // window on Standard Opensteer from main.
   let homeUiAttachment: string | null = null;
-  const attachHomeUi = (snapshot: ReturnType<typeof access.snapshot>) => {
+  let homeUiSyncGeneration = 0;
+  const syncHomeUi = (): Promise<void> => {
+    const generation = ++homeUiSyncGeneration;
+    const snapshot = access.snapshot();
     const selected = snapshot.deployments.find(({ id }) => id === snapshot.selectedDeploymentId);
     const key = selected ? `${selected.id}\u0000${selected.status === "connected"}` : null;
-    if (key === homeUiAttachment) return;
-    homeUiAttachment = key;
-    void desktopHomeUi
-      .attach(selected ? DeploymentIdSchema.parse(selected.id) : null)
-      .catch((error: unknown) => reportNonFatal("desktop.home-ui.attach-failed", error));
+    const selectedId = selected ? DeploymentIdSchema.parse(selected.id) : null;
+    if (key !== homeUiAttachment) {
+      homeUiAttachment = key;
+      void desktopHomeUi.attach(selectedId).catch((error: unknown) => {
+        if (homeUiAttachment === key) homeUiAttachment = null;
+        reportNonFatal("desktop.home-ui.attach-failed", error);
+      });
+    }
+    const check = (async () => {
+      const localStatus =
+        selected && !selected.onThisComputer && selectedId
+          ? await localRunner.status(selectedId).catch(() => null)
+          : null;
+      if (generation !== homeUiSyncGeneration) return;
+      const systemRequired = homeUiSystemUiRequired({ access: snapshot, localStatus });
+      await desktopHomeUi.setSystemRequired(systemRequired);
+    })().catch((error: unknown) => reportNonFatal("desktop.home-ui.attach-failed", error));
+    return check;
   };
-  attachHomeUi(access.snapshot());
-  const detachHomeUi = access.subscribe(attachHomeUi);
+  firstHomeUiSystemCheck = syncHomeUi();
+  const detachHomeUiAccess = access.subscribe(() => void syncHomeUi());
+  const detachHomeUiRunner = localRunner.subscribe(() => void syncHomeUi());
+  const detachHomeUiResources = hostTransport.observeRealtimeResources((event) => {
+    if (!event.kinds.includes("settings")) return;
+    void desktopHomeUi
+      .homeChanged(event.deploymentId)
+      .catch((error: unknown) => reportNonFatal("desktop.home-ui.sync-failed", error));
+  });
+  const detachHomeUi = () => {
+    detachHomeUiAccess();
+    detachHomeUiRunner();
+    detachHomeUiResources();
+  };
   mainProcess = new DesktopMainProcess({
     onServiceError: (error) => reportNonFatal("desktop.local-services.failed", error),
     services: {

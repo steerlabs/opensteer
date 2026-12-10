@@ -130,7 +130,7 @@ export function updateTaskMessage(input: {
     `- The build to update: ${build.buildId}, made from source revision ${build.sourceRevision ?? "unknown"} (Opensteer API ${build.hostApiVersion}).`,
     `- This Home: source revision ${release.sourceRevision ?? 'unknown (read opensteer_state with area "ui")'}, Opensteer API ${release.hostApiVersion}.`,
     "",
-    'Follow "Updating" in references/customize.md of opensteer:tasks:',
+    'Follow "Updating" in references/web.md of opensteer:interface:',
     "1. Find the source: by convention the clone at ui/opensteer in Agent home, branch custom; if it is not there, look for it in Agent home.",
     "2. Fetch the Home's source revision, point refs/opensteer/upstream at it, and rebase the branch onto it. Settle the conflicts whose answer is clear.",
     "3. Install, typecheck and build with the repository's own build.",

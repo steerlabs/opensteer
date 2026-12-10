@@ -208,7 +208,7 @@ export const opensteer_plugin_publish = defineAgentTool({
   callers: ["run", "program"],
   capability: "apps",
   description:
-    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A page publication adds a card. Use tab_open with kind plugin to open it.",
+    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
   input: publishCommand.omit({ type: true, idempotencyKey: true }),
   output: opensteer_command.output,
 });

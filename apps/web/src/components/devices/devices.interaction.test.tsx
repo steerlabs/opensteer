@@ -545,7 +545,7 @@ it("sets up a new Mac over HttpHostClient even when the machine resource read is
   }
 });
 
-it("clears stale failed setup state on an already-enrolled Mac and binds its session", async () => {
+it("clears stale failed and legacy bind setup state on an already-enrolled Mac", async () => {
   localStorage.setItem(`opensteer.device-setup-deferred.v1:${deploymentId}`, "failed");
   const host = new MockHostClient({ latencyMs: 0, sessions: [unboundSession()] });
   client = host;
@@ -565,30 +565,35 @@ it("clears stale failed setup state on an already-enrolled Mac and binds its ses
   await render({ access, bridge, deployment, host });
   await waitForText("ready", "recovered ready membership");
   expect(container().textContent).not.toContain("This Mac isn’t added yet");
+  expect(container().textContent).not.toContain("This Mac couldn’t confirm your sign-in");
   expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
-  await vi.waitFor(async () => {
-    const sessions = await host.rpc["sessions.list"]({});
-    if (!sessions.ok) throw new Error(sessions.error.message);
-    expect(sessions.data.sessions.find((session) => session.current)?.deviceId).toBe(laptopId);
-  });
 });
 
-it("keeps a bind failure on an enrolled Mac until retried and clears it once bind succeeds", async () => {
-  localStorage.setItem(`opensteer.device-setup-deferred.v1:${deploymentId}`, "bind");
+it("shows a bind failure from main's sessionState and clears it when retryDeviceConnection succeeds", async () => {
   const setup = await attach({ remote: "connect", runnerId: laptopId });
-  const originalBind = setup.bridge.bindDeviceSession;
-  let allowBind = false;
-  setup.bridge.bindDeviceSession = vi.fn(async (input) => {
-    if (!allowBind) throw new Error("network down");
-    return originalBind(input);
+  const baseStatus = await setup.bridge.getLocalExecutionStatus({
+    deploymentId: DeploymentIdSchema.parse(deploymentId),
   });
+  let sessionState: "bind-failed" | "ready" = "bind-failed";
+  setup.bridge.getLocalExecutionStatus = vi.fn(async () => ({
+    ...baseStatus,
+    membership: {
+      ...baseStatus.membership!,
+      sessionState,
+      ...(sessionState === "bind-failed" ? { sessionDetail: "network down" } : {}),
+    },
+  }));
+  const retry = vi.fn(async () => {
+    sessionState = "ready";
+  });
+  setup.bridge.retryDeviceConnection = retry;
+
   await render(setup);
-  await waitForText("This Mac couldn’t confirm your sign-in", "remembered bind failure bar");
-  expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBe("bind");
-  allowBind = true;
+  await waitForText("This Mac couldn’t confirm your sign-in", "main bind failure bar");
   await act(async () => button("Try again").click());
+  expect(retry).toHaveBeenCalledWith({ deploymentId });
   await waitForText("ready", "ready after bind retry succeeds");
-  expect(localStorage.getItem(`opensteer.device-setup-deferred.v1:${deploymentId}`)).toBeNull();
+  expect(container().textContent).not.toContain("This Mac couldn’t confirm your sign-in");
 });
 
 it("shows a Reconnect bar when an enrolled Mac's background Runner stopped and calls retryDeviceConnection", async () => {

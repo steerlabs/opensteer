@@ -18,14 +18,15 @@ changes to the Home still go through the command door (`apps/host/src/commands/d
    always available to the person. Nothing has to be approved up front.
 3. **The UI is source code, not configuration.** There are no theme files, CSS hooks or bindable
    slots. To change the web UI, an agent changes its source and publishes a build. The phone's
-   frame is native and fixed: a phone interface places sections into it with a small layout and
-   brings its own web screens, which are code.
+   frame is native and fixed: a phone interface names the plugin tool whose tree of native
+   elements is the sidebar's body, and brings its own web screens, which are code.
 4. **Plugins are data; the interface is looks.** A plugin brings tools (and may bring a page of
    its own); the interface on each device calls them as the person and draws them. An interface
-   change is done when web and mobile are both published.
+   change is done on a platform when it is published there.
 5. **The UI is the person's hands.** It holds the person's session, so publishing one needs
-   authority equal to the person's on the Home. It never gets powers the Home does not have
-   (the Opensteer account, the desktop's device setup, passwords, data reset).
+   authority equal to the person's on the Home. On the desktop it is the app: it is given what
+   Opensteer's own UI is given there, including Settings, updates, the account and device
+   setup. That holds because every Home a desktop attaches is the person's own.
 6. **The UI gets outside data through plugins.** It is served with the Home's CSP
    (`connect-src 'self' ws: wss:`, `frame-src 'self' https: http://*.localhost:*`), which does not
    keep it from reaching other hosts over WebSockets, frames or navigation. Plugins are the way
@@ -136,8 +137,8 @@ task Done, never starts it again; a new cause (a later epoch or minimum) starts 
 
 An update is an ordinary task of the person's on the Home's computer, in Agent home, with the
 access mode and model their new tasks get. Its first message is the Home's own (a platform
-message): why it started, the build and Home facts, and the steps in "Updating" of the customize
-guide: find the source (`<Agent home>/ui/opensteer`, branch `custom`; if it is not there, look
+message): why it started, the build and Home facts, and the steps in "Updating" of the interface
+skill's web reference: find the source (`<Agent home>/ui/opensteer`, branch `custom`; if it is not there, look
 for it in Agent home), fetch the Home's `sourceRevision` and rebase, settle the
 conflicts whose answer is clear, install, typecheck and build, then publish and activate, from
 the task or a task it delegates to. When it cannot finish (no source, a build that will not pass)
@@ -187,38 +188,89 @@ Linux Home's Caddy), it forwards the UI to the Host so the same rule applies eve
 ### Desktop
 
 The desktop main process fetches the active compatible web build of the attached Home over its
-host transport, caches files by sha256, and loads it at its own origin (`app://home-ui`). The
-desktop bridge marks each method as **Home** (host transport, browser views, notifications,
-downloads, dictation, opening links, clipboard, folder pick) or **system** (account identity,
-deployment access, device setup and enrollment, passwords and passkeys, data reset, OS grants,
-USB and phones, Cloud Computer, updates, Tailscale). `assertAuthorizedRenderer` admits the custom
-origin for Home methods only. The stock UI stays one menu item away (View → Standard Opensteer),
-and the custom UI can open it at a path for system screens. Desktop panels (device ask, Full Disk
-Access, computer use) are always stock.
+host transport, caches files by sha256, and loads it at its own origin (`app://home-ui-<Home>`).
+That build is given the whole desktop bridge, as the stock UI is: the same source runs at either
+origin and never asks which it is, so Settings, this app's updates, the account, places, device
+setup, phones over USB and Passwords work in a published build as they do in the stock one. A
+build's Host traffic reaches only its own Home, it joins or removes this computer as a device
+only there, and it loses the bridge the moment it stops being the build served for the attached
+Home.
+
+What does not depend on the build:
+
+- **The way in.** While the selected Home is behind sign-in, a move, device setup or removal,
+  the window shows the stock UI (`homeUiSystemUiRequired`), so a build can never stand between
+  the person and their Home.
+- **The way back.** View → Standard Opensteer shows the stock UI for that Home on that computer,
+  and View → Reload Opensteer loads what is current. A build can offer the stock UI itself
+  (`openStandardUi`), which holds until the window attaches again.
+- **What the app itself guards.** Erasing another account's Opensteer from this Mac is planned
+  and carried out in main: it is possible only while this Mac holds another account's Opensteer,
+  a state in which the window shows the stock UI, and it asks for Touch ID where the Mac can
+  prompt (see [known limits](known-limits.md)).
+- **What no UI holds.** Saved logins and cards stay in the Passwords helper, which has its own
+  window; a UI opens it and reads its status, never a saved value. Desktop panels (device ask,
+  Full Disk Access, computer use) are always stock, and the page autofill panel's channels are
+  its own.
+
+This rests on one fact: every Home a desktop attaches is the person's own. The account lists
+only its own Homes, each proved by its own key; a place is never attached by address where an
+account service exists. A Home someone else runs would bring a build they published, so
+attaching one needs a decision first about whether its build is shown.
 
 ### Mobile
 
-The phone's frame is native and fixed: navigation and back swipe, sign-in, tasks, the thread and
-composer, the live browser, Needs you and Settings. A
-phone interface (`packages/protocol/src/phone-layout.ts`) adds two things to it.
+The phone's frame is native and fixed: the sidebar's header (brand, Agents, Search, New task) and
+its account footer, navigation and back swipe, sign-in, the Home screen, tasks, the thread and
+composer, the live browser, Needs you and Settings. The header and footer are the escape hatch: the
+account footer always leads to Settings → Interface and the standard interface. A phone interface
+(`packages/protocol/src/phone-layout.ts`) changes two things inside that frame.
 
-**Sections.** `layout.json` names up to eight sidebar sections, drawn natively below Tasks. Each
-names a plugin's read tool, which returns rows (`id`, `title`, `subtitle?`, `status?`, `badge?`,
-`time?`, `open?`), and may name the screen a tapped row opens (`open: { screen: "/thread" }`, with
-the row's id as `?row=`). A row in a section without a screen opens its own plugin's page at a
-path, a task, or an `https` link. Rows are untrusted data, bounded by one schema
-(`PhoneLayoutRowSchema`, read by `readPhoneLayoutRows`): a row that doesn't fit is left out, and a
-section whose answer has no rows list, that fails or times out, or whose plugin is Off or gone,
-shows a quiet line of its own. The phone calls the tool as the person with `plugins.call { readOnly: true }`, which the
-Home refuses before it runs unless the tool is a read of a plugin that is on: a section needs no
-new permission and can change nothing. It reads a section when first shown, again on the plugin's
-own data notice (`ctx.opensteer.changed()`, and after a reconnect, when one may have been missed),
-when the plugin itself changes (turned Off or On, removed, a new version: the Home's notice names
-it in `pluginIds`), on pull to refresh, and when the sidebar opens with rows older than 30 seconds, keeping the last
-rows meanwhile. Nothing reads on a timer, so a Home whose parts sleep when idle stays asleep. With
-the standard interface there is nothing to read or draw. The Home screen stays native: a page in
-its place would have to share it with the composer and the task list, so a phone interface does
-not replace it.
+**The sidebar.** `layout.json` (version 2) names one surface, `sidebar`: a read tool of one of the
+owner's plugins. Its value, `{ tree }`, is the sidebar's body, a tree of elements the phone draws
+with its own native components (`packages/protocol/src/phone-tree.ts`). No code reaches the phone;
+the freedom is the element kit: layout (`View`, `Text`, `Pressable`, `Icon`, with a bounded subset
+of React Native style, the phone's own color tokens and type roles, and a closed set of icons),
+the sidebar's own `Section` head and `Row`, and the phone's own blocks (`Tabs`, `NeedsYou`, `Tasks`
+with `exclude`, `Done`, and `Task` for one live task row). The standard sidebar is exactly
+`Tabs`, `NeedsYou`, `Tasks`, `Done`, drawn by the same block components, so there is one
+implementation of each whether it comes from the standard order or a tree. A press or a menu item
+(the platform's own menu) does one of five things: open a task, one of the interface's screens,
+the tree's own plugin's page at a path, or an `https` link in the system's browser, or call a tool
+of the tree's own plugin as the person, after a native form when it names one. While that call
+runs the control is busy; `completed` reads the tree again, `refused` and `failed` say why
+quietly, `unknown` says it may have happened and reads again, and `pending` shows nothing more,
+since Needs you carries what waits on the person. A tree can name no other plugin, so it brings
+no new authority: the person's own session already calls their plugins, and the tree's plugin's
+own page already calls its tools through the owner path.
+
+Trees are untrusted data, read by one function, `readPhoneTree`, which the phone draws from and
+the Home checks with. It is tolerant as a browser is with markup: an unknown element, prop, style,
+color, icon or action is left out and the rest drawn, an element missing what it requires is left
+out whole, and each thing left out adds one line to `dropped` saying where and why. Its work is
+bounded (`phoneTreeMaxBytes`, `phoneTreeElementsMax`, `phoneTreeDepthMax` and the others it
+exports) whatever the value holds. The phone ignores `dropped`.
+
+The phone calls the tool as the person with `plugins.call { readOnly: true }`, which the Home
+refuses before it runs unless the tool is a read of a plugin that is on, and waits 15 seconds. It
+reads the tree when first shown, again on the plugin's own data notice (`ctx.opensteer.changed()`,
+and after a reconnect, when one may have been missed), when the plugin itself changes (turned Off
+or On, removed, a new version: the Home's notice names it in `pluginIds`), on pull to refresh,
+when the sidebar opens with a tree older than 30 seconds, and after one of the tree's own tool
+actions settles, keeping the last tree meanwhile and while the Home cannot be reached. Nothing
+reads on a timer, so a Home whose parts sleep when idle stays asleep. When the tool cannot be read
+(the plugin Off or gone, not a read, a failure, a timeout, a value with no `tree`), the phone draws
+the standard sidebar with one quiet line saying why, so the person never loses their tasks. With
+the standard interface there is nothing to read. Only the sidebar is a surface: the Home screen
+stays native, since a page in its place would have to share it with the composer and the task
+list; a later surface is another key beside `sidebar`.
+
+**Publishing a phone interface** validates `layout.json` against the version-2 schema, checks the
+plugin is the owner's, and calls the sidebar tool once as the owner, as a read. It refuses, saying
+exactly what to change, when that call does not complete, its value has no `tree`, or the reader
+leaves anything out (the `dropped` lines, bounded). That is how the authoring agent learns its
+tree is wrong without seeing a phone. A tree read later is not checked again: the phone draws what
+fits.
 
 **Screens.** The rest of the folder is the interface's own web screens: static files with
 `index.html`, stored and bounded as a plugin's static pages are (500 files, 20 MiB). They are
@@ -237,15 +289,15 @@ to load says so quietly, with the header's way back. A screen's bridge
 (`apps/host/src/ui/phone-screens-bridge.ts`) has only `plugins.call` as the person, with its
 result (`unknown` is never retried), and each plugin's data notices (`plugins.onChanged`); no
 storage, connection or Home tools. A screen can open another screen, a plugin's page at a path,
-a task, a link (in the system's browser, as a row's own link; a layout's page stands in no conversation), or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
+a task, a link (in the system's browser, as a tree's own link; a layout's page stands in no conversation), or close itself; a plugin's page opened from the layout can't open the screens. No credential is in the web view. A Home with no separate
 address for pages (a networked Home without an app host suffix) refuses screens at publish, and a
-row's page there says it can't open. A networked Home's pages and screens are at
+tree's page action there says it can't open. A networked Home's pages and screens are at
 `https://<key>.<suffix>` at the port `OPENSTEER_CANONICAL_ORIGIN` names (none for 443), so
 whatever puts the Home at that port and name must put `*.<suffix>` there too, reachable from the
 phone with a certificate it trusts.
 
 **One Home at a time.** The interface is read with `ui.get` through the signed-in Home's own
-client and again on its settings notice, so a change applies live; every section and screen call
+client and again on its settings notice, so a change applies live; every sidebar and screen call
 goes through that Home, and a screen's origin belongs to that Home and that build, so nothing
 carries over when the phone signs in to another. Settings → Interface on the phone shows what is active, or why the standard
 interface shows (a layout version the Home or the app does not read), and offers the standard
@@ -291,7 +343,7 @@ connection, so reads are filtered by its grant and changes go through `dispatchC
 page SDK's typed methods use the same Home tools.
 
 **The UI can use plugins.** An owner session can call a plugin's tools (`plugins.call`) and embed
-its page; a phone interface's sections and screens call them the same way. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
+its page; a phone interface's sidebar and screens call them the same way. The page can use private storage and call its own plugin's tools (`window.opensteer.tools.call`)
 through that same owner path without a connection. Both give one result, a read and a write alike
 (`plugins.call` puts it in `result`, beside the `version` that answered): `{ status: "completed",
 value }` with the tool's value; `refused` (with its `code`) or `failed` with a `reason`; `unknown`

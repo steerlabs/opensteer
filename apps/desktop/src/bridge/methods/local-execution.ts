@@ -1,5 +1,4 @@
 import {
-  DesktopDeviceSessionBindingSchema,
   DesktopLocalExecutionInputSchema,
   DesktopLocalExecutionStatusSchema,
   DesktopStartLocalRunnerInputSchema,
@@ -15,16 +14,10 @@ import {
   type DesktopBridgeHandler,
 } from "../context.js";
 
-function localExecution(
-  context: DesktopBridgeContext,
-  operation: (input: unknown) => Promise<unknown>,
-): DesktopBridgeHandler {
-  return async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    return DesktopLocalExecutionStatusSchema.parse(await operation(envelope.input));
-  };
-}
-
+/**
+ * This computer as a device of one Home. A Home's own UI asks only about its own Home
+ * (`bindHomeDeployment`): its build never joins this computer to, or removes it from, another.
+ */
 export const handleGetLocalExecutionStatus =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
@@ -49,38 +42,40 @@ export const handleRecheckLocalEngines =
     context.options.runner.recheckEngines();
   };
 
-export const handleSetUpDevice = (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  localExecution(context, (input) =>
-    context.options.runner.setUpDevice(DesktopStartLocalRunnerInputSchema.parse(input)),
-  );
+export const handleSetUpDevice =
+  (context: DesktopBridgeContext): DesktopBridgeHandler =>
+  async (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopStartLocalRunnerInputSchema.parse(envelope.input);
+    return DesktopLocalExecutionStatusSchema.parse(
+      await context.options.runner.setUpDevice({
+        ...parsed,
+        deploymentId: bindHomeDeployment(caller, parsed.deploymentId),
+      }),
+    );
+  };
 
 export const handleLeaveDeployment =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    await context.options.runner.leaveDeployment(
-      DesktopLocalExecutionInputSchema.parse(envelope.input),
-    );
-  };
-
-export const handleBindDeviceSession =
-  (context: DesktopBridgeContext): DesktopBridgeHandler =>
-  async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    const { deploymentId } = DesktopLocalExecutionInputSchema.parse(envelope.input);
-    return DesktopDeviceSessionBindingSchema.parse(
-      await context.options.runner.bindDeviceSession(deploymentId),
-    );
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopLocalExecutionInputSchema.parse(envelope.input);
+    await context.options.runner.leaveDeployment({
+      ...parsed,
+      deploymentId: bindHomeDeployment(caller, parsed.deploymentId),
+    });
   };
 
 export const handlePrepareDeviceSetup =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopStartLocalRunnerInputSchema.parse(envelope.input);
     return DevicePreparedIdentitySchema.parse(
-      await context.options.runner.prepareDeviceSetup(
-        DesktopStartLocalRunnerInputSchema.parse(envelope.input),
-      ),
+      await context.options.runner.prepareDeviceSetup({
+        ...parsed,
+        deploymentId: bindHomeDeployment(caller, parsed.deploymentId),
+      }),
     );
   };
 
@@ -96,8 +91,10 @@ export const handleAccountSignOutPreview =
 export const handleRetryDeviceConnection =
   (context: DesktopBridgeContext): DesktopBridgeHandler =>
   async (event, envelope) => {
-    assertAuthorizedRenderer(context, event, envelope);
-    await context.options.runner.retryDeviceConnection(
-      DesktopLocalExecutionInputSchema.parse(envelope.input),
-    );
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    const parsed = DesktopLocalExecutionInputSchema.parse(envelope.input);
+    await context.options.runner.retryDeviceConnection({
+      ...parsed,
+      deploymentId: bindHomeDeployment(caller, parsed.deploymentId),
+    });
   };

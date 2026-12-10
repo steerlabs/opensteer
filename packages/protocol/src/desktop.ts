@@ -103,7 +103,8 @@ export const DesktopDeviceMembershipSchema = z.strictObject({
   generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   leaveUnconfirmed: z.boolean().optional(),
   enrolled: z.boolean().optional(),
-  sessionState: z.enum(["ready", "confirming", "sign-in-again"]).optional(),
+  sessionState: z.enum(["ready", "confirming", "sign-in-again", "bind-failed"]).optional(),
+  sessionDetail: z.string().min(1).max(2_000).optional(),
 });
 export type DesktopDeviceMembership = z.infer<typeof DesktopDeviceMembershipSchema>;
 
@@ -1439,14 +1440,6 @@ export function desktopPageOrigin(): string {
     ?.origin;
   return isDesktopUiOrigin(origin) ? origin : desktopHostRouteOrigin;
 }
-/**
- * Main refuses a bridge method outside the Home's authority to the Home's own
- * UI with this code in the error's message; the stock UI can do it instead.
- */
-export const desktopSystemUiRequiredCode = "system-ui-required";
-export function isDesktopSystemUiRequired(error: unknown): boolean {
-  return error instanceof Error && error.message.includes(desktopSystemUiRequiredCode);
-}
 const desktopHostRoutePrefix = "/host/";
 /** Main names a transport failure here because a protocol response cannot throw one. */
 export const desktopHostTransportErrorHeader = "x-opensteer-desktop-transport-error";
@@ -2317,8 +2310,9 @@ export interface OpensteerDesktopBridge {
   };
   webLinkDelivery?(input: DesktopWebLinkDelivery): Promise<DesktopWebLink | null>;
   /**
-   * Shows Opensteer's own UI in this window at `path` (default: where this page
-   * is), for what the Home's own UI may not do. Present only in the desktop app.
+   * Shows Opensteer's own UI in this window at `path` (default: where this page is), until the
+   * window attaches again: the way back a published build can offer. Present only in the
+   * desktop app.
    */
   openStandardUi?(path?: string): Promise<void>;
   dismissMcpAuthorization?(requestId: string): Promise<void>;
@@ -2510,8 +2504,6 @@ export interface OpensteerDesktopBridge {
   cancelMoveHere?(): Promise<void>;
   /** The person read the one sentence about the main computer. */
   dismissMainComputerNotice?(): Promise<void>;
-  /** Binds this Mac's own current session to its device; main reads, signs and submits it. */
-  bindDeviceSession(input: DesktopLocalExecutionInput): Promise<DesktopDeviceSessionBinding>;
   /**
    * Touch ID for one command, then this Mac's device key signs it for its own bound session.
    * Absent from an older app.

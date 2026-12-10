@@ -2,7 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PaneResizeHandle, paneHideReach, type PaneSizeRange } from "./pane-resize-handle.js";
+import {
+  PaneResizeHandle,
+  paneHideReach,
+  type PaneSizeRange,
+  type SeamBeside,
+} from "./pane-resize-handle.js";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -30,10 +35,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(props: { value?: number; hides?: boolean } = {}) {
+/** Where the sheet beside a pane left at 260 would stand at its floor. */
+const besideMost = 600;
+
+function mount(props: { value?: number; hides?: boolean; beside?: boolean } = {}) {
   const shown: number[] = [];
   const onCommit = vi.fn();
   const onHide = vi.fn();
+  const beside = {
+    hint: "Release to hide sheet",
+    most: vi.fn(() => besideMost),
+    onHide: vi.fn(),
+    onReach: vi.fn(),
+  } satisfies SeamBeside;
   const onMovingChange = vi.fn();
   const show = (size: number) => void shown.push(size);
   /** Renders the handle with these callbacks, within limits that may change. */
@@ -43,6 +57,7 @@ function mount(props: { value?: number; hides?: boolean } = {}) {
         <PaneResizeHandle
           ariaControls="pane"
           ariaLabel="Resize pane"
+          beside={props.beside ? beside : undefined}
           max={max}
           min={range.min}
           onCommit={onCommit}
@@ -57,7 +72,7 @@ function mount(props: { value?: number; hides?: boolean } = {}) {
     );
   render(range.max);
   const handle = container.querySelector<HTMLElement>('[role="separator"]')!;
-  return { handle, onCommit, onHide, onMovingChange, render, shown };
+  return { beside, handle, onCommit, onHide, onMovingChange, render, shown };
 }
 
 function pointer(target: HTMLElement, type: string, clientX: number) {
@@ -119,6 +134,43 @@ describe("PaneResizeHandle gestures", () => {
     act(() => pointer(handle, "pointerup", 100));
     expect(onHide).toHaveBeenCalledTimes(1);
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("hides the sheet beside when let go far past its floor, and only then", async () => {
+    const { beside, handle, onCommit } = mount({ beside: true });
+    expect(handle.querySelector(".seam__hint--beside")?.textContent).toBe("Release to hide sheet");
+    const far = 500 + (besideMost - 260) + paneHideReach + 10;
+    act(() => pointer(handle, "pointerdown", 500));
+    expect(beside.most).toHaveBeenCalledTimes(1);
+    act(() => pointer(handle, "pointermove", 700));
+    await act(frame);
+    expect(handle.getAttribute("data-edge")).toBe("strain");
+    act(() => pointer(handle, "pointermove", far));
+    await act(frame);
+    expect(handle.getAttribute("data-edge")).toBe("hide-beside");
+    expect(beside.onReach.mock.calls).toEqual([[true]]);
+    act(() => pointer(handle, "pointerup", far));
+    expect(beside.onHide).toHaveBeenCalledTimes(1);
+    // The owner, whose layout changes, clears the reach; the pane keeps its width.
+    expect(beside.onReach.mock.calls).toEqual([[true]]);
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it("brought back from hiding the sheet beside, keeps it and settles at the most", async () => {
+    const { beside, handle, onCommit } = mount({ beside: true });
+    const far = 500 + (besideMost - 260) + paneHideReach + 10;
+    act(() => pointer(handle, "pointerdown", 500));
+    act(() => pointer(handle, "pointermove", far));
+    await act(frame);
+    act(() => pointer(handle, "pointermove", 700));
+    await act(frame);
+    expect(beside.onReach.mock.calls).toEqual([[true], [false]]);
+    act(() => pointer(handle, "pointermove", far));
+    await act(frame);
+    act(() => pointer(handle, "pointercancel", far));
+    expect(beside.onReach.mock.calls).toEqual([[true], [false], [true], [false]]);
+    expect(beside.onHide).not.toHaveBeenCalled();
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.max);
   });
 
   it("only resists for a pane that cannot hide", async () => {

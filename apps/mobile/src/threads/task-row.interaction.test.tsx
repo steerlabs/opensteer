@@ -585,3 +585,39 @@ it("hears the task after the one marked Done once the Host agrees, and nothing o
   expect(advance).toHaveBeenCalledOnce();
   client.dispose();
 });
+
+it("adds a phone interface's items after the row's own Done or Reopen, and holds a menu for them alone", async () => {
+  const archive = vi.fn();
+  const pin = vi.fn();
+  const items = [
+    { title: "Archive", icon: "archivebox" as const, destructive: true, onPress: archive },
+    { title: "Pin", onPress: pin },
+  ];
+  const draw = (canBeDone: boolean) =>
+    render(
+      <TaskRowView
+        hostClient={null}
+        live
+        menu={items}
+        onOpen={vi.fn()}
+        onSetDone={vi.fn()}
+        row={{ ...row(), canBeDone, tone: "finished" }}
+        rowWidth={320}
+        selected={false}
+        shelf="open"
+        time={null}
+      />,
+    );
+  const titles = () =>
+    [...container.querySelectorAll("button")]
+      .map((node) => node.textContent ?? "")
+      .filter((text) => ["Mark Done", "Archive", "Pin"].includes(text));
+  draw(true);
+  expect(titles()).toEqual(["Mark Done", "Archive", "Pin"]);
+  await act(async () => button("Archive").click());
+  expect(archive).toHaveBeenCalledOnce();
+  draw(false);
+  expect(titles()).toEqual(["Archive", "Pin"]);
+  await act(async () => button("Pin").click());
+  expect(pin).toHaveBeenCalledOnce();
+});

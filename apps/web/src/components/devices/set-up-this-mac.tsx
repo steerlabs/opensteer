@@ -341,12 +341,7 @@ export function FinishSetupBar({ device }: { readonly device: ThisDevice }) {
   const cause = device.cause;
   const line = finishSetupLine(cause);
   const act = () => {
-    if (cause.kind === "bind") {
-      setPending(true);
-      void device.retryBind().finally(() => setPending(false));
-      return;
-    }
-    if (cause.kind === "runner-offline") {
+    if (cause.kind === "bind" || cause.kind === "runner-offline") {
       setPending(true);
       void device
         .retryConnection()

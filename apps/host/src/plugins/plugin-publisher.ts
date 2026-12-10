@@ -541,6 +541,7 @@ export class PluginPublisher {
   async collectGarbage(owner: UserId | null, graceMs?: number): Promise<void> {
     // A Home nobody owns yet has no plugins, only page files to look over.
     if (owner) {
+      await this.#plugins.reconcileCards(owner).catch(this.#options.onError);
       for (const pluginId of await this.#plugins.drafts(owner))
         await this.#plugins.remove(owner, pluginId, { draft: true }).catch(() => false);
       // A server not confirmed stopped, or a cloud copy not confirmed gone, keeps its plugin

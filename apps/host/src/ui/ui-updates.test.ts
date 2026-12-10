@@ -58,13 +58,17 @@ it("reads the cause of an update from state alone", () => {
 });
 
 it("serves a phone layout of a version this Home reads, whatever Opensteer took it", () => {
-  const layout: PhoneLayout = {
+  const layout: PhoneLayout = { version: 2, sidebar: { plugin: "app_x", tool: "sidebar" } };
+  const phone = { ...build, platform: "mobile" as const, layout, epoch: 1, hostApiVersion: 1 };
+  expect(served(phone, release)).toBe(true);
+  expect(served({ ...phone, layout: { ...layout, version: 3 } }, release)).toBe(false);
+  // A layout of the first version, published before this Home read only the second, is kept and
+  // not served.
+  const first = {
     version: 1,
     sidebar: [{ id: "t3", title: "T3 Code", rows: { plugin: "app_x", tool: "listThreads" } }],
   };
-  const phone = { ...build, platform: "mobile" as const, layout, epoch: 1, hostApiVersion: 1 };
-  expect(served(phone, release)).toBe(true);
-  expect(served({ ...phone, layout: { ...layout, version: 2 } as never }, release)).toBe(false);
+  expect(served({ ...phone, layout: first }, release)).toBe(false);
   expect(served({ ...phone, layout: null }, release)).toBe(false);
 });
 
@@ -82,7 +86,7 @@ it("tells the update task why it started, what the person has meanwhile, where t
   );
   expect(web).toContain(`This Home: source revision ${"a".repeat(40)}, Opensteer API 80.`);
   expect(web).toContain("ui/opensteer in Agent home, branch custom;");
-  expect(web).toContain("references/customize.md");
+  expect(web).toContain("references/web.md of opensteer:interface");
   expect(web).toContain("from this task or a task you delegate to");
   expect(web).toContain(
     "When you cannot finish (you cannot find the source, or the build does not pass) or a choice is the person's (a conflict in a screen they customized), ask them with ask_person",

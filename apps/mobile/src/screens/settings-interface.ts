@@ -20,14 +20,12 @@ export function interfaceSettingModel(phone: PhoneInterface): {
   const made = `Made${author.label ? ` by ${author.label}` : ""} on ${new Date(
     createdAt,
   ).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}.`;
-  if (phone.kind === "layout") {
-    const titles = phone.layout.sidebar.map(({ title }) => title);
+  if (phone.kind === "layout")
     return {
       title: "Custom",
-      detail: `Adds ${titles.join(", ")} to the sidebar. ${made}`,
+      detail: `One of your plugins draws the sidebar. ${made}`,
       custom: true,
     };
-  }
   const why = {
     home: "This Opensteer doesn’t read its layout’s version",
     app: "Its layout needs a newer version of this app",

@@ -5,6 +5,7 @@ export const OpensteerAgentSkillNameSchema = z.enum([
   "opensteer:plugins",
   "opensteer:computer-use",
   "opensteer:tasks",
+  "opensteer:interface",
   "opensteer:automations",
   "opensteer:browser",
   "opensteer:computers",

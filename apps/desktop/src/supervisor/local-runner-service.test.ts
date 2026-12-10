@@ -1,4 +1,5 @@
 import { DesktopBrowserProfileErasure } from "./browser-profile-erasure.js";
+import { DesktopHostApiError } from "../connections/desktop-host-api.js";
 import { desktopDeploymentPaths } from "../app/application-paths.js";
 import {
   verifyDeviceLeaveSignature,
@@ -776,6 +777,91 @@ describe("LocalRunnerService", () => {
     expect(
       (await running.service.status(first.deploymentId)).membership?.generation,
     ).toBeGreaterThan(removed.membership!.generation);
+  });
+
+  it("automatically binds on sessionEstablished with transient retry, surfaces bind-failed, and recovers on retryDeviceConnection", async () => {
+    const directory = await temporaryDirectory();
+    const config = await configuration(directory);
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://auto-bind.opensteer.test");
+    const legacy = targets.add("https://legacy-home.opensteer.test");
+    targets.restore({ ...legacy, devicesAvailable: false });
+    let bindMode: "transient-once" | "terminal" | "succeed" = "transient-once";
+    let transientThrown = false;
+    const running = fixture(config, targets, undefined, undefined, {
+      bindRetryDelaysMs: [5, 10],
+      bindReply: async () => {
+        if (bindMode === "transient-once" && !transientThrown) {
+          transientThrown = true;
+          throw new DesktopHostApiError({
+            code: "unreachable",
+            message: "Temporary Host hiccup",
+            retryable: true,
+          });
+        }
+        if (bindMode === "terminal") {
+          throw new DesktopHostApiError({
+            code: "forbidden",
+            message: "This sign-in cannot be bound.",
+            retryable: false,
+          });
+        }
+      },
+    });
+    const starts = [target, legacy].map((entry) =>
+      running.service.start(startInput(entry.deploymentId)),
+    );
+    await eventually(() => running.children.length === 2);
+    running.children.forEach((child) => connect(child));
+    await Promise.all(starts);
+
+    // 1. Legacy Host (`devicesAvailable: false`): skipped cleanly without bind-failed.
+    await running.service.sessionEstablished(legacy.deploymentId);
+    expect((await running.service.status(legacy.deploymentId)).membership?.sessionState).toBe(
+      "ready",
+    );
+
+    // 2. Transient error on first attempt retries automatically and converges to ready without any renderer call.
+    await running.service.sessionEstablished(target.deploymentId);
+    await eventually(
+      async () =>
+        (await running.service.status(target.deploymentId)).membership?.sessionState === "ready" &&
+        running.host.binds.filter((entry) => entry.deploymentId === target.deploymentId).length >=
+          2,
+    );
+
+    // 3. Terminal error on a new unbound session surfaces `bind-failed` + `sessionDetail`, and retryDeviceConnection recovers it.
+    bindMode = "terminal";
+    // Reset current session binding by enrolling a fresh target for terminal test.
+    const failing = targets.add("https://terminal-bind.opensteer.test");
+    const failingStart = running.service.start(startInput(failing.deploymentId));
+    await eventually(() => running.children.length === 3);
+    connect(childFor(running.children, failing.hostUrl));
+    await failingStart;
+
+    await running.service.sessionEstablished(failing.deploymentId);
+    const failedStatus = await running.service.status(failing.deploymentId);
+    expect(failedStatus.membership?.sessionState).toBe("bind-failed");
+    expect(failedStatus.membership?.sessionDetail).toContain("cannot be bound");
+
+    bindMode = "succeed";
+    await running.service.retryDeviceConnection({ deploymentId: failing.deploymentId });
+    expect((await running.service.status(failing.deploymentId)).membership?.sessionState).toBe(
+      "ready",
+    );
+
+    // 4. A prepared-but-not-enrolled device (abandoned setup) must NOT attempt session binding.
+    const preparedOnly = targets.add("https://prepared-only.opensteer.test");
+    await running.service.prepareDeviceSetup({
+      deploymentId: preparedOnly.deploymentId,
+      runnerName: "Abandoned Mac",
+    });
+    const bindsBeforePrepared = running.host.binds.length;
+    await running.service.sessionEstablished(preparedOnly.deploymentId);
+    expect(running.host.binds.length).toBe(bindsBeforePrepared);
+    expect((await running.service.status(preparedOnly.deploymentId)).membership?.sessionState).toBe(
+      "ready",
+    );
   });
 
   it("retires only the setup token handed to main before clearing its session, even while the worker connects", async () => {
@@ -3717,8 +3803,14 @@ function fakeHost(handlers: FakeHostHandlers) {
               machineId,
               proof: command.proof,
             });
+            const previousDeviceId = current.deviceId;
             current.deviceId = machineId;
-            await handlers.bindReply?.();
+            try {
+              await handlers.bindReply?.();
+            } catch (error) {
+              current.deviceId = previousDeviceId;
+              throw error;
+            }
             return { ok: true, data: { type: command.type } };
           }
           if (command.type === "runner.enrollment.retire") {
@@ -3762,6 +3854,7 @@ function fixture(
     /** A worker that answers neither the stop message nor the kill. */
     readonly stubborn?: boolean;
     readonly stopTimeouts?: LocalRunnerServiceDependencies["stopTimeouts"];
+    readonly bindRetryDelaysMs?: LocalRunnerServiceDependencies["bindRetryDelaysMs"];
     readonly agentsStoppedSince?: LocalRunnerServiceDependencies["agentsStoppedSince"];
     readonly onUncontainedBoot?: LocalRunnerServiceDependencies["onUncontainedBoot"];
     readonly userEnvironment?: LocalRunnerServiceDependencies["userEnvironment"];
@@ -3810,6 +3903,7 @@ function fixture(
     inspectIdentity: async (dataDirectory: string) => readTestIdentity(dataDirectory),
     homeDirectory: config.dataDirectory,
     ...(restartDelayMs ? { restartDelayMs } : {}),
+    ...(options.bindRetryDelaysMs ? { bindRetryDelaysMs: options.bindRetryDelaysMs } : {}),
     runtimeRelease: testRuntimeRelease(config.dataDirectory),
     ...(options.stopTimeouts ? { stopTimeouts: options.stopTimeouts } : {}),
     ...(options.agentsStoppedSince ? { agentsStoppedSince: options.agentsStoppedSince } : {}),

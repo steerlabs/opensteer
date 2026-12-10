@@ -448,7 +448,7 @@ const RootStack = createNativeStackNavigator({
     // A device reached through a local server on one of the computers.
     SettingsOtherDevice: { screen: OtherDeviceScreen, options: { title: "Device" } },
     SettingsDeviceDataTools: { screen: DeviceDataToolsScreen, options: { title: "Device data" } },
-    // A plugin page a row of the Home's phone layout opens, under the row's own title.
+    // A page a control of the Home's phone interface opens, under the control's own title.
     LayoutPage: {
       screen: LayoutPageScreen,
       options: ({ route }) => ({

@@ -1,6 +1,8 @@
 import { useAppView, usePlugin } from "@opensteer/client/react";
 import type { PluginEntry, HostClient } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
+import type { InstalledPluginView } from "@opensteer/protocol";
+import { pluginNoPageReason, pluginOffReason } from "@opensteer/shared/appFrame";
 import {
   useContext,
   useEffect,
@@ -9,9 +11,11 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { Link, useInRouterContext } from "react-router";
 import { act, toastFailure } from "../use-action.js";
 import { TranscriptHostClientContext } from "../attachments/message-attachments.js";
 import { Icon } from "../icon.js";
+import { pluginPath } from "../plugins/plugin-paths.js";
 import { useToast } from "../toast.js";
 import { destinationPlaceKey } from "../workspace/navigation.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
@@ -25,6 +29,7 @@ export function AppCard({ entry }: { readonly entry: PluginEntry }) {
   const workspace = useOptionalWorkspace();
   const card = useRef<HTMLElement | null>(null);
   const { pluginId } = entry;
+  const { plugin } = usePlugin(client, pluginId);
   // The app's one tab, while the person's list has it: then this card is a way there.
   const appTab = useSyncExternalStore(client?.subscribe ?? noSubscription, () => {
     if (!client) return null;
@@ -35,12 +40,13 @@ export function AppCard({ entry }: { readonly entry: PluginEntry }) {
   // The pressed control is replaced; the keyboard stays in this card.
   const keepFocus = () =>
     requestAnimationFrame(() =>
-      card.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(),
+      card.current?.querySelector<HTMLElement>("button:not(:disabled), a[href]")?.focus(),
     );
+  if (plugin?.plugin.hasPage === false) return null;
   const tab = client && workspace && appTab !== null;
-  return (
-    <section className={tab ? "app-card app-card--tab" : "app-card"} ref={card}>
-      {tab ? (
+  if (tab)
+    return (
+      <section className="app-card app-card--tab" ref={card}>
         <AppTabRow
           client={client}
           onClosed={keepFocus}
@@ -48,16 +54,17 @@ export function AppCard({ entry }: { readonly entry: PluginEntry }) {
           title={appTab.title}
           workspace={workspace}
         />
-      ) : (
-        <LiveApp
-          card={card}
-          client={client}
-          entry={entry}
-          onOpened={keepFocus}
-          workspace={workspace}
-        />
-      )}
-    </section>
+      </section>
+    );
+  return (
+    <LiveApp
+      card={card}
+      client={client}
+      entry={entry}
+      onOpened={keepFocus}
+      plugin={plugin}
+      workspace={workspace}
+    />
   );
 }
 
@@ -124,15 +131,18 @@ function LiveApp({
   client,
   entry,
   onOpened,
+  plugin,
   workspace,
 }: {
   readonly card: RefObject<HTMLElement | null>;
   readonly client: HostClient | null;
   readonly entry: PluginEntry;
   readonly onOpened: () => void;
+  readonly plugin: InstalledPluginView | null;
   readonly workspace: WorkspaceState | null;
 }) {
   const toast = useToast();
+  const inRouter = useInRouterContext();
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   const theme = useAppTheme();
   useEffect(() => {
@@ -146,14 +156,21 @@ function LiveApp({
     observer.observe(card.current);
     return () => observer.disconnect();
   }, [card, near]);
-  const { plugin } = usePlugin(client, entry.pluginId);
-  const { view, failed, retry, reopen } = useAppView(client, entry.pluginId, theme, near);
+  const pluginOff = plugin?.plugin.access === "off";
+  const { view, failed, reason, retry, reopen } = useAppView(
+    client,
+    entry.pluginId,
+    theme,
+    near && plugin?.plugin.hasPage !== false && !pluginOff,
+  );
+  if (reason === pluginNoPageReason) return null;
+  const off = pluginOff || reason === pluginOffReason;
   const title = plugin?.plugin.name || view?.title || entry.title;
   return (
-    <>
+    <section className="app-card" ref={card}>
       <header className="app-card__header">
         <span>{title}</span>
-        {client && workspace ? (
+        {client && workspace && !off ? (
           <button
             type="button"
             className="btn btn--ghost btn--small"
@@ -175,7 +192,17 @@ function LiveApp({
           </button>
         ) : null}
       </header>
-      {failed ? (
+      {off ? (
+        <p className="app-frame__status" role="status">
+          This plugin is turned off. Turn it on in{" "}
+          {inRouter ? (
+            <Link to={pluginPath(entry.pluginId)}>Settings → Plugins</Link>
+          ) : (
+            "Settings → Plugins"
+          )}
+          .
+        </p>
+      ) : failed ? (
         <AppLoadFailure retry={retry} />
       ) : view ? (
         <AppFrame
@@ -193,6 +220,6 @@ function LiveApp({
       ) : (
         <p role="status">App unavailable</p>
       )}
-    </>
+    </section>
   );
 }

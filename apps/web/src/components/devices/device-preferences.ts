@@ -3,7 +3,7 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 
 /** Per-window conveniences only: the Host and desktop main own the device itself. */
 export type DeviceSetupStep = "choose" | "macos" | "ready";
-type DeferredSetup = "use-from-anywhere" | "bind" | "failed";
+type DeferredSetup = "use-from-anywhere" | "failed";
 
 const notificationsKeyPrefix = "opensteer.device-notifications.v1:";
 const notificationsMigratedKey = "opensteer.device-notifications.migrated-to-main.v1";
@@ -80,7 +80,12 @@ export function rememberSetupStep(deploymentId: string, step: DeviceSetupStep | 
 
 export function deferredSetup(deploymentId: string): DeferredSetup | null {
   const value = read(deferredKey(deploymentId));
-  return value === "use-from-anywhere" || value === "bind" || value === "failed" ? value : null;
+  return value === "use-from-anywhere" || value === "failed" ? value : null;
+}
+
+/** Removes any legacy `"bind"` entry written by builds before desktop main owned binding. */
+export function clearLegacyBindDeferredSetup(deploymentId: string): void {
+  if (read(deferredKey(deploymentId)) === "bind") write(deferredKey(deploymentId), null);
 }
 
 export function rememberDeferredSetup(deploymentId: string, cause: DeferredSetup | null): void {

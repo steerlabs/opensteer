@@ -32,7 +32,8 @@ import { color, controlFontScaleLimit, material, radius, space, touchTarget } fr
 import { AppText } from "../ui/primitives.js";
 import { TaskMark } from "../ui/task-mark.js";
 import { useReducedMotion } from "react-native-reanimated";
-import { Symbol } from "../ui/symbol.js";
+import { menuItemAt, menuItemId } from "../ui/menu-items.js";
+import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
@@ -80,6 +81,16 @@ export const askFallback = "Waiting for your answer";
 /** Where a row is listed, which decides the one thing a long press can do with it. */
 export type TaskShelf = "open" | "done";
 
+const noMore: readonly TaskMenuItem[] = [];
+
+/** An item a row's menu offers besides Done or Reopen. */
+export interface TaskMenuItem {
+  readonly title: string;
+  readonly icon?: SFSymbolName;
+  readonly destructive?: boolean;
+  readonly onPress: () => void;
+}
+
 export interface TaskRowProps {
   /**
    * What an asking task asks, as its second line. Without one the row says its own line, or
@@ -90,6 +101,8 @@ export interface TaskRowProps {
   readonly drafted?: boolean;
   readonly hostClient: HostClient | null;
   readonly live: boolean;
+  /** Items a phone interface adds to the row's menu, after its own Done or Reopen. */
+  readonly menu?: readonly TaskMenuItem[] | undefined;
   readonly onPressIn?: ((threadId: string) => void) | undefined;
   /** Content width of the list holding this row. */
   readonly rowWidth?: number | undefined;
@@ -115,13 +128,15 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const { row, time } = props;
   const menu = useRef<MenuComponentRef>(null);
   const move = shelfMove(row);
+  const more = props.menu ?? noMore;
+  const held = move !== null || more.length > 0;
   const asking = row.tone === "needs-you";
   const plain = props.plain === true;
   // The native menu sizes itself to what it holds, so a row inside it is
   // given the width the list gave the row.
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const width = props.rowWidth ?? measuredWidth;
-  const inMenu = move !== null && width !== null;
+  const inMenu = held && width !== null;
   // Done or Reopen from a menu or a swipe answers here, in the second line's place.
   const line = useTaskDoneLine(props.hostClient, row.threadId);
   // A connected agent's own task wears the agent's mark and says what it is using.
@@ -131,24 +146,31 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const subtitle = line === null ? said : line;
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
+  // One answer for the menu and a screen reader's actions alike.
+  const pick = (id: string): void => {
+    if (id === "move" && move !== null) props.onSetDone(row, move.done);
+    else if (id.startsWith("more:")) menuItemAt(more, id.slice("more:".length))?.onPress();
+  };
 
   const pressable = {
-    accessibilityActions: move === null ? [] : [{ label: move.label, name: "move" }],
+    accessibilityActions: [
+      ...(move === null ? [] : [{ label: move.label, name: "move" }]),
+      ...more.map((item, index) => ({
+        label: item.title,
+        name: `more:${menuItemId(more, index)}`,
+      })),
+    ],
     accessibilityHint: "Opens this task",
     accessibilityLabel: `${ask === null ? taskRowLabel(row) : askingLabel(row, ask)}${
       drafted ? `, ${draftPenLabel}` : ""
     }${startedBy ? ` — ${startedBy}` : ""}`,
     accessibilityRole: "button",
     accessibilityState: { selected: props.selected },
-    onAccessibilityAction: (event: AccessibilityActionEvent) => {
-      if (event.nativeEvent.actionName === "move" && move !== null) {
-        props.onSetDone(row, move.done);
-      }
-    },
+    onAccessibilityAction: (event: AccessibilityActionEvent) => pick(event.nativeEvent.actionName),
     onLongPress:
       // Android's menu opens from this handle; iOS opens its context menu
       // from the long press itself.
-      move !== null && Platform.OS === "android" ? () => menu.current?.show() : undefined,
+      held && Platform.OS === "android" ? () => menu.current?.show() : undefined,
     onPress: () => props.onOpen(row.threadId),
     onPressIn: props.onPressIn === undefined ? undefined : () => props.onPressIn?.(row.threadId),
   } as const;
@@ -267,20 +289,28 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     </Pressable>
   );
 
-  if (move === null) return content;
+  if (!held) return content;
   const wrapped = inMenu ? (
     <MenuView
       actions={[
-        {
-          id: "move",
-          image: move.done ? "checkmark" : "arrow.uturn.backward",
-          title: move.label,
-        },
+        ...(move === null
+          ? []
+          : [
+              {
+                id: "move",
+                image: move.done ? ("checkmark" as const) : ("arrow.uturn.backward" as const),
+                title: move.label,
+              },
+            ]),
+        ...more.map((item, index) => ({
+          id: `more:${menuItemId(more, index)}`,
+          title: item.title,
+          ...(item.icon === undefined ? {} : { image: item.icon }),
+          ...(item.destructive === true ? { attributes: { destructive: true } } : {}),
+        })),
       ]}
       colorScheme="dark"
-      onPressAction={({ nativeEvent }) => {
-        if (nativeEvent.event === "move") props.onSetDone(row, move.done);
-      }}
+      onPressAction={({ nativeEvent }) => pick(nativeEvent.event)}
       ref={menu}
       shouldOpenOnLongPress
     >
@@ -433,6 +463,7 @@ function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
     left.onOpen === right.onOpen &&
     left.onPressIn === right.onPressIn &&
     left.onSetDone === right.onSetDone &&
+    left.menu === right.menu &&
     left.selected === right.selected &&
     left.shelf === right.shelf &&
     left.time === right.time &&

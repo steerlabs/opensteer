@@ -2304,8 +2304,11 @@ export interface DatabaseSchema {
     files: JsonColumn<import("@opensteer/protocol").UiBuildFile[]>;
     sizeBytes: number;
     author: JsonColumn<import("@opensteer/protocol").UiBuild["author"]>;
-    /** A mobile build: the phone layout, exactly as it was published. Null for web. */
-    layout: JsonColumn<import("@opensteer/protocol").PhoneLayout> | null;
+    /**
+     * A mobile build: the phone layout, exactly as it was published, of whatever version: one this
+     * Home no longer reads is kept and not served. Null for web.
+     */
+    layout: JsonColumn<import("@opensteer/protocol").PhoneLayoutEnvelope> | null;
     /**
      * A mobile build's own web screens: static files in the plugin pages' blob store, served at
      * the build's own page origin. Null when the layout has none, and for web.

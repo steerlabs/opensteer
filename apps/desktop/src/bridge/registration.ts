@@ -33,9 +33,8 @@ import { browserPresentationHandlers } from "./methods/browser-presentation.js";
 import { z } from "zod";
 import type { DeploymentId } from "@opensteer/core";
 import { isRealtimeFrameMetadata } from "@opensteer/protocol";
-import { admittedDesktopUi, desktopUrlOrigin } from "../app/app-protocol.js";
+import { admittedDesktopUi } from "../app/app-protocol.js";
 import { assertAuthorizedRenderer, bindHomeDeployment, trackRenderer } from "./context.js";
-import { accessSnapshotFor } from "./methods/connections.js";
 import { clipboard, type WebContents } from "electron";
 import {
   DesktopDeviceAskDismissInputSchema,
@@ -43,6 +42,7 @@ import {
   DesktopDeviceAskOpenSettingsResultSchema,
   DesktopDeviceAsksResultSchema,
   DesktopDownloadsSnapshotSchema,
+  DesktopOpenStandardUiInputSchema,
   DesktopTelemetryStateSchema,
   DesktopUpdateStateSchema,
   DisplayClientDiagnosticSchema,
@@ -53,11 +53,6 @@ import {
   DesktopPasswordsStatusSchema,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "./desktop-bridge-channels.js";
-import { DesktopSystemUiRequiredError, desktopBridgeTier } from "./desktop-bridge-tiers.js";
-import {
-  desktopHomeUiDeploymentId,
-  DesktopOpenStandardUiInputSchema,
-} from "@opensteer/protocol/desktop";
 import type { DesktopBridgeContext, DesktopBridgeOptions } from "./context.js";
 import {
   handleAgentPhoneAdbOpen,
@@ -133,7 +128,6 @@ import {
   handlePrepareDeviceSetup,
   handleAccountSignOutPreview,
   handleLeaveDeployment,
-  handleBindDeviceSession,
 } from "./methods/local-execution.js";
 import { handleGetPasswordsStatus, handleOpenPasswords } from "./methods/passwords.js";
 import {
@@ -179,7 +173,6 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     options,
     passwordsSenders: new Set(),
     trackedHostSenders: new Set(),
-    homeTierCalls: new WeakSet(),
   };
   const senderAuthority = (sender: WebContents, forHome?: DeploymentId) =>
     sender.isDestroyed()
@@ -201,7 +194,7 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeUpdates = options.updates?.subscribe((state) => {
     const parsed = DesktopUpdateStateSchema.parse(state);
     for (const sender of context.updatesSenders) {
-      if (senderAuthority(sender)?.kind === "stock") {
+      if (senderAuthority(sender) !== null) {
         sender.send(desktopBridgeChannels.updateChanged, parsed);
       }
     }
@@ -241,18 +234,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeAccess = options.access.subscribe((snapshot) => {
     const parsed = DeploymentAccessSnapshotSchema.parse(snapshot);
     for (const sender of context.accessSenders) {
-      const caller = senderAuthority(sender);
-      if (!caller) continue;
-      sender.send(
-        desktopBridgeChannels.deploymentAccessSnapshotChanged,
-        accessSnapshotFor(caller, parsed),
-      );
+      if (senderAuthority(sender) !== null)
+        sender.send(desktopBridgeChannels.deploymentAccessSnapshotChanged, parsed);
     }
   });
   const unsubscribePasswords = options.passwords.subscribe((status) => {
     const parsed = DesktopPasswordsStatusSchema.parse(status);
     for (const sender of context.passwordsSenders) {
-      if (senderAuthority(sender)?.kind === "stock") {
+      if (senderAuthority(sender) !== null) {
         sender.send(desktopBridgeChannels.passwordsStatusChanged, parsed);
       }
     }
@@ -268,22 +257,18 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   const unsubscribeDeviceAsks = options.deviceAsks?.subscribe((asks) => {
     const parsed = DesktopDeviceAsksResultSchema.parse({ asks });
     for (const sender of deviceAskSenders) {
-      if (senderAuthority(sender)?.kind === "stock")
+      if (senderAuthority(sender) !== null)
         sender.send(desktopBridgeChannels.deviceAsksChanged, parsed);
     }
   });
-  // Every handler is registered here, behind its channel's tier: a call on a
-  // home channel is marked so `assertAuthorizedRenderer` admits the Home's own UI.
-  const register = (channel: string, handler: Parameters<typeof options.ipcMain.handle>[1]) => {
-    const home = desktopBridgeTier(channel) === "home";
-    options.ipcMain.handle(channel, (event, ...args) => {
-      // Refused here, before any handler can turn the refusal into an answer of its own.
-      if (!home && desktopHomeUiDeploymentId(desktopUrlOrigin(event.senderFrame?.url)) !== null)
-        throw new DesktopSystemUiRequiredError();
-      if (home) context.homeTierCalls.add(event);
-      return handler(event, ...args);
-    });
-  };
+  // One bridge for whichever UI the window shows: `assertAuthorizedRenderer` admits Opensteer's
+  // own UI and the attached Home's own UI alike, and neither is refused a method the other may
+  // call. A Home's own UI still speaks only to its own Home, and joins or removes this computer
+  // only there (`bindHomeDeployment`); this app's places, account and updates are the same to both.
+  const register = (channel: string, handler: Parameters<typeof options.ipcMain.handle>[1]) =>
+    options.ipcMain.handle(channel, handler);
+  // The way back a published build can offer, and the one builds made before the whole bridge
+  // was theirs still ask for.
   register(desktopBridgeChannels.openStandardUi, async (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);
     const input = DesktopOpenStandardUiInputSchema.parse(envelope.input ?? {});
@@ -595,7 +580,6 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
   register(desktopBridgeChannels.retryDeviceConnection, handleRetryDeviceConnection(context));
   register(desktopBridgeChannels.setUpDevice, handleSetUpDevice(context));
   register(desktopBridgeChannels.leaveDeployment, handleLeaveDeployment(context));
-  register(desktopBridgeChannels.bindDeviceSession, handleBindDeviceSession(context));
   register(desktopBridgeChannels.provePresence, handleProvePresence(context));
   register(desktopBridgeChannels.unlinkPersonal, handleUnlinkPersonal(context));
 

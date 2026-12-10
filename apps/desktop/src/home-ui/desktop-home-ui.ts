@@ -62,15 +62,23 @@ export function isHomeUiUrl(url: string): boolean {
  * compatible web build that is fully on this computer and the person has not
  * chosen Opensteer's own UI; otherwise Opensteer's own (`app://opensteer`).
  *
+ * A Home's own UI is this app to the person at this computer: it is given the
+ * whole desktop bridge, as Opensteer's own UI is. That is sound only because
+ * every Home this app attaches is the person's own, so the build is one they or
+ * their own agents published. A place this app's account does not list is never
+ * attached by address where an account service exists (`connectPrivate`), and a
+ * route added by hand must prove the listed Home's own key (`DirectHostRouteService`).
+ * Attaching a Home someone else runs needs a decision here first: whether its
+ * build is shown at all.
+ *
  * A Home's own UI holds authority only while it is the build served for the
  * attached Home: the moment it stops being that, its origin reaches no Host,
- * bridge or file, and the window is replaced. A build a check finds waits for
- * a safe moment — a new attachment, the window gaining focus or opening, or
- * the person asking — and never replaces what they type in. A check that finds
- * the Home has none to show (Disconnect, Standard, a build taken down) does not
- * wait: the build served loses its authority then. A build that does not load,
- * or does not start within `bootTimeoutMs`, is not shown again this session,
- * and anything that fails leaves Opensteer's own UI.
+ * bridge or file, and the window is replaced. Whenever a check finds a new
+ * active compatible build (or finds none), it applies right away while keeping
+ * the window's place and respecting View → Standard Opensteer and a blocking
+ * system state. A build that does not load, or does not start within
+ * `bootTimeoutMs`, is not shown again this session, and anything that fails
+ * leaves Opensteer's own UI.
  */
 export class DesktopHomeUi {
   readonly #cache: Pick<HomeUiBuildCache, "load" | "store">;
@@ -104,8 +112,10 @@ export class DesktopHomeUi {
     committedDocumentId: number | null;
     readonly timer: ReturnType<typeof setTimeout>;
   } | null = null;
-  /** Opensteer's own UI was opened for a system screen; holds until the next attachment. */
+  /** The Home's own UI asked for Opensteer's own; holds until the next attachment. */
   #standardForNow = false;
+  /** Main requires Opensteer's own UI while a blocking system state (setup, sign-in, removal) holds. */
+  #systemRequired = false;
   /** The person chose Opensteer's own UI for the attached Home (View → Standard Opensteer). */
   #standardPreferred = false;
   #restoring: Promise<void> = Promise.resolve();
@@ -113,6 +123,8 @@ export class DesktopHomeUi {
   #loadGeneration = 0;
   #entryGeneration: number | null = null;
   #checking: { readonly controller: AbortController; readonly done: Promise<void> } | null = null;
+  #recheckNeeded = false;
+  #recheckApply = false;
   #lastCheckAt = Number.NEGATIVE_INFINITY;
   #disposed = false;
 
@@ -279,8 +291,8 @@ export class DesktopHomeUi {
 
   /**
    * The window is attached to `deploymentId` (null: to none). Another Home's UI loses its
-   * authority now and the window shows what this computer has for the new one; what the
-   * check then finds waits for the next safe moment.
+   * authority now and the window shows what this computer has for the new one, then checks
+   * the Home and applies any newer build right away.
    */
   async attach(deploymentId: DeploymentId | null): Promise<void> {
     if (this.#disposed) return;
@@ -288,6 +300,8 @@ export class DesktopHomeUi {
       ++this.#loadGeneration;
       this.#checking?.controller.abort();
       this.#checking = null;
+      this.#recheckNeeded = false;
+      this.#recheckApply = false;
       this.#attached = deploymentId;
       this.#standardForNow = false;
       this.#ready = null;
@@ -306,8 +320,18 @@ export class DesktopHomeUi {
   }
 
   /**
-   * The window gained focus: show what changed since, then look again at most
-   * once a minute. What that look finds waits for the next safe moment.
+   * The attached Home's settings changed (e.g. `ui.publish`, `ui.activate`, or
+   * Disconnect revert): check immediately without waiting for the focus throttle,
+   * and apply any build change right away.
+   */
+  async homeChanged(deploymentId: DeploymentId): Promise<void> {
+    if (this.#disposed || this.#attached !== deploymentId) return;
+    await this.#check({ apply: true, rerunIfInFlight: true });
+  }
+
+  /**
+   * The window gained focus: show what changed since, and look again at most
+   * once a minute (applying any newer build as soon as it is cached).
    */
   async focus(): Promise<void> {
     if (this.#disposed || this.#attached === null) return;
@@ -319,7 +343,7 @@ export class DesktopHomeUi {
 
   /** The person asked (View → Reload Opensteer): look now and load what is current. */
   async reload(): Promise<void> {
-    await this.#check();
+    await this.#check({ apply: false, rerunIfInFlight: true });
     await this.#trackSwitch(this.#apply("reload", true));
   }
 
@@ -348,7 +372,26 @@ export class DesktopHomeUi {
       .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
   }
 
-  /** Opensteer's own UI at `path`, for something the Home's UI may not do. */
+  /**
+   * Main requires Opensteer's own UI while a blocking system state holds
+   * (device setup, sign-in again, removal, account gate). Entering a blocking
+   * state revokes any served Home UI immediately and switches the window to
+   * Standard Opensteer; leaving it lets the next safe moment switch back so
+   * post-enrollment setup steps (e.g. macOS permissions) are never cut off.
+   */
+  async setSystemRequired(required: boolean): Promise<void> {
+    if (this.#disposed || this.#systemRequired === required) return;
+    this.#systemRequired = required;
+    if (required && this.#served) {
+      this.#serve(null);
+      this.#emit();
+      await this.#trackSwitch(this.#apply("system"));
+      return;
+    }
+    this.#emit();
+  }
+
+  /** Opensteer's own UI at `path`, when the Home's own UI asks for it. */
   async openStandard(pathname: string | undefined): Promise<void> {
     const generation = ++this.#loadGeneration;
     this.#standardForNow = true;
@@ -398,13 +441,15 @@ export class DesktopHomeUi {
   dispose(): void {
     this.#disposed = true;
     this.#checking?.controller.abort();
+    this.#recheckNeeded = false;
+    this.#recheckApply = false;
     if (this.#booting) clearTimeout(this.#booting.timer);
     this.#booting = null;
     this.#listeners.clear();
   }
 
   #wantsHomeUi(): boolean {
-    return !this.#standardForNow && !this.#standardPreferred;
+    return !this.#systemRequired && !this.#standardForNow && !this.#standardPreferred;
   }
 
   #desired(): HomeUiCachedBuild | null {
@@ -431,21 +476,46 @@ export class DesktopHomeUi {
     if (this.#attached === deploymentId && build) this.#ready = build;
   }
 
-  /** Asks the attached Home for its active build and caches it; shows no build by itself. */
-  #check(): Promise<void> {
+  /** Asks the attached Home for its active build, caches it, and applies it when requested. */
+  #check(
+    options: { readonly apply?: boolean; readonly rerunIfInFlight?: boolean } = {},
+  ): Promise<void> {
     const deploymentId = this.#attached;
     if (deploymentId === null || this.#disposed) return Promise.resolve();
-    if (this.#checking) return this.#checking.done;
+    const apply = options.apply ?? true;
+    if (this.#checking) {
+      if (options.rerunIfInFlight) {
+        this.#recheckNeeded = true;
+        this.#recheckApply = this.#recheckApply || apply;
+      }
+      return this.#checking.done;
+    }
     const controller = new AbortController();
     this.#lastCheckAt = this.#now();
-    const done = this.#checkOnce(deploymentId, controller.signal).finally(() => {
+    const done = (async () => {
+      let nextApply = apply;
+      for (;;) {
+        await this.#checkOnce(deploymentId, controller.signal, nextApply);
+        if (
+          !this.#recheckNeeded ||
+          controller.signal.aborted ||
+          this.#disposed ||
+          this.#attached !== deploymentId
+        )
+          break;
+        this.#recheckNeeded = false;
+        nextApply = this.#recheckApply;
+        this.#recheckApply = false;
+        this.#lastCheckAt = this.#now();
+      }
+    })().finally(() => {
       if (this.#checking?.controller === controller) this.#checking = null;
     });
     this.#checking = { controller, done };
     return done;
   }
 
-  async #checkOnce(deploymentId: DeploymentId, signal: AbortSignal): Promise<void> {
+  async #checkOnce(deploymentId: DeploymentId, signal: AbortSignal, apply: boolean): Promise<void> {
     const current = () => !signal.aborted && this.#attached === deploymentId;
     const source = this.#source(deploymentId);
     let found: Awaited<ReturnType<HomeUiSource["get"]>>;
@@ -496,16 +566,19 @@ export class DesktopHomeUi {
       });
     }
     if (!current()) return;
+    const changed = (this.#ready?.buildId ?? null) !== (ready?.buildId ?? null);
     this.#ready = ready;
-    if (ready === null && this.#served) {
-      // Taking a UI away is not put off the way showing a new one is.
+    const removed = ready === null && this.#served !== null;
+    if (removed) {
+      // Revoke the served UI's authority before reloading the window.
       this.#serve(null);
-      this.#emit();
-      await this.#trackSwitch(this.#apply("removed"));
-    } else {
-      this.#emit();
     }
-    await this.#remember(deploymentId, ready?.buildId ?? null);
+    this.#emit();
+    if (apply && (removed || changed)) {
+      await this.#trackSwitch(this.#apply(removed ? "removed" : "updated"));
+    }
+    if (!current()) return;
+    await this.#remember(deploymentId, this.#ready?.buildId ?? null);
   }
 
   async #remember(deploymentId: DeploymentId, buildId: UiBuildId | null): Promise<void> {
@@ -526,7 +599,7 @@ export class DesktopHomeUi {
 
   /** Switches the window when what it shows (or is loading) is not what it should, keeping its place. */
   async #apply(
-    reason: "attach" | "focus" | "menu" | "reload" | "removed",
+    reason: "attach" | "focus" | "menu" | "reload" | "removed" | "system" | "updated",
     force = false,
   ): Promise<void> {
     const window = this.#window;

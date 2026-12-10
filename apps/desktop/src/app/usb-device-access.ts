@@ -14,12 +14,12 @@ import {
   type DesktopChooseUsbDeviceInput,
 } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
-import { desktopUrlOrigin } from "./app-protocol.js";
-import { DesktopAppOriginPolicy } from "./navigation-policy.js";
+import { admittedDesktopUi } from "./app-protocol.js";
 
 /**
- * WebUSB for exactly one purpose: the bundled app's window setting a phone up
- * over its ADB interface.
+ * WebUSB for exactly one purpose: the window's UI (Opensteer's own, or the
+ * attached Home's own while it is the build served) setting a phone up over its
+ * ADB interface.
  *
  * Chrome shows its own device chooser and remembers what the person picked;
  * Electron has neither, so main plays both parts. Electron puts three
@@ -28,10 +28,10 @@ import { DesktopAppOriginPolicy } from "./navigation-policy.js";
  * gives:
  *
  * - {@link permitsRequest}: may this origin request a device at all? Electron
- *   asks with the origin alone — no WebContents, no frame — so only the app's
- *   own origin passes; the frame is judged at the next question.
+ *   asks with the origin alone — no WebContents, no frame — so only the
+ *   window UI's origin passes; the frame is judged at the next question.
  * - `select-usb-device`: which device? Asked with the requesting frame, which
- *   must be the app's main frame. Chromium offers only devices with Android's
+ *   must be the window UI's main frame. Chromium offers only devices with Android's
  *   ADB interface, as the page's request asks; one is the person's evident
  *   choice — they plugged it in to set it up — and several are put to the page
  *   to choose between.
@@ -40,7 +40,7 @@ import { DesktopAppOriginPolicy } from "./navigation-policy.js";
  *   granted ahead of a pick.
  */
 export class DesktopUsbDeviceAccess {
-  readonly #policy = new DesktopAppOriginPolicy();
+  readonly #admitsHomeUi: (origin: string) => boolean;
   /** Devices the person picked, keyed so a replugged phone is still the one they picked. */
   readonly #granted = new Set<string>();
   readonly #revoked = new Set<(device: DesktopAgentPhoneUsbIdentity) => void>();
@@ -50,6 +50,11 @@ export class DesktopUsbDeviceAccess {
     readonly devices: ReadonlyMap<string, USBDevice>;
     readonly frame: WebFrameMain;
   } | null = null;
+
+  /** `admitsHomeUi`: whether the Home's own UI at an origin is the one the window shows now. */
+  constructor(admitsHomeUi: (origin: string) => boolean = () => false) {
+    this.#admitsHomeUi = admitsHomeUi;
+  }
 
   attach(session: Session): () => void {
     const select = (
@@ -91,7 +96,12 @@ export class DesktopUsbDeviceAccess {
 
   /** Whether a page of `requestingOrigin` may ask for a USB device. */
   permitsRequest(requestingOrigin: string): boolean {
-    return this.#policy.isAppOrigin(requestingOrigin);
+    return this.#windowUi(requestingOrigin);
+  }
+
+  /** Whether `urlOrOrigin` is Opensteer's own UI or the Home's own UI the window shows now. */
+  #windowUi(urlOrOrigin: string): boolean {
+    return admittedDesktopUi(urlOrOrigin, this.#admitsHomeUi) !== null;
   }
 
   /** The page's answer to the open choice, from the frame that was asked. */
@@ -118,11 +128,7 @@ export class DesktopUsbDeviceAccess {
     // A newer request replaces an unanswered one, as Chrome's chooser does.
     this.#cancelPending();
     const frame = details.frame;
-    if (
-      !frame ||
-      frame.parent !== null ||
-      !this.#policy.isAppOrigin(desktopUrlOrigin(frame.url) ?? "")
-    ) {
+    if (!frame || frame.parent !== null || !this.#windowUi(frame.url)) {
       callback();
       return;
     }
@@ -158,7 +164,7 @@ export class DesktopUsbDeviceAccess {
   }
 
   #permits(details: DevicePermissionHandlerHandlerDetails): boolean {
-    if (details.deviceType !== "usb" || !this.#policy.isAppOrigin(details.origin)) return false;
+    if (details.deviceType !== "usb" || !this.#windowUi(details.origin)) return false;
     const device = UsbDeviceIdentitySchema.safeParse(details.device);
     return device.success && this.#granted.has(deviceKey(device.data));
   }

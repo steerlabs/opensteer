@@ -34,8 +34,6 @@ import {
   DesktopCloseHostWebSocketInputSchema,
   DesktopDeploymentSelectionSchema,
   desktopHostRequestIdHeader,
-  desktopHostRouteOrigin,
-  desktopSystemUiRequiredCode,
   isDesktopUiOrigin,
   DesktopHostRequestIdSchema,
   DesktopHostTransportErrorCodeSchema,
@@ -61,6 +59,15 @@ import {
   type BrowserClientMessage,
   type BrowserServerMessage,
 } from "@opensteer/protocol/browser";
+import {
+  PersonalResourceRevisionsSchema,
+  type PersonalResourceKind,
+} from "@opensteer/protocol/resources";
+
+const RealtimeResourceFrameSchema = z.object({
+  type: z.literal("host.resource"),
+  revisions: PersonalResourceRevisionsSchema,
+});
 
 export interface DesktopBrowserSocketObservation {
   readonly connectionId: string;
@@ -173,6 +180,12 @@ export class DesktopHostTransport extends HostTransport {
       readonly connectionId: string;
       readonly ownerId: number;
       readonly deploymentId: DeploymentId;
+    }) => void
+  >();
+  readonly #realtimeResourceListeners = new Set<
+    (event: {
+      readonly deploymentId: DeploymentId;
+      readonly kinds: readonly PersonalResourceKind[];
     }) => void
   >();
   readonly #ownerGenerations = new Map<number, number>();
@@ -501,18 +514,9 @@ export class DesktopHostTransport extends HostTransport {
     const initiator = "initiatorOrigin" in request ? request.initiatorOrigin : undefined;
     const command =
       pathname === "/v1/rpc/commands.dispatch" && body ? enrollmentCommand(body) : null;
-    if (command) {
-      // Enrolling this computer is desktop-local setup: Opensteer's own UI and main only,
-      // never a Home's own UI, whose commands otherwise go to the Home as they are.
-      if (initiator !== undefined && initiator !== desktopHostRouteOrigin)
-        return hostRefusal(
-          403,
-          "forbidden",
-          `${desktopSystemUiRequiredCode}: Opensteer's own UI sets this computer up as a device.`,
-          false,
-        );
-      return this.#forwardEnrollment(transport, command, forwarded);
-    }
+    // Enrolling this computer is desktop-local setup main completes, whichever of the
+    // window's UIs asked: the route admitted only Opensteer's own UI or the Home's own.
+    if (command) return this.#forwardEnrollment(transport, command, forwarded);
     const fromAppOrigin = isDesktopUiOrigin(initiator);
     const relayed = relay(
       transport,
@@ -910,6 +914,31 @@ export class DesktopHostTransport extends HostTransport {
                 return;
             }
             if (
+              diagnostic.kind === "realtime" &&
+              typeof data === "string" &&
+              this.#realtimeResourceListeners.size > 0 &&
+              data.includes('"host.resource"')
+            ) {
+              try {
+                // Both live pushes and reconnect `reply: true` frames carry non-empty `revisions`
+                // whenever watched kinds moved (including while the socket was down); empty
+                // replies are rejected by `PersonalResourceRevisionsSchema`.
+                const parsed = RealtimeResourceFrameSchema.safeParse(JSON.parse(data));
+                if (parsed.success) {
+                  const kinds = Object.keys(parsed.data.revisions) as PersonalResourceKind[];
+                  for (const listener of this.#realtimeResourceListeners) {
+                    try {
+                      listener({ deploymentId: selected.resolved.deploymentId, kinds });
+                    } catch {
+                      // An observer cannot retain or fail a socket.
+                    }
+                  }
+                }
+              } catch {
+                // The renderer's existing protocol boundary reports invalid frames.
+              }
+            }
+            if (
               !deliver(
                 typeof rendererData === "string"
                   ? { data: rendererData, type: "text" }
@@ -1229,6 +1258,22 @@ export class DesktopHostTransport extends HostTransport {
     this.#realtimeSocketListeners.add(listener);
     return () => {
       this.#realtimeSocketListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Observes non-empty `host.resource` revisions delivered on `/v1/realtime`
+   * sockets (for resource kinds watched by the renderer's realtime stream).
+   */
+  observeRealtimeResources(
+    listener: (event: {
+      readonly deploymentId: DeploymentId;
+      readonly kinds: readonly PersonalResourceKind[];
+    }) => void,
+  ): () => void {
+    this.#realtimeResourceListeners.add(listener);
+    return () => {
+      this.#realtimeResourceListeners.delete(listener);
     };
   }
 

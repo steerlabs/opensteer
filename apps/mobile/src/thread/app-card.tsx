@@ -71,6 +71,7 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
     void opening.run(null).then((outcome) => {
       if (outcome.kind === "confirmed") tabs?.show(outcome.value);
     });
+  if (plugin?.plugin.hasPage === false) return null;
   if (tabId !== null)
     return (
       <Pressable
@@ -94,6 +95,7 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
         <Symbol name="chevron.right" size={13} tint={color.mutedDim} />
       </Pressable>
     );
+  const off = plugin?.plugin.access === "off";
   return (
     <View style={styles.card}>
       <View style={styles.header}>
@@ -106,25 +108,37 @@ function Card(props: { readonly client: HostClient; readonly entry: PluginEntry 
         >
           <AppText>Report…</AppText>
         </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${title}`}
-          accessibilityState={{ busy: opening.running, disabled: opening.running }}
-          disabled={opening.running}
-          onPress={open}
-          hitSlop={8}
-        >
-          <AppText tone={opening.running ? "muted" : "default"}>
-            {opening.running ? "Opening…" : "Open"}
-          </AppText>
-        </Pressable>
+        {off ? null : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${title}`}
+            accessibilityState={{ busy: opening.running, disabled: opening.running }}
+            disabled={opening.running}
+            onPress={open}
+            hitSlop={8}
+          >
+            <AppText tone={opening.running ? "muted" : "default"}>
+              {opening.running ? "Opening…" : "Open"}
+            </AppText>
+          </Pressable>
+        )}
       </View>
-      {opening.line === null ? null : (
-        <View style={styles.failure}>
-          <ActionLine line={opening.line} onDismiss={opening.dismiss} />
+      {off ? (
+        <View style={styles.status}>
+          <AppText tone="muted">
+            This plugin is turned off. Turn it on in Settings → Plugins.
+          </AppText>
         </View>
+      ) : (
+        <>
+          {opening.line === null ? null : (
+            <View style={styles.failure}>
+              <ActionLine line={opening.line} onDismiss={opening.dismiss} />
+            </View>
+          )}
+          <AppFrame client={client} onTitle={setFrameTitle} pluginId={pluginId} />
+        </>
       )}
-      <AppFrame client={client} onTitle={setFrameTitle} pluginId={pluginId} />
     </View>
   );
 }
@@ -149,6 +163,7 @@ const styles = StyleSheet.create({
     padding: space[12],
   },
   pressed: { backgroundColor: color.surfacePressed },
+  status: { paddingBottom: space[12], paddingHorizontal: space[12] },
   tabRow: { alignItems: "center", flexDirection: "row", gap: space[12], padding: space[12] },
   title: { flex: 1 },
   words: { flex: 1, gap: space[2], minWidth: 0 },

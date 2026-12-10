@@ -311,6 +311,24 @@ it("says a page can't open on a Home with no separate address for pages, with no
   }
 });
 
+it("explains turned-off and pageless plugin refusals without offering a pointless retry", () => {
+  const shown = appView.shown;
+  try {
+    appView.shown = { view: null, failed: true, reason: "plugin-off" };
+    app("nothing");
+    expect(document.body.textContent).toContain("This plugin is turned off.");
+    expect(document.body.textContent).not.toContain("Tap to retry");
+
+    document.body.replaceChildren();
+    appView.shown = { view: null, failed: true, reason: "plugin-no-page" };
+    app("nothing");
+    expect(document.body.textContent).toContain("This plugin has no page now.");
+    expect(document.body.textContent).not.toContain("Tap to retry");
+  } finally {
+    appView.shown = shown;
+  }
+});
+
 it("gives a mock Home's page to the web view as its HTML, never as a data address", () => {
   const shown = appView.shown;
   const page = "<!doctype html><title>Thread</title><p>Offsite venues</p>";

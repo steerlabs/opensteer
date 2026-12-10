@@ -32,8 +32,6 @@ import type { LocalRunnerService } from "../supervisor/local-runner-service.js";
 import type { ComputerUsePermissions } from "@opensteer/protocol";
 import type { ComputerUseRunnerTargetResult } from "../supervisor/local-runner-authority.js";
 
-import { DesktopSystemUiRequiredError } from "./desktop-bridge-tiers.js";
-
 export interface BridgeEnvelope {
   readonly bridgeToken: string;
   /** Per-document token created once when the preload loads for a main-frame document. */
@@ -271,7 +269,6 @@ export interface DesktopBridgeOptions {
     | "setUpDevice"
     | "prepareDeviceSetup"
     | "accountSignOutPreview"
-    | "bindDeviceSession"
     | "presenceSigner"
     | "leaveDeployment"
     | "retryDeviceConnection"
@@ -292,11 +289,6 @@ export interface DesktopBridgeContext {
    * renderers a window's change is pushed to, and each only its own.
    */
   readonly trackedHostSenders: Set<number>;
-  /**
-   * Calls on a home-tier channel, marked by the registration before their
-   * handler runs: the only calls the Home's own UI may make.
-   */
-  readonly homeTierCalls: WeakSet<IpcMainInvokeEvent>;
 }
 
 export type DesktopBridgeHandler = (
@@ -321,7 +313,6 @@ export function assertAuthorizedRenderer(
     throw new Error("Desktop bridge sender is not the bundled Opensteer application.");
   }
   if (caller.kind === "home") {
-    if (!context.homeTierCalls.has(event)) throw new DesktopSystemUiRequiredError();
     // Any admitted bridge call shows the Home's own UI started running.
     if (typeof envelope.documentToken === "string" && envelope.documentToken.length > 0) {
       context.options.homeUi?.booted(caller.origin, envelope.documentToken);

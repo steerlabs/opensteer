@@ -187,7 +187,7 @@ export class PluginExecutions {
     const version = target?.activeVersion;
     if (!target || !version || (input.version !== undefined && input.version !== version))
       throw missing();
-    // A phone section reads only a plugin that is on: an Off one says so, and nothing runs.
+    // A phone surface reads only a plugin that is on: an Off one says so, and nothing runs.
     if (input.readOnly && target.access === "off")
       return {
         version,
