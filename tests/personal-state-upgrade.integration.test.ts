@@ -348,6 +348,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0195_default_plugins",
       "0196_ui_updates",
       "0197_phone_layouts_contract",
+      "0198_direct_messages",
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

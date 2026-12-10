@@ -243,16 +243,41 @@ it("hides model-control bodies and keeps Run recovery and addressed publications
     item,
     body("assistant", "transcript", "Milestone.", createId("user")),
   );
-  if (addressed?.kind !== "message") throw new Error("Missing addressed message");
+  if (addressed?.kind !== "message") throw new Error("Missing direct message");
+  expect(addressed).toMatchObject({
+    body: "Milestone.",
+    direct: true,
+    position: item.position,
+  });
+  // Card-only path (as ScopedThreadReader uses, with body = undefined): direct rides on the wire
+  // item and stays visible outside the turn even after the Run finishes with a final reply.
+  const directWireItem = TranscriptItemSchema.parse({
+    ...message("Murat's draft."),
+    direct: true,
+  });
+  const directCard = transcriptCard(directWireItem, undefined, false);
+  if (directCard?.kind !== "message") throw new Error("Missing direct wire card");
+  expect(directCard).toMatchObject({
+    body: "Murat's draft.",
+    direct: true,
+    position: directWireItem.position,
+  });
+  const finalWireItem = message("Completed the 6:00 PM scan.");
+  const finalCard = transcriptCard(finalWireItem, undefined, false);
+  const completedRun = {
+    ...run("completed"),
+    replyMessageId: finalWireItem.messageId,
+  };
   const groups = groupTranscriptEntries([
-    run("running"),
-    itemCard(message("Still drafting"), true),
-    addressed,
+    completedRun,
+    itemCard(message("Intermediate note"), false),
+    directCard,
+    finalCard!,
   ]);
   expect(groups.find((group) => group.kind === "message")).toMatchObject({
     kind: "message",
-    key: item.id,
-    entry: { body: "Milestone.", addressedToUserId: addressed.addressedToUserId },
+    key: directWireItem.id,
+    entry: { body: "Murat's draft.", direct: true },
   });
 });
 

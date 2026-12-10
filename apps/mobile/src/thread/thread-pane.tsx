@@ -30,7 +30,7 @@ import {
   groupTranscriptEntries,
   passwordsSetupOffer,
   incomingTranscriptMessages,
-  observedSequence,
+  observedPosition,
   removedDeviceForEnvironment,
   removedDeviceLabel,
   showTaskComputerLabel,
@@ -1144,7 +1144,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [conversation, conversational, viewerUserId],
   );
   const observed = useMemo(
-    () => observedSequence(conversation, conversational),
+    () => observedPosition(conversation, conversational),
     [conversation, conversational],
   );
   useEffect(() => {
@@ -1157,7 +1157,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     setPendingMessages(
       seen === null
         ? 0
-        : incomingMessages.filter((message) => BigInt(message.sequence) > BigInt(seen)).length,
+        : incomingMessages.filter((message) => BigInt(message.position) > BigInt(seen)).length,
     );
   }, [atTail, incomingMessages, observed]);
   const dockableWaiting = useMemo(

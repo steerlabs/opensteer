@@ -131,6 +131,7 @@ test("inline message and subagent text ships whole on pages and live changes, de
           admittedSeed: false,
           seedInRun: false,
           assigned: false,
+          direct: false,
         });
         await writeExecutionItem(
           tx,

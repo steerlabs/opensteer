@@ -309,8 +309,8 @@ function reply(overrides: Partial<MessageEntry> = {}): MessageEntry {
   };
 }
 
-it("renders an addressed message with the normal assistant renderer", () => {
-  const addressed: MessageEntry = {
+it("renders a direct message with the normal assistant renderer", () => {
+  const direct: MessageEntry = {
     id: "notice",
     kind: "message",
     messageKind: "assistant",
@@ -318,11 +318,11 @@ it("renders an addressed message with the normal assistant renderer", () => {
     createdAt: "2026-08-16T10:00:00.000Z",
     author: { kind: "platform", cause: "test" },
     body: "Milestone passed.",
-    addressedToUserId: "person",
+    direct: true,
   };
   const html = renderToStaticMarkup(
     <MemoryRouter>
-      <AgentTranscript entries={[addressed]} />
+      <AgentTranscript entries={[direct]} />
     </MemoryRouter>,
   );
   expect(html).toContain("Milestone passed.");

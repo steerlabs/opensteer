@@ -1041,9 +1041,9 @@ it("quiet Chat keeps only automatic replies and lets silent human work open Acti
   expect(task.container.textContent).toContain("Worked for 2m");
 });
 
-it("renders an addressed message as an assistant message in its own row", () => {
+it("renders a direct message as an assistant message in its own row", () => {
   const view = setup();
-  view.render([{ ...note, id: "notice", addressedToUserId: "person", body: "Milestone passed." }]);
+  view.render([{ ...note, id: "notice", direct: true, body: "Milestone passed." }]);
   expect(view.container.textContent).toContain("Milestone passed.");
 });
 

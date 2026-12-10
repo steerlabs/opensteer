@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { personalTransactionDatabase } from "./personal-transaction.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { syncTranscriptMessage } from "./message-visibility.js";
+import { unreadTaskContribution } from "./personal-attention-store.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
+import { publishThreadSummary } from "./thread-status.js";
 import {
   createId,
   MessageAuthorSchema,
@@ -34,7 +36,7 @@ export interface PersonMessageReady {
   readonly type: "replyPublished";
   readonly messageId: MessageId;
   readonly threadId: ThreadId;
-  readonly runId: RunId;
+  readonly runId: RunId | null;
   readonly addressedToUserId: UserId;
 }
 
@@ -99,6 +101,7 @@ export async function publishPersonMessage(
         .where("id", "=", systemPrincipalId)
         .where("kind", "=", "system")
         .executeTakeFirstOrThrow();
+      const beforeUnread = await unreadTaskContribution(transaction, admission.sourceThreadId);
       const row = await transaction
         .insertInto("messages")
         .values({
@@ -130,12 +133,18 @@ export async function publishPersonMessage(
         .updateTable("threads")
         .set({
           nextMessageSequence: sql`next_message_sequence + 1`,
+          latestDirectMessageAt: sql<Date>`greatest(latest_direct_message_at, ${row.createdAt})`,
+          revision: mutation.sequence,
           updatedAt: new Date(),
         })
         .where("id", "=", admission.sourceThreadId)
         .executeTakeFirstOrThrow();
       const message = messageFromRow(row);
       await syncTranscriptMessage(transaction, message.id);
+      const unreadDelta =
+        (await unreadTaskContribution(transaction, admission.sourceThreadId)) - beforeUnread;
+      if (unreadDelta) mutation.count("unreadTaskCount", unreadDelta);
+      await publishThreadSummary(transaction, admission.sourceThreadId);
       await transaction
         .updateTable("agentControlRequests")
         .set({
@@ -190,7 +199,7 @@ export async function publishProgramPersonMessage(
   const text = PersonMessageSchema.parse(input.message);
   const author = MessageAuthorSchema.parse(input.author);
   const id = programMessageId(input.threadId, input.requestId);
-  return commitPersonalMutation(database, async (transaction) => {
+  return commitPersonalMutation(database, async (transaction, mutation) => {
     await requirePersonalOwner(transaction, input.ownerId);
     const thread = await transaction
       .selectFrom("threads")
@@ -207,6 +216,7 @@ export async function publishProgramPersonMessage(
       .where("id", "=", id)
       .executeTakeFirst();
     if (existing) return { message: messageFromRow(existing), wasDuplicate: true };
+    const beforeUnread = await unreadTaskContribution(transaction, input.threadId);
     const row = await transaction
       .insertInto("messages")
       .values({
@@ -226,12 +236,29 @@ export async function publishProgramPersonMessage(
       .updateTable("threads")
       .set({
         nextMessageSequence: sql`next_message_sequence + 1`,
+        latestDirectMessageAt: sql<Date>`greatest(latest_direct_message_at, ${row.createdAt})`,
+        revision: mutation.sequence,
         updatedAt: new Date(),
       })
       .where("id", "=", input.threadId)
       .executeTakeFirstOrThrow();
     const message = messageFromRow(row);
     await syncTranscriptMessage(transaction, message.id);
+    const unreadDelta = (await unreadTaskContribution(transaction, input.threadId)) - beforeUnread;
+    if (unreadDelta) mutation.count("unreadTaskCount", unreadDelta);
+    await publishThreadSummary(transaction, input.threadId);
+    const source = personalTransactionDatabase(transaction);
+    const wake = source && messageWakes.get(source);
+    if (wake)
+      mutation.reaction(() =>
+        wake({
+          messageId: message.id,
+          threadId: message.threadId,
+          runId: null,
+          type: "replyPublished",
+          addressedToUserId: input.ownerId,
+        }),
+      );
     return { message, wasDuplicate: false };
   });
 }

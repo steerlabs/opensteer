@@ -161,3 +161,37 @@ it("sends when a streamed reply is published in place, never on its deltas", asy
   f.change({ transcripts: {} });
   expect(f.snapshot().publishedReplyAt).toEqual({});
 });
+
+it("clears unread for a direct message from an automation or mid-run send", async () => {
+  const f = fixture();
+  const directAt = "2026-01-04T00:00:00.000Z";
+  f.change({
+    threads: [
+      {
+        ...f.thread,
+        latestRunCompletedAt: "2026-01-02T00:00:00.000Z",
+        latestDirectMessageAt: directAt,
+        lastVisitedAt: "2026-01-02T00:00:00.000Z",
+      },
+    ],
+  });
+  disposers.push(trackThreadVisits(f.client, f.id));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.visitThread).toHaveBeenCalledExactlyOnceWith(f.id, directAt);
+
+  const laterProgramDirect: MessageEntry = {
+    kind: "message",
+    id: "program-direct",
+    body: "Price dropped.",
+    createdAt: "2026-01-05T00:00:00.000Z",
+    messageKind: "input",
+    direct: true,
+    published: true,
+    author: { kind: "platform", cause: "test" },
+    runId: null,
+  };
+  f.change({ transcripts: { [f.id]: [laterProgramDirect] } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.visitThread).toHaveBeenCalledTimes(2);
+  expect(f.visitThread).toHaveBeenLastCalledWith(f.id, laterProgramDirect.createdAt);
+});

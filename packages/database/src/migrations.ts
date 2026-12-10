@@ -103,6 +103,8 @@ import { applyUiUpdates, uiUpdatesMigrationName } from "./ui-updates-migration.j
 export { uiUpdatesMigrationName } from "./ui-updates-migration.js";
 import { applyPhoneLayouts, phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
 export { phoneLayoutsMigrationName } from "./phone-layouts-migration.js";
+import { applyDirectMessages, directMessagesMigrationName } from "./direct-messages-migration.js";
+export { directMessagesMigrationName } from "./direct-messages-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1549,6 +1551,7 @@ export function migrationProvider(options?: {
               // new one adds tables and columns without altering or dropping any.
               [uiUpdatesMigrationName]: { up: applyUiUpdates },
               [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
+              [directMessagesMigrationName]: { up: applyDirectMessages },
             }
           : {}),
       };

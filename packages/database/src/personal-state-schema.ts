@@ -152,6 +152,7 @@ export interface TranscriptPreview {
   readonly attempt?: number;
   readonly messageKind?: Extract<MessageKind, "input" | "assistant" | "continuation">;
   readonly messageAuthor?: MessageAuthor;
+  readonly direct?: true;
   readonly edit?: MessageEdit;
   readonly delivery?: { readonly status: "failed" | "unconfirmed"; readonly reason: string };
 }

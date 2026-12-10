@@ -1,4 +1,5 @@
 import type { HostClient, TranscriptFixtureSnapshot, TranscriptEntry } from "./client.js";
+import { latestThreadNewsAt } from "./thread-unread.js";
 
 type ReplyProjection = Pick<TranscriptFixtureSnapshot, "transcripts" | "publishedReplyAt">;
 
@@ -7,7 +8,7 @@ function newestPublishedReply(entries: readonly TranscriptEntry[]): string | und
   for (const entry of entries)
     if (
       entry.kind === "message" &&
-      entry.messageKind === "assistant" &&
+      (entry.messageKind === "assistant" || entry.direct === true) &&
       entry.published === true &&
       entry.streaming !== true &&
       (latest === undefined || entry.createdAt > latest)
@@ -67,7 +68,7 @@ export function trackThreadVisits(
       threads = snapshot.threads;
       thread = threads.find((candidate) => candidate.id === threadId);
     }
-    const nextCompletion = thread?.latestRunCompletedAt ?? null;
+    const nextCompletion = latestThreadNewsAt(thread);
     const nextReply = snapshot.publishedReplyAt[threadId];
     const nextVisit = snapshot.threadVisits[threadId] ?? thread?.lastVisitedAt;
     if (nextCompletion === completion && nextReply === reply && nextVisit === visit) return target;

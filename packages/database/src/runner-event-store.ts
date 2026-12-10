@@ -188,6 +188,7 @@ async function publishRunnerMessage(
     admittedSeed: false,
     seedInRun: false,
     assigned: false,
+    direct: row.addressedToUserId !== null,
   });
   if (published !== row.published)
     await tx.updateTable("messages").set({ published }).where("id", "=", row.id).execute();

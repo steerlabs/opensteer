@@ -263,8 +263,9 @@ export async function refreshRequestAttention(
 }
 
 export const unreadTaskSql = sql<boolean>`(select ${sidebarTaskSql("t")} and status<>'archived'
-    and removed_at is null and latest_run_completed_at is not null
-    and (last_visited_at is null or latest_run_completed_at>last_visited_at)
+    and removed_at is null
+    and greatest(latest_run_completed_at, latest_direct_message_at) is not null
+    and (last_visited_at is null or greatest(latest_run_completed_at, latest_direct_message_at)>last_visited_at)
   from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
   where t.id=threads.id)`;
 

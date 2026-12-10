@@ -25,6 +25,7 @@ const describe = (content: Parameters<typeof describeTranscriptMessage>[0]["cont
     admittedSeed: false,
     seedInRun: false,
     assigned: false,
+    direct: false,
   });
 
 test("a message card carries its attachments, pages and places in order, bounded per kind and in bytes", () => {
@@ -99,6 +100,7 @@ test("a claimed non-report input is visible immediately in the transcript before
     admittedSeed: false,
     seedInRun: false,
     assigned: false,
+    direct: false,
   };
   expect(describeTranscriptMessage({ ...base, policy: "queue", state: "pending" })).toMatchObject({
     published: false,

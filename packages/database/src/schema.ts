@@ -776,6 +776,7 @@ export interface ThreadTable {
   /** Unresolved unproven-stop Run whose boot containment has not yet been confirmed. */
   unconfirmedStopRunId: Generated<RunId | null>;
   latestRunCompletedAt: Generated<Date | null>;
+  latestDirectMessageAt: Generated<Date | null>;
   latestPlace: Generated<PlaceView | null>;
   removedAt: Generated<Date | null>;
   inputQueuePaused: Generated<boolean>;

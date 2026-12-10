@@ -97,7 +97,7 @@ export type NotificationTransition =
   | Extract<PersonalCommitReaction, { type: "requestChanged" | "runFinished" | "deviceConnected" }>
   | {
       readonly type: "replyPublished";
-      readonly runId: RunId;
+      readonly runId: RunId | null;
       readonly threadId: ThreadId;
       readonly messageId: MessageId;
       readonly addressedToUserId?: UserId;
@@ -276,7 +276,9 @@ export class NotificationStore {
         reason:
           subject.kind === "request"
             ? "Request is no longer waiting for the person"
-            : "Run is no longer the connected agent's to tell the person about",
+            : subject.kind === "message"
+              ? "Direct message is no longer the connected agent's to tell the person about"
+              : "Run is no longer the connected agent's to tell the person about",
       };
     });
   }
@@ -479,6 +481,70 @@ async function requestCandidates(
   }));
 }
 
+/** An automation direct message (`send_to_person` without a Run) alerts its anchor task's owner. */
+async function programDirectMessageCandidates(
+  transaction: Transaction<DatabaseSchema>,
+  threadId: ThreadId,
+  messageId: MessageId,
+  addressed: UserId,
+): Promise<readonly NotificationCandidate[]> {
+  const thread = await transaction
+    .selectFrom("threads")
+    .innerJoin("users", "users.id", "threads.createdBy")
+    .select(["threads.revision", "threads.originConnectionId"])
+    .where("threads.id", "=", threadId)
+    .where("threads.createdBy", "=", addressed)
+    .where("threads.purpose", "<>", "background-job")
+    .where("threads.removedAt", "is", null)
+    .where("threads.status", "<>", "archived")
+    .where("users.disabledAt", "is", null)
+    .executeTakeFirst();
+  if (!thread) return [];
+  const message = await transaction
+    .selectFrom("messages")
+    .leftJoin("threadVisits", (join) =>
+      join
+        .onRef("threadVisits.threadId", "=", "messages.threadId")
+        .on("threadVisits.userId", "=", addressed),
+    )
+    .select([
+      "messages.content",
+      "messages.createdAt",
+      "threadVisits.lastVisitedAt as lastVisitedAt",
+    ])
+    .select(messageLineageConnection().as("lineageConnectionId"))
+    .where("messages.id", "=", messageId)
+    .where("messages.threadId", "=", threadId)
+    .where("messages.published", "=", true)
+    .where("messages.addressedToUserId", "=", addressed)
+    .where("messages.runId", "is", null)
+    .executeTakeFirst();
+  if (!message) return [];
+  if (message.lastVisitedAt !== null && message.lastVisitedAt >= message.createdAt) {
+    return [];
+  }
+  const content = ContentPartSchema.array().safeParse(message.content);
+  if (!content.success) return [];
+  const body = replyBody(content.data);
+  if (!body) return [];
+  const title = await threadTitle(transaction, threadId);
+  if (!title) return [];
+  return [
+    {
+      body,
+      connectionId: message.lineageConnectionId ?? thread.originConnectionId,
+      kind: "reply-published",
+      occurredAt: message.createdAt.toISOString(),
+      sequence: thread.revision,
+      messageId,
+      requestId: null,
+      runId: null,
+      title,
+      userId: addressed,
+    },
+  ];
+}
+
 /** A reply alerts only the person the Run answers directly. */
 async function replyCandidates(
   transaction: Transaction<DatabaseSchema>,
@@ -486,9 +552,14 @@ async function replyCandidates(
   replyMessageId: MessageId,
   addressed?: UserId,
 ): Promise<readonly NotificationCandidate[]> {
+  if (change.runId === null) {
+    return addressed !== undefined
+      ? programDirectMessageCandidates(transaction, change.threadId, replyMessageId, addressed)
+      : [];
+  }
   const recipient = await personAnswered(transaction, change, addressed);
-  // Work the Home started on its own finishes quietly: it alerts when it asks or fails.
-  if (!recipient || recipient.homeStarted) return [];
+  // Work the Home started on its own finishes quietly unless it explicitly addressed the person.
+  if (!recipient || (recipient.homeStarted && addressed === undefined)) return [];
   const reply = await transaction
     .selectFrom("messages")
     .leftJoin("threadVisits", (join) =>
@@ -747,6 +818,26 @@ function requestLineageConnection() {
       where lineage_thread.id = requests.originating_thread_id))`;
 }
 
+/**
+ * The connection an automation direct message belongs to: its trigger occurrence's or Watch
+ * activation's connection (or its automation's origin). Callers fall back to the anchor task's
+ * origin when null. `messages` is unaliased.
+ */
+function messageLineageConnection() {
+  return sql<string | null>`coalesce(
+    (select coalesce(lineage_occurrence.connection_id, lineage_trigger.origin_connection_id)
+      from trigger_occurrences lineage_occurrence
+      join triggers lineage_trigger on lineage_trigger.id = lineage_occurrence.trigger_id
+      where lineage_occurrence.id = messages.author->>'occurrenceId'),
+    (select coalesce(lineage_watch.connection_id, lineage_trigger.origin_connection_id)
+      from trigger_watch_activations lineage_watch
+      join triggers lineage_trigger on lineage_trigger.id = lineage_watch.trigger_id
+      where lineage_watch.id = messages.author->>'activationId'),
+    (select lineage_trigger.origin_connection_id
+      from triggers lineage_trigger
+      where lineage_trigger.id = messages.author->>'triggerId'))`;
+}
+
 /** The connection row held for a hand-off, when it is live: and its narrowed floor, if any. */
 async function connectionFloor(
   tx: Kysely<DatabaseSchema>,
@@ -763,23 +854,39 @@ async function connectionFloor(
     : null;
 }
 
-/** What a connection's alert speaks for: its Request, or (a reply, a failure) its Run. */
+/** What a connection's alert speaks for: its Request, its Run, or an automation direct message. */
 type PublicationSubject =
   | { readonly kind: "request"; readonly id: RequestId }
-  | { readonly kind: "run"; readonly id: RunId };
+  | { readonly kind: "run"; readonly id: RunId }
+  | { readonly kind: "message"; readonly id: MessageId };
 
 function publicationSubject(entry: NotificationPublication): PublicationSubject | null {
   if (entry.kind === "request-opened")
     return entry.requestId ? { kind: "request", id: entry.requestId } : null;
-  return entry.runId ? { kind: "run", id: entry.runId } : null;
+  if (entry.runId) return { kind: "run", id: entry.runId };
+  if (entry.kind === "reply-published" && entry.messageId)
+    return { kind: "message", id: entry.messageId };
+  return null;
 }
 
 /**
- * The alert is still the live connection's to send: its Request still pending (below), or its
- * Run not admitted under a grant below a narrowed grant's floor.
+ * The alert is still the live connection's to send: its Request still pending (below), its
+ * Run not admitted under a grant below a narrowed grant's floor, or its direct message still
+ * on a live Thread.
  */
 function stillTheConnections(subject: PublicationSubject, minimumGrantRevision: number | null) {
   if (subject.kind === "request") return stillTheConnectionsToAsk(subject.id, minimumGrantRevision);
+  if (subject.kind === "message")
+    return sql<boolean>`exists (
+      select 1 from messages m
+      join threads t on t.id = m.thread_id
+      left join trigger_occurrences o on o.id = m.author->>'occurrenceId'
+      left join trigger_watch_activations w on w.id = m.author->>'activationId'
+      where m.id = ${subject.id} and m.published and t.removed_at is null and t.status <> 'archived'
+        and not coalesce(
+          coalesce(o.admitted_grant_revision, w.admitted_grant_revision)
+            < ${minimumGrantRevision}::integer,
+          false))`;
   return sql<boolean>`exists (
     select 1 from runs r where r.id = ${subject.id}
       and not coalesce(r.admitted_grant_revision < ${minimumGrantRevision}::integer, false))`;

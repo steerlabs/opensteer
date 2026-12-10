@@ -369,6 +369,7 @@ export async function readThreadInputQueue(
       admittedSeed: false,
       seedInRun: false,
       assigned: false,
+      direct: false,
     }).view;
     const view = {
       message: {

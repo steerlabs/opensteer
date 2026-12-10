@@ -467,6 +467,7 @@ export const ThreadSchema = z.object({
   updatedAt: IsoDateTimeSchema,
   lastVisitedAt: IsoDateTimeSchema.nullable().default(null),
   latestRunCompletedAt: IsoDateTimeSchema.nullable().default(null),
+  latestDirectMessageAt: IsoDateTimeSchema.nullable().optional(),
 });
 export const ThreadViewSchema = z.object({
   ...ThreadSchema.shape,

@@ -81,6 +81,9 @@ export function mockScopedTask(
     lastReplyPreview: lastReplyPreview?.slice(0, 500) ?? null,
     failurePreview: failurePreview?.slice(0, 500) ?? null,
     latestRunCompletedAt: thread.latestRunCompletedAt,
+    ...(thread.latestDirectMessageAt
+      ? { latestDirectMessageAt: thread.latestDirectMessageAt }
+      : {}),
     environmentId: thread.environmentId,
     harnessInstanceId: thread.harnessInstanceId,
     ...(summary?.agentSessionId ? { agentSessionId: summary.agentSessionId } : {}),
@@ -237,6 +240,7 @@ function mockScopedItem(
         kind: entry.kind,
         messageId: MessageIdSchema.parse(entry.id),
         messageKind: entry.messageKind,
+        ...(entry.direct ? { direct: true as const } : {}),
         author: entry.author,
         ...Object.fromEntries(Object.entries(refs).filter(([, list]) => list.length)),
         ...(fitsInline ? { text: entry.body } : {}),

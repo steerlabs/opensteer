@@ -72,6 +72,7 @@ export function taskView(
     ...(task.failureCode ? { failureCode: task.failureCode } : { failureCode: null }),
     failurePreview: task.failurePreview,
     latestRunCompletedAt: task.latestRunCompletedAt?.toISOString() ?? null,
+    latestDirectMessageAt: task.latestDirectMessageAt?.toISOString() ?? null,
     environmentId: task.environmentId,
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,

@@ -2318,6 +2318,9 @@ export class HttpHostClient {
               doneAt: row.doneAt,
               doneReason: row.doneReason,
               latestRunCompletedAt: row.latestRunCompletedAt,
+              ...(row.latestDirectMessageAt === undefined
+                ? {}
+                : { latestDirectMessageAt: row.latestDirectMessageAt }),
               inputQueuePaused: row.inputQueuePaused ?? held.inputQueuePaused,
               runQueued: row.runQueued,
               runStartHoldReason: row.runStartHoldReason ?? null,
@@ -6143,6 +6146,9 @@ function compactThread(
     doneAt: row.doneAt,
     doneReason: row.doneReason,
     latestRunCompletedAt: row.latestRunCompletedAt,
+    ...(row.latestDirectMessageAt === undefined
+      ? {}
+      : { latestDirectMessageAt: row.latestDirectMessageAt }),
     lastVisitedAt: null,
     status: row.status,
     work: row.work ?? idleTaskWork,
@@ -6194,6 +6200,9 @@ function toThreadSummary(
     providerSessionId: thread.providerSessionId,
     lastVisitedAt: thread.lastVisitedAt,
     latestRunCompletedAt: thread.latestRunCompletedAt,
+    ...(thread.latestDirectMessageAt === undefined
+      ? {}
+      : { latestDirectMessageAt: thread.latestDirectMessageAt }),
     askedAt: thread.askedAt ?? thread.createdAt,
     createdAt: thread.createdAt,
     environmentId: thread.environmentId,

@@ -148,6 +148,8 @@ export const TranscriptItemSchema = z.discriminatedUnion("kind", [
     messageId: MessageIdSchema,
     clientSendKey: clientSendKey.optional(),
     messageKind: z.enum(["assistant", "input", "continuation"]).optional(),
+    /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
+    direct: z.boolean().optional(),
     author: MessageAuthorViewSchema.optional(),
     edit: MessageEditViewSchema.optional(),
     delivery: z

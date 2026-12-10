@@ -3945,6 +3945,7 @@ function mockThread(thread: ThreadSummary): Thread {
     returnHint: thread.returnHint ?? null,
     lastVisitedAt: thread.lastVisitedAt,
     latestRunCompletedAt: thread.latestRunCompletedAt,
+    latestDirectMessageAt: thread.latestDirectMessageAt ?? null,
     providerSessionId: thread.providerSessionId,
     doneAt: thread.doneAt,
     doneReason: thread.doneReason,

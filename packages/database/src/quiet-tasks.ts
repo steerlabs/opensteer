@@ -30,7 +30,10 @@ function quietTask(now: Date): RawBuilder<boolean> {
         and (child_thread_id = thread.id or parent_thread_id = thread.id))
     and not exists (
       select 1 from requests where originating_thread_id = thread.id and status = 'pending')
-    and not ${threadUnreadPredicate(latestRunCompletion(sql`thread.id`), sql`visit.last_visited_at`)}`;
+    and not ${threadUnreadPredicate(
+      sql<Date | null>`greatest(${latestRunCompletion(sql`thread.id`)}, thread.latest_direct_message_at)`,
+      sql`visit.last_visited_at`,
+    )}`;
 }
 const quietTaskSource = sql`threads thread
   join personal_settings settings on settings.owner_id = thread.created_by
