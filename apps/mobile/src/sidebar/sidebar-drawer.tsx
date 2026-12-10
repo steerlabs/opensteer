@@ -24,7 +24,16 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
-import { blend, drawerTravel, overpull, release, reveal, sink, stretch } from "./sidebar-motion.js";
+import {
+  blend,
+  drawerTravel,
+  overpull,
+  overpullFrom,
+  release,
+  reveal,
+  sink,
+  stretch,
+} from "./sidebar-motion.js";
 
 /**
  * Where the drawer is: at rest (`idle`, open or closed as `willShow` says), following a finger
@@ -178,7 +187,9 @@ export function SidebarDrawer(props: {
     onActivate: (event) => {
       "worklet";
       cancelAnimation(offset);
-      origin.value = offset.value;
+      // Caught past open, the finger takes hold of the pull that put it there, so it stays put.
+      origin.value =
+        offset.value > travel ? travel + overpullFrom(offset.value - travel) : offset.value;
       // The drawer starts from where it is, not from where the finger was before it moved.
       lead.value = event.translationX;
       scheduleOnRN(report, "dragging", target.value === 1);

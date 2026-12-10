@@ -259,6 +259,21 @@ describe("the sidebar drawer under a finger", () => {
     expect(listAt()).toBeLessThan(48);
   });
 
+  it("stays where it is caught while springing back from past open", () => {
+    mount();
+    pull(reach + 60, 0);
+    const over = listAt();
+    expect(over).toBeGreaterThan(0);
+    // Caught on its way back: taking hold moves nothing, and the finger carries on from there.
+    act(() => harness.pan!.onActivate({ translationX: 10 }));
+    act(() => harness.pan!.onUpdate({ translationX: 10 }));
+    expect(listAt()).toBeCloseTo(over);
+    act(() => harness.pan!.onUpdate({ translationX: -20 }));
+    expect(listAt()).toBeLessThan(over);
+    act(() => harness.pan!.onUpdate({ translationX: 10 + 20 }));
+    expect(listAt()).toBeGreaterThan(over);
+  });
+
   it("goes back when a slow pull lets go short of half way, and on when past it", () => {
     const back = mount();
     pull(120, 0);

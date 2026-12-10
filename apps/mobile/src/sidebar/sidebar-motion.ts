@@ -49,6 +49,17 @@ export function overpull(distance: number): number {
 const overpullReach = 48;
 
 /**
+ * The pull past open that `overpull` gives as `shown`: where a finger catching a drawer still
+ * springing back from past open takes hold, so the list stays exactly where it was caught.
+ */
+export function overpullFrom(shown: number): number {
+  "worklet";
+  if (shown <= 0) return 0;
+  const held = Math.min(shown, overpullReach - 0.5);
+  return ((overpullReach / 0.55) * held) / (overpullReach - held);
+}
+
+/**
  * Where a release sends the drawer. The release's speed carries it on for `projection` seconds,
  * as a thrown thing slows, and where that lands past half way opens it; a throw faster than
  * `flick` goes the way it was thrown from wherever it is. A slow pull let go short of half way
