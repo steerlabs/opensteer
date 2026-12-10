@@ -93,7 +93,7 @@ it("offers stage, progress, install, and settings actions through the unified up
   const callsBeforeDownloadingClick = bridge.update.mock.calls.length;
   await act(async () => button().click());
   expect(bridge.update).toHaveBeenCalledTimes(callsBeforeDownloadingClick);
-  expect(container.textContent).not.toContain("Update downloaded");
+  expect(document.body.textContent).not.toContain("Update downloaded");
 
   // Settings or a collapsed sidebar hides the button while the download finishes.
   await render(false);
@@ -101,7 +101,8 @@ it("offers stage, progress, install, and settings actions through the unified up
   await render(true);
   expect(button().getAttribute("aria-label")).toBe("Restart to update 0.1.397");
   expect(settingsAction().textContent).toBe("Restart to update");
-  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+  // A toast, drawn after the app at the end of the document.
+  expect(document.querySelector('[role="status"]')?.textContent).toBe(
     "Update downloaded. Restart to install it.",
   );
   // Restarting asks first, plainly; Cancel leaves everything as it was.

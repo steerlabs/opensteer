@@ -28,6 +28,7 @@
     "test:sidebar-search": "tsx scripts/sidebar-search-journey.ts",
     "test:omnibox": "tsx scripts/omnibox-journey.ts",
     "test:pane-seams": "tsx scripts/pane-seams-journey.ts",
+    "test:window-drag": "tsx scripts/window-drag-journey.ts",
     "test:tab-profile-filter": "tsx scripts/tab-profile-filter-journey.ts",
     "test:tab-activation": "tsx scripts/tab-activation-journey.ts",
     "test:tab-reopen": "tsx scripts/tab-reopen-journey.ts",

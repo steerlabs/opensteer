@@ -1,5 +1,6 @@
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
-import { useEffect, useRef, type ReactNode } from "react";
+import { WindowLayer } from "./window-layer.js";
+import { createContext, use, useEffect, useRef, type ReactNode } from "react";
 import { Icon } from "./icon.js";
 import { fromLivePage } from "../ui-utils.js";
 import { useReadFailed } from "./read-gate.js";
@@ -38,24 +39,37 @@ interface DialogProps {
   large?: boolean;
 }
 
+/** Whether a dialog is open around this one, which then opens in it. */
+const InDialog = createContext(false);
+
 /**
  * The shared modal: scrim, Escape/scrim close, focus trap, and focus
  * restoration to the opener. Every overlay in the product uses this shell so
  * behavior is consistent.
+ *
+ * A dialog is drawn over the whole window, after the app (window-layer.tsx). One opened from
+ * another dialog is drawn inside that one instead: it is over the window already, and it is
+ * that dialog's, in its look (Settings dresses what opens from it) and its keyboard.
  */
 export function Dialog({ holdsSecret = false, ...props }: DialogProps) {
   // Inside a page whose last read failed nothing acts: a dialog closes without acting, unless it
   // holds a secret shown once, which a failed refresh behind it must not destroy.
   const failed = useReadFailed() && !holdsSecret;
+  const nested = use(InDialog);
   const close = useRef(props.onClose);
   close.current = props.onClose;
   useEffect(() => {
     if (failed) close.current();
   }, [failed]);
   if (failed) return null;
+  const content = (
+    <InDialog value>
+      <DialogContent {...props} />
+    </InDialog>
+  );
   return (
     <NativeBrowserOverlay>
-      <DialogContent {...props} />
+      {nested ? content : <WindowLayer>{content}</WindowLayer>}
     </NativeBrowserOverlay>
   );
 }

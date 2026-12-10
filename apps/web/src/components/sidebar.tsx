@@ -71,8 +71,8 @@ import { voiceRowKey } from "./voice-cursor.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
-import { createPortal } from "react-dom";
 import { useToast } from "./toast.js";
+import { WindowLayer } from "./window-layer.js";
 import { setAsideStagedFiles } from "./attachments/use-staged-attachments.js";
 import {
   cleanTaskStartJournals,
@@ -1601,14 +1601,13 @@ function RowTip({ root }: { readonly root: { readonly current: HTMLElement | nul
       node.removeEventListener("scroll", hide, true);
     };
   }, [root]);
-  return tip && !native
-    ? createPortal(
-        <div aria-hidden className="row-tip" style={{ left: tip.left, top: tip.top }}>
-          {tip.text}
-        </div>,
-        document.body,
-      )
-    : null;
+  return tip && !native ? (
+    <WindowLayer>
+      <div aria-hidden className="row-tip" style={{ left: tip.left, top: tip.top }}>
+        {tip.text}
+      </div>
+    </WindowLayer>
+  ) : null;
 }
 
 /** The row of the place in the middle now, the start page's (New tab, lit) included. */

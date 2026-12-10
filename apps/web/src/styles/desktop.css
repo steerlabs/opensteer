@@ -30,36 +30,187 @@ html.electron-shell.window-controls-overlay {
   );
 }
 
-html.electron-shell .sidebar__header,
-html.electron-shell .topbar,
-html.electron-shell .conv-header,
-html.electron-shell .workspace__middle,
-html.electron-shell .place .surface-row {
+/* ---- Moving the window ----
+   A frameless window moves by the boxes the page marks `app-region: drag`,
+   and Chromium resolves them in its own order, not the page's. Each box with
+   a region adds (drag) or cuts (no-drag) its whole border box, unclipped by
+   any scroller, in document order: the last box over a point wins, however
+   the page is stacked. The property inherits into every descendant and
+   pseudo-element. A container that drags therefore lends its region to
+   everything drawn inside it, invisible layers included, and a layer drawn
+   earlier in the document than a titlebar loses its clicks to that titlebar.
+   Yet it does not inherit reliably: Chromium can style a box from a cache
+   that missed its parent's region, so no box is left to inherit one.
+
+   So only what says so moves the window, and only titlebars say so:
+
+   - Nothing in the app has a region unless it declares one. A reset uses
+     `initial`, never `none`: Chromium reads any declared value but `drag` as
+     no-drag.
+   - The bars along the window's top edge drag, and every control in them is
+     a hole. A screen or scrim with no bar of its own keeps a band where the
+     titlebar would be.
+   - Layers over the window (dialogs, menus, toasts, the theater) are drawn
+     after the app (window-layer.tsx), and everything in them is a hole, so a
+     press on an open layer never moves the window.
+   - A layer drawn inside a pane (a page's menu, an autofill list, a password
+     bubble) is a hole wherever it lies, by its role.
+
+   window-regions.test.ts holds the stylesheets and layers to this;
+   window-drag-journey.ts resolves the live app's regions as Chromium does,
+   and checks them against Electron where it can. */
+:where(#root *),
+:where(#root *)::before,
+:where(#root *)::after {
+  app-region: initial;
+}
+
+/* Inert content, such as a page under an open drawer or sign-in, is not there
+   for the pointer. None of it is a region, whatever it declares, so its
+   titlebars stand down and its holes never cut what lies over it. */
+:where([inert], [inert] *),
+:where([inert], [inert] *)::before,
+:where([inert], [inert] *)::after {
+  app-region: initial !important;
+}
+
+/* The window's titlebars. */
+html.electron-shell
+  #root
+  :is(.sidebar__header, .topbar, .conv-header, .tab-strip, .place .surface-row) {
   app-region: drag;
   user-select: none;
 }
 
-/* The card is the page's, not the window's: only its row and the gutter
-   around it move the window. */
-html.electron-shell .place {
+/* Every control in a titlebar is a hole in it. A browser's tabs are one hole
+   that holds still while they scroll inside it, since a scroll can leave the
+   native region out of step with holes that move (electron/electron#52063);
+   the gaps between tabs take the wheel too. */
+html.electron-shell
+  #root
+  :is(.sidebar__header, .topbar, .conv-header, .tab-strip, .place .surface-row)
+  :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    label,
+    summary,
+    form,
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="switch"],
+    [role="checkbox"],
+    [tabindex]:not([tabindex="-1"]),
+    [contenteditable]:not([contenteditable="false"])
+  ):not(.tab-strip__tabs *),
+html.electron-shell #root .tab-strip__tabs {
   app-region: no-drag;
 }
 
-/* A seam lies over that gutter and sizes its pane; it does not move the window. */
-html.electron-shell .seam {
+/* A seam sizes the panes either side of it, through any bar it crosses: it
+   and its grip, which reaches a little into the pane it sizes, are a hole.
+   Each follows the panes it sits between in the document, so it comes after
+   their bars (shell.css, workspace.css). */
+html.electron-shell #root .seam,
+html.electron-shell #root .seam::before {
   app-region: no-drag;
 }
 
-/* Controls are holes in their own header's native drag region. There is no
-   separate hit target above the header or the routed page. A browser's tabs
-   are one hole that holds still while they scroll inside it, since a scroll
-   can leave the native region out of step with holes that move
-   (electron/electron#52063); the gaps between tabs take the wheel too. */
-html.electron-shell .sidebar__header :is(a, button, input, select, textarea),
-html.electron-shell .topbar :is(a, button, input, select, textarea),
-html.electron-shell .conv-header :is(a, button, input, select, textarea),
-html.electron-shell .place .surface-row :is(a, button, input, select, textarea, form) {
+/* A panel window (Full access, Computer use, an app's setup) has no titlebar:
+   its card moves it (below), and every control on the card is a hole. */
+:is(.full-access-panel, .cu-panel, .cas-panel)
+  :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    label,
+    summary,
+    [role="button"],
+    [role="link"],
+    [role="checkbox"],
+    [role="switch"],
+    [tabindex]:not([tabindex="-1"])
+  ) {
   app-region: no-drag;
+}
+
+/* A layer drawn inside the app is a hole wherever it lies: a dialog, menu or
+   list in a pane, and the open drawer, whose own titlebar still drags. One
+   drawn over the window is a window layer instead (below). */
+html.electron-shell
+  #root
+  :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .sidebar--open) {
+  app-region: no-drag;
+}
+
+/* Layers over the window: everything outside the app, and all of each, every
+   box declaring it for itself. */
+html.electron-shell body > :where(:not(#root)),
+html.electron-shell body > :where(:not(#root)) *,
+html.electron-shell body > :where(:not(#root)) *::before,
+html.electron-shell body > :where(:not(#root)) *::after {
+  app-region: no-drag;
+}
+
+/* A layer the pointer passes through is no region, so it never cuts the
+   titlebar it lies over; only what in it takes the pointer is a hole. */
+html.electron-shell :is(.toast-layer, .row-tip, .piece-peek),
+html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *,
+html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *::before,
+html.electron-shell :is(.toast-layer, .row-tip, .piece-peek) *::after {
+  app-region: initial;
+}
+
+html.electron-shell .toast {
+  app-region: no-drag;
+}
+
+/* A screen with no bar of its own, and a scrim over the window, keep a band
+   where the titlebar would be: the window still moves by its top edge, as it
+   does under a sheet. A scrim's band is the window's, the rest of it its
+   layer's; what the layer draws over the band (a card, a drawer) cuts it. */
+html.electron-shell :is(.onboarding, .splash, .setup-frame):not(.app-shell *)::before,
+html.electron-shell
+  :is(.dialog-scrim, .shelf-preview__scrim, .watch-theater, .sidebar-scrim)::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--desktop-titlebar-height);
+  app-region: drag;
+  pointer-events: none;
+}
+
+html.electron-shell :is(.dialog-scrim, .shelf-preview__scrim) {
+  app-region: initial;
+}
+
+/* Such a screen's card is its own, a hole wherever it meets the band. */
+html.electron-shell
+  #root
+  :is(.onboarding__card, .splash__inner, .setup-frame__column, .setup-frame__foot) {
+  app-region: no-drag;
+}
+
+/* Settings fills a narrow window and keeps the titlebar's height clear at its
+   top (settings.css): there the band is the window's again. A dialog opened
+   from Settings is drawn inside it (dialog.tsx), where this band, last of all
+   in Settings, would lie over that dialog: while one is open its own scrim
+   keeps the band instead. */
+@media (max-width: 900px) {
+  html.electron-shell .dialog--large:not(:has(.dialog-layer))::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: var(--desktop-titlebar-height);
+    app-region: drag;
+    pointer-events: none;
+  }
 }
 
 html.electron-shell .sidebar__header {
@@ -121,20 +272,10 @@ html.electron-shell .conv-header {
 }
 
 /* A conversation that is the sheet starts one gutter below the window's top,
-   so its head is that much shorter and still ends on the titlebar's line; the
-   gutter above and beside it drags the window like the place's does. */
+   so its head is that much shorter and still ends on the titlebar's line. */
 @media (min-width: 701px) {
-  html.electron-shell .workspace--talk {
-    app-region: drag;
-  }
-
-  html.electron-shell .workspace--talk .workspace__conversation {
-    app-region: no-drag;
-  }
-
   html.electron-shell .workspace--talk .conv-header {
     --conv-header-height: calc(var(--desktop-titlebar-height) - var(--sheet-gutter));
-    app-region: drag;
   }
 }
 
@@ -164,24 +305,16 @@ html.electron-shell .place .surface-row {
   padding-left: calc(var(--space-10) + var(--desktop-pane-leading-inset));
 }
 
-/* The tab strip is the titlebar while the sidebar is put away: its gaps move
-   the window; the tabs are one hole that holds still while they scroll, and
-   every control is its own. It clears the window's own controls at both ends,
-   and the place's bar under it no longer has to: that bar is a page's toolbar
-   again, at a toolbar's height. */
+/* The tab strip is the titlebar while the sidebar is put away (above). It
+   clears the window's own controls at both ends, and the place's bar under it
+   no longer has to: that bar is a page's toolbar again, at a toolbar's
+   height. */
 html.electron-shell .tab-strip {
   padding-left: var(--desktop-pane-leading-inset);
-  app-region: drag;
-  user-select: none;
 }
 
 html.electron-shell .workspace--dock-closed .tab-strip {
   padding-right: var(--desktop-titlebar-trailing-inset);
-}
-
-html.electron-shell .tab-strip :is(button, a, input),
-html.electron-shell .tab-strip__tabs {
-  app-region: no-drag;
 }
 
 html.electron-shell .workspace__middle:has(> .tab-strip) {
@@ -192,33 +325,6 @@ html.electron-shell .workspace__middle:has(> .tab-strip) .place .surface-row {
   min-height: var(--place-row-height);
   padding-left: var(--space-10);
   padding-right: var(--space-8);
-}
-
-/* The pre-shell card is one vocabulary shared with the browser; see
-   onboarding.css. The packaged window only adds what a frameless window needs:
-   everything outside the card drags the window, the card itself does not. */
-html.electron-shell .onboarding,
-html.electron-shell .splash {
-  app-region: drag;
-  user-select: none;
-}
-
-html.electron-shell .onboarding__card,
-html.electron-shell .splash__inner {
-  app-region: no-drag;
-  user-select: text;
-}
-
-/* Setup's empty margins move the window; its content and footer do not. */
-html.electron-shell .setup-frame__body {
-  app-region: drag;
-  user-select: none;
-}
-
-html.electron-shell .setup-frame__column,
-html.electron-shell .setup-frame__foot {
-  app-region: no-drag;
-  user-select: text;
 }
 
 /* Three ways to add a place, each a framed row that opens its own form in

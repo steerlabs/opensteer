@@ -34,6 +34,22 @@
   min-height: 0;
 }
 
+/* The dock's seam follows the conversation in the document, so that in the
+   desktop window it comes after the conversation's titlebar, which its grip
+   reaches into, and stays a hole in it (desktop.css); it is laid out between
+   the place and the conversation. */
+.workspace > .seam {
+  order: 1;
+}
+
+.workspace__conversation {
+  order: 2;
+}
+
+.workspace__beside {
+  order: 3;
+}
+
 .workspace__middle[hidden] {
   display: none;
 }

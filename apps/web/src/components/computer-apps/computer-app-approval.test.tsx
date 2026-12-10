@@ -49,12 +49,13 @@ it("loads owner details only on review and clears them when the signed-in sessio
     await act(async () => root.render(<Review />));
     expect(rpc).not.toHaveBeenCalled();
     await act(async () => container.querySelector("button")?.click());
-    expect(container.textContent).toContain("Owner-only setup details");
+    // The review is a dialog, drawn after the app at the end of the document.
+    expect(document.body.textContent).toContain("Owner-only setup details");
     await act(async () => {
       owner = "another-owner";
       notify();
     });
-    expect(container.textContent).not.toContain("Owner-only setup details");
+    expect(document.body.textContent).not.toContain("Owner-only setup details");
     expect(host.dispatch).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());

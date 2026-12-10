@@ -53,7 +53,7 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
         "div.settings-navigation__group:nth-of-type(2) .settings-navigation__link",
       ),
     ].map((link) => link.getAttribute("href"));
-    expect(links.slice(0, 2)).toEqual(["/settings/ai", "/settings/sign-ins"]);
+    expect(links).toEqual(["/settings/ai", "/settings/plugins", "/settings/sign-ins"]);
     expect(page.querySelector("h2.settings-group__title")?.textContent).toBe("Passwords");
   });
 
@@ -192,6 +192,8 @@ describe("Settings → Passwords on the Mac that keeps them", () => {
       bridge: fakeBridge(available("ready", { development: true })).bridge,
     });
     expect(text(page)).toContain("Development build: use test passwords only.");
+    // One Settings at a time: the page is the whole document.
+    for (const root of roots.splice(0)) act(() => root.unmount());
     const release = await mount({ bridge: fakeBridge(available("ready")).bridge });
     expect(text(release)).not.toContain("Development build");
   });
@@ -286,7 +288,8 @@ async function mount(input: {
   hostClient.subscribe(render);
   await act(async () => render());
   await act(async () => undefined);
-  return container;
+  // Settings is a dialog, drawn after the app at the end of the document: the page is the body.
+  return document.body;
 }
 
 function page(

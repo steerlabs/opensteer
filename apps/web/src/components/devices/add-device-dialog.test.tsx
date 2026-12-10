@@ -36,25 +36,27 @@ it("offers only Mac and Phone at top level, with no Advanced section, and nests 
   await act(async () => {
     root!.render(<AddDeviceDialog homeName="Studio Mac" onClose={() => undefined} />);
   });
+  // The dialog is drawn after the app, at the end of the document, not in its container.
+  const page = document.body;
   const topLevel = [
-    ...container.querySelectorAll(
+    ...page.querySelectorAll(
       ".dialog__body > .add-device__choices > .option-row .option-row__title",
     ),
   ].map((element) => element.textContent);
   expect(topLevel).toEqual(["Mac", "Phone"]);
-  expect(container.querySelector("details.add-device__advanced")).toBeNull();
-  expect(container.textContent).not.toContain("Advanced");
-  expect(container.textContent).not.toContain("Connect another way");
-  expect(container.textContent).not.toContain("A Linux computer for agents");
-  expect(container.textContent).not.toContain("Chrome");
-  expect(container.textContent).not.toContain("Agent Phone");
-  expect(container.textContent).not.toContain("Linux server");
+  expect(page.querySelector("details.add-device__advanced")).toBeNull();
+  expect(page.textContent).not.toContain("Advanced");
+  expect(page.textContent).not.toContain("Connect another way");
+  expect(page.textContent).not.toContain("A Linux computer for agents");
+  expect(page.textContent).not.toContain("Chrome");
+  expect(page.textContent).not.toContain("Agent Phone");
+  expect(page.textContent).not.toContain("Linux server");
 
   await click("Phone");
-  expect(container.textContent).toContain(
+  expect(page.textContent).toContain(
     "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
   );
-  const phoneAdvanced = container.querySelector("details.add-device__advanced");
+  const phoneAdvanced = page.querySelector("details.add-device__advanced");
   const phoneAdvancedTitles = [
     ...(phoneAdvanced?.querySelectorAll(".option-row__title") ?? []),
   ].map((element) => element.textContent);
@@ -67,13 +69,13 @@ it("offers only Mac and Phone at top level, with no Advanced section, and nests 
   // Back from iPhone screen control returns to Phone.
   await click("Let agents control an iPhone’s screen");
   await click("Back");
-  expect(container.textContent).toContain(
+  expect(page.textContent).toContain(
     "Get the Opensteer app on the phone and sign in with the same Opensteer account.",
   );
   await click("Back");
   expect(
     [
-      ...container.querySelectorAll(
+      ...page.querySelectorAll(
         ".dialog__body > .add-device__choices > .option-row .option-row__title",
       ),
     ].map((element) => element.textContent),
@@ -101,7 +103,8 @@ async function openAddMac(
     root!.render(<AddDeviceDialog homeName="Home" onClose={() => undefined} />);
   });
   await click("Mac");
-  return container;
+  // The dialog is drawn after the app, at the end of the document, not in its container.
+  return document.body;
 }
 
 it("gives the way to the Mac app from the Opensteer account, opening in a new tab, with a link to copy", async () => {

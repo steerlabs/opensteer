@@ -48,7 +48,8 @@ describe("ThreadFullDiskAccessAction", () => {
 
     await click(button(here.container, "Review macOS permission"));
     expect(requestFullDiskAccess).not.toHaveBeenCalled();
-    await click(button(here.container, "Open System Settings"));
+    // The review is a dialog, drawn after the app at the end of the document.
+    await click(button(document.body, "Open System Settings"));
     expect(requestFullDiskAccess).toHaveBeenCalledOnce();
   });
 
@@ -69,7 +70,8 @@ describe("ThreadFullDiskAccessAction", () => {
     expect(buttonTexts(here.container)).toEqual(["Not now", "Review macOS permission"]);
     await click(button(here.container, "Review macOS permission"));
     expect(requestFullDiskAccess).not.toHaveBeenCalled();
-    await click(button(here.container, "Open System Settings"));
+    // The review is a dialog, drawn after the app at the end of the document.
+    await click(button(document.body, "Open System Settings"));
     expect(requestFullDiskAccess).toHaveBeenCalledOnce();
   });
 

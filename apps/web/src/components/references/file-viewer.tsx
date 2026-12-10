@@ -21,6 +21,7 @@ import { saveFile } from "../file-actions.js";
 import { openImageRead, useImageActions, type ImageActions } from "../image-actions.js";
 import { Icon } from "../icon.js";
 import { NativeBrowserOverlay } from "../native-browser-overlays.js";
+import { WindowLayer } from "../window-layer.js";
 import { referenceGlyphs } from "./reference-glyphs.js";
 import { Unavailable } from "./unavailable.js";
 
@@ -100,76 +101,78 @@ export function FileViewer({
   const image = useImageActions(imageRead);
   return (
     <NativeBrowserOverlay>
-      <div
-        className="file-viewer-layer"
-        onKeyDown={(event) => handleModalKeyDown(event, panel.current, onClose)}
-        role="presentation"
-      >
-        <button
-          aria-label="Close file"
-          className="dialog-scrim"
-          onClick={onClose}
-          tabIndex={-1}
-          type="button"
-        />
+      <WindowLayer>
         <div
-          aria-labelledby={titleId}
-          aria-modal="true"
-          className="file-viewer"
-          ref={panel}
-          role="dialog"
+          className="file-viewer-layer"
+          onKeyDown={(event) => handleModalKeyDown(event, panel.current, onClose)}
+          role="presentation"
         >
-          <header className="file-viewer__header">
-            <Icon name={referenceGlyphs[fileIcon(name)]} />
-            <div className="file-viewer__name">
-              <h2 className="file-viewer__title" id={titleId} title={name}>
-                {name}
-              </h2>
-              {parts.dir ? <FolderPath dir={parts.dir} /> : null}
-            </div>
-            {image.copy ? (
+          <button
+            aria-label="Close file"
+            className="dialog-scrim"
+            onClick={onClose}
+            tabIndex={-1}
+            type="button"
+          />
+          <div
+            aria-labelledby={titleId}
+            aria-modal="true"
+            className="file-viewer"
+            ref={panel}
+            role="dialog"
+          >
+            <header className="file-viewer__header">
+              <Icon name={referenceGlyphs[fileIcon(name)]} />
+              <div className="file-viewer__name">
+                <h2 className="file-viewer__title" id={titleId} title={name}>
+                  {name}
+                </h2>
+                {parts.dir ? <FolderPath dir={parts.dir} /> : null}
+              </div>
+              {image.copy ? (
+                <button
+                  aria-label="Copy image"
+                  className="icon-btn"
+                  onClick={image.copy}
+                  title="Copy image"
+                  type="button"
+                >
+                  <Icon name="copy" />
+                </button>
+              ) : null}
+              {shown ? (
+                <DownloadButton
+                  client={client}
+                  name={name}
+                  resource={shown.resource}
+                  threadId={threadId}
+                />
+              ) : null}
               <button
-                aria-label="Copy image"
+                aria-label="Close"
                 className="icon-btn"
-                onClick={image.copy}
-                title="Copy image"
+                onClick={onClose}
+                ref={close}
                 type="button"
               >
-                <Icon name="copy" />
+                <Icon name="close" />
               </button>
-            ) : null}
-            {shown ? (
-              <DownloadButton
+            </header>
+            <div className="file-viewer__body">
+              <FileBody
                 client={client}
+                imageTarget={image.target}
+                input={input}
                 name={name}
-                resource={shown.resource}
+                retry={retry}
+                state={state}
                 threadId={threadId}
               />
-            ) : null}
-            <button
-              aria-label="Close"
-              className="icon-btn"
-              onClick={onClose}
-              ref={close}
-              type="button"
-            >
-              <Icon name="close" />
-            </button>
-          </header>
-          <div className="file-viewer__body">
-            <FileBody
-              client={client}
-              imageTarget={image.target}
-              input={input}
-              name={name}
-              retry={retry}
-              state={state}
-              threadId={threadId}
-            />
+            </div>
           </div>
+          {image.menu}
         </div>
-        {image.menu}
-      </div>
+      </WindowLayer>
     </NativeBrowserOverlay>
   );
 }

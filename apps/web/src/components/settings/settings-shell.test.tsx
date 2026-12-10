@@ -66,7 +66,7 @@ describe("Settings over the workspace", () => {
     expect(html).not.toContain("topbar");
   });
 
-  it("lists every section in two groups, Devices among them, and keeps which Opensteer this is", () => {
+  it("lists every section in three groups, Devices among them, and keeps which Opensteer this is", () => {
     for (const placement of ["personal-remote", "self-hosted"] as const) {
       const settings = renderSettings(placementFixtures()[placement], "/settings/general");
       const links = [
@@ -74,16 +74,16 @@ describe("Settings over the workspace", () => {
       ];
       expect(links.map(([, href]) => href)).toEqual([
         "/settings/setup",
+        "/settings/general",
+        "/settings/account",
+        "/settings/ai",
+        "/settings/plugins",
+        "/settings/sign-ins",
         "/settings/external-agents",
         "/settings/messaging",
         "/settings/devices",
-        "/settings/plugins",
-        "/settings/ai",
-        "/settings/sign-ins",
-        "/settings/account",
-        "/settings/general",
       ]);
-      expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(2);
+      expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(3);
       expect(settings).not.toContain("For your agents");
       expect(settings).toContain("settings-navigation__connection-name");
 
