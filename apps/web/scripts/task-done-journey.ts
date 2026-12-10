@@ -39,10 +39,13 @@ async function openDone(page: Page) {
   if ((await doneList(page).count()) === 0) await doneLine(page).click();
   await doneList(page).waitFor();
 }
+/** A view's choice in the menu beside Tasks' name; its name carries how many it holds. */
+const viewChoice = (page: Page, name: string) =>
+  page.getByRole("menuitemradio", { name: new RegExp(`^${name}(?: \\d+)?$`, "u") });
 /** Chooses a view of Tasks from the choice beside its name. */
 async function showView(page: Page, name: string) {
   await page.getByRole("button", { name: /^Show tasks:/u }).click();
-  await page.getByRole("menuitemradio", { name, exact: true }).click();
+  await viewChoice(page, name).click();
 }
 async function backToTasks(page: Page) {
   if ((await doneList(page).count()) > 0) await showView(page, "Active");
@@ -292,7 +295,7 @@ try {
     // Back to Active by keyboard, then Space on the Done line opens Done again.
     await page.getByRole("button", { name: /^Show tasks:/u }).focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("menuitemradio", { name: "Active", exact: true }).focus();
+    await viewChoice(page, "Active").focus();
     await page.keyboard.press("Space");
     await tasksList(page).waitFor();
     expectThat(
