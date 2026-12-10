@@ -35,7 +35,7 @@ it("cancels a device's setup from Devices, so its token can never join", async (
   expect(document.querySelector('[role="switch"]')).toBeNull();
 
   await act(async () => button("Cancel setup")!.click());
-  const confirm = [...document.querySelectorAll(".dialog button")].find(
+  const confirm = [...document.querySelectorAll(".dialog:not(.dialog--large) button")].find(
     (entry) => entry.textContent?.trim() === "Cancel setup",
   ) as HTMLButtonElement;
   await act(async () => confirm.click());
@@ -54,7 +54,7 @@ it("disconnects an iPhone's screen control and keeps it, then removes only the i
   const macId = mockIphoneScreenDriverId;
   await mount(deviceRoute(phoneId));
   const confirm = async (label: string) => {
-    const action = [...document.querySelectorAll(".dialog button")].find(
+    const action = [...document.querySelectorAll(".dialog:not(.dialog--large) button")].find(
       (entry) => entry.textContent?.trim() === label,
     ) as HTMLButtonElement;
     await act(async () => action.click());
@@ -84,7 +84,9 @@ it("disconnects an iPhone's screen control and keeps it, then removes only the i
   );
 
   await act(async () => button("Remove this iPhone")!.click());
-  expect(document.querySelector(".dialog")?.textContent).not.toContain("Browser profiles");
+  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).not.toContain(
+    "Browser profiles",
+  );
   await confirm("Remove");
   await vi.waitFor(
     () => {
@@ -179,10 +181,10 @@ it("lists paired Macs and disconnects one Mac while keeping the remaining Mac ac
   );
   expect(disconnectMacA).not.toBeNull();
   await act(async () => disconnectMacA!.click());
-  expect(document.querySelector(".dialog")?.textContent).toContain(
+  expect(document.querySelector(".dialog:not(.dialog--large)")?.textContent).toContain(
     `${secondMac.name} can still control it when nearby.`,
   );
-  const confirm = [...document.querySelectorAll(".dialog button")].find(
+  const confirm = [...document.querySelectorAll(".dialog:not(.dialog--large) button")].find(
     (entry) => entry.textContent?.trim() === "Disconnect",
   ) as HTMLButtonElement;
   await act(async () => confirm.click());

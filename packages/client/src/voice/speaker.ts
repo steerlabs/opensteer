@@ -65,7 +65,8 @@ export class VoiceSpeaker {
     // One answered before its turn came is no longer news.
     if (!waiting || waiting.request.status !== "pending") return null;
     const title = requesterLink(snapshot, waiting.request.originatingThreadId)?.title ?? "A task";
-    return `${title.slice(0, voiceSayMaxLength - 12)} needs you.`;
+    const asking = " is asking something.";
+    return `${title.slice(0, voiceSayMaxLength - asking.length - 1)}${asking}`;
   }
 
   #drain(): void {

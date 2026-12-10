@@ -34,10 +34,10 @@ afterEach(() => {
 describe("Settings → Browser profiles", () => {
   it("sits with the other browser sign-ins", async () => {
     expect(
-      settingsRail("personal")
-        .agents.map(({ id }) => id)
-        .slice(-3),
-    ).toEqual(["ai", "plugins", "sign-ins"]);
+      settingsRail("personal")[1]!
+        .map(({ id }) => id)
+        .slice(0, 2),
+    ).toEqual(["ai", "sign-ins"]);
     const { page } = await mount();
     expect(rows(page)).toEqual(["Shopping", "Work"]);
   });

@@ -1,12 +1,12 @@
 import { personalRouteInvalid } from "../side-memory-validity.js";
 import { sideMemory } from "../side-memory.js";
-import { layoutRoute } from "../navigation-presentations.js";
+import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
+  isTopLevel,
   openTopLevel,
   sidebarSwipes,
-  topLevelRoute,
   type StackView,
   type TopLevelTarget,
 } from "../top-level.js";
@@ -23,10 +23,8 @@ import {
   AccessibilityInfo,
   BackHandler,
   I18nManager,
-  Platform,
   StyleSheet,
   useWindowDimensions,
-  View,
   type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
@@ -39,7 +37,7 @@ import ReanimatedDrawerLayout, {
   DrawerType,
   type DrawerLayoutMethods,
 } from "react-native-gesture-handler/ReanimatedDrawerLayout";
-import Animated from "react-native-reanimated";
+import Animated, { useSharedValue, type SharedValue } from "react-native-reanimated";
 import {
   ReservedRegionsProvider,
   useReservedRegions,
@@ -60,6 +58,8 @@ import { color } from "../theme.js";
 import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { appear, exit } from "../ui/motion.js";
 import { Pane } from "../ui/pane.js";
+import { TabDockLayer, type TabDockDestination } from "../shell/tab-dock.js";
+import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
 import {
   SidebarControlContext,
@@ -96,38 +96,36 @@ import {
  * and unfolding keep every screen, draft, scroll position and stream exactly
  * where it was.
  *
- * The drawer can be dragged open only from the top-level screen — the one
- * that carries the Menu and has no Back of its own — so it never competes with
+ * The drawer can be dragged open only from a root — Tasks or Tabs, which
+ * carry the Menu and have no Back of their own — so it never competes with
  * a drill-in's swipe back or a sheet's gestures.
+ *
+ * The drawer is not a panel beside the screen: it comes in over the whole
+ * window, every platform alike, and the screen beneath blurs and dims away
+ * under it as it comes (`SidebarBackdrop`), following the finger. Its rows and
+ * round controls stand on that backdrop with no panel edge of their own, so
+ * closing it is its Close, a tap on its empty ground, the swipe back toward
+ * the leading edge, Back on Android and the screen reader's escape.
+ *
+ * Over the stack's own pane it draws the tab dock between those two roots
+ * (`TabDockLayer`), once, so the backdrop covers it and switching roots
+ * fades one into the other beneath a dock that stays where it is. Docked as a
+ * column, the sidebar's rows switch between them and there is no dock.
  */
 /** The narrowest drawer worth opening: past a fold nearer than this it may cross it. */
 const sidebarMinimumWidth = 260;
 
 /**
- * The sidebar row each top-level screen other than a task belongs to: a tab
- * opened alone is one of Tabs, and the Home's own page is its footer row.
+ * The sidebar row each place over Home belongs to, or Home's own (Tasks) with
+ * nothing over it: a tab opened alone is one of Tabs, and the Home's own page
+ * is its footer row. A task is marked by its own row instead.
  */
 const destinations: Readonly<Partial<Record<string, SidebarDestination>>> = {
   Deployment: "Deployment",
+  Home: "Tasks",
   Tabs: "Tabs",
   WorkspaceBrowser: "Tabs",
 };
-
-/**
- * Each platform's own sidebar. iOS moves the screen aside to show what is
- * beside it, the way its conversation apps do, and dims what stays in view;
- * Android lays Material's modal drawer over the screen under a heavier scrim.
- * Beside iPhone Duo's vertical bar iOS lays the list over the screen too:
- * UIKit pins that bar, and the screen's bar items in it, to the window, so a
- * screen moved under it strands its Menu a drawer's width from the bar.
- */
-function sidebarMotion(verticalBar: boolean): { overlayColor: string; type: DrawerType } {
-  if (Platform.OS !== "ios") return { overlayColor: "rgba(0, 0, 0, 0.62)", type: DrawerType.FRONT };
-  return {
-    overlayColor: "rgba(0, 0, 0, 0.45)",
-    type: verticalBar ? DrawerType.FRONT : DrawerType.SLIDE,
-  };
-}
 
 interface ShellProps {
   readonly children: ReactNode;
@@ -162,8 +160,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // The shell surface's own safe area: a conversation is judged on the room it
   // has once the notch or bar at its edge is taken out.
   const insets = useSafeAreaInsets();
-  const motion = sidebarMotion(useVerticalBar());
   const { fontScale } = window;
+  const verticalBar = useVerticalBar();
   const rtl = I18nManager.isRTL;
   const [visible, setVisible] = useState(false);
   const visibleRef = useRef(false);
@@ -185,16 +183,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const scrollMemory = useMemo<ScrollMemory>(() => ({ offset: 0 }), [deploymentId]);
   const shelfMemory = useMemo<ShelfMemory>(() => ({ list: null }), [deploymentId]);
   const focused = layoutRoute(props.state);
-  // The sidebar marks the top-level screen, not whatever is drilled into over
-  // it: a subagent opened from a task leaves that task the one marked open.
-  const topLevel = topLevelRoute(props.state);
-  const destination =
-    deploymentId !== null && topLevel !== undefined ? (destinations[topLevel.name] ?? null) : null;
-  const topParams = isRecord(topLevel?.params) ? topLevel.params : null;
+  // The sidebar marks the place the stack was opened into over Home, not
+  // whatever is drilled into over it: a subagent opened from a task leaves that
+  // task the one marked open, and a tab opened from Tabs leaves Tabs marked.
+  const presented = presentedFrom(props.state);
+  const opened = props.state.routes.slice(0, presented < 0 ? props.state.index + 1 : presented);
+  const place = deploymentId === null ? undefined : (opened[1] ?? opened[0]);
+  const destination = place === undefined ? null : (destinations[place.name] ?? null);
+  const task = opened.slice(1).find((route) => route.name === "Thread");
+  const taskParams = isRecord(task?.params) ? task.params : null;
   const selectedThreadId =
-    topLevel?.name === "Thread" && typeof topParams?.["threadId"] === "string"
-      ? topParams["threadId"]
-      : null;
+    typeof taskParams?.["threadId"] === "string" ? taskParams["threadId"] : null;
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
   const frontParams = isRecord(front?.params) ? front.params : null;
@@ -203,6 +202,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       ? frontParams["threadId"]
       : null;
   const swipes = sidebarSwipes(focused, props.state);
+  // The root in front, sheets aside, which the tab dock marks; on any other screen, none. The
+  // dock itself is away while anything is presented over that root (`covered`), on every
+  // platform: Android draws a sheet inside the stack's view, where a dock left in view would
+  // stand over it and take its taps.
+  const covered = presented >= 0;
+  const root: TabDockDestination | null =
+    deploymentId === null || focused === undefined || !isTopLevel(props.state, focused.key)
+      ? null
+      : focused.name === "Tabs"
+        ? "Tabs"
+        : "Tasks";
   // However it was reached, a page in front — a tab, app or phone its route
   // names — arranges itself and whoever is beside it around the folds it can
   // use, in the sidebar's room too.
@@ -258,16 +268,13 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     [],
   );
 
-  const drawerWidth = Math.max(
-    0,
-    Math.min(
-      (measured ? props.bounds.width : window.width) - 56,
-      340,
-      // Opened from the leading edge, the drawer stops at a fold
-      // rather than lying across it, unless that leaves no list at all.
-      measured && shell.leadingRoom >= sidebarMinimumWidth ? shell.leadingRoom : 340,
-    ),
-  );
+  // The whole window, opened from the leading edge, unless a fold stands nearer than the far
+  // side: then it stops at the fold rather than lying across it, unless that leaves no list.
+  const surfaceWidth = measured ? props.bounds.width : window.width;
+  const drawerWidth =
+    measured && shell.leadingRoom >= sidebarMinimumWidth
+      ? Math.min(surfaceWidth, shell.leadingRoom)
+      : surfaceWidth;
   const drawerClearance = occlusionClearance(
     {
       height: props.bounds.height,
@@ -396,10 +403,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       onOpenDone: () => show("DoneTasks"),
       onOpenQuietlyMoved: (targetDeploymentId) =>
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
-      onOpenNeedsYou: (targetDeploymentId) =>
-        go({ name: "NeedsYou", params: { deploymentId: targetDeploymentId } }),
       onAgents: (targetDeploymentId) =>
-        present(StackActions.push("SettingsExternalAgents", { deploymentId: targetDeploymentId })),
+        present(StackActions.push("Agents", { deploymentId: targetDeploymentId })),
       onOpenTask: (targetDeploymentId, threadId, requestId) =>
         go({
           name: "Thread",
@@ -419,14 +424,38 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
           }),
         ),
       onSearch: () => show("TaskSearch"),
-      onSettings: () => present(StackActions.push("Settings")),
+      onSettings: () => {
+        const deployment = homeDeployment();
+        present(
+          StackActions.push(
+            "Settings",
+            deployment === null ? undefined : { deploymentId: deployment },
+          ),
+        );
+      },
       onTabs: () => show("Tabs"),
     };
   }, [close, leave, props.navigation]);
 
+  // The dock goes between the roots the same way the sidebar's rows do.
+  const switchRoot = useCallback(
+    (to: TabDockDestination) => {
+      const home = latest.current.routes[0];
+      const deployment =
+        home !== undefined && isRecord(home.params) ? home.params["deploymentId"] : undefined;
+      if (typeof deployment !== "string") return;
+      const action = openTopLevel(latest.current, {
+        name: to === "Tabs" ? "Tabs" : "Home",
+        params: { deploymentId: deployment },
+      });
+      if (action !== null) props.navigation.dispatch(action);
+    },
+    [props.navigation],
+  );
+
   const { bottom: drawerBottom, top: drawerTop } = drawerClearance;
   const renderDrawer = useCallback(
-    () =>
+    (progress: SharedValue<number>) =>
       docked ? null : (
         <SidebarPanel
           actions={actions}
@@ -436,6 +465,8 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
           destination={destination}
           docked={false}
           key={deploymentId}
+          progress={progress}
+          rail={verticalBar}
           scroll={scrollMemory}
           shelves={shelfMemory}
           selectedThreadId={selectedThreadId}
@@ -455,6 +486,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       scrollMemory,
       selectedThreadId,
       shelfMemory,
+      verticalBar,
       viewedThreadId,
       visible,
     ],
@@ -471,68 +503,102 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             }
             // The leading edge, where the column docks and iOS's own swipe starts.
             drawerPosition={rtl ? DrawerPosition.RIGHT : DrawerPosition.LEFT}
-            drawerType={motion.type}
+            drawerType={DrawerType.FRONT}
             drawerWidth={drawerWidth}
             edgeWidth={28}
             keyboardDismissMode={DrawerKeyboardDismissMode.ON_DRAG}
             onDrawerStateChanged={onDrawerStateChanged}
-            overlayColor={motion.overlayColor}
+            // The backdrop under the drawer is the shell's own; the library's scrim stays clear.
+            overlayColor="transparent"
             ref={drawer}
             renderNavigationView={renderDrawer}
           >
-            {/* The children keep their place in this row whatever the window
-                does: the column and its gap come and go before them. */}
-            <View style={styles.row}>
-              {column === null ? null : (
-                <Animated.View
-                  entering={appear}
-                  exiting={exit}
-                  style={[
-                    styles.column,
-                    {
-                      marginBottom: sidebarEdges?.bottom ?? 0,
-                      marginStart: sidebarEdges?.start ?? 0,
-                      marginTop: sidebarEdges?.top ?? 0,
-                      width: column.width,
-                    },
-                  ]}
-                >
-                  <Pane
-                    clearance={shell.sidebarClearance}
-                    style={styles.fill}
-                    testID="sidebar-column"
+            {(progress?: SharedValue<number>) => (
+              /* The children keep their place in this row whatever the window
+                 does: the column and its gap come and go before them. */
+              <Stage docked={docked} progress={progress} visible={visible}>
+                {column === null ? null : (
+                  <Animated.View
+                    entering={appear}
+                    exiting={exit}
+                    style={[
+                      styles.column,
+                      {
+                        marginBottom: sidebarEdges?.bottom ?? 0,
+                        marginStart: sidebarEdges?.start ?? 0,
+                        marginTop: sidebarEdges?.top ?? 0,
+                        width: column.width,
+                      },
+                    ]}
                   >
-                    <SidebarPanel
-                      actions={actions}
-                      clearanceBottom={shell.sidebarClearance.bottom}
-                      clearanceTop={shell.sidebarClearance.top}
-                      deploymentId={deploymentId}
-                      destination={destination}
-                      docked
-                      key={deploymentId}
-                      scroll={scrollMemory}
-                      shelves={shelfMemory}
-                      selectedThreadId={selectedThreadId}
-                      viewedThreadId={viewedThreadId}
-                      visible
-                      width={column.width}
-                    />
-                  </Pane>
-                </Animated.View>
-              )}
-              <Pane
-                clearance={shell.contentClearance}
-                geometry={geometry}
-                style={contentPlace}
-                testID="stack-column"
-              >
-                {props.children}
-              </Pane>
-            </View>
+                    <Pane
+                      clearance={shell.sidebarClearance}
+                      style={styles.fill}
+                      testID="sidebar-column"
+                    >
+                      <SidebarPanel
+                        actions={actions}
+                        clearanceBottom={shell.sidebarClearance.bottom}
+                        clearanceTop={shell.sidebarClearance.top}
+                        deploymentId={deploymentId}
+                        destination={destination}
+                        docked
+                        key={deploymentId}
+                        scroll={scrollMemory}
+                        shelves={shelfMemory}
+                        selectedThreadId={selectedThreadId}
+                        viewedThreadId={viewedThreadId}
+                        visible
+                        width={column.width}
+                      />
+                    </Pane>
+                  </Animated.View>
+                )}
+                <Pane
+                  clearance={shell.contentClearance}
+                  geometry={geometry}
+                  style={contentPlace}
+                  testID="stack-column"
+                >
+                  <TabDockLayer
+                    covered={covered}
+                    current={root}
+                    onSelect={switchRoot}
+                    placement={
+                      deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"
+                    }
+                  >
+                    {props.children}
+                  </TabDockLayer>
+                </Pane>
+              </Stage>
+            )}
           </ReanimatedDrawerLayout>
         </SidebarVisibleContext.Provider>
       </SidebarDockedContext.Provider>
     </SidebarControlContext.Provider>
+  );
+}
+
+/**
+ * The row the stack and any docked column stand in, and over it, while the drawer can come in,
+ * the backdrop it arrives over. The row is the same element whatever the window does, so the
+ * stack never remounts; on Android 12 and later the row itself is what blurs.
+ */
+function Stage(props: {
+  readonly children: ReactNode;
+  readonly docked: boolean;
+  readonly progress: SharedValue<number> | undefined;
+  readonly visible: boolean;
+}): ReactNode {
+  const fallback = useSharedValue(0);
+  const progress = props.progress ?? fallback;
+  const blur = useSidebarStageStyle(progress, props.visible);
+  return (
+    <>
+      <Animated.View style={[styles.row, blur]}>{props.children}</Animated.View>
+      {props.docked ? null : <SidebarBackdrop progress={progress} visible={props.visible} />}
+    </>
   );
 }
 

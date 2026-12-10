@@ -17,6 +17,7 @@ import type {
   ReferenceRenderContext,
 } from "@opensteer/client/references";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { deviceRoute } from "../devices/device-routes.js";
 import { useAreaNavigate } from "../workspace/area-link.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { FileViewer } from "./file-viewer.js";
@@ -94,7 +95,7 @@ export function useOpenPersonalDestination(
         case "automation":
           return openPage(automationPath(destination.triggerId));
         case "computer":
-          return void navigate(`/devices/${encodeURIComponent(destination.runnerId)}`);
+          return void navigate(deviceRoute(destination.runnerId));
         case "attachment":
           return openFile({
             source: { kind: "attachment", attachmentId: destination.attachmentId },

@@ -9,7 +9,13 @@ type SideRoute = {
   readonly params?: object | undefined;
 };
 
-const landingParams = new Set(["messageId", "requestId", "replyId", "pendingBrowserTab"]);
+const landingParams = new Set([
+  "messageId",
+  "requestId",
+  "replyId",
+  "pendingBrowserTab",
+  "started",
+]);
 
 function remember(route: SideRoute): SideRoute {
   const params = isRecord(route.params)
@@ -58,7 +64,10 @@ export class SideMemory {
     this.#chain = state.routes.slice(1, end).map(remember);
   }
 
-  /** An explicit entry replaces the remembered address. */
+  /**
+   * An explicit entry replaces the remembered address. Tasks is Home itself; anything else
+   * lands over it, a tab opened from outside the grid over Tabs, so Back from it finds the rest.
+   */
   enter(state: StackView, target: TopLevelTarget): NavigationAction | null {
     this.record(state);
     if (state.routes[0]?.name !== "Home") return null;
@@ -66,17 +75,18 @@ export class SideMemory {
       return this.#reset(state, [...this.#chain, target]);
     const presented = presentedFrom(state);
     const routes = state.routes.slice(1, presented < 0 ? state.index + 1 : presented);
-    const current = routes[0];
+    const chain = target.name === "Home" ? [] : arrival(target);
+    const current = routes[chain.length - 1];
     const params = isRecord(current?.params) ? current.params : {};
     if (
       current?.name === target.name &&
+      chain.every((route, index) => routes[index]?.name === route.name) &&
       Object.entries(target.params).every(
         ([key, value]) => !landingParams.has(key) && params[key] === value,
       )
     )
-      return state.index === 1 ? null : StackActions.pop(state.index - 1);
+      return state.index === chain.length ? null : StackActions.pop(state.index - chain.length);
     if (target.name === "Home" && state.index === 0) return null;
-    const chain = target.name === "Home" ? [] : [target];
     this.#chain = chain.map(remember);
     if (target.name === "Home") return StackActions.popToTop();
     return this.#reset(state, chain);
@@ -97,6 +107,14 @@ export class SideMemory {
     const action = CommonActions.reset({ index: chain.length, routes: [home, ...chain] });
     return { type: action.type, payload: action.payload ?? {} };
   }
+}
+
+/** The routes an entry lands as over Home: a tab alone stands over the grid it belongs to. */
+function arrival(target: TopLevelTarget): readonly SideRoute[] {
+  const deploymentId = isRecord(target.params) ? target.params["deploymentId"] : undefined;
+  if (target.name === "WorkspaceBrowser" && typeof deploymentId === "string")
+    return [{ name: "Tabs", params: { deploymentId } }, target];
+  return [target];
 }
 
 export const sideMemory = new SideMemory();

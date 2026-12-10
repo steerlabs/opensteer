@@ -18,7 +18,7 @@ import { deviceRoute } from "./device-routes.js";
 import { finishSetupLine } from "./device-setup.js";
 import type { DeviceSetupChoice, ThisDevice } from "./this-device.js";
 
-const notificationsDetail = "Tell you when your agent needs you or finishes";
+const notificationsDetail = "Tell you when your agent asks something or finishes";
 
 export function SwitchRow({
   checked,

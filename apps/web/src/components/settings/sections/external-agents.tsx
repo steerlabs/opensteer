@@ -1,4 +1,3 @@
-import { useActiveConnectedAgentSessions } from "@opensteer/client/react";
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router";
 import {
@@ -6,24 +5,27 @@ import {
   agentSignInRow,
   agentWords,
   arrivedExpectedSignIn,
-  chatScreenHost,
-  connectedAgentNamePart,
   connectedAgentsView,
   externalAgentsReach,
+  formatRelativeTime,
+  joinSentenceParts,
   remoteRepairRunning,
   type AgentSignInRow,
+  type ConnectedAgentRosterLine,
   type ConnectedAgentRow,
-  type ConnectedAgentNow,
   type HostClient,
 } from "@opensteer/client/host";
 import {
   useAgentSignIns,
+  useConnectedAgentRoster,
   useConnectedAgents,
+  useMinuteClock,
   usePersonalRemoteAccess,
   useReachStallTick,
 } from "@opensteer/client/react";
+import { selectedDeploymentFrom } from "../../../desktop/desktop-deployment-selection.js";
 import { ReadGate } from "../../read-gate.js";
-import { useShell } from "../../app-shell.js";
+import { useShell, type ShellContext } from "../../app-shell.js";
 import { AgentConsent } from "../../mcp-authorization.js";
 import { Icon } from "../../icon.js";
 import { useWebRemoteAccess } from "../../../account/remote-access-port.js";
@@ -33,8 +35,7 @@ import {
   SettingsUnreadable,
   type SettingsView,
 } from "../primitives.js";
-import { SentenceText } from "../../../ui/address-text.js";
-import { AgentMark } from "../agent-mark.js";
+import { AgentRowContent, AgentRowState, type AgentRowLineTone } from "../../agent-row.js";
 import { ConnectAgentDialog, ConnectHero, ReachStrip } from "./connect-agent-dialog.js";
 import { ConnectedAgentPage } from "./connected-agent-page.js";
 
@@ -84,6 +85,74 @@ function ConnectedAgentRoute({ client }: { readonly client: HostClient }) {
 }
 
 /**
+ * Whether this window reaches its Opensteer from another computer, as Settings reads it: an agent
+ * on this computer can then not reach a loopback address.
+ */
+export function reachesFromElsewhere(
+  shell: Pick<
+    ShellContext,
+    "deploymentAccess" | "desktopBridge" | "desktopDeployment" | "snapshot"
+  >,
+): boolean {
+  const deployment = selectedDeploymentFrom(shell.deploymentAccess, shell.desktopDeployment);
+  return (
+    deployment?.access === "connect" ||
+    deployment?.access === "private" ||
+    (shell.desktopBridge === null && shell.snapshot.sessionSurface === "personal-remote")
+  );
+}
+
+/** Where agents reach this Opensteer, for Connect and the strip that says when they can't. */
+function useConnectReach(client: HostClient, elsewhere: boolean) {
+  const shell = useShell();
+  const identity = shell.snapshot.identityConfig;
+  const personal = identity?.exposure === "loopback";
+  const remote = usePersonalRemoteAccess(personal ? client : null);
+  const remoteAccess = useWebRemoteAccess(remote);
+  // A loopback address is only reachable from the computer the Host runs on.
+  const reach = externalAgentsReach({
+    identity,
+    remote: personal ? remote : notReading,
+    local: personal && !elsewhere,
+  });
+  // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
+  useReachStallTick(reach);
+  return { reach, remoteAccess, repairRunning: personal && remoteRepairRunning(remote.status) };
+}
+
+/**
+ * Connect an agent, opened right where the person is (the workspace's Agents door): the same
+ * dialog Settings opens, over whatever is on screen, and closing it leaves everything as it was.
+ */
+export function ConnectAgentHere({
+  client,
+  onClose,
+}: {
+  readonly client: HostClient;
+  readonly onClose: () => void;
+}) {
+  const shell = useShell();
+  const agents = useConnectedAgents(client);
+  const signIns = useAgentSignIns(client);
+  const { reach, remoteAccess, repairRunning } = useConnectReach(
+    client,
+    reachesFromElsewhere(shell),
+  );
+  return (
+    <ConnectAgentDialog
+      client={client}
+      connections={agents.connections}
+      initialAgent={null}
+      onClose={onClose}
+      reach={reach}
+      remoteAccess={remoteAccess}
+      repairRunning={repairRunning}
+      signIns={signIns}
+    />
+  );
+}
+
+/**
  * Connected agents: who is waiting, who is connected, and (collapsed) who was. Connecting one is
  * a dialog of its own, opened from the header, or from the tiles when there is nobody yet. The
  * page says where agents reach Opensteer only when they can't: Remote access off, or healing.
@@ -118,6 +187,7 @@ function ConnectedAgentsList({
       { replace: true },
     );
   const agents = useConnectedAgents(client);
+  const roster = useConnectedAgentRoster(client);
   const signIns = useAgentSignIns(client);
   // A sign-in the person just chose to connect opens straight into its consent; one already
   // waiting when the page opened stays a row. While Connect is open, it owns arrivals.
@@ -133,33 +203,15 @@ function ConnectedAgentsList({
     if (arrived && !dialogOpen) void navigate(`waiting/${arrived.requestId}`);
   }, [dialogOpen, navigate, signIns]);
   const waiting = (signIns ?? []).map((signIn) => agentSignInRow(signIn));
-  const chatHost = chatScreenHost(client);
-  const { view: active } = useActiveConnectedAgentSessions(chatHost);
-  const work = new Map<string, ConnectedAgentNow["state"]>();
-  // A quiet session is open but runs nothing: its agent is not shown as working.
-  for (const entry of active.agents) {
-    if (entry.state !== "quiet" && !work.has(entry.connectionId))
-      work.set(entry.connectionId, entry.state);
-  }
-  const identity = shell.snapshot.identityConfig;
-  const personal = identity?.exposure === "loopback";
-  const remote = usePersonalRemoteAccess(personal ? client : null);
-  const remoteAccess = useWebRemoteAccess(remote);
-  // A loopback address is only reachable from the computer the Host runs on.
-  const reach = externalAgentsReach({
-    identity,
-    remote: personal ? remote : notReading,
-    local: personal && !view.facts.remote,
-  });
-  // Try again appears the moment reconnecting has gone on too long, not at the next redraw.
-  useReachStallTick(reach);
-  const repairRunning = personal && remoteRepairRunning(remote.status);
+  const { reach, remoteAccess, repairRunning } = useConnectReach(client, view.facts.remote);
   const [showEnded, setShowEnded] = useState(false);
   const names = {
     profiles: shell.snapshot.browserProfiles,
     devices: grantDevices(shell.snapshot.machines),
   };
   const list = connectedAgentsView(agents.connections ?? [], names, agents.revoked);
+  // The roster leaves chats out: they keep their own line, in the same list.
+  const chats = list.connected.filter((row) => row.connection.bridge);
   const readFailed = agents.readFailed && agents.connections !== null;
   const empty =
     agents.connections !== null &&
@@ -185,7 +237,7 @@ function ConnectedAgentsList({
         }
       />
       {agents.connections === null && agents.error ? (
-        <SettingsUnreadable label="your connected agents" onRetry={() => void agents.refresh?.()} />
+        <SettingsUnreadable label="your external agents" onRetry={() => void agents.refresh?.()} />
       ) : null}
       <ReadGate
         failed={readFailed}
@@ -216,17 +268,35 @@ function ConnectedAgentsList({
         />
         {empty ? <ConnectHero onConnect={openConnect} /> : null}
         {waiting.length > 0 ? <WaitingRows rows={waiting} /> : null}
-        {list.connected.length > 0 ? (
-          <AgentRows
-            heading={
+        {(roster?.length ?? 0) > 0 || chats.length > 0 ? (
+          <section
+            aria-labelledby={
               list.disconnected.length > 0 || waiting.length > 0
-                ? agentWords("agents.section.connected")
-                : null
+                ? "connected-agents-active"
+                : undefined
             }
-            id="connected-agents-active"
-            rows={list.connected}
-            work={work}
-          />
+            className="settings-group"
+          >
+            {list.disconnected.length > 0 || waiting.length > 0 ? (
+              <h2 className="settings-group__title" id="connected-agents-active">
+                {agentWords("agents.section.connected")}
+              </h2>
+            ) : null}
+            <ul className="card connected-agents__list">
+              {(roster ?? []).map((line) => (
+                <RosterRow
+                  key={line.connectionId}
+                  line={line}
+                  uses={
+                    list.connected.find(({ id }) => id === line.connectionId)?.lineParts ?? null
+                  }
+                />
+              ))}
+              {chats.map((row) => (
+                <ChatRow key={row.id} row={row} />
+              ))}
+            </ul>
+          </section>
         ) : null}
         {list.disconnected.length > 0 ? (
           <section aria-labelledby="connected-agents-ended" className="settings-group">
@@ -244,7 +314,11 @@ function ConnectedAgentsList({
               </button>
             </h2>
             {showEnded ? (
-              <AgentList id="connected-agents-ended-list" rows={list.disconnected} />
+              <ul className="card connected-agents__list" id="connected-agents-ended-list">
+                {list.disconnected.map((row) => (
+                  <ChatRow key={row.id} row={row} />
+                ))}
+              </ul>
             ) : null}
           </section>
         ) : null}
@@ -259,77 +333,97 @@ function ConnectedAgentsList({
   );
 }
 
-function AgentRows({
-  heading,
-  id,
-  rows,
-  work,
+/**
+ * How a roster line reads in a list of agents: the step under way or the ask while it is at it,
+ * the failure in plain words when its last session failed, and, quiet, what it last did only when
+ * `lastStep` asks for it.
+ */
+export function rosterLineShape(
+  line: ConnectedAgentRosterLine,
+  options: { readonly lastStep?: boolean } = {},
+): {
+  readonly tone: AgentRowLineTone;
+  readonly line: {
+    readonly parts: ConnectedAgentRosterLine["headlineParts"];
+    readonly tone: AgentRowLineTone;
+    readonly quoteNames: false;
+  } | null;
+  readonly placeParts: ConnectedAgentRosterLine["placeParts"];
+} {
+  const tone = line.state;
+  const live = tone === "working" || tone === "asking";
+  const parts =
+    tone === "failed" && line.detailParts
+      ? joinSentenceParts([line.headlineParts, line.detailParts])
+      : line.headlineParts;
+  return {
+    tone,
+    // A quiet agent says what it last did only where asked to (Settings' list), never in the door.
+    line:
+      (tone !== "quiet" || options.lastStep === true) && parts.length > 0
+        ? { parts, tone, quoteNames: false }
+        : null,
+    placeParts: live ? line.placeParts : [],
+  };
+}
+
+/**
+ * A connected agent in the person's own list: the row the Agents door draws, opening its page.
+ * One that has done nothing this app knows of says what it can use instead.
+ */
+function RosterRow({
+  line,
+  uses,
 }: {
-  readonly heading: string | null;
-  readonly id: string;
-  readonly rows: readonly ConnectedAgentRow[];
-  readonly work?: ReadonlyMap<string, ConnectedAgentNow["state"]>;
+  readonly line: ConnectedAgentRosterLine;
+  readonly uses: ConnectedAgentRow["lineParts"] | null;
 }) {
+  const now = useMinuteClock(line.state === "quiet" || line.state === "failed");
+  const shape = rosterLineShape(line, { lastStep: true });
   return (
-    <section aria-labelledby={heading ? id : undefined} className="settings-group">
-      {heading ? (
-        <h2 className="settings-group__title" id={id}>
-          {heading}
-        </h2>
-      ) : null}
-      <AgentList rows={rows} {...(work ? { work } : {})} />
-    </section>
+    <li>
+      <Link className="card__row connected-agents__row agent-row" to={line.connectionId}>
+        <AgentRowContent
+          distinction={line.distinction}
+          end={
+            <>
+              <AgentRowState
+                time={line.lastUsedAt ? formatRelativeTime(line.lastUsedAt, new Date(now)) : null}
+                tone={shape.tone}
+              />
+              <Icon className="connected-agents__chevron" name="chevron-right" />
+            </>
+          }
+          identity={line.agent}
+          line={shape.line ?? (uses ? { parts: uses, tone: "quiet" } : null)}
+          nameParts={line.nameParts}
+          placeParts={shape.placeParts}
+          working={line.state === "working"}
+        />
+      </Link>
+    </li>
   );
 }
 
-function AgentList({
-  id,
-  rows,
-  work,
-}: {
-  readonly id?: string;
-  readonly rows: readonly ConnectedAgentRow[];
-  readonly work?: ReadonlyMap<string, ConnectedAgentNow["state"]>;
-}) {
+/** A chat, or a disconnected agent: its name and how it stands, in the same row shape. */
+function ChatRow({ row }: { readonly row: ConnectedAgentRow }) {
   return (
-    <ul className="card connected-agents__list" id={id}>
-      {rows.map((row) => {
-        const state = work?.get(row.id);
-        return (
-          <li key={row.id}>
-            <Link className="card__row connected-agents__row" to={row.id}>
-              <AgentMark identity={row.identity} token={row.connection.credential === "token"} />
-              <span className="card__row-body">
-                <span className="card__row-title">
-                  <span>
-                    <SentenceText
-                      parts={[
-                        connectedAgentNamePart({
-                          name: row.identity.label,
-                          who: row.identity.who,
-                        }),
-                      ]}
-                      quoteNames={!row.connection.bridge}
-                    />
-                  </span>
-                </span>
-                <span className={`card__row-detail connected-agents__line--${row.tone}`}>
-                  <SentenceText parts={row.lineParts} />
-                </span>
-              </span>
-              {state ? (
-                <span
-                  className={`chip chip--${state === "needs-you" ? "warn" : "ok"} connected-agents__work`}
-                >
-                  {state === "needs-you" ? agentWords("agent.status.needsYou") : "Working"}
-                </span>
-              ) : null}
-              <Icon className="connected-agents__chevron" name="chevron-right" />
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
+    <li>
+      <Link className="card__row connected-agents__row agent-row" to={row.id}>
+        <AgentRowContent
+          distinction={null}
+          end={<Icon className="connected-agents__chevron" name="chevron-right" />}
+          identity={row.identity}
+          line={{
+            parts: row.lineParts,
+            tone: row.tone === "attention" || row.tone === "bad" ? "failed" : "quiet",
+          }}
+          nameParts={[{ name: row.identity.label }]}
+          placeParts={[]}
+          working={false}
+        />
+      </Link>
+    </li>
   );
 }
 
@@ -343,19 +437,20 @@ function WaitingRows({ rows }: { readonly rows: readonly AgentSignInRow[] }) {
       <ul className="card connected-agents__list">
         {rows.map((row) => (
           <li key={row.requestId}>
-            <Link className="card__row connected-agents__row" to={`waiting/${row.requestId}`}>
-              <AgentMark identity={row.identity} />
-              <span className="card__row-body">
-                <span className="card__row-title">
-                  <span>
-                    <SentenceText parts={row.nameParts} quoteNames />
-                  </span>
-                </span>
-                <span className="card__row-detail">
-                  <SentenceText parts={row.lineParts} />
-                </span>
-              </span>
-              <Icon className="connected-agents__chevron" name="chevron-right" />
+            <Link
+              className="card__row connected-agents__row agent-row"
+              to={`waiting/${row.requestId}`}
+            >
+              <AgentRowContent
+                distinction={null}
+                end={<Icon className="connected-agents__chevron" name="chevron-right" />}
+                identity={row.identity}
+                line={{ parts: row.lineParts, tone: "quiet" }}
+                nameParts={row.nameParts}
+                placeParts={[]}
+                quoteName
+                working={false}
+              />
             </Link>
           </li>
         ))}

@@ -234,7 +234,7 @@ export interface DesktopBridgeOptions {
   readonly notifications: {
     /** This app's page in the system's notification settings, where the system has one. */
     readonly openSettings: () => Promise<void>;
-    /** The window's live Needs you count for the Home it shows, as it badges the app. */
+    /** The window's live count of questions waiting for the Home it shows, as it badges the app. */
     /** The Home the count came from, when the window says. */
     readonly badgeCount?: (count: number, deploymentId?: string) => void;
     /** Shared process-wide notification presenter for dedupe and thread replacement. */

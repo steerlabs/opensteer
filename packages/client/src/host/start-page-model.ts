@@ -4,6 +4,7 @@ import {
   computerAppIdentityKey,
   type ApprovedComputerApp,
   type BrowserPlacementSelector,
+  type PluginSummaryView,
 } from "@opensteer/protocol";
 import {
   computerNotReadyStatus,
@@ -105,6 +106,8 @@ export interface StartPageResult {
   readonly place?: PlaceItem;
   /** The approved app or phone an "Open" row names. */
   readonly app?: ApprovedComputerApp;
+  /** The person's own Opensteer app an "Open" row names: a row of kind `app` with no `app`. */
+  readonly plugin?: PluginSummaryView;
   /** Why that app or phone can't be opened now: its row says so in place of what Enter does. */
   readonly notReady?: ComputerNotReady;
 }
@@ -187,6 +190,10 @@ interface IndexedApp {
   readonly fields: readonly SearchField[];
   readonly available: boolean;
 }
+interface IndexedPlugin {
+  readonly plugin: PluginSummaryView;
+  readonly fields: readonly SearchField[];
+}
 /**
  * Everything typing searches, joined once per catalog, profile, placement or
  * approval change: a keystroke only filters it.
@@ -196,12 +203,16 @@ export interface StartPageIndex {
   readonly groups: readonly StartPageGroup[];
   readonly places: readonly IndexedPlace[];
   readonly apps: readonly IndexedApp[];
+  /** The person's own Opensteer apps, found by name; none unless the caller lists them. */
+  readonly plugins: readonly IndexedPlugin[];
   readonly connected: boolean;
 }
 export function startPageIndex(input: {
   readonly snapshot: HostSnapshot;
   readonly places?: readonly PlaceItem[];
   readonly approvedApps?: readonly ApprovedComputerApp[];
+  /** The person's own Opensteer apps (plugins with a page), as `plugins.installed.list` gives them. */
+  readonly plugins?: readonly PluginSummaryView[];
   readonly localMachineId?: string | null;
   /** The current choice, listed even when its profile has gone, so it is refused, not swapped. */
   readonly choice?: BrowserIdentityChoice;
@@ -301,10 +312,7 @@ export function startPageIndex(input: {
     group.items.map((app): IndexedApp => ({
       app,
       group,
-      placeKey:
-        app.target.kind === "app"
-          ? `app:${app.machineId}:${computerAppIdentityKey(app.target.app)}`
-          : `phone:${app.machineId}:${app.target.display}`,
+      placeKey: approvedAppItemKey(app),
       fields: [
         { text: searchText(app.name), weight: 1 },
         { text: searchText(app.target.kind === "app" ? "" : "phone"), weight: 0.5 },
@@ -312,7 +320,11 @@ export function startPageIndex(input: {
       available: connected && group.readiness === null,
     })),
   );
-  return { profiles, groups, places, apps, connected };
+  const plugins = (input.plugins ?? []).map((plugin): IndexedPlugin => ({
+    plugin,
+    fields: [{ text: searchText(plugin.name), weight: 1, inside: true }],
+  }));
+  return { profiles, groups, places, apps, plugins, connected };
 }
 
 /** A completion is drawn only from URLs the person explicitly typed, never untyped visits. */
@@ -426,6 +438,7 @@ export function startPageResults(
   })) {
     if (input.includeApps === false && place.kind !== "page") continue;
     shownKeys.add(place.key);
+    if (place.tab.pluginId) shownKeys.add(pluginItemKey(place.tab.pluginId));
     results.push({
       key: place.key,
       kind: "tab",
@@ -438,6 +451,22 @@ export function startPageResults(
       place,
     });
   }
+  if (input.includeApps !== false)
+    for (const { plugin, fields } of index.plugins) {
+      const key = pluginItemKey(plugin.id);
+      if (shownKeys.has(key) || !matchSearch(fields, words)) continue;
+      results.push({
+        key,
+        kind: "app",
+        title: plugin.name,
+        fillText: plugin.name,
+        detail: opensteerAppProvenance,
+        label: `Open ${plugin.name}`,
+        available: index.connected,
+        action: { kind: "open-tab", target: { kind: "plugin", pluginId: plugin.id } },
+        plugin,
+      });
+    }
   const notReady: StartPageResult[] = [];
   if (input.includeApps !== false)
     for (const app of index.apps) {
@@ -479,6 +508,21 @@ export function startPageResults(
       return true;
     })
     .slice(0, startPageResultLimit);
+}
+
+/** Where one of the person's own apps lives, said under its name beside the computers' apps. */
+export const opensteerAppProvenance = "Opensteer app";
+
+/** The stable key of the person's own app, on New tab and in its results. */
+export function pluginItemKey(pluginId: string): string {
+  return `plugin:${pluginId}`;
+}
+
+/** The stable key of an approved Mac app or phone: the same for every approval of it. */
+export function approvedAppItemKey(app: ApprovedComputerApp): string {
+  return app.target.kind === "app"
+    ? `app:${app.machineId}:${computerAppIdentityKey(app.target.app)}`
+    : `phone:${app.machineId}:${app.target.display}`;
 }
 
 /** Opening an approved app binds one of its windows; a phone opens its one tab. */

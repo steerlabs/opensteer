@@ -6,7 +6,7 @@
  * Ways this journey can fail, each checked below:
  *  1. An offline computer's apps still show as tiles that look openable.
  *  2. The offline computer vanishes with no trace, or its line sits among the
- *     rows that open instead of after them, or takes more than one quiet line.
+ *     computers that open instead of after them, or takes more than one quiet line.
  *  3. The offline line can be clicked, focused, reached with the arrow keys,
  *     or lights up under the pointer.
  *  4. A computer waiting on its owner offers no way to its page, or the arrow
@@ -14,10 +14,10 @@
  *  5. Typing hides an offline computer's app, ranks it before a row that
  *     opens, offers to open it, lets the highlight land on it, or asks the
  *     Host for a view of it.
- *  6. A row that folds under the keyboard drops it on the page body, or a row
- *     that stays loses it while another folds or unfolds (Chromium drops focus
- *     from any node that moves), or a line that stops needing its owner drops
- *     it as it stops being a button.
+ *  6. A tile that folds under the keyboard drops it on the page body, or a tile
+ *     that stays loses it while another computer folds or unfolds (Chromium
+ *     drops focus from any node that moves), or a line that stops needing its
+ *     owner drops it as it stops being a button.
  *  7. A narrow window wraps a folded line or cuts its words.
  *  8. A computer that is back does not unfold in its own place, or its apps
  *     do not open.
@@ -41,9 +41,12 @@ const artifactDirectory = path.resolve(
 // task's agent is using a Mac app, as the preview's second task does with Keynote, the middle
 // shows that app's picture instead, and New tab opens the start page.)
 const taskPath = "/tasks/thr_00000000-0000-4000-8000-000000000003";
-const away = ".start-apps__away .start-apps__row";
+const away = ".start-computer--away";
 const keynote = ".start-tile[aria-label^='Keynote on']";
-const pixel = ".start-tile[aria-label^='Pixel 7']";
+const notes = ".start-tile[aria-label^='Notes on']";
+const field = "Search websites, apps and devices";
+/** A computer's away line, by its name. */
+const awayLine = (name: string) => `${away}:has(.start-computer__name:text-is("${name}"))`;
 type Status = "online" | "offline" | "update-pending";
 
 const { checks, check, abort } = journeyChecks();
@@ -68,6 +71,7 @@ try {
   /** A fresh mock world on the New tab, counting the views the page asks the Host for. */
   const openStartPage = async () => {
     await page.goto(`${origin}${taskPath}?panel=browser`);
+    await page.getByRole("tab", { name: "Computers" }).click();
     await page.locator(keynote).waitFor();
     await page.evaluate(() => {
       const client = Reflect.get(window, "opensteerMock") as MockHostClient;
@@ -97,8 +101,11 @@ try {
       client.setComputerUseReadiness(machine.id, "permission-required");
       return machine.id;
     }, name);
-  const captions = (scope = ".start-page__apps") =>
-    page.$$eval(`${scope} .start-apps__caption`, (nodes) => nodes.map((node) => node.textContent));
+  /** The computers whose apps are drawn, in order. */
+  const captions = () =>
+    page.$$eval(".start-computer:not(.start-computer--away) .start-computer__name", (nodes) =>
+      nodes.map((node) => node.textContent),
+    );
   const viewsAsked = () => page.evaluate(() => Number(Reflect.get(window, "viewsAsked")));
   const focused = () =>
     page.evaluate(() => {
@@ -109,22 +116,22 @@ try {
     });
 
   await check(
-    "an offline computer folds into one quiet line after the rows that open",
+    "an offline computer folds into one quiet line after the computers that open",
     async () => {
       await openStartPage();
       const before = await captions();
       await shot("1-all-online.png");
       await setStatus("Studio Mac", "offline");
-      await page.locator(away).waitFor();
-      const line = page.locator(away);
-      const phoneRow = page.locator(".start-apps__row", { has: page.locator(pixel) });
-      const [lineBox, phoneBox] = [await line.boundingBox(), await phoneRow.boundingBox()];
+      const line = page.locator(awayLine("Studio Mac"));
+      await line.waitFor();
+      const ready = page.locator(".start-computer:not(.start-computer--away)").last();
+      const [lineBox, readyBox] = [await line.boundingBox(), await ready.boundingBox()];
       await line.hover();
       const observed = {
         before,
         after: await captions(),
         keynoteTiles: await page.locator(keynote).count(),
-        status: await line.locator(".start-apps__status").textContent(),
+        status: await line.locator(".start-computer__status").textContent(),
         tag: await line.evaluate((node) => node.tagName),
         reachable: await line.evaluate(
           (node) =>
@@ -136,20 +143,18 @@ try {
           return { background: style.backgroundColor, cursor: style.cursor };
         }),
         lineHeight: lineBox?.height ?? null,
-        belowPhone: lineBox && phoneBox ? lineBox.y >= phoneBox.y + phoneBox.height : null,
+        belowReady: lineBox && readyBox ? lineBox.y >= readyBox.y + readyBox.height : null,
       };
       await shot("2-studio-mac-offline.png");
       expectThat(
         observed,
-        JSON.stringify(observed.before) ===
-          JSON.stringify(["Mac mini", "Studio Mac", "Phone", "Phone"]),
-        "the rows did not start in their own order",
+        JSON.stringify(observed.before) === JSON.stringify(["Mac mini", "Studio Mac"]),
+        "the computers did not start in their own order",
       );
       expectThat(
         observed,
-        JSON.stringify(observed.after) ===
-          JSON.stringify(["Mac mini", "Phone", "Phone", "Studio Mac"]),
-        "the offline computer is not after the rows that open",
+        JSON.stringify(observed.after) === JSON.stringify(["Mac mini"]),
+        "the offline computer still shows its apps",
       );
       expectThat(
         observed,
@@ -164,7 +169,11 @@ try {
           observed.underPointer.cursor !== "pointer",
         "the line lights up under the pointer",
       );
-      expectThat(observed, observed.belowPhone === true, "the line is not below the phone's row");
+      expectThat(
+        observed,
+        observed.belowReady === true,
+        "the line is not after the computers that open",
+      );
       expectThat(observed, (observed.lineHeight ?? 99) <= 40, "the line is more than one line");
       return observed;
     },
@@ -176,53 +185,51 @@ try {
       await openStartPage();
       await setStatus("Studio Mac", "offline");
       const miniId = await needsPermission("Mac mini");
-      await setStatus("Pixel 7", "update-pending");
-      await page.locator(`${away}:nth-child(3)`).waitFor();
-      await shot("3-needs-you.png");
+      await page.locator(awayLine("Mac mini")).waitFor();
+      await page.locator(awayLine("Studio Mac")).waitFor();
+      await shot("3-needs-owner.png");
       const lines = await page.$$eval(away, (nodes) =>
         nodes.map((node) => ({
           tag: node.tagName,
-          name: node.querySelector(".start-apps__caption")?.textContent,
-          status: node.querySelector(".start-apps__status")?.textContent,
+          name: node.querySelector(".start-computer__name")?.textContent,
+          status: node.querySelector(".start-computer__status")?.textContent,
           title: node.getAttribute("title"),
         })),
       );
-      // Down past the ready phone to the first line, then over the offline one.
+      // Down from the field, line to line, until the Mac that needs its owner.
       await page.locator(".start-page__input").focus();
-      await page.keyboard.press("ArrowDown");
-      const readyPhone = await focused();
-      await page.keyboard.press("ArrowDown");
-      const first = await focused();
-      await page.keyboard.press("ArrowDown");
-      const second = await focused();
-      await page.keyboard.press("ArrowUp");
+      const visited: (string | null)[] = [];
+      for (let step = 0; step < 6 && visited.at(-1) !== "Mac mini, Needs permission"; step++) {
+        await page.keyboard.press("ArrowDown");
+        visited.push(await focused());
+      }
       await page.keyboard.press("Enter");
-      await page.waitForURL((url) => url.pathname.startsWith("/devices/"));
-      const observed = { lines, readyPhone, first, second, path: new URL(page.url()).pathname };
+      await page.waitForURL((url) => url.pathname.startsWith("/settings/devices/"));
+      const observed = { lines, visited, path: new URL(page.url()).pathname };
+      const mini = lines.find((line) => line.name === "Mac mini");
+      const studio = lines.find((line) => line.name === "Studio Mac");
       expectThat(
         observed,
-        JSON.stringify(lines.map(({ tag, name, status }) => [tag, name, status])) ===
-          JSON.stringify([
-            ["BUTTON", "Mac mini", "Needs permission"],
-            ["DIV", "Studio Mac", "Offline"],
-            ["BUTTON", "Pixel 7", "Needs update"],
-          ]),
-        "the folded lines are not the computers in order with their words",
+        mini?.tag === "BUTTON" &&
+          mini.status === "Needs permission" &&
+          studio?.tag === "DIV" &&
+          studio.status === "Offline",
+        "the folded lines do not say each computer's state",
       );
       expectThat(
         observed,
-        lines[0]?.title === "Allow Screen Recording on Mac mini to see its apps.",
+        mini?.title === "Allow Screen Recording on Mac mini to see its apps.",
         "the line does not say what its owner can do",
       );
-      expectThat(observed, readyPhone === "Work iPhone", "the ready iPhone screen is missing");
       expectThat(
         observed,
-        first === "Mac mini, Needs permission" && second === "Pixel 7, Needs update",
-        "the arrow keys do not pass from line to line over the offline one",
+        visited.at(-1) === "Mac mini, Needs permission" &&
+          !visited.some((name) => name?.startsWith("Studio Mac")),
+        "the arrow keys do not reach the line, or land on the offline one",
       );
       expectThat(
         observed,
-        observed.path === `/devices/${encodeURIComponent(miniId)}`,
+        observed.path === `/settings/devices/${encodeURIComponent(miniId)}`,
         "the line did not open its computer's page",
       );
       return observed;
@@ -234,7 +241,7 @@ try {
     async () => {
       await openStartPage();
       await setStatus("Studio Mac", "offline");
-      await page.locator(away).waitFor();
+      await page.locator(awayLine("Studio Mac")).waitFor();
       const field = page.locator(".start-page__input");
       await field.fill("k");
       const keynoteRow = page.locator(".start-result", { hasText: "Keynote" });
@@ -292,54 +299,43 @@ try {
   );
 
   await check(
-    "a row that folds hands the keyboard to the field; rows that stay keep it",
+    "a tile that folds hands the keyboard to the field; tiles that stay keep it",
     async () => {
       await openStartPage();
       await page.locator(keynote).focus();
       const before = await focused();
       await setStatus("Studio Mac", "offline");
-      await page.locator(away).waitFor();
+      await page.locator(awayLine("Studio Mac")).waitFor();
       const afterFold = await focused();
-      await page.locator(pixel).focus();
-      const onPixel = await focused();
+      await page.locator(notes).focus();
+      const onNotes = await focused();
       await setStatus("Studio Mac", "online");
       await page.locator(keynote).waitFor();
       const afterUnfold = await focused();
-      // A row above the focused one folds, and the one before it moves nothing either.
-      await needsPermission("Mac mini");
-      await page.locator(away).waitFor();
-      const afterAboveFolds = await focused();
       // The Mac that needs its owner goes to sleep while its line has the keyboard.
-      await page.locator(`${away} >> nth=0`).focus();
+      await needsPermission("Mac mini");
+      await page.locator(awayLine("Mac mini")).focus();
       const onLine = await focused();
       await setStatus("Mac mini", "offline");
-      await page.locator(`${away} .start-apps__status`, { hasText: "Offline" }).waitFor();
+      await page
+        .locator(`${awayLine("Mac mini")} .start-computer__status`, { hasText: "Offline" })
+        .waitFor();
       const afterLineGoesAway = await focused();
-      const observed = {
-        before,
-        afterFold,
-        onPixel,
-        afterUnfold,
-        afterAboveFolds,
-        onLine,
-        afterLineGoesAway,
-      };
+      const observed = { before, afterFold, onNotes, afterUnfold, onLine, afterLineGoesAway };
       expectThat(observed, before?.startsWith("Keynote on") === true, "Keynote never had focus");
       expectThat(
         observed,
-        afterFold === "Search websites and apps",
-        "the folded row's focus did not go to the search field",
+        afterFold === field,
+        "the folded tile's focus did not go to the search field",
       );
       expectThat(
         observed,
-        onPixel?.startsWith("Pixel 7") === true &&
-          afterUnfold === onPixel &&
-          afterAboveFolds === onPixel,
-        "a row that stayed lost the keyboard",
+        onNotes?.startsWith("Notes on") === true && afterUnfold === onNotes,
+        "a tile that stayed lost the keyboard",
       );
       expectThat(
         observed,
-        onLine === "Mac mini, Needs permission" && afterLineGoesAway === "Search websites and apps",
+        onLine === "Mac mini, Needs permission" && afterLineGoesAway === field,
         "a line that stopped needing its owner dropped the keyboard",
       );
       return observed;
@@ -353,11 +349,12 @@ try {
       await openStartPage();
       await setStatus("Studio Mac", "offline");
       await needsPermission("Mac mini");
-      await page.locator(`${away}:nth-child(2)`).waitFor();
+      await page.locator(awayLine("Mac mini")).waitFor();
+      await page.locator(awayLine("Studio Mac")).waitFor();
       const lines = await page.$$eval(away, (nodes) =>
         nodes.map((node) => {
-          const caption = node.querySelector(".start-apps__caption")!.getBoundingClientRect();
-          const status = node.querySelector<HTMLElement>(".start-apps__status")!;
+          const caption = node.querySelector(".start-computer__name")!.getBoundingClientRect();
+          const status = node.querySelector<HTMLElement>(".start-computer__status")!;
           const box = status.getBoundingClientRect();
           return {
             height: node.getBoundingClientRect().height,
@@ -371,7 +368,7 @@ try {
       const observed = { lines };
       expectThat(
         observed,
-        lines.length === 2 &&
+        lines.length >= 2 &&
           lines.every((line) => line.height <= 40 && line.sameLine && line.whole),
         "a folded line wraps or cuts its words",
       );
@@ -382,11 +379,11 @@ try {
   await check("a computer that is back unfolds in its own place and its apps open", async () => {
     await openStartPage();
     await setStatus("Studio Mac", "offline");
-    await page.locator(away).waitFor();
+    await page.locator(awayLine("Studio Mac")).waitFor();
     await setStatus("Studio Mac", "online");
     await page.locator(keynote).waitFor();
     const back = await captions();
-    const folded = await page.locator(away).count();
+    const folded = await page.locator(awayLine("Studio Mac")).count();
     await page.locator(keynote).click();
     await page.locator(".owner-view").waitFor();
     const observed = {
@@ -398,8 +395,7 @@ try {
     await shot("6-back-and-open.png");
     expectThat(
       observed,
-      JSON.stringify(back) === JSON.stringify(["Mac mini", "Studio Mac", "Phone", "Phone"]) &&
-        folded === 0,
+      JSON.stringify(back) === JSON.stringify(["Mac mini", "Studio Mac"]) && folded === 0,
       "the computer did not come back in its own place",
     );
     expectThat(
@@ -446,6 +442,7 @@ try {
       restarting.setDefaultNavigationTimeout(10_000);
       const reopened = await restarting.newPage();
       await reopened.goto(`${origin}${taskPath}?panel=browser`);
+      await reopened.getByRole("tab", { name: "Computers" }).click();
       const appeared = await reopened
         .locator(keynote)
         .waitFor({ timeout: 15_000 })

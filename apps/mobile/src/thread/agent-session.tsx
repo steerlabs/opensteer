@@ -1,53 +1,80 @@
+import { presentClientIssue } from "@opensteer/client/feedback";
 import {
   accessModeOptions,
+  agentWords,
+  connectedAgentDistinctions,
+  connectedAgentNamePart,
+  connectedAgentRosterName,
   deriveSurface,
+  formatClockTime,
+  formatTimeAgo,
   mutationIdempotencyKey,
   phoneSentence,
-  connectedAgentNamePart,
-  formatClockTime,
   requestDecision,
   canRespondToRequests,
+  sessionClock,
   sessionQuestionShare,
   sessionQuestionTitleParts,
   sessionQuestions,
-  workWords,
   type HostClient,
   type HostSnapshot,
   type OperationRow,
-  type OperationRequestView,
   type RequestView,
+  type SessionStatus,
   type SessionTaskView,
+  type SessionTraceStep,
+  workWords,
 } from "@opensteer/client/host";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import {
   useConnectedAgents,
+  useSyncingPlaceholder,
   useThreadAgentPlace,
   useThreadTranscript,
+  type TaskActivityRead,
 } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import {
+  createContext,
+  use,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  View,
+  type HostInstance,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type ScrollViewInstance,
+} from "react-native";
+import { TabIdSchema } from "@opensteer/core";
 import { ExternalAgentMark } from "../screens/external-agent-mark.js";
 import { useShowTab } from "../tabs/viewer-open.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useContentInsets } from "../ui/pane.js";
-import { useGutter } from "../ui/screen.js";
+import { useGutter, useReadingColumn } from "../ui/screen.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { ComposerAction } from "../ui/composer-action.js";
+import { GlassSurface } from "../ui/glass.js";
 import { useHostValue, useMobileClient } from "../ui/mobile-client-context.js";
-import { AddressSentence } from "../ui/address-text.js";
-import { AppText } from "../ui/primitives.js";
+import { AppText, StatusDot } from "../ui/primitives.js";
 import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
-import {
-  operationRequestsOf,
-  sourceLines,
-  type OperationRequestItem,
-} from "./agent-session-model.js";
+import { operationRequestsOf, type OperationRequestItem } from "./agent-session-model.js";
 import { useAgentSessionStop, useSessionThread } from "./agent-session-hooks.js";
 import { AppCard } from "./app-card.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
+import { bottomBarHeight } from "../shell/bottom-bar.js";
+import { ComposerDockLayout } from "./composer-dock.js";
+import { SessionTraceView } from "./session-trace.js";
 import { TranscriptAppTabsContext } from "./surface-chips.js";
 
 export { useSessionRow, useSessionTask } from "./agent-session-hooks.js";
@@ -57,11 +84,15 @@ import { QuestionCard } from "./waiting-questions.js";
 
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 
+/** How near the end the reader must be for the trace to keep following its newest step. */
+const followSlop = 48;
+
 /**
- * A task a connected agent works itself: its activity as it happens, the page or app it is
- * using now, the Requests it opened (a direct operation's Allow once, and whatever it asked
- * the person itself, with that question's own choices), and where the composer would be,
- * the agent's state with Stop. Nobody types into another agent's task.
+ * A task a connected agent works itself, on the same screen a task of Opensteer's own opens in,
+ * with three differences. Its bar names the agent rather than a model (`ThreadHeaderState.agent`).
+ * Its body starts at the trace of what the agent did, drawn in a task's own rows, with what it
+ * asks inline under the step that asks. Where the composer would be, one thin bar says where it
+ * stands, with Stop while it can be stopped: nobody types into another agent's task.
  */
 export function AgentSessionPane(props: {
   readonly deploymentId: string;
@@ -71,10 +102,14 @@ export function AgentSessionPane(props: {
    */
   readonly headerClearance?: number | undefined;
   readonly hostClient: HostClient;
+  /** The Request this screen was opened for: the pane is scrolled to it. */
+  readonly requestId?: string | null | undefined;
   readonly threadId: string;
   readonly title: string;
   readonly view: SessionTaskView;
   readonly onHeader?: ((header: ThreadHeaderState) => void) | undefined;
+  /** How reading its steps went, so a slow read and a failed one each say so. */
+  readonly read?: Pick<TaskActivityRead, "failed" | "retry"> | undefined;
 }): ReactNode {
   const { hostClient, onHeader, threadId, title, view } = props;
   // The pane runs under the bar's floating title and beside whatever stands at its sides (a
@@ -82,121 +117,363 @@ export function AgentSessionPane(props: {
   // conversation does: its content starts below the one and keeps off the others.
   const gutter = useGutter();
   const insets = useContentInsets();
+  const column = useReadingColumn();
   const headerHeight = useHeaderHeight();
   const top = props.headerClearance ?? headerHeight;
   const sides = { paddingLeft: gutter + insets.left, paddingRight: gutter + insets.right };
-  const source = sourceLines(view);
+  const thread = useSessionThread(hostClient, threadId);
+  const connectionId = thread?.externalWork?.connection.id ?? null;
+  const { connections } = useConnectedAgents(hostClient);
+  const distinction = useMemo(
+    () =>
+      connectionId === null
+        ? null
+        : (connectedAgentDistinctions(connections ?? []).get(connectionId) ?? null),
+    [connectionId, connections],
+  );
+  // Where the agent works now: the task's own tab, else the tab its latest browser step named.
+  const place = useThreadAgentPlace(hostClient, threadId);
+  const lastPlace = view.trace?.stretches.at(-1)?.place ?? null;
+  const traceTab = lastPlace?.tabId ? TabIdSchema.safeParse(lastPlace.tabId) : null;
+  const placeTab =
+    view.stop === null
+      ? null
+      : place !== null
+        ? { tabId: place.tabId, title: place.title }
+        : traceTab?.success === true && lastPlace !== null
+          ? { tabId: traceTab.data, title: lastPlace.name }
+          : null;
+  const name = phoneSentence(connectedAgentRosterName(view.agent).parts, { quoteNames: false });
   useEffect(() => {
     onHeader?.({
-      connectionLabel: source.short,
-      connectionKeepsEnd: source.endsInHost,
+      connectionLabel: null,
       title,
       icon: null,
       color: null,
       isVoice: false,
       task: null,
+      agent: {
+        initial: view.agent.initial,
+        providerId: view.agent.providerId,
+        name,
+        distinction,
+        working: view.status.tone === "working",
+        connectionId,
+        place: placeTab,
+      },
     });
-  }, [onHeader, title, source.short, source.endsInHost]);
+  }, [
+    connectionId,
+    distinction,
+    name,
+    onHeader,
+    placeTab?.tabId,
+    placeTab?.title,
+    title,
+    view.agent.initial,
+    view.agent.providerId,
+    view.status.tone,
+  ]);
   const transcript = useThreadTranscript(hostClient, threadId);
-  const thread = useSessionThread(hostClient, threadId);
   const requests = useMemo(
     () => operationRequestsOf({ threads: thread ? [thread] : [] }, threadId, transcript.requests),
     [thread, threadId, transcript.requests],
   );
   const questions = useMemo(() => sessionQuestions(transcript.requests), [transcript.requests]);
-  // Where the agent works now, and the page its questions are about: the task's own tabs.
-  const place = useThreadAgentPlace(hostClient, threadId);
   const showTab = useShowTab(props.deploymentId, threadId);
   const appTabs = useMemo(() => ({ show: showTab }), [showTab]);
-  const stop = useAgentSessionStop(hostClient, threadId, view.stop?.sessionId ?? null);
-  const activity = view.activity;
+  // Each direct operation's Request stands under the step it decides; one whose step this
+  // trace doesn't hold stands after the trace.
+  const stepIds = new Set(
+    view.trace?.stretches.flatMap((s) => s.steps.flatMap((t) => t.operationIds)),
+  );
+  const underStep = (step: SessionTraceStep) =>
+    requests
+      .filter(({ request }) => {
+        const id = request.agentOperation?.operationId;
+        return id !== undefined && step.operationIds.includes(id);
+      })
+      .map((item) => (
+        <RequestAnchor key={item.request.id} land={item.request.id === props.requestId}>
+          <OperationRequestCard hostClient={hostClient} item={item} />
+        </RequestAnchor>
+      ));
+  const loose = requests.filter(({ request }) => {
+    const id = request.agentOperation?.operationId;
+    return id === undefined || !stepIds.has(id);
+  });
+  const live = view.status.tone === "working" || view.status.tone === "asking";
+  const scroll = useFollowLatest(live);
+  const landing = useLanding(scroll, props.requestId ?? null);
   return (
     <View style={styles.pane} testID="agent-session">
-      <ScrollEdgeSurface enabled={props.headerClearance === undefined}>
-        <ScrollView
-          automaticallyAdjustsScrollIndicatorInsets={false}
-          contentContainerStyle={[styles.content, sides, { paddingTop: top + space[8] }]}
-          contentInsetAdjustmentBehavior="never"
-          scrollIndicatorInsets={{ right: insets.right, top }}
-        >
-          {/* Who works this task, its whole origin: the floating title names only its host. */}
-          <AddressSentence parts={source.whole} role="caption" tone="muted" />
-          {place === null || view.stop === null ? null : (
-            <PlaceLink
-              label={workWords("work.openPlace", { place: place.title })}
-              onPress={() => showTab(place.tabId)}
-              title={workWords(view.state === "working" ? "work.usingNow" : "work.lastUsed")}
-            />
-          )}
-          {questions.map((request) => (
-            <SessionQuestionCard
-              key={request.id}
-              hostClient={hostClient}
-              deploymentId={props.deploymentId}
-              request={request}
-            />
-          ))}
-          <AppText role="secondaryMedium" tone="muted">
-            {workWords("work.activity")}
-          </AppText>
-          {activity.kind === "unavailable" ? (
-            <AppText tone="muted">{workWords("work.activityUnavailable")}</AppText>
-          ) : activity.rows.length === 0 ? (
-            <AppText tone="muted">{workWords("work.activityEmpty")}</AppText>
-          ) : (
-            activity.rows.map((row) => <OperationRowView key={row.id} row={row} />)
-          )}
-          {requests.map((item) => (
-            <OperationRequestCard hostClient={hostClient} item={item} key={item.request.id} />
-          ))}
-          <TranscriptHostClientContext value={hostClient}>
-            <TranscriptAppTabsContext value={appTabs}>
-              {transcript.entries.map((entry) =>
-                entry.kind === "plugin" ? <AppCard entry={entry} key={entry.id} /> : null,
-              )}
-            </TranscriptAppTabsContext>
-          </TranscriptHostClientContext>
-        </ScrollView>
-      </ScrollEdgeSurface>
-      <View
-        style={[styles.bar, sides, { paddingBottom: space[12] + insets.bottom }]}
-        testID="agent-session-footer"
+      <ComposerDockLayout
+        avoidKeyboard={false}
+        dock={<SessionBar hostClient={hostClient} threadId={threadId} view={view} />}
       >
-        <View style={styles.barRow}>
-          <ExternalAgentMark
-            initial={view.agent.initial}
-            providerId={view.agent.providerId}
-            size={24}
-          />
-          <View accessibilityLiveRegion="polite" style={styles.grow}>
-            {/* The footer is the composer's place: its words stop growing where a control's
-                do, and wrap rather than being cut, so the task above keeps its room. */}
-            <AppText
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              role="secondaryMedium"
-              tone={view.state === "stopped" || view.state === "ended" ? "muted" : "default"}
+        {(clearance) => (
+          <ScrollEdgeSurface enabled={props.headerClearance === undefined}>
+            <ScrollView
+              automaticallyAdjustsScrollIndicatorInsets={false}
+              contentContainerStyle={[
+                column,
+                sides,
+                { paddingBottom: clearance + space[16], paddingTop: top + space[8] },
+              ]}
+              contentInsetAdjustmentBehavior="never"
+              onContentSizeChange={scroll.onContentSizeChange}
+              onScroll={scroll.onScroll}
+              ref={scroll.ref}
+              scrollEventThrottle={100}
+              scrollIndicatorInsets={{ bottom: clearance, right: insets.right, top }}
+              testID="agent-session-scroll"
             >
-              {phoneSentence(view.statusLineParts)}
-            </AppText>
-          </View>
-          {view.stop === null ? null : (
-            <ComposerAction
-              busy={stop.running}
-              disabled={false}
-              kind="stop"
-              label={phoneSentence(view.stop.labelParts)}
-              onPress={() => {
-                if (view.stop) void stop.run();
-              }}
-            />
-          )}
-        </View>
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-          {phoneSentence(view.noComposerParts)}
-        </AppText>
-        {stop.line === null ? null : <ActionLine line={stop.line} />}
-      </View>
+              <LandingContext value={landing}>
+                <View collapsable={false} ref={scroll.content} style={styles.content}>
+                  {view.trace === null ? (
+                    <TraceUnread read={props.read} />
+                  ) : (
+                    <SessionTraceView after={underStep} trace={view.trace} />
+                  )}
+                  {loose.map((item) => (
+                    <RequestAnchor key={item.request.id} land={item.request.id === props.requestId}>
+                      <OperationRequestCard hostClient={hostClient} item={item} />
+                    </RequestAnchor>
+                  ))}
+                  {questions.map((request) => (
+                    <RequestAnchor key={request.id} land={request.id === props.requestId}>
+                      <SessionQuestionCard
+                        hostClient={hostClient}
+                        deploymentId={props.deploymentId}
+                        request={request}
+                      />
+                    </RequestAnchor>
+                  ))}
+                  <TranscriptHostClientContext value={hostClient}>
+                    <TranscriptAppTabsContext value={appTabs}>
+                      {transcript.entries.map((entry) =>
+                        entry.kind === "plugin" ? <AppCard entry={entry} key={entry.id} /> : null,
+                      )}
+                    </TranscriptAppTabsContext>
+                  </TranscriptHostClientContext>
+                </View>
+              </LandingContext>
+            </ScrollView>
+          </ScrollEdgeSurface>
+        )}
+      </ComposerDockLayout>
     </View>
+  );
+}
+
+/**
+ * Where the trace would be while its steps are not read: nothing for a quick read, a quiet line
+ * once a read is slow, and a failed read said plainly with Try again.
+ */
+function TraceUnread(props: {
+  readonly read: Pick<TaskActivityRead, "failed" | "retry"> | undefined;
+}): ReactNode {
+  const failed = props.read?.failed === true;
+  const loading = useSyncingPlaceholder(props.read !== undefined && !failed, 0);
+  if (failed)
+    return (
+      <View style={styles.unread}>
+        <AppText role="secondary" tone="muted">
+          {
+            presentClientIssue({ code: "read-failed", resource: workWords("work.activityName") })
+              .title
+          }
+        </AppText>
+        <Pressable accessibilityRole="button" onPress={props.read!.retry} style={styles.link}>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            role="secondaryMedium"
+            tone="ember"
+          >
+            {agentWords("common.tryAgain")}
+          </AppText>
+        </Pressable>
+      </View>
+    );
+  if (!loading) return null;
+  return (
+    <AppText role="secondary" tone="muted">
+      {workWords("work.activityLoading")}
+    </AppText>
+  );
+}
+
+interface FollowLatest {
+  readonly ref: RefObject<ScrollViewInstance | null>;
+  /** The scrolled content's own box, which a card's place is measured from. */
+  readonly content: RefObject<HostInstance | null>;
+  readonly onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  readonly onContentSizeChange: (width: number, height: number) => void;
+  /** Whether the reader has scrolled away, so nothing pulls them back. */
+  readonly held: RefObject<boolean>;
+}
+
+/**
+ * Keeps the newest step in view while the agent works, as a live transcript does, until the
+ * reader scrolls up to read back; scrolling back to the end follows again.
+ */
+function useFollowLatest(live: boolean): FollowLatest {
+  const ref = useRef<ScrollViewInstance | null>(null);
+  const content = useRef<HostInstance | null>(null);
+  const held = useRef(false);
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  return useMemo(
+    () => ({
+      ref,
+      content,
+      held,
+      onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+        held.current = contentOffset.y + layoutMeasurement.height < contentSize.height - followSlop;
+      },
+      onContentSizeChange: () => {
+        if (liveRef.current && !held.current) ref.current?.scrollToEnd({ animated: true });
+      },
+    }),
+    [],
+  );
+}
+
+type Landing = (node: HostInstance | null) => void;
+const LandingContext = createContext<Landing | null>(null);
+
+/**
+ * Lands the pane on the Request it was opened for, once, when that Request's card is first laid
+ * out: the reader came for the question, not the trace above it.
+ */
+function useLanding(scroll: FollowLatest, requestId: string | null): Landing | null {
+  const landed = useRef<string | null>(null);
+  return useMemo(() => {
+    if (requestId === null) return null;
+    return (node: HostInstance | null) => {
+      const content = scroll.content.current;
+      if (node === null || content === null || landed.current === requestId) return;
+      landed.current = requestId;
+      scroll.held.current = true;
+      // The content box starts where the bar ends, so its offset is where the card meets the bar.
+      node.measureLayout(content, (_x: number, y: number) =>
+        scroll.ref.current?.scrollTo({ animated: false, y: Math.max(0, y) }),
+      );
+    };
+  }, [requestId, scroll]);
+}
+
+/** A Request's card in the pane, the one the pane lands on when it is the one it was opened for. */
+function RequestAnchor(props: { readonly children: ReactNode; readonly land: boolean }): ReactNode {
+  const land = use(LandingContext);
+  const node = useRef<HostInstance | null>(null);
+  return (
+    <View
+      collapsable={false}
+      onLayout={() => {
+        if (props.land) land?.(node.current);
+      }}
+      ref={node}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+const statusDot: Readonly<
+  Record<
+    SessionStatus["tone"],
+    { readonly tone: "green" | "amber" | "red" | "muted"; readonly live: boolean }
+  >
+> = {
+  working: { tone: "green", live: true },
+  asking: { tone: "amber", live: false },
+  failed: { tone: "red", live: false },
+  quiet: { tone: "muted", live: false },
+  ended: { tone: "muted", live: false },
+};
+
+/**
+ * Where the composer would be: one thin glass bar with where the session stands (a dot and one
+ * line), its time, and Stop while it can be stopped. That nobody can write here is said to a
+ * screen reader, not drawn as a second line.
+ */
+export function SessionBar(props: {
+  readonly hostClient: HostClient;
+  readonly threadId: string;
+  readonly view: SessionTaskView;
+}): ReactNode {
+  const { view } = props;
+  const { status } = view;
+  const stop = useAgentSessionStop(props.hostClient, props.threadId, view.stop?.sessionId ?? null);
+  const dot = statusDot[status.tone];
+  // The agent's name is quoted where it stands in Opensteer's own sentence; a step names its
+  // place plainly, as its row in the trace does.
+  const words = phoneSentence(
+    status.parts,
+    status.parts === view.statusLineParts ? {} : { quoteNames: false },
+  );
+  return (
+    <View style={styles.barStack} testID="agent-session-footer">
+      {stop.line === null ? null : <ActionLine line={stop.line} />}
+      <GlassSurface shape="capsule" style={styles.bar}>
+        <View
+          accessibilityHint={view.noComposer}
+          accessibilityLiveRegion="polite"
+          accessible
+          style={styles.barStatus}
+        >
+          <StatusDot live={dot.live} size={8} tone={dot.tone} />
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="secondaryMedium"
+            style={styles.barWords}
+            tone={status.tone === "ended" || status.tone === "quiet" ? "muted" : "default"}
+          >
+            {words}
+          </AppText>
+          <SessionTime status={status} />
+        </View>
+        {view.stop === null ? null : (
+          <ComposerAction
+            busy={stop.running}
+            disabled={false}
+            kind="stop"
+            label={phoneSentence(view.stop.labelParts)}
+            onPress={() => {
+              if (view.stop) void stop.run();
+            }}
+          />
+        )}
+      </GlassSurface>
+    </View>
+  );
+}
+
+/** The step's running clock while it works or asks, else when it last moved. */
+function SessionTime(props: { readonly status: SessionStatus }): ReactNode {
+  const { since, at } = props.status;
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(new Date());
+    const timer = setInterval(() => setNow(new Date()), 1_000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const text = since !== null ? sessionClock(since, now) : at !== null ? formatTimeAgo(at) : null;
+  if (!text) return null;
+  return (
+    <AppText
+      maxFontSizeMultiplier={controlFontScaleLimit}
+      numberOfLines={1}
+      role="caption"
+      style={styles.figures}
+      tone="muted"
+    >
+      {text}
+    </AppText>
   );
 }
 
@@ -443,33 +720,6 @@ export function OperationRequestCard(props: {
   );
 }
 
-/** Where the agent is working now, one tap from its task. */
-function PlaceLink(props: {
-  readonly label: string;
-  readonly onPress: () => void;
-  readonly title: string;
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityLabel={props.label}
-      accessibilityRole="link"
-      onPress={props.onPress}
-      style={styles.place}
-    >
-      <View style={styles.grow}>
-        <AppText role="caption" tone="muted">
-          {props.title}
-        </AppText>
-        {/* Its words wrap: a place cut to "Open Frida…" can't be told from another. */}
-        <AppText role="secondaryMedium" tone="ember">
-          {props.label}
-        </AppText>
-      </View>
-      <Symbol name="chevron.right" size={13} tint={color.textSoft} />
-    </Pressable>
-  );
-}
-
 function AnswerButton(props: {
   readonly busy: boolean;
   readonly label: string;
@@ -492,15 +742,12 @@ function AnswerButton(props: {
   );
 }
 
-/** The Needs you row's words and mark for a direct operation's Request. */
-export type NeedsYouOperation = Pick<OperationRequestView, "agent" | "listTitle">;
-
 const styles = StyleSheet.create({
   agentWords: {
-    borderLeftColor: color.lineStrong,
-    borderLeftWidth: 2,
+    borderStartColor: color.lineStrong,
+    borderStartWidth: 2,
     gap: space[4],
-    paddingLeft: space[8],
+    paddingStart: space[8],
   },
   answer: {
     alignItems: "center",
@@ -512,12 +759,18 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
   },
   answers: { flexDirection: "row", gap: space[8] },
+  // As tall as the composer's resting capsule, so the screen keeps a task's rhythm.
   bar: {
-    borderTopColor: color.line,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    flexDirection: "row",
     gap: space[4],
-    paddingTop: space[12],
+    minHeight: bottomBarHeight,
+    paddingEnd: space[2],
+    paddingStart: space[16],
   },
+  barStack: { gap: space[8] },
+  barStatus: { alignItems: "center", flex: 1, flexDirection: "row", gap: space[8], minWidth: 0 },
+  barWords: { flexShrink: 1 },
   barRow: { alignItems: "center", flexDirection: "row", gap: space[8] },
   calls: { backgroundColor: color.surfaceCode, fontFamily: "Menlo", padding: space[8] },
   card: {
@@ -532,7 +785,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[6],
     paddingVertical: 2,
   },
-  content: { gap: space[12], paddingBottom: space[16] },
+  content: { gap: space[12] },
+  figures: { fontVariant: ["tabular-nums"] },
   grow: { flex: 1, minWidth: 0 },
   italic: { fontStyle: "italic" },
   link: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
@@ -544,17 +798,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   pane: { flex: 1 },
-  place: {
-    alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.md,
-    flexDirection: "row",
-    gap: space[8],
-    minHeight: touchTarget,
-    paddingHorizontal: space[12],
-    paddingVertical: space[6],
-  },
   question: { gap: space[4] },
   share: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
   primary: { backgroundColor: color.emberWash, borderColor: color.emberLine },
+  unread: { gap: space[4] },
 });

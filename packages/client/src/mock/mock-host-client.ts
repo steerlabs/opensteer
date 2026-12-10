@@ -482,7 +482,7 @@ const mockPersonQuestionRequestId = RequestIdSchema.parse(
   "req_0192f4a1-2222-4000-8000-000000000044",
 );
 // Three tasks waiting on a plugin: an account to link, a write to approve and a
-// tool's own form, each answered inline and from Needs you.
+// tool's own form, each answered inline in its task.
 const mockPluginTasks = [
   {
     kind: "account" as const,

@@ -347,3 +347,25 @@ it("leaves Settings on Close Tab while the other tab commands leave Settings alo
   await press("n");
   expect(history.at(-1)?.path).toBe("/");
 });
+
+it("opens Settings at General with ⌘, from a task, and lists it with the other shortcuts", async () => {
+  await mount((source) => `/${tabSearch(pageTab(source))}`);
+  const page = pageTab();
+  const event = await press(",", {}, element("[data-composer-input]"));
+  expect(event.defaultPrevented).toBe(true);
+  await until("⌘, never opened Settings", () =>
+    expect(history.at(-1)?.path).toBe("/settings/general"),
+  );
+  // Settings opens over the tab, which stays where it was.
+  expect(selected()).toBe(page.key);
+  // Pressed again inside Settings, it stays there.
+  const settings = [...history];
+  await press(",", {}, element(".settings-navigation__link.is-active"));
+  expect(history).toEqual(settings);
+  await act(async () => goTo!("/"));
+  await press("?", { metaKey: false, shiftKey: true });
+  const help = [...document.querySelectorAll(".shortcuts__row")].find(
+    (row) => row.querySelector("dd")?.textContent === "Settings",
+  );
+  expect(help?.querySelector("kbd")?.textContent).toBe("⌘,");
+});

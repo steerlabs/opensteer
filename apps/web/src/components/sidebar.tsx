@@ -1,6 +1,5 @@
-import { TaskOriginLine, useOpenSessionTask } from "./agent-work.js";
+import { TaskOriginLine } from "./agent-work.js";
 import { runAction, toastOutcome } from "./use-action.js";
-import { NeedsYouList } from "./needs-you-list.js";
 import { placeByKey } from "@opensteer/client/host";
 import type { TabGroupColor, TabId } from "@opensteer/core";
 import { DesktopUpdateButton } from "./desktop-update-button.js";
@@ -72,7 +71,6 @@ import { voiceRowKey } from "./voice-cursor.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { AgentsMenu } from "./agents-menu.js";
-import { NeedsYouStrip } from "./needs-you-strip.js";
 import { createPortal } from "react-dom";
 import { useToast } from "./toast.js";
 import { setAsideStagedFiles } from "./attachments/use-staged-attachments.js";
@@ -118,6 +116,16 @@ import { SideSplit, useTabsHeight } from "./workspace/side-split.js";
 import { DoneLine, useQuietSeen } from "./workspace/done-line.js";
 import { SidebarSearch, type SidebarSearchSources } from "./sidebar-search.js";
 import { TabFilterControl } from "./workspace/tab-filter.js";
+import {
+  ScheduledRows,
+  TaskViewSwitch,
+  rememberTaskView,
+  rememberedTaskView,
+  scheduledAutomations,
+  taskViewLabel,
+  type TaskView,
+} from "./workspace/task-views.js";
+import { useAutomations } from "./automations/use-automations.js";
 import { organizeInput, type SortRow } from "./workspace/tab-sort.js";
 import { useTabSort, type TabSortHandle } from "./workspace/use-tab-sort.js";
 import { useTaskSnapshot } from "./task-rows.js";
@@ -127,7 +135,6 @@ import { accountPortalHref } from "../portal/account-portal.js";
 import { shellPerson } from "../account/shell-person.js";
 import { PersonAvatar } from "./account/person-avatar.js";
 import { accountRoute } from "./account/account-route.js";
-import { devicesRoute } from "./devices/device-routes.js";
 
 export interface SidebarProps {
   collapsed: boolean;
@@ -136,7 +143,6 @@ export interface SidebarProps {
   desktopWindowChrome: boolean;
   hostClient: HostClient;
   mobileOpen: boolean;
-  needsYouNotificationId?: string | null;
   mobile?: boolean;
   onCloseMobile: () => void;
   onLoadEarlierTasks: () => Promise<void>;
@@ -149,11 +155,10 @@ export interface SidebarProps {
 }
 
 /**
- * The one navigator: Needs you and Voice, the tasks by folder, the places open now, and a menu for everything else. A task row changes only the conversation; a tab row
+ * The one navigator: Voice, the tasks (active, scheduled and done), the places open now, and the person. A task row changes only the conversation; a tab row
  * only the middle; a mark on a tab both, as one step.
  */
 export function Sidebar({
-  needsYouNotificationId,
   collapsed,
   deploymentAccess,
   desktopWindowChrome,
@@ -170,7 +175,6 @@ export function Sidebar({
   search,
 }: SidebarProps) {
   const workspace = useWorkspace();
-  const openSessionTask = useOpenSessionTask();
   const { nav } = workspace;
   const { pathname } = useLocation();
   const snapshot = useTaskSnapshot(hostClient);
@@ -286,8 +290,25 @@ export function Sidebar({
   const { list } = directory;
   const tasksList = useRef<HTMLUListElement | null>(null);
   const doneShelf = useRef<HTMLLIElement | null>(null);
-  // Done takes the place of Tasks while it is open.
-  const [doneView, setDoneView] = useState(false);
+  // Tasks shows what is under way, what is scheduled, or what is done: one list, its rows changing.
+  const [view, chooseView] = useState<TaskView>(() => rememberedTaskView(hostClient));
+  // The list fades only when the person switches it, never as the sidebar first draws.
+  const viewSwitched = useRef(false);
+  const setView = useCallback(
+    (next: TaskView) => {
+      rememberTaskView(hostClient, next);
+      viewSwitched.current = true;
+      chooseView(next);
+    },
+    [hostClient],
+  );
+  // Another Home shows the view last chosen for it.
+  useEffect(() => chooseView(rememberedTaskView(hostClient)), [hostClient]);
+  const doneView = view === "done";
+  // Automations are read the first time Scheduled is shown, and kept fresh from then on.
+  const [scheduledShown, setScheduledShown] = useState(view === "scheduled");
+  if (view === "scheduled" && !scheduledShown) setScheduledShown(true);
+  const automations = useAutomations(hostClient, scheduledShown);
   const quietTasks = directory.snapshot.quietTasksAvailable === true;
   useEffect(() => {
     if (quietTasks) void hostClient.loadDoneTasks().catch(() => undefined);
@@ -297,13 +318,13 @@ export function Sidebar({
   const doneCount = doneList ? doneList.total : doneRows.length;
   const [quietSeen, markQuietSeen] = useQuietSeen(quietSeenScope(directory.snapshot));
   const moved = useMemo(() => quietlyMoved(doneList, quietSeen, Date.now()), [doneList, quietSeen]);
-  const openDone = () => {
-    setDoneView(true);
-    markQuietSeen(moved);
+  const showView = (next: TaskView) => {
+    if (next === "done") markQuietSeen(moved);
+    setView(next);
   };
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const openInDone = doneRows.some((row) => row.threadId === openRowThreadId);
-  const doneActive = !doneView && openInDone;
+  const doneActive = view === "active" && openInDone;
   // Opening a Done task brings its shelf into view, once the shelf is there to
   // show; the open task moving to Done later leaves the list where it was.
   const openRow = openRowThreadId === null ? undefined : directory.rows.get(openRowThreadId);
@@ -417,20 +438,6 @@ export function Sidebar({
     },
     [onCloseMobile],
   );
-  const [needsYouOpen, setNeedsYouOpen] = useState(false);
-  const needsYouPage = useHostSelector(hostClient, (current) => current.needsYou);
-  const openNeedsYou = useCallback(() => setNeedsYouOpen(true), []);
-  const handledNeedsYouNotification = useRef<string | null>(null);
-  useEffect(() => {
-    if (
-      !needsYouNotificationId ||
-      handledNeedsYouNotification.current === needsYouNotificationId ||
-      needsYouPage === null
-    )
-      return;
-    handledNeedsYouNotification.current = needsYouNotificationId;
-    openNeedsYou();
-  }, [needsYouNotificationId, needsYouPage, openNeedsYou]);
   const newTask = () => {
     onCloseMobile();
     nav.openConversation("/");
@@ -506,16 +513,28 @@ export function Sidebar({
   const days = doneView ? doneDays(doneRows, Date.now()) : [];
   const doneMore = doneList?.hasMore ?? list.hasMore;
   const doneLine = doneCount > 0 || doneList?.hasMore === true || moved.length > 0;
-  const rowKeys = doneView
-    ? [
-        ...days.flatMap((day) => [`day:${day.id}`, ...day.rows.map((row) => row.threadId)]),
-        ...(doneMore ? ["show-more"] : []),
-      ]
-    : [
-        ...rows.map((row) => row.threadId),
-        ...(list.hasMore ? ["show-more"] : []),
-        ...(doneLine ? ["done-shelf"] : []),
-      ];
+  const scheduled = automations.summaries
+    ? scheduledAutomations(automations.summaries, Date.now())
+    : null;
+  const rowKeys =
+    view === "scheduled"
+      ? [
+          "scheduled:new",
+          ...(scheduled
+            ? scheduled.map(({ item }) => `automation:${item.id}`)
+            : ["scheduled:loading"]),
+          "scheduled:all",
+        ]
+      : doneView
+        ? [
+            ...days.flatMap((day) => [`day:${day.id}`, ...day.rows.map((row) => row.threadId)]),
+            ...(doneMore ? ["show-more"] : []),
+          ]
+        : [
+            ...rows.map((row) => row.threadId),
+            ...(list.hasMore ? ["show-more"] : []),
+            ...(doneLine ? ["done-shelf"] : []),
+          ];
   const showMore = (
     <li data-motion-key="show-more" key="show-more">
       <button
@@ -535,6 +554,7 @@ export function Sidebar({
         directory.attentionByThread.get(row.threadId)?.title ??
         (row.tone === "needs-you" && row.line ? row.line : null)
       }
+      askId={directory.attentionByThread.get(row.threadId)?.requestId ?? null}
       key={row.threadId}
       onDiscardDraft={discardDraft}
       onNavigate={onCloseMobile}
@@ -640,26 +660,6 @@ export function Sidebar({
       onKeyDown={handleKeyDown}
       ref={sidebarRef}
     >
-      {needsYouOpen ? (
-        <NeedsYouList
-          client={hostClient}
-          onClose={() => setNeedsYouOpen(false)}
-          onOpen={(entry) => {
-            setNeedsYouOpen(false);
-            onCloseMobile();
-            if (entry.request.originatingAgentSessionId) {
-              const waiting = snapshot.waitingRequests.find(
-                ({ request }) => request.id === entry.request.id,
-              );
-              openSessionTask(entry.navigationThreadId, waiting ?? { request: entry.request });
-            } else {
-              nav.openConversation(nav.threadPath(entry.navigationThreadId), {
-                focusRequest: entry.request.id,
-              });
-            }
-          }}
-        />
-      ) : null}
       <div className="sidebar__header">
         <h1 className="sidebar__title">Opensteer</h1>
         <AgentsMenu client={hostClient} onNavigate={onCloseMobile} />
@@ -721,122 +721,129 @@ export function Sidebar({
         shownPlaceKey={shownPlaceKey}
         sources={searchSources}
       >
-        <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} />
         <section
           aria-labelledby="sidebar-tasks"
           className="side-section side-section--tasks"
           onKeyDown={(event) => {
-            if (doneView && event.key === "Escape" && !event.defaultPrevented) setDoneView(false);
+            if (view !== "active" && event.key === "Escape" && !event.defaultPrevented)
+              setView("active");
           }}
           style={sectionFloor(rowKeys.length + 1)}
         >
-          <>
-            {doneView ? (
-              <div className="side-head side-head--done">
-                <button
-                  aria-label="Back to Tasks"
-                  className="icon-btn icon-btn--small side-head__back"
-                  onClick={() => setDoneView(false)}
-                  title="Back to Tasks · Esc"
-                  type="button"
-                >
-                  <Icon name="chevron-left" />
-                </button>
-                <h2 className="side-head__title" id="sidebar-tasks">
-                  Done
-                </h2>
-                <span className="side-head__count">{doneCount}</span>
-              </div>
-            ) : (
-              <div className="side-head">
-                <h2 className="side-head__title" id="sidebar-tasks">
-                  Tasks
-                </h2>
-                <button
-                  aria-label="New task"
-                  className="icon-btn icon-btn--small side-head__action"
-                  onClick={newTask}
-                  title="New task · ⌘N"
-                  type="button"
-                >
-                  <Icon name="plus" />
-                </button>
-              </div>
-            )}
-            <SideList labelledBy="sidebar-tasks" listRef={tasksList}>
-              <RowMotion snap={false} list={tasksList} signature={rowKeys.join(",")} lifted={false}>
-                {/* One keyed run, so a row that moves keeps its element and focus,
-                      and slides to its new place. */}
-                {doneView
-                  ? [
-                      ...days.flatMap((day) => [
+          <div className="side-head">
+            <h2 className="side-head__title" id="sidebar-tasks">
+              Tasks
+            </h2>
+            <TaskViewSwitch
+              counts={{
+                active: rows.length,
+                done: doneCount,
+                ...(scheduled ? { scheduled: scheduled.length } : {}),
+              }}
+              onChange={showView}
+              view={view}
+            />
+            <button
+              aria-label="New task"
+              className="icon-btn icon-btn--small side-head__action"
+              onClick={newTask}
+              title="New task · ⌘N"
+              type="button"
+            >
+              <Icon name="plus" />
+            </button>
+          </div>
+          {/* A view of its own list: switching fades the new rows in where the last ones stood. */}
+          <SideList
+            fade={viewSwitched.current}
+            key={view}
+            label={view === "active" ? undefined : taskViewLabel(view)}
+            labelledBy={view === "active" ? "sidebar-tasks" : undefined}
+            listRef={tasksList}
+          >
+            <RowMotion snap={false} list={tasksList} signature={rowKeys.join(",")} lifted={false}>
+              {/* One keyed run, so a row that moves keeps its element and focus,
+                    and slides to its new place. */}
+              {view === "scheduled" ? (
+                <ScheduledRows
+                  automations={automations}
+                  nav={nav}
+                  onNavigate={onCloseMobile}
+                  onNewAutomation={newTask}
+                  openPath={pathname}
+                  snapshot={directory.snapshot}
+                />
+              ) : doneView ? (
+                [
+                  ...days.flatMap((day) => [
+                    <li
+                      className="side-day"
+                      data-motion-key={`day:${day.id}`}
+                      key={`day:${day.id}`}
+                    >
+                      <h3 className="side-day__title">{day.title}</h3>
+                    </li>,
+                    ...day.rows.map((row) => taskRow(row)),
+                  ]),
+                  ...(days.length === 0 && !doneMore
+                    ? [
                         <li
-                          className="side-day"
-                          data-motion-key={`day:${day.id}`}
-                          key={`day:${day.id}`}
+                          className="sidebar__empty"
+                          data-motion-key="done-empty"
+                          key="done-empty"
                         >
-                          <h3 className="side-day__title">{day.title}</h3>
+                          Nothing in Done yet.
                         </li>,
-                        ...day.rows.map((row) => taskRow(row)),
-                      ]),
-                      ...(days.length === 0 && !doneMore
-                        ? [
-                            <li
-                              className="sidebar__empty"
-                              data-motion-key="done-empty"
-                              key="done-empty"
-                            >
-                              Nothing in Done yet.
-                            </li>,
-                          ]
-                        : []),
-                      ...(doneMore ? [showMore] : []),
-                    ]
-                  : [
-                      ...rows.map((row) => taskRow(row)),
-                      ...(list.hasMore ? [showMore] : []),
-                      ...(doneLine
-                        ? [
-                            <DoneLine
-                              active={doneActive}
-                              count={doneCount}
-                              hostClient={hostClient}
-                              key="done-shelf"
-                              lineRef={doneShelf}
-                              moved={moved}
-                              onOpen={openDone}
-                              onOpenTask={openTask}
-                              onSeen={markQuietSeen}
-                              origins={origins}
-                              quietTaskDays={directory.snapshot.quietTaskDays}
-                            />,
-                          ]
-                        : []),
-                    ]}
-              </RowMotion>
-            </SideList>
-            {!doneView && namedDrafts.length > 0 ? (
-              <details>
-                <summary>Drafts</summary>
-                <ul>
-                  {namedDrafts.map(({ draftId, title }) => (
-                    <li key={draftId}>
-                      <button
-                        className="btn btn--ghost btn--small"
-                        onClick={() => {
-                          onCloseMobile();
-                          nav.openConversation("/", { draftId });
-                        }}
-                        type="button"
-                      >
-                        {title}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ) : null}
-          </>
+                      ]
+                    : []),
+                  ...(doneMore ? [showMore] : []),
+                ]
+              ) : (
+                [
+                  ...rows.map((row) => taskRow(row)),
+                  ...(list.hasMore ? [showMore] : []),
+                  ...(doneLine
+                    ? [
+                        <DoneLine
+                          active={doneActive}
+                          count={doneCount}
+                          hostClient={hostClient}
+                          key="done-shelf"
+                          lineRef={doneShelf}
+                          moved={moved}
+                          onOpen={() => showView("done")}
+                          onOpenTask={openTask}
+                          onSeen={markQuietSeen}
+                          origins={origins}
+                          quietTaskDays={directory.snapshot.quietTaskDays}
+                        />,
+                      ]
+                    : []),
+                ]
+              )}
+            </RowMotion>
+          </SideList>
+          {view === "active" && namedDrafts.length > 0 ? (
+            <details>
+              <summary>Drafts</summary>
+              <ul>
+                {namedDrafts.map(({ draftId, title }) => (
+                  <li key={draftId}>
+                    <button
+                      className="btn btn--ghost btn--small"
+                      onClick={() => {
+                        onCloseMobile();
+                        nav.openConversation("/", { draftId });
+                      }}
+                      type="button"
+                    >
+                      {title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
         </section>
         <SideSplit onCommit={commitTabsHeight} />
         <section
@@ -910,7 +917,6 @@ export function Sidebar({
         deploymentAccess={deploymentAccess}
         hostClient={hostClient}
         onCloseMobile={onCloseMobile}
-        workspace={workspace}
       />
     </nav>
   );
@@ -998,18 +1004,30 @@ function sectionFloor(rows: number): CSSProperties {
  */
 function SideList({
   children,
+  fade = false,
+  label,
   labelledBy,
   listRef,
 }: {
   readonly children: ReactNode;
-  readonly labelledBy?: string;
+  /** Shown in place of another list: its rows fade in. */
+  readonly fade?: boolean;
+  /** Its name, where no heading names it. */
+  readonly label?: string | undefined;
+  readonly labelledBy?: string | undefined;
   readonly listRef?: RefObject<HTMLUListElement | null>;
 }) {
   const ownRef = useRef<HTMLUListElement | null>(null);
   const ref = listRef ?? ownRef;
   useScrollEdges(ref);
   return (
-    <ul aria-labelledby={labelledBy} className="side-list" data-scroll-edges="" ref={ref}>
+    <ul
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      className={fade ? "side-list side-list--fade" : "side-list"}
+      data-scroll-edges=""
+      ref={ref}
+    >
       {children}
     </ul>
   );
@@ -1043,7 +1061,7 @@ function openConversationRow(
   event: MouseEvent<HTMLAnchorElement>,
   nav: WorkspaceNavigation,
   path: string,
-  draftId?: string,
+  options?: { readonly draftId?: string; readonly focusRequest?: string },
 ): void {
   if (
     event.defaultPrevented ||
@@ -1055,14 +1073,17 @@ function openConversationRow(
   )
     return;
   event.preventDefault();
-  nav.openConversation(path, draftId ? { draftId } : undefined);
+  nav.openConversation(path, options);
 }
 
 /* ---- Tasks ---- */
 
 interface TaskRowItemProps {
   readonly hostClient: HostClient;
+  /** What the task is asking the person, in its own words, while it asks. */
   readonly ask: string | null;
+  /** The request it asks with, which opening the task lands on. */
+  readonly askId: string | null;
   readonly onDiscardDraft: (target: ComposerDraftTarget) => void;
   readonly onNavigate: () => void;
   readonly onSetDone: (threadId: string, done: boolean) => void;
@@ -1077,6 +1098,7 @@ interface TaskRowItemProps {
 const TaskRowItem = memo(function TaskRowItem({
   hostClient,
   ask,
+  askId,
   onDiscardDraft,
   onNavigate,
   onSetDone,
@@ -1115,7 +1137,7 @@ const TaskRowItem = memo(function TaskRowItem({
   const label = [
     row.unread && row.tone !== "needs-you" ? `${row.title}, unread` : row.title,
     origin ? isolatedPlainSentence(origin) : null,
-    needsYou && ask ? `${words}: ${ask}` : (row.workLine ?? words),
+    needsYou && ask ? `asking: ${ask}` : (row.workLine ?? words),
     unsent ? "unsent draft" : null,
   ]
     .filter(Boolean)
@@ -1153,7 +1175,12 @@ const TaskRowItem = memo(function TaskRowItem({
           onBlur={() => highlight.set(null)}
           onClick={(event) => {
             onNavigate();
-            openConversationRow(event, nav, nav.threadPath(threadId));
+            openConversationRow(
+              event,
+              nav,
+              nav.threadPath(threadId),
+              needsYou && askId ? { focusRequest: askId } : undefined,
+            );
           }}
           onKeyDown={(event) => {
             if (
@@ -1645,30 +1672,21 @@ function CloseTabButton({
   );
 }
 
-/* ---- Footer: the person, and the menu of everything that isn't a task or a tab ---- */
-
-/** The footer menu's one row. */
-interface FooterMenuItem {
-  readonly icon: Parameters<typeof Icon>[0]["name"];
-  readonly label: string;
-  readonly onSelect: () => void;
-}
+/* ---- Footer: the person, and Settings ---- */
 
 /**
- * One button: who is signed in, opening the menu of the app's other places. With nobody signed
- * in it shows Opensteer itself, and the menu's last row signs in. A connection problem is the
- * pill's over the main column, never this button's.
+ * One row: who is signed in, opening Settings › Account, then a pending update, then Settings
+ * itself. With nobody signed in the person's place says Sign in and does it. A connection problem
+ * is the pill's over the main column, never this row's.
  */
 function SidebarFooter({
   deploymentAccess,
   hostClient,
   onCloseMobile,
-  workspace,
 }: {
   readonly deploymentAccess: DeploymentAccessSnapshot | null;
   readonly hostClient: HostClient;
   readonly onCloseMobile: () => void;
-  readonly workspace: WorkspaceState;
 }) {
   const navigate = useNavigate();
   const toast = useToast();
@@ -1679,8 +1697,6 @@ function SidebarFooter({
   const user = useHostSelector(hostClient, selectUser);
   const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
   const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLButtonElement | null>(null);
   const account = (places?.snapshot ?? deploymentAccess)?.account ?? null;
   const person = shellPerson({
     user,
@@ -1689,107 +1705,76 @@ function SidebarFooter({
     desktop: desktopBridge !== null,
   });
   // An Account sign-in that ended on its own is worth a mark, not a banner: the Opensteer in use
-  // is unaffected, and the menu's last row says what to do.
+  // is unaffected, and the row beside it says what to do.
   const signInEnded = person === null && account?.status === "error";
   const signIn = person === null ? footerSignIn({ account, desktopBridge, identityConfig }) : null;
-  const go = (path: string, keepPlace: boolean) => {
-    setOpen(false);
+  const open = (path: string) => {
     onCloseMobile();
-    if (keepPlace) workspace.nav.openConversation(path);
-    else void navigate(path);
+    void navigate(path);
   };
-  const items: readonly FooterMenuItem[] = [
-    { icon: "bolt", label: "Automations", onSelect: () => go("/automations", true) },
-    { icon: "app", label: "Apps", onSelect: () => go("/apps", true) },
-    { icon: "devices", label: "Devices", onSelect: () => go(devicesRoute, true) },
-    { icon: "settings", label: "Settings", onSelect: () => go("/settings", false) },
-  ];
-  const last: FooterMenuItem = signIn
-    ? {
-        icon: "user",
-        label: signInEnded ? "Sign in again…" : "Sign in…",
-        onSelect: () => {
-          setOpen(false);
-          onCloseMobile();
-          if (signIn.kind === "portal") {
-            window.location.assign(signIn.href);
-            return;
-          }
-          void runAction(null, {
-            label: "sign in",
-            done: "signed in",
-            happened: "you were signed in",
-            execute: () => signIn.bridge.signIn(),
-          }).then(toastOutcome(toast));
-        },
-      }
-    : { icon: "user", label: "Account…", onSelect: () => go(accountRoute, true) };
   const name = person?.name ?? "Opensteer";
+  const mark = (
+    <span aria-hidden className="sidebar__me-mark">
+      {person ? (
+        <PersonAvatar person={person} size="medium" />
+      ) : (
+        <span className="sidebar__me-brand">
+          <img alt="" decoding="async" src="/opensteer.png" />
+        </span>
+      )}
+      {signInEnded ? <span className="sidebar__me-alert" /> : null}
+    </span>
+  );
   return (
     <div className="sidebar__footer">
       <div className="sidebar__me-row">
+        {signIn ? (
+          <button
+            className="sidebar__me"
+            onClick={() => {
+              onCloseMobile();
+              if (signIn.kind === "portal") {
+                window.location.assign(signIn.href);
+                return;
+              }
+              void runAction(null, {
+                label: "sign in",
+                done: "signed in",
+                happened: "you were signed in",
+                execute: () => signIn.bridge.signIn(),
+              }).then(toastOutcome(toast));
+            }}
+            type="button"
+          >
+            {mark}
+            <span className="sidebar__me-name">{signInEnded ? "Sign in again" : "Sign in"}</span>
+          </button>
+        ) : (
+          <button
+            aria-haspopup="dialog"
+            aria-label={`${name}, account`}
+            className="sidebar__me"
+            onClick={() => open(accountRoute)}
+            title={name}
+            type="button"
+          >
+            {mark}
+            <span className="sidebar__me-name">{name}</span>
+          </button>
+        )}
+        <DesktopUpdateButton />
         <button
-          aria-expanded={open}
-          aria-haspopup="menu"
-          aria-label={`${name}.${signInEnded ? " Sign in again." : ""} Menu`}
-          className="sidebar__me"
-          onClick={() => setOpen((value) => !value)}
-          onKeyDown={(event) => {
-            // As a menu button does: the arrows open it, focus on its first row.
-            if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !open) {
-              event.preventDefault();
-              setOpen(true);
-            }
-          }}
-          ref={anchorRef}
-          title={name}
+          aria-haspopup="dialog"
+          aria-label="Settings"
+          className="icon-btn sidebar__settings"
+          onClick={() => open("/settings/general")}
+          title="Settings · ⌘,"
           type="button"
         >
-          <span aria-hidden className="sidebar__me-mark">
-            {person ? (
-              <PersonAvatar person={person} size="medium" />
-            ) : (
-              <span className="sidebar__me-brand">
-                <img alt="" decoding="async" src="/opensteer.png" />
-              </span>
-            )}
-            {signInEnded ? <span className="sidebar__me-alert" /> : null}
-          </span>
-          <span className="sidebar__me-name">{name}</span>
-          <Icon className="sidebar__me-chevron" name="chevron-down" />
+          <Icon name="settings" />
         </button>
-        <DesktopUpdateButton />
       </div>
-      {open && anchorRef.current ? (
-        <Popover
-          anchor={anchorRef.current}
-          className="popover--surface sidebar__me-menu"
-          label="Menu"
-          matchAnchorWidth
-          onClose={() => setOpen(false)}
-        >
-          <div className="picker__section" role="none">
-            {items.map((item) => (
-              <FooterMenuRow item={item} key={item.label} />
-            ))}
-          </div>
-          <div className="picker__section" role="none">
-            <FooterMenuRow item={last} />
-          </div>
-        </Popover>
-      ) : null}
     </div>
-  );
-}
-
-function FooterMenuRow({ item }: { readonly item: FooterMenuItem }) {
-  return (
-    <button className="picker__row" onClick={item.onSelect} role="menuitem" type="button">
-      <span className="picker__check picker__check--icon">
-        <Icon name={item.icon} />
-      </span>
-      <span className="picker__label">{item.label}</span>
-    </button>
   );
 }
 
@@ -1800,7 +1785,7 @@ const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig
 /**
  * How the footer signs in when nobody is: the desktop app's own Account sign-in, or in a browser
  * the Account portal the Home advertises. Null while a sign-in is already under way or none is
- * offered; the menu's last row is then Account….
+ * offered; the row then opens Settings › Account like a signed-in person's.
  */
 function footerSignIn(input: {
   readonly account: DeploymentAccessSnapshot["account"] | null;

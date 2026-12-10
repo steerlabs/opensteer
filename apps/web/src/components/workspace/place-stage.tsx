@@ -1,5 +1,4 @@
 import { agentSessionSlot } from "@opensteer/client/host";
-import { TabAgentStatus } from "../agent-work.js";
 import {
   actingOccupants,
   tabAskStep,
@@ -411,25 +410,12 @@ function SelectedPlace({
   if (place?.kind === "plugin") return null;
   // The address is the person's to type; a tab id it names is checked before use.
   const tabId = BrowserSurfaceIdSchema.safeParse(destination.tabId).data ?? null;
-  // A connected agent's own task in this tab: who, for which task, and its Stop.
-  const sessionOccupant =
-    live?.occupants.find(
-      ({ threadId }) => agentSessionSlot(directory.snapshot, threadId) !== null,
-    ) ?? null;
   return (
     <section
       aria-label={place?.title ?? "Tab"}
       className={`place place--${place?.kind ?? "tab"}`}
       data-place-key={placeKey ?? ""}
     >
-      {tabId && sessionOccupant ? (
-        <TabAgentStatus
-          occupant={{
-            threadId: sessionOccupant.threadId,
-            title: directory.rows.get(sessionOccupant.threadId)?.title ?? "",
-          }}
-        />
-      ) : null}
       {place?.kind === "window" || place?.kind === "phone" ? (
         <OwnerView
           hostClient={hostClient}
@@ -580,7 +566,7 @@ export function DrawerButton({ countYield }: { readonly countYield?: number } = 
   return (
     <button
       aria-controls="app-sidebar"
-      aria-label={count > 0 ? `Open sidebar, ${count} need you` : "Open sidebar"}
+      aria-label={count > 0 ? `Open sidebar, ${count} waiting for your answer` : "Open sidebar"}
       className="drawer-btn"
       onClick={openDrawer}
       type="button"

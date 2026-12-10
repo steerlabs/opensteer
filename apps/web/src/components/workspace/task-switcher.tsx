@@ -69,7 +69,7 @@ export function TaskSwitcher({
   return (
     <div aria-label="Switch task" className="task-switcher" role="group">
       <div className="task-switcher__list">
-        {section("Needs you", needsYou)}
+        {section("Waiting for your answer", needsYou)}
         {section("Working", working)}
         {section("Ready", list.ready)}
       </div>

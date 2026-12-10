@@ -138,7 +138,8 @@ async function draw(phone: LayoutPhone, fontScale: number) {
     textFaults(frames, {
       column: readingColumn(phone),
       // The example notification is cut to its lines by design, as a banner is.
-      preview: (words) => words.startsWith("Update the pricing") || words.startsWith("Needs your"),
+      preview: (words) =>
+        words.startsWith("Update the pricing") || words.startsWith("Waiting for your"),
     }),
     "a text a person reads is broken or cut",
   ).toEqual([]);

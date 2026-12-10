@@ -35,160 +35,312 @@
   padding: var(--space-6);
 }
 
-/* The header's Agents panel: each connected agent and what it last did. */
+/* The header's Agents door: one row per connected agent, Connect and Manage at its foot. */
 .popover.popover--agents {
-  width: min(320px, calc(100vw - 20px));
-  max-height: min(480px, 70dvh, calc(100dvh - 20px));
+  width: min(340px, calc(100vw - 20px));
+  max-height: min(520px, 72dvh, calc(100dvh - 20px));
   padding: var(--space-6);
 }
 
-.agents-menu__head {
+/* Its button: the same icon button as its neighbours, with a dot while an agent works (green) or
+   asks something (amber). */
+.agents-button {
+  position: relative;
+}
+
+.agents-button__dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  pointer-events: none;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+.agents-button__dot--working {
+  background: var(--green);
+}
+
+.agents-button__dot--asking {
+  background: var(--amber);
+}
+
+/* One connected agent on one row, wherever agents are listed: its mark, its name and where it
+   works, the one line under it when there is something to say, and its state at the end. */
+.agent-row {
   display: flex;
   align-items: center;
-  gap: var(--space-6);
-  padding: var(--space-4) var(--space-4) var(--space-6) var(--space-8);
-}
-
-.agents-menu__title {
-  flex: 1;
-  margin: 0;
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-strong);
-}
-
-.agents-menu__manage {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--control-height-sm);
-  padding: 0 var(--space-4) 0 var(--space-6);
+  gap: var(--space-12);
+  width: 100%;
+  min-height: 52px;
+  padding: var(--space-8);
+  border: 0;
   border-radius: var(--radius-sm);
-  color: var(--muted);
-  font-size: var(--text-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
   text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
-.agents-menu__manage:hover {
-  color: var(--text);
+.agent-row:not(:has(.agent-row__line)) {
+  min-height: 40px;
+  padding-block: var(--space-2);
+}
+
+a.agent-row:hover,
+button.agent-row:hover,
+.agent-row:focus-visible {
   background: var(--fill-quiet);
   text-decoration: none;
 }
 
-.agents-menu__manage .icon,
-.agents-menu__manage svg {
-  width: 13px;
-  height: 13px;
+.agent-row__mark {
+  position: relative;
+  display: grid;
+  flex: none;
 }
 
-.agents-menu__note {
-  margin: 0;
-  padding: var(--space-6) var(--space-8) var(--space-8);
+.agent-row .agent-row__mark > .agent-mark.card__row-glyph {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-full);
+  background: var(--sheen) var(--surface-raised);
+  box-shadow: var(--edge-plate);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.agent-row__mark .provider-logo {
+  width: 18px;
+  height: 18px;
+}
+
+.agent-row__text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+
+.agent-row__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.agent-row__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+}
+
+.agent-row__distinction {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.agent-row__distinction::before {
+  margin-right: var(--space-6);
+  content: "·";
+}
+
+.agent-row__place {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: var(--space-4);
+  overflow: hidden;
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+}
+
+.agent-row__line {
+  min-width: 0;
+  overflow: hidden;
   color: var(--muted);
   font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.agents-menu__list,
-.agents-menu__activity {
+/* The step under way reads as live, as a task's own current step does. */
+.agent-row__line--working {
+  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
+    100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: work-shimmer 2.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-row__line--working {
+    background: none;
+    color: var(--text-soft);
+    animation: none;
+  }
+}
+
+.agent-row__line--asking,
+.agent-row__line--failed {
+  color: var(--amber-text);
+}
+
+.agent-row__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-6);
+  min-width: 26px;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.agent-row__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+}
+
+.agent-row__dot--working {
+  background: var(--green);
+  box-shadow: var(--ring-green);
+}
+
+.agent-row__dot--asking {
+  background: var(--amber);
+  box-shadow: var(--ring-amber);
+}
+
+.agent-row__time {
+  color: var(--muted-dim);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.agents-menu__list {
+  display: grid;
+  gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.agents-menu__agent + .agents-menu__agent {
+.agents-menu__item {
+  position: relative;
+}
+
+/* Between the agents doing or asking something and the quiet ones. */
+.agents-menu__rule {
+  height: 1px;
+  margin: var(--space-4) var(--space-8);
+  background: var(--line);
+}
+
+/* A working agent's Stop takes the place of its dot while its row is hovered or focused. */
+.agents-menu__stop {
+  position: absolute;
+  top: 50%;
+  right: var(--space-6);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--fill-plate);
+  color: var(--muted);
+  opacity: 0;
+  pointer-events: none;
+  translate: 0 -50%;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+
+.agents-menu__stop svg {
+  width: 11px;
+  height: 11px;
+}
+
+.agents-menu__stop:hover,
+.agents-menu__stop:focus-visible {
+  color: var(--text);
+}
+
+.agents-menu__item--stoppable:is(:hover, :focus-within) .agents-menu__stop {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.agents-menu__item--stoppable:is(:hover, :focus-within) .agent-row__end {
+  opacity: 0;
+}
+
+.agents-menu__review {
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-full);
+  background: var(--fill-plate);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+}
+
+.agents-menu__note {
+  margin: 0;
+  padding: var(--space-10) var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.agents-menu__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
   margin-top: var(--space-4);
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
 }
 
-.agents-menu__who {
-  display: flex;
+.agents-menu__connect {
+  display: inline-flex;
   align-items: center;
-  gap: var(--space-8);
-  min-height: var(--control-height);
-  padding: var(--space-4) var(--space-6);
+  gap: var(--space-6);
+  min-height: var(--control-height-sm);
+  padding: 0 var(--space-8);
+  border: 0;
   border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  text-decoration: none;
-}
-
-.agents-menu__who:hover {
-  background: var(--fill-quiet);
-  text-decoration: none;
-}
-
-.agents-menu__who .agent-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-xs);
-  font-size: var(--text-xs);
-}
-
-.agents-menu__who .agent-mark .provider-logo,
-.agents-menu__who .agent-mark svg {
-  width: var(--space-12);
-  height: var(--space-12);
-}
-
-.agents-menu__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agents-menu__when {
-  flex: none;
+  background: none;
   color: var(--muted);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-normal);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Its newest operations, indented under its name to the name's own edge. */
-.agents-menu__event {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-8);
-  padding: var(--space-2) var(--space-6) var(--space-2) calc(var(--space-6) + 20px + var(--space-8));
-  color: var(--text-soft);
+  font: inherit;
   font-size: var(--text-sm);
-  line-height: 1.35;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-.agents-menu__event--note {
-  margin: 0;
-  color: var(--muted);
+.agents-menu__connect:hover,
+.agents-menu__connect:focus-visible {
+  background: var(--fill-quiet);
+  color: var(--text);
 }
 
-.agents-menu__action {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.agents-menu__outcome {
-  display: block;
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
-.agents-menu__outcome--bad {
-  color: var(--red-text);
-}
-
-.agents-menu__outcome--warn {
-  color: var(--amber-text);
-}
-
-.agents-menu__time {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
+.agents-menu__connect svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* The review a session-ending or access-changing choice opens, in the place
@@ -246,6 +398,47 @@
 
 .dialog--narrow {
   max-width: 25rem;
+}
+
+/* A place of its own over the window (Settings), the workspace dimmed beneath
+   it. Its body is laid out by what it holds, edge to edge; the close button
+   stands in its top corner over whatever is there. */
+.dialog--large {
+  width: min(940px, calc(100vw - var(--space-64)));
+  max-width: none;
+  height: min(680px, calc(100dvh - var(--space-64)));
+  max-height: none;
+  /* The workspace's own sheet, lit from above as the work beside the sidebar is, rather than a
+     grey plate: it is a place in the app, not a notice over it. */
+  border-color: var(--rim-sheet);
+  background: var(--light-sheet), var(--fill-sheet);
+  box-shadow: var(--edge-sheet), var(--lift-dialog);
+}
+
+/* Behind a place the workspace steps back out of focus, still there to return to. */
+.dialog-layer:has(> .dialog--large) > .dialog-scrim {
+  backdrop-filter: blur(8px);
+}
+
+/* It opens on the dialog itself, so no control wears a focus ring nobody asked for. */
+.dialog--large:focus {
+  outline: none;
+}
+
+/* Above the body's own layers, the list of sections a narrow window lays over it included. */
+.dialog--large > .dialog__header {
+  position: absolute;
+  top: var(--space-12);
+  right: var(--space-12);
+  z-index: var(--layer-sticky);
+  padding: 0;
+}
+
+.dialog--large > .dialog__body {
+  flex-direction: row;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
 @keyframes dialog-in {
@@ -628,6 +821,35 @@
     padding-bottom: calc(var(--space-16) + env(safe-area-inset-bottom, 0px));
     padding-left: calc(var(--space-18) + env(safe-area-inset-left, 0px));
   }
+}
+
+/* A narrow window gives the large dialog all of itself. */
+@media (max-width: 900px) {
+  .dialog-layer:has(> .dialog--large) {
+    padding: 0;
+  }
+
+  .dialog.dialog--large {
+    width: 100%;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dialog--large > .dialog__header {
+    top: calc(var(--space-8) + env(safe-area-inset-top, 0px));
+    right: calc(var(--space-8) + env(safe-area-inset-right, 0px));
+  }
+
+  html.electron-shell .dialog--large > .dialog__header {
+    top: calc(var(--desktop-titlebar-height) + var(--space-8));
+  }
+}
+
+:root:dir(rtl) .dialog--large > .dialog__header {
+  right: auto;
+  left: var(--space-10);
 }
 
 /* ---- The stage: the pages and apps beside a conversation ---- */

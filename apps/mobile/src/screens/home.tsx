@@ -6,18 +6,20 @@ import {
 } from "@react-navigation/native";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
-import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import type { ScrollViewInstance } from "react-native";
+import { searchHeaderOptions } from "../navigation-header.js";
+import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
-import { useHostValue, useMobileSelector, useSavedSurface } from "../ui/mobile-client-context.js";
+import { useMobileSelector, useSavedSurface } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
 
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
-import { NeedsYouCard, needsYouShown } from "./needs-you.js";
-import { HeldNewTaskPane, NewTaskPane } from "./new-task.js";
+import { HeldNewTaskPane, NewTaskPane, type TasksRoot } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
 import type { HostClient } from "@opensteer/client/host";
@@ -31,21 +33,23 @@ export type HomeScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * Home: what the reader's agent should do next, and what is waiting on the
- * reader already. Today's composer, with the AI that runs the task; empty, its
- * circle starts Voice. Above what to ask, a card names the first request
- * waiting on them and how many more. A task once started becomes the place, in
- * front of Home. The live tasks are in the sidebar; the rest are in Done. It
- * is the root of every computer's stack and stays mounted under every place.
+ * Tasks (the route `Home`): the reader's open tasks with the composer docked
+ * under them, one of the Home's two roots. The tasks stand in the shared list's
+ * order — anything asking the reader first, with its question under its name —
+ * and a row opens its task over this list, so Back returns here; Done and
+ * Scheduled are links at the list's end. With no task open it is the
+ * invitation instead: what the reader's agent should do next, and ways to
+ * begin. The composer has the AI that runs the task; empty, its circle starts
+ * Voice; a task once sent opens in front of it. It is the root of every
+ * computer's stack and stays mounted, with its draft, under every place.
  *
  * Until the computer has answered once, or a saved view of it is on this
  * phone, a task can't start and there is nothing to show: the gate explains,
  * as it does on the web. Over a saved view the composer stays, under the pill.
  *
- * Its bar carries no title: the question below already says what this is.
- * While the Home is still trying to reach the computer, the bar says so where a
- * title would stand (`ConnectionTitle`), rather than a
- * capsule floating over the question.
+ * Its bar leads with the Menu and ends with Search; while the Home is still
+ * trying to reach the computer, the bar says so where a title would stand
+ * (`ConnectionTitle`), rather than a capsule floating over the stage.
  * Beside iOS's vertical bar, where UIKit stands the Menu in that bar, Home has
  * no row at all, as a page has none there (`page-header.tsx`), and the row's
  * height goes back to the question. Elsewhere the bar keeps its opaque row for
@@ -66,8 +70,11 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       headerTransparent: noRow,
       // With no row there is nowhere in the bar to say it: the pill does.
       headerTitle: noRow ? "" : connectionTitle,
+      ...searchHeaderOptions(() =>
+        navigation.dispatch(StackActions.push("TaskSearch", { deploymentId })),
+      ),
     });
-  }, [navigation, noRow]);
+  }, [deploymentId, navigation, noRow]);
   // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
   const topInset = noRow ? insets.top : 0;
   const hostClient = useAttachedHostOf(deploymentId);
@@ -109,16 +116,31 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       if (!navigation.isFocused()) return false;
       void dismissKeyboard();
       if (hasComposeParams) clearHomeParams({ compose: undefined, folder: undefined });
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
+      // Fading in over the composer that sent it, as the sent words settle in the same place.
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, started: true, threadId }));
       return true;
     },
     [hasComposeParams, clearHomeParams, deploymentId, navigation],
   );
-  // Drawn only while a request waits: the stage and the dock make room for it then.
-  const waiting =
-    useHostValue(hostClient, needsYouShown, false) && hostClient !== null ? (
-      <NeedsYouCard client={hostClient} deploymentId={deploymentId} />
-    ) : null;
+  // Pressing Tasks in the dock while here goes back to the top of the list.
+  const scroll = useRef<ScrollViewInstance>(null);
+  useTabDockScroll("Tasks", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
+  const tasks = useMemo<TasksRoot>(
+    () => ({
+      onOpenDone: () => navigation.dispatch(StackActions.push("DoneTasks", { deploymentId })),
+      onOpenScheduled: () => navigation.dispatch(StackActions.push("Schedules", { deploymentId })),
+      onOpenTask: (threadId, requestId) =>
+        navigation.dispatch(
+          StackActions.push("Thread", {
+            deploymentId,
+            threadId,
+            ...(requestId === undefined ? {} : { requestId }),
+          }),
+        ),
+      scrollRef: scroll,
+    }),
+    [deploymentId, navigation],
+  );
   const defaultHome = live ? (
     <NewTaskPane
       autoFocus={false}
@@ -130,9 +152,9 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       onClearFolder={initialFolder ? () => clearHomeParams({ folder: undefined }) : undefined}
       onStarted={onStarted}
       savedUserId={savedUserId}
+      tasks={tasks}
       topInset={topInset}
       voice
-      waiting={waiting}
     />
   ) : null;
   return (
@@ -155,10 +177,11 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
               deploymentId={deploymentId}
               key={deploymentId}
               name={held.name}
+              scrollRef={scroll}
+              tabDock
               topInset={topInset}
               userId={held.userId}
               voice
-              waiting={waiting}
             />
           </Screen>
         ) : null}

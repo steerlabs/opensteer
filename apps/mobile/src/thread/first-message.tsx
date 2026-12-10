@@ -6,7 +6,8 @@ import { VoiceDock, VoiceMic } from "../voice/controls.js";
 import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
-import type { ComposerEditorHandle } from "@opensteer/client/references";
+import { dictationView } from "@opensteer/client/dictation";
+import { collectComposerTokens, type ComposerEditorHandle } from "@opensteer/client/references";
 import { ComposerEditor } from "../ui/composer-editor.js";
 import {
   activeReferenceQuery,
@@ -40,16 +41,21 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Text,
   useWindowDimensions,
   View,
   type LayoutChangeEvent,
+  type RefreshControlProps,
+  type ScrollViewInstance,
 } from "react-native";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import type {
@@ -67,12 +73,16 @@ import {
   color,
   controlFontScaleLimit,
   material,
+  pillHeight,
   radius,
   space,
   touchTarget,
   type,
 } from "../theme.js";
+import { computerOptions, type HomeComputerChoice } from "../home/computer-options.js";
 import { useHomeStage } from "../home/home-stage.js";
+import { useBottomBar } from "../shell/bottom-bar.js";
+import { useTabDockKeptWidth, useTabDockYield } from "../shell/tab-dock-room.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
@@ -81,6 +91,7 @@ import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
+import type { NativeMenuOption } from "./composer-menu.js";
 import {
   ComposerDockLayout,
   DockScrollView,
@@ -411,8 +422,27 @@ async function copyFiles(
 }
 
 /**
+ * Where a new task runs, when there is more than one computer to choose: a section of the bar's
+ * own `+` menu, and, while the chosen one is not the main computer, its name as a quiet pill
+ * beside the model while the bar is open, so a task never starts somewhere unseen.
+ */
+export interface FirstMessageComputers {
+  readonly choice: HomeComputerChoice;
+  /** The chosen computer's name while it is not the main computer; null while it is. */
+  readonly away: string | null;
+}
+
+/**
  * The screen a first message is written on: what to ask, above, scrolling;
  * the composer docked below, where every later message is written too.
+ *
+ * The bar rests as the one-line capsule whatever the draft holds — `+`, the
+ * placeholder or the draft's first line, the microphone — so on a root the tab
+ * dock can always stand beside it. It opens into its two rows only while it is
+ * in use: the field focused, dictation running, or a menu or sheet of its own
+ * up; or while what it carries needs to be seen, a file uploading or a reason
+ * Send waits. While it is open on a root the dock steps aside and the bar takes
+ * the row's whole width (`useTabDockYield`).
  *
  * Until it is sent, what scrolls is a stage. The invitation stands at the
  * optical centre of the room above the dock, a little above the middle (the
@@ -420,6 +450,9 @@ async function copyFiles(
  * the top and the dock; when there is less room than it needs, both shares
  * shrink to their minimum and it scrolls. The ways to begin sit in the dock,
  * where the thumb is, while the bar rests as the thread's own capsule.
+ *
+ * As Tasks it may be a list instead (`list`): what scrolls starts at the top,
+ * under the bar, and nothing is offered in the dock.
  */
 export function FirstMessageComposer(props: {
   /** Where a voice call that can't start says so. */
@@ -433,6 +466,8 @@ export function FirstMessageComposer(props: {
    */
   readonly avoidKeyboard: boolean;
   readonly blocker: FirstMessageBlocker | null;
+  /** The computers a new task could start on; absent while there is only one. */
+  readonly computers?: FirstMessageComputers | undefined;
   /** What scrolls above the composer: the invitation and its notices. */
   readonly children: ReactNode;
   /** The draft store and key backing this first message, so dictation saves durably. */
@@ -449,8 +484,16 @@ export function FirstMessageComposer(props: {
   readonly onDismissStarter?: ((id: string) => void) | undefined;
   readonly onPickStarter?: ((starter: TaskStarter) => void) | undefined;
   readonly onSend: (selection: ExecutionSelection | null, committedText?: string) => void;
-  /** What waits on the person, pinned at the top of the stage: Home's Needs-you card. */
+  /** What stands first on the stage, above the invitation: a notice the person must see. */
   readonly pinned?: ReactNode;
+  /** What scrolls is a list read from the top, rather than an invitation in the middle of the room. */
+  readonly list?: boolean;
+  /** The scrolling content's own pull to refresh. */
+  readonly refreshControl?: ReactElement<RefreshControlProps> | undefined;
+  /** The scrolling content, for going back to its start. */
+  readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
+  /** A root's own composer, keeping room in its row for the tab dock (`ComposerDockLayout`). */
+  readonly tabDock?: boolean;
   /**
    * The places this message includes, and the ones it could: `+`, `@` and the
    * places sheet put them on it, and each can be taken off. None before the
@@ -491,6 +534,8 @@ export function FirstMessageComposer(props: {
   const { blocker, held, sending, staged } = props;
   const places = props.places ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
+  // A menu of the bar's own, opened while the field is in use: the bar holds its row while it is up.
+  const [menuHeld, setMenuHeld] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const speech = useComposerDictation({
     deploymentId: props.usageScope.deploymentId,
@@ -514,6 +559,9 @@ export function FirstMessageComposer(props: {
     ) ?? null;
   const written =
     displayedText.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
+  // What the message carries besides its words, out of sight while the bar rests: its files,
+  // its places and the message it answers.
+  const carried = staged.items.length + (places?.chosen ?? 0) + (props.quote === null ? 0 : 1);
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
@@ -521,6 +569,8 @@ export function FirstMessageComposer(props: {
   const canSend =
     actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
+  const bar = useBottomBar();
+  const keptForDock = useTabDockKeptWidth(props.tabDock === true);
 
   // Only the outcome of the picker opened by this Send may finish it. A later
   // preference update, including one from another screen or device, cannot.
@@ -695,7 +745,9 @@ export function FirstMessageComposer(props: {
     withdrawSend();
     props.onChooseAI();
   };
-  // Media first, then the places the message can carry, then which AI it starts on.
+  const computerChoices =
+    props.computers === undefined ? null : computerOptions(props.computers.choice);
+  // Media first, then the places the message can carry, then where and on which AI it starts.
   const menuSections: readonly NativeMenuSection[] = [
     props.attach === false
       ? []
@@ -716,29 +768,40 @@ export function FirstMessageComposer(props: {
           },
         ],
     placeMenuOptions(places, () => setSheetOpen(true), held),
+    computerChoices ?? [],
     [{ icon: "gearshape", id: "model", label: "Choose AI…", onPress: chooseManually }],
   ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
   const firstPlace = places?.shown[0];
   const fieldMaxHeight =
     type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
+  const restFieldHeight =
+    type.body.lineHeight * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
   const [caret, setCaret] = useState(props.text.length);
   const [fieldFocused, setFieldFocused] = useState(false);
   const referenceQuery =
     fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
-  // The thread's own rule (`composerView`): the bar rests as the capsule and
-  // opens once it is focused or holds anything of the message's own. A page it
-  // picked up by itself is only its mark in the capsule's lane.
-  const open =
-    fieldFocused ||
-    dictating ||
-    displayedText.length > 0 ||
-    staged.items.length > 0 ||
-    (places?.chosen ?? 0) > 0 ||
-    props.quote !== null;
+  // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
+  // with the draft's first line in it and the `+` counting what else it carries. A page it
+  // picked up by itself is only its mark in the capsule's lane. What it carries opens it, without
+  // the field or the keyboard, only while that has something to say: a file still uploading, or
+  // a reason it cannot go (a failed upload, a file waiting for the connection, a place that could
+  // not be added). Its shelf says so, and the bar rests again once it is settled.
+  const shelfSpeaks =
+    shelf.status !== null ||
+    shelf.pieces.some(
+      (piece) =>
+        piece.kind !== "place" && (piece.transfer === "uploading" || piece.transfer === "checking"),
+    );
+  // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
+  // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
+  const blockedDraft = written && blocker !== null && !blocker.choose;
+  const open = fieldFocused || dictating || sheetOpen || menuHeld || shelfSpeaks || blockedDraft;
+  useTabDockYield(props.tabDock === true && open);
+  const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
   const starters =
-    open || held || props.started === true || props.starters === undefined
+    open || holds || held || props.started === true || props.starters === undefined
       ? []
       : auto === null
         ? props.starters
@@ -762,13 +825,48 @@ export function FirstMessageComposer(props: {
       />
     );
   const topInset = props.topInset ?? 0;
-  const paddingTop = topInset + (props.started ? space[8] : space[12]);
+  const paddingTop = topInset + (props.started || props.list ? space[8] : space[12]);
   // The stage's own height, the pane's less what stands over it, sizes the question.
   const [paneHeight, setPaneHeight] = useState(0);
   const measurePane = useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.height;
     setPaneHeight((current) => (current === next ? current : next));
   }, []);
+
+  // The microphone stands in the capsule at rest and beside Send while writing, wherever this
+  // phone can dictate.
+  const micShown = !dictating && !voiceOn && dictationView(speech.snapshot, owner).visible;
+  // The circle after it: Voice with nothing written where Voice exists, else Send. At rest an
+  // empty bar has nothing to send, and on a root the circle stands only where the capsule keeps
+  // room for its words beside the dock.
+  const circle: "voice" | "send" | null = dictating
+    ? null
+    : voiceReady && !written
+      ? "voice"
+      : open || written
+        ? "send"
+        : null;
+  const shownCircle =
+    circle === null ||
+    open ||
+    props.tabDock !== true ||
+    restLaneFits(bar.width - keptForDock, fontScale, micShown ? 2 : 1)
+      ? circle
+      : null;
+  const holdForMenu = (): void => {
+    if (fieldFocused) setMenuHeld(true);
+  };
+  const releaseMenu = (): void => setMenuHeld(false);
+  // iOS's menu says nothing when it is dismissed without a choice, so a touch anywhere in the
+  // bar's own screen is the proof it is gone: while a menu is up its touches are the menu's, and
+  // its choices act through their own handlers whatever the hold. A touch in the lane is left to
+  // the field, whose focus lets go of the hold without the bar closing and opening again in
+  // between; one that cannot focus it, while the bar is held, lets go here.
+  const releaseMenuOnTouch = (): void => {
+    if (menuHeld) setMenuHeld(false);
+  };
+  const restLine = open ? "" : firstLine(displayedText);
+  const away = props.computers?.away ?? null;
 
   const pills = (
     <ComposerPills
@@ -794,6 +892,7 @@ export function FirstMessageComposer(props: {
   return (
     <ComposerDockLayout
       avoidKeyboard={props.avoidKeyboard}
+      tabDock={props.tabDock === true}
       dock={
         <>
           {blocker === null ? null : (
@@ -876,12 +975,23 @@ export function FirstMessageComposer(props: {
                   snapshot={speech.snapshot}
                 />
               ) : open ? (
-                pills
+                <View style={styles.pills}>
+                  <View style={styles.modelPill}>{pills}</View>
+                  {away === null || computerChoices === null ? null : (
+                    <ComputerPill
+                      disabledReason={props.computers?.choice.disabledReason ?? null}
+                      name={away}
+                      onPresent={holdForMenu}
+                      onSettle={releaseMenu}
+                      options={computerChoices}
+                    />
+                  )}
+                </View>
               ) : undefined
             }
             action={
               <View style={styles.actions}>
-                {!dictating && !voiceOn ? (
+                {micShown ? (
                   <DictationMic
                     controller={speech.controller}
                     snapshot={speech.snapshot}
@@ -890,45 +1000,62 @@ export function FirstMessageComposer(props: {
                     onStart={speech.start}
                   />
                 ) : null}
-                {!dictating ? (
+                {shownCircle === null ? null : shownCircle === "voice" ? (
                   // With nothing typed the circle is voice where it exists, as in a
                   // thread's own bar, rather than a Send that cannot be pressed.
-                  voiceReady && !written ? (
-                    <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
-                  ) : (
-                    <ComposerAction
-                      // What was sent already shows it is on its way; the circle does not repeat it.
-                      busy={false}
-                      disabled={!actionable}
-                      kind="send"
-                      label={
-                        sending
-                          ? "Sending"
-                          : blocker?.choose === true
-                            ? "Choose an AI"
-                            : "Send message"
-                      }
-                      onPress={submit}
-                    />
-                  )
-                ) : null}
+                  <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
+                ) : (
+                  <ComposerAction
+                    // What was sent already shows it is on its way; the circle does not repeat it.
+                    busy={false}
+                    disabled={!actionable}
+                    kind="send"
+                    label={
+                      sending
+                        ? "Sending"
+                        : blocker?.choose === true
+                          ? "Choose an AI"
+                          : "Send message"
+                    }
+                    onPress={submit}
+                  />
+                )}
               </View>
             }
             field={
               <Pressable
                 accessible={false}
-                onPress={() => props.inputRef.current?.focus()}
-                style={styles.lane}
+                onPress={() => {
+                  if (held) releaseMenuOnTouch();
+                  else props.inputRef.current?.focus();
+                }}
+                style={[styles.lane, !open && styles.laneRest]}
               >
+                {restLine === "" ? null : (
+                  // At rest the draft is its first line, cut at its end; the field holding all of
+                  // it stays mounted under it, so a tap opens the bar with the caret where it was.
+                  <View pointerEvents="none" style={styles.restLine} testID="composer-rest-line">
+                    <Text
+                      maxFontSizeMultiplier={controlFontScaleLimit}
+                      numberOfLines={1}
+                      style={styles.restWords}
+                    >
+                      {restLine}
+                    </Text>
+                  </View>
+                )}
                 <ComposerEditor
                   accessibilityLabel="Message"
                   autoFocus={props.autoFocus ?? false}
                   editable={!held}
-                  maxHeight={fieldMaxHeight}
+                  maxHeight={open ? fieldMaxHeight : restFieldHeight}
                   maxImageBytes={attachmentMaxBytes}
                   onBlur={() => setFieldFocused(false)}
                   onChangeText={changeText}
-                  onFocus={() => setFieldFocused(true)}
+                  onFocus={() => {
+                    setMenuHeld(false);
+                    setFieldFocused(true);
+                  }}
                   onPasteImages={(pasted) => void staged.paste(pasted)}
                   draftPasteTarget={staged.pasteTarget}
                   onSelectionChange={(next) => {
@@ -940,6 +1067,7 @@ export function FirstMessageComposer(props: {
                     firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
                   }
                   ref={props.inputRef}
+                  {...(restLine === "" ? {} : { style: styles.fieldUnder })}
                   value={props.text}
                 />
               </Pressable>
@@ -947,13 +1075,19 @@ export function FirstMessageComposer(props: {
             leading={
               <View style={styles.leading}>
                 <NativeMenu
-                  accessibilityHint="Attach photos, files, tabs or apps, or choose which AI this starts on"
-                  accessibilityLabel="Message actions"
-                  onPresent={noop}
-                  onSettle={noop}
+                  accessibilityHint={
+                    computerChoices === null
+                      ? "Attach photos, files, tabs or apps, or choose which AI this starts on"
+                      : "Attach photos, files, tabs or apps, or choose which computer and AI this starts on"
+                  }
+                  accessibilityLabel={
+                    !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
+                  }
+                  onPresent={holdForMenu}
+                  onSettle={releaseMenu}
                   options={menuSections}
                 >
-                  <ComposerGlyph icon="plus" />
+                  <ComposerGlyph count={open ? 0 : carried} icon="plus" />
                 </NativeMenu>
                 {open ? (
                   <Pressable
@@ -1001,10 +1135,18 @@ export function FirstMessageComposer(props: {
           keyboardLiftBehavior={props.started ? "always" : "never"}
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
+          onTouchStart={releaseMenuOnTouch}
+          {...(props.scrollRef === undefined ? {} : { ref: props.scrollRef })}
+          refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}
         >
           {props.started ? (
             props.children
+          ) : props.list ? (
+            <>
+              {props.pinned}
+              {props.children}
+            </>
           ) : (
             <FirstMessageStage
               centered={stage.centered}
@@ -1026,6 +1168,70 @@ export function FirstMessageComposer(props: {
 }
 
 function noop(): void {}
+
+/**
+ * The computer a new task runs on while it is not the main computer, beside the model in the
+ * open bar: its name, quiet, and the same choice of computers as the `+` menu's.
+ */
+function ComputerPill(props: {
+  readonly disabledReason: string | null;
+  readonly name: string;
+  readonly onPresent: () => void;
+  readonly onSettle: () => void;
+  readonly options: readonly NativeMenuOption[];
+}): ReactNode {
+  return (
+    <NativeMenu
+      accessibilityHint="Chooses which computer runs this task"
+      accessibilityLabel={`Runs on ${props.name}`}
+      disabledReason={props.disabledReason}
+      onPresent={props.onPresent}
+      onSettle={props.onSettle}
+      options={props.options}
+      style={styles.computerTouch}
+      title="Computer"
+    >
+      <View style={styles.computerPill} testID="composer-computer">
+        <Text
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          style={styles.computerName}
+        >
+          {props.name}
+        </Text>
+      </View>
+    </NativeMenu>
+  );
+}
+
+/**
+ * The draft as the resting capsule says it: its first line with words in it, a reference by its
+ * own name rather than its link.
+ */
+export function firstLine(text: string): string {
+  let named = text;
+  for (const token of [...collectComposerTokens(text, { commitTrailing: true })].reverse())
+    named = named.slice(0, token.start) + token.label + named.slice(token.end);
+  return (
+    named
+      .split("\n")
+      .find((line) => line.trim() !== "")
+      ?.trim() ?? ""
+  );
+}
+
+/** The glass between the resting capsule's rim and its controls. */
+const restInset = 2;
+
+/**
+ * Whether the resting capsule, `width` wide, keeps room for about seven characters of its words
+ * beside the `+` and `trailing` controls after them: short of that, the circle waits for the bar
+ * to open and the words keep their room.
+ */
+export function restLaneFits(width: number, fontScale: number, trailing: number): boolean {
+  const lane = width - 2 * restInset - touchTarget * (1 + trailing);
+  return lane >= 7 * type.body.fontSize * 0.55 * Math.min(fontScale, controlFontScaleLimit);
+}
 
 /** Below this much room above the dock, the question takes its compact size. */
 const roomyStage = 480;
@@ -1279,6 +1485,17 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row" },
   below: { flexBasis: 0, flexGrow: 1, minHeight: stageMinimumBelow },
   centeredText: { textAlign: "center" },
+  computerName: { ...type.caption, color: color.textSoft, fontWeight: "600" },
+  computerPill: {
+    ...material.control,
+    alignItems: "center",
+    borderRadius: radius.full,
+    flexDirection: "row",
+    minHeight: pillHeight,
+    paddingHorizontal: space[10] - (1 - StyleSheet.hairlineWidth),
+  },
+  // A finger's height around the pill, as the model's has; the model gives way before it does.
+  computerTouch: { flexShrink: 0, justifyContent: "center", maxWidth: 140, minHeight: touchTarget },
   chip: {
     ...material.plate,
     borderRadius: radius.lg,
@@ -1303,11 +1520,26 @@ const styles = StyleSheet.create({
   chipsWrapped: { flexDirection: "row", flexWrap: "wrap", gap: space[8], justifyContent: "center" },
   content: { flexGrow: 1, gap: space[16] },
   dockRowPick: { flex: 1 },
+  // Under the resting line, holding the whole draft unseen.
+  fieldUnder: { opacity: 0 },
   group: { gap: space[16] },
   invitation: { alignItems: "flex-start", gap: space[10] },
   invitationCentered: { alignItems: "center" },
   lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
+  // At rest the lane is one line, whatever the field under it holds.
+  laneRest: { height: composerLaneHeight, overflow: "hidden" },
   leading: { flexDirection: "row" },
+  modelPill: { flexShrink: 1, minWidth: 0 },
+  pills: { alignItems: "center", flexDirection: "row", gap: space[6] },
+  restLine: {
+    bottom: 0,
+    justifyContent: "center",
+    left: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
+  },
+  restWords: { ...type.body, color: color.text },
   reason: { paddingHorizontal: space[12] },
   row: {
     ...material.plate,

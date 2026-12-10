@@ -1726,7 +1726,7 @@ function ComputerAppAccessBody(props: {
   );
 }
 
-/** Needs you: one capability on one device, allowed here or not now; the Host's words say which. */
+/** A permission asked for: one capability on one device, allowed here or not now; the Host's words say which. */
 function DeviceAccessBody(props: {
   readonly canRespond: boolean;
   readonly failure: ActionLineValue | null;

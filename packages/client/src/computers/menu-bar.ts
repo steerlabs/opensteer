@@ -190,7 +190,7 @@ export interface MenuBarInput {
   /** This Mac's row in the Home the window shows, once that Home answered. */
   readonly thisMac: ({ readonly deploymentId: string } & MenuBarMachine) | null;
   /**
-   * Each Home's Needs you count once it answered; null where its last read
+   * Each Home's count of questions waiting for the person once it answered; null where its last read
    * failed. A Home with no entry has not answered yet.
    */
   readonly needsYou: ReadonlyMap<string, number | null>;

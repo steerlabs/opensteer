@@ -78,6 +78,7 @@ import {
   storedMessageRecords,
   until,
   microtasksDrained,
+  startTile,
 } from "./workspace.interaction.test-support.js";
 import { composerDraftKey, composerDrafts, homeDraftId } from "../composer-drafts.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
@@ -626,10 +627,11 @@ describe("the draft's places", () => {
         await act(async () =>
           element<HTMLButtonElement>(".side-section--tabs .side-new__main").click(),
         );
+      const tile = await startTile(label);
       const open = vi.spyOn(client, "openTab");
       try {
         await act(async () => {
-          element<HTMLButtonElement>(`.start-tile[aria-label^='${label}']`).click();
+          tile.click();
           expect(open).toHaveBeenCalledTimes(1);
           await open.mock.results[0]!.value;
         });

@@ -219,7 +219,7 @@ describe("agent consent with grants", () => {
     expect(container.textContent).toContain("Asks you before anything that changes something.");
     expect(container.textContent).not.toContain("This is the most powerful choice");
     expect(container.textContent).toContain(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it.",
+      "This external agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it.",
     );
   });
 
@@ -232,7 +232,7 @@ describe("agent consent with grants", () => {
     expect(toggle(mac, "Shopping")?.checked).toBe(false);
     // A filled password is readable in the page, so the footer never says the agent "can't see" it.
     expect(container.textContent).toContain(
-      "This connected agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
+      "This external agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
     );
     // The new profile is kept on one device: turned on here, it moves from the Home's computer.
     await act(async () => toggle(mac, "New dedicated profile")!.click());
@@ -241,7 +241,7 @@ describe("agent consent with grants", () => {
     await act(async () => toggle(mac, "Shopping")!.click());
     expect(summary(container)).toBe("Shared: New dedicated profile · Shopping profile");
     expect(container.textContent).toContain(
-      "This connected agent can use every site you’re signed in to in Shopping, as you.",
+      "This external agent can use every site you’re signed in to in Shopping, as you.",
     );
   });
 
@@ -266,7 +266,9 @@ describe("agent consent with grants", () => {
     expect(approved).toHaveBeenCalledOnce();
     expect(plugins).toHaveBeenCalledOnce();
     expect(toggle(device(container, cloudDevice)!, "All apps")?.checked).toBe(false);
-    expect(container.querySelector('a[href="/devices"]')?.textContent).toBe("Open Devices");
+    expect(container.querySelector('a[href="/settings/devices"]')?.textContent).toBe(
+      "Open Devices",
+    );
     // Everything is read once: choosing everything and back reads nothing again.
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[value="everything"]')!.click(),
@@ -491,7 +493,7 @@ describe("agent consent with grants", () => {
     // The fine print says what the choice allows: below Full access it asks first, at Full access
     // it and its tasks can change settings.
     expect(container.textContent).toContain(
-      "This connected agent can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
+      "This external agent can’t approve its own requests or open your saved passwords or cards, and it asks you before it changes your settings.",
     );
     await act(async () =>
       container.querySelector<HTMLInputElement>('input[value="full-access"]')!.click(),
@@ -525,7 +527,7 @@ describe("agent consent with grants", () => {
     );
     expect(summary(container)).toBe("Nothing is shared yet.");
     expect(container.textContent).toContain(
-      "This connected agent can connect, but can’t use anything until you choose something.",
+      "This external agent can connect, but can’t use anything until you choose something.",
     );
     expect(buttonNamed(container, "Allow").disabled).toBe(false);
   });
@@ -553,7 +555,7 @@ describe("agent consent with grants", () => {
     host = consentHost({ homes: [macRunner], macOnline: false });
     const { container } = await mount(host);
     expect(container.textContent).toContain(
-      "None of your devices are online. This connected agent can use its profile once MacBook Pro is back.",
+      "None of your devices are online. This external agent can use its profile once MacBook Pro is back.",
     );
   });
 

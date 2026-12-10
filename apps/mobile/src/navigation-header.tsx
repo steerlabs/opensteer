@@ -2,8 +2,7 @@ import { attentionCount, type HostSnapshot } from "@opensteer/client/host";
 import { useNavigation, useNavigationState, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, View, type HostInstance } from "react-native";
-import { presentedFrom } from "./navigation-presentations.js";
+import { Platform, Pressable, StyleSheet, type HostInstance } from "react-native";
 import { isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
 import {
   sidebarDockedRef,
@@ -11,10 +10,11 @@ import {
   useSidebarControl,
   useSidebarDocked,
 } from "./sidebar/sidebar-context.js";
-import { color, headerFontScaleLimit, radius, space, touchTarget } from "./theme.js";
+import { color, headerFontScaleLimit, space, touchTarget } from "./theme.js";
 import { useHostValue, useSelectedHostClient } from "./ui/mobile-client-context.js";
 import { AppText } from "./ui/primitives.js";
 import { Symbol } from "./ui/symbol.js";
+import { attentionPhrase } from "./ui/attention-phrase.js";
 import { nativeHeaderItem, type HeaderActionSpec } from "./ui/header-item.js";
 
 /**
@@ -73,25 +73,18 @@ export function headerActions(props: {
 const selectAttention = (snapshot: HostSnapshot): number =>
   snapshot.pendingRequestCount ?? attentionCount(snapshot.waitingRequests);
 
-/** Whether this screen is top-level: the Menu leads its bar and its edge swipe opens the sidebar. */
-export function useIsTopLevel(): boolean {
+/** Whether this screen is a root in charge: the Menu leads its bar and its edge swipe opens the sidebar. */
+function useIsTopLevel(): boolean {
   const { key } = useRoute();
   return useNavigationState((state) => isTopLevel(state, key));
-}
-
-export function useIsPresented(): boolean {
-  const { key } = useRoute();
-  return useNavigationState((state) => {
-    const from = presentedFrom(state);
-    return from >= 0 && state.routes.findIndex((route) => route.key === key) >= from;
-  });
 }
 
 /**
  * The leading Menu options for a top-level screen. Used both from static
  * `rootScreenOptions` (so the Menu is present on the route's very first frame,
  * before any effect runs) and from `InstallMenu` (which updates the attention
- * badge and docked state live).
+ * screen reader's count and docked state live). It carries no badge: what asks is the first thing
+ * Tasks lists, and the dock marks it from Tabs.
  */
 export function menuHeaderOptions(options: {
   readonly attention: number;
@@ -104,7 +97,6 @@ export function menuHeaderOptions(options: {
   const menu: HeaderActionSpec = {
     accessibilityHint: menuHint,
     accessibilityLabel: menuLabel(options.attention),
-    ...(options.attention === 0 ? {} : { badge: attentionBadge(options.attention) }),
     icon: "line.3.horizontal",
     label: "Menu",
     onPress: () => options.onOpen(),
@@ -116,12 +108,12 @@ export function menuHeaderOptions(options: {
 }
 
 /**
- * Recomputed as the stack changes, so a top-level screen's transition and Menu
- * are in force on its first frame rather than waiting on a post-mount effect.
- * A bar has one leading control: the Menu on a top-level screen, which has
- * nothing to go back to, and the native Back alone on every page opened from
- * inside another, the sidebar one Back away. A presented flow and screens
- * outside a Home (such as Your Opensteers) keep their own leading action.
+ * Recomputed as the stack changes, so a root's transition and Menu are in force
+ * on its first frame rather than waiting on a post-mount effect. A bar has one
+ * leading control: the Menu on Tasks and Tabs, which have nothing to go back
+ * to, and the native Back alone on every screen drilled into from them, the
+ * sidebar one Back away. A presented flow and screens outside a Home (such as
+ * Your Opensteers) keep their own leading action.
  */
 export function rootScreenOptions({
   navigation,
@@ -162,30 +154,51 @@ function InstallMenu(): null {
   return null;
 }
 
-export const menuHint = "Shows your tasks, Tabs, connected agents and Devices";
+const menuHint = "Shows Tasks, Tabs, external agents and your recent tasks";
 
 /**
- * The questions waiting on the reader, which the Menu carries in the amber the
- * sidebar marks each of their tasks with: a question asked in another task is
- * otherwise invisible until the sidebar happens to be opened.
+ * A trailing Search in a root's bar, for finding any task. iOS draws UIKit's own bar item;
+ * Android draws Material's icon button, as the Menu beside it is.
+ */
+export function searchHeaderOptions(onPress: () => void): NativeStackNavigationOptions {
+  const search: HeaderActionSpec = {
+    accessibilityHint: "Finds any task, open or done",
+    accessibilityLabel: "Search tasks",
+    icon: "magnifyingglass",
+    label: "Search",
+    onPress,
+  };
+  return {
+    headerRight: () => <SearchHeaderButton onPress={onPress} />,
+    unstable_headerRightItems: () => [nativeHeaderItem(search)],
+  };
+}
+
+function SearchHeaderButton(props: { readonly onPress: () => void }): ReactNode {
+  return (
+    <Pressable
+      accessibilityHint="Finds any task, open or done"
+      accessibilityLabel="Search tasks"
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={[styles.menu, styles.search]}
+    >
+      <Symbol name="magnifyingglass" size={22} tint={color.text} />
+    </Pressable>
+  );
+}
+
+/**
+ * How many questions wait on the reader: said in the Menu's name for a screen reader, and marked
+ * on the dock's Tasks while Tabs is in front.
  */
 export function useMenuAttention(): number {
   return useHostValue(useSelectedHostClient(), selectAttention, 0);
 }
 
-/** The Menu's name for a screen reader, saying what its badge says. */
-export function menuLabel(attention: number): string {
+/** The Menu's name for a screen reader, with how many questions wait. */
+function menuLabel(attention: number): string {
   return attention === 0 ? "Menu" : `Menu, ${attentionPhrase(attention)}`;
-}
-
-/** The count in words, for a screen reader: what the badge says by its number. */
-function attentionPhrase(count: number): string {
-  return count === 1 ? "1 question needs you" : `${count} questions need you`;
-}
-
-/** The count as the badge draws it: past two digits the exact number stops helping. */
-export function attentionBadge(count: number): string {
-  return count > 99 ? "99+" : String(count);
 }
 
 function MenuHeaderButton(
@@ -202,13 +215,6 @@ function MenuHeaderButton(
       style={styles.menu}
     >
       <Symbol name="line.3.horizontal" size={22} tint={color.text} />
-      {props.badge === undefined ? null : (
-        <View style={styles.menuBadge}>
-          <Text allowFontScaling={false} style={styles.menuBadgeText}>
-            {props.badge}
-          </Text>
-        </View>
-      )}
     </Pressable>
   );
 }
@@ -249,18 +255,5 @@ const styles = StyleSheet.create({
     marginLeft: Platform.OS === "android" ? -space[12] : 0,
     width: 48,
   },
-  // Material's small badge, over the glyph's trailing corner.
-  menuBadge: {
-    alignItems: "center",
-    backgroundColor: color.amber,
-    borderRadius: radius.full,
-    height: 16,
-    justifyContent: "center",
-    minWidth: 16,
-    paddingHorizontal: space[4],
-    position: "absolute",
-    right: space[4],
-    top: space[6],
-  },
-  menuBadgeText: { color: color.inkOnAmber, fontSize: 11, fontWeight: "700" },
+  search: { marginLeft: 0, marginRight: Platform.OS === "android" ? -space[12] : 0 },
 });

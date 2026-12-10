@@ -280,10 +280,10 @@ describe("Running now on a phone", () => {
         threadId={threadId}
       />,
     );
-    expect(labels(capsule)[0]).toMatch(/^Running now: \d subagents, 2 need you/u);
+    expect(labels(capsule)[0]).toMatch(/^Running now: \d subagents, 2 asking/u);
     const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
     const audit = labels(sheet).find((label) => label.startsWith("Subagent Audit mobile CSS"))!;
-    expect(audit).toMatch(/, Needs you, /u);
+    expect(audit).toMatch(/, Asking, /u);
     expect(sheet.textContent).toContain("Waiting for your answer");
     expect(sheet.textContent).not.toContain("Change the shared Button");
     expect(labels(sheet)).not.toContain(
@@ -368,13 +368,13 @@ describe("Running now on a phone", () => {
         threadId={threadId}
       />,
     );
-    expect(labels(capsule)[0]).toBe("Running now: 2 tasks, 1 needs you, 1 working. Show the list");
+    expect(labels(capsule)[0]).toBe("Running now: 2 tasks, 1 asking, 1 working. Show the list");
     // The reader's attention, as the app draws it everywhere: amber, on the mark of the one asking.
     expect(capsule.querySelector('[data-dot="amber"]')).not.toBeNull();
     const sheet = render(<RunningNowScreen route={{ params: { deploymentId, threadId } }} />);
     const tasks = labels(sheet).filter((label) => label.startsWith("Task "));
     expect(tasks.map((label) => label.split(",").slice(0, 2).join(","))).toEqual([
-      "Task Book a table for Friday, Needs you",
+      "Task Book a table for Friday, Asking",
       `Task ${other.title}, Working`,
     ]);
     act(() => sheet.querySelector<HTMLButtonElement>(`button[aria-label="${tasks[0]}"]`)!.click());

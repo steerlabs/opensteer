@@ -97,9 +97,10 @@ function rows(container: HTMLElement, heading: string) {
     const name = title?.querySelector(".connected-agents__toggle")?.firstChild?.textContent;
     return (name ?? title?.textContent) === heading;
   });
+  // Each row: its name (with the quiet word beside it when it has one), and its line, if any.
   return [...(section?.querySelectorAll(".connected-agents__row") ?? [])].map((row) => [
-    row.querySelector(".card__row-title")?.textContent,
-    row.querySelector(".card__row-detail")?.textContent,
+    row.querySelector(".agent-row__head")?.textContent,
+    row.querySelector(".agent-row__line")?.textContent ?? null,
   ]);
 }
 function buttonNamed(container: HTMLElement, text: string) {
@@ -134,26 +135,28 @@ describe("Connected agents list", () => {
     host = seeded();
     const page = await mount(host);
     await vi.waitFor(() => expect(page.textContent).toContain("Grok"));
-    expect(page.querySelector("h1")?.textContent).toBe("Connected agents");
+    expect(page.querySelector("h1")?.textContent).toBe("External agents");
+    // The person's own list: names plain, most recently used first; one that has done nothing
+    // this app knows of says what it can use.
     expect(rows(page, "Connected")).toEqual([
-      ["“Grok”", "Shopping profile · Supervised"],
-      ["Claude", "Everything · Full access"],
-      ["“Trip planner”", "Tasks · Auto"],
+      ["Claude Code", "Tasks · Auto"],
       ["Errand", "Nothing chosen · Supervised"],
-      ["“Claude Code”", "Tasks · Auto"],
+      ["Grok", "Shopping profile · Supervised"],
+      ["Claude", "Everything · Full access"],
       ["ChatGPT", "Nothing chosen · Supervised"],
+      ["Trip planner", "Tasks · Auto"],
     ]);
     // Disconnected agents stay out of the way until asked for.
     expect(rows(page, "Disconnected")).toEqual([]);
     expect(page.querySelector(".connected-agents__count")?.textContent).toBe("3");
     await showDisconnected(page);
     expect(rows(page, "Disconnected")).toEqual([
-      ["“Shop helper”", "Check its last action"],
-      ["“Old notes agent”", "Disconnected"],
-      ["“Old search agent”", "Expired"],
+      ["Shop helper", "Check its last action"],
+      ["Old notes agent", "Disconnected"],
+      ["Old search agent", "Expired"],
     ]);
     expect(page.querySelector(`a[href="${base}/${grok}"]`)).not.toBeNull();
-    expect(page.querySelector(`a[href="${base}/${grok}"] .card__row-title bdi`)?.textContent).toBe(
+    expect(page.querySelector(`a[href="${base}/${grok}"] .agent-row__name bdi`)?.textContent).toBe(
       "Grok",
     );
     // A logo only for a platform the Home verified: Claude and ChatGPT, never Grok's domain.
@@ -163,17 +166,25 @@ describe("Connected agents list", () => {
   it("marks each active connection by its sessions and clears the mark when work ends", async () => {
     host = seeded();
     const page = await mount(host);
-    const mark = (id: string) =>
-      page.querySelector(`a[href="${base}/${id}"] .connected-agents__work`)?.textContent;
+    const row = (id: string) => page.querySelector(`a[href="${base}/${id}"]`);
+    const dot = (id: string) =>
+      row(id)?.querySelector(".agent-row__end .agent-row__dot--working")
+        ? "working"
+        : row(id)?.querySelector(".agent-row__end .agent-row__dot--asking")
+          ? "asking"
+          : null;
     await act(async () => host!.mockAgentWork({ livePanel: "needs-you" }));
-    expect(mark(chatgpt)).toBe("Working");
-    expect(mark(claude)).toBe("Needs you");
-    expect(mark(shopHelper)).toBeUndefined();
+    await vi.waitFor(() => expect(dot(chatgpt)).toBe("working"));
+    expect(row(chatgpt)?.querySelector(".agent-row__mark .working-ring")).not.toBeNull();
+    expect(dot(claude)).toBe("asking");
+    expect(row(claude)?.querySelector(".agent-row__line--asking")).not.toBeNull();
+    expect(dot(shopHelper)).toBeNull();
     const threadId = mockAgentWorkThreads.shopping;
     const sessionId = host.getSnapshot().threads.find(({ id }) => id === threadId)!.agentSessionId!;
     await act(async () => expect(host!.stopAgentSession(threadId, sessionId)).toBe(true));
-    expect(mark(chatgpt)).toBeUndefined();
-    expect(mark(claude)).toBe("Needs you");
+    expect(dot(chatgpt)).toBeNull();
+    expect(row(chatgpt)?.querySelector(".working-ring")).toBeNull();
+    expect(dot(claude)).toBe("asking");
   });
 
   it("after a refresh of the list fails, says so and starts no setup until it is read again", async () => {
@@ -210,7 +221,7 @@ describe("Connected agents list", () => {
     });
     await vi.waitFor(() =>
       expect(page.querySelector('[role="alert"]')?.textContent).toContain(
-        "Couldn’t read your connected agents.",
+        "Couldn’t read your external agents.",
       ),
     );
     expect(adds().every((disabled) => disabled)).toBe(true);
@@ -286,12 +297,12 @@ describe("one connected agent", () => {
     expect(section.querySelector(".connected-agent__session-place")?.textContent).toBe(
       "Shopping · Studio Mac",
     );
-    const row = [...section.querySelectorAll(".session-op")].find((item) =>
-      item.textContent?.includes("Run a script on Shopping"),
+    // Its trace, as the session's own thread draws it: the step under way, live.
+    await vi.waitFor(() =>
+      expect(section.querySelector(".session-step--active .trace-step__label")?.textContent).toBe(
+        "Running a script on Shopping",
+      ),
     );
-    expect(row?.textContent).toContain("Supervised");
-    expect(row?.textContent).toContain("Running…");
-    expect(row?.querySelector("time")?.dateTime).toBeTruthy();
     expect(buttonNamed(section, "Watch ChatGPT")).toBeTruthy();
 
     const threadId = mockAgentWorkThreads.shopping;
@@ -356,7 +367,7 @@ describe("one connected agent", () => {
     expect(status(page)).toBe("");
     const now = page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-now"]')!;
     const heading = now.querySelector(".connected-agent__session-head")!;
-    expect(heading.querySelector(".chip--warn")?.textContent).toBe("Needs you");
+    expect(heading.querySelector(".chip--warn")?.textContent).toBe("Asking");
     expect(heading.querySelector('button[aria-label="Watch Claude"]')).toBeNull();
     const card = now.querySelector<HTMLElement>(".request-card .operation-request")!;
     expect(card.dataset.requestId).toBe(mockAgentOperationRequestId);
@@ -922,7 +933,7 @@ describe("a chat, as a connected agent", () => {
     });
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your connected agents."),
+      expect(page.textContent).toContain("Couldn’t read your external agents."),
     );
     expect(page.textContent).not.toContain(agentWords("agent.notFound"));
     expect(buttonNamed(page, "Try again")).toBeTruthy();
@@ -949,7 +960,7 @@ describe("a chat, as a connected agent", () => {
       for (const listener of changed) listener();
     });
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your connected agents."),
+      expect(page.textContent).toContain("Couldn’t read your external agents."),
     );
     const enabled = [
       ...page.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input"),
@@ -1033,7 +1044,7 @@ describe("a chat, as a connected agent", () => {
     host = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("chats-unreadable") });
     const page = await mount(host, `${base}/${chat(1)}`);
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your connected agents."),
+      expect(page.textContent).toContain("Couldn’t read your external agents."),
     );
     expect(page.textContent).not.toContain("isn’t connected anymore");
     expect(buttonNamed(page, "Try again")).toBeTruthy();

@@ -35,12 +35,15 @@ const withAgentWork = (source: MockHostClient) => {
 };
 const options = { mock: mockConnectedAgents("seeded"), hostClient: withAgentWork };
 const task = (id: string) => `/tasks/${encodeURIComponent(id)}`;
+/** A button by its words, or by its accessible name where its words are shorter. */
 const button = (name: string | RegExp, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find((entry) =>
-    typeof name === "string"
-      ? entry.textContent?.trim() === name
-      : name.test(entry.textContent ?? ""),
+    [entry.textContent?.trim() ?? "", entry.getAttribute("aria-label") ?? ""].some((said) =>
+      typeof name === "string" ? said === name : name.test(said),
+    ),
   );
+const bar = () => document.querySelector<HTMLElement>(".session-bar");
+const trace = () => document.querySelector<HTMLElement>(".session-trace");
 
 describe("a task a connected agent works itself", () => {
   it("shows its published plugin and opens the page in a tab from the card", async () => {
@@ -69,7 +72,7 @@ describe("a task a connected agent works itself", () => {
         return seed;
       },
     });
-    expect(document.querySelector(".session-activity")).not.toBeNull();
+    await vi.waitFor(() => expect(trace()).not.toBeNull());
     const open = vi.spyOn(client, "openTab");
     vi.spyOn(client, "viewPluginPage").mockResolvedValue({
       title: entry.title,
@@ -111,7 +114,8 @@ describe("a task a connected agent works itself", () => {
         expect(real?.getSnapshot().threads.some(({ id: key }) => key === id)).toBe(true),
       );
       const stop = document.querySelector<HTMLButtonElement>(".session-bar__stop");
-      expect(stop?.textContent).toContain("Stop “Claude”");
+      expect(stop?.textContent).toBe("Stop");
+      expect(stop?.getAttribute("aria-label")).toBe("Stop Claude");
       expect(
         document.querySelector(
           ".thread .composer-dock [contenteditable], .thread .composer-dock textarea",
@@ -126,9 +130,7 @@ describe("a task a connected agent works itself", () => {
           agentSessionId: sessionId,
         }),
       );
-      await vi.waitFor(() =>
-        expect(document.querySelector(".session-bar")?.textContent).toContain("Stopped by you"),
-      );
+      await vi.waitFor(() => expect(bar()?.textContent).toContain("Stopped by you"));
       expect(document.querySelector(".session-bar__stop")).toBeNull();
     } finally {
       await act(async () => {
@@ -205,18 +207,23 @@ describe("a task a connected agent works itself", () => {
 
   it("shows how an operation ended as soon as the Home publishes its task again", async () => {
     // The Home publishes the task when one of its operations ends: only the task's revision moves,
-    // its status and times stay. The person watching must see the ending, never "Running…".
+    // its status and times stay. The person watching must see the ending, never a step still live.
     await mount(task(mockAgentWorkThreads.working), options);
-    const outcomes = () =>
-      [...document.querySelectorAll(".session-op__outcome")].map((chip) => chip.textContent);
-    await vi.waitFor(() => expect(outcomes()).toContain("Running…"));
-    const failedBefore = outcomes().filter((label) => label === "Failed").length;
+    const live = () => trace()?.querySelectorAll(".session-step--active").length ?? 0;
+    await vi.waitFor(() => expect(live()).toBe(1));
+    expect(trace()!.querySelector(".session-step--active .trace-step__label")?.textContent).toBe(
+      "Running a script on Travel",
+    );
     const running = client
       .agentActivity({ threadId: mockAgentWorkThreads.working })
       .operations.find(({ outcome, state }) => outcome === null && state === "handed-off")!;
     await act(async () => client.settleAgentOperation(running.id, "failed"));
-    await vi.waitFor(() => expect(outcomes()).not.toContain("Running…"));
-    expect(outcomes().filter((label) => label === "Failed")).toHaveLength(failedBefore + 1);
+    await vi.waitFor(() => expect(live()).toBe(0));
+    const steps = [...trace()!.querySelectorAll(".session-step")];
+    expect(steps.at(-1)?.classList.contains("session-step--failed")).toBe(true);
+    expect(steps.at(-1)?.querySelector(".trace-step__label")?.textContent).toBe(
+      "Couldn’t run a script on Travel",
+    );
   });
 
   it("shows a Mac app by the name the person approved where they watch", async () => {
@@ -292,37 +299,70 @@ describe("a task a connected agent works itself", () => {
         return source;
       },
     });
-    // The task's activity, where the person watches the operation.
-    const rows = () =>
-      [...document.querySelectorAll(".session-op__action")].map((row) => row.textContent ?? "");
-    await vi.waitFor(() => expect(rows()).toContain("Use Safari on Managed’s Virtual Machine"));
-    expect(rows().join("\n")).not.toContain("com.apple.Safari");
+    // The task's trace, where the person watches the operation: its place and its step.
+    const places = () =>
+      [...document.querySelectorAll(".session-trace__place")].map((row) => row.textContent ?? "");
+    await vi.waitFor(() => expect(places()).toContain("Safari · Managed’s Virtual Machine"));
+    expect(trace()!.textContent).not.toContain("com.apple.Safari");
   });
 
   it("says the agent is idle, keeping Stop, once the Home says nothing of its open session runs", async () => {
     await mount(task(mockAgentWorkThreads.working), options);
-    await vi.waitFor(() =>
-      expect(document.querySelector(".session-bar")?.textContent).toContain("“Claude” is working"),
-    );
+    // At work, the bar says the step under way and how long it has run.
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("Running a script on Travel"));
+    expect(bar()!.querySelector(".session-bar__time")?.textContent).toMatch(/^\d+:\d\d$/u);
     // The agent finished; its session stays open for its next call.
     await act(async () =>
       client.mockAgentLiveWork(mockAgentWorkThreads.working, { acting: false, operations: [] }),
     );
-    const bar = document.querySelector(".session-bar")!;
-    expect(bar.textContent).toContain("“Claude” is idle");
-    expect(bar.textContent).not.toContain("is working");
-    expect(button("Stop “Claude”")).toBeDefined();
+    expect(bar()!.textContent).toContain("“Claude” is idle");
+    expect(bar()!.textContent).not.toContain("Running a script");
+    expect(button("Stop Claude")).toBeDefined();
     // Its next call is work at once.
     await act(async () => client.mockAgentLiveWork(mockAgentWorkThreads.working, { acting: true }));
-    expect(document.querySelector(".session-bar")?.textContent).toContain("“Claude” is working");
+    expect(bar()!.textContent).toContain("Running a script on Travel");
   });
 
-  it("shows its activity, has no composer, and Stop ends that agent's session", async () => {
+  it("says its steps could not be read, never an empty task, and reads them again", async () => {
+    let fail = true;
+    const reads = vi.fn();
+    await mount(task(mockAgentWorkThreads.working), {
+      ...options,
+      hostClient: (source: MockHostClient) => {
+        source.mockAgentWork();
+        const activity = source.rpc["threads.activity"].bind(source.rpc);
+        Object.defineProperty(source.rpc, "threads.activity", {
+          configurable: true,
+          value: async (input: Parameters<typeof activity>[0]) => {
+            reads();
+            if (fail) throw new Error("The Home did not answer.");
+            return activity(input);
+          },
+        });
+        return source;
+      },
+    });
+    const unavailable = () => document.querySelector<HTMLElement>(".thread .ref-unavailable");
+    await vi.waitFor(() =>
+      expect(unavailable()?.textContent).toContain("Couldn't load this agent’s steps."),
+    );
+    expect(trace()).toBeNull();
+    expect(document.querySelector(".hero__title")).toBeNull();
+    fail = false;
+    const before = reads.mock.calls.length;
+    await act(async () => button("Try again", unavailable()!)!.click());
+    await vi.waitFor(() => expect(trace()).not.toBeNull());
+    expect(reads.mock.calls.length).toBeGreaterThan(before);
+    expect(unavailable()).toBeNull();
+  });
+
+  it("starts straight at its trace, has one thin bar for a composer, and Stop ends its session", async () => {
     await mount(task(mockAgentWorkThreads.working), options);
-    await vi.waitFor(() => expect(document.querySelector(".session-bar")).not.toBeNull());
-    const bar = document.querySelector(".session-bar")!;
-    expect(bar.textContent).toContain("“Claude” is working");
-    expect(bar.textContent).toContain(
+    await vi.waitFor(() => expect(trace()).not.toBeNull());
+    // The bar is one line: what the agent is doing, its clock and Stop. Why there is no composer
+    // is said to assistive technology only.
+    expect(bar()!.textContent).not.toContain("works this task itself");
+    expect(bar()!.getAttribute("aria-description")).toBe(
       "“Claude” works this task itself. You can’t write to it here.",
     );
     expect(
@@ -330,33 +370,67 @@ describe("a task a connected agent works itself", () => {
         ".thread .composer-dock [contenteditable], .thread .composer-dock textarea",
       ),
     ).toBeNull();
-    const activity = document.querySelector(".session-activity")!;
-    expect(activity.textContent).toContain("Connected agent · https://claude.ai");
-    expect(activity.textContent).toContain("Listed tabs in Travel on Studio Mac");
-    expect(activity.textContent).toContain("Reading only");
-    expect(activity.textContent).toContain("Allowed by you");
-    expect(activity.textContent).toContain("Uncertain");
-    expect(activity.textContent).toContain("can’t say whether this happened");
+    // No prompt bubble: the trace reads as a task's own, its earlier stretches folded behind
+    // the summary, the latest under its place, the step under way live.
+    expect(document.querySelector(".thread .own-message, .thread .bubble")).toBeNull();
+    expect(trace()!.getAttribute("aria-label")).toBe("External agent · https://claude.ai");
+    expect(trace()!.querySelector(".work-group__head")?.textContent).toContain("5 steps");
+    expect(trace()!.querySelector(".session-trace__place")?.textContent).toBe(
+      "Travel · Studio Mac",
+    );
+    const labels = [...trace()!.querySelectorAll(".session-step .trace-step__label")].map(
+      (label) => label.textContent,
+    );
+    expect(labels).toEqual([
+      "Listed tabs in Travel",
+      "Opened a tab in Travel",
+      "Couldn’t run a script on Travel",
+      "Run a script on Travel",
+      "Running a script on Travel",
+    ]);
+    // An uncertain step says so in full on the line under it.
+    expect(
+      trace()!.querySelector(".session-step--unknown .session-step__why")?.textContent,
+    ).toContain("can’t say whether this happened");
     const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => button("Stop “Claude”")!.click());
+    await act(async () => button("Stop Claude")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "agent.session.stop",
         threadId: mockAgentWorkThreads.working,
       }),
     );
-    await vi.waitFor(() =>
-      expect(document.querySelector(".session-bar")?.textContent).toContain("Stopped by you"),
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("Stopped by you"));
+    expect(button("Stop Claude")).toBeUndefined();
+  });
+
+  it("names the agent at its head, with Access in place of the task's own controls", async () => {
+    await mount(task(mockAgentWorkThreads.working), options);
+    await vi.waitFor(() => expect(trace()).not.toBeNull());
+    const head = document.querySelector<HTMLElement>(".conv-header__bar")!;
+    expect(head.querySelector(".conv-header__mark .agent-mark")).not.toBeNull();
+    expect(head.querySelector(".conv-header__name")?.textContent).toBe("Claude");
+    expect(head.textContent).not.toContain("Find flights to Lisbon");
+    // Its name and icon are not the person's to change.
+    await act(async () => head.querySelector<HTMLButtonElement>(".conv-header__menu")!.click());
+    expect(document.querySelector('[data-action="rename"]')).toBeNull();
+    expect(document.querySelector('[data-action="change-icon"]')).toBeNull();
+    await act(async () =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
     );
-    expect(button("Stop “Claude”")).toBeUndefined();
+    const connectionId = client
+      .getSnapshot()
+      .threads.find(({ id }) => id === mockAgentWorkThreads.working)!.externalWork!.connection.id;
+    await act(async () => button("Access", head)!.click());
+    expect(history.at(-1)?.path).toBe(
+      `/settings/external-agents/${encodeURIComponent(connectionId)}`,
+    );
   });
 
   it("stays stopped, and says when its agent was disconnected", async () => {
     await mount(task(mockAgentWorkThreads.stopped), options);
-    await vi.waitFor(() =>
-      expect(document.querySelector(".session-bar")?.textContent).toContain("Stopped by you"),
-    );
-    expect(document.querySelector(".session-activity")?.textContent).toContain(
+    await vi.waitFor(() => expect(bar()?.textContent).toContain("Stopped by you"));
+    expect(trace()?.querySelector(".session-step--refused .session-step__why")?.textContent).toBe(
       "You didn’t allow it",
     );
     // No Stop anywhere on the page stops this session: the task offers none, and every Stop
@@ -374,9 +448,7 @@ describe("a task a connected agent works itself", () => {
     sent.mockRestore();
     await act(async () => goTo!(task(mockAgentWorkThreads.ended)));
     await vi.waitFor(() =>
-      expect(document.querySelector(".session-bar")?.textContent).toContain(
-        "Ended: “Shop helper” was disconnected",
-      ),
+      expect(bar()?.textContent).toContain("Ended: “Shop helper” was disconnected"),
     );
   });
 
@@ -414,7 +486,7 @@ describe("a task a connected agent works itself", () => {
   it("opens its own task directly, with no selected Tasks row", async () => {
     const id = mockAgentWorkThreads.working;
     await mount(task(id), options);
-    await vi.waitFor(() => expect(document.querySelector(".session-activity")).not.toBeNull());
+    await vi.waitFor(() => expect(trace()).not.toBeNull());
     expect(
       document.querySelector(".side-section--tasks .is-open, .side-section--tasks .is-filled"),
     ).toBeNull();
@@ -447,28 +519,30 @@ describe("a tab a connected agent uses", () => {
     if (!place) throw new Error("No tab for this task");
     return place;
   };
+  const mark = (threadId: string) =>
+    document.querySelector<HTMLButtonElement>(
+      `.side-section--tabs .occupant-mark[data-thread-id="${threadId}"], .occupant-mark[data-thread-id="${threadId}"]`,
+    );
 
-  it("says who uses it and for which task, with Stop and Answer", async () => {
+  it("draws nothing over the page; its mark on the tab opens the session at what it asks", async () => {
     await mount("/", options);
-    await act(async () => goTo!(`/${tabSearch(tabOf(mockAgentWorkThreads.working))}`));
-    await vi.waitFor(() =>
-      expect(document.querySelector(".tab-agent-status")?.textContent).toContain(
-        "“Claude” is using this page for “Find flights to Lisbon”",
-      ),
-    );
-    expect(document.querySelector(".tab-agent-status button")?.textContent).toContain("Stop");
     await act(async () => goTo!(`/${tabSearch(tabOf(mockAgentWorkThreads.waiting))}`));
+    await vi.waitFor(() => expect(document.querySelector(".place")).not.toBeNull());
+    expect(document.querySelector(".place [role=status] button")).toBeNull();
+    expect(button("Answer")).toBeUndefined();
+    await vi.waitFor(() => expect(mark(mockAgentWorkThreads.waiting)).not.toBeNull());
+    await act(async () => mark(mockAgentWorkThreads.waiting)!.click());
+    expect(history.at(-1)?.path).toBe(task(mockAgentWorkThreads.waiting));
     await vi.waitFor(() =>
-      expect(document.querySelector(".tab-agent-status")?.textContent).toContain(
-        "“Grok” is using this page for “Buy the phone case”",
-      ),
+      expect(
+        document.querySelector(
+          `.operation-request[data-request-id="${mockAgentOperationRequestId}"]`,
+        ),
+      ).not.toBeNull(),
     );
-    // Grok waits on the person's Allow once: Answer back to the Request, and Stop beside it.
-    expect(button("Answer")?.getAttribute("aria-label")).toBe(
-      "“\u2068Grok\u2069” needs you. Answer",
-    );
+    // Stop is in the thread, where every agent's is.
     const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () => button("Stop")!.click());
+    await act(async () => button("Stop “Grok”")!.click());
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "agent.session.stop",
@@ -499,17 +573,15 @@ describe("what a connected agent asks the person itself", () => {
     expect(card.textContent).toContain("Unable to do it");
     expect(card.textContent).not.toContain("Allow once");
     await act(async () => button("Open the page")!.click());
-    await vi.waitFor(() =>
-      expect(document.querySelector(".tab-agent-status")?.textContent).toContain(
-        "“Claude” is using this page for “Find flights to Lisbon”",
-      ),
-    );
-    expect(button("Answer")?.getAttribute("aria-label")).toBe(
-      "“\u2068Claude\u2069” needs you. Answer",
-    );
-    // Stop stays beside Answer while the question waits.
-    expect(document.querySelector(".tab-agent-status")?.textContent).toContain("Stop");
-    await act(async () => button("Answer")!.click());
+    await vi.waitFor(() => expect(document.querySelector(".place--page")).not.toBeNull());
+    // Nothing is drawn over the page; the agent's mark on the tab leads back to the question.
+    expect(button("Answer")).toBeUndefined();
+    const mark = () =>
+      document.querySelector<HTMLButtonElement>(
+        `.occupant-mark[data-thread-id="${mockAgentWorkThreads.working}"]`,
+      );
+    await vi.waitFor(() => expect(mark()).not.toBeNull());
+    await act(async () => mark()!.click());
     await vi.waitFor(() =>
       expect(document.querySelector(".request-card")?.textContent).toContain(
         "Enter passwords and codes only in the page.",
@@ -582,51 +654,7 @@ describe("a direct operation that needs the person", () => {
     );
   });
 
-  it("keeps a verified agent's Request above Tasks and opens it by name from Needs you", async () => {
-    await mount("/", { mock: mockConnectedAgents("seeded") });
-    const strip = () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!;
-    const originalCount = client.getSnapshot().needsYou!.count;
-    await act(async () => client.mockAgentWork({ livePanel: "needs-you" }));
-    const id = mockAgentWorkThreads.waiting;
-    expect(document.querySelector(`.side-section--tasks [data-thread-id="${id}"]`)).toBeNull();
-    expect(strip().getAttribute("aria-label")).toBe(
-      originalCount === 0
-        ? "Needs you: Claude · Run a script in Travel?"
-        : `${originalCount + 1} need you. Open Needs you`,
-    );
-    await act(async () => strip().click());
-    const review = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Claude · Run a script in Travel?"]',
-    );
-    expect(review?.querySelector(".agent-mark")).toBeTruthy();
-    await act(async () => review!.click());
-    expect(history.at(-1)?.path).toBe(task(id));
-    await vi.waitFor(() =>
-      expect(
-        document.querySelector(
-          `.operation-request[data-request-id="${mockAgentOperationRequestId}"]`,
-        ),
-      ).not.toBeNull(),
-    );
-  });
-
-  it("also names an ordinary question asked by the connected agent itself", async () => {
-    await mount("/", {
-      mock: mockConnectedAgents("seeded"),
-      hostClient: (source) => {
-        source.mockAgentWork({ question: true });
-        return source;
-      },
-    });
-    await act(async () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!.click());
-    expect(
-      document.querySelector(
-        'button[aria-label="Claude · Sign in to TAP Air Portugal in the Travel tab, then tap Done."]',
-      ),
-    ).not.toBeNull();
-  });
-
-  it("quotes and isolates an unverified agent named Opensteer on the approval card and Needs you row", async () => {
+  it("quotes and isolates an unverified agent named Opensteer on the approval card", async () => {
     const spoofed = {
       mock: mockConnectedAgents("seeded"),
       hostClient: (source: MockHostClient) => {
@@ -654,14 +682,6 @@ describe("a direct operation that needs the person", () => {
     const saysLabel = card.querySelector(".operation-request__says-label")!;
     expect(saysLabel.textContent).toBe("“Opensteer” says:");
     expect(saysLabel.querySelector("bdi.outside-name")?.textContent).toBe("Opensteer");
-    await act(async () => document.querySelector<HTMLButtonElement>(".side-needs-strip")!.click());
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain("“Opensteer”: Run a script in Shopping?"),
-    );
-    const needsYouRow = [...document.querySelectorAll(".side-task--needs-you")].find((entry) =>
-      entry.textContent?.includes("“Opensteer”: Run a script"),
-    )!;
-    expect(needsYouRow.querySelector("bdi.outside-name")?.textContent).toBe("Opensteer");
   });
 });
 

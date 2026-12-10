@@ -26,7 +26,7 @@ export const NeedsYouBanner = memo(function NeedsYouBanner(props: {
 }): ReactNode {
   const { agent, onAnswer } = props;
   const stacked = useStackedLayout();
-  const words = `${agent.title} needs you`;
+  const words = `${agent.title} is asking`;
   return (
     <View style={stacked ? styles.rowStacked : styles.row} testID="place-banner">
       <View

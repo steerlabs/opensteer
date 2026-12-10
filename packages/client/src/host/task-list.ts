@@ -369,7 +369,7 @@ function rowOf(
       tone === "waiting"
         ? (taskWaitingReason(snapshot, thread.id)?.label ?? work.line ?? "Waiting")
         : tone === "needs-you" && asks.length === 0
-          ? "Needs you"
+          ? "Waiting for your answer"
           : taskLine(entry, tone, asks, surface, work),
     workLine: work.line,
     badge: work.badge,
@@ -464,7 +464,7 @@ export function taskTime(row: TaskRow, now: number): string | null {
 
 /**
  * The row read aloud as one sentence: its title, then the state its mark
- * shows, then what is happening. "Reply to Ana about the contract, needs you:
+ * shows, then what is happening. "Reply to Ana about the contract, asking:
  * Approve sending the reply to Ana".
  */
 export function taskRowLabel(row: TaskRow): string {
@@ -480,7 +480,7 @@ export function taskRowLabel(row: TaskRow): string {
 function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
   switch (tone) {
     case "needs-you":
-      return "needs you";
+      return "asking";
     case "working":
       return "working";
     case "waiting":
@@ -554,6 +554,33 @@ export function taskAttention(snapshot: TaskListSource): readonly TaskAttention[
       : [];
   });
 }
+/** The first thing asking the person, and whether a connected agent's session is the one asking. */
+export interface FirstTaskAttention extends TaskAttention {
+  /** A connected agent's session asks: it opens in that session's own thread, at the request. */
+  readonly connectedAgentTask: boolean;
+}
+
+/**
+ * The first of `taskAttention`, in the order Tasks lists them: the person's own tasks first, then a
+ * connected agent's session that asks. Drawn from the same asks the count is, so whenever the count
+ * says something is waiting, this names it.
+ */
+export function firstTaskAttention(snapshot: TaskListSource): FirstTaskAttention | null {
+  const asks = taskAttention(snapshot);
+  const first = asks[0];
+  if (!first) return null;
+  const byThread = new Map(asks.map((ask) => [ask.threadId, ask]));
+  const { working, ready, done } = taskList(snapshot);
+  let session: FirstTaskAttention | null = null;
+  for (const row of [...working, ...ready, ...done]) {
+    const ask = byThread.get(row.threadId);
+    if (!ask) continue;
+    if (!row.connectedAgentTask) return { ...ask, connectedAgentTask: false };
+    session ??= { ...ask, connectedAgentTask: true };
+  }
+  return session ?? { ...first, connectedAgentTask: false };
+}
+
 export type TaskWaitingReasonKind =
   | "paused-queue"
   | "other-reader"

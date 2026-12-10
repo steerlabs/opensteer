@@ -16,6 +16,7 @@ export type HeaderActionSpec = {
     | "globe"
     | "laptopcomputer"
     | "line.3.horizontal"
+    | "magnifyingglass"
     | "plus"
     | "rectangle.on.rectangle"
     | "smartphone"

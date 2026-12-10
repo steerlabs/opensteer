@@ -2774,7 +2774,7 @@ function DisclosedSection({ label, text }: { label: string; text: string }) {
  * happened, what it happened to, and what it cost. Once open, the body says
  * the target in full, so the row drops its preview.
  */
-function StepHead({
+export function StepHead({
   head,
   places,
   listed = false,

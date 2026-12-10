@@ -1,14 +1,10 @@
-import { memo, useState, type CSSProperties } from "react";
+import { memo, useState } from "react";
 import { Link } from "react-router";
 import {
-  appCover,
   appFacts,
   appNoticeTitle,
-  appOrigin,
   appStatus,
-  markColorPaint,
   resolveDeviceDisplayName,
-  sameAppOrigin,
   type AppActionFailure,
   type HostClient,
   type PluginsList,
@@ -23,11 +19,12 @@ import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
 import { pluginPath } from "../plugins/plugins-area.js";
 import { SettingsError } from "../settings/primitives.js";
-import { act, readWords } from "../use-action.js";
+import { readWords } from "../use-action.js";
 import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
+import { openAppTab, ownAppsFilter, useAppCover } from "./own-apps.js";
 
 export function AppsPage() {
   const { hostClient, openMobileNavigation } = useShell();
@@ -35,7 +32,7 @@ export function AppsPage() {
   const now = useMinuteClock();
   const [search, setSearch] = useState("");
   const query = useDebouncedValue(search.trim());
-  const filter = { hasPage: true, ...(query ? { query } : {}) };
+  const filter = { ...ownAppsFilter, ...(query ? { query } : {}) };
   const { list, state } = usePluginsList(hostClient, filter);
   const apps = state.plugins;
   return (
@@ -135,13 +132,8 @@ const AppTile = memo(function AppTile({
   readonly plugin: PluginSummaryView;
   readonly workspace: WorkspaceState | null;
 }) {
-  const origin = useHostSelector(
-    hostClient,
-    (snapshot) => appOrigin(snapshot, plugin.taskId),
-    sameAppOrigin,
-  );
-  const cover = appCover(plugin, origin?.mark ?? null);
-  const paint = markColorPaint[cover.color];
+  const cover = useAppCover(hostClient, plugin);
+  const { origin } = cover;
   const status = appStatus(plugin, opening ? "open" : null);
   // Which computer runs it is worth saying only once there is more than one, or if removed.
   const computer = useHostSelector(hostClient, (snapshot) => {
@@ -168,20 +160,9 @@ const AppTile = memo(function AppTile({
         disabled={opening || !workspace}
         onClick={() => {
           if (!workspace || opening) return;
-          const show = workspace.nav.beginPlaceOperation();
-          void list.track(plugin.id, "open", async () => {
-            const tab = await act(hostClient, { label: "open this plugin", done: "opened" }, () =>
-              hostClient.openTab({ kind: "plugin", pluginId: plugin.id }),
-            );
-            show({ kind: "tab", tabId: tab.tabId });
-          });
+          openAppTab(hostClient, list, workspace.nav, plugin.id);
         }}
-        style={
-          {
-            "--app-cover-from": paint.tile[0],
-            "--app-cover-to": paint.tile[1],
-          } as CSSProperties
-        }
+        style={cover.style}
         type="button"
       >
         <span aria-hidden className="app-tile__glyph">

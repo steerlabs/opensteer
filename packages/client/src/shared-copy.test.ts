@@ -17,7 +17,7 @@ it("uses the approved names in shared customer copy", () => {
     for (const [id, value] of Object.entries(copy)) {
       if (
         /\bOpensteer Account\b/u.test(value) ||
-        /\b(?:external agents?|outside agents?|live tabs)\b/iu.test(value)
+        /\b(?:connected agents?|outside agents?|live tabs)\b/iu.test(value)
       )
         violations.push(`${id}: ${value}`);
     }

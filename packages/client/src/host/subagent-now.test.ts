@@ -106,8 +106,8 @@ describe("subagent rows", () => {
   it("asks for the person in words and never offers Stop on a question", () => {
     const { snapshot, threadId, turns } = scene("needs");
     const [group] = subagentTurnModel(turns.at(-1)!, threadId, snapshot).groups;
-    expect(words(group!.detail)).toBe("1 needs you · 1 working · 1 finished");
-    expect(group!.name).toBe("3 subagents: 1 needs you, 1 working, 1 finished");
+    expect(words(group!.detail)).toBe("1 asking · 1 working · 1 finished");
+    expect(group!.name).toBe("3 subagents: 1 asking, 1 working, 1 finished");
     const audit = group!.cards[1]!;
     expect(audit.detail).toEqual([{ text: "Waiting for your answer", tone: "attention" }]);
     expect(audit.stop).toBeNull();
@@ -195,7 +195,7 @@ describe("subagent rows", () => {
     const needs = scene("needs");
     const asking = subagentTurnModel(needs.turns.at(-1)!, needs.threadId, needs.snapshot).groups[0]!
       .cards[1]!;
-    expect(compactAgentPhrases(asking)).toEqual([{ text: "Needs you", tone: "attention" }]);
+    expect(compactAgentPhrases(asking)).toEqual([{ text: "Asking", tone: "attention" }]);
     expect(agentsCompact(29)).toBe(false);
     expect(agentsCompact(30)).toBe(true);
   });
@@ -295,7 +295,7 @@ describe("running now", () => {
       ["Audit mobile CSS for e", 0, null],
     ]);
     expect(now.count).toBe("3 subagents");
-    expect(words(now.detail)).toBe("2 need you · 1 working");
+    expect(words(now.detail)).toBe("2 asking · 1 working");
     expect(now.lead?.tone).toBe("needs-you");
   });
 
@@ -344,8 +344,8 @@ describe("running now", () => {
         : row;
     const now = summarizeRunningNow(rows.map(pause), [])!;
     expect(now.count).toBe("3 subagents");
-    expect(words(now.detail)).toBe("2 need you · 1 paused");
-    expect(now.name).toBe("Running now: 3 subagents, 2 need you, 1 paused");
+    expect(words(now.detail)).toBe("2 asking · 1 paused");
+    expect(now.name).toBe("Running now: 3 subagents, 2 asking, 1 paused");
     expect(
       summarizeRunningNow(
         rows.map(pause).filter((row) => row.card.tone === "stopped"),

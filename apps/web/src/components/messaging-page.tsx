@@ -1127,10 +1127,7 @@ function ProviderCredentials({
             {field.help ? <span className="field__hint">{field.help}</span> : null}
           </label>
         ))}
-        <p className="notice">
-          These tokens are stored encrypted and are not given to connected agents or your own
-          agents.
-        </p>
+        <p className="notice">These tokens are stored encrypted and are never given to an agent.</p>
       </div>
     </div>
   );

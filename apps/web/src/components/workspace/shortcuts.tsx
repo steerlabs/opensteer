@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { DesktopForwardedKey, DesktopPersonalTabCommand } from "@opensteer/protocol/desktop";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { tabAtShortcut, tabBeside, taskList, type HostClient } from "@opensteer/client/host";
 import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { fromLivePage } from "../../ui-utils.js";
@@ -8,12 +8,12 @@ import { Dialog } from "../dialog.js";
 import { useToast } from "../toast.js";
 import { act, toastFailure } from "../use-action.js";
 import { copyLink } from "./copy-link.js";
-import { destinationPlaceKey, isSettingsPath, isSetupPath, taskAt } from "./navigation.js";
+import { destinationPlaceKey, isSetupPath, taskAt, useSettingsOpen } from "./navigation.js";
 import { useTabCloser } from "./tab-closer.js";
 import { useWorkspace } from "./workspace-context.js";
 
 type WorkspaceAction =
-  "search" | "sidebar" | "copy-link" | "new-task" | "task" | "computer" | "help";
+  "search" | "sidebar" | "copy-link" | "new-task" | "task" | "computer" | "settings" | "help";
 type ShortcutKey = Pick<
   KeyboardEvent,
   "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"
@@ -173,6 +173,11 @@ const shortcuts: readonly Shortcut[] = [
     page: true,
   },
   {
+    description: "Settings",
+    chords: [{ label: "⌘,", key: ",", command: true }],
+    action: "settings",
+  },
+  {
     description: "Keyboard shortcuts",
     chords: [{ label: "?", key: "?", shift: "either" }],
     action: "help",
@@ -244,32 +249,39 @@ export function useWorkspaceShortcuts({
   const { nav, selection, sidebar, startPage } = useWorkspace();
   const requestClose = useTabCloser();
   const toast = useToast();
+  const navigate = useNavigate();
   const { pathname } = useLocation();
+  const settingsOpen = useSettingsOpen();
   const state = useRef({
     nav,
+    navigate,
     onNewTab,
     onShowShortcuts,
     pathname,
     requestClose,
     selection,
+    settingsOpen,
     sidebar,
     startPage,
   });
   state.current = {
     nav,
+    navigate,
     onNewTab,
     onShowShortcuts,
     pathname,
     requestClose,
     selection,
+    settingsOpen,
     sidebar,
     startPage,
   };
 
   useEffect(() => {
     const execute = (command: DesktopPersonalTabCommand) => {
-      const { nav, onNewTab, pathname, requestClose, selection, startPage } = state.current;
-      if (isSettingsPath(pathname)) {
+      const { nav, onNewTab, pathname, requestClose, selection, settingsOpen, startPage } =
+        state.current;
+      if (settingsOpen) {
         if (command.type === "close-tab") nav.leaveSettings();
         return;
       }
@@ -310,13 +322,20 @@ export function useWorkspaceShortcuts({
     const run = (key: ShortcutKey, target: EventTarget | null): boolean => {
       const action = workspaceActionForKey(key, desktop);
       if (!action) return false;
-      const { nav, onShowShortcuts, pathname, selection, sidebar } = state.current;
-      if (isSetupPath(pathname)) return false;
-      if (isSettingsPath(pathname)) {
+      const { nav, navigate, onShowShortcuts, pathname, selection, settingsOpen, sidebar } =
+        state.current;
+      if (settingsOpen) {
+        // Settings is already open; ⌘N leaves it for a new task.
+        if (action === "settings") return true;
         if (action !== "new-task") return false;
         nav.openConversation("/");
         return true;
       }
+      if (action === "settings") {
+        void navigate("/settings/general");
+        return true;
+      }
+      if (isSetupPath(pathname)) return false;
       switch (action) {
         case "search":
           sidebar.openSearch();

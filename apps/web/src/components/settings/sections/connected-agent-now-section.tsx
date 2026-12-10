@@ -9,7 +9,7 @@ import { useHostSelector } from "@opensteer/client/react";
 import { SentenceText } from "../../../ui/address-text.js";
 import { ActionLine } from "../../action-line.js";
 import {
-  SessionActivity,
+  SessionTrace,
   sessionActionLabel,
   useOpenSessionTask,
   useStopSession,
@@ -22,9 +22,12 @@ import { SettingsGroup } from "../primitives.js";
 
 export function ConnectedAgentNowSection({
   client,
+  distinction,
   work,
 }: {
   readonly client: HostClient;
+  /** The quiet word that tells this agent from a same-named one, for its actions' names. */
+  readonly distinction?: string | undefined;
   readonly work: Pick<ReturnType<typeof useConnectedAgentWork>, "activity" | "tasks" | "view">;
 }) {
   const sessions = connectedAgentNowSection(work);
@@ -32,7 +35,12 @@ export function ConnectedAgentNowSection({
   return (
     <SettingsGroup heading="Now" headingId="connected-agent-now">
       {sessions.map((session) => (
-        <ActiveSession client={client} key={session.entry.sessionId} session={session} />
+        <ActiveSession
+          client={client}
+          distinction={distinction}
+          key={session.entry.sessionId}
+          session={session}
+        />
       ))}
     </SettingsGroup>
   );
@@ -42,9 +50,11 @@ const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 
 function ActiveSession({
   client,
+  distinction,
   session,
 }: {
   readonly client: HostClient;
+  readonly distinction: string | undefined;
   readonly session: ReturnType<typeof connectedAgentNowSection>[number];
 }) {
   const { entry, row, titleParts, view } = session;
@@ -74,7 +84,7 @@ function ActiveSession({
             <span className="chip chip--warn">{row.status}</span>
           ) : (
             <button
-              aria-label={sessionActionLabel("work.watch", entry.agent)}
+              aria-label={sessionActionLabel("work.watch", entry.agent, distinction)}
               className="btn btn--small"
               onClick={() => open(entry.threadId)}
               type="button"
@@ -84,7 +94,7 @@ function ActiveSession({
             </button>
           )}
           <button
-            aria-label={sessionActionLabel("work.stop", entry.agent)}
+            aria-label={sessionActionLabel("work.stop", entry.agent, distinction)}
             className="btn btn--small"
             disabled={disabled || stop.running}
             onClick={() => void stop.run()}
@@ -104,7 +114,7 @@ function ActiveSession({
           threadId={entry.threadId}
         />
       ) : null}
-      {view ? <SessionActivity showIdentity={false} showMode view={view} /> : null}
+      {view ? <SessionTrace view={view} /> : null}
     </div>
   );
 }

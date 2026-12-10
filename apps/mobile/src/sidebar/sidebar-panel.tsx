@@ -1,13 +1,17 @@
-import { noDrafts, sameDraftSummary } from "../client/thread-drafts.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import Animated from "react-native-reanimated";
+import Animated, {
+  Extrapolation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  type SharedValue,
+} from "react-native-reanimated";
 import { move } from "../ui/motion.js";
-import { NeedsYouStrip } from "./needs-you-strip.js";
 import { sidebarLines, usePhoneInterface, useSurfaceTree } from "../layout/phone-interface.js";
-import { IconButton } from "./icon-button.js";
+import { useDoneRead, useUnsentReplies } from "../threads/task-list-reads.js";
 import { TreeActionsHost, type PhoneTreeScope } from "./phone-actions.js";
 import {
   PhoneTreeView,
@@ -19,10 +23,8 @@ import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
-  actingOccupants,
   personDoneTaskList,
   listedRowThreadId,
-  placeByKey,
   quietlyMoved,
   quietSeenScope,
   sameTaskListSource,
@@ -35,8 +37,7 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useSnapshotSelector, useTabStrip, useTabsSyncing } from "@opensteer/client/react";
-import type { TabId } from "@opensteer/core";
+import { useActiveConnectedAgentSessions, useAgentSignIns } from "@opensteer/client/react";
 import {
   memo,
   useCallback,
@@ -50,6 +51,7 @@ import {
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  I18nManager,
   Platform,
   Pressable,
   RefreshControl,
@@ -58,7 +60,9 @@ import {
   Text,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type StyleProp,
   type TextInstance,
+  type ViewStyle,
   View,
 } from "react-native";
 import { ActingDot } from "../browser/acting-dot.js";
@@ -72,15 +76,19 @@ import {
   type ShellPerson,
 } from "../account/shell-person.js";
 import { AgentOrb } from "../ui/agent-orb.js";
+import { EdgeFade } from "../ui/edge-fade.js";
+import { GlassSurface } from "../ui/glass.js";
 import { sidebarBottom, sidebarTop } from "../layout.js";
+import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import {
   color,
-  material,
+  controlBorderWidth,
   controlFontScaleLimit,
+  heroFontScaleLimit,
+  material,
   radius,
   space,
   touchTarget,
-  type,
 } from "../theme.js";
 import {
   useHostUserId,
@@ -89,18 +97,18 @@ import {
   useSavedSurface,
 } from "../ui/mobile-client-context.js";
 import {
+  plainTaskTextInset,
   setTaskDone,
-  taskTextInset,
   TaskRowView,
   type TaskMenuItem,
   type TaskShelf,
 } from "../threads/task-row.js";
+import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 
-/** A key for each Home's client, so what one Home's tree holds is never handed to another's. */
 const clientKeys = new WeakMap<HostClient, number>();
 let clients = 0;
 function clientKey(hostClient: HostClient): number {
@@ -109,8 +117,11 @@ function clientKey(hostClient: HostClient): number {
   return key;
 }
 
-/** The places the sidebar has a row of its own for, besides its tasks. */
-export type SidebarDestination = "Deployment" | "Tabs";
+/**
+ * The places the sidebar marks as the one in front, besides its tasks: the two roots, and the
+ * Home's own page at its foot. Agents is a sheet over whichever of them it was opened from.
+ */
+export type SidebarDestination = "Deployment" | "Tabs" | "Tasks";
 
 export interface SidebarActions {
   /** Closes the drawer and hands focus back to whatever opened it. */
@@ -119,8 +130,6 @@ export interface SidebarActions {
   readonly onDeployment: () => void;
   /** Home: a new task's composer. */
   readonly onHome: () => void;
-  /** Everything waiting on the reader, as its own list. */
-  readonly onOpenNeedsYou: (deploymentId: string) => void;
   /** The agents connected to this Home, each with what it last did. */
   readonly onAgents: (deploymentId: string) => void;
   /** The Done page: every task in Done, newest Done first. */
@@ -137,7 +146,7 @@ export interface SidebarActions {
     title: string,
   ) => void;
   readonly onSearch: () => void;
-  /** Settings, for a Home the phone cannot name yet. */
+  /** Settings: the Home's own, or the phone's while it cannot name a Home yet. */
   readonly onSettings: () => void;
   /** Every tab this person may see. */
   readonly onTabs: () => void;
@@ -217,46 +226,6 @@ function useSidebarModel(
   return useSyncExternalStore(subscribe, read, read);
 }
 
-/**
- * Reads Done once a Host that keeps one is signed in; the Host client keeps it
- * current from then on.
- */
-function useDoneList(hostClient: HostClient | null): void {
-  useEffect(() => {
-    if (hostClient === null) return;
-    let asked = false;
-    const ask = (): void => {
-      const snapshot = hostClient.getSnapshot();
-      if (asked || snapshot.quietTasksAvailable !== true || snapshot.session !== "authenticated")
-        return;
-      asked = true;
-      void hostClient.loadDoneTasks().catch(() => undefined);
-    };
-    ask();
-    return hostClient.subscribe(ask);
-  }, [hostClient]);
-}
-
-/** The set of tasks with unsent replies changes only when a reply appears or clears. */
-function useUnsentReplies(deploymentId: string | null, userId: string | null): ReadonlySet<string> {
-  const { drafts } = useMobileClient();
-  const source = useMemo(
-    () => ({
-      subscribe: (listener: () => void) => drafts.subscribeSummary(listener),
-      getSnapshot: () => drafts.getSummaryVersion(),
-    }),
-    [drafts],
-  );
-  const read = useCallback(
-    () =>
-      deploymentId === null || userId === null
-        ? noDrafts
-        : drafts.readDraftSummary(deploymentId, userId),
-    [deploymentId, drafts, userId],
-  );
-  return useSnapshotSelector(source, read, sameDraftSummary).threadIds;
-}
-
 /** The person and any problem status for the drawer footer, held across unrelated updates. */
 function useFooterIdentity(
   deploymentId: string | null,
@@ -310,11 +279,50 @@ function useFooterIdentity(
 }
 
 /**
- * The drawer: Tabs as one row, the connected agents, then the tasks; below the
- * list, which Home this is, which opens its own page.
+ * Below this width the places to go step down a size and New task is a disc rather than a
+ * labelled capsule, so a narrow phone or a docked column keeps them whole.
+ */
+const compactWidth = 340;
+
+/** The foot's controls: New task's capsule and the glass capsule beside it. */
+const footHeight = 48;
+
+/** A place to go's row: a large label with room to breathe, or a step down where it is narrow. */
+const placeHeight = { compact: 48, regular: 56 } as const;
+
+/** How far the floating controls stand from the side they float at. */
+const controlGutter = space[16];
+
+/** How far the list stands from the side, before a row's own inset. */
+const listGutter = space[8];
+
+/**
+ * Beside iPhone Duo's vertical bar UIKit stands the status items at the head of that column and
+ * the screen's own bar items, Menu first, under them. The drawer's Close takes the Menu's place
+ * there, with New task under it.
+ */
+const railHead = 172;
+
+/**
+ * How the drawer's contents arrive with it: each fades in over the first part of the drawer's
+ * way and settles the last few points toward its place, a beat after the one before.
+ */
+const settle = { shift: 10, span: 0.6, step: 0.06 } as const;
+
+/** The list fades out under the drawer's foot into the backdrop rather than into a panel. */
+const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
+
+/**
+ * The drawer: the places to go, the person's open tasks under "Recent", and
+ * round controls that float over them — Close at the top trailing corner, New
+ * task and a glass capsule of Search and the person at the foot. It has no
+ * ground of its own: it stands on the backdrop the shell draws over the screen,
+ * and a tap on any of that ground closes it. Beside iPhone Duo's vertical bar
+ * the controls stand in that bar's column instead. Docked as a column it is
+ * part of the screen, on the page's ground, with nothing to close.
  *
- * Tasks is every open task — working, with anything waiting on the reader
- * first, then ready — until the Host moves it to Done, and Done's line.
+ * Recent is every open task — working, with anything asking the reader first,
+ * then ready — until the Host moves it to Done, and Done's line.
  *
  * Only an attached Host of the Deployment underneath is read. While the
  * selection is moving to another one, or that Host has refused this phone,
@@ -333,6 +341,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
    * neither isolates itself for a screen reader nor takes its focus.
    */
   readonly docked: boolean;
+  /** The drawer's way in, 0 closed to 1 open, on the UI thread; absent where it is docked. */
+  readonly progress?: SharedValue<number>;
+  /** Beside iPhone Duo's vertical bar: the controls stand in that bar's column. */
+  readonly rail?: boolean;
   /** Where the reader left the list, kept by the shell across the drawer and the column. */
   readonly scroll: ScrollMemory;
   readonly shelves: ShelfMemory;
@@ -362,14 +374,21 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     selectedThreadId,
     props.shelves,
   );
-  const rowWidth = Math.max(
-    0,
-    props.width -
-      insets.left -
-      (docked ? insets.right : 0) -
-      (Platform.OS === "android" && !docked ? StyleSheet.hairlineWidth : 0) -
-      2 * space[8],
-  );
+  const rail = props.rail === true && !docked;
+  const rtl = I18nManager.isRTL;
+  const duoBarInset = useDuoBottomBarInset();
+  // The drawer spans the window, so both of its sides keep their insets. Beside the vertical bar
+  // that bar's whole column is the controls', and the list ends where it begins.
+  const barOnRight = insets.right >= insets.left;
+  const barColumn = Math.max(insets.left, insets.right);
+  const sideLeft = insets.left;
+  const sideRight = insets.right;
+  const listLeft = sideLeft + (rail && !barOnRight ? 0 : listGutter);
+  const listRight = sideRight + (rail && barOnRight ? 0 : listGutter);
+  const rowWidth = Math.max(0, props.width - listLeft - listRight);
+  const compact = props.width < compactWidth;
+  const still = useSharedValue(1);
+  const progress = props.progress ?? still;
   const warmTask = useCallback(
     (threadId: string) => hostClient?.warmThreadCheckpoint?.(threadId),
     [hostClient],
@@ -384,13 +403,22 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     client.quietSeen.getSnapshot,
     client.quietSeen.getSnapshot,
   );
-  useDoneList(hostClient);
+  useDoneRead(hostClient);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
   const heading = useRef<TextInstance>(null);
   const retained = useRetainedScroll(props.scroll);
   const scrolling = useListScrolling();
+  // The list fades under the drawer's head only once something has gone up there.
+  const [scrolled, setScrolled] = useState(false);
   const { onScrollEndDrag: rememberDrag, onMomentumScrollEnd: rememberFling } = retained;
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrolling.onScroll();
+      setScrolled(event.nativeEvent.contentOffset.y > 2);
+    },
+    [scrolling],
+  );
   const onScrollEndDrag = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       scrolling.onScrollEndDrag();
@@ -490,10 +518,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       .catch(() => setEarlierFailed(true))
       .finally(() => setLoadingEarlier(false));
   }, [hostClient, loadingEarlier]);
-  const openNeedsYou = useCallback(() => {
-    if (hostClient === null || deploymentId === null) return;
-    actions.onOpenNeedsYou(deploymentId);
-  }, [actions, deploymentId, hostClient]);
   // The Thread in front has its draft in front of the reader already.
   const unsentReply = (threadId: string): boolean =>
     threadId !== selectedRowId && replies.has(threadId);
@@ -510,9 +534,68 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     model === null || seen === null || model.quietScope === null
       ? []
       : quietlyMoved(model.done, seen[model.quietScope] ?? null, now);
+  const top = sidebarTop(insets.top, props.clearanceTop, Platform.OS === "ios");
+  // Beside the vertical bar the capsule stands where the tab dock stood, level with its foot.
+  const bottom = rail
+    ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), props.clearanceBottom)
+    : sidebarBottom(insets.bottom, props.clearanceBottom, Platform.OS === "ios");
+  const rowHeight = compact ? placeHeight.compact : placeHeight.regular;
+  // The floating controls hold their place in the window while the list comes in under them.
+  const anchor = docked ? 0 : rtl ? -props.width : props.width;
+  const fadeTint = docked ? color.background : drawerFadeTint;
+  const footRoom = rail ? space[16] : footHeight + space[24];
+  const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
 
-  // The body's blocks, the same in the standard order and in a tree. Needs you, Tasks, Done and a
-  // single task wait for the Host's first page of tasks.
+  const close = docked ? null : (
+    <GlassSurface interactive shape="capsule" style={styles.disc}>
+      <RoundButton icon="xmark" label="Close" onPress={actions.close} />
+    </GlassSurface>
+  );
+  const newTask =
+    deploymentId === null ? null : rail || compact ? (
+      <RoundButton accent icon="square.and.pencil" label="New task" onPress={actions.onHome} />
+    ) : (
+      <NewTaskCapsule onPress={actions.onHome} />
+    );
+  const person =
+    deploymentId === null ? null : (
+      <PersonButton
+        current={destination === "Deployment"}
+        name={footerName}
+        onPress={actions.onDeployment}
+        person={footer.person}
+        status={footer.status}
+      />
+    );
+  const search =
+    deploymentId === null ? null : (
+      <RoundButton icon="magnifyingglass" label="Search tasks" onPress={actions.onSearch} />
+    );
+  const capsule = (
+    <GlassSurface interactive shape="capsule" style={rail ? styles.capsuleRail : styles.capsule}>
+      {deploymentId === null ? (
+        <RoundButton
+          hint="Opens Settings"
+          icon="gearshape"
+          label="Settings"
+          onPress={actions.onSettings}
+        />
+      ) : rail ? (
+        <>
+          {person}
+          {search}
+        </>
+      ) : (
+        <>
+          {search}
+          {person}
+        </>
+      )}
+    </GlassSurface>
+  );
+
+  // The body's blocks, the same in the standard order and in a tree. Recent, Done and a single
+  // task wait for the Host's first page of tasks.
   const loaded =
     model !== null && list !== null && deploymentId !== null && model.loaded
       ? { deploymentId, list }
@@ -533,6 +616,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       onPressIn={warmTask}
       origin={origins.get(task.originConnectionId ?? "")}
       onSetDone={moveTask}
+      plain
       row={task}
       rowWidth={nested ? undefined : rowWidth}
       selected={task.threadId === selectedRowId}
@@ -541,79 +625,150 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     />
   );
   const blocks: SidebarBlocks = {
+    // The places to go, with Tabs among them, settling in one after another.
     tabs:
-      deploymentId === null ? null : hostClient === null ? (
-        <DestinationRow
-          accessibilityHint="Opens Tabs"
-          current={destination === "Tabs"}
-          icon="rectangle.on.rectangle"
-          label="Tabs"
-          onPress={actions.onTabs}
-        />
-      ) : (
-        <TabsRow
-          current={destination === "Tabs"}
-          hostClient={hostClient}
-          onPress={actions.onTabs}
-        />
+      deploymentId === null ? null : (
+        <View style={styles.places}>
+          <Settle
+            index={0}
+            progress={progress}
+            // Clear of Close, which stands level with it.
+            style={docked || rail ? undefined : { paddingEnd: closeEnd - listGutter + touchTarget }}
+          >
+            <DestinationRow
+              accessibilityHint="Opens Tasks"
+              compact={compact}
+              current={destination === "Tasks"}
+              icon="house"
+              label="Tasks"
+              onPress={actions.onHome}
+            />
+          </Settle>
+          <Settle index={1} progress={progress}>
+            {hostClient === null ? (
+              <DestinationRow
+                accessibilityHint="Opens Tabs"
+                compact={compact}
+                current={destination === "Tabs"}
+                icon="square.on.square"
+                label="Tabs"
+                onPress={actions.onTabs}
+              />
+            ) : (
+              <TabsRow
+                compact={compact}
+                current={destination === "Tabs"}
+                hostClient={hostClient}
+                onPress={actions.onTabs}
+              />
+            )}
+          </Settle>
+          <Settle index={2} progress={progress}>
+            {hostClient === null ? (
+              <DestinationRow
+                accessibilityHint={agentsHint}
+                compact={compact}
+                current={false}
+                icon={agentsSymbol}
+                label={agentsName}
+                onPress={() => actions.onAgents(deploymentId)}
+              />
+            ) : (
+              <AgentsRow
+                compact={compact}
+                hostClient={hostClient}
+                onPress={() => actions.onAgents(deploymentId)}
+              />
+            )}
+          </Settle>
+        </View>
       ),
-    needsYou:
-      loaded === null || hostClient === null ? null : (
-        <NeedsYouStrip client={hostClient} onOpen={openNeedsYou} />
-      ),
+    // A task that asks something rises to the top of Recent with its amber dot instead.
+    needsYou: null,
+    // Recent, or what stands in for it while the Host's tasks are saved or still on their way.
     tasks: (exclude, nested) => {
-      if (loaded === null) return null;
+      const saved = savedTasks.source === "saved";
+      const waiting = model !== null && !model.loaded;
+      if (loaded === null && !saved && !waiting) return null;
       const rows =
         exclude === undefined ? shown : shown.filter((task) => !exclude.includes(task.threadId));
       return (
-        <>
-          <TasksHead />
-          {rows.length === 0 ? (
-            <AppText role="caption" style={styles.empty} tone="muted">
-              {doneCount === 0 && !loaded.list.hasMore
-                ? "Ask your agent for something and it shows up here while it works."
-                : "You’re all caught up."}
-            </AppText>
-          ) : (
-            rows.map((task) => (
-              <Animated.View key={task.threadId} layout={move}>
-                {taskRow(task, "open", nested)}
-              </Animated.View>
-            ))
-          )}
-          {!loaded.list.hasMore ? null : (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ busy: loadingEarlier }}
-              disabled={loadingEarlier}
-              onPress={loadEarlier}
-              style={({ pressed }) => [styles.more, pressed && styles.pressed]}
-            >
-              {loadingEarlier ? (
-                <ActivityIndicator color={color.muted} size="small" />
-              ) : (
-                <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-                  Show more
-                </AppText>
-              )}
-            </Pressable>
-          )}
-          {earlierFailed ? (
-            <AppText role="caption" style={styles.empty} tone="muted">
-              {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
-            </AppText>
+        <Settle index={3} progress={progress}>
+          {saved ? (
+            <View style={styles.saved}>
+              <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
+            </View>
           ) : null}
-        </>
+          {waiting ? (
+            <View style={styles.loading}>
+              <PlaceholderRows />
+            </View>
+          ) : null}
+          {loaded === null ? null : (
+            <>
+              <View accessibilityRole="header" style={styles.recentHead}>
+                <AppText
+                  maxFontSizeMultiplier={controlFontScaleLimit}
+                  role="secondaryMedium"
+                  tone="muted"
+                >
+                  Recent
+                </AppText>
+              </View>
+              {rows.length === 0 ? (
+                <AppText role="secondary" style={styles.empty} tone="muted">
+                  {doneCount === 0 && !loaded.list.hasMore
+                    ? "Ask your agent for something and it shows up here while it works."
+                    : "You’re all caught up."}
+                </AppText>
+              ) : (
+                rows.map((task) => (
+                  <Animated.View key={task.threadId} layout={move}>
+                    {taskRow(task, "open", nested)}
+                  </Animated.View>
+                ))
+              )}
+              {!loaded.list.hasMore ? null : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ busy: loadingEarlier }}
+                  disabled={loadingEarlier}
+                  onPress={loadEarlier}
+                  style={({ pressed }) => [styles.more, pressed && styles.pressed]}
+                >
+                  {loadingEarlier ? (
+                    <ActivityIndicator color={color.muted} size="small" />
+                  ) : (
+                    <AppText
+                      maxFontSizeMultiplier={controlFontScaleLimit}
+                      role="secondary"
+                      tone="muted"
+                    >
+                      Show more
+                    </AppText>
+                  )}
+                </Pressable>
+              )}
+              {earlierFailed ? (
+                <AppText role="secondary" style={styles.empty} tone="muted">
+                  {presentClientIssue({ code: "read-failed", resource: "earlier tasks" }).title}
+                </AppText>
+              ) : null}
+            </>
+          )}
+        </Settle>
       );
     },
     done:
       loaded === null || (doneCount === 0 && moved.length === 0) ? null : (
-        <DoneLine
-          count={doneCount}
-          moved={moved.length}
-          onOpen={actions.onOpenDone}
-          onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
-        />
+        <Settle index={3} progress={progress}>
+          <DoneLine
+            count={doneCount}
+            moved={moved.length}
+            onOpen={actions.onOpenDone}
+            onOpenMoved={() => actions.onOpenQuietlyMoved(loaded.deploymentId)}
+          />
+        </Settle>
       ),
     task: (threadId, title, menu, nested) => {
       if (loaded === null) return null;
@@ -639,39 +794,15 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       accessibilityElementsHidden={!visible}
       importantForAccessibility={visible ? "yes" : "no-hide-descendants"}
       onAccessibilityEscape={docked ? undefined : actions.close}
-      style={[
-        styles.panel,
-        docked && styles.docked,
-        {
-          paddingLeft: insets.left,
-          paddingRight: docked ? insets.right : 0,
-          paddingTop: sidebarTop(insets.top, props.clearanceTop, Platform.OS === "ios"),
-        },
-      ]}
+      pointerEvents={visible ? "auto" : "none"}
+      style={[styles.panel, docked && styles.docked]}
     >
-      <View style={styles.head}>
-        <Text
-          accessibilityRole="header"
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          ref={heading}
-          style={[type.title, styles.brand]}
-        >
-          Opensteer
-        </Text>
-        {deploymentId === null ? null : (
-          <>
-            <IconButton icon="link" label="Agents" onPress={() => actions.onAgents(deploymentId)} />
-            <IconButton icon="magnifyingglass" label="Search tasks" onPress={actions.onSearch} />
-            <IconButton icon="square.and.pencil" label="New task" onPress={actions.onHome} />
-          </>
-        )}
-      </View>
       <ScrollView
         contentContainerStyle={styles.content}
         onContentSizeChange={retained.onContentSizeChange}
         onLayout={retained.onLayout}
         onMomentumScrollEnd={onMomentumScrollEnd}
-        onScroll={scrolling.onScroll}
+        onScroll={onScroll}
         onScrollBeginDrag={scrolling.onScrollBeginDrag}
         onScrollEndDrag={onScrollEndDrag}
         onTouchCancel={scrolling.onTouchCancel}
@@ -685,121 +816,216 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         showsVerticalScrollIndicator={false}
         style={styles.scroll}
       >
-        {savedTasks.source === "saved" ? (
-          <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
-        ) : null}
-        {model !== null && !model.loaded ? (
-          <View style={styles.loading}>
-            <PlaceholderRows />
-          </View>
-        ) : null}
-        <SidebarBlocksContext value={blocks}>
-          {tree === null || scope === null ? (
-            <PhoneTreeView nodes={standardSidebar} />
-          ) : (
-            // Another Home or plugin draws a tree of its own, from nothing of this one's.
-            <TreeActionsHost key={`${clientKey(scope.hostClient)}:${scope.pluginId}`} scope={scope}>
-              <PhoneTreeView nodes={tree} />
-            </TreeActionsHost>
+        {/* The drawer's own ground: a tap anywhere a row or control is not closes it. Rows are
+            deeper and take their own presses; a scroll takes the touch from it. The list's room
+            around its rows — under the status bar, at either side and at the foot — is inside
+            the ground, so every empty point of the drawer is ground too. */}
+        <Pressable
+          accessible={false}
+          disabled={docked}
+          onPress={actions.close}
+          style={[
+            styles.ground,
+            {
+              paddingBottom: bottom + footRoom,
+              paddingLeft: listLeft,
+              paddingRight: listRight,
+              paddingTop: top,
+            },
+          ]}
+          testID="sidebar-ground"
+        >
+          {/* The places below say what this is; a screen reader still lands on a heading. */}
+          <Text accessibilityRole="header" ref={heading} style={styles.heading}>
+            Opensteer
+          </Text>
+          <SidebarBlocksContext value={blocks}>
+            {tree === null || scope === null ? (
+              <PhoneTreeView nodes={standardSidebar} />
+            ) : (
+              // Another Home or plugin draws a tree of its own, from nothing of this one's.
+              <TreeActionsHost
+                key={`${clientKey(scope.hostClient)}:${scope.pluginId}`}
+                scope={scope}
+              >
+                <PhoneTreeView nodes={tree} />
+              </TreeActionsHost>
+            )}
+          </SidebarBlocksContext>
+          {treeLine === null ? null : (
+            <AppText role="caption" style={styles.line} tone="muted">
+              {treeLine}
+            </AppText>
           )}
-        </SidebarBlocksContext>
-        {treeLine === null ? null : (
-          <AppText role="caption" style={styles.line} tone="muted">
-            {treeLine}
-          </AppText>
-        )}
+        </Pressable>
       </ScrollView>
+      {scrolled ? <EdgeFade edge="top" height={top} tint={fadeTint} /> : null}
+      <EdgeFade edge="bottom" height={bottom + footRoom + space[8]} tint={fadeTint} />
 
-      <View
-        style={[
-          styles.footer,
-          {
-            paddingBottom: sidebarBottom(
-              insets.bottom,
-              props.clearanceBottom,
-              Platform.OS === "ios",
-            ),
-          },
-        ]}
-      >
-        {deploymentId === null ? (
-          <DestinationRow
-            accessibilityHint="Opens Settings"
-            current={false}
-            icon="gearshape"
-            label="Settings"
-            onPress={actions.onSettings}
-          />
-        ) : (
-          // Who is signed in, with a status word only when something is wrong; opens Account.
-          <Pressable
-            accessibilityHint="Opens Account"
-            accessibilityLabel={
-              footer.status === null ? footerName : `${footerName}, ${footer.status.label}`
-            }
-            accessibilityRole="button"
-            accessibilityState={{ selected: destination === "Deployment" }}
-            onPress={actions.onDeployment}
-            style={({ pressed }) => [
-              styles.deployment,
-              destination === "Deployment" && styles.current,
-              pressed && styles.pressed,
+      {rail ? (
+        <>
+          {/* Close and New task at the head of the vertical bar's column, where the screen's
+              own Menu stood. */}
+          <Settle
+            anchor={anchor}
+            index={0}
+            pointerEvents="box-none"
+            progress={progress}
+            style={[
+              styles.railHead,
+              { top: Math.max(railHead, top), width: barColumn },
+              barOnRight ? { right: 0 } : { left: 0 },
             ]}
           >
-            {footer.person === null ? (
-              <AgentOrb size={28} />
-            ) : (
-              <PersonAvatar person={footer.person} size={28} />
-            )}
-            <View style={styles.statusLine}>
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                numberOfLines={1}
-                role="secondaryMedium"
-                style={styles.deploymentName}
-              >
-                {footerName}
-              </AppText>
-              {footer.status === null ? null : (
-                <>
-                  <StatusDot live={footer.status.live === true} tone={footer.status.tone} />
-                  <AppText
-                    maxFontSizeMultiplier={controlFontScaleLimit}
-                    numberOfLines={1}
-                    role="caption"
-                    tone="muted"
-                  >
-                    {footer.status.label}
-                  </AppText>
-                </>
-              )}
-            </View>
-            <Symbol name="chevron.right" size={13} tint={color.muted} weight="semibold" />
-          </Pressable>
-        )}
-      </View>
+            {close}
+            {newTask}
+          </Settle>
+          <Settle
+            anchor={anchor}
+            index={1}
+            pointerEvents="box-none"
+            progress={progress}
+            style={[
+              styles.railFoot,
+              { bottom, width: barColumn },
+              barOnRight ? { right: 0 } : { left: 0 },
+            ]}
+          >
+            {capsule}
+          </Settle>
+        </>
+      ) : (
+        <>
+          {close === null ? null : (
+            <Settle
+              anchor={anchor}
+              index={0}
+              pointerEvents="box-none"
+              progress={progress}
+              style={[styles.close, { end: closeEnd, top: top + (rowHeight - touchTarget) / 2 }]}
+            >
+              {close}
+            </Settle>
+          )}
+          <Settle
+            anchor={anchor}
+            index={1}
+            pointerEvents="box-none"
+            progress={progress}
+            style={[
+              styles.foot,
+              { bottom, left: sideLeft + controlGutter, right: sideRight + controlGutter },
+            ]}
+          >
+            {newTask ?? <View />}
+            {capsule}
+          </Settle>
+        </>
+      )}
     </View>
   );
 });
 
-/** "Tasks": what needs the reader sits above it, in its own row. */
-function TasksHead(): ReactNode {
+/**
+ * Part of the drawer as it comes in: it fades in and settles the last few points from the
+ * leading side, a beat after the part before it, all from the drawer's progress on the UI
+ * thread. A floating control is anchored as well: it holds its place in the window, against the
+ * drawer's own slide, so it appears where it will stay. Docked, the progress is at rest and
+ * nothing moves.
+ */
+function Settle(props: {
+  /** How far the drawer's own slide moves this part when closed, to be held against. */
+  readonly anchor?: number;
+  readonly children: ReactNode;
+  readonly index: number;
+  readonly pointerEvents?: "box-none";
+  readonly progress: SharedValue<number>;
+  readonly style?: StyleProp<ViewStyle>;
+}): ReactNode {
+  const { index, progress } = props;
+  const anchor = props.anchor ?? 0;
+  const lead = I18nManager.isRTL ? 1 : -1;
+  const arrive = useAnimatedStyle(() => {
+    const open = progress.value;
+    const start = index * settle.step;
+    const shown = interpolate(open, [start, start + settle.span], [0, 1], Extrapolation.CLAMP);
+    return {
+      opacity: shown,
+      transform: [{ translateX: anchor * (1 - open) + lead * settle.shift * (1 - shown) }],
+    };
+  });
   return (
-    <View accessibilityRole="header" style={styles.groupHead}>
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        role="caption"
-        style={[styles.groupTitle, styles.grow]}
-        tone="muted"
-      >
-        Tasks
-      </AppText>
-    </View>
+    <Animated.View pointerEvents={props.pointerEvents} style={[props.style, arrive]}>
+      {props.children}
+    </Animated.View>
   );
 }
 
 /**
- * Done, as one quiet line at the end of Tasks: it opens the Done page. Tasks
+ * New task: the drawer's one accent control, a capsule with its words. Its glyph stands on the
+ * same line as the places' glyphs above it.
+ */
+function NewTaskCapsule(props: { readonly onPress: () => void }): ReactNode {
+  return (
+    <Pressable
+      accessibilityLabel="New task"
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.newTask, styles.accent, pressed && styles.accentPressed]}
+    >
+      <Symbol name="square.and.pencil" size={19} tint={color.inkOnEmber} weight="semibold" />
+      <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        numberOfLines={1}
+        role="bodyMedium"
+        style={styles.newTaskWords}
+      >
+        New task
+      </AppText>
+    </Pressable>
+  );
+}
+
+/**
+ * Who is signed in, as their face: it opens Account, where this Opensteer's Settings, devices and
+ * sign-out are. A dot on the face only when something is wrong, said in words to a screen reader.
+ */
+function PersonButton(props: {
+  readonly current: boolean;
+  readonly name: string;
+  readonly onPress: () => void;
+  readonly person: ShellPerson | null;
+  readonly status: FooterStatus | null;
+}): ReactNode {
+  return (
+    <Pressable
+      accessibilityHint="Opens Account"
+      accessibilityLabel={
+        props.status === null ? props.name : `${props.name}, ${props.status.label}`
+      }
+      accessibilityRole="button"
+      accessibilityState={{ selected: props.current }}
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.round, pressed && styles.roundPressed]}
+    >
+      <View>
+        {props.person === null ? (
+          <AgentOrb size={28} />
+        ) : (
+          <PersonAvatar person={props.person} size={28} />
+        )}
+        {props.status === null ? null : (
+          <View style={styles.personDot}>
+            <StatusDot live={props.status.live === true} tone={props.status.tone} />
+          </View>
+        )}
+      </View>
+    </Pressable>
+  );
+}
+
+/**
+ * Done, as one quiet line at the end of Recent: it opens the Done page. Tasks
  * the Host just moved there for the reader add a "+N" that names them.
  */
 function DoneLine(props: {
@@ -815,17 +1041,14 @@ function DoneLine(props: {
     onPressOut: () => setPressed(false),
   };
   return (
-    <View style={[styles.shelf, pressed && styles.pressed]}>
+    <View style={[styles.done, pressed && styles.pressed]}>
       <Pressable
         accessibilityLabel={`Done, ${props.count} ${props.count === 1 ? "task" : "tasks"}`}
         accessibilityRole="button"
-        style={styles.shelfOpen}
+        style={styles.doneOpen}
         {...press}
       >
-        <View style={styles.shelfMark}>
-          <Symbol name="checkmark.circle" size={15} tint={color.muted} />
-        </View>
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondary" tone="muted">
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="body" tone="muted">
           Done
         </AppText>
       </Pressable>
@@ -851,10 +1074,10 @@ function DoneLine(props: {
       <Pressable
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        style={styles.shelfCount}
+        style={styles.doneCount}
         {...press}
       >
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" style={styles.count}>
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="body" style={styles.count}>
           {String(props.count)}
         </AppText>
       </Pressable>
@@ -862,100 +1085,108 @@ function DoneLine(props: {
   );
 }
 
-/** Open tabs an agent is acting in right now, read as each tab's acting dot reads it. */
-function useTabsAtWork(hostClient: HostClient, tabIds: readonly TabId[]): number {
-  const subscribe = useCallback(
-    (listener: () => void) => {
-      const releases = [
-        hostClient.getSnapshot().tabs.subscribe(listener),
-        ...tabIds.map((tabId) => hostClient.subscribePlaceActivity(tabId, listener)),
-      ];
-      return () => {
-        for (const release of releases) release();
-      };
-    },
-    [hostClient, tabIds],
-  );
-  const read = useCallback(() => {
-    const snapshot = hostClient.getSnapshot();
-    return tabIds.filter((tabId) => {
-      const place = placeByKey(snapshot, tabId);
-      return (
-        place !== undefined &&
-        actingOccupants(place.occupants, hostClient.placeActivity(tabId)).some(
-          (occupant) => occupant.acting,
-        )
-      );
-    }).length;
-  }, [hostClient, tabIds]);
-  return useSyncExternalStore(subscribe, read, read);
-}
-
 /**
- * Tabs, as one row: how many are open and, while any agent acts in one, how
- * many. It opens Tabs, where each is listed.
+ * Tabs: how many are open at the row's end, once there are any, and while any
+ * agent acts in one the green dot beside the count. It opens Tabs, where each
+ * is listed.
  */
 const TabsRow = memo(function TabsRow(props: {
+  readonly compact: boolean;
   readonly current: boolean;
   readonly hostClient: HostClient;
   readonly onPress: () => void;
 }): ReactNode {
-  const order = useTabStrip(props.hostClient).ordered;
-  // Before the first list arrives, no count is a claim worth making.
-  const syncing = useTabsSyncing(props.hostClient) && order.length === 0;
-  const working = useTabsAtWork(props.hostClient, order);
-  const count = syncing ? null : order.length;
-  const detail = working === 0 ? null : `${working} with agents working`;
+  const glance = useTabsGlance(props.hostClient);
   return (
     <DestinationRow
       accessibilityHint="Opens Tabs"
-      accessibilityLabel={[
-        count === null ? "Tabs" : `Tabs, ${count} open`,
-        ...(detail === null ? [] : [detail]),
-      ].join(", ")}
-      count={count}
+      accessibilityLabel={tabsGlanceLabel(glance)}
+      compact={props.compact}
       current={props.current}
-      detail={
-        detail === null ? null : (
-          <View style={styles.detailLine}>
-            <ActingDot grouped />
-            <AppText
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              numberOfLines={1}
-              role="caption"
-              style={styles.grow}
-              tone="muted"
-            >
-              {detail}
-            </AppText>
-          </View>
-        )
-      }
-      icon="rectangle.on.rectangle"
+      icon="square.on.square"
       label="Tabs"
       onPress={props.onPress}
+      trailing={
+        !glance.open && glance.working === 0 ? null : (
+          <>
+            {glance.working === 0 ? null : <ActingDot grouped size={8} />}
+            {!glance.open ? null : (
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                role="secondary"
+                style={styles.count}
+              >
+                {String(glance.open)}
+              </AppText>
+            )}
+          </>
+        )
+      }
+    />
+  );
+});
+
+/** The external agents: a mark for what they are, not a key or a link. */
+const agentsSymbol: SFSymbolName = "point.3.connected.trianglepath.dotted";
+const agentsName = "External agents";
+const agentsHint = "Opens External agents";
+
+/**
+ * External agents, with a dot at the row's end only when there is something to say:
+ * amber while one asks something or a sign-in waits for the reader, green
+ * while one works.
+ */
+const AgentsRow = memo(function AgentsRow(props: {
+  readonly compact: boolean;
+  readonly hostClient: HostClient;
+  readonly onPress: () => void;
+}): ReactNode {
+  const { view } = useActiveConnectedAgentSessions(props.hostClient);
+  const signIns = useAgentSignIns(props.hostClient);
+  const asking =
+    (signIns !== null && signIns.length > 0) ||
+    view.agents.some((agent) => agent.state === "needs-you");
+  const working = !asking && view.agents.some((agent) => agent.state === "working");
+  return (
+    <DestinationRow
+      accessibilityHint={agentsHint}
+      accessibilityLabel={
+        asking
+          ? `${agentsName}, asking you something`
+          : working
+            ? `${agentsName}, working`
+            : agentsName
+      }
+      compact={props.compact}
+      current={false}
+      icon={agentsSymbol}
+      label={agentsName}
+      onPress={props.onPress}
+      trailing={
+        asking ? <View style={styles.askingDot} /> : working ? <ActingDot grouped size={8} /> : null
+      }
     />
   );
 });
 
 /**
- * One place to go, with a disclosure chevron at its end. The current one is
- * filled, bold and announced as selected, so which it is does not rest on
- * colour alone.
+ * One place to go: a large glyph and label, nothing around them, as wide as its words. The one in
+ * front is drawn at full strength and announced as selected; the others step back to the soft
+ * ink. Its label is large already, so it grows only as far as a title does and then takes a
+ * second line between its words rather than cutting them.
  */
 function DestinationRow(props: {
   readonly accessibilityHint: string;
   readonly accessibilityLabel?: string;
-  /** How many the place holds, before the chevron. */
-  readonly count?: number | null;
+  readonly compact: boolean;
   readonly current: boolean;
-  /** A second line under the label. */
-  readonly detail?: ReactNode;
   readonly icon: SFSymbolName;
   readonly label: string;
   readonly onPress: () => void;
+  /** Live facts after the label, quietly. */
+  readonly trailing?: ReactNode;
 }): ReactNode {
-  const count = props.count ?? null;
+  const ink = props.current ? color.text : color.textSoft;
   return (
     <Pressable
       accessibilityHint={props.accessibilityHint}
@@ -964,131 +1195,145 @@ function DestinationRow(props: {
       accessibilityState={{ selected: props.current }}
       onPress={props.onPress}
       style={({ pressed }) => [
-        styles.destination,
-        props.current && styles.current,
+        styles.place,
+        { minHeight: props.compact ? placeHeight.compact : placeHeight.regular },
         pressed && styles.pressed,
       ]}
     >
-      <View style={styles.destinationMark}>
-        <Symbol
-          name={props.icon}
-          size={18}
-          tint={props.current ? color.ember : color.muted}
-          weight={props.current ? "semibold" : "regular"}
-        />
+      <View style={styles.placeMark}>
+        <Symbol name={props.icon} size={props.compact ? 22 : 24} tint={ink} />
       </View>
-      <View style={styles.destinationText}>
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="secondary"
-          style={props.current ? styles.currentLabel : styles.destinationLabel}
-        >
-          {props.label}
-        </AppText>
-        {props.detail}
-      </View>
-      {count === null ? null : (
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" style={styles.count}>
-          {String(count)}
-        </AppText>
-      )}
-      <Symbol name="chevron.right" size={13} tint={color.muted} weight="semibold" />
+      <AppText
+        maxFontSizeMultiplier={heroFontScaleLimit}
+        numberOfLines={2}
+        role="place"
+        style={[styles.placeLabel, props.compact && styles.placeLabelCompact, { color: ink }]}
+      >
+        {props.label}
+      </AppText>
+      {props.trailing ? <View style={styles.placeTrail}>{props.trailing}</View> : null}
+    </Pressable>
+  );
+}
+
+/**
+ * A round control: Close and Search on glass, or New task in the accent where it is a disc — the
+ * drawer's one action that matters.
+ */
+function RoundButton(props: {
+  readonly accent?: boolean;
+  readonly hint?: string;
+  readonly icon: SFSymbolName;
+  readonly label: string;
+  readonly onPress: () => void;
+}): ReactNode {
+  const accent = props.accent === true;
+  return (
+    <Pressable
+      accessibilityHint={props.hint}
+      accessibilityLabel={props.label}
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => [
+        styles.round,
+        accent && styles.accent,
+        pressed && (accent ? styles.accentPressed : styles.roundPressed),
+      ]}
+    >
+      <Symbol
+        name={props.icon}
+        size={19}
+        tint={accent ? color.inkOnEmber : color.text}
+        weight={accent ? "semibold" : "medium"}
+      />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  grow: { flex: 1 },
-  brand: { color: color.text, flex: 1 },
-  content: { paddingBottom: space[16], paddingHorizontal: space[8] },
+  accent: { ...material.accent, borderRadius: radius.full },
+  accentPressed: { ...material.accentPressed },
+  askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 8, width: 8 },
+  capsule: {
+    alignItems: "center",
+    flexDirection: "row",
+    height: footHeight,
+    paddingHorizontal: (footHeight - touchTarget) / 2,
+  },
+  capsuleRail: {
+    alignItems: "center",
+    paddingVertical: (footHeight - touchTarget) / 2,
+    width: footHeight,
+  },
+  close: { position: "absolute" },
+  content: { flexGrow: 1 },
   count: { color: color.mutedDim, fontVariant: ["tabular-nums"] },
-  current: { ...material.selected },
-  currentLabel: { color: color.text, fontWeight: "600" },
-  deployment: {
-    borderColor: "transparent",
-    borderWidth: 1,
+  disc: { height: touchTarget, width: touchTarget },
+  // Docked, it is a column of the screen, on the page's own ground.
+  docked: { backgroundColor: color.background },
+  done: {
     alignItems: "center",
     borderRadius: radius.md,
     flexDirection: "row",
-    gap: space[12],
-    minHeight: touchTarget,
-    paddingHorizontal: space[12] - 1,
+    gap: space[8],
+    marginTop: space[4],
+    minHeight: 48,
   },
-  deploymentName: { flexShrink: 1 },
-  destination: {
-    borderColor: "transparent",
-    borderWidth: 1,
+  doneCount: {
+    alignSelf: "stretch",
     cursor: "pointer",
+    justifyContent: "center",
+    paddingEnd: space[12],
+  },
+  doneOpen: {
     alignItems: "center",
-    borderRadius: radius.md,
+    alignSelf: "stretch",
+    cursor: "pointer",
+    flex: 1,
     flexDirection: "row",
-    gap: space[12],
-    minHeight: touchTarget,
-    paddingHorizontal: space[12] - 1,
-    paddingVertical: space[4],
+    paddingStart: plainTaskTextInset,
   },
-  destinationLabel: { color: color.textSoft },
-  // The places to go share the task rows' mark column, so every label lines up.
-  destinationMark: { alignItems: "center", width: taskTextInset - space[12] * 2 },
-  destinationText: { flex: 1, minWidth: 0 },
-  detailLine: { alignItems: "center", flexDirection: "row", gap: space[6] },
-  empty: { paddingBottom: space[6], paddingHorizontal: space[12], paddingTop: space[12] },
-  footer: {
-    borderColor: color.line,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    gap: space[2],
-    paddingHorizontal: space[8],
-    paddingTop: space[6],
+  empty: {
+    paddingBottom: space[6],
+    paddingEnd: space[12],
+    paddingStart: plainTaskTextInset,
+    paddingTop: space[4],
   },
-  groupHead: {
+  foot: {
     alignItems: "center",
     flexDirection: "row",
-    gap: space[6],
-    paddingBottom: space[4],
-    paddingHorizontal: space[12],
-    paddingTop: space[16],
+    gap: space[8],
+    justifyContent: "space-between",
+    minHeight: footHeight,
+    position: "absolute",
   },
-  groupTitle: { fontWeight: "600" },
-  line: { paddingBottom: space[6], paddingHorizontal: space[12], paddingTop: space[4] },
-  head: {
-    alignItems: "center",
-    flexDirection: "row",
-    minHeight: touchTarget,
-    paddingBottom: space[4],
-    paddingLeft: space[20],
-    paddingRight: space[8],
+  ground: { flexGrow: 1 },
+  // Read by a screen reader as the drawer's heading; the places below it are what a person sees.
+  heading: {
+    color: "transparent",
+    height: 1,
+    overflow: "hidden",
+    position: "absolute",
+    start: 0,
+    top: 0,
+    width: 1,
+  },
+  // A quiet line where a Home's own sidebar would be, on the titles' edge.
+  line: {
+    paddingBottom: space[6],
+    paddingEnd: space[12],
+    paddingStart: plainTaskTextInset,
+    paddingTop: space[4],
   },
   loading: { paddingHorizontal: space[12], paddingVertical: space[12] },
   more: {
-    cursor: "pointer",
     alignItems: "flex-start",
     borderRadius: radius.md,
+    cursor: "pointer",
     justifyContent: "center",
     minHeight: touchTarget,
-    paddingLeft: taskTextInset,
+    paddingStart: plainTaskTextInset,
   },
-  // Its own ground a step above the page. Where it is laid over the screen
-  // (Android) its trailing corners are rounded, so it reads as a surface on
-  // top rather than a second screen; where the screen slides aside to show it
-  // (iOS) the screen's own edge is its boundary.
-  panel: {
-    backgroundColor: color.surfaceElevated,
-    flex: 1,
-    overflow: "hidden",
-    ...Platform.select({
-      android: {
-        borderBottomRightRadius: radius.xxl,
-        borderColor: color.lineStrong,
-        borderRightWidth: StyleSheet.hairlineWidth,
-        borderTopRightRadius: radius.xxl,
-      },
-    }),
-  },
-  // Docked, it is a column of the screen: square, and on the screen's own ground.
-  docked: { backgroundColor: color.background, borderRadius: 0, borderRightWidth: 0 },
-  pressed: { ...material.quiet },
-  scroll: { flex: 1 },
   moved: {
     backgroundColor: color.emberWash,
     borderRadius: radius.full,
@@ -1097,30 +1342,65 @@ const styles = StyleSheet.create({
   },
   movedPressed: { backgroundColor: color.emberLine },
   movedText: { color: color.ember, fontVariant: ["tabular-nums"], fontWeight: "600" },
-  shelf: {
-    ...material.plate,
+  // Its glyph on the places' line: the list's gutter and a row's inset, less the controls' gutter
+  // and the accent's rim.
+  newTask: {
     alignItems: "center",
-    borderRadius: radius.md,
+    cursor: "pointer",
     flexDirection: "row",
+    flexShrink: 1,
     gap: space[8],
-    marginTop: space[8],
-    minHeight: Platform.OS === "android" ? 48 : touchTarget,
+    height: footHeight,
+    minWidth: 0,
+    paddingEnd: space[20],
+    paddingStart: listGutter + plainTaskTextInset - controlGutter - controlBorderWidth,
   },
-  shelfCount: {
-    alignSelf: "stretch",
-    cursor: "pointer",
-    justifyContent: "center",
-    paddingRight: space[12] - 1,
+  newTaskWords: { color: color.inkOnEmber, flexShrink: 1 },
+  // No ground of its own: it stands on the backdrop over the screen.
+  panel: { flex: 1, overflow: "hidden" },
+  // On the face's lower trailing edge, ringed in the capsule's glass so it reads apart from it.
+  personDot: {
+    backgroundColor: color.surfaceElevated,
+    borderRadius: radius.full,
+    bottom: -2,
+    end: -2,
+    padding: 2,
+    position: "absolute",
   },
-  shelfMark: { alignItems: "center", width: taskTextInset - space[12] * 2 },
-  shelfOpen: {
+  place: {
     alignItems: "center",
-    alignSelf: "stretch",
+    alignSelf: "flex-start",
+    borderRadius: radius.md,
     cursor: "pointer",
-    flex: 1,
     flexDirection: "row",
-    gap: space[12],
-    paddingLeft: space[12] - 1,
+    gap: space[14],
+    maxWidth: "100%",
+    paddingEnd: space[12],
+    paddingStart: plainTaskTextInset,
+    paddingVertical: space[6],
   },
-  statusLine: { alignItems: "center", flex: 1, flexDirection: "row", gap: space[6], minWidth: 0 },
+  placeLabel: { flexShrink: 1, minWidth: 0 },
+  placeLabelCompact: { fontSize: 20, lineHeight: 25 },
+  placeMark: { alignItems: "flex-start", width: 28 },
+  placeTrail: { alignItems: "center", flexDirection: "row", gap: space[8] },
+  places: { minWidth: 0 },
+  pressed: { ...material.quiet },
+  railFoot: { alignItems: "center", position: "absolute" },
+  railHead: { alignItems: "center", gap: space[14], position: "absolute" },
+  recentHead: {
+    paddingBottom: space[6],
+    paddingStart: plainTaskTextInset,
+    paddingTop: space[28],
+  },
+  round: {
+    alignItems: "center",
+    borderRadius: radius.full,
+    cursor: "pointer",
+    height: touchTarget,
+    justifyContent: "center",
+    width: touchTarget,
+  },
+  roundPressed: { ...material.quiet, transform: [{ scale: 0.94 }] },
+  saved: { paddingHorizontal: space[12], paddingTop: space[16] },
+  scroll: { flex: 1 },
 });

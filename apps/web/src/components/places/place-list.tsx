@@ -110,9 +110,9 @@ function PlaceSignals({ facts }: { readonly facts: ComputerFacts }) {
     <>
       {facts.needsYou ? (
         <span
-          aria-label={`${facts.needsYou} need you`}
+          aria-label={`${facts.needsYou} waiting for your answer`}
           className="side-needs place-row__needs"
-          title={`${facts.needsYou} need you`}
+          title={`${facts.needsYou} waiting for your answer`}
         >
           <span aria-hidden className="side-needs__bang">
             !

@@ -552,7 +552,7 @@ export function mockAgentWork(input: {
     payload: { kind: "person.question" },
     presentation: {
       kind: "form",
-      title: "Connected agent Claude asks in Find flights to Lisbon",
+      title: "External agent Claude asks in Find flights to Lisbon",
       detail:
         "Enter passwords and codes only in the page.\n\nThe agent wrote:\n\n> Sign in to TAP Air Portugal\n> The site signed you out.",
       fields: [

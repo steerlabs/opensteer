@@ -977,5 +977,5 @@ describe("a client-chosen name as a claim", () => {
 
 it("falls back to the product's unnamed connected agent when both names are blank", () => {
   const identity = connectedAgentIdentity({ label: "  \t ", clientName: "   " });
-  expect(identity).toMatchObject({ label: "A connected agent", initial: "A", providerId: null });
+  expect(identity).toMatchObject({ label: "An external agent", initial: "A", providerId: null });
 });

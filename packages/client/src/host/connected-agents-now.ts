@@ -1,12 +1,12 @@
 import {
   idleTaskWork,
-  agentGrantPluginTargetKey,
   type AgentLiveOperation,
   type AgentLiveWork,
   type AgentOperationTarget,
   type AgentOperationView,
 } from "@opensteer/core";
 import {
+  agentPlaceKey,
   agentPlaceParts,
   connectedAgentNamePart,
   needsYouAgentRequest,
@@ -175,27 +175,7 @@ function connectedAgentQuietParts(
 export function distinctAgentPlaces(
   targets: readonly AgentOperationTarget[],
 ): AgentOperationTarget[] {
-  return [
-    ...new Map(
-      targets.map((target) => [
-        JSON.stringify([placeResourceKey(target.grant), target.device?.id ?? null]),
-        target,
-      ]),
-    ).values(),
-  ];
-}
-
-function placeResourceKey(grant: AgentOperationTarget["grant"]): string {
-  switch (grant.kind) {
-    case "browser-profile":
-      return `browser-profile:${grant.profileId}`;
-    case "computer-app":
-      return `computer-app:${grant.approvalId}`;
-    case "plugin":
-      return `plugin:${agentGrantPluginTargetKey(grant.target)}`;
-    case "device":
-      return "device";
-  }
+  return [...new Map(targets.map((target) => [agentPlaceKey(target), target])).values()];
 }
 
 export function connectedAgentNowRow(

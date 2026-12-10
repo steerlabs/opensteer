@@ -65,4 +65,11 @@ describe("the presented flow", () => {
     expect(layoutRoute(stack("Home", "SetupAi"))?.name).toBe("Home");
     expect(layoutRoute(stack("Home", "Thread", "RunningNow"))?.name).toBe("Thread");
   });
+
+  it("presents the list of agents as a sheet over the screen it was opened on", () => {
+    expect(presentedFrom(stack("Home", "Agents"))).toBe(1);
+    expect(layoutRoute(stack("Home", "WorkspaceBrowser", "Agents"))?.name).toBe("WorkspaceBrowser");
+    expect(routeShown(stack("Home", "Agents"), "Home-0", "ios")).toBe(true);
+    expect(routeShown(stack("Home", "Agents"), "Home-0", "android")).toBe(true);
+  });
 });

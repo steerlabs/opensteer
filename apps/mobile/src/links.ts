@@ -24,6 +24,9 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * `authorize-agent` opens an agent's connection request for review. The link
  * carries no authority: the Host decides whether this phone's session may
  * answer it, and the person still chooses Allow or Deny.
+ *
+ * `needs-you` names no task, only a Deployment with questions waiting: it opens
+ * that Deployment's Tasks, where whatever asks comes first.
  */
 export type ApplicationLinkOutcome =
   | { readonly kind: "devices"; readonly deploymentId: string }

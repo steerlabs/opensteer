@@ -4,6 +4,7 @@ import {
   disposeMessageOutbox,
   homeSetupStarter,
   initializeMessageOutbox,
+  mainDoneTasks,
   pageStarters,
   readHomeSuggestions,
   unwrapRpcResult,
@@ -29,10 +30,21 @@ import {
 import type { HomeContextLine } from "../home/home-context-line.js";
 import { homeDraftId } from "../home/home-draft.js";
 import type { FirstMessageComposer } from "../thread/first-message.js";
+import type { TasksRoot } from "./new-task.js";
+
+interface MenuOption {
+  readonly id: string;
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly selected?: boolean;
+}
 
 const harness = vi.hoisted(() => ({
   actionLines: [] as unknown[],
   autoPage: null as BrowserPageContentPart | null,
+  menus: new Map<string, readonly (MenuOption | readonly MenuOption[])[]>(),
+  /** Each menu's way of telling the bar it is about to take over, by its trigger's label. */
+  presents: new Map<string, () => void>(),
   composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
   contextLineProps: null as ComponentProps<typeof HomeContextLine> | null,
   deploymentId: "",
@@ -88,7 +100,23 @@ vi.mock("expo-glass-effect", () => ({
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("@expo/ui/community/menu", () => ({ MenuView: () => null }));
-vi.mock("../thread/composer-menu.js", () => ({ NativeMenu: () => null }));
+// A menu is its trigger, with what it offers kept where a test can read and choose it.
+vi.mock("../thread/composer-menu.js", () => ({
+  NativeMenu: (props: {
+    readonly accessibilityLabel: string;
+    readonly children?: ReactNode;
+    readonly onPresent?: () => void;
+    readonly options: readonly (
+      | { readonly id: string; readonly label: string }
+      | readonly { readonly id: string; readonly label: string }[]
+    )[];
+  }) => {
+    harness.menus.set(props.accessibilityLabel, props.options as never);
+    if (props.onPresent !== undefined)
+      harness.presents.set(props.accessibilityLabel, props.onPresent);
+    return <div data-menu={props.accessibilityLabel}>{props.children}</div>;
+  },
+}));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => false }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null, VoiceMic: () => null }));
@@ -106,7 +134,17 @@ vi.mock("../dictation/controls.js", () => ({
 }));
 vi.mock("../thread/composer-bar.js", () => ({
   ComposerAction: () => null,
-  ComposerBar: ({ field }: { readonly field: ReactNode }) => field,
+  ComposerBar: (props: {
+    readonly accessory?: ReactNode;
+    readonly field: ReactNode;
+    readonly leading?: ReactNode;
+  }) => (
+    <>
+      {props.leading}
+      {props.field}
+      {props.accessory}
+    </>
+  ),
   ComposerGlyph: () => null,
   composerLaneHeight: 48,
 }));
@@ -195,6 +233,26 @@ vi.mock("../ui/mobile-client-context.js", () => ({
       rows: [{ deploymentId: harness.deploymentId, name: "Mac mini" }],
     }),
 }));
+// The open tasks' rows are drawn and pressed in their own tests.
+vi.mock("../threads/task-row.js", () => ({
+  setTaskDone: () => undefined,
+  TaskRowView: (props: {
+    readonly ask: string | null;
+    readonly onOpen: (threadId: string) => void;
+    readonly plain?: boolean;
+    readonly row: { readonly threadId: string; readonly title: string };
+  }) => (
+    <button
+      data-ask={props.ask ?? ""}
+      data-plain={props.plain === true ? "" : undefined}
+      data-task-row={props.row.threadId}
+      onClick={() => props.onOpen(props.row.threadId)}
+    >
+      {props.row.title}
+    </button>
+  ),
+  plainTaskTextInset: 24,
+}));
 vi.mock("../thread/first-message.js", async () => {
   const actual = await vi.importActual<typeof import("../thread/first-message.js")>(
     "../thread/first-message.js",
@@ -226,6 +284,8 @@ afterEach(() => {
   harness.autoPage = null;
   harness.composerProps = null;
   harness.contextLineProps = null;
+  harness.menus.clear();
+  harness.presents.clear();
   harness.drafts = null;
   harness.hostClient = null;
   document.body.replaceChildren();
@@ -253,7 +313,7 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   document.body.append(container);
   const view = createRoot(container);
   root = view;
-  const render = (waiting?: ReactNode) =>
+  const render = (tasks?: TasksRoot) =>
     act(async () => {
       view.render(
         <NewTaskPane
@@ -262,7 +322,7 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
           deploymentId={deploymentId}
           hostClient={host}
           onStarted={() => true}
-          waiting={waiting}
+          tasks={tasks}
         />,
       );
     });
@@ -270,8 +330,54 @@ async function loadHome(suggestions?: MockHostClientOptions["suggestions"]) {
   return { container, deploymentId, drafts, host, render, snapshot, view };
 }
 
+/** The `+` menu's choices, one row each, as the bar hands them to the system menu. */
+function plusMenu(): readonly MenuOption[] {
+  return (harness.menus.get("Message actions") ?? []).flatMap((section) =>
+    Array.isArray(section) ? section : [section as MenuOption],
+  );
+}
+
 describe("NewTaskPane computer selection", () => {
-  it("creates the task on the computer the context line shows even when Send runs before rememberExecution resolves", async () => {
+  it("offers the computers in the composer's + menu, one line each, the chosen one checked", async () => {
+    const { container, render, snapshot } = await loadHome();
+    await render();
+    const computers = plusMenu().filter((option) =>
+      snapshot.environments.some((environment) => environment.id === option.id),
+    );
+    expect(computers.length).toBeGreaterThan(1);
+    for (const option of computers) {
+      expect(option.label).not.toMatch(/\n|Home|Online/u);
+      expect(option.label).not.toBe("Copy folder path");
+    }
+    expect(computers.filter((option) => option.selected)).toHaveLength(1);
+    expect(plusMenu().some((option) => option.id === "copy-path")).toBe(false);
+    // On the main computer the bar names no computer, even while open.
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(harness.composerProps?.computers?.away).toBeNull();
+    expect(container.querySelector('[data-menu^="Runs on"]')).toBeNull();
+  });
+
+  it("names a computer that is not the main one beside the model while the bar is open", async () => {
+    const { container, render, snapshot } = await loadHome();
+    await render();
+    const macBook = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
+    await act(async () =>
+      plusMenu()
+        .find((option) => option.id === macBook.id)!
+        .onPress(),
+    );
+    expect(harness.composerProps?.computers?.away).toBe("Alex's MacBook Pro");
+    // At rest the capsule stays one line; open, the pill says where the task will run.
+    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).toBeNull();
+    const field = container.querySelector("textarea")!;
+    await act(async () => field.focus());
+    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).not.toBeNull();
+    await act(async () => field.blur());
+    expect(container.querySelector('[data-menu="Runs on Alex\'s MacBook Pro"]')).toBeNull();
+  });
+
+  it("creates the task on the computer the composer shows even when Send runs before rememberExecution resolves", async () => {
     const { deploymentId, drafts, host, render, snapshot } = await loadHome();
     const homeEnv = snapshot.environments.find((env) => env.kind === "main")!;
     const macBookEnv = snapshot.environments.find((env) => env.name === "Alex's MacBook Pro")!;
@@ -316,7 +422,7 @@ describe("NewTaskPane computer selection", () => {
 
     await render();
 
-    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(homeEnv.id);
+    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(homeEnv.id);
 
     // Person types while Home is selected (rebuilding send with chosenEnvironmentId = null).
     await act(async () => {
@@ -331,11 +437,11 @@ describe("NewTaskPane computer selection", () => {
       expect(saved?.text).toBe("Check disk space");
     });
 
-    // Person switches to Alex's MacBook Pro from the line naming the computer.
+    // Person switches to Alex's MacBook Pro from the composer's choice of computers.
     await act(async () => {
-      harness.contextLineProps!.choice!.onSelect(macBookEnv.id);
+      harness.composerProps!.computers!.choice.onSelect(macBookEnv.id);
     });
-    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(macBookEnv.id);
+    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(macBookEnv.id);
     expect(harness.composerProps?.execution.selection?.environmentId).toBe(macBookEnv.id);
     expect(host.connection.getSnapshot().phase).toBe("ready");
     expect(host.connection.getSnapshot().scope).not.toBeNull();
@@ -417,13 +523,13 @@ describe("NewTaskPane Home suggestions", () => {
     const createThread = vi.spyOn(host, "createThread");
     const rememberExecution = vi.spyOn(host, "rememberExecution");
     await render();
-    await act(async () => harness.contextLineProps!.choice!.onSelect(other.id));
-    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(other.id);
+    await act(async () => harness.composerProps!.computers!.choice.onSelect(other.id));
+    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(other.id);
     const focus = vi.spyOn(harness.composerProps!.inputRef.current!, "focus");
 
     await tapStarter(container, setupLabel);
 
-    expect(harness.contextLineProps?.choice?.selectedEnvironmentId).toBe(home.id);
+    expect(harness.composerProps?.computers?.choice.selectedEnvironmentId).toBe(home.id);
     expect(rememberExecution).toHaveBeenLastCalledWith({
       selection: expect.objectContaining({ environmentId: home.id }),
     });
@@ -466,7 +572,7 @@ describe("NewTaskPane Home suggestions", () => {
     ]);
   });
 
-  it("refreshes on plugin data changes and hides rows while writing or answering a request", async () => {
+  it("refreshes on plugin data changes and hides rows while writing or while tasks are open", async () => {
     const expired = {
       ...items[0]!,
       id: "expired",
@@ -522,7 +628,9 @@ describe("NewTaskPane Home suggestions", () => {
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
     await write("");
     expect(starterLabels(container)).toHaveLength(6);
-    await render(<span>A request waits</span>);
+    // Drawn as Tasks over open tasks, the tasks are what to look at first.
+    await render(tasksRoot());
+    expect(container.querySelector('[data-testid="open-tasks"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="starters"]')).toBeNull();
   });
 
@@ -556,5 +664,224 @@ describe("NewTaskPane Home suggestions", () => {
     expect(starterLabels(container)).toEqual(labels);
     await tapStarter(container, labels[0]!);
     expect(container.querySelector("textarea")?.value).toBe(pageStarters[0]!.text);
+  });
+});
+
+function tasksRoot() {
+  return {
+    onOpenDone: vi.fn(),
+    onOpenScheduled: vi.fn(),
+    onOpenTask: vi.fn(),
+    scrollRef: { current: null },
+  } satisfies TasksRoot;
+}
+
+describe("NewTaskPane drawn as Tasks", () => {
+  it("lists the open tasks in the shared order as plain rows under Home's question", async () => {
+    const { container, host, render } = await loadHome();
+    const tasks = tasksRoot();
+    await render(tasks);
+    const list = container.querySelector('[data-testid="open-tasks"]');
+    expect(list, "no list over the composer").not.toBeNull();
+    // The question heads the list; where a task would run is not a line over it.
+    expect(container.querySelector('[data-testid="open-tasks-head"]')?.textContent).toBe(
+      "What do you want to get done?",
+    );
+    expect(harness.contextLineProps).toBeNull();
+    expect(
+      [...container.querySelectorAll("[data-task-row]")].every((row) =>
+        row.hasAttribute("data-plain"),
+      ),
+    ).toBe(true);
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-task-row]")];
+    const { taskList } = await import("@opensteer/client/host");
+    const shared = taskList(host.getSnapshot(), { personTasksOnly: true });
+    expect(rows.map((row) => row.dataset["taskRow"])).toEqual(
+      [...shared.working, ...shared.ready].map((row) => row.threadId),
+    );
+    // A row that asks something says what in its second line; no other row has one.
+    for (const row of [...shared.working, ...shared.ready]) {
+      const drawn = rows.find((each) => each.dataset["taskRow"] === row.threadId)!;
+      expect(drawn.dataset["ask"]).toBe(row.tone === "needs-you" ? row.line : "");
+    }
+    // No headings: the rows' own marks say which is which.
+    expect(container.textContent).not.toMatch(/Needs you|Working|Ready/u);
+    // The composer keeps room for the tab dock and its list reads from the top.
+    expect(harness.composerProps).toMatchObject({ list: true, tabDock: true });
+    expect(harness.composerProps?.starters).toBeUndefined();
+  });
+
+  it("opens a row's task over Tasks, at its question when it asks one, and Done and Scheduled from their links", async () => {
+    const { container, host, render } = await loadHome();
+    const tasks = tasksRoot();
+    await render(tasks);
+    const { needsYouIndex, taskList } = await import("@opensteer/client/host");
+    const shared = taskList(host.getSnapshot(), { personTasksOnly: true });
+    const quiet = [...shared.working, ...shared.ready].find((row) => row.tone !== "needs-you")!;
+    await act(async () =>
+      container.querySelector<HTMLElement>(`[data-task-row="${quiet.threadId}"]`)!.click(),
+    );
+    expect(tasks.onOpenTask).toHaveBeenLastCalledWith(quiet.threadId, undefined);
+    const asking = shared.working.find((row) => row.tone === "needs-you");
+    if (asking !== undefined) {
+      await act(async () => {
+        await host.loadEarlierNeedsYou().catch(() => undefined);
+      });
+      await act(async () =>
+        container.querySelector<HTMLElement>(`[data-task-row="${asking.threadId}"]`)!.click(),
+      );
+      const request = needsYouIndex(host.getSnapshot().needsYou).byTask.get(asking.threadId)?.[0];
+      expect(tasks.onOpenTask).toHaveBeenLastCalledWith(asking.threadId, request?.request.id);
+    }
+    const link = (label: string) =>
+      [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((each) =>
+        (each.getAttribute("aria-label") ?? "").startsWith(label),
+      );
+    // With nothing in Done yet, Scheduled is offered without Done.
+    expect(link("Done")).toBeUndefined();
+    await act(async () => link("Scheduled")!.click());
+    expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
+    // Once a task moves to Done, Done appears with its count and opens Done.
+    await act(async () => {
+      await host.setTaskDone(quiet.threadId, true);
+    });
+    expect(link("Done")?.getAttribute("aria-label")).toBe("Done, 1 task");
+    await act(async () => link("Done")!.click());
+    expect(tasks.onOpenDone).toHaveBeenCalledOnce();
+  });
+
+  it("lets go of a menu dismissed without a choice at the next touch, so the bar and dock are not left stuck", async () => {
+    const { container, render } = await loadHome();
+    await render(tasksRoot());
+    const isOpen = () => container.querySelector('[aria-label="Add a reference"]') !== null;
+    const field = container.querySelector("textarea")!;
+    // Writing, `+` is pressed: the field loses its focus to the menu, and the bar holds open.
+    const openMenu = async () => {
+      await act(async () => field.focus());
+      expect(isOpen()).toBe(true);
+      await act(async () => harness.presents.get("Message actions")!());
+      await act(async () => field.blur());
+      expect(isOpen(), "the bar holds its row while the menu is up").toBe(true);
+    };
+    await openMenu();
+    // iOS's menu is dismissed with a tap outside it and says nothing; the touch on the list
+    // that follows lets the bar rest.
+    const list = container.querySelector('[data-rn="ScrollView"]')!;
+    await act(async () => {
+      list.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(false);
+    // A touch on a row in the list lets go just the same.
+    await openMenu();
+    await act(async () => {
+      container
+        .querySelector("[data-task-row]")!
+        .dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(false);
+    // Nothing held, a touch leaves the bar as it was.
+    await act(async () => field.focus());
+    await act(async () => {
+      list.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(true);
+  });
+
+  it("stays the invitation beside a page, with no list and no room for the dock", async () => {
+    const { container, render } = await loadHome();
+    await render();
+    expect(container.querySelector('[data-testid="open-tasks"]')).toBeNull();
+    expect(container.querySelector("[data-task-row]")).toBeNull();
+    expect(container.querySelector('[aria-label="Scheduled"]')).toBeNull();
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+    expect(harness.composerProps?.tabDock).toBe(false);
+    expect(harness.composerProps?.list).toBe(false);
+  });
+
+  it("offers Scheduled on an empty Tasks screen even when Done is empty, and adds Done once anything is in Done", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    vi.spyOn(host, "loadDoneTasks").mockResolvedValue(undefined);
+    let current = {
+      ...snapshot,
+      activeTasks: [],
+      doneTasks: {},
+      tasks: {
+        ...snapshot.tasks!,
+        entries: [],
+        window: { ...snapshot.tasks!.window, hasMore: false },
+      },
+      threads: [],
+    };
+    const listeners = new Set<() => void>();
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => current);
+    const originalSubscribe = host.subscribe.bind(host);
+    vi.spyOn(host, "subscribe").mockImplementation((listener) => {
+      listeners.add(listener);
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    });
+
+    const tasks = tasksRoot();
+    await render(tasks);
+    expect(container.querySelector('[data-testid="open-tasks"]')).toBeNull();
+    // With nothing in Done, Scheduled still stands alone under the invitation.
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+    const scheduled = container.querySelector<HTMLElement>('[aria-label="Scheduled"]');
+    expect(scheduled, "Scheduled is hidden when Done is empty").not.toBeNull();
+    await act(async () => scheduled!.click());
+    expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
+
+    // Once Done holds tasks, Done appears beside Scheduled on the same line.
+    current = {
+      ...current,
+      doneTasks: {
+        [mainDoneTasks]: {
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false, totalItems: 3 },
+        },
+      },
+    };
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    const done = container.querySelector<HTMLElement>('[aria-label="Done, 3 tasks"]');
+    expect(done).not.toBeNull();
+    expect(container.querySelector('[aria-label="Scheduled"]')).not.toBeNull();
+    await act(async () => done!.click());
+    expect(tasks.onOpenDone).toHaveBeenCalledOnce();
+  });
+
+  it("omits Done and keeps Scheduled under the open-tasks list when Done is empty", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    vi.spyOn(host, "loadDoneTasks").mockResolvedValue(undefined);
+    const openOnly = {
+      ...snapshot,
+      doneTasks: {
+        [mainDoneTasks]: {
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false, totalItems: 0 },
+        },
+      },
+      tasks: snapshot.tasks
+        ? {
+            ...snapshot.tasks,
+            entries: snapshot.tasks.entries.filter(({ thread }) => !thread.doneAt),
+          }
+        : null,
+      threads: snapshot.threads.filter((thread) => !thread.doneAt),
+    };
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => openOnly);
+
+    const tasks = tasksRoot();
+    await render(tasks);
+    expect(container.querySelector('[data-testid="open-tasks"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+    const scheduled = container.querySelector<HTMLElement>('[aria-label="Scheduled"]');
+    expect(scheduled).not.toBeNull();
+    await act(async () => scheduled!.click());
+    expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
   });
 });

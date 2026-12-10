@@ -9,7 +9,6 @@ import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useShell } from "../app-shell.js";
 import { devicesRoute } from "../devices/device-routes.js";
 import { PlaceSignInCard, SignOutDialog } from "../places/place-account.js";
-import { SettingsPage } from "../settings/settings-shell.js";
 import { deploymentMutationsBlockedReason } from "../deployment-operation.js";
 import { SettingsGroup, SettingsRow, SettingsSignOut } from "../settings/primitives.js";
 import { useSettingsRead } from "../settings/use-settings-read.js";
@@ -18,11 +17,10 @@ import { ErrorNotice } from "../onboarding-card.js";
 import { PersonAvatar } from "./person-avatar.js";
 
 /**
- * Who is signed in, and the Account's own controls: signing out, and, while this account or Mac
- * still has more than one Opensteer, switching between them. Name and the Cloud Computer stay
- * in Settings › Account.
+ * Who is signed in, at the head of Settings › Account, with signing in and signing out. The name,
+ * export and the Cloud Computer follow it there.
  */
-export function AccountPage() {
+export function AccountIdentity() {
   const { deploymentAccess, desktopBridge, snapshot } = useShell();
   const places = useDesktopPlaces();
   const { user, ownerProfile } = snapshot;
@@ -49,7 +47,7 @@ export function AccountPage() {
     ? null
     : accountPortalHref({ desktop: false, identityConfig: snapshot.identityConfig });
   return (
-    <SettingsPage title="Account">
+    <>
       <header className="account-person">
         {person ? (
           <PersonAvatar person={person} size="large" />
@@ -59,9 +57,7 @@ export function AccountPage() {
           </span>
         )}
         <div className="account-person__words">
-          <h1 className="settings-section__title account-person__name">
-            {person ? person.name : "Not signed in"}
-          </h1>
+          <h2 className="account-person__name">{person ? person.name : "Not signed in"}</h2>
           {person?.email ? <p className="account-person__email">{person.email}</p> : null}
           {person?.signInProvider ? (
             <p className="account-person__provider">
@@ -100,34 +96,28 @@ export function AccountPage() {
         </SettingsGroup>
       ) : null}
 
-      <SettingsGroup heading={null} headingId="account-more">
-        <SettingsRow
-          action={
-            <Link className="btn" to="/settings/account">
-              Open
-            </Link>
-          }
-          detail="Your name and Cloud Computer"
-          title="Account settings"
-        />
-        {person && bridge && account?.status === "signed-in" ? (
-          <SettingsRow
-            action={
-              <button
-                className="btn"
-                disabled={blockedReason !== null}
-                onClick={() => setSigningOut(true)}
-                title={blockedReason ?? undefined}
-                type="button"
-              >
-                Sign out…
-              </button>
-            }
-            title="Sign out on this computer"
-          />
-        ) : null}
-        {person && !bridge ? <BrowserSignOutRow /> : null}
-      </SettingsGroup>
+      {person && (!bridge || account?.status === "signed-in") ? (
+        <SettingsGroup heading={null} headingId="account-sign-out">
+          {bridge ? (
+            <SettingsRow
+              action={
+                <button
+                  className="btn"
+                  disabled={blockedReason !== null}
+                  onClick={() => setSigningOut(true)}
+                  title={blockedReason ?? undefined}
+                  type="button"
+                >
+                  Sign out…
+                </button>
+              }
+              title="Sign out on this computer"
+            />
+          ) : (
+            <BrowserSignOutRow />
+          )}
+        </SettingsGroup>
+      ) : null}
 
       {signingOut && bridge ? (
         <SignOutDialog
@@ -137,7 +127,7 @@ export function AccountPage() {
           snapshot={access}
         />
       ) : null}
-    </SettingsPage>
+    </>
   );
 }
 

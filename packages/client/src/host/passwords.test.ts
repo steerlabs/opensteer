@@ -122,7 +122,7 @@ describe("passwordSignInOutcome", () => {
 describe("sign-in consent copy", () => {
   it("names the site and account", () => {
     expect(passwordSignInPrivacy("https://github.com")).toBe(
-      "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and connected agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
+      "Opensteer fills your saved login on github.com, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.",
     );
     expect(passwordSignInNoAccount("https://github.com", "Studio Mac")).toBe(
       "Nothing saved for github.com on Studio Mac.",

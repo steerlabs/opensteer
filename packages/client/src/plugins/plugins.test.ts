@@ -886,7 +886,7 @@ it("groups the installed list in the client: what needs the person first, each g
     names: group.plugins.map(({ name }) => name),
   }));
   expect(grouped).toEqual([
-    { id: "attention", title: "Needs you", names: ["Bravo", "Delta"] },
+    { id: "attention", title: "Needs attention", names: ["Bravo", "Delta"] },
     { id: "installed", title: "Installed", names: ["Alpha", "Charlie"] },
   ]);
   // A group with nothing in it is not shown.

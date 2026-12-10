@@ -41,7 +41,7 @@ export function waitingRequestPresentationSource(waiting: WaitingRequest, thread
 
 /**
  * Every Thread a question waits on: where it was asked, and each Thread that
- * handed out the work it holds up. A task's row says "Needs you" when a helper
+ * handed out the work it holds up. A task's row says "Asking" when a helper
  * inside it asks, because that task is where its reader finds the helper.
  */
 export function threadsWaitingOnReader(waiting: readonly WaitingRequest[]): ReadonlySet<string> {

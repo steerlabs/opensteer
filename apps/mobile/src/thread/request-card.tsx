@@ -168,7 +168,7 @@ function AnswerCard(props: RequestCardProps): ReactNode {
 
   useEffect(() => {
     void AccessibilityInfo.announceForAccessibility(
-      `Opensteer needs your input. ${requestTitleText(presentation)}`,
+      `Waiting for your answer. ${requestTitleText(presentation)}`,
     );
   }, [request.id, presentation]);
 

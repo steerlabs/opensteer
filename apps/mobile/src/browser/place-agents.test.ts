@@ -43,11 +43,11 @@ describe("ranking a tab's agents", () => {
   it("says each standing in words, and only acting or waiting as a sentence", () => {
     const [waiting, acting, holding] = rankPlaceAgents(place, new Set(["waiting"])).agents;
     expect([waiting, acting, holding].map((each) => standingWords(each!.standing))).toEqual([
-      "Needs you",
+      "Asking",
       "Working here",
       "Holds this tab",
     ]);
-    expect(standingSentence(waiting!)).toBe("waiting needs you");
+    expect(standingSentence(waiting!)).toBe("waiting is asking");
     expect(standingSentence(acting!)).toBe("acting is working here");
     expect(standingSentence(holding!)).toBeNull();
   });

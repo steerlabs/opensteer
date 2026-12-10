@@ -589,7 +589,7 @@ function SchedulesSection({
               </pre>
             </>
           ) : null}
-          <p className="settings-footnote">Answer it in Needs you.</p>
+          <p className="settings-footnote">Answer it in its task.</p>
         </div>
       ))}
       {runs.more ? (

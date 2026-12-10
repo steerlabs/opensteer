@@ -22,7 +22,7 @@ export function homeLine(
   return home && home !== deploymentName ? home : null;
 }
 
-/** The drawer's two signals: the amber Needs you count, else the ember unread dot. */
+/** The drawer's two signals: the amber count of questions waiting, else the ember unread dot. */
 export type AttentionBadge =
   { readonly kind: "needs-you"; readonly count: number } | { readonly kind: "unread" } | null;
 

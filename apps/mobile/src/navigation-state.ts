@@ -49,7 +49,7 @@ export function selectionRootTransition(input: {
  * belongs to one Host must never sit behind a route for another Host: the
  * destination replaces the old stack as the client releases that attachment.
  *
- * Entering a Deployment lands on persistent Home, the composer. A link or
+ * Entering a Deployment lands on persistent Home, Tasks. A link or
  * notification builds `threadRoot` instead, so its explicit destination
  * remains on top.
  */
@@ -61,8 +61,8 @@ export function deploymentRoot(deploymentId: string): InitialState {
 }
 
 /**
- * A deep link opens its task top-level, directly on Home, as the sidebar
- * would: the sidebar and every other task are one swipe away.
+ * A deep link opens its task over Tasks, as a row of the list or the sidebar
+ * would: Back returns to the list, where every other task is.
  */
 export function threadRoot(destination: ThreadDestination): InitialState {
   return {
@@ -70,16 +70,6 @@ export function threadRoot(destination: ThreadDestination): InitialState {
     routes: [
       { name: "Home", params: { deploymentId: destination.deploymentId } },
       { name: "Thread", params: destination },
-    ],
-  };
-}
-
-export function needsYouRoot(deploymentId: string): InitialState {
-  return {
-    index: 1,
-    routes: [
-      { name: "Home", params: { deploymentId } },
-      { name: "NeedsYou", params: { deploymentId } },
     ],
   };
 }
@@ -143,7 +133,8 @@ export function applicationLinkState(
       : outcome.kind === "devices"
         ? devicesRoot(deploymentId)
         : outcome.kind === "needs-you"
-          ? needsYouRoot(deploymentId)
+          ? // Whatever asks is first in Tasks, each with its question under its name.
+            deploymentRoot(deploymentId)
           : threadRoot({
               deploymentId,
               threadId: outcome.threadId,

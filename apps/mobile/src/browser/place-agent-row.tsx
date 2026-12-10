@@ -1,13 +1,15 @@
 import {
   canRespondToRequests,
+  connectedAgentDistinctions,
   phoneSentence,
+  sessionActionParts,
   taskWorkView,
   threadActivity,
   threadStopTarget,
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { useHostSelector, useThreadTranscript } from "@opensteer/client/react";
+import { useConnectedAgents, useHostSelector, useThreadTranscript } from "@opensteer/client/react";
 import * as Haptics from "expo-haptics";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -44,10 +46,23 @@ export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
       ),
     [agent.threadId, agent.title, tabId, threads],
   );
+  // Two connected agents with one name are told apart by the word the list of agents uses.
+  const { connections } = useConnectedAgents(hostClient);
+  const connectionId = threads.find(({ id }) => id === agent.threadId)?.externalWork?.connection.id;
+  const distinction = useMemo(
+    () =>
+      connectionId === undefined
+        ? undefined
+        : connectedAgentDistinctions(connections ?? []).get(connectionId),
+    [connectionId, connections],
+  );
   const [failed, setFailed] = useState(false);
   const said = failed ? "Couldn’t stop" : standingWords(agent.standing);
-  const words =
-    agent.connectedAgentName === undefined ? said : `${agent.connectedAgentName} · ${said}`;
+  const who =
+    agent.connectedAgentName === undefined
+      ? undefined
+      : [agent.connectedAgentName, distinction].filter(Boolean).join(" · ");
+  const words = who === undefined ? said : `${who} · ${said}`;
   return (
     <View style={styles.row}>
       <Pressable
@@ -76,7 +91,11 @@ export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
       ) : session.stop === null ? null : (
         <SessionStop
           hostClient={hostClient}
-          label={phoneSentence(session.stopLabelParts)}
+          label={phoneSentence(
+            distinction
+              ? sessionActionParts("work.stop", session.agent, distinction)
+              : session.stopLabelParts,
+          )}
           sessionId={session.stop.sessionId}
           threadId={session.threadId}
         />

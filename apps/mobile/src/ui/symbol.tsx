@@ -69,6 +69,7 @@ export type SFSymbolName =
   | "hifispeaker"
   | "icloud.slash"
   | "house"
+  | "house.fill"
   | "key"
   | "keyboard"
   | "laptopcomputer"
@@ -98,6 +99,7 @@ export type SFSymbolName =
   | "person.crop.circle.badge.exclamationmark"
   | "photo"
   | "pin"
+  | "point.3.connected.trianglepath.dotted"
   | "play"
   | "plus"
   | "powerplug"
@@ -116,6 +118,7 @@ export type SFSymbolName =
   | "square"
   | "square.grid.2x2"
   | "square.on.square"
+  | "square.fill.on.square.fill"
   | "square.and.arrow.up"
   | "square.and.pencil"
   | "stop.circle"
@@ -295,6 +298,7 @@ const glyph: Record<SFSymbolName, string> = {
   hifispeaker: "♫",
   "icloud.slash": "⊘",
   house: "⌂",
+  "house.fill": "⌂",
   key: "⚷",
   keyboard: "⌨",
   laptopcomputer: "⌨",
@@ -324,6 +328,7 @@ const glyph: Record<SFSymbolName, string> = {
   "person.crop.circle.badge.exclamationmark": "☻",
   photo: "▨",
   pin: "⚲",
+  "point.3.connected.trianglepath.dotted": "∴",
   play: "▶\uFE0E",
   plus: "+",
   powerplug: "⌁",
@@ -342,6 +347,7 @@ const glyph: Record<SFSymbolName, string> = {
   square: "□",
   "square.grid.2x2": "⊞",
   "square.on.square": "❐",
+  "square.fill.on.square.fill": "❐",
   "square.and.arrow.up": "⇧",
   "square.and.pencil": "✎",
   "stop.circle": "◼",

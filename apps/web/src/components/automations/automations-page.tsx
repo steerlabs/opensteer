@@ -1,5 +1,3 @@
-import { runRead } from "../use-action.js";
-import { useEffect, useState } from "react";
 import {
   automationGlyph,
   automationName,
@@ -10,12 +8,10 @@ import {
   formatMoment,
   formatNextRun,
   latestRun,
-  resolveDeviceDisplayName,
   sectionAutomations,
   taskMark,
   threadInDirectory,
   threadMark,
-  unwrapRpcResult,
   watchState,
   type HostSnapshot,
   type Tone,
@@ -29,6 +25,7 @@ import { automationPath, useMinuteClock } from "../../ui-utils.js";
 import { AreaLink } from "../workspace/area-link.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useStartTask } from "../start-task.js";
+import { machineOf, useAutomations } from "./use-automations.js";
 
 /** Requests a first-time reader can send as written, to see what an automation is. */
 const examples = [
@@ -43,24 +40,7 @@ export function AutomationsPage() {
   // An automation is asked for in words, in a new task.
   const writeTask = useStartTask();
   const now = useMinuteClock();
-  const [summaries, setSummaries] = useState<readonly TriggerSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let current = true;
-    void runRead(hostClient, {
-      resource: "automations",
-      read: async () => unwrapRpcResult(await hostClient.rpc["triggers.list"]({})).triggers,
-    }).then((result) => {
-      if (!current) return;
-      if (result.ok) setSummaries(result.value);
-      setError(result.ok ? null : result.words);
-    });
-    return () => {
-      current = false;
-    };
-  }, [attempt, hostClient, snapshot.triggerRevision]);
+  const { summaries, error, retry } = useAutomations(hostClient);
 
   const sections = summaries ? sectionAutomations(summaries, now) : [];
   return (
@@ -83,11 +63,7 @@ export function AutomationsPage() {
           <p aria-live="assertive" className="notice notice--error" role="alert">
             <Icon name="alert-circle" />
             <span>{error}</span>
-            <button
-              className="btn btn--small"
-              onClick={() => setAttempt((value) => value + 1)}
-              type="button"
-            >
+            <button className="btn btn--small" onClick={retry} type="button">
               Try again
             </button>
           </p>
@@ -338,19 +314,6 @@ function State({ text, tone }: { readonly text: string; readonly tone: Tone }) {
       {text}
     </span>
   );
-}
-
-/** The computer an automation runs on: its conversation's work location. */
-export function machineOf(
-  snapshot: Pick<HostSnapshot, "environments" | "removedDevices" | "threads">,
-  anchorThreadId: string,
-): string | null {
-  const environmentId = snapshot.threads.find(({ id }) => id === anchorThreadId)?.environmentId;
-  return resolveDeviceDisplayName({
-    environmentId,
-    environments: snapshot.environments,
-    removedDevices: snapshot.removedDevices,
-  });
 }
 
 function firstLine(text: string): string {

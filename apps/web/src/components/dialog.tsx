@@ -30,6 +30,12 @@ interface DialogProps {
   /** A short question with two answers, which a full-width dialog would strand. */
   narrow?: boolean;
   wide?: boolean;
+  /**
+   * A whole place of its own over the window (Settings): its body is laid out by what it holds,
+   * edge to edge, and names itself, so the title only labels it and the close button stands in
+   * its corner. Full screen on a narrow window.
+   */
+  large?: boolean;
 }
 
 /**
@@ -66,6 +72,7 @@ function DialogContent({
   title,
   narrow,
   wide,
+  large,
 }: Omit<DialogProps, "holdsSecret">) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -78,9 +85,11 @@ function DialogContent({
 
   useEffect(() => {
     const opener = openerRef.current;
-    // A field that asked for focus (`autoFocus`) is where the person starts;
-    // only a dialog with none lands on its close button.
-    if (!dialogRef.current?.contains(document.activeElement)) closeRef.current?.focus();
+    // A field that asked for focus (`autoFocus`) is where the person starts; a dialog with none
+    // lands on its close button. A place of its own lands on itself instead: its first Tab
+    // reaches its first control, and nothing in it is marked as chosen before the person chooses.
+    if (!dialogRef.current?.contains(document.activeElement))
+      (large ? dialogRef.current : closeRef.current)?.focus();
     return () => opener?.focus();
   }, []);
 
@@ -102,14 +111,23 @@ function DialogContent({
       />
       <div
         ref={dialogRef}
-        className={wide ? "dialog dialog--wide" : narrow ? "dialog dialog--narrow" : "dialog"}
+        className={
+          large
+            ? "dialog dialog--large"
+            : wide
+              ? "dialog dialog--wide"
+              : narrow
+                ? "dialog dialog--narrow"
+                : "dialog"
+        }
         id={id}
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
+        tabIndex={large ? -1 : undefined}
       >
         <header className="dialog__header">
-          <h2 className="dialog__title" id={labelledBy}>
+          <h2 className={large ? "dialog__title visually-hidden" : "dialog__title"} id={labelledBy}>
             {title}
           </h2>
           {actions}

@@ -35,6 +35,8 @@ import {
   write,
   typeInto,
   pressEnter,
+  showShelf,
+  startTile,
   firstTaskId,
   setRoot,
   resetHistory,
@@ -691,7 +693,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     await mount("/?panel=browser", {
       shell: { deploymentAccess, desktopBridge, desktopDeployment },
     });
-    await click(element(".start-tile[aria-label^='Notes on']"));
+    await click(await startTile("Notes on"));
     await until("Notes was never shown as an owner view", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
@@ -712,7 +714,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
     });
     // Another Mac's app is never brought forward from here.
     await click(element(".side-section--tabs .side-new__main"));
-    await click(element(".start-tile[aria-label^='Keynote on Studio']"));
+    await click(await startTile("Keynote on Studio"));
     await until("Keynote was never shown as an owner view", () => {
       expect(element(".place").getAttribute("data-place-key")).not.toBe(notesKey);
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Keynote/u);
@@ -722,7 +724,7 @@ describe("a person's own view of an app on this Mac, in the desktop app", () => 
 
   it("never offers it without the desktop's bridge, whatever the computer", async () => {
     await mount("/?panel=browser", { shell: { deploymentAccess, desktopDeployment } });
-    await click(element(".start-tile[aria-label^='Notes on']"));
+    await click(await startTile("Notes on"));
     await until("Notes was never shown as an owner view", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toMatch(/^Notes/u),
     );
@@ -887,7 +889,7 @@ describe("the v7 web review's findings", () => {
     if (!document.querySelector(".start-page")) {
       await click(element(".side-section--tabs .side-new__main"));
     }
-    await click(element(`.start-tile[aria-label^='${label}']`));
+    await click(await startTile(label));
     await until(`${label} never took the middle`, () => {
       expect(document.querySelector(".start-page")).toBeNull();
       element(".place .owner-view");
@@ -979,7 +981,7 @@ describe("the v7 web review's findings", () => {
       await client.browserHistory.clear("bpr_00000000-0000-4000-8000-000000000001");
       return opening;
     });
-    await click(element(".start-tile[aria-label^='Calendar on']"));
+    await click(await startTile("Calendar on"));
     await until("Calendar's own view never took the middle", () => {
       expect(element(".owner-view").getAttribute("aria-label")).toContain("Calendar");
       expect(new URLSearchParams(history.at(-1)!.search).has("tab")).toBe(true);
@@ -1068,7 +1070,10 @@ describe("the v7 web review's findings", () => {
     )!;
     await click(row);
     expect(document.activeElement).toBe(field);
-    const tile = element<HTMLButtonElement>("section[aria-label^='Recent sites'] .start-tile");
+    await showShelf("Recent");
+    const tile = await until("New tab never listed the visited site", () =>
+      element<HTMLButtonElement>(".start-tile[data-item-key='site:https://example.com']"),
+    );
     await act(async () => {
       tile.focus();
       tile.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -1081,48 +1086,62 @@ describe("the v7 web review's findings", () => {
       return item!;
     });
     await click(clear);
-    await until("Clearing never removed Recent sites and kept the keyboard in search", () => {
-      expect(document.querySelector("section[aria-label^='Recent sites']")).toBeNull();
-      expect(document.activeElement).toBe(field);
-    });
+    await until(
+      "Clearing never removed the site from Recent and kept the keyboard in search",
+      () => {
+        expect(
+          document.querySelector(".start-tile[data-item-key='site:https://example.com']"),
+        ).toBeNull();
+        expect(document.activeElement).toBe(field);
+      },
+    );
   });
 });
 
 describe("a computer that can't show its apps, on the start page", () => {
   const machine = (name: string) =>
     client.getSnapshot().machines.find((candidate) => candidate.name === name)!;
-  const captions = (scope = ".start-page__apps") =>
-    [...document.querySelectorAll(`${scope} .start-apps__caption`)].map((node) => node.textContent);
+  const names = (selector: string) =>
+    [...document.querySelectorAll(`${selector} .start-computer__name`)].map(
+      (node) => node.textContent,
+    );
+  const ready = () => names(".start-computer:not(.start-computer--away)");
+  const away = () => names(".start-computer--away");
+  const awayLine = (name: string) =>
+    [...document.querySelectorAll<HTMLElement>(".start-computer--away")].find(
+      (node) => node.querySelector(".start-computer__name")?.textContent === name,
+    )!;
   async function openStartPage() {
     await mount("/?panel=browser");
     if (!document.querySelector(".start-page"))
       await click(element(".side-section--tabs .side-new__main"));
+    await until("New tab never listed its computers", () =>
+      expect(document.querySelector(".start-library__tab")).not.toBeNull(),
+    );
+    await showShelf("Computers");
   }
   async function setStatus(name: string, status: "online" | "offline" | "update-pending") {
     await act(async () => client.setMachineStatus(machine(name).id, status));
-    await until(`The start page never showed ${name} ${status}`, () =>
-      expect(captions(".start-apps__away").includes(name)).toBe(status !== "online"),
-    );
   }
   /** A computer's readiness changes; the start page folds it once it is drawn so. */
   async function needsOwner(name: string) {
     await act(async () => client.setComputerUseReadiness(machine(name).id, "permission-required"));
-    await until(`The start page never folded ${name}`, () =>
-      expect(captions(".start-apps__away")).toContain(name),
-    );
+    await until(`The start page never folded ${name}`, () => expect(away()).toContain(name));
   }
 
   it("an offline computer folds into one quiet line after the rest; its apps are found but never opened, and unfold in their own place when it's back", async () => {
     await openStartPage();
     const asked = vi.spyOn(client, "openTab");
-    expect(captions()).toEqual(["Mac mini", "Studio Mac", "Phone", "Phone"]);
+    await until("New tab never listed the ready computers", () =>
+      expect(ready()).toEqual(["Mac mini", "Studio Mac"]),
+    );
 
     await setStatus("Studio Mac", "offline");
-    expect(captions()).toEqual(["Mac mini", "Phone", "Phone", "Studio Mac"]);
-    expect(captions(".start-apps__away")).toEqual(["Studio Mac"]);
+    await until("Studio Mac never folded", () => expect(away()).toContain("Studio Mac"));
+    expect(ready()).toEqual(["Mac mini"]);
     expect(document.querySelector(".start-tile[aria-label^='Keynote on Studio']")).toBeNull();
-    const line = element<HTMLElement>(".start-apps__away .start-apps__row");
-    expect(element(".start-apps__status", line).textContent).toBe("Offline");
+    const line = awayLine("Studio Mac");
+    expect(element(".start-computer__status", line).textContent).toBe("Offline");
     // Nothing to do there but wait, so nothing on it is offered.
     expect(line.matches("button, a, [tabindex], [data-start-tile]")).toBe(false);
     expect(line.querySelector("button, a, [tabindex], [data-start-tile]")).toBeNull();
@@ -1149,16 +1168,29 @@ describe("a computer that can't show its apps, on the start page", () => {
     expect(asked).not.toHaveBeenCalled();
     expect(document.querySelector(".start-page__refusal")).toBeNull();
 
-    // A phone that goes is named, since its tile no longer is.
+    // A phone that goes says why under its name, in place of where it lives.
     await click(element(".start-page__clear"));
     await setStatus("Pixel 7", "offline");
-    expect(captions()).toEqual(["Mac mini", "Phone", "Studio Mac", "Pixel 7"]);
+    await showShelf("Phones");
+    const pixel = await until("Pixel 7 never said it was offline", () => {
+      const tile = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']");
+      expect(element(".start-tile__where", tile).textContent).toBe("Its Mac is offline");
+      return tile;
+    });
+    expect(pixel.classList.contains("is-unavailable")).toBe(true);
+    await click(pixel);
+    expect(asked).not.toHaveBeenCalled();
 
     await setStatus("Studio Mac", "online");
     await setStatus("Pixel 7", "online");
-    expect(captions()).toEqual(["Mac mini", "Studio Mac", "Phone", "Phone"]);
-    expect(document.querySelector(".start-apps__away")).toBeNull();
-    await click(element(".start-tile[aria-label^='Keynote on Studio']"));
+    await until("Pixel 7 never came back", () =>
+      expect(document.querySelector(".start-tile__where")).toBeNull(),
+    );
+    await showShelf("Computers");
+    await until("Studio Mac never unfolded", () =>
+      expect(ready()).toEqual(["Mac mini", "Studio Mac"]),
+    );
+    await click(await startTile("Keynote on Studio"));
     await until("Keynote's own view never took the middle", () =>
       expect(element(".owner-view").getAttribute("aria-label")).toContain("Keynote"),
     );
@@ -1169,22 +1201,26 @@ describe("a computer that can't show its apps, on the start page", () => {
     await openStartPage();
     const mini = machine("Mac mini");
     await needsOwner("Mac mini");
-    expect(captions()).toEqual(["Studio Mac", "Phone", "Phone", "Mac mini"]);
-    const line = element<HTMLButtonElement>(".start-apps__away button.start-apps__row");
-    expect(element(".start-apps__status", line).textContent).toBe("Needs permission");
+    expect(ready()).toEqual(["Studio Mac"]);
+    const line = awayLine("Mac mini") as HTMLButtonElement;
+    expect(line.tagName).toBe("BUTTON");
+    expect(element(".start-computer__status", line).textContent).toBe("Needs permission");
     expect(line.getAttribute("aria-label")).toBe("Mac mini, Needs permission");
     expect(line.title).toBe("Allow Screen Recording on Mac mini to see its apps.");
     // The arrows reach it like any tile.
     expect(line.dataset.startTile).toBe("");
 
     await setStatus("Pixel 7", "update-pending");
-    expect(
-      element(".start-apps__away button.start-apps__row:last-child .start-apps__status")
-        .textContent,
-    ).toBe("Needs update");
+    await showShelf("Phones");
+    await until("Pixel 7 never said it needs an update", () =>
+      expect(element(".start-tile[aria-label^='Pixel 7'] .start-tile__where").textContent).toBe(
+        "Needs update",
+      ),
+    );
 
-    await click(line);
-    expect(history.at(-1)!.path).toBe(`/devices/${encodeURIComponent(mini.id)}`);
+    await showShelf("Computers");
+    await click(awayLine("Mac mini"));
+    expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
   });
 
   it("typed, an app whose computer waits on its owner says so, the keyboard reaches it, and Enter opens the computer's page", async () => {
@@ -1206,32 +1242,35 @@ describe("a computer that can't show its apps, on the start page", () => {
     expect(element(".start-result__action", notes).textContent).toBe("Needs permission");
     expect(notes.getAttribute("aria-disabled")).toBeNull();
     await pressEnter(field);
-    expect(history.at(-1)!.path).toBe(`/devices/${encodeURIComponent(mini.id)}`);
+    expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(mini.id)}`);
   });
 
   it("a line that stops needing its owner and is only away hands the keyboard to the search field", async () => {
     await openStartPage();
     await needsOwner("Mac mini");
-    const line = element<HTMLButtonElement>(".start-apps__away button.start-apps__row");
+    const line = awayLine("Mac mini");
     await act(async () => line.focus());
     expect(document.activeElement).toBe(line);
     await setStatus("Mac mini", "offline");
-    expect(element(".start-apps__away .start-apps__status").textContent).toBe("Offline");
+    await until("Mac mini never said it was offline", () =>
+      expect(element(".start-computer__status", awayLine("Mac mini")).textContent).toBe("Offline"),
+    );
     expect(document.activeElement).toBe(element(".start-page__input"));
   });
 
-  it("a row that folds under the keyboard hands it to the search field; a row that stays keeps it", async () => {
+  it("a tile that folds under the keyboard hands it to the search field; a tile that stays keeps it", async () => {
     await openStartPage();
-    const keynote = element<HTMLButtonElement>(".start-tile[aria-label^='Keynote on Studio']");
+    const keynote = await startTile("Keynote on Studio");
     await act(async () => keynote.focus());
     expect(document.activeElement).toBe(keynote);
     await setStatus("Studio Mac", "offline");
-    expect(keynote.isConnected).toBe(false);
+    await until("Keynote never folded", () => expect(keynote.isConnected).toBe(false));
     expect(document.activeElement).toBe(element(".start-page__input"));
 
-    const pixel = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']");
-    await act(async () => pixel.focus());
+    const notes = await startTile("Notes on Mac mini");
+    await act(async () => notes.focus());
     await setStatus("Studio Mac", "online");
-    expect(document.activeElement).toBe(pixel);
+    await until("Studio Mac never unfolded", () => expect(ready()).toContain("Studio Mac"));
+    expect(document.activeElement).toBe(notes);
   });
 });

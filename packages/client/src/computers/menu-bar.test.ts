@@ -126,7 +126,7 @@ describe("menu bar header", () => {
   });
 });
 
-describe("Needs you", () => {
+describe("questions waiting", () => {
   const homes = (...ids: string[]) =>
     ids.map((id) => ({ ...office(), deploymentId: id, name: id.slice(4) }));
 
@@ -141,7 +141,7 @@ describe("Needs you", () => {
       ]),
     });
     expect(status.needsYou).toEqual({
-      line: "3 need you",
+      line: "3 waiting for your answer",
       deploymentId: "dep_office",
       partial: false,
     });
@@ -152,14 +152,18 @@ describe("Needs you", () => {
         deviceHomes: homes("dep_home"),
         needsYou: new Map([["dep_home", 1]]),
       }).needsYou?.line,
-    ).toBe("1 needs you");
+    ).toBe("1 waiting for your answer");
   });
 
   it("says a count is partial while another Home has not answered or could not be read", () => {
     const deviceHomes = homes("dep_office", "dep_lab");
     expect(
       menuBarStatus({ ...base, deviceHomes, needsYou: new Map([["dep_office", 2]]) }).needsYou,
-    ).toEqual({ line: "At least 2 need you", deploymentId: "dep_office", partial: true });
+    ).toEqual({
+      line: "At least 2 waiting for your answer",
+      deploymentId: "dep_office",
+      partial: true,
+    });
     expect(
       menuBarStatus({
         ...base,
@@ -169,7 +173,7 @@ describe("Needs you", () => {
           ["dep_lab", null],
         ]),
       }).needsYou?.line,
-    ).toBe("At least 2 need you");
+    ).toBe("At least 2 waiting for your answer");
   });
 
   it("never turns a Home it could not read into a zero, and is silent when all answered none", () => {
@@ -183,7 +187,7 @@ describe("Needs you", () => {
       ]),
     });
     expect(unread.needsYou).toEqual({
-      line: "Couldn’t check lab for what needs you",
+      line: "Couldn’t check lab for questions waiting",
       deploymentId: "dep_lab",
       partial: true,
     });

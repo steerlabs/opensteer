@@ -34,7 +34,7 @@ export interface RunningNow {
   readonly commands: readonly RunningCommand[];
   /** "2 subagents working", "2 subagents, 1 task", or "1 command". */
   readonly count: string;
-  /** What follows the count: "1 needs you · 1 working", "last known", "1 command". */
+  /** What follows the count: "1 asking · 1 working", "last known", "1 command". */
   readonly detail: readonly AgentPhrase[];
   /** The newest real progress line and whose it is. */
   readonly newest: { readonly key: string; readonly text: string } | null;
@@ -146,7 +146,7 @@ export function summarizeRunningNow(
         ? [{ text: "last known", tone: "quiet" }, ...commandPhrase]
         : asking
           ? [
-              { text: `${asking} ${asking === 1 ? "needs" : "need"} you`, tone: "attention" },
+              { text: `${asking} asking`, tone: "attention" },
               ...workingPhrase,
               ...pausedPhrase,
               ...commandPhrase,

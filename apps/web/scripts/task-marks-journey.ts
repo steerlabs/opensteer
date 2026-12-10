@@ -181,7 +181,9 @@ try {
           done,
         );
       const doneRows = await read(true);
-      await page.getByRole("button", { name: "Back to Tasks", exact: true }).click();
+      await page.getByRole("button", { name: /^Show tasks:/u }).click();
+      // The choice's name carries how many Active holds: "Active 9".
+      await page.getByRole("menuitemradio", { name: /^Active(?: \d+)?$/u }).click();
       await page.getByRole("list", { name: "Tasks", exact: true }).waitFor();
       const observed = [...doneRows, ...(await read(false))];
       const quiet = observed.filter((row) => row.done && row.state === "finished");

@@ -333,7 +333,7 @@ describe("tasks one turn handed out together, on a phone", () => {
     );
     const head = node.querySelector("button[aria-expanded]")!;
     expect(head.getAttribute("aria-label")).toBe(
-      "3 tasks: 1 needs you, 1 working, 1 finished. Hide tasks",
+      "3 tasks: 1 asking, 1 working, 1 finished. Hide tasks",
     );
     expect(head.getAttribute("aria-expanded")).toBe("true");
     expect(node.querySelectorAll('[data-menu-action="open"]')).toHaveLength(3);
@@ -343,7 +343,7 @@ describe("tasks one turn handed out together, on a phone", () => {
       ),
     ).toEqual([
       expect.stringMatching(/, Finished, .+\. Open the task$/u),
-      expect.stringMatching(/, Needs you, .+\. Open the task$/u),
+      expect.stringMatching(/, Asking, .+\. Open the task$/u),
       expect.stringMatching(/, Working, .+\. Open the task$/u),
     ]);
   });

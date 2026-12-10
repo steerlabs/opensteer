@@ -30,6 +30,11 @@ const state = vi.hoisted(() => ({
   goBack: vi.fn(),
   navigate: vi.fn(),
   setOptions: vi.fn(),
+  rename: null as null | {
+    agents: { update: (...args: never[]) => Promise<unknown> };
+    connection: { id: string; label: string; grantRevision?: number };
+    onClose: () => void;
+  },
 }));
 
 vi.mock("react-native", () => ({
@@ -64,6 +69,13 @@ vi.mock("../thread/agent-session.js", () => ({
   ),
 }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
+// The rename dialog as the page hands it over: what it renames and where it saves.
+vi.mock("./rename-agent-dialog.js", () => ({
+  RenameAgentDialog: (props: NonNullable<typeof state.rename>) => {
+    state.rename = props;
+    return null;
+  },
+}));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -116,6 +128,7 @@ afterEach(() => {
   document.body.replaceChildren();
   state.page = null;
   state.sheet = null;
+  state.rename = null;
   state.alerts = [];
   vi.clearAllMocks();
   vi.restoreAllMocks();
@@ -216,9 +229,29 @@ describe("one connected agent on the phone", () => {
     expect(history).toHaveBeenCalledOnce();
   });
 
-  it("quotes and isolates a self-declared name in the navigation title", async () => {
+  it("names it plainly in the navigation title, isolated, as the person's own list does", async () => {
     await open(grok);
-    expect(state.setOptions).toHaveBeenLastCalledWith({ title: "“\u2068Grok\u2069”" });
+    expect(state.setOptions).toHaveBeenLastCalledWith({ title: "\u2068Grok\u2069" });
+  });
+
+  it("renames it in place, against the revision it was read at, and the title follows", async () => {
+    await open(trips);
+    const name = row("about", "name");
+    expect(name).toMatchObject({ kind: "button", detail: "Trip planner", opens: true });
+    await press(name);
+    const dialog = () => state.rename;
+    expect(dialog()?.connection).toMatchObject({ id: trips, label: "Trip planner" });
+    const { renameConnectedAgent } = await import("@opensteer/client/host");
+    await act(async () => {
+      await renameConnectedAgent(
+        dialog()!.agents as never,
+        dialog()!.connection as never,
+        "  Weekend trips  ",
+      );
+    });
+    await vi.waitFor(() =>
+      expect(state.setOptions).toHaveBeenLastCalledWith({ title: "\u2068Weekend trips\u2069" }),
+    );
   });
 
   it("shows Now activity in task order and only for the displayed session", async () => {
@@ -284,9 +317,9 @@ describe("one connected agent on the phone", () => {
       .waitingRequests.find(({ request }) => request.originatingThreadId === threadId)!.request;
     await open(claude, client);
     await vi.waitFor(() => expect(document.body.textContent).toContain(request.presentation.title));
-    expect(document.body.textContent).toContain("Needs you");
+    expect(document.body.textContent).toContain("Asking");
     const openTask = [...document.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Needs you"),
+      button.textContent?.includes("Asking"),
     )!;
     await act(async () => openTask.click());
     expect(state.navigate).toHaveBeenCalledWith("Thread", {
@@ -303,10 +336,10 @@ describe("one connected agent on the phone", () => {
     await open(claude, client);
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain(
-        "Connected agent Claude asks in Find flights to Lisbon",
+        "External agent Claude asks in Find flights to Lisbon",
       ),
     );
-    expect(document.body.textContent).toContain("Needs you");
+    expect(document.body.textContent).toContain("Asking");
   });
 
   it("groups and pages Earlier, and opens the task of a previous session", async () => {
@@ -375,7 +408,7 @@ describe("one connected agent on the phone", () => {
 
   it("shows what it can use, its mode, and who it says it is while idle", async () => {
     await open(trips);
-    expect(state.setOptions).toHaveBeenCalledWith({ title: "“\u2068Trip planner\u2069”" });
+    expect(state.setOptions).toHaveBeenCalledWith({ title: "\u2068Trip planner\u2069" });
     expect(section("now")).toBeUndefined();
     expect(section("status")).toBeUndefined();
     expect(state.page?.sections.map(({ key }) => key)).toEqual([
@@ -404,6 +437,8 @@ describe("one connected agent on the phone", () => {
         "detail" in candidate ? candidate.detail : null,
       ]),
     ).toEqual([
+      // Its name is the person's own word for it, and opens to be changed.
+      ["Name", "Trip planner"],
       ["Calls itself", "TravelBot Agent"],
       ["Address it uses", "https://trips.example"],
       // The day it was added, never read as where it stands now.
@@ -878,7 +913,7 @@ describe("a chat on the phone", () => {
       ),
     );
     await vi.waitFor(() => expect(section("unreadable")).toBeDefined());
-    expect(row("unreadable", "unreadable").label).toBe("Couldn’t read your connected agents.");
+    expect(row("unreadable", "unreadable").label).toBe("Couldn’t read your external agents.");
     expect(section("gone")).toBeUndefined();
   });
 

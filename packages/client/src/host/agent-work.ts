@@ -1,4 +1,9 @@
-import { idleTaskWork, requestTitleText, ThreadIdSchema } from "@opensteer/core";
+import {
+  agentGrantPluginTargetKey,
+  idleTaskWork,
+  requestTitleText,
+  ThreadIdSchema,
+} from "@opensteer/core";
 import type {
   AgentCommandActivity,
   AgentOperationTarget,
@@ -12,6 +17,7 @@ import type { AgentConnection } from "@opensteer/protocol";
 import type { PersonalTaskExternalWork } from "@opensteer/protocol/personal-sync";
 import { agentWho, type AgentWho } from "./agent-identity.js";
 import { workSentence, workWords } from "./agent-work-copy.js";
+import { sessionTrace, type SessionTrace, type SessionTraceStep } from "./agent-work-trace.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import { unwrapRpcResult } from "./host-session-client.js";
@@ -204,6 +210,27 @@ export function agentPlaceParts(
     : [named(name)];
 }
 
+/**
+ * One place an agent works, whatever it is called now: the granted resource and the device it is
+ * on. Runner ids keep two devices apart even when they share a name.
+ */
+export function agentPlaceKey(target: Pick<AgentOperationTarget, "grant" | "device">): string {
+  return JSON.stringify([placeResourceKey(target.grant), target.device?.id ?? null]);
+}
+
+function placeResourceKey(grant: AgentOperationTarget["grant"]): string {
+  switch (grant.kind) {
+    case "browser-profile":
+      return `browser-profile:${grant.profileId}`;
+    case "computer-app":
+      return `computer-app:${grant.approvalId}`;
+    case "plugin":
+      return `plugin:${agentGrantPluginTargetKey(grant.target)}`;
+    case "device":
+      return "device";
+  }
+}
+
 export function tabNeedsYouParts(
   connection: SessionConnection | null | undefined,
   withdrawnAt?: string | null | undefined,
@@ -251,9 +278,14 @@ const knownTools = new Set([
   "plugin_call",
 ]);
 
+/** The tool's own key in the copy (`op.<key>`), or `other` for a tool this app has no words for. */
+export function operationToolKey(tool: string): string {
+  return knownTools.has(tool) ? tool : "other";
+}
+
 export function operationActionParts(operation: AgentOperationView): readonly SentencePart[] {
   const target = named(operation.target.name);
-  const tool = knownTools.has(operation.tool) ? operation.tool : "other";
+  const tool = operationToolKey(operation.tool);
   // Past tense only for what ran; a waiting, running, refused or uncertain one may not have.
   const ran = operation.outcome === "completed" || operation.outcome === "failed";
   return workSentence(`op.${ran ? "" : "base."}${tool}` as "op.tab_open", { target });
@@ -300,7 +332,7 @@ export function operationRow(operation: AgentOperationView): OperationRow {
 }
 
 /** Explain an unknown outcome or say what stopped the operation before it was sent. */
-function operationDetail(operation: AgentOperationView): string | null {
+export function operationDetail(operation: AgentOperationView): string | null {
   if (operation.outcome === "unknown")
     return workWords(`op.ending.${operation.ending ?? "contact-lost"}`);
   const decision = operation.decision;
@@ -430,7 +462,7 @@ export interface SessionTaskView {
   readonly statusLineParts: readonly SentencePart[];
   readonly noComposer: string;
   readonly noComposerParts: readonly SentencePart[];
-  /** "Connected agent · https://grok.com", or for an app on this computer. */
+  /** "External agent · https://grok.com", or for an app on this computer. */
   readonly header: string;
   /** Ends this session, bound to the session the person saw; null once it has ended. */
   readonly stop: {
@@ -443,6 +475,30 @@ export interface SessionTaskView {
   readonly activity:
     | { readonly kind: "unavailable" }
     | { readonly kind: "ready"; readonly rows: readonly OperationRow[] };
+  /** Its operations as a trace (`sessionTrace`); null until they are read. */
+  readonly trace: SessionTrace | null;
+  /**
+   * The one line a thin bar under the trace says: what it is doing now, or how it stands since it
+   * stopped. `noComposer` is the longer note, for an accessibility hint only.
+   */
+  readonly status: SessionStatus;
+}
+
+/**
+ * Where a session stands, in the bar's one line. `working`: a step runs (or the Home says it
+ * works). `asking`: it waits on the person. `failed`: its latest step failed and nothing runs.
+ * `quiet`: open, nothing running. `ended`: stopped by the person or ended.
+ */
+export type SessionStatusTone = "working" | "asking" | "failed" | "quiet" | "ended";
+
+export interface SessionStatus {
+  readonly tone: SessionStatusTone;
+  readonly text: string;
+  readonly parts: readonly SentencePart[];
+  /** While it works or asks, when the step under way began: for a running clock (`sessionClock`). */
+  readonly since: string | null;
+  /** Otherwise, when its latest step ended: for a time beside the line (`formatTimeAgo`). */
+  readonly at: string | null;
 }
 
 type SessionTaskIdentity = {
@@ -477,6 +533,9 @@ export function sessionTaskView(input: {
    */
   readonly acting: boolean;
   readonly withdrawnAt?: string | null | undefined;
+  /** The device a place goes unnamed on, where every place is on it. */
+  readonly sharedDeviceName?: string | null | undefined;
+  readonly now?: Date | undefined;
 }): SessionTaskView | null {
   const { thread, slot } = input;
   const sessionId = sessionTaskId({ ...thread, externalWork: slot });
@@ -507,9 +566,19 @@ export function sessionTaskView(input: {
             : endReason === "stopped"
               ? [workWords("work.stopped")]
               : workSentence(`work.ended.${endReason}`, { agent: agentName });
+  const trace = slot?.operations
+    ? sessionTrace(slot.operations, {
+        sharedDeviceName: input.sharedDeviceName ?? null,
+        ...(input.now ? { now: input.now } : {}),
+      })
+    : null;
+  const status = sessionStatus(state, statusLineParts, trace?.current ?? null);
   const noComposerParts = workSentence("work.noComposer", { agent: agentName });
-  const stopLabelParts = workSentence("work.stop", { agent: agentName });
-  const stopDetailParts = workSentence("work.stopDetail", { agent: agentName });
+  // Stop is a control on the person's own agent: it names the agent as the Agents list's Stop
+  // does (`sessionActionParts`), plain once verified, quoted only while it is self-declared.
+  const controlName = connectedAgentNamePart(agent);
+  const stopLabelParts = workSentence("work.stop", { agent: controlName });
+  const stopDetailParts = workSentence("work.stopDetail", { agent: controlName });
   const who = agent.who;
   return {
     agent,
@@ -535,7 +604,54 @@ export function sessionTaskView(input: {
     activity: slot?.operations
       ? { kind: "ready", rows: slot.operations.map(operationRow) }
       : { kind: "unavailable" },
+    trace,
+    status,
   };
+}
+
+/**
+ * The bar's line: the step under way while one runs or asks, the latest step once quiet (a
+ * failed one says it could not), and the ending once it ended. Where no step says it, the task's
+ * own status line does.
+ */
+function sessionStatus(
+  state: SessionTaskState,
+  fallback: readonly SentencePart[],
+  current: SessionTraceStep | null,
+): SessionStatus {
+  // A step names a place as its own trace row does, unquoted; the agent in a sentence is quoted.
+  const status = (
+    tone: SessionStatusTone,
+    parts: readonly SentencePart[],
+    times: { readonly since?: string; readonly at?: string } = {},
+  ): SessionStatus => ({
+    tone,
+    parts,
+    text: plainSentence(parts, parts === fallback ? {} : { quoteNames: false }),
+    since: times.since ?? null,
+    at: times.at ?? null,
+  });
+  const live = current?.state === "active" || current?.state === "asking";
+  switch (state) {
+    case "working":
+      return current?.state === "active"
+        ? status("working", current.headlineParts, { since: current.startedAt })
+        : status("working", fallback);
+    case "waiting":
+      return status(
+        "asking",
+        [workWords("op.state.pending")],
+        current?.state === "asking" ? { since: current.startedAt } : {},
+      );
+    case "idle":
+      if (!current || live) return status("quiet", fallback);
+      return status(current.state === "failed" ? "failed" : "quiet", current.headlineParts, {
+        at: current.at,
+      });
+    case "stopped":
+    case "ended":
+      return status("ended", fallback, current && !live ? { at: current.at } : {});
+  }
 }
 
 /** A session task's row in Tasks: the agent's mark, and what it is using now. */
@@ -716,7 +832,7 @@ export function sessionQuestionShare(
   };
 }
 
-/** The same Needs you row whether the agent asked a question or needs approval. */
+/** The same asking row whether the agent asked a question or needs approval. */
 export function needsYouAgentRequest(
   request: Pick<Request, "kind" | "originatingThreadId" | "presentation"> & RequestLike,
   session: AgentSessionSlot | null,
@@ -754,7 +870,7 @@ export interface OperationRequestView {
   readonly agent: SessionAgent;
   /** The Home's question, never the agent's words. */
   readonly question: string;
-  /** "“{agent}”: {question}", for the Needs you list. */
+  /** "“{agent}”: {question}", for a row that names the agent and its ask. */
   readonly listTitle: string;
   readonly listTitleParts: readonly SentencePart[];
   /** The Home's summary of what, where and who; its whole text when the parts aren't sent. */

@@ -276,7 +276,7 @@ describe("Settings screen", () => {
       AI: { name: "SettingsAI", params: { deploymentId: "dep_1" } },
       Plugins: { name: "SettingsPlugins", params: { deploymentId: "dep_1" } },
       "Sign-ins": { name: "SettingsSignIns", params: { deploymentId: "dep_1" } },
-      "Connected agents": { name: "SettingsExternalAgents", params: { deploymentId: "dep_1" } },
+      "External agents": { name: "SettingsExternalAgents", params: { deploymentId: "dep_1" } },
       Messaging: { name: "SettingsMessaging", params: { deploymentId: "dep_1" } },
       "Set up Opensteer": { name: "SettingsSetup", params: { deploymentId: "dep_1" } },
       General: { name: "SettingsGeneral", params: { deploymentId: "dep_1" } },

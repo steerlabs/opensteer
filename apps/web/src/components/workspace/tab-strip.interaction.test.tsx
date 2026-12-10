@@ -15,7 +15,7 @@ import {
 /*
  * Ways the window's chrome can fail a person: New tab drifts away from Tabs'
  * head; the tabs vanish when the sidebar is put away, or show twice when it is
- * open; "needs you" is said in two places at once; switching task loses the
+ * open; a task asking something is announced in two places at once; switching task loses the
  * tab beside it.
  */
 
@@ -114,7 +114,7 @@ describe("the tab strip", () => {
   });
 });
 
-describe("needs you, said once", () => {
+describe("an ask, announced once", () => {
   it("leaves the sidebar's restore bare and puts one dot on the conversation's toggle", async () => {
     putAway();
     const [page] = pages();
@@ -138,7 +138,7 @@ describe("needs you, said once", () => {
     expect(seen).toHaveLength(1);
     expect(element(".chat-toggle__main .attention-dot")).toBeTruthy();
     expect(element(".chat-toggle__main").getAttribute("aria-label")).toBe(
-      "Show the conversation, a task needs you",
+      "Show the conversation, a task is asking something",
     );
   });
 });

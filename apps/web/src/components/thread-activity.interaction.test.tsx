@@ -254,7 +254,7 @@ describe("a cold message link on the web", () => {
       ],
       [
         "agent",
-        "This connected agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from Connected agents.",
+        "This external agent's access ended, so this task takes no new messages. Start a new task, or reconnect it from External agents.",
       ],
     ] as const) {
       const node = await renderScenario(idle);

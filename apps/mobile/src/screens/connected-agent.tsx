@@ -13,7 +13,8 @@ import {
   chatTaskStop,
   chatTasksNow,
   connectedAgentConnected,
-  connectedAgentNamePart,
+  connectedAgentDistinctions,
+  connectedAgentRosterName,
   sessionAgentPart,
   showConnectedAgentStatus,
   connectedAgentActivity,
@@ -54,6 +55,7 @@ import {
 import { AgentGrantSheetPage } from "./agent-grant-sheet.js";
 import { readGateSections } from "./read-gate-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { RenameAgentDialog } from "./rename-agent-dialog.js";
 import { connectedAgentWorkSections } from "./connected-agent-work.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
@@ -124,10 +126,15 @@ export function ConnectedAgentController(props: {
           ...(activity ? { activity } : {}),
         });
   const agent = detail?.row.identity.label ?? null;
-  const name: SentencePart | null = detail
-    ? connectedAgentNamePart({ name: detail.row.identity.label, who: detail.row.identity.who })
-    : null;
-  const title = name === null ? null : phoneSentence([name], { quoteNames: !connection?.bridge });
+  const [renaming, setRenaming] = useState(false);
+  // The person's own list names it plainly, with the word that tells it from a same-named one.
+  const distinction = connectedAgentDistinctions(agents.connections ?? []).get(connectionId);
+  const name: readonly SentencePart[] | null =
+    agent === null ? null : connectedAgentRosterName({ name: agent }).parts;
+  const title =
+    name === null
+      ? null
+      : `${phoneSentence(name, { quoteNames: false })}${distinction ? ` · ${distinction}` : ""}`;
   useEffect(() => {
     if (title !== null) navigation.setOptions({ title });
   }, [title, navigation]);
@@ -314,6 +321,7 @@ export function ConnectedAgentController(props: {
             onMode: (mode) => void save({ mode }),
             onOpen: (which) => setSheet({ which, draft: current }),
             onRemove: remove,
+            ...(agents.update ? { onRename: () => setRenaming(true) } : {}),
             onScope: changeScope,
             onWatch: (threadId) => navigation.navigate("Thread", { deploymentId, threadId }),
             onStop: (task) => {
@@ -352,6 +360,13 @@ export function ConnectedAgentController(props: {
           },
         )}
       />
+      {renaming && agents.update ? (
+        <RenameAgentDialog
+          agents={{ update: agents.update }}
+          connection={connection}
+          onClose={() => setRenaming(false)}
+        />
+      ) : null}
       {/* No sheet over a page whose last read failed: it closes without acting. */}
       {sheet === null || agents.readFailed ? null : (
         <AgentGrantSheetPage
@@ -389,6 +404,8 @@ export function connectedAgentSections(props: {
   readonly onMode: (mode: ThreadAccessMode) => void;
   readonly onOpen: (sheet: AgentGrantSheet) => void;
   readonly onRemove: () => void;
+  /** Opens its name to be changed; left out where it can't be. */
+  readonly onRename?: () => void;
   readonly onScope: (scope: AgentGrantDraft["scope"]) => void;
   /** A change made on the page itself, saved at once. */
   readonly onChange: (draft: AgentGrantDraft) => void;
@@ -666,15 +683,32 @@ export function connectedAgentSections(props: {
                 detail: `${item.outcome} · ${item.at}`,
               })),
     });
+  // Its name is the person's word for it, changed in place while it is connected.
+  const rename = active && props.onRename ? props.onRename : null;
   sections.push({
     key: "about",
     title: agentWords("agent.about.title"),
-    rows: detail.about.map((row): NativeSettingsRow => ({
-      key: row.label,
-      kind: "text",
-      label: row.label,
-      detail: phoneSentence(row.valueParts),
-    })),
+    rows: [
+      ...(rename === null
+        ? []
+        : [
+            {
+              key: "name",
+              kind: "button" as const,
+              label: agentWords("agent.about.name"),
+              detail: detail.row.connection.label,
+              disabled: props.busy,
+              opens: true,
+              onPress: rename,
+            },
+          ]),
+      ...detail.about.map((row): NativeSettingsRow => ({
+        key: row.label,
+        kind: "text",
+        label: row.label,
+        detail: phoneSentence(row.valueParts),
+      })),
+    ],
   });
   if (active && who.withdrawn === null)
     sections.push({ key: "end", title: "", rows: [disconnectRow()] });

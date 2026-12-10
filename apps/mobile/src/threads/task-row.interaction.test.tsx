@@ -55,6 +55,7 @@ vi.mock("react-native", () => ({
       readonly ref?: Ref<HTMLDivElement>;
       readonly accessibilityElementsHidden?: boolean;
       readonly style?: unknown;
+      readonly testID?: string;
       readonly onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
     },
   ) => {
@@ -66,6 +67,7 @@ vi.mock("react-native", () => ({
         ref={props.ref}
         aria-hidden={props.accessibilityElementsHidden}
         data-style={JSON.stringify(props.style)}
+        data-testid={props.testID}
       >
         {props.children}
       </div>
@@ -271,9 +273,10 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
     expect(view.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(view.querySelector('[data-style*="backgroundColor"]')).not.toBeNull();
     expect(view.querySelector('button[aria-label*="Tokyo flights"]')).not.toBeNull();
+    expect(view.textContent).not.toContain("Needs you");
     expect(view.textContent).toContain(
       tone === "needs-you"
-        ? "Needs you"
+        ? original.line
         : tone === "failed"
           ? "Couldn't finish"
           : tone === "waiting"
@@ -296,11 +299,12 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
     ).childElementCount;
   expect(state(false)).toBe(0);
   expect(state(true)).toBe(1);
-  // An unsent reply sits beside what the row says; it never takes Needs you's place.
+  // An unsent reply sits beside the asking dot; it never takes its place.
   const penned = render(
     <TaskRowState live drafted row={{ ...original, tone: "needs-you" }} shelf="open" time={null} />,
   );
-  expect(penned.textContent).toContain("Needs you");
+  expect(penned.textContent).not.toContain("Needs you");
+  expect(penned.querySelector(`[data-style*='${color.amber}']`)).not.toBeNull();
   expect(penned.querySelector('[data-symbol="pencil"]')).not.toBeNull();
   // The mark and title step back exactly when the task list calls the row quiet.
   const markQuiet = () =>
@@ -330,7 +334,7 @@ it("keeps subject, state, unread, time, quiet styling and long-press actions ind
 });
 
 it("warms on press-in and keeps the menu row mounted when the measured list resizes", () => {
-  const task = { ...row(), canBeDone: true };
+  const task = { ...row(), canBeDone: true, tone: "working" as const };
   const onOpen = vi.fn();
   const onPressIn = vi.fn();
   const onSetDone = vi.fn();
@@ -364,9 +368,9 @@ it("warms on press-in and keeps the menu row mounted when the measured list resi
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(task.threadId);
 });
 
-it("gives the title the width under an amber ask: the attention mark stands for Needs you, and is still said", () => {
+it("says what an asking task asks, in amber under its bold title, and never Needs you", () => {
   const original = { ...row(), tone: "needs-you" as const, unread: false };
-  const draw = (ask: string | null) =>
+  const draw = (ask: string | null, line = original.line) =>
     render(
       <TaskRowView
         hostClient={null}
@@ -374,21 +378,105 @@ it("gives the title the width under an amber ask: the attention mark stands for 
         ask={ask}
         onOpen={vi.fn()}
         onSetDone={vi.fn()}
-        row={original}
+        row={{ ...original, line }}
         selected={false}
         shelf="open"
         time={null}
       />,
     );
   const asked = draw("Pick a room: King $212 or Twin $189?");
-  expect(asked.textContent).toContain("Pick a room");
+  const words = [...asked.querySelectorAll("span")].find(
+    (span) => span.textContent === "Pick a room: King $212 or Twin $189?",
+  )!;
+  expect(words.dataset.style).toContain(color.amber);
   expect(asked.textContent).not.toContain("Needs you");
-  expect(asked.querySelector('[data-symbol="exclamationmark.circle"]')).not.toBeNull();
-  expect(button(taskRowLabel(original)).getAttribute("aria-label")).toMatch(/needs you/u);
-  // Without the ask under its title, the row says it in words, as Done and search draw it.
-  const plain = draw(null);
-  expect(plain.textContent).toContain("Needs you");
-  expect(plain.querySelector('[data-symbol="exclamationmark.circle"]')).toBeNull();
+  expect(
+    asked.querySelector(`[data-style*='${color.amber}'][data-style*='height']`),
+  ).not.toBeNull();
+  expect(asked.querySelector('[data-symbol="exclamationmark.circle"]')).toBeNull();
+  const title = [...asked.querySelectorAll("span")].find(
+    (span) => span.textContent === "Tokyo flights",
+  )!;
+  expect(title.dataset.style).toContain('"fontWeight":"600"');
+  const label = () => asked.querySelector("button")!.getAttribute("aria-label")!;
+  expect(label()).toBe("Tokyo flights, asks: Pick a room: King $212 or Twin $189?");
+  expect(label()).not.toMatch(/needs you/iu);
+  // With no ask from its caller, the row says its own line; with none, that it waits.
+  expect(draw(null, "Which hotel?").textContent).toContain("Which hotel?");
+  expect(label()).toBe("Tokyo flights, asks: Which hotel?");
+  expect(draw(null, "").textContent).toContain("Waiting for your answer");
+  expect(label()).toBe("Tokyo flights, waiting for your answer");
+});
+
+it("draws a plain row: the title at reading size with one mark of state and no other words", () => {
+  const base = { ...row(), quiet: false, unread: false };
+  const draw = (
+    task: TaskRow,
+    options: { selected?: boolean; ask?: string; drafted?: boolean } = {},
+  ) =>
+    render(
+      <TaskRowView
+        ask={options.ask ?? null}
+        drafted={options.drafted === true}
+        hostClient={null}
+        live
+        onOpen={vi.fn()}
+        onSetDone={vi.fn()}
+        origin={[{ kind: "text", text: "Started by Slack" }] as never}
+        plain
+        row={task}
+        selected={options.selected === true}
+        shelf="open"
+        time="9:41 AM"
+      />,
+    );
+  const mark = () => container.querySelector('[data-testid="task-row-mark"]');
+  const texts = () => [...container.querySelectorAll("span")];
+  const title = () => texts().find((span) => span.textContent === "Tokyo flights")!;
+
+  // Read and quiet: the title alone, soft, regular, in an empty mark column. No subject tile, no
+  // time, no words of state, no line of who started it.
+  draw({ ...base, tone: "finished" });
+  expect(container.querySelector("svg")).toBeNull();
+  expect(mark()?.childElementCount).toBe(0);
+  expect(texts().map((span) => span.textContent)).toEqual(["Tokyo flights"]);
+  expect(title().dataset.style).toContain(color.textSoft);
+  expect(title().dataset.style).not.toContain("fontWeight");
+  const pressable = container.querySelector("button")!;
+  expect(pressable.dataset.style).toContain('"minHeight":52');
+  expect(pressable.getAttribute("aria-label")).not.toContain("Slack");
+
+  // Finished and unread: bright, with the ember dot as its one mark.
+  draw({ ...base, tone: "finished", unread: true });
+  expect(title().dataset.style).toContain(color.text);
+  expect(mark()!.innerHTML).toContain(color.ember);
+
+  // Working: the spinner, and nothing else.
+  draw({ ...base, tone: "working" });
+  expect(mark()!.querySelector("[data-spinner]")).not.toBeNull();
+  expect(texts()).toHaveLength(1);
+
+  // Asking: an amber dot, and what it asks in one muted line, never amber words.
+  draw({ ...base, tone: "needs-you" }, { ask: "Pick a room: King $212 or Twin $189?" });
+  expect(mark()!.innerHTML).toContain(color.amber);
+  const ask = texts().find((span) => span.textContent === "Pick a room: King $212 or Twin $189?")!;
+  expect(ask).toBeTruthy();
+  expect(ask.dataset.style ?? "").not.toContain(color.amber);
+  expect(title().dataset.style).toContain(color.text);
+  expect(title().dataset.style).not.toContain("fontWeight");
+  expect(container.querySelector("button")!.getAttribute("aria-label")).toBe(
+    "Tokyo flights, asks: Pick a room: King $212 or Twin $189?",
+  );
+
+  // An unsent reply is a small pen after the title, and said.
+  draw({ ...base, tone: "finished" }, { drafted: true });
+  expect(container.querySelector('[data-symbol="pencil"]')).not.toBeNull();
+  expect(container.querySelector("button")!.getAttribute("aria-label")).toContain("unsent reply");
+
+  // Chosen, as the drawer marks the task on screen: filled, never rimmed.
+  const chosen = draw({ ...base, tone: "finished" }, { selected: true }).querySelector("button")!;
+  expect(chosen.dataset.style).toContain("backgroundColor");
+  expect(chosen.dataset.style).not.toContain(color.lineStrong);
 });
 
 it("shows delegated work and its count in the task row", () => {

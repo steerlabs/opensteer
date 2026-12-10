@@ -20,7 +20,7 @@ export function otherDeviceLine(device: OtherDevice, taskNeedsYou: boolean): Oth
   const task = device.setupThreadId
     ? ({ kind: "task", threadId: device.setupThreadId } as const)
     : null;
-  if (taskNeedsYou && task) return { detail: "Needs you", tone: "attention", opens: task };
+  if (taskNeedsYou && task) return { detail: "Asking", tone: "attention", opens: task };
   if (device.computer && device.computer.status !== "online") {
     return { detail: `Waiting for ${device.computer.name}`, tone: "muted", opens: plugin };
   }

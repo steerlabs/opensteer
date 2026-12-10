@@ -3,7 +3,7 @@ import type { RowMark } from "../ui/integration-icon.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
 import type { SFSymbolName } from "../ui/symbol.js";
 
-/** Meaning colours only: green working, red broken, amber needs you, grey off. */
+/** Meaning colours only: green working, red broken, amber asking, grey off. */
 export type NativeSettingsTone = "neutral" | "good" | "attention" | "bad";
 
 export interface NativeSettingsStep {

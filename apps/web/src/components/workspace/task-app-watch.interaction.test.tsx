@@ -285,6 +285,9 @@ it("goes back to the launcher, with nothing left behind, when the session ends w
 it("ends the picture when the person leaves the task", async () => {
   const { sockets } = await opened(() => middle(usingNotes));
   await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+  // Settings opens over the task, which keeps its picture beneath; going Home leaves the task.
   await act(async () => goTo!("/settings/general"));
+  expect(sockets.some(({ closed }) => !closed)).toBe(true);
+  await act(async () => goTo!("/"));
   await vi.waitFor(() => expect(sockets.every(({ closed }) => closed)).toBe(true));
 });

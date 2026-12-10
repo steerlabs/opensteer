@@ -997,7 +997,7 @@ function DevicePage(props: {
                 key: "notifications",
                 kind: "toggle" as const,
                 label: "Notifications",
-                detail: "Tell you when your agent needs you or finishes",
+                detail: "Tell you when your agent asks something or finishes",
                 value: notificationsOn,
                 onChange: (on: boolean) => {
                   if (on && push.status === "permission-denied") {

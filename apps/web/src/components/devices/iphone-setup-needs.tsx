@@ -13,7 +13,7 @@ export type NeedMarks = Readonly<Record<IphoneSetupNeed, NeedMark>>;
 const markWords: Readonly<Record<NeedMark, string>> = {
   done: "Ready",
   checking: "Checking",
-  you: "Needs you",
+  you: "Waiting for you",
   todo: "Not yet",
   info: "",
 };

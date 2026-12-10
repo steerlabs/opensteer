@@ -917,7 +917,7 @@ describe("a command an agent proposed", () => {
     family: "connections",
     face: "widen-self",
     summary:
-      "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
+      "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
     sentence: "Change a connected agent's access: “Research”",
     gives: null,
     command: {
@@ -1015,9 +1015,9 @@ describe("a command an agent proposed", () => {
     const node = await mount(proposal());
     const card = node.querySelector(".command-request")!;
     expect(card.querySelector(".action-panel__title")?.textContent).toBe(part.sentence);
-    expect(card.textContent).toContain("Asked by the connected agent “Research”");
+    expect(card.textContent).toContain("Asked by the external agent “Research”");
     expect(card.querySelector(".command-request__heading")?.textContent).toBe(
-      "Proposed by the connected agent “Research”, exactly as it would run",
+      "Proposed by the external agent “Research”, exactly as it would run",
     );
     const rows = [...card.querySelectorAll<HTMLElement>(".command-request__row")].map((row) => [
       row.dataset.path,
@@ -1042,7 +1042,7 @@ describe("a command an agent proposed", () => {
       ["/note", "Note", JSON.stringify("n".repeat(6_000)), null, null],
     ]);
     expect(card.querySelector(".operation-request__says-label")?.textContent).toBe(
-      "The connected agent says (its own words, not checked by Opensteer)",
+      "The external agent says (its own words, not checked by Opensteer)",
     );
     expect(
       [...card.querySelectorAll(".operation-request__answers button")].map((b) => b.textContent),

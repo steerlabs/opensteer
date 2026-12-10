@@ -323,7 +323,7 @@ describe("agent consent on the phone", () => {
     ]);
     // Saved passwords stay closed to it; a filled one is readable in the page, so never "can't see".
     expect(form.finePrint).toBe(
-      "This connected agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → Connected agents.",
+      "This external agent can’t approve its own requests, open your saved passwords or cards, or change your settings, except to turn off something you shared with it. It stays connected while it keeps working, and ends after 90 days unused. Disconnect it any time in Settings → External agents.",
     );
   });
 
@@ -345,7 +345,7 @@ describe("agent consent on the phone", () => {
     expect(modes.map(({ mode }) => mode)).toEqual(["approval-required", "auto", "full-access"]);
     expect(JSON.stringify(modes)).not.toContain("a rule you set in the engine");
     expect(ready().finePrint).toBe(
-      "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → Connected agents.",
+      "It can’t approve requests, open your saved passwords or give anyone access. It stays connected while it keeps working, ends after 90 days unused, and you can remove it any time in Settings → External agents.",
     );
     await allow();
     expect(dispatch.mock.calls.map(([command]) => command.type)).toEqual(["connection.authorize"]);
@@ -376,13 +376,13 @@ describe("agent consent on the phone", () => {
       value: false,
     });
     expect(section("profiles", sheetSections()).footer?.text).toBe(
-      "This connected agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
+      "This external agent gets full control of each profile you pick, including every site signed in there. It can’t open your saved passwords or cards. When it needs one, it asks you and Opensteer fills it in; once filled, the page and the agent can read it. A page it works in can replace what is on the clipboard.",
     );
     await turn(row("profiles", shopping, sheetSections()), true);
     expect(section("scope").footer?.text).toBe("Shared: New dedicated profile · Shopping profile");
     expect(detail(row("devices", macDevice))).toContain("1 thing chosen");
     expect(section("grant-note").footer?.text).toBe(
-      "This connected agent can use every site you’re signed in to in Shopping, as you. A new profile starts signed out.",
+      "This external agent can use every site you’re signed in to in Shopping, as you. A new profile starts signed out.",
     );
     await act(async () => state.sheet!.onClose());
     expect(state.sheet).toBeNull();
@@ -531,7 +531,7 @@ describe("agent consent on the phone", () => {
     await turn(row("profiles", `new-profile:${cloudDevice}`, sheetSections()), false);
     expect(section("scope").footer?.text).toBe("Nothing is shared yet.");
     expect(section("grant-note").footer?.text).toBe(
-      "This connected agent can connect, but can’t use anything until you choose something.",
+      "This external agent can connect, but can’t use anything until you choose something.",
     );
   });
 
@@ -547,7 +547,7 @@ describe("agent consent on the phone", () => {
   it("says the new profile waits for its Device when that Device is offline", async () => {
     await open(consentHost({ homes: [macRunner], macOnline: false }));
     expect(section("grant-note").footer?.text).toBe(
-      "None of your devices are online. This connected agent can use its profile once MacBook Pro is back.",
+      "None of your devices are online. This external agent can use its profile once MacBook Pro is back.",
     );
   });
 

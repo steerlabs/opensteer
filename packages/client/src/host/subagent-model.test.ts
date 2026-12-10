@@ -33,13 +33,13 @@ function fixture() {
   return { snapshot, thread, entries, nodes, node, turn: turn.turn };
 }
 describe("shared agent contract", () => {
-  it("uses answerable requests only for Needs you and retains stale words without motion", () => {
+  it("uses answerable requests only for asking and retains stale words without motion", () => {
     const { snapshot, nodes, thread, node } = fixture();
     const waiting = nodes.find((node) => node.title === "Review the experience")!;
     const card = nodeSubagentCard(waiting, thread.id, nodes, snapshot)!;
     expect(card).toMatchObject({
       tone: "needs-you",
-      word: "Needs you",
+      word: "Asking",
       moving: false,
       line: { kind: "question", text: "Which surface should I inspect first?" },
     });
@@ -140,7 +140,7 @@ describe("shared agent contract", () => {
     });
     expect(
       subagentGroup(cards(["needs-you", "working", "working", "working", "working"])).summary,
-    ).toBe("5 subagents · 1 needs you · 4 working");
+    ).toBe("5 subagents · 1 asking · 4 working");
     expect(
       subagentGroup(
         cards(["finished", "finished"]).map((card) => ({ ...card, origin: "task" as const })),

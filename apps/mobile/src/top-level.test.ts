@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 /*
- * Which screen is top-level, and what choosing one from the sidebar does to
- * the stack. What can go wrong:
- * - a step over Home such as phone setup, or a sheet, is taken for a place to
- *   be, so it loses its Back or gets the sidebar's swipe;
+ * Which of the two roots (Tasks and Tabs) is in charge, and what choosing a
+ * place from the sidebar, the dock or a link does to the stack. What can go wrong:
+ * - a task, a tab or a step over Home such as phone setup is taken for a root,
+ *   so it loses its Back or gets the sidebar's swipe;
  * - a drill-in, or a streamed page that owns its edges, gets the sidebar's swipe;
  * - choosing a row piles screens up, rebuilds Home and loses its draft, or
  *   leaves drill-ins behind the new screen;
@@ -36,52 +36,101 @@ const taskB = { name: "Thread", params: { deploymentId: "d", threadId: "b" } };
 const subagent = { key: "sub", name: "Subagent" };
 const asked = { name: "Thread", params: { ...taskA.params, requestId: "r" } };
 
-describe("the top-level screen", () => {
-  it("is Home, or the screen on it that can be a place to be", () => {
+describe("the root in charge", () => {
+  it("is Tasks (Home), or Tabs over it, and nothing else", () => {
+    const tabs = { key: "tabs", name: "Tabs" };
     expect(topLevelIndex(stack(home))).toBe(0);
-    expect(topLevelIndex(stack(home, taskA, subagent))).toBe(1);
-    expect(topLevelIndex(stack(home, { key: "needs-you", name: "NeedsYou" }))).toBe(1);
-    expect(topLevelIndex(stack(home, { key: "tabs", name: "Tabs" }))).toBe(1);
-    expect(topLevelIndex(stack(home, { key: "deployment", name: "Deployment" }))).toBe(1);
+    expect(topLevelIndex(stack(home, tabs))).toBe(1);
+    expect(topLevelIndex(stack(home, tabs, { key: "page", name: "WorkspaceBrowser" }))).toBe(1);
+    // A task, Done, Search, the Home's own page and a tab alone are drilled into over Tasks.
+    expect(topLevelIndex(stack(home, taskA, subagent))).toBe(0);
+    for (const name of ["DoneTasks", "TaskSearch", "Deployment", "WorkspaceBrowser"])
+      expect(topLevelIndex(stack(home, { key: name, name }))).toBe(0);
     expect(topLevelIndex(stack(home, { key: "setup", name: "SetUpPhone" }))).toBe(0);
-    // Apps and Automations are pushed from the Home's own page, so they keep its Back.
-    expect(topLevelIndex(stack(home, { key: "apps", name: "Apps" }))).toBe(0);
-    expect(topLevelIndex(stack(home, { key: "schedules", name: "Schedules" }))).toBe(0);
-    const homePage = { key: "deployment", name: "Deployment" };
-    expect(topLevelIndex(stack(home, homePage, { key: "apps", name: "Apps" }))).toBe(1);
     expect(topLevelIndex(stack(home, { key: "sheet", name: "RunningNow" }))).toBe(0);
     expect(topLevelIndex(stack(taskA))).toBeNull();
   });
 
-  it("gives the edge swipe to the sidebar only while it is in front and its edges are free", () => {
-    expect(sidebarSwipes(taskA, stack(home, taskA))).toBe(true);
+  it("gives the edge swipe to the sidebar only while a root is in front", () => {
+    const tabs = { key: "tabs", name: "Tabs" };
+    expect(sidebarSwipes(home, stack(home))).toBe(true);
+    expect(sidebarSwipes(tabs, stack(home, tabs))).toBe(true);
+    // A drill-in keeps its own swipe back.
+    expect(sidebarSwipes(taskA, stack(home, taskA))).toBe(false);
     expect(sidebarSwipes(subagent, stack(home, taskA, subagent))).toBe(false);
     const page = { key: "page", name: "WorkspaceBrowser", params: { tabId: "t" } };
-    expect(sidebarSwipes(page, stack(home, page))).toBe(false);
+    expect(sidebarSwipes(page, stack(home, tabs, page))).toBe(false);
   });
 
-  it("leads only the top-level screen with the Menu: never a drill-in, a flow or the list of Homes", () => {
+  it("leads only a root with the Menu: never a drill-in, a flow or the list of Homes", () => {
     const deployments = { key: "deployments", name: "Deployments" };
     const modal = { key: "modal", name: "AgentAuthorization" };
+    const tabs = { key: "tabs", name: "Tabs" };
     expect(isTopLevel(stack(deployments), "deployments")).toBe(false);
     expect(isTopLevel(stack(deployments, modal), "modal")).toBe(false);
     expect(isTopLevel(stack(home), "home")).toBe(true);
-    expect(isTopLevel(stack(home, taskA), "a")).toBe(true);
-    expect(isTopLevel(stack(home, taskA, subagent), "sub")).toBe(false);
-    expect(isTopLevel(stack(home, taskA, modal), "a")).toBe(true);
-    expect(isTopLevel(stack(home, taskA, modal), "modal")).toBe(false);
+    expect(isTopLevel(stack(home, tabs), "tabs")).toBe(true);
+    expect(isTopLevel(stack(home, tabs), "home")).toBe(false);
+    expect(isTopLevel(stack(home, taskA), "a")).toBe(false);
+    expect(isTopLevel(stack(home, taskA), "home")).toBe(true);
+    expect(isTopLevel(stack(home, tabs, modal), "tabs")).toBe(true);
+    expect(isTopLevel(stack(home, modal), "modal")).toBe(false);
     expect(isTopLevel(stack(home, modal, subagent), "sub")).toBe(false);
   });
 });
 
-describe("making a screen top-level", () => {
-  it("replaces whatever is over the same mounted Home", () => {
+describe("entering a place over the mounted Home", () => {
+  it("lands a task over Tasks, replacing whatever was over it, from Tabs too", () => {
     expect(openTopLevel(stack(home, taskA, subagent), taskB)).toEqual({
       payload: { index: 1, routes: [home, taskB] },
       type: "RESET",
     });
     const action = openTopLevel(stack(home), taskB) as { payload: { routes: object[] } };
     expect(action.payload.routes[0]).toBe(home);
+    const tabs = { key: "tabs", name: "Tabs", params: { deploymentId: "d" } };
+    expect(openTopLevel(stack(home, tabs), taskB)).toEqual({
+      payload: { index: 1, routes: [home, taskB] },
+      type: "RESET",
+    });
+  });
+
+  it("switches between the two roots without rebuilding Home", () => {
+    const tabs = { name: "Tabs", params: { deploymentId: "d" } };
+    expect(openTopLevel(stack(home), tabs)).toEqual({
+      payload: { index: 1, routes: [home, tabs] },
+      type: "RESET",
+    });
+    const shown = { key: "tabs", ...tabs };
+    expect(openTopLevel(stack(home, shown), { name: "Home", params: {} })).toEqual({
+      type: "POP_TO_TOP",
+    });
+    expect(openTopLevel(stack(home, shown), tabs)).toBeNull();
+    const page = {
+      key: "page",
+      name: "WorkspaceBrowser",
+      params: { deploymentId: "d", tabId: "t" },
+    };
+    expect(openTopLevel(stack(home, shown, page), tabs)).toEqual({
+      payload: { count: 1 },
+      type: "POP",
+    });
+  });
+
+  it("lands a tab opened from outside the grid over Tabs, so Back finds the other tabs", () => {
+    const page = { name: "WorkspaceBrowser", params: { deploymentId: "d", tabId: "t" } };
+    expect(openTopLevel(stack(home, taskA), page)).toEqual({
+      payload: {
+        index: 2,
+        routes: [home, { name: "Tabs", params: { deploymentId: "d" } }, page],
+      },
+      type: "RESET",
+    });
+    const shown = [
+      home,
+      { key: "tabs", name: "Tabs", params: { deploymentId: "d" } },
+      { key: "page", ...page },
+    ];
+    expect(openTopLevel(stack(...shown), page)).toBeNull();
   });
 
   it("returns to the task already open without remounting it", () => {

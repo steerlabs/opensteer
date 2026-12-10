@@ -175,15 +175,7 @@ describe("warm mobile navigation on the native stack router", () => {
     memory.account("account");
     const router = StackRouter({ initialRouteName: "Home" });
     const options = {
-      routeNames: [
-        "Home",
-        "Deployments",
-        "Thread",
-        "WorkspaceBrowser",
-        "Settings",
-        "NeedsYou",
-        "Subagent",
-      ],
+      routeNames: ["Home", "Deployments", "Thread", "WorkspaceBrowser", "Settings", "Subagent"],
       routeParamList: {},
       routeGetIdList: {},
     };
@@ -572,6 +564,17 @@ describe("external link stacks", () => {
     expect(back?.routes.map(({ name, params }) => ({ name, params }))).toEqual([
       { name: "Home", params: { deploymentId: "new" } },
     ]);
+  });
+
+  it("opens a link to what is waiting on Tasks, where whatever asks comes first", () => {
+    const select = vi.fn(async () => undefined);
+    expect(
+      applicationLinkState(
+        { kind: "needs-you", deploymentId: "dep_one" },
+        { selectedDeploymentId: "old", select },
+      ),
+    ).toEqual(deploymentRoot("dep_one"));
+    expect(select).toHaveBeenCalledWith("dep_one");
   });
 });
 

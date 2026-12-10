@@ -102,7 +102,7 @@ export function setupSwitches(input: {
     notifications: one(
       "notifications",
       "Notifications",
-      "Tell you when your agent needs you or finishes",
+      "Tell you when your agent asks something or finishes",
       input.draft.notifications,
       input.state.notifications,
     ),

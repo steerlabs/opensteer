@@ -80,13 +80,13 @@ export function AiEnginesSection() {
   if (accountsRead.unreadable && !accountsRead.held)
     return (
       <>
-        <SectionHeader lead="Connect the accounts that power your agents." title="AI services" />
+        <SectionHeader lead="Connect the accounts that power your agents." title="AI" />
         <SettingsUnreadable label="your AI accounts" onRetry={accountsRead.retry} />
       </>
     );
   return (
     <>
-      <SectionHeader lead="Connect the accounts that power your agents." title="AI services" />
+      <SectionHeader lead="Connect the accounts that power your agents." title="AI" />
       {accountsRead.unreadable ? (
         <SettingsUnreadable held label="your AI accounts" onRetry={accountsRead.retry} />
       ) : null}

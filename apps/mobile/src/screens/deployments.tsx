@@ -87,6 +87,7 @@ import { Welcome } from "./welcome.js";
 import { useCloudComputerIds } from "./cloud-computer-ids.js";
 import { deploymentsTitle } from "./deployments-title.js";
 import { headerActions } from "../navigation-header.js";
+import { attentionPhrase } from "../ui/attention-phrase.js";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 
 const signedInStatuses: ReadonlySet<DeploymentStatus> = new Set<DeploymentStatus>([
@@ -261,7 +262,7 @@ export const DeploymentListRow = memo(function DeploymentListRow(props: {
 });
 
 /**
- * What a computer has waiting: its own Needs you count or unread dot. The shown computer
+ * What a computer has waiting: how many questions wait on the person, or its unread dot. The shown computer
  * speaks from its live snapshot; another from the one read made when the chooser opened.
  */
 function ComputerSignals(props: {
@@ -345,10 +346,7 @@ function Badge(props: { readonly badge: AttentionBadge }): ReactNode {
       </View>
     );
   return (
-    <View
-      accessibilityLabel={badge.count === 1 ? "1 task needs you" : `${badge.count} tasks need you`}
-      style={styles.needsYou}
-    >
+    <View accessibilityLabel={attentionPhrase(badge.count)} style={styles.needsYou}>
       <Symbol name="exclamationmark.circle" size={11} tint={color.inkOnAmber} weight="bold" />
       <AppText
         maxFontSizeMultiplier={controlFontScaleLimit}

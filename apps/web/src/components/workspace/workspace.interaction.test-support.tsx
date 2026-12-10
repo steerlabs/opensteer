@@ -1,13 +1,14 @@
 import "fake-indexeddb/auto";
-import { act, Fragment, StrictMode } from "react";
+import { act, Fragment, StrictMode, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
   MemoryRouter,
-  Route,
-  Routes,
+  UNSAFE_NavigationContext,
   useLocation,
   useNavigate,
   useNavigationType,
+  type Location,
+  type Navigator,
 } from "react-router";
 import { afterEach, beforeAll, vi } from "vitest";
 import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
@@ -21,19 +22,9 @@ import { initializeBrowserMessageOutbox } from "../../host/message-outbox.js";
 import { registerMediaPictureSource, type MediaPictureSource } from "../browser/browser-picture.js";
 import { mockPictureSource } from "../browser/mock-picture-source.js";
 
-import { AppShell } from "../app-shell.js";
-import { AutomationDetailPage } from "../automations/automation-detail.js";
-import { AutomationsPage } from "../automations/automations-page.js";
-import { DevicePage } from "../devices/device-page.js";
-import { DevicesListPage } from "../devices/devices-list-page.js";
-import { AccountPage } from "../account/account-page.js";
-import { PageArea } from "../page-area.js";
-import { HomeRoute } from "../home/home-route.js";
-import { SettingsRedirect } from "../settings/settings-redirect.js";
-import { SettingsSectionRoute, SettingsShell } from "../settings/settings-shell.js";
-import { ThreadRoute } from "../thread-view.js";
+import { AppRoutes } from "../../app-routes.js";
+import type { AppShell } from "../app-shell.js";
 import { ToastProvider } from "../toast.js";
-import { LiveRedirect } from "./live-redirect.js";
 import { composerField, rewrite } from "../composer-editor.test-support.js";
 
 /**
@@ -60,6 +51,8 @@ let historyState: unknown = null;
 let historyKey = "";
 /** The router's own navigate, for Back and Forward as a person's browser does them. */
 let goTo: ReturnType<typeof useNavigate> | null = null;
+/** The router's history itself, for entries a page writes without the router. */
+let routerHistory: Navigator | null = null;
 /** The window's width as media queries read it, changeable mid-test like a resize. */
 const viewport = { queries: new Set<EventTarget>(), width: 1440 };
 async function resize(width: number) {
@@ -103,6 +96,7 @@ function cleanupWorkspace() {
   messageRecords.clear();
   history = [];
   goTo = null;
+  routerHistory = null;
   viewport.queries.clear();
   document.body.replaceChildren();
   localStorage.clear();
@@ -117,6 +111,7 @@ function History() {
   historyKey = location.key;
   const type = useNavigationType();
   goTo = useNavigate();
+  routerHistory = useContext(UNSAFE_NavigationContext).navigator;
   const last = history.at(-1);
   if (
     !last ||
@@ -194,54 +189,7 @@ async function mount(
         <ToastProvider>
           <MemoryRouter initialEntries={[entry]}>
             <History />
-            <Routes>
-              <Route
-                element={
-                  <AppShell
-                    hostClient={sessionClient ?? client}
-
-                    {...options.shell}
-                  />
-                }
-              >
-                <Route index element={<HomeRoute />} />
-                <Route path="tasks/:threadId" element={<ThreadRoute />} />
-                <Route path="live" element={<LiveRedirect />} />
-                <Route path="automations" element={<AutomationsPage />} />
-                <Route path="automations/:triggerId" element={<AutomationDetailPage />} />
-                <Route
-                  path="computers/*"
-                  element={<SettingsRedirect from="/computers" to="/devices" />}
-                />
-                <Route element={<PageArea />}>
-                  <Route path="devices" element={<DevicesListPage />} />
-                  <Route path="devices/:deviceId" element={<DevicePage />} />
-                  <Route path="account" element={<AccountPage />} />
-                </Route>
-                <Route path="settings" element={<SettingsShell />}>
-                  <Route
-                    index
-                    element={<SettingsRedirect from="/settings" to="/settings/general" />}
-                  />
-                  <Route path="general" element={<SettingsSectionRoute section="general" />} />
-                  <Route
-                    path="ai-engines"
-                    element={<SettingsRedirect from="/settings/ai-engines" to="/settings/ai" />}
-                  />
-                  <Route path="ai" element={<SettingsSectionRoute section="ai" />} />
-                  <Route path="account" element={<SettingsSectionRoute section="account" />} />
-                  <Route
-                    path="external-agents/*"
-                    element={<SettingsSectionRoute section="external-agents" />}
-                  />
-                  <Route path="plugins/*" element={<SettingsSectionRoute section="plugins" />} />
-                  <Route
-                    path="devices/*"
-                    element={<SettingsRedirect from="/settings/devices" to="/devices" />}
-                  />
-                </Route>
-              </Route>
-            </Routes>
+            <AppRoutes hostClient={sessionClient ?? client} {...options.shell} />
           </MemoryRouter>
         </ToastProvider>
       </Wrapper>,
@@ -401,6 +349,31 @@ async function pressEnter(target: Element) {
   await settle();
 }
 
+/**
+ * A New tab tile whose name starts with `label`, from whichever shelf holds it:
+ * the shelf on show first, then each tab in turn, as a person would look.
+ */
+async function startTile(label: string): Promise<HTMLButtonElement> {
+  return until(`New tab never showed ${label}`, async () => {
+    const find = () =>
+      document.querySelector<HTMLButtonElement>(`.start-tile[aria-label^='${label}']`);
+    if (find()) return find()!;
+    for (const tab of document.querySelectorAll<HTMLButtonElement>(".start-library__tab")) {
+      await click(tab);
+      if (find()) return find()!;
+    }
+    throw new Error(`No ${label} tile`);
+  });
+}
+
+/** Shows one of New tab's shelves by its tab. */
+async function showShelf(name: "Recent" | "Apps" | "Computers" | "Phones") {
+  const tab = [...document.querySelectorAll<HTMLButtonElement>(".start-library__tab")].find(
+    (candidate) => candidate.textContent === name,
+  );
+  if (tab) await click(tab);
+}
+
 function firstTaskId() {
   const row = document.querySelector<HTMLElement>(".side-task[data-thread-id]");
   if (!row?.dataset.threadId) throw new Error("Missing task row");
@@ -432,8 +405,23 @@ export {
   write,
   typeInto,
   pressEnter,
+  startTile,
+  showShelf,
   firstTaskId,
 };
+
+/**
+ * An address pushed the way the desktop's menu bar opens a task, `history.pushState(null, …)`:
+ * without the router's state, the router names that entry "default", as it names a window's
+ * first entry.
+ */
+export async function pushWithoutRouterState(pathname: string): Promise<void> {
+  const entry: Location = { pathname, search: "", hash: "", state: null, key: "default" };
+  if (!routerHistory) throw new Error("Nothing is mounted");
+  const target = routerHistory;
+  await act(async () => target.push(entry, null));
+  await settle();
+}
 
 /** The outbox records this page has saved, as stored: a reload reads exactly these. */
 export function storedMessageRecords(): readonly string[] {

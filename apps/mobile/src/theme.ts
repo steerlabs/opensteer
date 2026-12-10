@@ -134,7 +134,7 @@ export const type = {
     lineHeight: 36,
     letterSpacing: -0.4,
   },
-  /** A short stage: a small phone, a long Needs-you card, or a large text size. */
+  /** A short stage: a small phone, a long question card, or a large text size. */
   heroCompact: {
     fontFamily: displayFace,
     fontWeight: "500",
@@ -152,6 +152,11 @@ export const type = {
   },
   displayLarge: { fontWeight: "700", fontSize: 28, lineHeight: 34 },
   displaySmall: { fontWeight: "600", fontSize: 22, lineHeight: 28 },
+  /**
+   * A place to go in the drawer: as large as a small display title, at a calm weight, on one
+   * line. It is a label and not a heading, so its caller caps how far it grows.
+   */
+  place: { fontWeight: "500", fontSize: 23, lineHeight: 28, letterSpacing: -0.2 },
   title: { fontWeight: "600", fontSize: 17, lineHeight: 23 },
   body: { fontWeight: "400", fontSize: 17, lineHeight: 24 },
   bodyMedium: { fontWeight: "500", fontSize: 17, lineHeight: 24 },

@@ -227,12 +227,12 @@ describe("menu bar state from this Mac alone", () => {
     void reading;
   });
 
-  it("adds Needs you across the Homes that answer, and says nothing for one that does not", async () => {
+  it("adds the questions waiting across the Homes that answer, and says nothing for one that does not", async () => {
     const both = fakeHost({ needsYou: { dep_home: 2, dep_office: 1 } });
     const menu = service(both.hostFor, { devices: [office()] });
     await menu.refresh();
     expect((await menu.status()).needsYou).toEqual({
-      line: "3 need you",
+      line: "3 waiting for your answer",
       deploymentId: "dep_home",
       partial: false,
     });
@@ -241,7 +241,7 @@ describe("menu bar state from this Mac alone", () => {
     await quiet.refresh();
     const status = await quiet.status();
     expect(status.needsYou).toEqual({
-      line: "Couldn’t check Office for what needs you",
+      line: "Couldn’t check Office for questions waiting",
       deploymentId: "dep_office",
       partial: true,
     });
@@ -255,7 +255,7 @@ describe("menu bar state from this Mac alone", () => {
     void menu.refresh();
     await vi.waitFor(async () =>
       expect((await menu.status()).needsYou).toEqual({
-        line: "At least 2 need you",
+        line: "At least 2 waiting for your answer",
         deploymentId: "dep_home",
         partial: true,
       }),
@@ -279,7 +279,7 @@ describe("menu bar state from this Mac alone", () => {
     menu.noteNeedsYou("dep_home", 3);
     reply.resolve({ ok: true, data: { needsYou: 1, unread: false } });
     await refresh;
-    expect((await menu.status()).needsYou?.line).toBe("3 need you");
+    expect((await menu.status()).needsYou?.line).toBe("3 waiting for your answer");
   });
 
   it("forgets a Home's count once this Mac no longer works for it", async () => {
@@ -287,7 +287,7 @@ describe("menu bar state from this Mac alone", () => {
     const menu = service(fakeHost().hostFor, { hosted: null, devices });
     await menu.refresh();
     menu.noteNeedsYou("dep_office", 2);
-    expect((await menu.status()).needsYou?.line).toBe("2 need you");
+    expect((await menu.status()).needsYou?.line).toBe("2 waiting for your answer");
     devices.pop();
     await menu.refresh();
     expect((await menu.status()).needsYou).toBeNull();
@@ -322,7 +322,7 @@ describe("menu bar state from this Mac alone", () => {
     menu.noteNeedsYou("dep_home", 1);
     menu.noteNeedsYou("dep_home", 1);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect((await menu.status()).needsYou?.line).toBe("1 needs you");
+    expect((await menu.status()).needsYou?.line).toBe("1 waiting for your answer");
     expect((await menu.status()).icon.attention).toBe(true);
   });
 });

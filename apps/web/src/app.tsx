@@ -1,6 +1,7 @@
 import { lazy, Suspense } from "react";
 import { useEffect, useRef, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { BrowserRouter } from "react-router";
+import { AppRoutes } from "./app-routes.js";
 import {
   HostAccessOnboarding,
   PasswordRecovery,
@@ -8,22 +9,6 @@ import {
 } from "./components/onboarding.js";
 import { ErrorNotice, OnboardingCard } from "./components/onboarding-card.js";
 import { BrandMark } from "./components/brand.js";
-import { AppShell } from "./components/app-shell.js";
-import { HomeRoute } from "./components/home/home-route.js";
-import { VoiceRoute } from "./components/voice-route.js";
-import { LiveRedirect } from "./components/workspace/live-redirect.js";
-import { ThreadRoute } from "./components/thread-view.js";
-import { AutomationDetailPage } from "./components/automations/automation-detail.js";
-import { AutomationEditorPage } from "./components/automations/automation-editor.js";
-import { AutomationsPage } from "./components/automations/automations-page.js";
-import { AppsPage } from "./components/apps/apps-page.js";
-import {
-  SettingsShell,
-  SettingsSectionRoute,
-  SettingsNotFound,
-} from "./components/settings/settings-shell.js";
-import { SettingsRedirect } from "./components/settings/settings-redirect.js";
-import { settingsRedirects } from "@opensteer/client/settings";
 import type {
   DeploymentAccessSnapshot,
   DesktopDeploymentSummary,
@@ -45,7 +30,6 @@ import { startHostOidcSignIn } from "./account/host-oidc.js";
 export { startHostOidcSignIn } from "./account/host-oidc.js";
 import { SetupOpening } from "./components/first-run/setup-opening.js";
 import { setupPath } from "./components/workspace/navigation.js";
-import { SetupPage } from "./components/first-run/setup-page.js";
 import { ToastProvider } from "./components/toast.js";
 import { outcomeWords, runAction } from "./components/use-action.js";
 import { sessionEndedHere, shouldAutoStartOidc } from "./account/auto-oidc.js";
@@ -60,12 +44,6 @@ import {
   subscribePluginSignInReturns,
 } from "./integrations/plugin-sign-in-surface.js";
 import { UnreachableHomeLine } from "./components/asleep-moment.js";
-import { DeviceDataToolsPage } from "./components/devices/device-data-tools.js";
-import { DevicePage } from "./components/devices/device-page.js";
-import { OtherDevicePage } from "./components/devices/other-device-page.js";
-import { DevicesListPage } from "./components/devices/devices-list-page.js";
-import { AccountPage } from "./components/account/account-page.js";
-import { PageArea } from "./components/page-area.js";
 
 const McpAuthorization = lazy(() =>
   import("./components/mcp-authorization.js").then((module) => ({
@@ -507,93 +485,14 @@ export function App({
   return (
     <ToastProvider>
       <BrowserRouter>
-        <Routes>
-          <Route
-            element={
-              <AppShell
-                deploymentAccess={deploymentAccess}
-                desktopBridge={desktopBridge}
-                desktopDeployment={desktopDeployment}
-                hostClient={hostClient}
-                onNotificationTargetOpened={onNotificationTargetOpened}
-                notificationTarget={notificationTarget}
-              />
-            }
-          >
-            <Route index element={<HomeRoute />} />
-            <Route path="tasks/:threadId" element={<ThreadRoute />} />
-            <Route path="voice" element={<VoiceRoute />} />
-            <Route path="live" element={<LiveRedirect />} />
-            <Route path="get-started" element={<SetupPage />} />
-            <Route
-              path="channels"
-              element={<SettingsRedirect from="/channels" to="/settings/messaging" />}
-            />
-            <Route
-              path="computers/*"
-              element={<SettingsRedirect from="/computers" to="/devices" />}
-            />
-            <Route
-              path="triggers"
-              element={<SettingsRedirect from="/triggers" to="/automations" />}
-            />
-            <Route path="automations" element={<AutomationsPage />} />
-            <Route path="apps" element={<AppsPage />} />
-            <Route element={<PageArea />}>
-              <Route path="devices" element={<DevicesListPage />} />
-              <Route path="devices/:deviceId" element={<DevicePage />} />
-              <Route
-                path="devices/:deviceId/tools/:connectionId"
-                element={<DeviceDataToolsPage />}
-              />
-              <Route path="devices/other/:pluginId" element={<OtherDevicePage />} />
-              <Route path="account" element={<AccountPage />} />
-            </Route>
-            <Route path="automations/:triggerId" element={<AutomationDetailPage />} />
-            <Route path="automations/:triggerId/edit" element={<AutomationEditorPage />} />
-            <Route path="settings" element={<SettingsShell />}>
-              <Route index element={<SettingsRedirect from="/settings" to="/settings/general" />} />
-              {(
-                [
-                  "setup",
-                  "general",
-                  "account",
-                  "messaging",
-                  "external-agents",
-                  "ai",
-                  "plugins",
-                  "sign-ins",
-                ] as const
-              ).map((section) => (
-                <Route
-                  key={section}
-                  path={`${section}/*`}
-                  element={<SettingsSectionRoute section={section} />}
-                />
-              ))}
-              <Route path="sign-ins/chrome/*" element={<SettingsSectionRoute section="chrome" />} />
-              <Route
-                path="sign-ins/browsers/*"
-                element={<SettingsSectionRoute section="browser-profiles" />}
-              />
-              <Route
-                path="sign-ins/passwords/*"
-                element={<SettingsSectionRoute section="passwords" />}
-              />
-              {settingsRedirects
-                .filter(([from]) => from.startsWith("/settings/"))
-                .map(([from, to]) => (
-                  <Route
-                    key={from}
-                    path={`${from.slice(10)}/*`}
-                    element={<SettingsRedirect from={from} to={to} />}
-                  />
-                ))}
-              <Route path="*" element={<SettingsNotFound />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
+        <AppRoutes
+          deploymentAccess={deploymentAccess}
+          desktopBridge={desktopBridge}
+          desktopDeployment={desktopDeployment}
+          hostClient={hostClient}
+          onNotificationTargetOpened={onNotificationTargetOpened}
+          notificationTarget={notificationTarget}
+        />
       </BrowserRouter>
     </ToastProvider>
   );

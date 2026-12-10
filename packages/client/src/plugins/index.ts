@@ -713,7 +713,7 @@ export function pluginInstalledGroups(plugins: readonly PluginSummaryView[]) {
   const attention = plugins.filter((plugin) => plugin.status !== "ready");
   const ready = plugins.filter((plugin) => plugin.status === "ready");
   return [
-    { id: "attention", title: "Needs you", plugins: attention },
+    { id: "attention", title: "Needs attention", plugins: attention },
     { id: "installed", title: "Installed", plugins: ready },
   ].filter((group) => group.plugins.length > 0);
 }

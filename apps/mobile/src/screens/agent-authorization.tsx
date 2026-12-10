@@ -53,7 +53,7 @@ type Props = StaticScreenProps<{ readonly deploymentId: string; readonly request
 
 /**
  * An agent asking to use Opensteer, opened from the link its sign-in page hands this
- * phone, from the code a computer shows for it, or from Connected agents' waiting sign-ins.
+ * phone, from the code a computer shows for it, or from External agents' waiting sign-ins.
  * This app never started the sign-in, so the person types the code its starting page shows;
  * that page then finishes the sign-in by itself, and this one never opens its completion.
  */

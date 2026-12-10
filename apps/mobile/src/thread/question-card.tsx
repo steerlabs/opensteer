@@ -109,7 +109,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
 
   useEffect(() => {
     void AccessibilityInfo.announceForAccessibility(
-      `Opensteer needs your input. ${props.title ?? requestTitleText(presentation)}`,
+      `Waiting for your answer. ${props.title ?? requestTitleText(presentation)}`,
     );
   }, [request.id, presentation, props.title]);
 

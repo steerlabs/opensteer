@@ -4,29 +4,12 @@ import { sideMemory } from "./side-memory.js";
 import { presentedFrom } from "./navigation-presentations.js";
 
 /**
- * Home stays mounted beneath one active side's route chain. Its first screen
- * owns the sidebar edge swipe and leads its bar with the Menu; drill-ins keep
- * the native Back and its swipe, and nothing else leads their bar.
+ * A Home's stack has two roots, the two places the tab dock switches between: Tasks (`Home`,
+ * always mounted at the bottom with its draft) and Tabs, standing over it. A root leads its bar
+ * with the Menu and owns the sidebar's edge swipe. Everything else — a task's thread, a tab
+ * opened alone, Done, Search, the Home's own page — is a drill-in over one of them, with the
+ * native Back and its swipe, and nothing else leads its bar.
  */
-
-/**
- * Screens that may be top-level: what the sidebar opens. Anything else on
- * Home, such as phone setup, or Apps and Automations pushed from the Home's
- * own page, is a drill-in.
- */
-const topLevelRoutes: ReadonlySet<string> = new Set([
-  "Deployment",
-  "DoneTasks",
-  "Home",
-  "NeedsYou",
-  "Tabs",
-  "TaskSearch",
-  "Thread",
-  "WorkspaceBrowser",
-]);
-
-/** Screens whose content takes horizontal drags from the edge, such as a streamed page. */
-const edgeOwners: ReadonlySet<string> = new Set(["WorkspaceBrowser"]);
 
 interface StackRoute {
   readonly key: string;
@@ -40,22 +23,20 @@ export interface StackView {
   readonly routes: readonly StackRoute[];
 }
 
-/** A screen the sidebar can make top-level. */
+/** A screen the sidebar, a link or the dock opens over the mounted Home. */
 export interface TopLevelTarget {
   readonly name: string;
   readonly params: object;
 }
 
-/** Where the top-level screen is, or null outside a Deployment's stack. */
+/** Where the root in charge is: Home, or Tabs over it; null outside a Deployment's stack. */
 export function topLevelIndex(state: StackView): 0 | 1 | null {
   if (state.routes[0]?.name !== "Home") return null;
   const above = state.routes[1];
-  return above !== undefined && presentedFrom(state) !== 1 && topLevelRoutes.has(above.name)
-    ? 1
-    : 0;
+  return above !== undefined && presentedFrom(state) !== 1 && above.name === "Tabs" ? 1 : 0;
 }
 
-/** The top-level screen's route, or undefined outside a Deployment's stack. */
+/** The root in charge's route, or undefined outside a Deployment's stack. */
 export function topLevelRoute<T extends StackRoute>(state: {
   readonly index: number;
   readonly routes: readonly T[];
@@ -68,15 +49,15 @@ export function isTopLevel(state: StackView, key: string): boolean {
   return topLevelRoute(state)?.key === key;
 }
 
-/** Whether the screen in front, sheets aside, is top-level and its edge swipe may open the sidebar. */
+/** Whether the screen in front, sheets aside, is a root, whose edge swipe may open the sidebar. */
 export function sidebarSwipes(focused: StackRoute | undefined, state: StackView): boolean {
-  return focused !== undefined && isTopLevel(state, focused.key) && !edgeOwners.has(focused.name);
+  return focused !== undefined && isTopLevel(state, focused.key);
 }
 
 /**
- * A top-level screen's own transition and gestures. It fades rather than
- * slides, being beside the last one rather than deeper; there is nothing to
- * swipe back to; and iOS's default fade is twice as long as a switch should be.
+ * A root's own transition and gestures. Moving between the two fades rather than slides, being
+ * beside the other rather than deeper; there is nothing to swipe back to; and iOS's default fade
+ * is twice as long as a switch should be.
  */
 export const topLevelScreenOptions: NativeStackNavigationOptions = {
   animation: "fade",
@@ -85,7 +66,7 @@ export const topLevelScreenOptions: NativeStackNavigationOptions = {
   headerBackVisible: false,
 };
 
-/** An explicit sidebar/link destination. */
+/** An explicit destination from the sidebar, the dock or a link. */
 export function openTopLevel(state: StackView, target: TopLevelTarget): NavigationAction | null {
   return sideMemory.enter(state, target);
 }

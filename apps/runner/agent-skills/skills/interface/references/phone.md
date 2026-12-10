@@ -30,8 +30,9 @@ counts as absent; a required one absent leaves its element out.
   hold draws as a plain row (`title`, or "Open task") opening it.
 - `Tabs`, `NeedsYou`, `Tasks` (`exclude`: thread ids), `Done`: the phone's own blocks, the
   standard sidebar in that order; any order works, and a tree shows only those it names. `Tabs`
-  always draws; `Tasks` its head and open tasks (or an empty line); `NeedsYou` and `Done` nothing
-  while empty.
+  always draws, as the phone's places (Tasks, Tabs, External agents); `Tasks` its Recent head and
+  open tasks, an asking one first (or an empty line); `Done` nothing while empty; `NeedsYou` draws
+  nothing on the phone, where an asking task leads `Tasks` instead.
 
 A thread id is `thr_` and a UUID, as `opensteer_task_*` tools return it; a placeholder is left out.
 
@@ -70,7 +71,7 @@ same names in `input`; `name`s are identifiers (letters, digits, `_`, `-`), uniq
 `completed` reads the tree again; `refused` and `failed` say why; `unknown` says it may have
 happened and reads again. The person's tap is the call's approval, so `approval: always()` does
 not ask again; `pending` (the tool still waits on the person, such as for an account) shows
-nothing: Needs you carries it.
+nothing: the ask reaches the person on its own.
 
 A tree reaches only its own plugin (a screen can combine plugins), within 128 KiB and 500
 elements.

@@ -711,11 +711,13 @@ try {
     await settle(page);
     const before = await layout(page);
     await page.locator(".side-done .side-done__main").click();
-    await page.locator("#sidebar-tasks", { hasText: "Done" }).waitFor();
+    await page.getByRole("list", { name: "Done", exact: true }).waitFor();
     await settle(page);
     const done = await layout(page);
-    await page.getByRole("button", { name: "Back to Tasks" }).click();
-    await page.locator("#sidebar-tasks", { hasText: "Tasks" }).waitFor();
+    await page.getByRole("button", { name: /^Show tasks:/u }).click();
+    // The choice's name carries how many Active holds: "Active 9".
+    await page.getByRole("menuitemradio", { name: /^Active(?: \d+)?$/u }).click();
+    await page.getByRole("list", { name: "Tasks", exact: true }).waitFor();
     await settle(page);
     const back = await layout(page);
     tabsStill(before, done, "Done");
@@ -1255,13 +1257,17 @@ try {
         "opening the start page moved New tab or added a row",
       );
       // The start page's phone opens a tab under New tab, the start page going with it.
-      const opened = await footGlide(fitted.page, () =>
-        fitted.page
-          .locator("main")
-          .getByRole("button", { name: /Pixel 7/u })
-          .first()
-          .click(),
-      );
+      // Phones are a tab of New tab's library, beside Recent, Apps and Computers.
+      const main = fitted.page.locator("main");
+      const phones = main.getByRole("tab", { name: "Phones", exact: true });
+      if ((await phones.count()) > 0) await phones.click();
+      const phone = main
+        .getByRole("tabpanel")
+        .or(main.getByRole("region", { name: "Phones", exact: true }))
+        .getByRole("button", { name: /^Pixel 7\b/u })
+        .first();
+      await phone.waitFor();
+      const opened = await footGlide(fitted.page, () => phone.click());
       expectThat(
         { rows: [rowsBefore, await rows.count()] },
         (await rows.count()) === rowsBefore + 1,

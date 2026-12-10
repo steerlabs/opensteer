@@ -31,12 +31,13 @@ import {
 } from "@opensteer/client/react";
 import type { ChatGrantShape, ThreadAccessMode } from "@opensteer/core";
 import { computerIcon } from "../computers/device-art.js";
+import { devicesRoute } from "../devices/device-routes.js";
 import { Icon, type IconName } from "../icon.js";
 import { IntegrationIcon } from "../integration-icon.js";
 import { ProfileAvatar } from "../workspace/identity.js";
 import { SentenceText } from "../../ui/address-text.js";
 
-const devicesPath = "/devices";
+const devicesPath = devicesRoute;
 /** A device lists its apps whole up to this many; past it, a search and Show all. */
 const appsShownAtOnce = 8;
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;

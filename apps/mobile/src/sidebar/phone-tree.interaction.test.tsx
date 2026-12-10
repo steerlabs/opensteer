@@ -49,6 +49,7 @@ vi.mock("react-native", () => ({
     sendAccessibilityEvent: () => {},
   },
   ActivityIndicator: () => <i data-spinner />,
+  I18nManager: { isRTL: false },
   Linking: { openURL: harness.openURL },
   Platform: {
     get OS() {
@@ -57,6 +58,7 @@ vi.mock("react-native", () => ({
     select: () => ({}),
   },
   Pressable: (props: {
+    accessible?: boolean;
     accessibilityActions?: readonly { name: string; label: string }[];
     accessibilityLabel?: string;
     accessibilityRole?: string;
@@ -67,32 +69,46 @@ vi.mock("react-native", () => ({
     onLongPress?: () => void;
     onPress?: () => void;
     style?: unknown;
-  }) => (
-    <>
-      <button
-        aria-busy={props.accessibilityState?.busy}
-        aria-label={props.accessibilityLabel}
-        data-role={props.accessibilityRole}
-        data-style={flat(
-          typeof props.style === "function" ? props.style({ pressed: false }) : props.style,
-        )}
-        disabled={props.disabled}
-        onClick={props.onPress}
-        onContextMenu={props.onLongPress}
+  }) =>
+    // The drawer's ground: a control inside it takes its own press, and anything else is the
+    // ground's.
+    props.accessible === false ? (
+      <div
+        onClick={(event) => {
+          if (props.disabled !== true && (event.target as Element).closest("button") === null)
+            props.onPress?.();
+        }}
       >
         {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
-      </button>
-      {props.accessibilityActions?.map((action) => (
+      </div>
+    ) : (
+      <>
         <button
-          key={action.name}
-          aria-label={`Action ${action.label}`}
-          onClick={() =>
-            props.onAccessibilityAction?.({ nativeEvent: { actionName: action.name } })
-          }
-        />
-      ))}
-    </>
-  ),
+          aria-busy={props.accessibilityState?.busy}
+          aria-label={props.accessibilityLabel}
+          data-role={props.accessibilityRole}
+          data-style={flat(
+            typeof props.style === "function" ? props.style({ pressed: false }) : props.style,
+          )}
+          disabled={props.disabled}
+          onClick={props.onPress}
+          onContextMenu={props.onLongPress}
+        >
+          {typeof props.children === "function"
+            ? props.children({ pressed: false })
+            : props.children}
+        </button>
+        {props.accessibilityActions?.map((action) => (
+          <button
+            key={action.name}
+            aria-label={`Action ${action.label}`}
+            onClick={() =>
+              props.onAccessibilityAction?.({ nativeEvent: { actionName: action.name } })
+            }
+          />
+        ))}
+      </>
+    ),
   RefreshControl: (props: { onRefresh: () => void }) => (
     <button aria-label="Pull to refresh" onClick={props.onRefresh} />
   ),
@@ -151,6 +167,18 @@ vi.mock("@expo/ui/community/menu", () => ({
 }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  Extrapolation: { CLAMP: "clamp" },
+  interpolate: () => 1,
+  useAnimatedStyle: () => ({}),
+  useSharedValue: (value: unknown) => ({ value }),
+}));
+vi.mock("../ui/glass.js", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../ui/edge-fade.js", () => ({ EdgeFade: () => null }));
+vi.mock("../ui/native-layout.js", () => ({
+  deriveComposerBottomInset: () => 0,
+  useDuoBottomBarInset: () => null,
 }));
 vi.mock("../ui/motion.js", () => ({ move: undefined }));
 vi.mock("../ui/primitives.js", () => ({
@@ -197,7 +225,7 @@ vi.mock("../ui/sheet.js", () => ({
   }) =>
     props.open ? (
       <div aria-label={props.title} role="dialog">
-        <button onClick={props.onClose}>Close</button>
+        <button aria-label="Close sheet" onClick={props.onClose} />
         {props.children}
         {props.footer}
       </div>
@@ -218,14 +246,13 @@ vi.mock("../ui/pane.js", () => ({
 }));
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
-vi.mock("./needs-you-strip.js", () => ({ NeedsYouStrip: () => <p>Needs you strip</p> }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({ PersonAvatar: () => null }));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => null }));
 vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
 vi.mock("../threads/task-row.js", () => ({
   setTaskDone: () => undefined,
-  taskTextInset: 44,
+  plainTaskTextInset: 24,
   // The drawer's own live row: its title, its press, and the items its menu holds.
   TaskRowView: (props: {
     menu?: readonly { title: string; onPress: () => void }[];
@@ -362,7 +389,6 @@ async function panel(host: HostClient, visible = true) {
     onDeployment: vi.fn(),
     onHome: vi.fn(),
     onOpenDone: vi.fn(),
-    onOpenNeedsYou: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
@@ -431,7 +457,7 @@ async function standardDrawn(container: HTMLElement, host: MockHostClient) {
     ),
   );
   expect(has(container, /^Tabs\b/u)).toBe(true);
-  expect(container.textContent).toContain("Tasks");
+  expect(container.textContent).toContain("Recent");
 }
 
 const [firstOpen, secondOpen] = (() => {
@@ -442,7 +468,7 @@ const [firstOpen, secondOpen] = (() => {
 })();
 
 describe("the sidebar drawn from a phone interface's tree", () => {
-  it("draws the sample interface: its section above the phone's own Tabs, Needs you, Tasks and Done", async () => {
+  it("draws the sample interface: its section above the phone's own places, Recent and Done", async () => {
     const host = await home();
     const { container } = await panel(host);
     await vi.waitFor(() => control(container, /^Launch checklist,/u));
@@ -450,8 +476,10 @@ describe("the sidebar drawn from a phone interface's tree", () => {
       "Launch checklist, needs you, Slack · #launch, 3, 4m",
     );
     const text = container.textContent ?? "";
-    expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Tasks"));
-    expect(text).toContain("Needs you strip");
+    expect(text.indexOf("Tasks")).toBeLessThan(text.indexOf("Threads from elsewhere"));
+    expect(text.indexOf("Threads from elsewhere")).toBeLessThan(text.indexOf("Recent"));
+    // Nothing asks from a strip of its own: an asking task leads Recent instead.
+    expect(text).not.toContain("Needs you");
     expect(text).toContain("3 from Slack, Email and Notes");
     await standardDrawn(container, host);
     expect(has(container, "Start a thread")).toBe(true);
@@ -533,9 +561,9 @@ describe("the sidebar drawn from a phone interface's tree", () => {
     expect(control(container, "Done row, done, 9").textContent).toContain("9");
     expect(control(container, "Open the link").dataset["role"]).toBe("button");
     expect(has(container, /^Tabs\b/u)).toBe(true);
-    // Only what the tree names: no Tasks, no Done.
+    // Only what the tree names: the places, with Tabs among them, but no Recent and no Done.
     expect(taskIds(container)).toEqual([]);
-    expect(container.textContent).not.toContain("Tasks");
+    expect(container.textContent).not.toContain("Recent");
   });
 
   it("leaves out exactly the tasks its Tasks excludes", async () => {
@@ -759,7 +787,7 @@ describe("a tree's actions", () => {
     expect(served.calls.some((entry) => entry.tool === "addNote")).toBe(false);
 
     act(() => control(container, "New note").click());
-    act(() => control(container, "Close").click());
+    act(() => control(container, "Close sheet").click());
     expect(sheet()).toBeNull();
 
     act(() => control(container, "New note").click());

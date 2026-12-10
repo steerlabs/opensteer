@@ -34,7 +34,7 @@ const computers = [
 ];
 
 describe("computerOptions", () => {
-  it("names each computer with its detail and dims those that cannot take a task", () => {
+  it("names each computer on one line, Offline only when it is, and dims those that cannot take a task", () => {
     const options = computerOptions({
       computers,
       disabledReason: null,
@@ -43,14 +43,10 @@ describe("computerOptions", () => {
     });
     expect(options.map(({ disabled, label, selected }) => ({ disabled, label, selected }))).toEqual(
       [
-        { disabled: false, label: "Mac mini · Home · Online", selected: true },
-        { disabled: false, label: "Cloud GPU · Temporary · Online", selected: false },
-        { disabled: true, label: "Build box · Temporary · Offline", selected: false },
-        {
-          disabled: true,
-          label: "Studio Mac · Stopped on Studio Mac · since 9:45 AM",
-          selected: false,
-        },
+        { disabled: false, label: "Mac mini", selected: true },
+        { disabled: false, label: "Cloud GPU", selected: false },
+        { disabled: true, label: "Build box · Offline", selected: false },
+        { disabled: true, label: "Studio Mac", selected: false },
       ],
     );
   });
@@ -69,5 +65,15 @@ describe("computerOptions", () => {
     expect(onSelect).not.toHaveBeenCalled();
     options.find(({ id }) => id === "env-temp-on")!.onPress();
     expect(onSelect).toHaveBeenCalledWith("env-temp-on");
+  });
+
+  it("holds every other computer while another start holds the choice", () => {
+    const options = computerOptions({
+      computers,
+      disabledReason: "Wait for the current change to finish.",
+      onSelect: () => undefined,
+      selectedEnvironmentId: "env-home",
+    });
+    expect(options.map(({ disabled }) => disabled)).toEqual([false, true, true, true]);
   });
 });

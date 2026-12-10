@@ -6,13 +6,21 @@ import { MockHostClient } from "@opensteer/client/mock";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
+ * - the places to go (Tasks, Tabs, External agents) lose their order, open the
+ *   wrong place, or the one in front is not marked;
  * - Tabs comes back as a list of tabs, or the places that moved to the Home's
  *   page (Automations, Apps) come back as rows of their own;
  * - the Tabs row counts what is not open, says agents are working where none
  *   acts, or is not marked while Tabs or a tab alone is in front;
- * - the Home's row at the foot opens Settings instead of the Home's own page,
- *   or is not marked while that page is in front;
- * - the Needs-you pill says it opens a task while it opens the list.
+ * - External agents says something while nothing works or asks, or says nothing
+ *   while one asks or a sign-in waits;
+ * - a "Needs you" strip or count comes back;
+ * - the person at the foot, Settings or Search open the wrong place, the
+ *   person's name or a status word is drawn, or a screen reader meets them out
+ *   of order;
+ * - with no panel edge to tap beside it, the drawer cannot be closed: Close, or
+ *   a tap on its empty ground, does nothing, or that tap takes a row's press;
+ *   docked, the ground closes anything at all.
  */
 
 const harness = vi.hoisted(() => ({
@@ -43,40 +51,81 @@ const harness = vi.hoisted(() => ({
     status: string;
   }[],
   host: null as unknown,
+  /** What each connected agent's open session is doing. */
+  agents: [] as { state: "working" | "needs-you" | "active" | "quiet" }[],
+  /** Sign-ins waiting for the reader's answer. */
+  signIns: [] as unknown[],
 }));
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { sendAccessibilityEvent: () => undefined },
   ActivityIndicator: () => <span>Loading</span>,
+  I18nManager: { isRTL: false },
   Platform: { OS: "ios", select: () => ({}) },
   Pressable: (props: {
+    accessible?: boolean;
     accessibilityHint?: string;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean };
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    disabled?: boolean;
     onPress?: () => void;
-  }) => (
-    <button
-      aria-label={props.accessibilityLabel}
-      aria-selected={props.accessibilityState?.selected}
-      data-hint={props.accessibilityHint}
-      onClick={props.onPress}
-    >
-      {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
-    </button>
-  ),
+  }) => {
+    const children =
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children;
+    // A press that is not a control's own, as the drawer's ground: as React Native's responder
+    // does, a control inside it takes its own press, and anything else is the ground's.
+    if (props.accessible === false)
+      return (
+        <div
+          data-ground
+          onClick={(event) => {
+            if (props.disabled !== true && (event.target as Element).closest("button") === null)
+              props.onPress?.();
+          }}
+        >
+          {children}
+        </div>
+      );
+    return (
+      <button
+        aria-label={props.accessibilityLabel}
+        aria-selected={props.accessibilityState?.selected}
+        data-hint={props.accessibilityHint}
+        onClick={props.onPress}
+      >
+        {children}
+      </button>
+    );
+  },
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  Text: (props: { accessibilityRole?: string; children?: ReactNode }) => (
+    <span role={props.accessibilityRole === "header" ? "heading" : undefined}>
+      {props.children}
+    </span>
+  ),
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("../ui/glass.js", () => ({
+  GlassSurface: ({ children }: { children?: ReactNode }) => <div data-glass>{children}</div>,
+}));
+vi.mock("../ui/edge-fade.js", () => ({ EdgeFade: () => null }));
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  Extrapolation: { CLAMP: "clamp" },
+  interpolate: () => 1,
+  useAnimatedStyle: () => ({}),
+  useSharedValue: (value: unknown) => ({ value }),
+}));
+vi.mock("../ui/native-layout.js", () => ({
+  deriveComposerBottomInset: () => 0,
+  useDuoBottomBarInset: () => null,
 }));
 vi.mock("../ui/motion.js", () => ({ move: undefined }));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  StatusDot: () => null,
+  StatusDot: (props: { tone: string }) => <span data-status-dot={props.tone} />,
 }));
 vi.mock("../ui/symbol.js", () => ({
   Symbol: (props: { name: string }) => <i data-symbol={props.name} />,
@@ -105,9 +154,22 @@ vi.mock("../ui/agent-orb.js", () => ({
 }));
 vi.mock("../layout.js", () => ({ sidebarBottom: () => 0, sidebarTop: () => 0 }));
 vi.mock("../threads/task-row.js", () => ({
+  plainTaskTextInset: 20,
   setTaskDone: () => undefined,
-  taskTextInset: 44,
-  TaskRowView: (props: { row: { title: string } }) => <span data-task>{props.row.title}</span>,
+  TaskRowView: (props: {
+    onOpen: (threadId: string) => void;
+    plain?: boolean;
+    row: { threadId: string; title: string };
+  }) => (
+    <button
+      aria-label={props.row.title}
+      data-plain={props.plain === true}
+      data-task
+      onClick={() => props.onOpen(props.row.threadId)}
+    >
+      {props.row.title}
+    </button>
+  ),
 }));
 vi.mock("../ui/mobile-client-context.js", () => {
   const quiet = { getSnapshot: () => null, subscribe: () => () => undefined };
@@ -135,6 +197,8 @@ vi.mock("../ui/mobile-client-context.js", () => {
 });
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
+  useActiveConnectedAgentSessions: () => ({ view: { agents: harness.agents } }),
+  useAgentSignIns: () => harness.signIns,
   useTabStrip: () => ({ ordered: harness.order }),
   useTabsSyncing: () => false,
 }));
@@ -157,6 +221,8 @@ afterEach(() => {
   document.body.replaceChildren();
   harness.order = [];
   harness.acting = new Set();
+  harness.agents = [];
+  harness.signIns = [];
 });
 
 function hostWaiting(needsYou: number, ownerName: string | null = "Tim Jang"): MockHostClient {
@@ -191,7 +257,6 @@ function actions(): Actions {
     onDeployment: vi.fn(),
     onHome: vi.fn(),
     onOpenDone: vi.fn(),
-    onOpenNeedsYou: vi.fn(),
     onAgents: vi.fn(),
     onOpenQuietlyMoved: vi.fn(),
     onOpenTask: vi.fn(),
@@ -205,12 +270,13 @@ function actions(): Actions {
 async function panel(
   options: {
     readonly deploymentId?: string | null;
-    readonly destination?: "Deployment" | "Tabs" | null;
+    readonly destination?: "Deployment" | "Tabs" | "Tasks" | null;
     readonly docked?: boolean;
     readonly needsYou?: number;
     readonly ownerName?: string | null;
     readonly status?: string;
     readonly visible?: boolean;
+    readonly width?: number;
   } = {},
 ) {
   harness.rows = [
@@ -245,7 +311,7 @@ async function panel(
           shelves={shelves}
           viewedThreadId={null}
           visible={visible}
-          width={340}
+          width={options.width ?? 340}
         />,
       ),
     );
@@ -273,18 +339,53 @@ it("keeps task rows mounted when the drawer opens and closes", async () => {
   expect(tasks().every((row, index) => row === held[index])).toBe(true);
 });
 
+function labelOf(button: Element): string {
+  return button.getAttribute("aria-label") ?? button.textContent ?? "";
+}
+
+describe("the places to go", () => {
+  it("are Tasks, Tabs and External agents, in that order, each opening its own place", async () => {
+    const { actions: chosen, container } = await panel();
+    const places = [...container.querySelectorAll("button")]
+      .map((button) => /^(Tasks|Tabs|External agents)\b/u.exec(labelOf(button))?.[1])
+      .filter((label) => label !== undefined);
+    expect(places).toEqual(["Tasks", "Tabs", "External agents"]);
+    act(() => control(container, /^Tasks$/u).click());
+    expect(chosen.onHome).toHaveBeenCalledOnce();
+    act(() => control(container, /^Tabs\b/u).click());
+    expect(chosen.onTabs).toHaveBeenCalledOnce();
+    act(() => control(container, /^External agents\b/u).click());
+    expect(chosen.onAgents).toHaveBeenCalledWith("dep_1");
+    expect(control(container, /^Tasks$/u).dataset["hint"]).toBe("Opens Tasks");
+  });
+
+  it("mark only the root in front, and carry no chevrons", async () => {
+    // External agents is a sheet over whichever root it was opened from, never the place in front.
+    for (const current of ["Tasks", "Tabs"] as const) {
+      const { container } = await panel({ destination: current });
+      for (const place of ["Tasks", "Tabs", "External agents"])
+        expect(
+          control(container, new RegExp(`^${place}\\b`, "u")).getAttribute("aria-selected"),
+        ).toBe(String(place === current));
+    }
+    const { container } = await panel();
+    expect(container.querySelector('[data-symbol="chevron.right"]')).toBeNull();
+  });
+
+  it("are not drawn while no Opensteer is selected", async () => {
+    const { container } = await panel({ deploymentId: null });
+    expect(container.textContent).not.toMatch(/Tasks|Tabs|agents|New task/u);
+  });
+});
+
 describe("the Tabs row", () => {
   it("counts the open tabs and opens Tabs, saying nothing of agents while none acts", async () => {
     harness.order = ["tab_a", "tab_b", "tab_c"];
-    const { actions: chosen, container } = await panel();
+    const { container } = await panel();
     const row = control(container, /^Tabs\b/u);
     expect(row.getAttribute("aria-label")).toBe("Tabs, 3 open");
     expect(row.dataset["hint"]).toBe("Opens Tabs");
     expect(row.textContent).toContain("3");
-    expect(row.textContent).not.toContain("working");
-    expect(row.querySelector('[data-symbol="chevron.right"]')).not.toBeNull();
-    act(() => row.click());
-    expect(chosen.onTabs).toHaveBeenCalledOnce();
   });
 
   it("says how many open tabs an agent is acting in right now", async () => {
@@ -292,15 +393,7 @@ describe("the Tabs row", () => {
     harness.acting = new Set(["tab_a", "tab_c", "tab_gone"]);
     const { container } = await panel();
     const row = control(container, /^Tabs\b/u);
-    expect(row.textContent).toContain("2 with agents working");
     expect(row.getAttribute("aria-label")).toBe("Tabs, 3 open, 2 with agents working");
-  });
-
-  it("is marked while Tabs is in front, and only then", async () => {
-    const shown = await panel({ destination: "Tabs" });
-    expect(control(shown.container, /^Tabs\b/u).getAttribute("aria-selected")).toBe("true");
-    const elsewhere = await panel({ destination: "Deployment" });
-    expect(control(elsewhere.container, /^Tabs\b/u).getAttribute("aria-selected")).toBe("false");
   });
 
   it("is the one way to tabs: no tab rows, and no Automations or Apps", async () => {
@@ -308,13 +401,17 @@ describe("the Tabs row", () => {
     const { container } = await panel();
     const words = container.textContent ?? "";
     for (const gone of ["All tabs", "Automations", "Apps"]) expect(words).not.toContain(gone);
-    expect(container.querySelectorAll('[data-symbol="rectangle.on.rectangle"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-symbol="square.on.square"]')).toHaveLength(1);
   });
 
   it("works the same docked beside the screens", async () => {
     harness.order = ["tab_a"];
     harness.acting = new Set(["tab_a"]);
-    const { actions: chosen, container } = await panel({ destination: "Tabs", docked: true });
+    const { actions: chosen, container } = await panel({
+      destination: "Tabs",
+      docked: true,
+      width: 260,
+    });
     const row = control(container, /^Tabs\b/u);
     expect(row.getAttribute("aria-label")).toBe("Tabs, 1 open, 1 with agents working");
     expect(row.getAttribute("aria-selected")).toBe("true");
@@ -323,17 +420,126 @@ describe("the Tabs row", () => {
   });
 });
 
-describe("the person row at the foot", () => {
-  it("shows the person's avatar and name (not the computer's) with no status word when all is well", async () => {
+describe("the External agents row", () => {
+  it("says nothing more while every external agent is quiet", async () => {
+    harness.agents = [{ state: "quiet" }, { state: "active" }];
+    const { container } = await panel();
+    const row = control(container, /^External agents\b/u);
+    expect(row.getAttribute("aria-label")).toBe("External agents");
+    expect(row.dataset["hint"]).toBe("Opens External agents");
+  });
+
+  it("says one works while any does", async () => {
+    harness.agents = [{ state: "quiet" }, { state: "working" }];
+    const { container } = await panel();
+    expect(control(container, /^External agents\b/u).getAttribute("aria-label")).toBe(
+      "External agents, working",
+    );
+  });
+
+  it("says one asks while one does or a sign-in waits, even while another works", async () => {
+    harness.agents = [{ state: "working" }, { state: "needs-you" }];
+    const asked = await panel();
+    expect(control(asked.container, /^External agents\b/u).getAttribute("aria-label")).toBe(
+      "External agents, asking you something",
+    );
+    harness.agents = [];
+    harness.signIns = [{ id: "sign_1" }];
+    const signIn = await panel();
+    expect(control(signIn.container, /^External agents\b/u).getAttribute("aria-label")).toBe(
+      "External agents, asking you something",
+    );
+  });
+});
+
+describe("the drawer's head and recent tasks", () => {
+  it("has a heading for a screen reader and no Needs you, however much waits", async () => {
+    const { container } = await panel({ needsYou: 3 });
+    expect(container.querySelector('[role="heading"]')?.textContent).toBe("Opensteer");
+    expect(container.textContent).not.toMatch(/need/iu);
+    for (const button of container.querySelectorAll("button"))
+      expect(labelOf(button)).not.toMatch(/need you/iu);
+  });
+
+  it("starts a new task from its one accent control", async () => {
+    const { actions: chosen, container } = await panel();
+    act(() => control(container, /^New task$/u).click());
+    expect(chosen.onHome).toHaveBeenCalledOnce();
+  });
+
+  it("lists the open tasks plainly under Recent", async () => {
+    const { container } = await panel();
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-task]")];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((row) => row.dataset["plain"] === "true")).toBe(true);
+    expect(container.textContent).toContain("Recent");
+  });
+
+  it("is read in order: the list, then its controls from the top: Close, New task, Search, the person", async () => {
+    const { container } = await panel();
+    const labels = [...container.querySelectorAll("button")].map(labelOf);
+    const at = (pattern: RegExp) => labels.findIndex((label) => pattern.test(label));
+    const firstTask = at(new RegExp(container.querySelector("[data-task]")!.textContent!, "u"));
+    const order = [
+      at(/^Tasks$/u),
+      at(/^Tabs\b/u),
+      at(/^External agents\b/u),
+      firstTask,
+      at(/^Close$/u),
+      at(/^New task$/u),
+      at(/^Search tasks$/u),
+      at(/^Tim Jang$/u),
+    ];
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+});
+
+describe("closing the drawer", () => {
+  it("closes from its Close", async () => {
+    const { actions: chosen, container } = await panel();
+    act(() => control(container, /^Close$/u).click());
+    expect(chosen.close).toHaveBeenCalledOnce();
+  });
+
+  it("closes from a tap on its empty ground, while a row's press still opens its task", async () => {
+    const { actions: chosen, container } = await panel();
+    const task = container.querySelector<HTMLElement>("[data-task]")!;
+    act(() => task.click());
+    expect(chosen.onOpenTask).toHaveBeenCalledWith("dep_1", expect.any(String), undefined);
+    act(() => control(container, /^Tabs\b/u).click());
+    expect(chosen.close).not.toHaveBeenCalled();
+    const recent = [...container.querySelectorAll("span")].find(
+      (span) => span.textContent === "Recent",
+    )!;
+    act(() => recent.click());
+    expect(chosen.close).toHaveBeenCalledOnce();
+  });
+
+  it("has nothing to close docked beside the screens", async () => {
+    const { actions: chosen, container } = await panel({ docked: true, width: 260 });
+    expect(container.querySelector('[aria-label="Close"]')).toBeNull();
+    const recent = [...container.querySelectorAll("span")].find(
+      (span) => span.textContent === "Recent",
+    )!;
+    act(() => recent.click());
+    expect(chosen.close).not.toHaveBeenCalled();
+  });
+});
+
+describe("the foot", () => {
+  it("shows the person as their face alone, opening Account", async () => {
     const { actions: chosen, container } = await panel({ destination: "Deployment" });
-    const row = control(container, /^Tim Jang$/u);
-    expect(row.getAttribute("aria-selected")).toBe("true");
-    expect(row.dataset["hint"]).toBe("Opens Account");
-    expect(row.querySelector('[data-avatar="TJ"]')).not.toBeNull();
-    expect(row.textContent).not.toContain("Studio Mac");
-    expect(row.textContent).not.toContain("Connected");
-    expect(row.querySelector('[data-symbol="chevron.right"]')).not.toBeNull();
-    act(() => row.click());
+    const person = control(container, /^Tim Jang$/u);
+    expect(person.getAttribute("aria-selected")).toBe("true");
+    expect(person.dataset["hint"]).toBe("Opens Account");
+    expect(person.querySelector('[data-avatar="TJ"]')).not.toBeNull();
+    expect(person.querySelector("[data-status-dot]")).toBeNull();
+    // No name, computer, status word or gear beside it.
+    for (const words of ["Tim Jang", "Studio Mac", "Connected"])
+      expect(container.textContent).not.toContain(words);
+    expect(container.querySelector('[data-symbol="gearshape"]')).toBeNull();
+    act(() => person.click());
     expect(chosen.onDeployment).toHaveBeenCalledOnce();
     expect(chosen.onSettings).not.toHaveBeenCalled();
 
@@ -341,52 +547,44 @@ describe("the person row at the foot", () => {
     expect(control(elsewhere.container, /^Tim Jang$/u).getAttribute("aria-selected")).toBe("false");
   });
 
-  it("shows a status word in the footer only when something is wrong", async () => {
-    const asleep = await panel({ status: "unavailable" });
-    const asleepRow = control(asleep.container, /^Tim Jang, Asleep$/u);
-    expect(asleepRow.textContent).toContain("Asleep");
-
-    const offline = await panel({ status: "offline" });
-    expect(control(offline.container, /^Tim Jang, Offline$/u).textContent).toContain("Offline");
-
-    const signInAgain = await panel({ status: "needs-sign-in" });
-    expect(control(signInAgain.container, /^Tim Jang, Sign in again$/u).textContent).toContain(
-      "Sign in again",
-    );
+  it("marks the face only when something is wrong, and says what in words", async () => {
+    for (const [status, words, tone] of [
+      ["unavailable", "Asleep", "muted"],
+      ["offline", "Offline", "muted"],
+      ["needs-sign-in", "Sign in again", "amber"],
+    ] as const) {
+      const { container } = await panel({ status });
+      const person = control(container, new RegExp(`^Tim Jang, ${words}$`, "u"));
+      expect(person.querySelector("[data-status-dot]")?.getAttribute("data-status-dot")).toBe(tone);
+      expect(container.textContent).not.toContain(words);
+    }
   });
 
-  it("opens Settings when no Opensteer is selected", async () => {
+  it("holds Search and the person in one glass capsule, beside New task in the accent", async () => {
+    const { actions: chosen, container } = await panel();
+    const capsule = [...container.querySelectorAll("[data-glass]")].find(
+      (glass) => glass.querySelector('[aria-label="Search tasks"]') !== null,
+    )!;
+    expect([...capsule.querySelectorAll("button")].map(labelOf)).toEqual([
+      "Search tasks",
+      "Tim Jang",
+    ]);
+    expect(control(container, /^New task$/u).textContent).toBe("New task");
+    act(() => control(container, /^Search tasks$/u).click());
+    expect(chosen.onSearch).toHaveBeenCalledOnce();
+    act(() => control(container, /^New task$/u).click());
+    expect(chosen.onHome).toHaveBeenCalledOnce();
+    // In a narrow column New task is a disc with no words.
+    const narrow = await panel({ docked: true, width: 260 });
+    expect(control(narrow.container, /^New task$/u).textContent).toBe("");
+  });
+
+  it("opens Settings, and nothing else, when no Opensteer is selected", async () => {
     const { actions: chosen, container } = await panel({ deploymentId: null });
-    const row = control(container, /^Settings$/u);
-    act(() => row.click());
+    act(() => control(container, /^Settings$/u).click());
     expect(chosen.onSettings).toHaveBeenCalledOnce();
     expect(chosen.onDeployment).not.toHaveBeenCalled();
-  });
-});
-
-describe("the Needs-you row above Tasks", () => {
-  it("says it opens everything that needs the reader, and opens that list", async () => {
-    const { actions: chosen, container } = await panel({ needsYou: 3 });
-    const row = control(container, /^3 need you$/u);
-    expect(row.dataset["hint"]).toBe("Opens everything that needs you");
-    act(() => row.click());
-    expect(chosen.onOpenNeedsYou).toHaveBeenCalledWith("dep_1");
-  });
-
-  it("is not drawn while nothing needs the reader", async () => {
-    const { container } = await panel({ needsYou: 0 });
-    expect(
-      [...container.querySelectorAll("button")].some((button) =>
-        /need you/u.test(button.getAttribute("aria-label") ?? ""),
-      ),
-    ).toBe(false);
-  });
-});
-
-describe("the Agents button", () => {
-  it("opens this Home's connected agents from the drawer's head", async () => {
-    const { actions: chosen, container } = await panel();
-    act(() => control(container, /^Agents$/u).click());
-    expect(chosen.onAgents).toHaveBeenCalledWith("dep_1");
+    expect(container.textContent).not.toContain("Tim Jang");
+    expect([...container.querySelectorAll("button")].map(labelOf)).toEqual(["Close", "Settings"]);
   });
 });

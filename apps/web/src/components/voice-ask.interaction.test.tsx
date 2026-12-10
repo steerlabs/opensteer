@@ -85,12 +85,12 @@ it("shows what a call asks in the real shell, live on a page with a stable shell
         };
       return copy.to;
     });
-    return "/settings/ai-engines";
+    return "/automations";
   });
   await settle();
-  const island = document.querySelector('[aria-label="Voice"]');
+  const island = document.querySelector(".voice-island, .voice-notice");
   expect(island).not.toBeNull();
-  expect(document.body.textContent).not.toContain(title);
+  expect(island!.parentElement!.textContent).not.toContain(title);
 
   raised = true;
   await act(async () => {
@@ -143,12 +143,14 @@ it("keeps the macOS grant on the call after Allow resolves the Request and the a
           };
         return copy.to;
       });
-      return "/settings/ai-engines";
+      return "/automations";
     },
     { mock: { devices: "seeded" }, shell: { desktopBridge: bridge } },
   );
   await settle();
-  const island = () => document.querySelector('[aria-label="Voice"]')?.parentElement ?? null;
+  // The shell's own island, not another control named Voice.
+  const island = () =>
+    document.querySelector(".voice-island, .voice-notice")?.parentElement ?? null;
   const button = (name: string) =>
     [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === name);
   expect(button("Allow")).toBeDefined();

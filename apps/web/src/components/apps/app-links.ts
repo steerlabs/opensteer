@@ -7,7 +7,7 @@ export type AppLinkOpener = (address: string) => void;
 
 /** Where a page an app asked for goes. */
 export interface AppLinkPlaces {
-  /** Null where there is no workspace (a settings page, an isolated view). */
+  /** Null where there is no workspace (a page shown by itself, outside the app). */
   readonly open: AppLinkOpener | null;
 }
 

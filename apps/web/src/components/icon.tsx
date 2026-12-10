@@ -22,6 +22,15 @@ const paths = {
     </>
   ),
   activity: <path d="M22 12h-4l-3 8L9 4l-3 8H2" />,
+  // Agents connected to this Opensteer: a core with others in orbit around it.
+  agents: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 9.2a8 8 0 0 0-4.6-4.7M4.6 14.8a8 8 0 0 0 4.6 4.7" />
+      <circle cx="17.6" cy="17.6" r="1.7" />
+      <circle cx="6.4" cy="6.4" r="1.7" />
+    </>
+  ),
   "alert-circle": (
     <>
       <circle cx="12" cy="12" r="9" />

@@ -1,12 +1,8 @@
 import {
-  appCover,
   appFacts,
   appNoticeTitle,
-  appOrigin,
   appStatus,
-  markColorPaint,
   resolveDeviceDisplayName,
-  sameAppOrigin,
   type AppStatus,
   type HostClient,
   type HostSnapshot,
@@ -26,12 +22,12 @@ import { FlatList, Pressable, StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { useAppForeground } from "../ui/foreground.js";
-import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
-import { IconGlyph } from "../ui/icon-glyph.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
+import { AppCoverMark, openFailedLine, openOwnApp, ownAppsFilter, useOwnApp } from "./own-apps.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -77,7 +73,7 @@ function AppsForReader(props: {
   const insets = useListContentInsets(space[32]);
   const visible = focused && foreground;
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
-  const { list, state } = usePluginsList(hostClient, { hasPage: true, enabled: visible });
+  const { list, state } = usePluginsList(hostClient, { ...ownAppsFilter, enabled: visible });
   // "Updated 5m ago" stays true while the screen is in front.
   const now = useMinuteClock(visible);
   const navigation = useNavigation();
@@ -139,7 +135,7 @@ function AppsForReader(props: {
                 ) : (
                   <ActionLine
                     key={notice.pluginId}
-                    line={failedLine(notice.name, () => {
+                    line={openFailedLine(notice.name, () => {
                       void list.reload();
                       list.dismissFailure(notice.pluginId);
                     })}
@@ -181,22 +177,6 @@ function AppsForReader(props: {
       />
     </Screen>
   );
-}
-
-/**
- * When an open couldn't be confirmed, Check refreshes the list.
- */
-function failedLine(name: string, check: () => void): ActionLineValue {
-  return {
-    key: `open:${name}`,
-    text: presentClientIssue({
-      code: "unconfirmed",
-      happened: `“${name}” was opened`,
-    }).title,
-    tone: "muted",
-    link: { label: "Check", onPress: check },
-    haptic: "warning",
-  };
 }
 
 const dotTone: Record<AppStatus["tone"], "green" | "amber" | "red" | "muted" | "ember"> = {
@@ -248,21 +228,11 @@ const AppCard = memo(function AppCard(props: {
   );
   const computer = useHostSelector(hostClient, selectComputer);
   const taskId = app.taskId;
-  const selectOrigin = useCallback(
-    (snapshot: HostSnapshot) => appOrigin(snapshot, taskId),
-    [taskId],
-  );
   // The chat that published it, by its title; it lends the app its mark.
-  const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
+  const { cover, origin } = useOwnApp(hostClient, app);
   const status = appStatus(app, opening ? "open" : null);
-  const cover = appCover(app, origin?.mark ?? null);
-  const paint = markColorPaint[cover.color];
   const line = appFacts(app, { computer, now: new Date(props.now) });
-  const open = () =>
-    void list.track(app.id, "open", async () => {
-      const tab = await hostClient.openTab({ kind: "plugin", pluginId: app.id });
-      props.onOpenTab(tab.tabId);
-    });
+  const open = () => openOwnApp(hostClient, list, app.id, props.onOpenTab);
   return (
     <View style={styles.row}>
       <View style={styles.head}>
@@ -274,11 +244,7 @@ const AppCard = memo(function AppCard(props: {
           onPress={open}
           style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
         >
-          <View
-            style={[styles.cover, { backgroundColor: paint.tile[1], borderColor: paint.tile[0] }]}
-          >
-            <IconGlyph color={color.text} icon={cover.icon} size={20} strokeWidth={1.8} />
-          </View>
+          <AppCoverMark cover={cover} glyph={20} radius={radius.sm} size={coverSize} />
           <View style={styles.words}>
             <AppText numberOfLines={1} role="bodyMedium">
               {app.name}
@@ -331,7 +297,7 @@ const AppCard = memo(function AppCard(props: {
       </View>
       {props.failed ? (
         <ActionLine
-          line={failedLine(app.name, () => {
+          line={openFailedLine(app.name, () => {
             void list.reload();
             list.dismissFailure(app.id);
           })}
@@ -346,14 +312,6 @@ const coverSize = 44;
 const styles = StyleSheet.create({
   centred: { textAlign: "center" },
   content: { gap: space[8], paddingTop: space[8] },
-  cover: {
-    alignItems: "center",
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    height: coverSize,
-    justifyContent: "center",
-    width: coverSize,
-  },
   empty: {
     alignItems: "center",
     gap: space[8],

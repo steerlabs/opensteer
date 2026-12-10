@@ -73,7 +73,7 @@ export function NotificationsIntroScreen(): ReactNode {
           <View style={styles.copy}>
             <DisplayTitle style={styles.centred}>Know when you’re needed</DisplayTitle>
             <AppText role="body" style={styles.centred} tone="soft">
-              Get notified when an agent finishes or needs your answer.
+              Get notified when an agent finishes or asks you something.
             </AppText>
           </View>
           <NotificationPreview />
@@ -101,7 +101,7 @@ export function NotificationsIntroScreen(): ReactNode {
 function NotificationPreview(): ReactNode {
   return (
     <View
-      accessibilityLabel="Example notification: Update the pricing page. Needs your answer."
+      accessibilityLabel="Example notification: Update the pricing page. Waiting for your answer."
       accessibilityRole="image"
       style={styles.preview}
     >
@@ -126,7 +126,7 @@ function NotificationPreview(): ReactNode {
           role="secondary"
           tone="soft"
         >
-          Needs your answer: publish the new prices today?
+          Waiting for your answer: publish the new prices today?
         </AppText>
       </View>
     </View>

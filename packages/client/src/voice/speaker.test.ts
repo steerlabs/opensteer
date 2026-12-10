@@ -45,7 +45,7 @@ describe("VoiceSpeaker", () => {
       waitingRequests: [waiting("own", f.callThreadId), waiting("task", task)] as never,
     });
     await settle();
-    expect(f.say).toHaveBeenCalledExactlyOnceWith("request:task", "A task needs you.");
+    expect(f.say).toHaveBeenCalledExactlyOnceWith("request:task", "A task is asking something.");
     f.speaker.dispose();
     f.host.dispose();
   });
@@ -61,7 +61,7 @@ describe("VoiceSpeaker", () => {
     f.publish({ waitingRequests: [waiting("first", task)] as never });
     finish();
     await settle();
-    expect(say).toHaveBeenCalledExactlyOnceWith("request:first", "A task needs you.");
+    expect(say).toHaveBeenCalledExactlyOnceWith("request:first", "A task is asking something.");
     f.speaker.dispose();
     f.host.dispose();
   });

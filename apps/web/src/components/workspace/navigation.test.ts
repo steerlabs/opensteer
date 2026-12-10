@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, useNavigate } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, type Location } from "react-router";
 import { MockHostClient } from "@opensteer/client/mock";
 import { useWorkspaceNavigation, type WorkspaceNavigation } from "./navigation.js";
 import { openWorkspaceWebLink } from "./start-page.js";
@@ -12,7 +12,9 @@ import {
   placeSelection,
   rememberPlace,
   rememberedPlace,
+  SettingsLayerContext,
   startPageLink,
+  useSettingsAddresses,
   workspaceSide,
 } from "./navigation.js";
 
@@ -178,3 +180,49 @@ async function workspace() {
   );
   return { nav, navigate, host };
 }
+
+it("writes into an entry in place, so Settings opened over it stays open", async () => {
+  const nav: { current: WorkspaceNavigation | null } = { current: null };
+  const beneath: { current: Location | null } = { current: null };
+  const address: { current: Location | null } = { current: null };
+  const navigate: { current: ReturnType<typeof useNavigate> | null } = { current: null };
+  const Workspace = () => {
+    nav.current = useWorkspaceNavigation(scope);
+    beneath.current = useLocation();
+    return null;
+  };
+  // As the app's root draws them: the workspace at its background, Settings over it.
+  const Layers = () => {
+    const { background, layer } = useSettingsAddresses();
+    address.current = useLocation();
+    navigate.current = useNavigate();
+    return createElement(
+      SettingsLayerContext,
+      { value: layer },
+      createElement(
+        Routes,
+        { location: background },
+        createElement(Route, { path: "*", element: createElement(Workspace) }),
+      ),
+    );
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted.push(root);
+  await act(async () =>
+    root.render(createElement(MemoryRouter, { initialEntries: ["/"] }, createElement(Layers))),
+  );
+  await act(async () => navigate.current!("/settings/general"));
+  expect(address.current!.pathname).toBe("/settings/general");
+
+  // A start page's link finishing after Settings opened marks itself consumed.
+  await act(async () => nav.current!.mergeEntryState({ startOpen: false }));
+  expect(address.current!.pathname).toBe("/settings/general");
+  expect(beneath.current).toMatchObject({ pathname: "/", state: { startOpen: false } });
+
+  // No entry was added: Back closes Settings onto the start of the window.
+  await act(async () => navigate.current!(-1));
+  expect(address.current!.pathname).toBe("/");
+  expect(beneath.current!.state).toBeNull();
+});

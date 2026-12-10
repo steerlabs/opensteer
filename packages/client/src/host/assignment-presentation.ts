@@ -222,7 +222,7 @@ export function assignmentRequester(
  * it handed on — so a Run that completed or failed there means it is waiting
  * on that work, and a Run the person interrupted means it is paused.
  *
- * "Needs you" is only ever a question its reader is the one to answer,
+ * "Asking" is only ever a question its reader is the one to answer,
  * anywhere in the work; one someone else must answer holds it just the same.
  */
 function openState(
@@ -300,7 +300,7 @@ export function taskRowNote(presentation: AssignmentPresentation): AssignmentDet
   return presentation.detail?.kind === "step" ? null : presentation.detail;
 }
 
-const needsYou = "Needs you";
+const needsYou = "Asking";
 
 /**
  * The tasks a conversation handed out that are still going, for its menu: in

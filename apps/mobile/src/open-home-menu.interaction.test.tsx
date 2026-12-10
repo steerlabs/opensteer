@@ -477,6 +477,7 @@ async function mountApp(options?: {
             />
             <Stack.Screen component={TasksStub} name="Home" options={{ title: "Tasks" }} />
             <Stack.Screen component={ThreadStub} name="Thread" options={{ title: "Thread" }} />
+            <Stack.Screen component={ThreadStub} name="Tabs" options={{ title: "Tabs" }} />
             <Stack.Screen
               component={GuardedSetupStub}
               name="SetUpPhone"
@@ -565,7 +566,7 @@ describe("opening a Home from Your Opensteers", () => {
       'section[data-route="Home"] header button[aria-label^="Menu"]',
     );
     expect(menuButton, "Menu button must be on the Tasks screen").not.toBeNull();
-    expect(menuButton?.getAttribute("aria-label")).toBe("Menu, 12 questions need you");
+    expect(menuButton?.getAttribute("aria-label")).toBe("Menu, 12 waiting for your answer");
     act(() => {
       menuButton!.click();
     });
@@ -677,27 +678,25 @@ describe("opening a Home from Your Opensteers", () => {
       container.querySelector('section[data-route="Home"] header button[aria-label^="Menu"]'),
     ).toBeNull();
 
-    // Pushing a new screen while docked also omits Menu on its very first render.
+    // Switching to the other root while docked also omits Menu on its very first render.
     await act(async () => {
-      navigationRef.dispatch(
-        StackActions.push("Thread", { deploymentId: mockDeploymentId, threadId: "thr_1" }),
-      );
+      navigationRef.dispatch(StackActions.push("Tabs", { deploymentId: mockDeploymentId }));
     });
-    const threadKey = navigationRef.getRootState()?.routes[1]?.key;
-    expect(threadKey).toBeDefined();
-    expect(initialLeadingByRoute.get(threadKey!)).toEqual([]);
-    expect(latestOptionsByRoute.get(threadKey!)?.headerLeft?.({ canGoBack: false })).toBeNull();
+    const tabsKey = navigationRef.getRootState()?.routes[1]?.key;
+    expect(tabsKey).toBeDefined();
+    expect(initialLeadingByRoute.get(tabsKey!)).toEqual([]);
+    expect(latestOptionsByRoute.get(tabsKey!)?.headerLeft?.({ canGoBack: false })).toBeNull();
 
     // Narrowing restores Menu; docking again removes it.
     await setDocked(false);
     expect(
-      container.querySelector('section[data-route="Thread"] header button[aria-label^="Menu"]'),
+      container.querySelector('section[data-route="Tabs"] header button[aria-label^="Menu"]'),
     ).not.toBeNull();
     await setDocked(true);
     expect(
-      container.querySelector('section[data-route="Thread"] header button[aria-label^="Menu"]'),
+      container.querySelector('section[data-route="Tabs"] header button[aria-label^="Menu"]'),
     ).toBeNull();
-    expect(latestOptionsByRoute.get(threadKey!)?.headerLeft?.({ canGoBack: false })).toBeNull();
+    expect(latestOptionsByRoute.get(tabsKey!)?.headerLeft?.({ canGoBack: false })).toBeNull();
   });
 
   it("resets the root once when opening a Cloud Computer from Settings › Cloud Computer and keeps Menu on Tasks' first render", async () => {

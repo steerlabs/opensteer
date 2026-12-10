@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * The Menu in a top-level screen's bar. What can go wrong:
+ * The Menu in a root's bar (Tasks or Tabs). What can go wrong:
  * - a docked sidebar offers a control that hides it, so a person can lose the
  *   one place to switch between tasks and tabs;
  * - with the sidebar a drawer, the Menu is missing, so it can be opened only
@@ -13,14 +13,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - a drill-in loses Back when Menu is added, or a presented flow loses its controls;
  * - it is a drawn view rather than a native bar item, so it is not in the
  *   vertical bar, has no label for VoiceOver, and is not a keyboard target;
- * - questions waiting are not said in its name while they show on its badge.
+ * - questions waiting are not said in its name, or are counted on it in a badge that repeats
+ *   what Tasks already lists first.
  */
 
 const harness = vi.hoisted(() => ({
   attention: 0,
   options: {} as Record<string, unknown>,
   open: vi.fn(),
-  routeKey: "thread-a",
+  routeKey: "tabs",
   routes: null as readonly { key: string; name: string }[] | null,
 }));
 
@@ -55,13 +56,13 @@ vi.mock("@react-navigation/native", () => {
       harness.options = { ...harness.options, ...options };
     },
   };
-  // A task top-level over Home, with a subagent drilled into over it.
+  // Tabs over Tasks, with a tab opened from it.
   const state = {
     index: 2,
     routes: [
       { key: "home", name: "Home" },
-      { key: "thread-a", name: "Thread" },
-      { key: "subagent", name: "Subagent" },
+      { key: "tabs", name: "Tabs" },
+      { key: "page", name: "WorkspaceBrowser" },
     ],
   };
   return {
@@ -98,7 +99,7 @@ afterEach(() => {
   harness.attention = 0;
   harness.options = {};
   harness.open.mockReset();
-  harness.routeKey = "thread-a";
+  harness.routeKey = "tabs";
   harness.routes = null;
 });
 
@@ -133,19 +134,19 @@ function leadingItems(): readonly NativeItem[] {
   return typeof items === "function" ? (items as () => NativeItem[])() : [];
 }
 
-describe("the Menu in a top-level screen's bar", () => {
-  it("is a native bar item that opens the drawer, and says the questions waiting", () => {
+describe("the Menu in a root's bar", () => {
+  it("is a native bar item that opens the drawer, and says the questions waiting with no badge", () => {
     harness.attention = 2;
     mount(false);
     expect(leadingItems()).toEqual([
       expect.objectContaining({
-        accessibilityLabel: "Menu, 2 questions need you",
-        badge: expect.objectContaining({ value: "2" }),
+        accessibilityLabel: "Menu, 2 waiting for your answer",
         icon: { name: "line.3.horizontal", type: "sfSymbol" },
         label: "Menu",
         type: "button",
       }),
     ]);
+    expect(leadingItems()[0]!.badge).toBeUndefined();
     act(() => leadingItems()[0]!.onPress());
     expect(harness.open).toHaveBeenCalledOnce();
   });
@@ -159,17 +160,30 @@ describe("the Menu in a top-level screen's bar", () => {
   });
 
   it("leaves a drill-in its native Back alone, with no Menu beside it", () => {
-    harness.routeKey = "subagent";
+    harness.routeKey = "page";
     const render = mount(false);
     expect(harness.options).toEqual({});
     render(true);
     expect(harness.options).toEqual({});
   });
 
-  it("leaves a presented flow's own controls in charge", () => {
+  it("leaves a task opened over Tasks its Back, while Tasks under it keeps the Menu", () => {
     harness.routes = [
       { key: "home", name: "Home" },
       { key: "thread-a", name: "Thread" },
+    ];
+    harness.routeKey = "thread-a";
+    mount(false);
+    expect(harness.options).toEqual({});
+    harness.routeKey = "home";
+    mount(false);
+    expect(leadingItems().map((item) => item.label)).toEqual(["Menu"]);
+  });
+
+  it("leaves a presented flow's own controls in charge", () => {
+    harness.routes = [
+      { key: "home", name: "Home" },
+      { key: "tabs", name: "Tabs" },
       { key: "authorize", name: "AgentAuthorization" },
     ];
     harness.routeKey = "authorize";

@@ -1,8 +1,21 @@
-import { heldThread, taskCanBeDone, taskMark } from "@opensteer/client/host";
+import {
+  connectedAgentDistinctions,
+  connectedAgentRosterName,
+  heldThread,
+  taskCanBeDone,
+  taskMark,
+  threadInDirectory,
+  type SessionTaskView,
+} from "@opensteer/client/host";
 import { TaskIconEditor } from "../task-icon-editor.js";
 import { ThreadTitleEditor } from "../thread-title-editor.js";
-import { useHostSelector, useThreadTranscriptSelector } from "@opensteer/client/react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useConnectedAgents,
+  useHostSelector,
+  useThreadTranscriptSelector,
+} from "@opensteer/client/react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router";
 import {
   assignmentPresentation,
   assignmentRequester,
@@ -20,6 +33,8 @@ import { useActionReview } from "@opensteer/client/react";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
+import { AgentMark } from "../settings/agent-mark.js";
+import { SentenceText } from "../../ui/address-text.js";
 import { SidebarRestoreButton } from "../sidebar-chrome.js";
 import { TaskFamilyButton } from "./task-family.js";
 import { sameTaskFamilyGlance, taskFamilyGlance } from "@opensteer/client/host";
@@ -50,6 +65,7 @@ export function ConversationHeader({
   onPictureYield,
   onUnfold = null,
   pageOpen = false,
+  session = null,
   threadId,
   title,
   titleRef,
@@ -64,11 +80,23 @@ export function ConversationHeader({
   readonly onUnfold?: (() => void) | null;
   /** The Run's page stands open above the conversation, so the head carries no picture of it. */
   readonly pageOpen?: boolean;
+  /**
+   * A connected agent's own session: the head names that agent, by its mark and name, in place of
+   * the task's, with Access to what it may use. Its icon and name are not the person's to change.
+   */
+  readonly session?: SessionTaskView | null;
   readonly threadId: string;
   readonly title: string;
   readonly titleRef?: React.Ref<HTMLHeadingElement>;
 }) {
   const { drawer, nav, phone, work } = useWorkspace();
+  const navigate = useNavigate();
+  const selectConnection = useCallback(
+    (snapshot: HostSnapshot) =>
+      threadInDirectory(threadId, snapshot)?.externalWork?.connection.id ?? null,
+    [threadId],
+  );
+  const connectionId = useHostSelector(hostClient, selectConnection);
   // This task's own standing and mark: another task changing never redraws its head.
   const voice = useHostSelector(hostClient, selectVoiceThreadId) === threadId;
   const standing = useTaskStanding(hostClient, threadId);
@@ -137,16 +165,25 @@ export function ConversationHeader({
           <SidebarRestoreButton />
         )}
         <span className="conv-header__mark" data-yield={barRanks.mark}>
-          {voice ? (
-            <Icon className="voice-thread-mark" name="waveform" />
+          {session ? (
+            <>
+              <AgentMark identity={session.agent} />
+              {session.state === "working" ? <WorkingRing /> : null}
+            </>
           ) : (
-            <TaskMark size={20} mark={taskMark} />
+            <>
+              {voice ? (
+                <Icon className="voice-thread-mark" name="waveform" />
+              ) : (
+                <TaskMark size={20} mark={taskMark} />
+              )}
+              {tone === "working" ? (
+                <WorkingRing mark={taskMark} />
+              ) : tone ? (
+                <TaskBadge state={tone} />
+              ) : null}
+            </>
           )}
-          {tone === "working" ? (
-            <WorkingRing mark={taskMark} />
-          ) : tone ? (
-            <TaskBadge state={tone} />
-          ) : null}
         </span>
         <div className="conv-header__text">
           <h1 className="conv-header__title" ref={titleRef} tabIndex={-1}>
@@ -165,16 +202,26 @@ export function ConversationHeader({
               <button
                 aria-expanded={menuOpen}
                 aria-haspopup="dialog"
-                aria-label={`${title}${tone ? `, ${taskStateWords(tone)}` : ""}`}
+                aria-label={
+                  session ? undefined : `${title}${tone ? `, ${taskStateWords(tone)}` : ""}`
+                }
                 className="conv-header__menu"
                 onClick={() => setMenuOpen((value) => !value)}
                 ref={menuRef}
-                title={title}
+                title={session ? undefined : title}
                 type="button"
               >
-                <span className="conv-header__name" data-yield-name>
-                  {title}
-                </span>
+                {session ? (
+                  <SessionName
+                    agent={session.agent}
+                    connectionId={connectionId}
+                    hostClient={hostClient}
+                  />
+                ) : (
+                  <span className="conv-header__name" data-yield-name>
+                    {title}
+                  </span>
+                )}
                 <Icon className="conv-header__chevron" name="chevron-down" />
                 <OtherTaskDot hostClient={hostClient} threadId={threadId} />
               </button>
@@ -201,7 +248,7 @@ export function ConversationHeader({
         <div className="conv-header__end">
           {/* Only a state that asks something of the reader is said in words; the
               mark shows the rest. */}
-          {tone === "needs-you" ? <span className="conv-header__state">Needs you</span> : null}
+          {tone === "needs-you" ? <span className="conv-header__state">Asking</span> : null}
           {runId === null || pageOpen ? null : (
             <span className="conv-header__yield" data-yield={barRanks.picture}>
               <LivePlace
@@ -222,6 +269,19 @@ export function ConversationHeader({
                 glance={family}
               />
             </span>
+          ) : null}
+          {session && connectionId ? (
+            <button
+              aria-label="Access"
+              className="icon-btn conv-header__access"
+              onClick={() =>
+                void navigate(`/settings/external-agents/${encodeURIComponent(connectionId)}`)
+              }
+              title="Access"
+              type="button"
+            >
+              <Icon name="shield" />
+            </button>
           ) : null}
           {docked ? null : (
             <div className="conv-header__actions">
@@ -266,7 +326,7 @@ export function ConversationHeader({
               onConfirming={confirming}
               onDone={() => setMenuOpen(false)}
               onChangeIcon={
-                canChangeIcon
+                canChangeIcon && !session
                   ? () => {
                       setMenuOpen(false);
                       setChangingIcon(true);
@@ -274,7 +334,7 @@ export function ConversationHeader({
                   : null
               }
               onRename={
-                canRename
+                canRename && !session
                   ? () => {
                       setMenuOpen(false);
                       setEditing(true);
@@ -309,6 +369,36 @@ export function ConversationHeader({
         />
       ) : null}
     </header>
+  );
+}
+
+/**
+ * A connected agent's name at the head of its session, plain as in the person's own list, with
+ * the quiet word that tells it from another of the same name.
+ */
+function SessionName({
+  agent,
+  connectionId,
+  hostClient,
+}: {
+  readonly agent: SessionTaskView["agent"];
+  readonly connectionId: string | null;
+  readonly hostClient: HostClient;
+}) {
+  const { connections } = useConnectedAgents(hostClient);
+  const distinction = useMemo(
+    () =>
+      connectionId && connections
+        ? (connectedAgentDistinctions(connections).get(connectionId) ?? null)
+        : null,
+    [connectionId, connections],
+  );
+  const name = connectedAgentRosterName(agent);
+  return (
+    <span className="conv-header__name" data-yield-name title={name.text}>
+      <SentenceText parts={name.parts} quoteNames={false} />
+      {distinction ? <span className="conv-header__distinction">{distinction}</span> : null}
+    </span>
   );
 }
 

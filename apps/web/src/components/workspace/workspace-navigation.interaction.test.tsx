@@ -12,7 +12,9 @@ import {
   placeList,
   taskAfter,
   taskList,
+  taskAttention,
   taskUnderWay,
+  unwrapRpcResult,
   type TranscriptFixtureSnapshot,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -21,7 +23,6 @@ import {
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
   createId,
-  ThreadIdSchema,
 } from "@opensteer/core";
 
 import { rememberPlace } from "./navigation.js";
@@ -45,6 +46,7 @@ import {
   firstTaskId,
   setRoot,
   resetHistory,
+  pushWithoutRouterState,
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
@@ -54,17 +56,19 @@ function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): strin
   return assignment.parentThreadId;
 }
 
-describe("Settings returns to the workspace exactly as it was", () => {
-  async function openSettingsFromWorkspace() {
-    await click(element(".sidebar__me"));
-    const settings = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
-      (button) => button.textContent?.trim() === "Settings",
-    );
-    if (!settings) throw new Error("Missing Settings menu item");
-    await click(settings);
+describe("Settings opens over the workspace and closes onto it exactly as it was", () => {
+  const settingsDialog = () => document.querySelector<HTMLElement>(".dialog--large");
+  const closeSettings = () =>
+    click(element('.dialog--large > .dialog__header button[aria-label="Close"]'));
+  async function press(target: EventTarget, init: KeyboardEventInit) {
+    await act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+      );
+    });
   }
 
-  it("returns to the tab and conversation with one push", async () => {
+  it("keeps the tab and the conversation mounted beneath it, and Esc returns focus to them", async () => {
     let threadId = "";
     await mount((source) => {
       const snapshot = source.getSnapshot();
@@ -72,48 +76,42 @@ describe("Settings returns to the workspace exactly as it was", () => {
       return `/tasks/${threadId}${tabSearch(pageTab(source))}`;
     });
     const canonical = history.at(-1)!;
-    expect(canonical).toMatchObject({ path: `/tasks/${threadId}` });
     const place = pageTab();
-    expect(element(".place").getAttribute("data-place-key")).toBe(place.key);
+    const placeNode = element(".place");
+    const thread = element(".thread");
+    const composer = element<HTMLElement>("[data-composer-input]");
+    await act(async () => composer.focus());
 
-    await openSettingsFromWorkspace();
-    expect(history.at(-1)).toMatchObject({ path: "/settings/general", type: "REPLACE" });
-    await click(element<HTMLAnchorElement>('.settings-navigation__link[href="/settings/account"]'));
-    expect(history.at(-1)).toMatchObject({ path: "/settings/account", type: "PUSH" });
-
-    const beforeBack = history.length;
-    await click(element(".settings-navigation__back"));
-    await until("Back never returned to the conversation", () => {
-      expect(history.slice(beforeBack)).toEqual([
-        { path: `/tasks/${threadId}`, search: canonical.search, type: "PUSH" },
-      ]);
-      expect(element(".thread")).toBeTruthy();
-    });
-    expect(element(".place").getAttribute("data-place-key")).toBe(place.key);
-  });
-
-  it("sends the legacy computers alias to Devices, a page beside the sidebar", async () => {
-    let threadId = "";
-    await mount((source) => {
-      const snapshot = source.getSnapshot();
-      threadId = snapshot.threads.find((thread) => thread.purpose === "task")!.id;
-      return `/tasks/${threadId}`;
-    });
-    await act(async () => goTo!("/computers"));
-    await until("The legacy alias was never replaced", () =>
-      expect(history.at(-1)!.path).toBe("/devices"),
-    );
-    expect(history.slice(-2)).toEqual([
-      { path: "/computers", search: "", type: "PUSH" },
-      { path: "/devices", search: "", type: "REPLACE" },
-    ]);
-    expect(element(".settings-layout--page")).toBeTruthy();
-    // Not Settings: no navigation of its own, and the sidebar stays beside it.
-    expect(document.querySelector(".settings-navigation")).toBeNull();
+    await press(composer, { key: ",", metaKey: true });
+    await until("⌘, never opened Settings", () => expect(settingsDialog()).not.toBeNull());
+    expect(history.at(-1)).toMatchObject({ path: "/settings/general", type: "PUSH" });
+    // The workspace never left: the same tab and conversation, still there beneath.
+    expect(element(".place")).toBe(placeNode);
+    expect(placeNode.getAttribute("data-place-key")).toBe(place.key);
+    expect(element(".thread")).toBe(thread);
     expect(element(".sidebar__me")).toBeTruthy();
+    expect(settingsDialog()!.getAttribute("aria-modal")).toBe("true");
+    expect(element("#settings-title").textContent).toBe("General");
+
+    // Moving between sections changes only the right side; the dialog itself stays.
+    const dialog = settingsDialog();
+    await click(element<HTMLAnchorElement>('.settings-navigation__link[href="/settings/devices"]'));
+    expect(history.at(-1)).toMatchObject({ path: "/settings/devices", type: "PUSH" });
+    expect(settingsDialog()).toBe(dialog);
+    expect(element("#settings-title").textContent).toBe("Devices");
+
+    const beforeClose = history.length;
+    await press(element(".settings-navigation__link.is-active"), { key: "Escape" });
+    await until("Esc never closed Settings", () => expect(settingsDialog()).toBeNull());
+    expect(history.slice(beforeClose)).toEqual([
+      { path: `/tasks/${threadId}`, search: canonical.search, type: "PUSH" },
+    ]);
+    expect(element(".place")).toBe(placeNode);
+    expect(element(".thread")).toBe(thread);
+    expect(document.activeElement).toBe(composer);
   });
 
-  it("returns to a conversation-only address without reopening the remembered browser", async () => {
+  it("closes onto the conversation alone, without reopening the remembered browser", async () => {
     let threadId = "";
     await mount((source) => {
       const snapshot = source.getSnapshot();
@@ -133,18 +131,14 @@ describe("Settings returns to the workspace exactly as it was", () => {
     await until("The conversation never opened", () =>
       expect(history.at(-1)!.path).toBe(`/tasks/${conversationOnly.id}`),
     );
-    expect(history.at(-1)).toMatchObject({
-      path: `/tasks/${conversationOnly.id}`,
-      search: "",
-      type: "PUSH",
-    });
     expect(document.querySelector(".place")).toBeNull();
 
-    await openSettingsFromWorkspace();
-    const beforeBack = history.length;
-    await click(element(".settings-navigation__back"));
-    await until("Back never returned to the conversation", () => {
-      expect(history.slice(beforeBack)).toEqual([
+    await click(element(".sidebar__settings"));
+    expect(settingsDialog()).not.toBeNull();
+    const beforeClose = history.length;
+    await closeSettings();
+    await until("Closing never returned to the conversation", () => {
+      expect(history.slice(beforeClose)).toEqual([
         { path: `/tasks/${conversationOnly.id}`, search: "", type: "PUSH" },
       ]);
       expect(element(".thread")).toBeTruthy();
@@ -152,20 +146,118 @@ describe("Settings returns to the workspace exactly as it was", () => {
     expect(document.querySelector(".place")).toBeNull();
   });
 
-  it("returns a directly opened Settings window to Home with one push", async () => {
-    await mount("/settings/ai-engines");
-    expect(element(".settings-layout")).toBeTruthy();
-    const beforeBack = history.length;
-    await click(element(".settings-navigation__back"));
-    await until("Back never returned Home", () => {
-      expect(history[beforeBack]).toEqual({ path: "/", search: "", type: "PUSH" });
-      expect(element(".thread")).toBeTruthy();
+  it("sends the old computers and devices addresses into Settings › Devices, over the workspace", async () => {
+    let threadId = "";
+    await mount((source) => {
+      const snapshot = source.getSnapshot();
+      threadId = snapshot.threads.find((thread) => thread.purpose === "task")!.id;
+      return `/tasks/${threadId}`;
     });
-    const [home, ...named] = history.slice(beforeBack);
-    expect(home).toEqual({ path: "/", search: "", type: "PUSH" });
-    // Home names its blank draft in place; nothing else moves.
-    expect(named.every((step) => step.type === "REPLACE" && step.path === "/")).toBe(true);
+    const thread = element(".thread");
+    await act(async () => goTo!("/computers"));
+    await until("The legacy alias was never replaced", () =>
+      expect(history.at(-1)!.path).toBe("/settings/devices"),
+    );
+    expect(history.slice(-2)).toEqual([
+      { path: "/computers", search: "", type: "PUSH" },
+      { path: "/settings/devices", search: "", type: "REPLACE" },
+    ]);
+    expect(element('.settings-navigation__link.is-active[href="/settings/devices"]')).toBeTruthy();
+    expect(element(".thread")).toBe(thread);
+
+    const beforeClose = history.length;
+    await closeSettings();
+    expect(history.slice(beforeClose)).toEqual([
+      { path: `/tasks/${threadId}`, search: "", type: "PUSH" },
+    ]);
+
+    const machine = client.getSnapshot().machines[0]!;
+    await act(async () => goTo!(`/devices/${encodeURIComponent(machine.id)}`));
+    await until("The old device address was never replaced", () =>
+      expect(history.at(-1)!.path).toBe(`/settings/devices/${encodeURIComponent(machine.id)}`),
+    );
+    expect(element(".settings-content .plugins-back").getAttribute("href")).toBe(
+      "/settings/devices",
+    );
+  });
+
+  it("opens over Home when the window opened on Settings, and closes onto Home", async () => {
+    await mount("/settings/ai-engines");
+    await until("Settings never opened", () => expect(history.at(-1)!.path).toBe("/settings/ai"));
+    expect(settingsDialog()).not.toBeNull();
+    // Home is drawn beneath it already.
     expect(element(".thread")).toBeTruthy();
+    expect(element(".sidebar__me")).toBeTruthy();
+    const beforeClose = history.length;
+    await closeSettings();
+    await until("Closing never returned Home", () => expect(settingsDialog()).toBeNull());
+    expect(history[beforeClose]).toMatchObject({ path: "/", type: "PUSH" });
+    expect(history.slice(beforeClose + 1).every((step) => step.type === "REPLACE")).toBe(true);
+    expect(element(".thread")).toBeTruthy();
+  });
+
+  it("follows the workspace's own address beneath it without closing", async () => {
+    await mount((source) => `/${tabSearch(pageTab(source))}`);
+    await click(element(".sidebar__settings"));
+    const dialog = settingsDialog();
+    // The workspace replaces its own entry (a closed tab's place succeeding, say): that moves the
+    // address beneath Settings, and Settings stays.
+    await act(async () => goTo!({ pathname: "/", search: "" }, { replace: true }));
+    await until("Settings was never put back", () =>
+      expect(history.at(-1)).toMatchObject({ path: "/settings/general", type: "REPLACE" }),
+    );
+    expect(settingsDialog()).toBe(dialog);
+    expect(document.querySelector(".place")).toBeNull();
+    const beforeClose = history.length;
+    await closeSettings();
+    expect(history.slice(beforeClose)).toEqual([{ path: "/", search: "", type: "PUSH" }]);
+  });
+});
+
+describe("addresses a page pushes without the router's state", () => {
+  const tasks = () =>
+    client
+      .getSnapshot()
+      .threads.filter((thread) => thread.purpose === "task")
+      .map((thread) => thread.id);
+  async function chooseTab() {
+    const place = pageTab();
+    await click(element(`.side-tab[data-place-key="${place.key}"] .side-tab__main`));
+    return place;
+  }
+
+  it("a tab chosen after the menu bar opened a task opens beside that task", async () => {
+    // The window's first entry and the menu bar's pushes all share the key "default".
+    await mount((source) => {
+      const [first] = source
+        .getSnapshot()
+        .threads.filter((thread) => thread.purpose === "task")
+        .map((thread) => thread.id);
+      return `/tasks/${first}`;
+    });
+    const [, second, third] = tasks();
+    await pushWithoutRouterState(`/tasks/${second}`);
+    await pushWithoutRouterState(`/tasks/${third}`);
+    expect(history.at(-1)!.path).toBe(`/tasks/${third}`);
+
+    const place = await chooseTab();
+    expect(history.at(-1)).toMatchObject({ path: `/tasks/${third}`, type: "PUSH" });
+    expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(place)));
+  });
+
+  it("a task the menu bar opens over a window that opened on Settings is the one a tab joins", async () => {
+    await mount("/settings/general");
+    await until("Settings never opened", () =>
+      expect(document.querySelector(".dialog--large")).not.toBeNull(),
+    );
+    const [task] = tasks();
+    await pushWithoutRouterState(`/tasks/${task}`);
+    await until("Settings never closed", () =>
+      expect(document.querySelector(".dialog--large")).toBeNull(),
+    );
+
+    await chooseTab();
+    expect(history.at(-1)).toMatchObject({ path: `/tasks/${task}`, type: "PUSH" });
   });
 });
 
@@ -464,58 +556,30 @@ describe("focus never lands on the body", () => {
   });
 });
 
-describe("the Needs you strip", () => {
-  it("opens the Needs you list, loads older requests, and opens one in the task it waits in", async () => {
-    let askTask = "";
-    await mount((source) => {
-      askTask = source.getSnapshot().threads.find((thread) => thread.purpose === "task")!.id;
-      const getSnapshot = source.getSnapshot.bind(source);
-      const [held] = getSnapshot().needsYou!.entries;
-      if (!held) throw new Error("The mock Home holds no request.");
-      const older = {
-        ...held,
-        request: { ...held.request, id: createId("request") },
-        originThreadId: ThreadIdSchema.parse(askTask),
-        navigationThreadId: ThreadIdSchema.parse(askTask),
-        title: "Older request",
-      };
-      const page = getSnapshot().needsYou!;
-      let current: TranscriptFixtureSnapshot = {
-        ...getSnapshot(),
-        needsYou: { ...page, count: page.count + 1, window: { ...page.window, hasMore: true } },
-      };
-      vi.spyOn(source, "getSnapshot").mockImplementation(() => current);
-      vi.spyOn(source, "loadEarlierNeedsYou").mockImplementation(async () => {
-        current = {
-          ...current,
-          needsYou: {
-            ...current.needsYou!,
-            entries: [...current.needsYou!.entries, older],
-            window: { ...current.needsYou!.window, hasMore: false },
-          },
-        };
-      });
-      return `/${tabSearch(pageTab(source))}`;
-    });
+describe("a task asking something", () => {
+  it("comes first, says what it asks on its own row, and opens on the question beside the place", async () => {
+    await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
-    const before = history.length;
-    await click(element<HTMLButtonElement>(".side-needs-strip"));
-    expect(history.length).toBe(before);
-    expect(element('[role="dialog"]').textContent).toContain("Needs you");
-    const earlier = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Earlier requests",
+    const snapshot = client.getSnapshot();
+    const asking = taskList(snapshot).working.find(
+      (row) => row.tone === "needs-you" && !row.connectedAgentTask,
     );
-    expect(earlier).toBeDefined();
-    await click(earlier!);
-    const row = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-      button.textContent?.includes("Older request"),
+    const ask = taskAttention(snapshot).find(({ threadId }) => threadId === asking?.threadId);
+    if (!asking || !ask) throw new Error("The mock lists no task asking something");
+    const tasks = element(".side-section--tasks");
+    const row = element(`.side-task[data-thread-id="${asking.threadId}"]`);
+    expect(tasks.querySelector(".side-task[data-thread-id]")?.className).toContain(
+      "side-task--needs-you",
     );
-    expect(row).toBeDefined();
-    await click(row!);
-    // No dialog of its own: the request is answered in its task.
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(history.at(-1)!.path).toBe(`/tasks/${askTask}`);
+    expect(row.querySelector(".side-task__ask")?.textContent).toBe(ask.title);
+    expect(row.querySelector(".task-state--needs-you")).not.toBeNull();
+    const open = row.querySelector<HTMLAnchorElement>(".side-task__main")!;
+    expect(open.getAttribute("aria-label")).toBe(`${asking.title} — asking: ${ask.title}`);
+    expect(tasks.textContent).not.toMatch(/needs? you/iu);
+    await click(open);
+    expect(history.at(-1)!.path).toBe(`/tasks/${asking.threadId}`);
     expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(place)));
+    expect(historyState).toMatchObject({ focusRequest: ask.requestId });
   });
 });
 
@@ -532,7 +596,19 @@ describe("sidebar Tasks until Done", () => {
     return task;
   }
   const shelf = () => element<HTMLButtonElement>(".side-done .side-done__main");
-  const heading = () => element("#sidebar-tasks").textContent;
+  const showing = () => element(".side-view-pick").textContent;
+  /** Chooses a view of Tasks from the choice beside its name. */
+  async function choose(name: string) {
+    const pick = element<HTMLButtonElement>(".side-view-pick");
+    await click(pick);
+    expect(pick.getAttribute("aria-expanded")).toBe("true");
+    const option = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(
+      (button) => button.querySelector(".picker__label")?.textContent === name,
+    );
+    if (!option) throw new Error(`Missing the ${name} view`);
+    await click(option);
+    expect(pick.getAttribute("aria-label")).toBe(`Show tasks: ${name}`);
+  }
   const row = (id: string) => document.querySelector(`.side-task[data-thread-id="${id}"]`);
 
   it("keeps a read task listed until it is Done, then opens Done in place without moving Tabs", async () => {
@@ -546,20 +622,76 @@ describe("sidebar Tasks until Done", () => {
       `Done, ${count} ${count === 1 ? "task" : "tasks"}`,
     );
     const tabs = element(".side-section--tabs");
+    expect(showing()).toBe("Active");
     await click(shelf());
-    expect(heading()).toBe("Done");
+    expect(showing()).toBe("Done");
+    expect(element("#sidebar-tasks").textContent).toBe("Tasks");
+    expect(element(".side-section--tasks .side-list").getAttribute("aria-label")).toBe("Done");
     expect(row(task.threadId)).not.toBeNull();
     expect(element(".side-day__title").textContent).toBe("Today");
     expect(element(".side-section--tabs")).toBe(tabs);
-    await click(element('[aria-label="Back to Tasks"]'));
-    expect(heading()).toBe("Tasks");
-    await click(shelf());
+    await choose("Active");
+    expect(showing()).toBe("Active");
+    expect(row(task.threadId)).toBeNull();
+    await choose("Done");
+    expect(row(task.threadId)).not.toBeNull();
     await act(async () =>
       element(".side-section--tasks").dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
       ),
     );
-    expect(heading()).toBe("Tasks");
+    expect(showing()).toBe("Active");
+  });
+
+  it("lists automations under Scheduled and opens one beside the tab, keeping the tab", async () => {
+    let tab = "";
+    const read = vi.fn();
+    await mount((source) => {
+      const original = source.rpc["triggers.list"];
+      Object.defineProperty(source.rpc, "triggers.list", {
+        value: (...args: Parameters<typeof original>) => {
+          read();
+          return original(...args);
+        },
+      });
+      tab = tabSearch(pageTab(source));
+      return `/${tab}`;
+    });
+    // Nothing is read for Scheduled until it is shown.
+    expect(read).not.toHaveBeenCalled();
+    const triggers = unwrapRpcResult(await client.rpc["triggers.list"]({})).triggers;
+    const shown = triggers.find((trigger) => trigger.systemRole == null);
+    if (!shown) throw new Error("The mock schedules nothing of the person's own");
+    read.mockClear();
+    await choose("Scheduled");
+    await until("Scheduled never listed the automations", () =>
+      expect(document.querySelector(".side-automation")).not.toBeNull(),
+    );
+    expect(read).toHaveBeenCalled();
+    const automation = [...document.querySelectorAll<HTMLAnchorElement>(".side-automation a")].find(
+      (link) => link.querySelector(".side-task__title")?.textContent === shown.name,
+    );
+    expect(automation).toBeDefined();
+    expect(automation!.querySelector(".side-task__work")?.textContent).toBeTruthy();
+    const entries = history.length;
+    await click(automation!);
+    expect(history.length).toBe(entries + 1);
+    expect(history.at(-1)!.path).toBe(`/automations/${encodeURIComponent(shown.id)}`);
+    expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tab));
+    expect(automation!.closest(".side-automation")?.className).toContain("is-filled");
+    const all = [...document.querySelectorAll<HTMLAnchorElement>(".side-link a")].find(
+      (link) => link.textContent === "All automations",
+    )!;
+    await click(all);
+    expect(history.at(-1)!.path).toBe("/automations");
+    expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tab));
+    // Escape goes back to what is under way.
+    await act(async () =>
+      element(".side-section--tasks").dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+      ),
+    );
+    expect(showing()).toBe("Active");
   });
 
   it("moves on to the next task when the open one is marked Done, and stays for any other", async () => {
@@ -612,16 +744,18 @@ describe("sidebar Tasks until Done", () => {
     await act(async () => client.moveQuietly(again.threadId));
     expect(element(".side-done__moved").textContent).toBe("+1");
     await click(shelf());
-    await click(element('[aria-label="Back to Tasks"]'));
+    await choose("Active");
     expect(document.querySelector(".side-done__moved")).toBeNull();
   });
 });
 
 describe("narrow screens", () => {
-  it("≤ 900px: the drawer's button carries how many tasks need you", async () => {
+  it("≤ 900px: the drawer's button carries how many questions are waiting", async () => {
     await mount("/", { width: 820 });
     const button = element<HTMLButtonElement>(".conv-header .drawer-btn");
-    expect(button.getAttribute("aria-label")).toMatch(/need you/u);
+    const waiting = taskAttention(client.getSnapshot()).length;
+    expect(waiting).toBeGreaterThan(0);
+    expect(button.getAttribute("aria-label")).toMatch(/^Open sidebar, \d+ /u);
   });
 
   it("≤ 700px: a place opens full screen with the conversation as a sheet", async () => {

@@ -86,6 +86,9 @@ function host(kind: Host["kind"], props: Record<string, unknown>, children: Reac
     attributes["data-pressable"] = "";
   }
   if (props["disabled"] === true) attributes["aria-disabled"] = "true";
+  // Observed without being claimed, as React Native's own touch events are.
+  if (typeof props["onTouchStart"] === "function")
+    attributes["onTouchStart"] = props["onTouchStart"];
   return createElement("div", attributes, children);
 }
 
@@ -177,6 +180,8 @@ export const layoutReactNative = {
       "ios" in options ? options.ios : options.default,
   },
   Pressable,
+  // A pull to refresh draws nothing until it is pulled.
+  RefreshControl: () => null,
   ScrollView,
   StyleSheet: {
     absoluteFill,

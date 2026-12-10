@@ -910,8 +910,8 @@ export interface HostSnapshot {
   deploymentId: string | null;
   /**
    * The pending Requests this person is the one to answer, wherever they were
-   * asked, each with the handed-out work it holds up. "Needs you" on a task,
-   * a sidebar row and the questions above a conversation all read this.
+   * asked, each with the handed-out work it holds up. "Asking" on a task, a
+   * sidebar row and the questions above a conversation all read this.
    */
   waitingRequests: readonly WaitingRequestView[];
   /**

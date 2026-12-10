@@ -152,13 +152,13 @@ describe("Connected agents: the page", () => {
     });
     const page = await mount(host);
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn't load your connected agents."),
+      expect(page.textContent).toContain("Couldn't load your external agents."),
     );
     expect(page.querySelector(".connect-hero")).toBeNull();
     const retry = [...page.querySelectorAll("button")].find((b) => b.textContent === "Try again")!;
     await act(async () => retry.click());
     await vi.waitFor(() => expect(page.querySelector(".connect-hero")).not.toBeNull());
-    expect(page.textContent).not.toContain("Couldn't load your connected agents.");
+    expect(page.textContent).not.toContain("Couldn't load your external agents.");
   });
 
   it("with nobody connected, offers the agents people start with and one way to connect", async () => {
@@ -415,8 +415,8 @@ describe("Connected agents: connecting one", () => {
     await act(async () => buttonIn(dialog()!, "Done").click());
     expect(dialog()).toBeNull();
     await vi.waitFor(() =>
-      expect(page.querySelector(".connected-agents__row .card__row-title")?.textContent).toBe(
-        "“Claude”",
+      expect(page.querySelector(".connected-agents__row .agent-row__name")?.textContent).toBe(
+        "Claude",
       ),
     );
   });
@@ -650,7 +650,7 @@ describe("Connected agents: connecting one", () => {
     // The list read the token set off fails, and the page behind the dialog says so.
     await vi.waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(readsBefore));
     await vi.waitFor(() =>
-      expect(page.textContent).toContain("Couldn’t read your connected agents."),
+      expect(page.textContent).toContain("Couldn’t read your external agents."),
     );
     await act(async () => undefined);
     // The token, shown once, is still there and still copies.
@@ -741,10 +741,13 @@ describe("Connected agents: connecting one", () => {
     expect(dialog()).toBeNull();
     expect(document.body.textContent).not.toContain(header.slice(7));
     await vi.waitFor(() =>
-      expect(page.querySelector(".connected-agents__row .card__row-title")?.textContent).toBe(
-        "“CI script”",
+      expect(page.querySelector(".connected-agents__row .agent-row__name")?.textContent).toBe(
+        "CI script",
       ),
     );
-    expect(page.querySelector(".connected-agents__row .agent-mark .icon")).not.toBeNull();
+    // A token's agent is still who it is: its initial, never a key.
+    const mark = page.querySelector(".connected-agents__row .agent-mark")!;
+    expect(mark.querySelector(".icon")).toBeNull();
+    expect(mark.textContent).toBe("C");
   });
 });

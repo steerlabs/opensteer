@@ -36,6 +36,8 @@ export interface PluginsListState {
   readonly cursor: string | null;
   /** Device-data tools reported alongside installed plugins. */
   readonly local: readonly PluginLocalToolSummaryView[];
+  /** Successful full-list reads (`plugins.installed.list`) completed on this list. */
+  readonly readCount: number;
   readonly loading: boolean;
   readonly error: string | null;
   readonly loadingMore: boolean;
@@ -67,6 +69,7 @@ const initial: PluginsListState = {
   engine: null,
   cursor: null,
   local: [],
+  readCount: 0,
   loading: false,
   error: null,
   loadingMore: false,
@@ -240,6 +243,7 @@ export class PluginsList {
         engine: view.engine,
         cursor: view.cursor,
         local: view.local,
+        readCount: this.#state.readCount + 1,
         loading: false,
         error: null,
       });
