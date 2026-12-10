@@ -923,9 +923,10 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
 });
 
 /**
- * Part of the list as the drawer comes: it fades in and settles the last points from the leading
- * side, a beat after the part before it (`order`), all from the drawer's progress on the UI
- * thread (`arrival`). Docked, the progress is at rest and nothing moves.
+ * Part of the list as the drawer comes: it slides in with the list, held where the finger has it,
+ * and fades in a beat after the part above it (`order`), all from the drawer's progress on the
+ * UI thread (`arrival`). It never moves on its own, so nothing lags the finger. Docked, the
+ * progress is at rest and nothing changes.
  */
 function Arrive(props: {
   readonly children: ReactNode;
@@ -935,21 +936,16 @@ function Arrive(props: {
 }): ReactNode {
   const { progress } = props;
   const start = Math.min(props.order, arrival.deepest) * arrival.step;
-  const lead = I18nManager.isRTL ? 1 : -1;
-  const arrive = useAnimatedStyle(() => {
-    const shown = stretch(progress.value, start, start + arrival.span);
-    return {
-      opacity: shown,
-      transform: [{ translateX: lead * arrival.shift * (1 - shown) }],
-    };
-  });
+  const arrive = useAnimatedStyle(() => ({
+    opacity: stretch(progress.value, start, start + arrival.span),
+  }));
   return <Animated.View style={[props.style, arrive]}>{props.children}</Animated.View>;
 }
 
 /**
- * A floating control as the drawer comes: it rises a few points toward the edge it floats at and
- * grows into place, a moment after the list starts (`lift`), so the controls read as set down on
- * the glass rather than slid in with it.
+ * A floating control as the drawer comes: it slides in with the list and, a moment after the list
+ * starts, rises a few points toward the edge it floats at and grows into place (`lift`), so it
+ * reads as set down on the glass as it arrives.
  */
 function Lift(props: {
   readonly children: ReactNode;

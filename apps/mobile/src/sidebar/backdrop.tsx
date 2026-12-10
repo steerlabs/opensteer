@@ -8,9 +8,10 @@ import { frost, stretch } from "./sidebar-motion.js";
 /**
  * What the drawer arrives over: the screen beneath frosts and dims away as the drawer comes in,
  * following its progress on the UI thread, so a drag shows exactly as much as the finger has
- * pulled and Reduce Motion's jump to the end shows the end. Both are front-loaded
- * (`sidebar-motion`): the glass is most of the way there within the first points of a swipe, so
- * the reader sees at once what the swipe is doing.
+ * pulled and Reduce Motion's jump to the end shows the end. The dim deepens in step with the
+ * list sliding in, and the glass frosts a little ahead of it, fully by most of the way
+ * (`sidebar-motion`): the first points of a swipe already soften the screen, and nothing is
+ * finished before the finger is.
  *
  * How the screen is blurred is the one thing that differs by platform, without a native change:
  * - iOS: React Native's own `filter: blur` needs the SwiftUI filter feature flag, which this app
@@ -73,7 +74,9 @@ export function SidebarBackdrop(props: {
   const reduceTransparency = useReduceTransparency();
   const material = backdropMaterialAvailable && !reduceTransparency;
   const depth = material ? dimOverMaterial : dimAlone;
-  const dim = useAnimatedStyle(() => ({ opacity: depth * stretch(progress.value, 0, 1) }));
+  const dim = useAnimatedStyle(() => ({
+    opacity: depth * Math.min(1, Math.max(0, progress.value)),
+  }));
   const glass = useAnimatedStyle(() => ({ opacity: stretch(progress.value, 0, frost.end) }));
   return (
     <View
