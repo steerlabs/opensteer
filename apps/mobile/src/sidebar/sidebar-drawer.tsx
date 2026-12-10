@@ -2,6 +2,7 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useRef,
   useState,
@@ -94,8 +95,11 @@ export function SidebarDrawer(props: {
   // Whether the drawer is on its way open or open, as this thread last heard: Menu's open may
   // wait a frame, and a close in that frame must overtake it.
   const wanted = useRef(false);
+  // What the drawer last said it was doing, so a new width can end a settle it cuts short.
+  const phase = useRef<SidebarDrawerState>("idle");
   const report = useCallback(
     (state: SidebarDrawerState, willShow: boolean) => {
+      phase.current = state;
       wanted.current = willShow;
       setShown(state !== "idle" || willShow);
       onStateChanged(state, willShow);
@@ -114,11 +118,20 @@ export function SidebarDrawer(props: {
     [offset, report, target, travel],
   );
 
-  // A new width — a rotation, a fold — keeps the drawer where it was heading, at the new reach.
-  useEffect(() => {
+  // A new width — a rotation, a fold — puts the drawer where it was heading, at the new reach.
+  // Cutting a settle short means its own end never comes, so the snap reports it: otherwise a
+  // closed drawer would still count as shown and its clear panel would keep the screen's touches.
+  // Where it was heading is this thread's own word for it, as the UI thread's target may still be
+  // on its way. Only the width runs this: a new `report` must not cut a moving drawer short.
+  const rest = useEffectEvent((reach: number) => {
+    if (phase.current === "dragging") return;
+    const show = wanted.current;
     cancelAnimation(offset);
-    offset.value = target.value * travel;
-  }, [offset, target, travel]);
+    target.value = show ? 1 : 0;
+    offset.value = show ? reach : 0;
+    if (phase.current === "settling") report("idle", show);
+  });
+  useEffect(() => rest(travel), [travel]);
 
   // Opened from Menu: no throw to keep, so the parts unfold one after another over the reveal's
   // curve rather than springing in together in the first frames. It runs on the UI thread, where
