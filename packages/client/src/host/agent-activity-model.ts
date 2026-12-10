@@ -259,11 +259,6 @@ function computeGroupTranscriptEntries(
       };
 
   const slots: Slot[] = [];
-  // A turn that answered while its work ran on in the background ends there:
-  // what the Run does next is a turn of its own, with a reply of its own.
-  const turnReplies = new Set(
-    entries.flatMap((entry) => (entry.kind === "run" ? (entry.turnReplyMessageIds ?? []) : [])),
-  );
   let open: Extract<Slot, { kind: "stretch" }> | null = null;
   const runsDrawn = new Set<string>();
   for (const entry of entries) {
@@ -301,13 +296,17 @@ function computeGroupTranscriptEntries(
       open = null;
       continue;
     }
-    if (entry.kind === "message" && entry.addressedToUserId) {
+    if (entry.kind === "message" && entry.direct === true) {
       slots.push({
         group: { entry, key: entry.clientSendKey ?? entry.id, kind: "message" },
         kind: "group",
       });
-      open = { after: entry.id, entries: [], kind: "stretch", runId: entry.runId };
-      slots.push(open);
+      if (entry.runId !== null) {
+        open = { after: entry.id, entries: [], kind: "stretch", runId: entry.runId };
+        slots.push(open);
+      } else {
+        open = null;
+      }
       continue;
     }
     if (entry.kind === "message" && (entry.messageKind === "input" || entry.runId === null)) {
@@ -346,7 +345,6 @@ function computeGroupTranscriptEntries(
     }
     open.entries.push(entry);
     if (entry.runId !== null) runsDrawn.add(entry.runId);
-    if (entry.kind === "message" && turnReplies.has(entry.id)) open = null;
   }
 
   const runs = new Map<string, RunEntry>();
@@ -364,7 +362,7 @@ function computeGroupTranscriptEntries(
   >();
   const assignmentsById = new Map(Object.entries(assignments));
   for (const entry of entries) {
-    if (entry.kind === "message" && entry.messageKind === "input") {
+    if (entry.kind === "message" && entry.messageKind === "input" && !entry.direct) {
       const inputs = inputsByRun.get(entry.runId) ?? [];
       inputs.push(entry);
       inputsByRun.set(entry.runId, inputs);
@@ -387,10 +385,7 @@ function computeGroupTranscriptEntries(
     // A steer or a turn's reply can split a Run, and each reply is in whichever
     // stretch it was written.
     const runEntry = runId === null ? undefined : runs.get(runId);
-    const replies = new Set([
-      ...(runEntry?.replyMessageId ? [runEntry.replyMessageId] : []),
-      ...(runEntry?.turnReplyMessageIds ?? []),
-    ]);
+    const replies = new Set(runEntry?.replyMessageId ? [runEntry.replyMessageId] : []);
     const continued = runId !== null && lastStretch.get(runId) !== slot;
     const inputs = inputsByRun.get(runId) ?? [];
     const returning = returnsByRun.get(runId);
@@ -786,7 +781,8 @@ export function conversationRows(
     if (
       group.kind === "message" &&
       group.entry.messageKind === "input" &&
-      group.entry.author.kind !== "human"
+      group.entry.author.kind !== "human" &&
+      !group.entry.direct
     )
       continue;
     if (group.kind === "turn" && !conversationTurnShows(group.turn, options)) continue;
@@ -794,7 +790,7 @@ export function conversationRows(
     const joined =
       group.kind === "turn" &&
       previous?.kind === "message" &&
-      previous.entry.messageKind === "input" &&
+      (previous.entry.messageKind === "input" || previous.entry.direct === true) &&
       previous.entry.runId !== null &&
       previous.entry.runId === group.turn.runId;
     rows.push({ group, key: joined ? `turn:after:${previous.entry.id}` : group.key });
@@ -974,29 +970,29 @@ function joinedTurn(turns: readonly Turn[]): Turn {
 }
 
 /**
- * How far into a transcript its reader has been shown, by the Host's message
- * sequence. Active intermediate messages hold back the watermark until a reply
- * or addressed message settles their stretch, even if the Run continues.
+ * How far into a transcript its reader has been shown, by transcript item
+ * position. Active intermediate messages hold back the watermark until a reply
+ * or direct message settles their stretch, even if the Run continues.
  * A Run whose own entry is not loaded is under way while its turn still is.
  */
-export function observedSequence(
+export function observedPosition(
   entries: readonly TranscriptEntry[],
   conversation: boolean,
 ): string | null {
   let unshown: bigint | null = null;
   if (conversation) {
     const runs = new Map<string, RunEntry>();
-    const addressed = new Map<string, bigint>();
+    const direct = new Map<string, bigint>();
     for (const entry of entries) {
       if (
         entry.kind === "message" &&
-        entry.addressedToUserId &&
+        entry.direct === true &&
         entry.published !== false &&
         entry.runId &&
-        entry.sequence !== undefined
+        entry.position !== undefined
       ) {
-        const sequence = BigInt(entry.sequence);
-        if (sequence > (addressed.get(entry.runId) ?? -1n)) addressed.set(entry.runId, sequence);
+        const position = BigInt(entry.position);
+        if (position > (direct.get(entry.runId) ?? -1n)) direct.set(entry.runId, position);
       }
       if (entry.kind === "run" && entry.runId !== null) runs.set(entry.runId, entry);
     }
@@ -1009,21 +1005,21 @@ export function observedSequence(
       // A turn that has answered shows what it wrote, though its Run goes on.
       if (!underWay || group.turn.reply !== null) continue;
       for (const entry of group.turn.work) {
-        if (entry.kind !== "message" || entry.sequence === undefined) continue;
-        const sequence = BigInt(entry.sequence);
-        // An addressed message makes the preceding stretch observable while its Run continues.
-        if (sequence <= (addressed.get(entry.runId ?? "") ?? -1n)) continue;
-        if (unshown === null || sequence < unshown) unshown = sequence;
+        if (entry.kind !== "message" || entry.position === undefined) continue;
+        const position = BigInt(entry.position);
+        // A direct message makes the preceding stretch observable while its Run continues.
+        if (position <= (direct.get(entry.runId ?? "") ?? -1n)) continue;
+        if (unshown === null || position < unshown) unshown = position;
       }
     }
   }
   let furthest: bigint | null = null;
   for (const entry of entries) {
-    if (entry.kind !== "message" || entry.published === false) continue;
-    if (entry.sequence === undefined) continue;
-    const sequence = BigInt(entry.sequence);
-    if (unshown !== null && sequence >= unshown) continue;
-    if (furthest === null || sequence > furthest) furthest = sequence;
+    if (entry.kind !== "message" || entry.published === false || entry.streaming === true) continue;
+    if (entry.position === undefined) continue;
+    const position = BigInt(entry.position);
+    if (unshown !== null && position >= unshown) continue;
+    if (furthest === null || position > furthest) furthest = position;
   }
   return furthest === null ? null : furthest.toString();
 }
@@ -1033,7 +1029,7 @@ export function incomingTranscriptMessages(
   entries: readonly TranscriptEntry[],
   viewerUserId: string | null,
   conversation: boolean,
-): readonly (MessageEntry & { readonly sequence: string })[] {
+): readonly (MessageEntry & { readonly position: string })[] {
   // A turn's intermediate messages are inside its steps. Only its reply is
   // a message in the conversation, even after that turn has finished.
   const messages = conversation
@@ -1049,9 +1045,9 @@ export function incomingTranscriptMessages(
       )
     : entries.filter((entry): entry is MessageEntry => entry.kind === "message");
   return messages.filter(
-    (entry): entry is MessageEntry & { readonly sequence: string } =>
+    (entry): entry is MessageEntry & { readonly position: string } =>
       entry.kind === "message" &&
-      entry.sequence !== undefined &&
+      entry.position !== undefined &&
       entry.published !== false &&
       entry.streaming !== true &&
       !(entry.author.kind === "human" && entry.author.userId === viewerUserId),

@@ -24,6 +24,8 @@ export function transcriptCard(
         ...(item.clientSendKey ? { clientSendKey: item.clientSendKey } : {}),
         itemId: id,
         itemRevision: item.revision,
+        position: item.position,
+        ...(item.direct ? { direct: true as const } : {}),
         previewTruncated: view.truncated === true,
         ...(live ? { streaming: true } : {}),
         kind: "message",

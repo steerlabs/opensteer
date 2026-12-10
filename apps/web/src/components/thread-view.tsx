@@ -41,7 +41,7 @@ import {
   executionComputerForEnvironment,
   groupTranscriptEntries,
   incomingTranscriptMessages,
-  observedSequence,
+  observedPosition,
   placementAccountTitle,
   removedDeviceForEnvironment,
   removedDeviceLabel,
@@ -568,7 +568,7 @@ const ThreadView = memo(function ThreadView({
     [conversation, conversational, userId],
   );
   const observed = useMemo(
-    () => observedSequence(conversation, conversational),
+    () => observedPosition(conversation, conversational),
     [conversation, conversational],
   );
 
@@ -813,7 +813,7 @@ const ThreadView = memo(function ThreadView({
     setPendingUpdates(
       seen === null
         ? 0
-        : incomingMessages.filter((message) => BigInt(message.sequence) > BigInt(seen)).length,
+        : incomingMessages.filter((message) => BigInt(message.position) > BigInt(seen)).length,
     );
   }, [incomingMessages, observed]);
 

@@ -141,6 +141,7 @@ export function describeTranscriptMessage(input: {
   readonly admittedSeed: boolean;
   readonly seedInRun: boolean;
   readonly assigned: boolean;
+  readonly direct: boolean;
 }) {
   const content = "text" in input.content ? input.content : transcriptMessageContent(input.content);
   const published =
@@ -197,6 +198,7 @@ export function describeTranscriptMessage(input: {
     view: transcriptPreview({
       author: input.author.kind,
       ...(messageKind ? { messageKind, messageAuthor: input.author } : {}),
+      ...(input.direct ? { direct: true as const } : {}),
       ...(input.edit ? { edit: input.edit } : {}),
       ...(delivery ? { delivery } : {}),
       edited: input.edited,

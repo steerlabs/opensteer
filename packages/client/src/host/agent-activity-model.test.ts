@@ -20,7 +20,7 @@ import type {
   TranscriptEntry,
 } from "./client.js";
 import {
-  observedSequence,
+  observedPosition,
   incomingTranscriptMessages,
   activityFeedPresentation,
   conversationActivityTurn,
@@ -527,25 +527,6 @@ describe("a reply that a message joined", () => {
     );
     expect(composing).toEqual([false, true]);
   });
-
-  it("keeps an earlier turn's reply a reply after a follow-up joins its Run", () => {
-    const first = message({ body: "Design review at 2." });
-    const joined = input({ body: "And Friday?", runId: "run-a" });
-    const lookup = command("calendar friday");
-    const second = message({ body: "Friday is clear." });
-    const live = run({ status: "running", turnReplyMessageIds: [first.id] });
-    const before = [run({ status: "running" }), command("calendar"), first, joined, lookup];
-    const replies = (entries: TranscriptEntry[]) =>
-      turns(entries).map((turn) => conversationTurn(turn).reply?.id ?? null);
-    expect(replies([live, ...before.slice(1)])).toEqual([first.id, null]);
-    expect(
-      replies([
-        run({ replyMessageId: second.id, turnReplyMessageIds: [first.id] }),
-        ...before.slice(1),
-        second,
-      ]),
-    ).toEqual([first.id, second.id]);
-  });
 });
 
 /*
@@ -614,25 +595,20 @@ describe("conversation Activity", () => {
     expect(viaEarlier?.key).toBe(viaReply?.key);
     expect(viaReply?.reply).toBe(reply);
 
-    // A turn that answered while its Run went on is an exchange of its own.
-    const early = message({ body: "On it." });
-    const split = groupTranscriptEntries([
+    // A mid-run direct message stands on its own while the reply's Activity still gathers all steps.
+    const direct = message({ body: "Murat's draft.", direct: true });
+    const withDirect = groupTranscriptEntries([
       firstAsk,
-      run({ replyMessageId: reply.id, turnReplyMessageIds: [early.id] }),
+      run({ replyMessageId: reply.id }),
       before,
-      early,
-      joined,
+      direct,
       after,
       reply,
     ]);
+    expect(withDirect.map((group) => group.kind)).toEqual(["message", "turn", "message", "turn"]);
     expect(
-      conversationActivityTurn(split, { key: "turn:run:run-a", kind: "turn" })?.steps.map(
-        ({ id }) => id,
-      ),
-    ).toEqual([before.id]);
-    expect(conversationActivityTurn(split, { kind: "latest" })?.steps.map(({ id }) => id)).toEqual([
-      after.id,
-    ]);
+      conversationActivityTurn(withDirect, { kind: "latest" })?.steps.map(({ id }) => id),
+    ).toEqual([before.id, after.id]);
   });
 
   it("finds the reply whose Activity holds a message said on the way", () => {
@@ -2150,12 +2126,12 @@ describe("quiet Chat", () => {
   const rows = (entries: TranscriptEntry[], atComputer = false) =>
     conversationRows(groupTranscriptEntries(entries), { live: true, atComputer: () => atComputer });
   it("relays a task's dead end as Chat's reply alone, not the task's report or its finished run", () => {
-    const asked = input({ id: "asked", runId: "run-person", sequence: "1" });
-    const started = message({ id: "started", runId: "run-person", sequence: "2" });
+    const asked = input({ id: "asked", runId: "run-person", position: "1" });
+    const started = message({ id: "started", runId: "run-person", position: "2" });
     const report = input({
       id: "report",
       runId: null,
-      sequence: "3",
+      position: "3",
       body: "I couldn't access your inbox, and the phone is locked.",
       policy: "report",
       author: {
@@ -2165,7 +2141,7 @@ describe("quiet Chat", () => {
         threadId: createId("thread"),
       },
     });
-    const relayed = message({ id: "relayed", runId: "run-relay", sequence: "4" });
+    const relayed = message({ id: "relayed", runId: "run-relay", position: "4" });
     const entries = [
       asked,
       run({ id: "run:run-person", runId: "run-person", replyMessageId: started.id }),
@@ -2188,12 +2164,12 @@ describe("quiet Chat", () => {
     ]);
   });
   it("does not count hidden automatic inputs as incoming Chat messages", () => {
-    const hidden = input({ author: startedBy, sequence: "10" });
+    const hidden = input({ author: startedBy, position: "10" });
     const entries = [hidden, run({ startedBy })];
     expect(rows(entries)).toHaveLength(0);
     expect(incomingTranscriptMessages(entries, "viewer", true)).toEqual([]);
     expect(incomingTranscriptMessages(entries, "viewer", false)).toEqual([hidden]);
-    const reply = message({ id: "reply", sequence: "11" });
+    const reply = message({ id: "reply", position: "11" });
     expect(
       incomingTranscriptMessages(
         [hidden, run({ startedBy, replyMessageId: reply.id }), reply],
@@ -2203,9 +2179,9 @@ describe("quiet Chat", () => {
     ).toEqual([reply]);
   });
   it("never counts an automatic input as incoming, claimed or joined into a person's turn", () => {
-    const unclaimed = input({ author: startedBy, sequence: "10", runId: null });
-    const question = input({ sequence: "11" });
-    const joined = input({ author: startedBy, sequence: "12" });
+    const unclaimed = input({ author: startedBy, position: "10", runId: null });
+    const question = input({ position: "11" });
+    const joined = input({ author: startedBy, position: "12" });
     const entries = [unclaimed, question, joined, run()];
     expect(incomingTranscriptMessages(entries, "viewer", true)).toEqual([question]);
     expect(incomingTranscriptMessages(entries, "viewer", false)).toEqual([
@@ -2560,28 +2536,64 @@ describe("traceWindow", () => {
   );
 });
 
-it("places an addressed message between Run stretches and reveals its exact anchor", () => {
+it("places a direct message between Run stretches and keeps it visible after the Run finishes", () => {
   const before = reasoning({ id: "before" });
-  const addressed = message({ id: "addressed", addressedToUserId: "person" });
+  const direct = message({ id: "direct", direct: true, body: "Murat's draft." });
   const after = reasoning({ id: "after" });
-  const groups = groupTranscriptEntries([before, addressed, after]);
+  const finalReply = message({ id: "final", body: "Completed the 6:00 PM scan." });
+  const finishedRun = run({ replyMessageId: finalReply.id });
+  const entries: TranscriptEntry[] = [finishedRun, before, direct, after, finalReply];
+  const groups = groupTranscriptEntries(entries);
   expect(groups.map((group) => group.kind)).toEqual(["turn", "message", "turn"]);
-  expect(groups[1]).toMatchObject({ key: "addressed", entry: addressed });
-  expect(groups[2]).toMatchObject({ turn: { work: [after] } });
-  expect(conversationTurnRevealing(groups, addressed.id)).toBeNull();
+  expect(groups[1]).toMatchObject({ key: "direct", entry: direct });
+  expect(groups[2]).toMatchObject({ turn: { reply: finalReply, work: [after, finalReply] } });
+  expect(conversationTurnRevealing(groups, direct.id)).toBeNull();
+  // In conversation view, both the direct message and final reply stay visible, and the turn
+  // following the direct message gets a stable key anchored after it.
+  const drawn = conversationRows(groups, { live: false, atComputer: () => false });
+  expect(drawn.map(({ key, group }) => [key, group.kind])).toEqual([
+    ["direct", "message"],
+    ["turn:after:direct", "turn"],
+  ]);
 });
 
-it("observes an addressed message beyond the active Run's intermediate message", () => {
-  const notification = message({ id: "notification", sequence: "3", addressedToUserId: "person" });
+it("keeps a program direct message (runId: null) visible in conversations without seeding runless turns", () => {
+  const programDirect = input({
+    id: "program-direct",
+    runId: null,
+    direct: true,
+    position: "5",
+    body: "Price dropped.",
+    author: {
+      kind: "trigger",
+      triggerId: createId("trigger"),
+      occurrenceId: createId("triggerOccurrence"),
+      source: "schedule",
+      displayName: "Price monitor",
+    },
+  });
+  const orphanNote = message({ id: "orphan", runId: null, body: "Standalone." });
+  const groups = groupTranscriptEntries([programDirect, orphanNote]);
+  expect(groups.map((group) => group.kind)).toEqual(["message", "message"]);
+  const drawn = conversationRows(groups, { live: false, atComputer: () => false });
+  expect(drawn.map(({ key }) => key)).toEqual(["program-direct", "orphan"]);
+  expect(incomingTranscriptMessages([programDirect], "viewer", true)).toEqual([programDirect]);
+});
+
+it("observes a direct message beyond the active Run's intermediate message by position", () => {
+  const notification = message({ id: "notification", position: "3", direct: true });
   const entries = [
-    message({ messageKind: "input", sequence: "1" }),
+    message({ messageKind: "input", position: "1" }),
     run({ status: "running" }),
-    message({ sequence: "2" }),
+    message({ position: "2" }),
     notification,
   ];
   expect(incomingTranscriptMessages(entries, "person", true)).toContain(notification);
-  expect(observedSequence(entries, true)).toBe("3");
-  expect(observedSequence([...entries, message({ sequence: "4" })], true)).toBe("3");
+  expect(observedPosition(entries, true)).toBe("3");
+  expect(observedPosition([...entries, message({ position: "4" })], true)).toBe("3");
+  expect(
+    observedPosition([...entries, message({ position: "4", direct: true, streaming: true })], true),
+  ).toBe("3");
   expect(
     groupTranscriptEntries(entries).some(
       (group) => group.kind === "turn" && group.turn.run?.status === "running",

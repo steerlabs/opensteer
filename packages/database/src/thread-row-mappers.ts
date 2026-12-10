@@ -65,6 +65,7 @@ export const threadStartedByOtherSelection = sql<boolean>`(
 type ThreadReadRow = {
   readonly lastVisitedAt?: Date | null;
   readonly latestRunCompletedAt?: Date | null;
+  readonly latestDirectMessageAt?: Date | null;
   readonly originConnectionId?: string | null;
   readonly startedByOther?: boolean;
   readonly askedAt: Date;
@@ -104,6 +105,7 @@ function threadValueFromRow(row: ThreadReadRow) {
     ...row,
     lastVisitedAt: row.lastVisitedAt?.toISOString() ?? null,
     latestRunCompletedAt: row.latestRunCompletedAt?.toISOString() ?? null,
+    latestDirectMessageAt: row.latestDirectMessageAt?.toISOString() ?? null,
     askedAt: row.askedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     doneAt: row.doneAt?.toISOString() ?? null,

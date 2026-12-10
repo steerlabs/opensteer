@@ -99,6 +99,7 @@ export async function syncTranscriptMessage(
       ),
       seedInRun: runId !== null && runId === seed?.id,
       assigned: assigned?.assignmentId != null,
+      direct: message.addressedToUserId !== null,
     });
     if (published !== message.published)
       await tx.updateTable("messages").set({ published }).where("id", "=", messageId).execute();
@@ -143,7 +144,7 @@ export async function syncTranscriptMessage(
       else if (prior?.visible)
         mutation.change({ scopeKey, entityKind: "item", entityId: messageId, operation: "remove" });
     });
-    if (visible && message.kind === "assistant") {
+    if (visible && (message.kind === "assistant" || message.addressedToUserId !== null)) {
       const updated = await tx
         .updateTable("threads")
         .set({

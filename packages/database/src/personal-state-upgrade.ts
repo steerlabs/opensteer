@@ -344,6 +344,7 @@ async function deriveMessages(tx: Tx, cursor: UpgradeCursor): Promise<UpgradeCur
     admittedSeed: boolean;
     seedInRun: boolean;
     assigned: boolean;
+    direct: boolean;
     hasContent: boolean;
     hasRichParts: boolean;
     richParts: unknown[];
@@ -370,6 +371,7 @@ async function deriveMessages(tx: Tx, cursor: UpgradeCursor): Promise<UpgradeCur
         or marker.id is not null as "admittedSeed",
       (placement.run_id=seed.id) is true as "seedInRun",
       r.assignment_id is not null as assigned,
+      m.addressed_to_user_id is not null as direct,
       content.has_content as "hasContent",content.has_rich_parts as "hasRichParts",content.text,
       content.rich_parts as "richParts"
     from page join messages m using (id)
@@ -401,9 +403,9 @@ async function deriveMessages(tx: Tx, cursor: UpgradeCursor): Promise<UpgradeCur
       select array_agg(id order by batch_offset) as ids,
         array_agg(batch_offset order by batch_offset) as offsets,
         "runId",kind,author,revision,"editedAt",policy,state,"cancelReason",
-        "admittedSeed","seedInRun",assigned,"hasContent","hasRichParts",text,"richParts"
+        "admittedSeed","seedInRun",assigned,direct,"hasContent","hasRichParts",text,"richParts"
       from derived group by "runId",kind,author,revision,"editedAt",policy,state,"cancelReason",
-        "admittedSeed","seedInRun",assigned,"hasContent","hasRichParts",text,"richParts"
+        "admittedSeed","seedInRun",assigned,direct,"hasContent","hasRichParts",text,"richParts"
     )
     select (select json_build_array(thread_id,sequence::text) from page
         order by batch_offset desc limit 1) as key,
@@ -428,6 +430,7 @@ async function deriveMessages(tx: Tx, cursor: UpgradeCursor): Promise<UpgradeCur
       admittedSeed: row.admittedSeed,
       seedInRun: row.seedInRun,
       assigned: row.assigned,
+      direct: row.direct,
     });
     return {
       ids: row.ids,
@@ -664,6 +667,7 @@ async function deriveThreadSummaries(tx: Tx, source: Source, cursor: UpgradeCurs
       next_transcript_position=${(BigInt(cursor.reserved) + BigInt(source.sequence)).toString()}::bigint,
       pending_request_count=summary.pending,
       latest_run_completed_at=summary.completed_at,
+      latest_direct_message_at=summary.direct_at,
       last_reply_message_id=summary.reply_id,
       last_reply_preview=summary.reply,
       failure_preview=summary.failure,
@@ -675,6 +679,7 @@ async function deriveThreadSummaries(tx: Tx, source: Source, cursor: UpgradeCurs
       select source_thread.id,
         (select count(*) from requests where originating_thread_id=source_thread.id and status='pending') as pending,
         ${runNewsAt("latest")} as completed_at,
+        (select date_trunc('milliseconds', max(created_at)) from messages where thread_id=source_thread.id and addressed_to_user_id is not null and published) as direct_at,
         current_run.status as active_status,
         last_run.status='failed' and last_run.maintenance is null as latest_failed,
         case when last_run.status='failed' and last_run.maintenance is null then left(coalesce(last_run.failure->>'ownerMessage',last_run.failure->>'message'),280) end as failure,
@@ -726,7 +731,8 @@ async function deriveAttentionLinks(tx: Tx, source: Source, cursor: UpgradeCurso
       needs_you_count=(select count(*) from personal_attention where kind='request'),
       unread_task_count=(select count(*) from threads t left join thread_visits v on v.thread_id=t.id and v.user_id=t.created_by
         where ${sidebarTaskSql("t")} and t.status<>'archived' and t.removed_at is null
-          and t.latest_run_completed_at is not null and (v.last_visited_at is null or t.latest_run_completed_at>v.last_visited_at))
+          and greatest(t.latest_run_completed_at,t.latest_direct_message_at) is not null
+          and (v.last_visited_at is null or greatest(t.latest_run_completed_at,t.latest_direct_message_at)>v.last_visited_at))
       where deployment_id=${source.id}`.execute(tx);
   return stage(cursor, "verify");
 }

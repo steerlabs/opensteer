@@ -52,6 +52,7 @@ const taskFields = [
   "failurePreview",
   "runStartHoldReason",
   "latestRunCompletedAt",
+  "latestDirectMessageAt",
   "environmentId",
   "harnessInstanceId",
   "originConnectionId",

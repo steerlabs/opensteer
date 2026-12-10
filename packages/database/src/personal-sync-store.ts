@@ -424,6 +424,7 @@ export function itemView(row: Item): TranscriptItem {
     attempt,
     messageKind,
     messageAuthor,
+    direct,
     edit,
     delivery,
     assignment,
@@ -471,6 +472,7 @@ export function itemView(row: Item): TranscriptItem {
         ...row.refs,
         messageId: row.messageId,
         messageKind,
+        ...(direct === true ? { direct: true as const } : {}),
         // A teammate's message kept from before team removal shows without an author.
         author:
           (messageAuthor as { readonly kind?: string } | undefined)?.kind === "team-member"

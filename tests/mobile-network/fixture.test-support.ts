@@ -288,6 +288,7 @@ export async function seedPersonal(
           assigned: false,
           admittedSeed: false,
           seedInRun: false,
+          direct: false,
         });
         messages.push({
           id,

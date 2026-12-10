@@ -227,7 +227,7 @@ export function toMessageEntry(
       : {}),
     ...(message.clientSendKey ? { clientSendKey: message.clientSendKey } : {}),
     author: message.author,
-    ...(message.addressedToUserId ? { addressedToUserId: message.addressedToUserId } : {}),
+    ...(message.addressedToUserId ? { direct: true as const } : {}),
     sequence: message.sequence,
     published: input ? threadInputIsPublished(input) : (message.published ?? true),
     ...(message.quote ? { quote: message.quote } : {}),
@@ -258,6 +258,8 @@ export function hydrateTranscriptMessage(
     ...(card.clientSendKey ? { clientSendKey: card.clientSendKey } : {}),
     ...(card.itemId ? { itemId: card.itemId } : {}),
     ...(card.itemRevision ? { itemRevision: card.itemRevision } : {}),
+    ...(card.position ? { position: card.position } : {}),
+    ...(card.direct || full.direct ? { direct: true as const } : {}),
     ...(card.delivery ? { delivery: card.delivery } : {}),
     ...(card.edit ? { edit: card.edit } : {}),
   };

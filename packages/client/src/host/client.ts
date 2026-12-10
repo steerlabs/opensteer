@@ -229,6 +229,7 @@ export interface ThreadSummary {
   returnHint?: import("@opensteer/core").CompactionReturnHint | null | undefined;
   lastVisitedAt: string | null;
   latestRunCompletedAt: string | null;
+  latestDirectMessageAt?: string | null | undefined;
   /** When a person last asked for work; task lists order by this time. */
   askedAt: string;
   doneAt: string | null;
@@ -339,7 +340,10 @@ export interface MessageEntry {
     readonly issue?: import("../feedback/client-issue.js").ClientIssue;
   };
   readonly clientSendKey?: string;
-  addressedToUserId?: string;
+  /** Explicitly addressed to the person (`send_to_person`); never folded into a Run's steps. */
+  readonly direct?: true;
+  /** Transcript order position from the Home (`TranscriptItem.position`). */
+  readonly position?: string;
   /** False for work drawn for its sender before the Run has received it. */
   published?: boolean;
   quote?: MessageQuote;
@@ -569,12 +573,6 @@ export interface RunEntry {
    * wrote nothing.
    */
   replyMessageId: string | null;
-  /**
-   * The replies its turns ended with while work they started ran on in the
-   * background, as the Host recorded each; shown as replies before the Run
-   * ends, and each ends the stretch of the transcript that led up to it.
-   */
-  turnReplyMessageIds?: readonly string[];
   runId: string | null;
   status: RunEntryStatus;
   /** True after the user asked to stop, until a terminal event confirms it. */

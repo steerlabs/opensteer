@@ -19,6 +19,7 @@ import {
   defaultPluginsMigrationName,
   uiUpdatesMigrationName,
   phoneLayoutsMigrationName,
+  directMessagesMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -294,6 +295,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: defaultPluginsMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiUpdatesMigrationName, direction: "Up", status: "Success" },
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

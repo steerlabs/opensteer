@@ -245,6 +245,7 @@ export const PersonalShellTaskSchema = z.object({
   failureCode: z.string().max(255).nullable().optional(),
   failurePreview: z.string().max(1120).nullable(),
   latestRunCompletedAt: z.iso.datetime().nullable(),
+  latestDirectMessageAt: z.iso.datetime().nullable().optional(),
   /** Where it runs and on which account: a task list says when that account is getting ready. */
   environmentId: EnvironmentIdSchema,
   harnessInstanceId: HarnessInstanceIdSchema,

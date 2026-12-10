@@ -3436,22 +3436,45 @@ describe("surfaces belonging to one reply", () => {
       "Notes, finished",
     ]);
 
+    const secondRunId = createId("run");
+    const secondAsk = said("Check Friday", secondRunId);
+    const secondCalendar = { ...calendar, runId: secondRunId };
+    const secondPhone = { ...phone("Second phone"), runId: secondRunId };
+    const secondJoined = { ...joinedSecond, runId: secondRunId };
+    const secondReply = { ...second, runId: secondRunId };
     host.move({
       ...initial,
+      browserUses: [
+        ...initial.browserUses,
+        {
+          sessionId: "reply-browser-2",
+          threadId,
+          runId: secondRunId,
+          tabId: "reply-page",
+          firstUsedAt: at,
+          lastUsedAt: at,
+          pageTitle: "Shared page",
+          pageSite: "https://example.com",
+        },
+      ],
       transcripts: {
         ...initial.transcripts,
         [threadId]: [
           ask,
           ran(runId, {
-            replyMessageId: second.id,
+            replyMessageId: first.id,
             status: "completed",
-            turnReplyMessageIds: [first.id],
           }),
           ...firstWork,
-          calendar,
-          phone("Second phone"),
-          joinedSecond,
-          second,
+          secondAsk,
+          ran(secondRunId, {
+            replyMessageId: secondReply.id,
+            status: "completed",
+          }),
+          secondCalendar,
+          secondPhone,
+          secondJoined,
+          secondReply,
         ],
       },
     });
@@ -3586,17 +3609,12 @@ describe("a reply at work on a Mac", () => {
     expect(rows(container)).toEqual(closed(reply));
   }, 10_000);
 
-  it("draws background work on the reader's Mac under its reply, and nothing for it when not shown or not live", async () => {
+  it("draws background work on the reader's Mac under its direct message, and nothing for it when not shown or not live", async () => {
     const runId = createId("run");
     const ask = said("File my receipts as they come in", runId);
-    const answer = wrote("I'll keep filing them.", runId);
+    const answer: MessageEntry = { ...wrote("I'll keep filing them.", runId), direct: true };
     const filing = clickingInNotes(runId, false);
-    const entries: TranscriptEntry[] = [
-      ask,
-      ran(runId, { background: true, turnReplyMessageIds: [answer.id] }),
-      answer,
-      filing,
-    ];
+    const entries: TranscriptEntry[] = [ask, ran(runId, { background: true }), answer, filing];
     const background = (machines: readonly MachineSummary[], offline = false) =>
       snapshotFor({
         entries,
@@ -3613,24 +3631,20 @@ describe("a reply at work on a Mac", () => {
     );
     expect(rows(shown.container).map(({ key }) => key)).toEqual([
       ask.id,
-      `turn:after:${ask.id}`,
-      `turn:${filing.id}`,
+      answer.id,
+      `turn:after:${answer.id}`,
       "working",
     ]);
-    expect(shown.container.querySelector(`[data-row="turn:${filing.id}"]`)?.textContent).toContain(
-      "On Mac mini",
-    );
+    expect(
+      shown.container.querySelector(`[data-row="turn:after:${answer.id}"]`)?.textContent,
+    ).toContain("On Mac mini");
 
     for (const snapshot of [
       background(macs(sessions([]))),
       background(macs(sessions([notesSession(runId)])), true),
     ]) {
       const { container } = await mount(fakeHost(snapshot), conversationId);
-      expect(rows(container).map(({ key }) => key)).toEqual([
-        ask.id,
-        `turn:after:${ask.id}`,
-        "working",
-      ]);
+      expect(rows(container).map(({ key }) => key)).toEqual([ask.id, answer.id, "working"]);
     }
   });
 });

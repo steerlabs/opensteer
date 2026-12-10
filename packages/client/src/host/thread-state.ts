@@ -28,6 +28,7 @@ export type ThreadView = Pick<ThreadSummary, "title" | "icon" | "work"> &
       | "doneAt"
       | "doneReason"
       | "latestRunCompletedAt"
+      | "latestDirectMessageAt"
       | "lastVisitedAt"
       | "status"
       | "inputQueuePaused"
@@ -55,6 +56,7 @@ type ThreadState = OptionalThreadContext &
     readonly icon?: ThreadSummary["icon"] | undefined;
     readonly color?: ThreadSummary["color"] | undefined;
     readonly latestRunCompletedAt?: string | null | undefined;
+    readonly latestDirectMessageAt?: string | null | undefined;
     readonly stateSequence: Sequence;
     readonly work?: SequencedTaskWork<ThreadSummary["work"]> | undefined;
   };
@@ -66,6 +68,7 @@ const stateFields = [
   "icon",
   "color",
   "latestRunCompletedAt",
+  "latestDirectMessageAt",
   ...contextFields,
   "status",
   "inputQueuePaused",
@@ -145,6 +148,14 @@ export class ThreadStateProjection {
         state.latestRunCompletedAt === undefined
           ? summary.latestRunCompletedAt
           : state.latestRunCompletedAt,
+      ...(state.latestDirectMessageAt !== undefined || summary.latestDirectMessageAt !== undefined
+        ? {
+            latestDirectMessageAt:
+              state.latestDirectMessageAt === undefined
+                ? summary.latestDirectMessageAt
+                : state.latestDirectMessageAt,
+          }
+        : {}),
       status: state.status,
       work: state.work?.value ?? summary.work,
       inputQueuePaused: state.inputQueuePaused ?? summary.inputQueuePaused,
@@ -163,6 +174,14 @@ export class ThreadStateProjection {
         state?.latestRunCompletedAt === undefined
           ? thread.latestRunCompletedAt
           : state.latestRunCompletedAt,
+      ...(state?.latestDirectMessageAt !== undefined || thread.latestDirectMessageAt !== undefined
+        ? {
+            latestDirectMessageAt:
+              state?.latestDirectMessageAt === undefined
+                ? thread.latestDirectMessageAt
+                : state.latestDirectMessageAt,
+          }
+        : {}),
       title: state?.title ?? thread.title,
       work: state?.work?.value ?? thread.work,
       icon: state?.icon === undefined ? thread.icon : state.icon,
@@ -225,6 +244,10 @@ export class ThreadStateProjection {
         incoming.latestRunCompletedAt === undefined
           ? previous?.latestRunCompletedAt
           : incoming.latestRunCompletedAt,
+      latestDirectMessageAt:
+        incoming.latestDirectMessageAt === undefined
+          ? previous?.latestDirectMessageAt
+          : incoming.latestDirectMessageAt,
       ...threadContext(incoming, previous),
       status: incoming.status,
       inputQueuePaused: incoming.inputQueuePaused ?? previous?.inputQueuePaused,
