@@ -1355,8 +1355,27 @@ describe("Host endpoint verification", () => {
     routeSlowGate.resolve();
     await expect(mismatchPromise).rejects.toMatchObject({ code: "client-too-old" });
 
-    // Route errors win deterministically over descriptor errors (including version mismatch)
-    // regardless of which response arrives first.
+    // Route errors reject immediately and cancel a stalled descriptor fetch.
+    let stalledDescriptorSignal: AbortSignal | undefined;
+    const fastRouteFailFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/personal-access-route")) {
+        return new Response(null, { status: 404 });
+      }
+      stalledDescriptorSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    });
+    await expect(
+      verifyPersonalAccessEndpoint({
+        fetch: fastRouteFailFetch,
+        origin,
+      }),
+    ).rejects.toThrow(/HTTP 404/u);
+    expect(stalledDescriptorSignal?.aborted).toBe(true);
+
+    // Route errors also win over a descriptor version mismatch that arrives earlier.
     const routeDelay = Promise.withResolvers<void>();
     const routeWinsFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
       const url = String(input);

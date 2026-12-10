@@ -4541,6 +4541,56 @@ describe("task lists from the shell and its pages", () => {
       client.dispose();
     }
   });
+
+  it("resumes an unfinished loadEarlierDoneTasks read after a socket disconnect on the same shell cut", async () => {
+    const host = scriptedHost({ tasks: [task], lists: { recentTaskIds: [task.id] } });
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({
+      id: createId("thread"),
+      askedAt: minutesBefore(100 + index),
+      doneAt: minutesBefore(50 + index),
+    }));
+    const secondPage = Array.from({ length: 10 }, (_, index) => ({
+      id: createId("thread"),
+      askedAt: minutesBefore(300 + index),
+      doneAt: minutesBefore(250 + index),
+    }));
+    let stalledSignal: AbortSignal | undefined;
+    let continuationCalls = 0;
+    const client = scriptedClient(host, async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/tasks.page")) return new Response(null, { status: 404 });
+      const before = JSON.parse(url.searchParams.get("input") ?? "{}").before as string | undefined;
+      if (!before) {
+        return taskPageResponse(host, firstPage, { nextBefore: "done-1", totalItems: 60 });
+      }
+      continuationCalls += 1;
+      if (continuationCalls === 1) {
+        stalledSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      return taskPageResponse(host, secondPage, { nextBefore: null });
+    });
+    const done = () => Object.values(client.getSnapshot().doneTasks)[0];
+    try {
+      await client.load();
+      await client.loadDoneTasks();
+      expect(done()!.entries).toHaveLength(50);
+      // User requests older Done rows; socket drops mid-read and reconnects on the same cut.
+      void client.loadEarlierDoneTasks();
+      await vi.waitFor(() => expect(continuationCalls).toBe(1));
+      client.connection.retry();
+      await client.load();
+      expect(stalledSignal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(done()!.entries).toHaveLength(60));
+      expect(continuationCalls).toBe(2);
+    } finally {
+      client.dispose();
+    }
+  });
 });
 
 test("after a repair the reader reads again the latest page, its loaded overlay pages and the queue tail", async () => {

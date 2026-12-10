@@ -419,7 +419,12 @@ export async function verifyPersonalAccessEndpoint(options: {
   else options.signal?.addEventListener("abort", abortFromCaller, { once: true });
   // Both discovery documents are unauthenticated GETs on the same HTTPS origin;
   // fetching them concurrently halves latency and timeout cost while keeping
-  // every cryptographic check identical and error precedence deterministic.
+  // every cryptographic check identical and deterministic error precedence:
+  // route errors always win and cancel a stalled descriptor fetch immediately.
+  const descriptorController = new AbortController();
+  const relayDescriptorAbort = () => descriptorController.abort(controller.signal.reason);
+  if (controller.signal.aborted) relayDescriptorAbort();
+  else controller.signal.addEventListener("abort", relayDescriptorAbort, { once: true });
   try {
     const fetchRoute = async (): Promise<PersonalHostAccessRouteEnvelope> => {
       const response = await (options.fetch ?? globalThis.fetch.bind(globalThis))(endpoint, {
@@ -483,38 +488,32 @@ export async function verifyPersonalAccessEndpoint(options: {
       }
       return accessRoute;
     };
-    const fetchDescriptor = (): Promise<VerifiedHostEndpoint> =>
-      verifyAccessEndpoint({
-        ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
-        ...(options.expectedDeploymentId === undefined
-          ? {}
-          : { expectedDeploymentId: options.expectedDeploymentId }),
-        ...(options.expectedDiscovery === undefined
-          ? {}
-          : { expectedDiscovery: options.expectedDiscovery }),
-        ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        kind: "direct",
-        ...(options.now === undefined ? {} : { now: options.now }),
-        origin,
-        signal: controller.signal,
-        timeoutMs,
-      });
-    const [routeResult, descriptorResult] = await Promise.allSettled([
-      fetchRoute(),
-      fetchDescriptor(),
-    ]);
+    const descriptorPromise = verifyAccessEndpoint({
+      ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
+      ...(options.expectedDeploymentId === undefined
+        ? {}
+        : { expectedDeploymentId: options.expectedDeploymentId }),
+      ...(options.expectedDiscovery === undefined
+        ? {}
+        : { expectedDiscovery: options.expectedDiscovery }),
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      kind: "direct",
+      ...(options.now === undefined ? {} : { now: options.now }),
+      origin,
+      signal: descriptorController.signal,
+      timeoutMs,
+    });
+    // Prevent an unhandled rejection if the route fails first or descriptor rejects before awaited.
+    void descriptorPromise.catch(() => undefined);
+    let accessRoute: PersonalHostAccessRouteEnvelope;
+    try {
+      accessRoute = await fetchRoute();
+    } catch (error) {
+      descriptorController.abort();
+      throw error;
+    }
+    const descriptor = await descriptorPromise;
     controller.signal.throwIfAborted();
-    // Deterministic error precedence matching sequential verification regardless of
-    // arrival order: the signed personal-access-route must verify before descriptor
-    // errors (including protocol version mismatch) are surfaced.
-    if (routeResult.status === "rejected") {
-      throw routeResult.reason;
-    }
-    if (descriptorResult.status === "rejected") {
-      throw descriptorResult.reason;
-    }
-    const accessRoute = routeResult.value;
-    const descriptor = descriptorResult.value;
     const discovery = HostDiscoveryDocumentSchema.parse(accessRoute.document.authority);
     if (!sameDiscoveryDocument(descriptor.discovery, discovery)) {
       throw new Error("Access endpoint Host identity does not match the expected Deployment Host.");
@@ -546,6 +545,7 @@ export async function verifyPersonalAccessEndpoint(options: {
     throw error;
   } finally {
     clearTimeout(timeout);
+    controller.signal.removeEventListener("abort", relayDescriptorAbort);
     options.signal?.removeEventListener("abort", abortFromCaller);
   }
 }

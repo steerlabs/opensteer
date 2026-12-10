@@ -4547,7 +4547,10 @@ export class HttpHostClient {
         .catch(() => undefined);
     if (
       this.#doneDepth > 0 &&
-      this.#donePages?.stamp !== this.#doneStamp() &&
+      (this.#donePages?.stamp !== this.#doneStamp() ||
+        (this.#donePages.window.hasMore &&
+          this.#donePages.window.nextBefore !== null &&
+          this.#donePages.entries.length < this.#doneDepth)) &&
       !this.#taskReads.busy("done")
     )
       void this.#requestDone().catch(() => undefined);
