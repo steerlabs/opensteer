@@ -1,5 +1,5 @@
 import type { AgentOperationView } from "@opensteer/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { readTaskActivity, taskActivityKey } from "../host/agent-work.js";
 import { shownOperations } from "../host/approved-app-names.js";
 import type { HostClient, HostSnapshot, ThreadSummary } from "../host/client.js";
@@ -14,6 +14,41 @@ import { useConnectedAgents } from "./use-connected-agents.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 type LatestTask = Pick<ThreadSummary, "id" | "updatedAt" | "revision" | "status" | "externalWork">;
+
+interface InFlightTaskRead {
+  readonly key: string;
+  readonly seq: number;
+  readonly controller: AbortController;
+}
+
+interface RosterReadTracker {
+  readonly client: HostClient;
+  /** Activity key last settled (succeeded or failed) for each currently listed task. */
+  readonly settled: Map<string, string>;
+  /** Currently running activity read per listed task. */
+  readonly inFlight: Map<string, InFlightTaskRead>;
+  /** Latest read sequence started for each listed task so stale responses never overwrite newer ones. */
+  readonly seq: Map<string, number>;
+  nextSeq: number;
+}
+
+function createTracker(client: HostClient): RosterReadTracker {
+  return {
+    client,
+    settled: new Map(),
+    inFlight: new Map(),
+    seq: new Map(),
+    nextSeq: 0,
+  };
+}
+
+function disposeTracker(tracker: RosterReadTracker | null): void {
+  if (!tracker) return;
+  for (const entry of tracker.inFlight.values()) entry.controller.abort();
+  tracker.inFlight.clear();
+  tracker.settled.clear();
+  tracker.seq.clear();
+}
 
 /** Each connection's latest session, by the task it works, from the tasks this app holds. */
 function selectLatest(snapshot: HostSnapshot): readonly LatestTask[] {
@@ -65,37 +100,113 @@ export function useConnectedAgentRoster(
     readonly client: HostClient;
     readonly byTask: ReadonlyMap<string, readonly AgentOperationView[]>;
   }>();
+  const trackerRef = useRef<RosterReadTracker | null>(null);
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
   const readKey = latest.map((task) => `${task.id}:${taskActivityKey(task) ?? ""}`).join(",");
-  const readLatest = useCallback(
-    (signal: AbortSignal) =>
-      Promise.all(
-        latest.map(
-          async ({ id }) =>
-            [id, await readTaskActivity(client, id, signal).catch(() => undefined)] as const,
-        ),
-      ),
-    // `readKey` says when a task's activity may have changed; `latest` alone changes with it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, readKey],
-  );
+
+  // Release every in-flight read and cached task entry when the client changes or the hook unmounts.
   useEffect(() => {
-    if (!latest.length) return;
-    const controller = new AbortController();
-    void readLatest(controller.signal).then((pages) => {
-      if (controller.signal.aborted) return;
+    setRead((previous) => (previous && previous.client !== client ? undefined : previous));
+    return () => {
+      disposeTracker(trackerRef.current);
+      trackerRef.current = null;
+    };
+  }, [client]);
+
+  useEffect(() => {
+    let tracker = trackerRef.current;
+    if (!tracker || tracker.client !== client) {
+      disposeTracker(tracker);
+      tracker = createTracker(client);
+      trackerRef.current = tracker;
+    }
+    const active = new Map<string, string>();
+    for (const task of latestRef.current) active.set(task.id, taskActivityKey(task) ?? "");
+
+    // Drop entries and abort in-flight reads for tasks no longer listed.
+    let dropped = false;
+    for (const [id, entry] of tracker.inFlight) {
+      if (!active.has(id)) {
+        entry.controller.abort();
+        tracker.inFlight.delete(id);
+        dropped = true;
+      }
+    }
+    for (const id of tracker.settled.keys()) {
+      if (!active.has(id)) {
+        tracker.settled.delete(id);
+        dropped = true;
+      }
+    }
+    for (const id of tracker.seq.keys()) {
+      if (!active.has(id)) tracker.seq.delete(id);
+    }
+    if (dropped || active.size === 0) {
       setRead((previous) => {
-        const cached = previous?.client === client ? previous.byTask : undefined;
+        if (previous?.client !== client) return previous;
+        let changed = false;
         const byTask = new Map<string, readonly AgentOperationView[]>();
-        // A read that failed keeps what was shown: what an agent did never blanks.
-        for (const [id, operations] of pages) {
-          const shown = operations ?? cached?.get(id);
-          if (shown) byTask.set(id, shown);
+        for (const [id, operations] of previous.byTask) {
+          if (active.has(id)) byTask.set(id, operations);
+          else changed = true;
         }
-        return { client, byTask };
+        return changed ? { client, byTask } : previous;
       });
-    });
-    return () => controller.abort();
-  }, [client, latest.length, readLatest]);
+    }
+
+    // Read only tasks whose activity key changed (or that have never been read).
+    for (const [id, key] of active) {
+      const running = tracker.inFlight.get(id);
+      if (tracker.settled.get(id) === key) {
+        if (running && running.key !== key) {
+          running.controller.abort();
+          tracker.inFlight.delete(id);
+          tracker.seq.set(id, ++tracker.nextSeq);
+        }
+        continue;
+      }
+      if (running) {
+        if (running.key === key) continue;
+        running.controller.abort();
+        tracker.inFlight.delete(id);
+      }
+      const seq = ++tracker.nextSeq;
+      const controller = new AbortController();
+      tracker.seq.set(id, seq);
+      tracker.inFlight.set(id, { key, seq, controller });
+      const activeTracker = tracker;
+      void readTaskActivity(client, id, controller.signal).then(
+        (operations) => {
+          if (
+            trackerRef.current !== activeTracker ||
+            controller.signal.aborted ||
+            activeTracker.seq.get(id) !== seq
+          )
+            return;
+          if (activeTracker.inFlight.get(id)?.seq === seq) activeTracker.inFlight.delete(id);
+          activeTracker.settled.set(id, key);
+          setRead((previous) => {
+            const byTask = new Map(previous?.client === client ? previous.byTask : undefined);
+            byTask.set(id, operations);
+            return { client, byTask };
+          });
+        },
+        () => {
+          if (
+            trackerRef.current !== activeTracker ||
+            controller.signal.aborted ||
+            activeTracker.seq.get(id) !== seq
+          )
+            return;
+          if (activeTracker.inFlight.get(id)?.seq === seq) activeTracker.inFlight.delete(id);
+          // A read that failed keeps what was shown: what an agent did never blanks, and
+          // unrelated task updates do not re-request this unchanged key.
+          activeTracker.settled.set(id, key);
+        },
+      );
+    }
+  }, [client, readKey]);
   const byTask = read?.client === client ? read.byTask : undefined;
   // The person reads this list: a Mac app in it goes by the name they approved.
   const targets = useMemo(
