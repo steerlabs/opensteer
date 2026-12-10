@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createId } from "@opensteer/core";
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
+import { AgentConnectionStore } from "./agent-connection-store.js";
 import { applyDirectMessages } from "./direct-messages-migration.js";
 import { NotificationStore } from "./notification-store.js";
 import {
@@ -12,6 +13,7 @@ import {
 import { readPersonalScopeCut, readTranscriptPage } from "./personal-sync-store.js";
 import { describeStore } from "./store.integration.test-support.js";
 import { recordThreadVisit } from "./thread-visits.js";
+import { TriggerStore } from "./trigger-store.js";
 
 describeStore("direct messages (send_to_person)", (it) => {
   it("projects direct: true onto wire TranscriptItems, updates unread mid-run, and backfills legacy rows", async ({
@@ -300,6 +302,113 @@ describeStore("direct messages (send_to_person)", (it) => {
       runId: source.run.id,
       threadId: fixture.thread.id,
       body: "Urgent inbound lead from Simon Ooley.",
+    });
+  });
+
+  it("attributes automation direct messages to the automation's connection and enforces Disconnect and narrowed grants", async ({
+    storeFixture,
+  }) => {
+    const { createRunFixture, database } = storeFixture;
+    const fixture = await createRunFixture("connected-automation-direct");
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      userId: fixture.userId,
+      label: "External Agent",
+      clientName: "External Agent",
+      resource: "http://localhost/mcp",
+      accessMode: "full-access",
+      grant: { scope: "everything" },
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    await connections.connect(connection.id, { accessHash: "connected-automation-direct" });
+
+    // Anchor task is owner-created (originConnectionId = null), while the automation belongs
+    // to the connected agent and its occurrence was admitted at grant revision 1.
+    const triggers = new TriggerStore(database);
+    const hook = await triggers.create({
+      actorThreadId: null,
+      anchorThreadId: fixture.thread.id,
+      createdBy: fixture.userId,
+      idempotencyKey: `connected-hook-${randomUUID()}`,
+      name: "Connected watcher",
+      script: { interpreter: null, text: "console.log('ok')" },
+      source: { kind: "webhook" },
+      webhookRouteKey: `connected-hook-${randomUUID()}`,
+    });
+    await database
+      .updateTable("triggers")
+      .set({ originConnectionId: connection.id })
+      .where("id", "=", hook.trigger.id)
+      .executeTakeFirstOrThrow();
+    const { occurrence } = await triggers.enqueueWebhook({
+      headers: {},
+      method: "POST",
+      rawBody: Buffer.from("ping", "utf8"),
+      routeKey: hook.trigger.webhookRouteKey!,
+    });
+    await database
+      .updateTable("triggerOccurrences")
+      .set({ connectionId: connection.id, admittedGrantRevision: 1 })
+      .where("id", "=", occurrence.id)
+      .executeTakeFirstOrThrow();
+
+    const sent = await publishProgramPersonMessage(database, {
+      ownerId: fixture.userId,
+      threadId: fixture.thread.id,
+      requestId: randomUUID(),
+      message: "Connected automation update.",
+      author: {
+        kind: "trigger",
+        triggerId: hook.trigger.id,
+        occurrenceId: occurrence.id,
+        source: "webhook",
+        displayName: "Connected watcher",
+      },
+    });
+
+    const notifications = new NotificationStore(database);
+    const [decision] = await notifications.decide({
+      type: "replyPublished",
+      messageId: sent.message.id,
+      threadId: fixture.thread.id,
+      runId: null,
+      addressedToUserId: fixture.userId,
+    });
+    expect(decision).toBeDefined();
+    expect(decision?.connectionId).toBe(connection.id);
+    const entry = {
+      ...decision!.view,
+      userId: decision!.userId,
+      eventId: createId("event"),
+      sequence: decision!.sequence,
+      connectionId: decision!.connectionId,
+      occurredAt: new Date(decision!.view.occurredAt),
+      expiresAt: new Date(Date.parse(decision!.view.occurredAt) + 15 * 60_000),
+    };
+
+    // Narrowing the connection's grant floor above admittedGrantRevision refuses the hand-off.
+    await database
+      .updateTable("agentConnections")
+      .set({ cleanupMinimumGrantRevision: 2 })
+      .where("id", "=", connection.id)
+      .executeTakeFirstOrThrow();
+    await expect(notifications.beginPublication(entry)).resolves.toMatchObject({
+      kind: "refused",
+    });
+
+    // At or below the admitted grant revision while live, hand-off begins; after revoke it refuses.
+    await database
+      .updateTable("agentConnections")
+      .set({ cleanupMinimumGrantRevision: 1 })
+      .where("id", "=", connection.id)
+      .executeTakeFirstOrThrow();
+    await expect(notifications.beginPublication(entry)).resolves.toMatchObject({
+      kind: "begun",
+    });
+    await connections.revoke(fixture.userId, connection.id);
+    await expect(notifications.beginPublication(entry)).resolves.toEqual({
+      kind: "refused",
+      reason: "The connected agent's access ended",
     });
   });
 });

@@ -15,6 +15,7 @@ import {
   pluginPartsContractMigrationName,
 } from "./plugin-parts-contract-migration.js";
 import {
+  directMessagesMigrationName,
   migrateToLatest,
   migrationProvider,
   pluginFinalCutoverMigrationName,
@@ -192,7 +193,9 @@ export async function initializePluginHistory(
   await migrateToLatest(database, {
     async getMigrations() {
       return Object.fromEntries(
-        Object.entries(await migrationProvider().getMigrations()).filter(([name]) => name < before),
+        Object.entries(await migrationProvider().getMigrations()).filter(
+          ([name]) => name < before || name === directMessagesMigrationName,
+        ),
       );
     },
   });

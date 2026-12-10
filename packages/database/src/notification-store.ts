@@ -512,6 +512,7 @@ async function programDirectMessageCandidates(
       "messages.createdAt",
       "threadVisits.lastVisitedAt as lastVisitedAt",
     ])
+    .select(messageLineageConnection().as("lineageConnectionId"))
     .where("messages.id", "=", messageId)
     .where("messages.threadId", "=", threadId)
     .where("messages.published", "=", true)
@@ -531,7 +532,7 @@ async function programDirectMessageCandidates(
   return [
     {
       body,
-      connectionId: thread.originConnectionId,
+      connectionId: message.lineageConnectionId ?? thread.originConnectionId,
       kind: "reply-published",
       occurredAt: message.createdAt.toISOString(),
       sequence: thread.revision,
@@ -817,6 +818,26 @@ function requestLineageConnection() {
       where lineage_thread.id = requests.originating_thread_id))`;
 }
 
+/**
+ * The connection an automation direct message belongs to: its trigger occurrence's or Watch
+ * activation's connection (or its automation's origin). Callers fall back to the anchor task's
+ * origin when null. `messages` is unaliased.
+ */
+function messageLineageConnection() {
+  return sql<string | null>`coalesce(
+    (select coalesce(lineage_occurrence.connection_id, lineage_trigger.origin_connection_id)
+      from trigger_occurrences lineage_occurrence
+      join triggers lineage_trigger on lineage_trigger.id = lineage_occurrence.trigger_id
+      where lineage_occurrence.id = messages.author->>'occurrenceId'),
+    (select coalesce(lineage_watch.connection_id, lineage_trigger.origin_connection_id)
+      from trigger_watch_activations lineage_watch
+      join triggers lineage_trigger on lineage_trigger.id = lineage_watch.trigger_id
+      where lineage_watch.id = messages.author->>'activationId'),
+    (select lineage_trigger.origin_connection_id
+      from triggers lineage_trigger
+      where lineage_trigger.id = messages.author->>'triggerId'))`;
+}
+
 /** The connection row held for a hand-off, when it is live: and its narrowed floor, if any. */
 async function connectionFloor(
   tx: Kysely<DatabaseSchema>,
@@ -857,8 +878,15 @@ function stillTheConnections(subject: PublicationSubject, minimumGrantRevision: 
   if (subject.kind === "request") return stillTheConnectionsToAsk(subject.id, minimumGrantRevision);
   if (subject.kind === "message")
     return sql<boolean>`exists (
-      select 1 from messages m join threads t on t.id = m.thread_id
-      where m.id = ${subject.id} and m.published and t.removed_at is null and t.status <> 'archived')`;
+      select 1 from messages m
+      join threads t on t.id = m.thread_id
+      left join trigger_occurrences o on o.id = m.author->>'occurrenceId'
+      left join trigger_watch_activations w on w.id = m.author->>'activationId'
+      where m.id = ${subject.id} and m.published and t.removed_at is null and t.status <> 'archived'
+        and not coalesce(
+          coalesce(o.admitted_grant_revision, w.admitted_grant_revision)
+            < ${minimumGrantRevision}::integer,
+          false))`;
   return sql<boolean>`exists (
     select 1 from runs r where r.id = ${subject.id}
       and not coalesce(r.admitted_grant_revision < ${minimumGrantRevision}::integer, false))`;
