@@ -257,7 +257,10 @@ describe("New tab's library", () => {
     await showShelf("Computers");
     await until("New tab never drew Mac mini's apps", () => expect(tileNames()).toContain("Notes"));
     initialApps = await client.listApprovedComputerApps();
-    const notes = initialApps.find((app) => app.target.kind === "app" && app.name === "Notes")!;
+    const notes = initialApps.find(
+      (app): app is ApprovedComputerApp & { readonly target: { readonly kind: "app" } } =>
+        app.target.kind === "app" && app.name === "Notes",
+    )!;
     addedApp = {
       ...notes,
       connectionId: "conn_added_mail",
@@ -267,7 +270,7 @@ describe("New tab's library", () => {
         app: {
           ...notes.target.app,
           bundleId: "com.apple.mail",
-          name: "Mail",
+          displayName: "Mail",
         },
       },
     };

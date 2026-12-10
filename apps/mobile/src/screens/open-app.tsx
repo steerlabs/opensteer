@@ -30,7 +30,7 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
-import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
   useCallback,

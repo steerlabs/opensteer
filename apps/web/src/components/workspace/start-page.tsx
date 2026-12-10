@@ -52,7 +52,7 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
-import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   browserPoolRefusalWords,

@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import type { AgentOperationTarget, AgentOperationView } from "@opensteer/core";
+import type { AgentOperationId, AgentOperationTarget, AgentOperationView } from "@opensteer/core";
 import { rpcSuccess, type AgentConnection } from "@opensteer/protocol";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostClient, HostSnapshot, ThreadSummary } from "../host/client.js";
+import type { HostClient, ThreadSummary } from "../host/client.js";
 import type { ConnectedAgentRosterLine } from "../host/connected-agent-roster.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { useConnectedAgentRoster } from "./use-connected-agent-roster.js";
@@ -59,10 +59,13 @@ function makeTask(index: number, revision = 1): ThreadSummary {
   } as unknown as ThreadSummary;
 }
 
-function makeOperation(index: number, patch: Partial<AgentOperationView> = {}): AgentOperationView {
+function makeOperation(
+  index: number,
+  patch: Partial<Omit<AgentOperationView, "id">> & { readonly id?: string } = {},
+): AgentOperationView {
   const at = "2026-12-09T11:48:00.000Z";
   return {
-    id: `aop_${index}`,
+    id: (patch.id ?? `aop_${index}`) as AgentOperationId,
     sessionId: sessionId(index),
     taskId: threadId(index),
     tool: "browser_use",
@@ -81,7 +84,7 @@ function makeOperation(index: number, patch: Partial<AgentOperationView> = {}): 
 }
 
 function activityPage(operations: readonly AgentOperationView[]): ActivityResult {
-  return rpcSuccess({ operations, commands: [], cursor: null });
+  return rpcSuccess({ operations: [...operations], commands: [], nextBefore: null });
 }
 
 let root: ReturnType<typeof createRoot>;
@@ -118,11 +121,11 @@ async function createRosterClient(
   clients.push(host);
   await host.load();
   const base = host.getSnapshot();
-  let snapshot: HostSnapshot = {
+  let snapshot = {
     ...base,
     threads: [...initialThreads],
     tasks: null,
-    activeTasks: [],
+    activeTasks: [] as typeof base.activeTasks,
     doneTasks: {},
   };
   const listeners = new Set<() => void>();
