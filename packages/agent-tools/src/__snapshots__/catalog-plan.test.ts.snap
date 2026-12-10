@@ -3690,7 +3690,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "topLevel": {
-          "description": "Put the task in the person's task list instead of inside this task; its result still returns here.",
+          "description": "Show the task as its own row in the person's sidebar. Otherwise it appears inside this task. Either way its result returns here.",
           "type": "boolean",
         },
       },
