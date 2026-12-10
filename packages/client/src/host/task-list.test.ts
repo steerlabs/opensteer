@@ -277,7 +277,7 @@ describe("taskList", () => {
     });
   });
 
-  it("puts a task waiting on its reader first among the work under way, however old", () => {
+  it("keeps a task that asks its reader in its asked place among the work under way", () => {
     const list = taskList(
       snapshot(
         [
@@ -290,19 +290,38 @@ describe("taskList", () => {
       ),
     );
     expect(titles(list.working)).toEqual([
-      "Asks the reader",
       "Newest running",
       "Waiting on someone",
       "Older running",
+      "Asks the reader",
     ]);
     expect(list.working.map((row) => row.tone)).toEqual([
-      "needs-you",
       "working",
       "waiting",
       "working",
+      "needs-you",
     ]);
-    expect(list.working[0]!.line).toBe("Pick a night");
+    expect(list.working[3]!.line).toBe("Pick a night");
     expect(list.ready).toEqual([]);
+  });
+
+  it("moves no task when one asks its reader something or the reader answers", () => {
+    const entries = [
+      entry(1, "Oldest", "running", 10, 0),
+      entry(2, "Middle", "waiting", 5, 0),
+      entry(3, "Newest", "running", 1, 0),
+    ];
+    const order = (waiting: readonly WaitingRequest[]) =>
+      titles(taskList(snapshot(entries, { waiting })).working);
+    const asked = taskList(snapshot(entries, { waiting: [asking(1, "Pick a night")] }));
+    expect(asked.working.map(({ tone }) => tone)).toEqual(["working", "waiting", "needs-you"]);
+    expect(order([])).toEqual(["Newest", "Middle", "Oldest"]);
+    expect(order([asking(1, "Pick a night")])).toEqual(["Newest", "Middle", "Oldest"]);
+    expect(order([asking(1, "Pick a night"), asking(2, "Approve the reply")])).toEqual([
+      "Newest",
+      "Middle",
+      "Oldest",
+    ]);
   });
 
   it("lists finished and failed tasks by when a person last asked, so their times read in order", () => {
@@ -507,9 +526,9 @@ describe("taskRowLabel", () => {
       "The best one is the down blend.",
     );
     expect(list.working.map((row) => taskRowLabel(row))).toEqual([
-      "Reply to Ana, asking: Approve sending the reply",
       "Landlord: Waiting",
       "Check prices, working",
+      "Reply to Ana, asking: Approve sending the reply",
     ]);
     expect(list.ready.map((row) => taskRowLabel(row))).toEqual([
       "Amazon orders, finished: Both arrive Thursday.",
