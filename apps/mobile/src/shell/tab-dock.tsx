@@ -59,6 +59,11 @@ import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
  * take its taps; the field, though, rests under the sheet unchanged, and the dock fades back into
  * the room it kept when the sheet closes rather than the field shrinking to make room again.
  *
+ * A press answers in the frame the finger lifts: the pill sets off and the glyphs change at once,
+ * and the switch itself, which builds the other root, starts on the next frame. The pill's spring
+ * runs on the UI thread, so the work of building that root never holds it, and the stack's
+ * crossfade catches up beneath a dock already there.
+ *
  * A place's dot says what is happening in the other place only: a task asking something while
  * Tabs is in front, an agent at work in Tabs while Home is. Home's own Menu opens the sidebar,
  * where the task that asks says so in its row.
@@ -69,13 +74,14 @@ export type { TabDockDestination, TabDockPlacement } from "./tab-dock-room.js";
 /**
  * The stack's pane with the dock over it. `current` is the root in front, sheets aside, or null
  * on any other screen; `covered` says a sheet or modal is presented over it; `placement` is null
- * where the sidebar is docked and there is no dock.
+ * where the sidebar is docked and there is no dock. `onSelect` switches to the other root and says
+ * whether it did.
  */
 export function TabDockLayer(props: {
   readonly children: ReactNode;
   readonly covered: boolean;
   readonly current: TabDockDestination | null;
-  readonly onSelect: (destination: TabDockDestination) => void;
+  readonly onSelect: (destination: TabDockDestination) => boolean;
   readonly placement: TabDockPlacement | null;
 }): ReactNode {
   const bar = useBottomBar();
@@ -131,16 +137,43 @@ export function TabDockLayer(props: {
     [],
   );
   const { current, onSelect } = props;
+  // The place pressed, shown in front until the stack reaches it. Any move of the stack's own
+  // lets it go, so only the stack ever says where a later moment stands.
+  const [chosen, setChosen] = useState<TabDockDestination | null>(null);
+  const [followed, setFollowed] = useState(current);
+  if (current !== followed) {
+    setFollowed(current);
+    setChosen(null);
+  }
+  const shown = chosen ?? current;
+  // The switch waiting for the next frame; a second press before it replaces it.
+  const pending = useRef<number | null>(null);
+  const hold = useCallback(() => {
+    if (pending.current === null) return;
+    cancelAnimationFrame(pending.current);
+    pending.current = null;
+  }, []);
+  useEffect(() => hold, [hold]);
   const select = useCallback(
     (destination: TabDockDestination) => {
-      if (destination === current) {
-        scrollers.current.get(destination)?.();
+      if (destination === shown) {
+        if (destination === current) scrollers.current.get(destination)?.();
         return;
       }
       void Haptics.selectionAsync();
-      onSelect(destination);
+      hold();
+      if (destination === current) {
+        setChosen(null);
+        return;
+      }
+      setChosen(destination);
+      // This frame is the dock's alone; building the other root starts on the next.
+      pending.current = requestAnimationFrame(() => {
+        pending.current = null;
+        if (!onSelect(destination)) setChosen(null);
+      });
     },
-    [current, onSelect],
+    [current, hold, onSelect, shown],
   );
   return (
     <TabDockScrollContext value={registry}>
@@ -148,7 +181,7 @@ export function TabDockLayer(props: {
         <TabDockRoomContext value={room}>
           {props.children}
           {room === null ? null : (
-            <TabDock bar={bar} current={current} onSelect={select} room={room} visible={visible} />
+            <TabDock bar={bar} current={shown} onSelect={select} room={room} visible={visible} />
           )}
         </TabDockRoomContext>
       </TabDockYieldContext>
@@ -187,27 +220,21 @@ function TabDock(props: {
   // on the rail.
   const shift = 8;
   const away = rail ? (barOnRight ? shift : -shift) : shift;
-  const arrive = useAnimatedStyle(
-    () => ({
-      opacity: presence.value,
-      transform: rail
-        ? [{ translateX: (1 - presence.value) * away }]
-        : [{ translateY: (1 - presence.value) * away }],
-    }),
-    [away, rail],
-  );
+  const arrive = useAnimatedStyle(() => ({
+    opacity: presence.value,
+    transform: rail
+      ? [{ translateX: (1 - presence.value) * away }]
+      : [{ translateY: (1 - presence.value) * away }],
+  }));
   const index = marked === "Home" ? 0 : 1;
   const offset = useSharedValue(index * item);
   useEffect(() => {
     offset.value = withSpring(index * item, pillSpring);
   }, [index, offset]);
   const direction = rail ? 1 : rtl ? -1 : 1;
-  const slide = useAnimatedStyle(
-    () => ({
-      transform: rail ? [{ translateY: offset.value }] : [{ translateX: offset.value * direction }],
-    }),
-    [direction, rail],
-  );
+  const slide = useAnimatedStyle(() => ({
+    transform: rail ? [{ translateY: offset.value }] : [{ translateX: offset.value * direction }],
+  }));
   const hostClient = useSelectedHostClient();
   const asking = useMenuAttention();
   const tabs = {

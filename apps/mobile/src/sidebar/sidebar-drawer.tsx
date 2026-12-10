@@ -24,7 +24,16 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
-import { commit, drawerTravel, reveal, sink, stretch } from "./sidebar-motion.js";
+import {
+  blend,
+  drawerTravel,
+  overpull,
+  overpullFrom,
+  release,
+  reveal,
+  sink,
+  stretch,
+} from "./sidebar-motion.js";
 
 /**
  * Where the drawer is: at rest (`idle`, open or closed as `willShow` says), following a finger
@@ -40,21 +49,21 @@ export interface SidebarDrawerMethods {
 /**
  * The sidebar's drawer around the stack. It is not a panel beside the screen: it comes in over
  * the whole window, and the screen beneath sinks back, frosts and dims away under it
- * (`SidebarBackdrop`) while the list arrives on that glass. One pan on the UI thread drives all
- * of it from a single progress (`sidebar-motion`), a release keeps the finger's speed, and a
- * spring settles it without a bounce; opened from Menu, with no finger to follow, it unfolds over
- * a gentle curve instead (`reveal`). It replaces Gesture Handler's drawer, which only listens at
- * a thin strip of the edge, drops a fling's speed before its spring, and over the whole window
- * moves a full screen's width before the list has all arrived.
+ * (`SidebarBackdrop`) while the list slides in on that glass. One pan on the UI thread drives all
+ * of it: the list moves exactly as far as the finger does, so it is pulled rather than set off,
+ * a release keeps the finger's speed, and a spring settles it without a bounce; opened from
+ * Menu, with no finger to follow, it glides in and slows into place instead (`reveal`). It
+ * replaces Gesture Handler's drawer, which only listens at a thin strip of the edge and drops a
+ * fling's speed before its spring.
  *
  * Closed, a swipe toward the far side anywhere on the screen opens it, when `swipeOpen` allows:
  * the swipe asks for clear sideways intent, so a vertical scroll wins at once and a sideways
  * scroller in the screen (the suggestions under the composer, the composer's pieces) takes the
- * swipe before the drawer would. The finger need travel only a thumb's reach to open it fully
- * (`drawerTravel`); a slow release a third of the way goes on (`commit`), and a flick opens or
- * closes it from wherever it is. Open, a swipe back
- * anywhere closes it, as does a tap on any of its empty ground. A swipe may also catch the
- * drawer while it is still moving.
+ * swipe before the drawer would. The list follows the finger across most of the window
+ * (`drawerTravel`), and gives a little past open as a scroll view does at its end (`overpull`).
+ * Let go, the release's speed carries it on, and it goes the way that lands past half way
+ * (`release`); a throw goes the way it was thrown. Open, a swipe back anywhere closes it, as does
+ * a tap on any of its empty ground. A swipe may also catch the drawer while it is still moving.
  *
  * The system's Reduce Motion setting makes every settle a jump to where it rests.
  */
@@ -178,7 +187,9 @@ export function SidebarDrawer(props: {
     onActivate: (event) => {
       "worklet";
       cancelAnimation(offset);
-      origin.value = offset.value;
+      // Caught past open, the finger takes hold of the pull that put it there, so it stays put.
+      origin.value =
+        offset.value > travel ? travel + overpullFrom(offset.value - travel) : offset.value;
       // The drawer starts from where it is, not from where the finger was before it moved.
       lead.value = event.translationX;
       scheduleOnRN(report, "dragging", target.value === 1);
@@ -186,28 +197,28 @@ export function SidebarDrawer(props: {
     onUpdate: (event) => {
       "worklet";
       const moved = (event.translationX - lead.value) * sign;
-      offset.value = Math.min(travel, Math.max(0, origin.value + moved));
+      const pulled = origin.value + moved;
+      offset.value = pulled > travel ? travel + overpull(pulled - travel) : Math.max(0, pulled);
     },
     onDeactivate: (event) => {
       "worklet";
       const velocity = event.velocityX * sign;
-      // Where the throw would carry it, as a flick is read anywhere else on the system; a third
-      // of the way from where it rested carries it on.
-      const projected = offset.value + velocity * projection;
-      const line = (target.value === 1 ? 1 - commit : commit) * travel;
-      const show = Math.abs(velocity) > flick ? velocity > 0 : projected > line;
+      // Where the throw would carry it, as a flick is read anywhere else on the system.
+      const projected = offset.value + velocity * release.projection;
+      const show =
+        Math.abs(velocity) > release.flick ? velocity > 0 : projected > release.line * travel;
       if (show && target.value === 0) scheduleOnRN(opened);
       scheduleOnRN(report, "settling", show);
       settle(show, velocity);
     },
   });
 
-  // The screen sinks back under the glass and drifts away from the list as it comes, its corners
-  // rounding off the window's as soon as it leaves them.
+  // The screen sinks back under the glass and drifts away from the list in step with it, its
+  // corners rounding off the window's as soon as it leaves them.
   const stageStyle = useAnimatedStyle(() => {
     if (!recede) return { borderRadius: 0, transform: [{ translateX: 0 }, { scale: 1 }] };
     const p = progress.value;
-    const sunk = stretch(p, 0, 1);
+    const sunk = blend(p, 0, 1);
     return {
       borderRadius: sink.corner * stretch(p, 0, sink.cornerEnd),
       transform: [
@@ -217,8 +228,12 @@ export function SidebarDrawer(props: {
     };
   });
   const stageBlur = useSidebarStageStyle(progress);
-  // Closed, the drawer is not drawn at all, so the screen costs nothing more.
-  const panelStyle = useAnimatedStyle(() => ({ opacity: progress.value > 0 ? 1 : 0 }));
+  // The list where the finger has it: as far in as the drawer is open, and a little past open
+  // while it is pulled there. Closed, it is not drawn at all, so the screen costs nothing more.
+  const panelStyle = useAnimatedStyle(() => ({
+    opacity: offset.value > 0 ? 1 : 0,
+    transform: [{ translateX: sign * (offset.value - travel) }],
+  }));
 
   return (
     <GestureDetector gesture={pan}>
@@ -267,11 +282,6 @@ export function SidebarDrawer(props: {
 const activation = 16;
 /** How far a finger may stray up or down first: past it the swipe is a scroll. */
 const verticalTolerance = 14;
-/** A release faster than this, in points a second, goes the way it was thrown. */
-const flick = 500;
-/** How far ahead a release's speed carries it before it is judged half way, in seconds. */
-const projection = 0.18;
-
 const revealTiming = {
   duration: reveal.duration,
   easing: Easing.bezier(...reveal.easing),

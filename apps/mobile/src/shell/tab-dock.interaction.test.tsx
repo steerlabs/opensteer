@@ -12,6 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - it shows beside a docked sidebar, whose rows already switch between the two;
  * - pressing the other place does not switch, or pressing the current one switches again
  *   instead of going back to the start of the list;
+ * - the pill and glyphs wait for the other root to be built before they answer a press, or the
+ *   switch starts in the frame the press is drawn in, or a mark pressed outlives a switch that
+ *   did not happen or a later move of the stack's own;
  * - a screen reader hears two buttons rather than two tabs of one bar, or not which is current;
  * - something asking, or an agent at work in a tab, is drawn but not said, or said as a label
  *   on screen;
@@ -108,7 +111,23 @@ const { useTabDockReserve, useTabDockScroll, useTabDockYield } = await import(".
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
+/** Frames asked for and not yet drawn; `frame()` draws the next. */
+const frames: FrameRequestCallback[] = [];
+Object.assign(globalThis, {
+  cancelAnimationFrame: (id: number) => {
+    frames[id - 1] = () => undefined;
+  },
+  requestAnimationFrame: (run: FrameRequestCallback) => frames.push(run),
+});
+function frame(): void {
+  const due = frames.splice(0);
+  act(() => {
+    for (const run of due) run(0);
+  });
+  frames.length = 0;
+}
 afterEach(() => {
+  frames.length = 0;
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   Object.assign(harness, { asking: 0, keyboard: false, working: 0 });
@@ -128,7 +147,7 @@ function mount(props: {
   readonly current: "Home" | "Tabs" | null;
   readonly inUse?: boolean;
   readonly placement?: "bar" | "rail" | null;
-  readonly onSelect?: (destination: "Home" | "Tabs") => void;
+  readonly onSelect?: (destination: "Home" | "Tabs") => boolean;
   readonly onTop?: () => void;
 }) {
   const container = document.createElement("div");
@@ -140,7 +159,7 @@ function mount(props: {
       <TabDockLayer
         covered={props.covered === true}
         current={props.current}
-        onSelect={props.onSelect ?? (() => undefined)}
+        onSelect={props.onSelect ?? (() => true)}
         placement={props.placement === undefined ? "bar" : props.placement}
       >
         <Field
@@ -150,13 +169,14 @@ function mount(props: {
       </TabDockLayer>,
     ),
   );
+  let current = props.current;
   const draw = (inUse: boolean, covered: boolean) =>
     act(() =>
       root.render(
         <TabDockLayer
           covered={covered}
-          current={props.current}
-          onSelect={props.onSelect ?? (() => undefined)}
+          current={current}
+          onSelect={props.onSelect ?? (() => true)}
           placement={props.placement === undefined ? "bar" : props.placement}
         >
           <Field inUse={inUse} />
@@ -164,6 +184,11 @@ function mount(props: {
       ),
     );
   return Object.assign(container, {
+    /** The same layer once the stack has moved to `to`. */
+    arrive: (to: "Home" | "Tabs" | null) => {
+      current = to;
+      draw(props.inUse === true, props.covered === true);
+    },
     /** The same layer with a sheet or modal presented over its root, or closed again. */
     cover: (covered: boolean) => draw(props.inUse === true, covered),
     /** The same layer with its field taken up or let go, as a focus or a blur does. */
@@ -261,16 +286,72 @@ describe("the tab dock", () => {
   });
 
   it("switches to the other root with a light tick, and takes the current one back to its start", () => {
-    const onSelect = vi.fn();
+    const onSelect = vi.fn(() => true);
     const onTop = vi.fn();
     const container = mount({ current: "Home", onSelect, onTop });
-    act(() => tab(container, "tabs").click());
-    expect(onSelect).toHaveBeenCalledWith("Tabs");
-    expect(harness.selection).toHaveBeenCalledOnce();
     act(() => tab(container, "home").click());
-    expect(onSelect).toHaveBeenCalledOnce();
     expect(onTop).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(harness.selection).not.toHaveBeenCalled();
+    act(() => tab(container, "tabs").click());
+    frame();
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
     expect(harness.selection).toHaveBeenCalledOnce();
+    container.arrive("Tabs");
+    act(() => tab(container, "tabs").click());
+    frame();
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(harness.selection).toHaveBeenCalledOnce();
+  });
+
+  it("answers a press in its own frame and starts the switch on the next", () => {
+    const onSelect = vi.fn(() => true);
+    const container = mount({ current: "Home", onSelect });
+    act(() => tab(container, "tabs").click());
+    // Marked at once, before the stack has been asked to build anything.
+    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
+    expect(tab(container, "home").getAttribute("aria-selected")).toBe("false");
+    expect(tab(container, "tabs").querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
+      "square.fill.on.square.fill",
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+    frame();
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
+    // Still marked while the stack catches up, and after it does.
+    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
+    container.arrive("Tabs");
+    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("goes only where the last press before the switch says, and not at all once pressed back", () => {
+    const onSelect = vi.fn(() => true);
+    const container = mount({ current: "Home", onSelect });
+    act(() => tab(container, "tabs").click());
+    act(() => tab(container, "home").click());
+    expect(tab(container, "home").getAttribute("aria-selected")).toBe("true");
+    frame();
+    expect(onSelect).not.toHaveBeenCalled();
+    // A second press on the place already marked waits for the switch under way.
+    act(() => tab(container, "tabs").click());
+    act(() => tab(container, "tabs").click());
+    frame();
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
+  });
+
+  it("gives the mark back when the switch could not be made, and to the stack's own later moves", () => {
+    const container = mount({ current: "Home", onSelect: () => false });
+    act(() => tab(container, "tabs").click());
+    frame();
+    expect(tab(container, "home").getAttribute("aria-selected")).toBe("true");
+
+    const moved = mount({ current: "Home" });
+    act(() => tab(moved, "tabs").click());
+    frame();
+    moved.arrive("Tabs");
+    // The sidebar's Tasks row takes it back to Home: the stack says so, not the earlier press.
+    moved.arrive(null);
+    moved.arrive("Home");
+    expect(tab(moved, "home").getAttribute("aria-selected")).toBe("true");
   });
 
   it("steps aside the moment its root's field is in use, with no keyboard event, and comes back as it is let go", () => {

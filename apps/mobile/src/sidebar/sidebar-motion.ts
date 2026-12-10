@@ -1,15 +1,16 @@
 import { Extrapolation, interpolate } from "react-native-reanimated";
 
 /**
- * The drawer's one motion, read by everything that moves with it: the screen sinking back, the
- * glass frosting over it and the list arriving on that glass. All of it follows the drawer's
- * progress, 0 closed to 1 open, which is linear in the finger's travel, so the parts never drift
- * apart and a drag shows exactly as much as the finger has pulled.
+ * The drawer's one motion, read by everything that moves with it: the list sliding in, the
+ * screen sinking back under it, and the glass frosting over that screen. All of it follows the
+ * drawer's progress, 0 closed to 1 open, which is the finger's travel over `drawerTravel`.
  *
- * Each part takes its own stretch of that way and eases out across it (`stretch`): most of a
- * part's change comes at the start of its stretch, so the first points of a swipe already frost
- * the screen and bring the list in, and the last points only settle what is there. Closing runs
- * the same way back.
+ * The list is what the finger holds: it slides in from the leading edge exactly as far as the
+ * finger has come (`slide`), so whatever is under the finger stays under it, and the drawer is
+ * only as open as it has been pulled. Everything else keeps pace with it rather than running
+ * ahead: the screen sinks back in step, the glass and dim deepen across most of the way, and the
+ * list's parts fade in a beat after one another as they come. Nothing finishes in the first
+ * points of a swipe, so a slow pull reads as a pull, and closing runs the same way back.
  */
 
 /** Where a part is along its stretch of the drawer's way, `from` to `to`, eased out. */
@@ -17,47 +18,77 @@ export function stretch(progress: number, from: number, to: number): number {
   "worklet";
   const t = interpolate(progress, [from, to], [0, 1], Extrapolation.CLAMP);
   const rest = 1 - t;
-  return 1 - rest * rest * rest;
+  return 1 - rest * rest;
 }
 
-/** How far the finger travels to open the drawer fully: a thumb's reach, whatever the width. */
+/** Where a part is along its stretch of the drawer's way, `from` to `to`, eased in and out. */
+export function blend(progress: number, from: number, to: number): number {
+  "worklet";
+  const t = interpolate(progress, [from, to], [0, 1], Extrapolation.CLAMP);
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * How far the finger travels to open the drawer fully, which is also how far the list slides:
+ * most of the window, as a sidebar of that width is pulled across it, within a thumb's reach.
+ */
 export function drawerTravel(width: number): number {
   return Math.min(travel.most, Math.max(travel.least, width * travel.share));
 }
-const travel = { least: 180, most: 240, share: 0.5 } as const;
+const travel = { least: 240, most: 340, share: 0.72 } as const;
 
 /**
- * How far a slow release must have carried the drawer from where it rested for it to go on to
- * the other side: a third of the way. The parts are front-loaded, so a third of the way in
- * already looks open, and letting go there must not take it away again; closing asks the same
- * third back.
+ * How far past open the finger may pull the list, as the system's scroll views give: it moves
+ * less the further it goes, and never more than `overpullReach`.
  */
-export const commit = 0.35;
+export function overpull(distance: number): number {
+  "worklet";
+  if (distance <= 0) return 0;
+  return (1 - 1 / ((distance * 0.55) / overpullReach + 1)) * overpullReach;
+}
+const overpullReach = 48;
 
 /**
- * Opening at a press of Menu, with no finger to follow: an ease in and out over a little under
- * half a second. The parts are front-loaded already, so the drawer's own way starts gently and
- * they unfold one after another — the glass, then the list rippling down over about a quarter
- * second — rather than all at once in the first frames, and the screen settles under them last.
+ * The pull past open that `overpull` gives as `shown`: where a finger catching a drawer still
+ * springing back from past open takes hold, so the list stays exactly where it was caught.
  */
-export const reveal = { duration: 480, easing: [0.5, 0, 0.2, 1] } as const;
-
-/** The glass over the screen: frosted by the time the drawer is under half way. */
-export const frost = { end: 0.42 } as const;
-
-/**
- * The screen as the drawer comes: it sinks back a little and drifts away from the list, its
- * corners rounding as it leaves the window's, so it reads as something set down under the glass
- * rather than covered over.
- */
-export const sink = { corner: 38, cornerEnd: 0.14, scale: 0.06, shift: 0.05 } as const;
+export function overpullFrom(shown: number): number {
+  "worklet";
+  if (shown <= 0) return 0;
+  const held = Math.min(shown, overpullReach - 0.5);
+  return ((overpullReach / 0.55) * held) / (overpullReach - held);
+}
 
 /**
- * The list arriving on the glass: each part fades in and settles the last points from the
- * leading side, a beat after the part before it, so the list ripples in from the top. The ripple
- * stops deepening after `deepest` parts, so a long list is all there by the time it is open.
+ * Where a release sends the drawer. The release's speed carries it on for `projection` seconds,
+ * as a thrown thing slows, and where that lands past half way opens it; a throw faster than
+ * `flick` goes the way it was thrown from wherever it is. A slow pull let go short of half way
+ * goes back, so the drawer does only what the finger asked of it.
  */
-export const arrival = { deepest: 8, shift: 28, span: 0.36, step: 0.035 } as const;
+export const release = { flick: 1000, line: 0.5, projection: 0.2 } as const;
+
+/**
+ * Opening at a press of Menu, with no finger to follow: the list glides in and slows into place,
+ * as it would after a throw, over a little under half a second.
+ */
+export const reveal = { duration: 440, easing: [0.32, 0.72, 0, 1] } as const;
+
+/** The glass over the screen: frosting across most of the way, fully by `end`. */
+export const frost = { end: 0.7 } as const;
+
+/**
+ * The screen as the drawer comes: it sinks back a little and drifts away from the list in step
+ * with it, its corners rounding as it leaves the window's, so it reads as something set down
+ * under the glass rather than covered over.
+ */
+export const sink = { corner: 38, cornerEnd: 0.18, scale: 0.06, shift: 0.06 } as const;
+
+/**
+ * The list's parts as it slides in: each fades in over `span` of the way, a beat after the part
+ * above it, so the list ripples in from the top as it comes. The ripple stops deepening after
+ * `deepest` parts, so a long list is all there before the drawer is open.
+ */
+export const arrival = { deepest: 8, span: 0.45, step: 0.03 } as const;
 
 /** The floating controls: they come up into place a moment after the list starts. */
-export const lift = { delay: 0.1, rise: 10, scale: 0.9, span: 0.34 } as const;
+export const lift = { delay: 0.15, rise: 10, scale: 0.92, span: 0.45 } as const;

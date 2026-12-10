@@ -9,14 +9,26 @@ import type { SidebarDrawerMethods, SidebarDrawerState } from "./sidebar-drawer.
  * - a new width (a rotation, a fold) cuts a moving drawer short and its end is never reported,
  *   so a closed drawer still counts as shown and its clear panel keeps the screen's touches;
  * - the new width lands the drawer somewhere other than where it was heading;
- * - something other than the width cuts a moving drawer short.
+ * - something other than the width cuts a moving drawer short;
+ * - the list does not move with the finger, so the drawer looks set off rather than pulled;
+ * - a pull past open runs away with the list, or stops it dead;
+ * - a slow pull let go short of half way opens it anyway, or a throw is ignored.
  */
 
 type Finished = (finished: boolean) => void;
+interface Pan {
+  readonly onActivate: (event: { translationX: number }) => void;
+  readonly onUpdate: (event: { translationX: number }) => void;
+  readonly onDeactivate: (event: { velocityX: number }) => void;
+}
 
 const harness = vi.hoisted(() => ({
   // The animations still running, by the value each drives, with what they report at their end.
   running: new Map<object, { readonly to: number; readonly done?: Finished }>(),
+  // The drawer's pan, as Gesture Handler was given it.
+  pan: null as Pan | null,
+  // Each view's style as last drawn, by test ID; animated parts read their values when asked.
+  styles: new Map<string, unknown>(),
 }));
 
 vi.mock("expo-haptics", () => ({
@@ -32,7 +44,10 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: (props: { children?: ReactNode }) => props.children,
-  usePanGesture: () => ({}),
+  usePanGesture: (pan: Pan) => {
+    harness.pan = pan;
+    return {};
+  },
 }));
 vi.mock("react-native-worklets", () => ({
   scheduleOnRN: (fn: (...args: unknown[]) => void, ...args: unknown[]) => fn(...args),
@@ -60,11 +75,19 @@ vi.mock("react-native-reanimated", async () => {
   const animation = (to: number, _config: unknown, done?: Finished) => ({ done, to });
   return {
     default: {
-      View: (props: { children?: ReactNode; pointerEvents?: string; testID?: string }) => (
-        <div data-pointer-events={props.pointerEvents} data-testid={props.testID}>
-          {props.children}
-        </div>
-      ),
+      View: (props: {
+        children?: ReactNode;
+        pointerEvents?: string;
+        style?: unknown;
+        testID?: string;
+      }) => {
+        if (props.testID !== undefined) harness.styles.set(props.testID, props.style);
+        return (
+          <div data-pointer-events={props.pointerEvents} data-testid={props.testID}>
+            {props.children}
+          </div>
+        );
+      },
     },
     cancelAnimation: (value: object) => {
       const cut = harness.running.get(value);
@@ -79,7 +102,8 @@ vi.mock("react-native-reanimated", async () => {
       return low + (high - low) * Math.min(1, Math.max(0, (value - from) / (to - from)));
     },
     ReduceMotion: { System: "system" },
-    useAnimatedStyle: (worklet: () => object) => worklet(),
+    // Read on the UI thread each frame: here, whenever a test asks.
+    useAnimatedStyle: (worklet: () => object) => ({ animated: worklet }),
     useDerivedValue: (worklet: () => number) => ({
       get value() {
         return worklet();
@@ -108,7 +132,29 @@ afterEach(() => {
   root = null;
   container.remove();
   harness.running.clear();
+  harness.styles.clear();
+  harness.pan = null;
 });
+
+/** Where the list stands across, in points from where it rests open. */
+function listAt(): number {
+  const parts = [harness.styles.get("sidebar-drawer-panel")].flat(Infinity);
+  for (const part of parts) {
+    const animated = (part as { animated?: () => { transform?: { translateX?: number }[] } })
+      ?.animated;
+    const shift = animated?.().transform?.find((step) => "translateX" in step)?.translateX;
+    if (shift !== undefined) return shift;
+  }
+  throw new Error("The list draws no slide");
+}
+
+/** A finger on the drawer: it takes hold, moves `points` across, and lets go at `speed`. */
+function pull(points: number, speed?: number) {
+  const pan = harness.pan!;
+  act(() => pan.onActivate({ translationX: 16 }));
+  act(() => pan.onUpdate({ translationX: 16 + points }));
+  if (speed !== undefined) act(() => pan.onDeactivate({ velocityX: speed }));
+}
 
 function mount() {
   const heard: [SidebarDrawerState, boolean][] = [];
@@ -188,5 +234,78 @@ describe("the sidebar drawer at a new width", () => {
     drawer.draw(390, () => undefined);
     expect(drawer.heard).toHaveLength(told);
     expect(harness.running.size).toBe(1);
+  });
+});
+
+describe("the sidebar drawer under a finger", () => {
+  // On a 390-point phone the list follows the finger across 72% of it.
+  const reach = 390 * 0.72;
+
+  it("moves the list exactly as far as the finger, and gives only a little past open", () => {
+    const drawer = mount();
+    expect(drawer.panel()).toBe("none");
+    pull(100);
+    expect(drawer.heard.at(-1)).toEqual(["dragging", false]);
+    expect(listAt()).toBeCloseTo(100 - reach);
+    act(() => harness.pan!.onUpdate({ translationX: 16 + 200 }));
+    expect(listAt()).toBeCloseTo(200 - reach);
+    // Past open it gives less and less, and never runs away with the list.
+    act(() => harness.pan!.onUpdate({ translationX: 16 + reach + 40 }));
+    const over = listAt();
+    expect(over).toBeGreaterThan(0);
+    expect(over).toBeLessThan(40);
+    act(() => harness.pan!.onUpdate({ translationX: 16 + reach + 400 }));
+    expect(listAt()).toBeGreaterThan(over);
+    expect(listAt()).toBeLessThan(48);
+  });
+
+  it("stays where it is caught while springing back from past open", () => {
+    mount();
+    pull(reach + 60, 0);
+    const over = listAt();
+    expect(over).toBeGreaterThan(0);
+    // Caught on its way back: taking hold moves nothing, and the finger carries on from there.
+    act(() => harness.pan!.onActivate({ translationX: 10 }));
+    act(() => harness.pan!.onUpdate({ translationX: 10 }));
+    expect(listAt()).toBeCloseTo(over);
+    act(() => harness.pan!.onUpdate({ translationX: -20 }));
+    expect(listAt()).toBeLessThan(over);
+    act(() => harness.pan!.onUpdate({ translationX: 10 + 20 }));
+    expect(listAt()).toBeGreaterThan(over);
+  });
+
+  it("goes back when a slow pull lets go short of half way, and on when past it", () => {
+    const back = mount();
+    pull(120, 0);
+    expect(back.heard.at(-1)).toEqual(["settling", false]);
+    act(() => root?.unmount());
+    root = null;
+    harness.running.clear();
+    const on = mount();
+    pull(160, 0);
+    expect(on.heard.at(-1)).toEqual(["settling", true]);
+    on.finish();
+    expect(on.heard.at(-1)).toEqual(["idle", true]);
+    expect(listAt()).toBe(0);
+  });
+
+  it("carries a release on by its speed, and goes the way a throw is thrown", () => {
+    const carried = mount();
+    // Let go at 100 points moving 400 a second: it would coast past half way.
+    pull(100, 400);
+    expect(carried.heard.at(-1)).toEqual(["settling", true]);
+    act(() => root?.unmount());
+    root = null;
+    harness.running.clear();
+    const gentle = mount();
+    // A short pull let go moving gently stays short of half way, so it goes back.
+    pull(40, 300);
+    expect(gentle.heard.at(-1)).toEqual(["settling", false]);
+    act(() => root?.unmount());
+    root = null;
+    harness.running.clear();
+    const thrown = mount();
+    pull(30, 1400);
+    expect(thrown.heard.at(-1)).toEqual(["settling", true]);
   });
 });

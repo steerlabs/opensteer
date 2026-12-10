@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - the dim does not follow the drawer, so the screen is dark before the drawer moves or stays
  *   light under it;
  * - the glass and the dim come late, so the first points of a swipe show nothing and the reader
- *   cannot tell the drawer is coming;
+ *   cannot tell the drawer is coming, or run ahead of the finger, so a slow pull looks finished
+ *   long before it is;
  * - the dim stops short where nothing darkens what is blurred, so the list is unreadable over a
  *   white page;
  * - the material is missing when a swipe starts, so it frosts from nothing a frame late, or is
@@ -122,13 +123,17 @@ describe("the drawer's backdrop", () => {
     expect(open.glass).toBeCloseTo(1);
   });
 
-  it("is most of the way there within the first stretch of a swipe", async () => {
-    // A quarter of the way, the dim is past half its depth and the glass nearly frosted.
+  it("keeps pace with the finger: there from its first points, finished only near the end", async () => {
+    // The first tenth of the way already softens the screen.
+    expect((await draw(0.1, true)).glass).toBeGreaterThan(0.15);
+    // A quarter of the way, the dim is a quarter deep and the glass is still frosting.
     const early = await draw(0.25, true);
-    expect(early.dim).toBeGreaterThan(0.72 / 2);
-    expect(early.glass).toBeGreaterThan(0.9);
-    // And it only deepens from there.
-    expect((await draw(0.5, true)).dim).toBeGreaterThan(early.dim);
+    expect(early.dim).toBeCloseTo(0.72 / 4);
+    expect(early.glass).toBeLessThan(0.7);
+    // It deepens all the way, the glass frosted well before the end.
+    const most = await draw(0.7, true);
+    expect(most.dim).toBeGreaterThan(early.dim);
+    expect(most.glass).toBeCloseTo(1);
   });
 
   it("holds the material while the drawer can come, clear until it does, and drops it elsewhere", async () => {

@@ -252,12 +252,7 @@ async function tasks(
   await act(async () =>
     root.render(
       <View style={{ height: phone.window.height, width: phone.window.width }}>
-        <TabDockLayer
-          covered={false}
-          current="Home"
-          onSelect={() => undefined}
-          placement={placement}
-        >
+        <TabDockLayer covered={false} current="Home" onSelect={() => true} placement={placement}>
           <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
             <HeldNewTaskPane
               avoidKeyboard
