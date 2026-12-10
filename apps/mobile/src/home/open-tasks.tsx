@@ -157,8 +157,9 @@ export function OpenTasks(props: {
 }
 
 /**
- * Where finished and scheduled work is: one quiet line of two links, Done with how many it holds
- * once the Host has said, and Scheduled.
+ * Where finished and scheduled work is: one quiet line of links. Done appears only while it holds
+ * something, with how many it holds; Scheduled is always offered when a Home is attached, since
+ * scheduled work exists independently of finished tasks.
  */
 export function TaskLinks(props: {
   readonly doneCount: number;
@@ -169,22 +170,18 @@ export function TaskLinks(props: {
   const centered = useInvitationCentered();
   return (
     <View style={[styles.links, centered && styles.linksCentered]}>
-      <Pressable
-        accessibilityHint="Opens every task in Done"
-        accessibilityLabel={
-          props.doneCount === 0
-            ? "Done"
-            : `Done, ${props.doneCount} ${props.doneCount === 1 ? "task" : "tasks"}`
-        }
-        accessibilityRole="button"
-        hitSlop={{ bottom: 0, left: space[8], right: space[8], top: 0 }}
-        onPress={props.onOpenDone}
-        style={({ pressed }) => [styles.link, pressed && styles.linkPressed]}
-      >
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondary" tone="muted">
-          Done
-        </AppText>
-        {props.doneCount === 0 ? null : (
+      {props.doneCount === 0 ? null : (
+        <Pressable
+          accessibilityHint="Opens every task in Done"
+          accessibilityLabel={`Done, ${props.doneCount} ${props.doneCount === 1 ? "task" : "tasks"}`}
+          accessibilityRole="button"
+          hitSlop={{ bottom: 0, left: space[8], right: space[8], top: 0 }}
+          onPress={props.onOpenDone}
+          style={({ pressed }) => [styles.link, pressed && styles.linkPressed]}
+        >
+          <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondary" tone="muted">
+            Done
+          </AppText>
           <AppText
             maxFontSizeMultiplier={controlFontScaleLimit}
             role="secondary"
@@ -192,8 +189,8 @@ export function TaskLinks(props: {
           >
             {String(props.doneCount)}
           </AppText>
-        )}
-      </Pressable>
+        </Pressable>
+      )}
       <Pressable
         accessibilityHint="Opens tasks set to run on their own"
         accessibilityLabel="Scheduled"

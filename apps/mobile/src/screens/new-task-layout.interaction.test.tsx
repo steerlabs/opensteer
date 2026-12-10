@@ -243,7 +243,11 @@ function posture(phone: LayoutPhone) {
 async function home(
   phone: LayoutPhone,
   fontScale: number,
-  options: { readonly live?: boolean; readonly text?: string } = {},
+  options: {
+    readonly emptyTasks?: boolean;
+    readonly live?: boolean;
+    readonly text?: string;
+  } = {},
 ): Promise<{ readonly container: HTMLElement; readonly frames: Frames }> {
   geometry.insets = phone.insets;
   geometry.frame = phone.window;
@@ -260,6 +264,22 @@ async function home(
       privateFiles: new MemoryPrivateFilesystem(),
     });
     await Promise.all([liveClient.load(), liveDrafts.load()]);
+    if (options.emptyTasks) {
+      vi.spyOn(liveClient, "loadDoneTasks").mockResolvedValue(undefined);
+      const snapshot = liveClient.getSnapshot();
+      const empty = {
+        ...snapshot,
+        activeTasks: [],
+        doneTasks: {},
+        tasks: {
+          ...snapshot.tasks!,
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false },
+        },
+        threads: [],
+      };
+      vi.spyOn(liveClient, "getSnapshot").mockImplementation(() => empty);
+    }
     if (options.text !== undefined) {
       const { deploymentId, user } = liveClient.getSnapshot();
       await liveDrafts.writeDraft(
@@ -295,6 +315,16 @@ async function home(
               deploymentId={liveClient.getSnapshot().deploymentId!}
               hostClient={liveClient}
               onStarted={() => false}
+              tasks={
+                options.emptyTasks
+                  ? {
+                      onOpenDone: () => undefined,
+                      onOpenScheduled: () => undefined,
+                      onOpenTask: () => undefined,
+                      scrollRef: { current: null },
+                    }
+                  : undefined
+              }
               topInset={topInset}
             />
           )}
@@ -384,6 +414,25 @@ describe("the Tasks screen's empty state", () => {
           .map(({ words }) => words);
         expect(under, "text stays under the composer when scrolled to its end").toEqual([]);
       });
+
+  for (const phone of layoutPanes)
+    it(`stands Scheduled alone on the invitation's edge when Done is empty on ${phone.name}`, async () => {
+      const { container, frames } = await home(phone, 1, { emptyTasks: true, live: true });
+      expect(frames.settled, "the layout never comes to rest").toBe(true);
+      const title = frames.frame(textElement(container, heading));
+      const scheduled = textElement(container, "Scheduled");
+      const scheduledFrame = frames.frame(scheduled);
+      const dock = byTestId(container, "composer-dock-stack");
+      expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+      expect(frames.cut(scheduled), "Scheduled is cut").toBe(false);
+      expect(readableAboveDock(frames, scheduled, dock)).toBe(true);
+      const safe = { left: phone.insets.left, right: phone.window.width - phone.insets.right };
+      if (safe.right - safe.left >= 592) {
+        expect(Math.abs(centreX(scheduledFrame) - (safe.left + safe.right) / 2)).toBeLessThan(1);
+      } else {
+        expect(scheduledFrame.x).toBeCloseTo(title.x, 1);
+      }
+    });
 });
 
 describe("a message that couldn't start a task", () => {

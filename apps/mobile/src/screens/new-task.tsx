@@ -920,7 +920,7 @@ function NewTask(props: {
         <Animated.View exiting={exit} style={styles.invitation}>
           <FirstMessageInvitation context={contextLine} title={homeQuestion} />
           {notices}
-          {tasksRoot === null || doneCount === 0 ? null : (
+          {tasksRoot === null ? null : (
             <TaskLinks
               doneCount={doneCount}
               onOpenDone={tasksRoot.onOpenDone}

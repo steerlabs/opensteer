@@ -4,6 +4,7 @@ import {
   disposeMessageOutbox,
   homeSetupStarter,
   initializeMessageOutbox,
+  mainDoneTasks,
   pageStarters,
   readHomeSuggestions,
   unwrapRpcResult,
@@ -735,11 +736,18 @@ describe("NewTaskPane drawn as Tasks", () => {
     const link = (label: string) =>
       [...container.querySelectorAll<HTMLElement>('[role="button"]')].find((each) =>
         (each.getAttribute("aria-label") ?? "").startsWith(label),
-      )!;
-    await act(async () => link("Done").click());
-    await act(async () => link("Scheduled").click());
-    expect(tasks.onOpenDone).toHaveBeenCalledOnce();
+      );
+    // With nothing in Done yet, Scheduled is offered without Done.
+    expect(link("Done")).toBeUndefined();
+    await act(async () => link("Scheduled")!.click());
     expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
+    // Once a task moves to Done, Done appears with its count and opens Done.
+    await act(async () => {
+      await host.setTaskDone(quiet.threadId, true);
+    });
+    expect(link("Done")?.getAttribute("aria-label")).toBe("Done, 1 task");
+    await act(async () => link("Done")!.click());
+    expect(tasks.onOpenDone).toHaveBeenCalledOnce();
   });
 
   it("lets go of a menu dismissed without a choice at the next touch, so the bar and dock are not left stuck", async () => {
@@ -784,7 +792,96 @@ describe("NewTaskPane drawn as Tasks", () => {
     await render();
     expect(container.querySelector('[data-testid="open-tasks"]')).toBeNull();
     expect(container.querySelector("[data-task-row]")).toBeNull();
+    expect(container.querySelector('[aria-label="Scheduled"]')).toBeNull();
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
     expect(harness.composerProps?.tabDock).toBe(false);
     expect(harness.composerProps?.list).toBe(false);
+  });
+
+  it("offers Scheduled on an empty Tasks screen even when Done is empty, and adds Done once anything is in Done", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    vi.spyOn(host, "loadDoneTasks").mockResolvedValue(undefined);
+    let current = {
+      ...snapshot,
+      activeTasks: [],
+      doneTasks: {},
+      tasks: {
+        ...snapshot.tasks!,
+        entries: [],
+        window: { ...snapshot.tasks!.window, hasMore: false },
+      },
+      threads: [],
+    };
+    const listeners = new Set<() => void>();
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => current);
+    const originalSubscribe = host.subscribe.bind(host);
+    vi.spyOn(host, "subscribe").mockImplementation((listener) => {
+      listeners.add(listener);
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        stop();
+      };
+    });
+
+    const tasks = tasksRoot();
+    await render(tasks);
+    expect(container.querySelector('[data-testid="open-tasks"]')).toBeNull();
+    // With nothing in Done, Scheduled still stands alone under the invitation.
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+    const scheduled = container.querySelector<HTMLElement>('[aria-label="Scheduled"]');
+    expect(scheduled, "Scheduled is hidden when Done is empty").not.toBeNull();
+    await act(async () => scheduled!.click());
+    expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
+
+    // Once Done holds tasks, Done appears beside Scheduled on the same line.
+    current = {
+      ...current,
+      doneTasks: {
+        [mainDoneTasks]: {
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false, totalItems: 3 },
+        },
+      },
+    };
+    await act(async () => {
+      for (const listener of listeners) listener();
+    });
+    const done = container.querySelector<HTMLElement>('[aria-label="Done, 3 tasks"]');
+    expect(done).not.toBeNull();
+    expect(container.querySelector('[aria-label="Scheduled"]')).not.toBeNull();
+    await act(async () => done!.click());
+    expect(tasks.onOpenDone).toHaveBeenCalledOnce();
+  });
+
+  it("omits Done and keeps Scheduled under the open-tasks list when Done is empty", async () => {
+    const { container, host, render, snapshot } = await loadHome();
+    vi.spyOn(host, "loadDoneTasks").mockResolvedValue(undefined);
+    const openOnly = {
+      ...snapshot,
+      doneTasks: {
+        [mainDoneTasks]: {
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false, totalItems: 0 },
+        },
+      },
+      tasks: snapshot.tasks
+        ? {
+            ...snapshot.tasks,
+            entries: snapshot.tasks.entries.filter(({ thread }) => !thread.doneAt),
+          }
+        : null,
+      threads: snapshot.threads.filter((thread) => !thread.doneAt),
+    };
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => openOnly);
+
+    const tasks = tasksRoot();
+    await render(tasks);
+    expect(container.querySelector('[data-testid="open-tasks"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Done"]')).toBeNull();
+    const scheduled = container.querySelector<HTMLElement>('[aria-label="Scheduled"]');
+    expect(scheduled).not.toBeNull();
+    await act(async () => scheduled!.click());
+    expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
   });
 });

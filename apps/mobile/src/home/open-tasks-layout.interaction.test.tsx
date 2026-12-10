@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DictationController } from "@opensteer/client/dictation";
-import { taskList } from "@opensteer/client/host";
+import { mainDoneTasks, taskList } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { MemoryPrivateFilesystem } from "@opensteer/client/test-support";
 import { createThreadDraftStore } from "../client/thread-drafts.js";
@@ -215,6 +215,7 @@ const heading = "What do you want to get done?";
 async function tasks(
   phone: LayoutPhone,
   fontScale: number,
+  options: { readonly withDone?: boolean } = {},
 ): Promise<{
   readonly container: HTMLElement;
   readonly frames: Frames;
@@ -231,6 +232,20 @@ async function tasks(
     privateFiles: new MemoryPrivateFilesystem(),
   });
   await Promise.all([host.load(), liveDrafts.load()]);
+  if (options.withDone) {
+    vi.spyOn(host, "loadDoneTasks").mockResolvedValue(undefined);
+    const snapshot = host.getSnapshot();
+    const withDone = {
+      ...snapshot,
+      doneTasks: {
+        [mainDoneTasks]: {
+          entries: [],
+          window: { ...snapshot.tasks!.window, hasMore: false, totalItems: 2 },
+        },
+      },
+    };
+    vi.spyOn(host, "getSnapshot").mockImplementation(() => withDone);
+  }
   const verticalBar = phone.insets.left !== phone.insets.right;
   const container = document.createElement("div");
   document.body.append(container);
@@ -308,8 +323,9 @@ describe("the open tasks under Home's question", () => {
           // One line of title, cut at its end if it must be.
           expect(frames.cut(texts[0]!) ? frames.ellipsis(texts[0]!) : "end").toBe("end");
         }
-        // Show more and the line of links (Done first, Scheduled after it) start on the same edge.
-        const links = ["Done", "Show more"].flatMap((words) => {
+        // Show more and the first link on the line (Scheduled alone when Done is empty) start on
+        // the same edge.
+        const links = ["Scheduled", "Show more"].flatMap((words) => {
           const found = [...container.querySelectorAll('[data-rn="Text"]')].find(
             (text) => text.textContent === words,
           );
@@ -357,4 +373,15 @@ describe("the open tasks under Home's question", () => {
         const first = frames.frame(rows(container)[0]!.row);
         expect(bottom(first)).toBeLessThanOrEqual(dock.y + 0.5);
       });
+
+  it("stands Done on the titles' edge with Scheduled beside it on the same line when Done is non-empty", async () => {
+    const { container, frames } = await tasks(layoutPhones[0]!, 1, { withDone: true });
+    expect(frames.settled, "the layout never comes to rest").toBe(true);
+    const title = frames.frame(textElement(byTestId(container, "open-tasks-head"), heading));
+    const done = frames.frame(textElement(container, "Done"));
+    const scheduled = frames.frame(textElement(container, "Scheduled"));
+    expect(done.x).toBeCloseTo(title.x, 1);
+    expect(scheduled.x).toBeGreaterThan(done.x + done.width);
+    expect(Math.abs(scheduled.y - done.y)).toBeLessThan(1);
+  });
 });
