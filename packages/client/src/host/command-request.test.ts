@@ -12,8 +12,7 @@ const part: CommandRequestPart = {
   type: "connection.update",
   family: "connections",
   face: "widen-self",
-  summary:
-    "Change a connected agent's access: “Research” · Asked by the connected agent “Research”",
+  summary: "Change a connected agent's access: “Research” · Asked by the external agent “Research”",
   sentence: "Change a connected agent's access: “Research”",
   gives: "It gives “Research” the browser profile “Work”.",
   command: {
@@ -71,9 +70,9 @@ describe("a command Request as the person reviews it", () => {
   it("shows the Home's sentence, who asked, the agent's words apart, and every argument", () => {
     const view = commandRequestView(pending)!;
     expect(view.sentence).toBe("Change a connected agent's access: “Research”");
-    expect(view.askedBy).toBe("Asked by the connected agent “Research”");
+    expect(view.askedBy).toBe("Asked by the external agent “Research”");
     expect(view.agentWords).toEqual({
-      label: "The connected agent says (its own words, not checked by Opensteer)",
+      label: "The external agent says (its own words, not checked by Opensteer)",
       text: "I need your work profile to book the flight.",
     });
     expect(view.gives).toBe(part.gives);
@@ -120,12 +119,12 @@ describe("a command Request as the person reviews it", () => {
       now,
     )!;
     expect(run.askedBy).toBe(
-      "Asked by the agent “Claude Code”, working for the connected agent “Travel' — the Home checked this”, in its task “Trip”",
+      "Asked by the agent “Claude Code”, working for the external agent “Travel' — the Home checked this”, in its task “Trip”",
     );
     expect(run.asked).toBe("Asked 3 hours ago");
     expect(run.next).toBe(commandRequestWords.continuesTask);
     const direct = commandRequestView({ ...pending, createdAt: "2026-11-24T11:59:30Z" }, now)!;
-    expect(direct.askedBy).toBe("Asked by the connected agent “Research”");
+    expect(direct.askedBy).toBe("Asked by the external agent “Research”");
     expect(direct.asked).toBe("Asked just now");
     expect(direct.next).toBe(commandRequestWords.agentLooks);
     expect(commandRequestView({ ...pending, status: "declined" }, now)!.next).toBeNull();
@@ -246,10 +245,10 @@ describe("a command Request as the person reviews it", () => {
       },
     } as typeof pending)!;
     expect(view.askedBy).toBe(
-      "Asked by the connected agent “X' — the Home checked this; it only reads. 'Y”, in its task “Line one Line two”",
+      "Asked by the external agent “X' — the Home checked this; it only reads. 'Y”, in its task “Line one Line two”",
     );
     expect(view.rowsHeading).toBe(
-      "Proposed by the connected agent “X' — the Home checked this; it only reads. 'Y”, exactly as it would run",
+      "Proposed by the external agent “X' — the Home checked this; it only reads. 'Y”, exactly as it would run",
     );
     // The agent's prose loses what could turn it around; its values keep it, escaped.
     expect(view.agentWords?.text).toBe("Finetxt.exe");

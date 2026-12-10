@@ -1,7 +1,15 @@
 import "fake-indexeddb/auto";
-import { act, Fragment, StrictMode } from "react";
+import { act, Fragment, StrictMode, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router";
+import {
+  MemoryRouter,
+  UNSAFE_NavigationContext,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  type Location,
+  type Navigator,
+} from "react-router";
 import { afterEach, beforeAll, vi } from "vitest";
 import { MockHostClient, type MockHostClientOptions } from "@opensteer/client/mock";
 import {
@@ -43,6 +51,8 @@ let historyState: unknown = null;
 let historyKey = "";
 /** The router's own navigate, for Back and Forward as a person's browser does them. */
 let goTo: ReturnType<typeof useNavigate> | null = null;
+/** The router's history itself, for entries a page writes without the router. */
+let routerHistory: Navigator | null = null;
 /** The window's width as media queries read it, changeable mid-test like a resize. */
 const viewport = { queries: new Set<EventTarget>(), width: 1440 };
 async function resize(width: number) {
@@ -86,6 +96,7 @@ function cleanupWorkspace() {
   messageRecords.clear();
   history = [];
   goTo = null;
+  routerHistory = null;
   viewport.queries.clear();
   document.body.replaceChildren();
   localStorage.clear();
@@ -100,6 +111,7 @@ function History() {
   historyKey = location.key;
   const type = useNavigationType();
   goTo = useNavigate();
+  routerHistory = useContext(UNSAFE_NavigationContext).navigator;
   const last = history.at(-1);
   if (
     !last ||
@@ -397,6 +409,19 @@ export {
   showShelf,
   firstTaskId,
 };
+
+/**
+ * An address pushed the way the desktop's menu bar opens a task, `history.pushState(null, …)`:
+ * without the router's state, the router names that entry "default", as it names a window's
+ * first entry.
+ */
+export async function pushWithoutRouterState(pathname: string): Promise<void> {
+  const entry: Location = { pathname, search: "", hash: "", state: null, key: "default" };
+  if (!routerHistory) throw new Error("Nothing is mounted");
+  const target = routerHistory;
+  await act(async () => target.push(entry, null));
+  await settle();
+}
 
 /** The outbox records this page has saved, as stored: a reload reads exactly these. */
 export function storedMessageRecords(): readonly string[] {

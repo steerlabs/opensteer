@@ -27,6 +27,11 @@ export interface TabDockRoom {
   readonly presence: SharedValue<number>;
   /** The trailing room a root's field keeps while the dock is in view: none on the rail. */
   readonly reserve: number;
+  /**
+   * 1 while the field keeps that room, 0 while it has the whole row. It follows `presence`,
+   * except under a sheet or modal, where the dock is away and the field keeps its room.
+   */
+  readonly reserved: SharedValue<number>;
   readonly width: number;
   readonly height: number;
 }
@@ -37,14 +42,14 @@ export const TabDockRoomContext = createContext<TabDockRoom | null>(null);
  * The room a root's bottom field leaves at its trailing end for the dock, as an animated style
  * for the field (or what holds it) to wear: the dock's width and the gap before it while the
  * dock is in view, none as it leaves (the keyboard coming up), so the field grows into the room
- * the dock gave up in the same frames. `active` is false for every field that is not a root's own.
+ * the dock gave up in the same frames. A sheet over the root sends the dock away but not its room. `active` is false for every field that is not a root's own.
  */
 export function useTabDockReserve(active: boolean) {
   const room = use(TabDockRoomContext);
   const away = useSharedValue(0);
-  const presence = room?.presence ?? away;
+  const reserved = room?.reserved ?? away;
   const reserve = active && room !== null ? room.reserve : 0;
-  return useAnimatedStyle(() => ({ marginEnd: reserve * presence.value }), [reserve]);
+  return useAnimatedStyle(() => ({ marginEnd: reserve * reserved.value }), [reserve]);
 }
 
 /**

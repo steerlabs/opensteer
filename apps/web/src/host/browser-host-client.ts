@@ -127,11 +127,20 @@ function browserDevice(): "phone" | "tablet" | "computer" {
 }
 
 /**
- * Browser preferences use device storage; old local history is removed at startup.
+ * Browser preferences use device storage; old local history is removed at startup. Another
+ * window of the app writing the same storage is heard through the browser's `storage` event,
+ * which fires only in the windows that did not write.
  */
 export const browserPreferencesStorage: BrowserPreferencesStorage = {
   keys: () => Object.keys(window.localStorage),
   getItem: (key) => window.localStorage.getItem(key),
   setItem: (key, value) => window.localStorage.setItem(key, value),
   removeItem: (key) => window.localStorage.removeItem(key),
+  subscribe: (listener) => {
+    const heard = (event: StorageEvent) => {
+      if (event.storageArea === window.localStorage) listener(event.key);
+    };
+    window.addEventListener("storage", heard);
+    return () => window.removeEventListener("storage", heard);
+  },
 };

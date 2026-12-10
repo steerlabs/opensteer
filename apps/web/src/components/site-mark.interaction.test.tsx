@@ -43,7 +43,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   };
   expect(container.textContent).toBe("");
   expect(container.querySelector("img")).toBeNull();
-  expect(dimensions()).toEqual(["28px", "28px", "7px"]);
+  expect(dimensions()).toEqual(["18px", "18px", "5px"]);
   let finish!: () => void;
   const decoded = new Promise<void>((resolve) => {
     finish = resolve;
@@ -61,7 +61,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   await act(async () => finish());
   expect(getComputedStyle(image).opacity).toBe("1");
   expect(getComputedStyle(container.querySelector(".site-mark > svg")!).opacity).toBe("0");
-  expect(dimensions()).toEqual(["28px", "28px", "7px"]);
+  expect(dimensions()).toEqual(["18px", "18px", "5px"]);
 });
 
 it("shows a neutral globe without a letter when no icon exists", async () => {

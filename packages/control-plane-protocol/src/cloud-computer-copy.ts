@@ -89,8 +89,7 @@ export const cloudComputerCopy = {
   "cloud.suspending": "Suspending…",
   "cloud.suspend.detail": "Agents can’t use it while it’s suspended. Everything on it is kept.",
   "cloud.suspend.title": "Suspend Cloud Computer?",
-  "cloud.suspend.body":
-    "Running work stops. Connected agents get “not available” until you resume.",
+  "cloud.suspend.body": "Running work stops. External agents get “not available” until you resume.",
   "cloud.resume": "Resume",
   "cloud.resuming": "Resuming…",
   "cloud.delete": "Delete Cloud Computer",

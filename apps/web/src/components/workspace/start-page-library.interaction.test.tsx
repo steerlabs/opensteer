@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { act } from "react";
+import { pluginItemKey, siteItemKey, startPagePinLimit } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
 import {
   click,
@@ -177,5 +178,61 @@ describe("New tab's library", () => {
     );
     await click(pinOf("Notes on", pinned()!));
     await until("The pinned shelf never left with its last pin", () => expect(pinned()).toBeNull());
+  });
+
+  it("lets go of pins that are gone, keeps an away computer's, and says why Pin is off when full", async () => {
+    const gone = pluginItemKey("plugin-removed");
+    let away = "";
+    const sites = Array.from({ length: startPagePinLimit - 2 }, (_, n) =>
+      siteItemKey(`https://site${n}.example`),
+    );
+    await openStartPage({
+      hostClient: (source) => {
+        const offline = source
+          .getSnapshot()
+          .machines.find((machine) => machine.name === "Studio iMac")!;
+        away = `app:${offline.id}:com.example.away`;
+        source.browserPreferences.pinnedItems = [...sites, gone, away];
+        return source;
+      },
+    });
+    // The uninstalled app is let go once the person's apps are read; the app on the computer
+    // that is away waits for it, though nothing draws it now.
+    await until("The gone pin was never let go", () =>
+      expect(client.browserPreferences.pinnedItems).toEqual([...sites, away]),
+    );
+
+    await showShelf("Phones");
+    const free = pinOf("Work iPhone");
+    expect(free.getAttribute("aria-disabled")).toBeNull();
+    await click(free);
+    expect(client.browserPreferences.pinnedItems).toHaveLength(startPagePinLimit);
+
+    const full = pinOf("Pixel 7");
+    expect(full.getAttribute("aria-disabled")).toBe("true");
+    expect(full.title).toBe(`You can pin up to ${startPagePinLimit}`);
+    await click(full);
+    expect(client.browserPreferences.pinnedItems).not.toContain(
+      element<HTMLElement>(".start-tile[aria-label^='Pixel 7']", grid()).dataset.itemKey,
+    );
+    expect(client.browserPreferences.pinnedItems).toHaveLength(startPagePinLimit);
+
+    const tile = element<HTMLButtonElement>(".start-tile[aria-label^='Pixel 7']", grid());
+    await act(async () => {
+      tile.focus();
+      tile.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key: "F10",
+          shiftKey: true,
+        }),
+      );
+    });
+    const pin = await until("The tile's menu never offered Pin", () =>
+      element<HTMLButtonElement>(".popover [role=menuitem]"),
+    );
+    expect(pin.disabled).toBe(true);
+    expect(pin.textContent).toBe(`PinYou can pin up to ${startPagePinLimit}`);
   });
 });

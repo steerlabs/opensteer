@@ -798,15 +798,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       style={[styles.panel, docked && styles.docked]}
     >
       <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          {
-            paddingBottom: bottom + footRoom,
-            paddingLeft: listLeft,
-            paddingRight: listRight,
-            paddingTop: top,
-          },
-        ]}
+        contentContainerStyle={styles.content}
         onContentSizeChange={retained.onContentSizeChange}
         onLayout={retained.onLayout}
         onMomentumScrollEnd={onMomentumScrollEnd}
@@ -825,12 +817,22 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         style={styles.scroll}
       >
         {/* The drawer's own ground: a tap anywhere a row or control is not closes it. Rows are
-            deeper and take their own presses; a scroll takes the touch from it. */}
+            deeper and take their own presses; a scroll takes the touch from it. The list's room
+            around its rows — under the status bar, at either side and at the foot — is inside
+            the ground, so every empty point of the drawer is ground too. */}
         <Pressable
           accessible={false}
           disabled={docked}
           onPress={actions.close}
-          style={styles.ground}
+          style={[
+            styles.ground,
+            {
+              paddingBottom: bottom + footRoom,
+              paddingLeft: listLeft,
+              paddingRight: listRight,
+              paddingTop: top,
+            },
+          ]}
           testID="sidebar-ground"
         >
           {/* The places below say what this is; a screen reader still lands on a heading. */}

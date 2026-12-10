@@ -6070,6 +6070,105 @@ it("offers voice on Home's composer but not on a new task's", async () => {
   expect(container.querySelector('[aria-label="Voice: Listening"]')).not.toBeNull();
 });
 
+it("opens a resting first-message bar while what it carries has something to say, steps the dock aside, and counts a quote under +", async () => {
+  const { FirstMessageComposer, firstMessageExecution } = await import("./first-message.js");
+  const { TabDockYieldContext } = await import("../shell/tab-dock-room.js");
+  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+  const { container, root } = await mount(host, workId);
+  let yields = 0;
+  const stepAside = () => {
+    yields += 1;
+    return () => {
+      yields -= 1;
+    };
+  };
+  const file = (status: "uploading" | "error" | "ready") => ({
+    attachmentId: status === "ready" ? "attachment-1" : null,
+    error: status === "error" ? "The connection dropped." : null,
+    localUri: "file:///private/report.pdf",
+    mediaType: "application/pdf",
+    name: "report.pdf",
+    retryable: true,
+    sizeBytes: 2048,
+    status,
+  });
+  const draw = (input: {
+    readonly items?: readonly ReturnType<typeof file>[];
+    readonly notice?: string | null;
+    readonly quote?: boolean;
+  }) => (
+    <TabDockYieldContext value={stepAside}>
+      <FirstMessageComposer
+        blocker={null}
+        held={false}
+        execution={firstMessageExecution(host.client.getSnapshot())}
+        hostClient={host.client}
+        inputRef={{ current: null }}
+        onChangeText={vi.fn()}
+        onChooseAI={vi.fn()}
+        onSend={vi.fn()}
+        placeholder="Task"
+        quote={
+          input.quote === true
+            ? { attribution: "Opensteer", excerpt: "The flight is booked", messageId: "msg-1" }
+            : null
+        }
+        onRemoveQuote={vi.fn()}
+        savedAttachmentKeys={[]}
+        selectionLabel="Choose AI"
+        sending={false}
+        staged={
+          {
+            dismissNotice: vi.fn(),
+            items: input.items ?? [],
+            notice: input.notice ?? null,
+            pick: vi.fn(),
+            remove: vi.fn(),
+            retry: vi.fn(),
+            waiting: false,
+          } as unknown as Parameters<typeof FirstMessageComposer>[0]["staged"]
+        }
+        tabDock
+        text=""
+        avoidKeyboard={false}
+        usageScope={{ deploymentId: "test-deployment", userId: "test-user" }}
+      >
+        {null}
+      </FirstMessageComposer>
+    </TabDockYieldContext>
+  );
+  const shape = () =>
+    container.querySelector<HTMLElement>('[aria-label="Composer"]')?.dataset["shape"];
+  const plus = () =>
+    container.querySelector('[aria-label^="Message actions"]')?.getAttribute("aria-label");
+  // A file that uploaded rests in the capsule, counted under `+`.
+  await act(async () => root.render(draw({ items: [file("ready")] })));
+  expect(shape()).toBe("capsule");
+  expect(yields).toBe(0);
+  expect(plus()).toBe("Message actions, 1 added");
+  // Still uploading, Send waits on it: the bar opens with its shelf, the field untouched.
+  await act(async () => root.render(draw({ items: [file("uploading")] })));
+  expect(shape()).toBe("rounded");
+  expect(yields).toBe(1);
+  expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+  // An upload that failed says why and offers to try again.
+  await act(async () => root.render(draw({ items: [file("error")] })));
+  expect(shape()).toBe("rounded");
+  expect(text(container)).toContain("report.pdf couldn’t upload.");
+  // A place or file that could not be added says so too.
+  await act(async () => root.render(draw({ notice: "That tab closed before it was added." })));
+  expect(shape()).toBe("rounded");
+  expect(text(container)).toContain("That tab closed before it was added.");
+  // Settled, the bar rests again and the dock comes back.
+  await act(async () => root.render(draw({ items: [file("ready")] })));
+  expect(shape()).toBe("capsule");
+  expect(yields).toBe(0);
+  // A quote is something the message carries, counted with the rest.
+  await act(async () => root.render(draw({ items: [file("ready")], quote: true })));
+  expect(shape()).toBe("capsule");
+  expect(plus()).toBe("Message actions, 2 added");
+});
+
 it("hands a new task to its transcript, with the page Ask started it from, without showing the empty starter again", async () => {
   const { NewTaskPane } = await import("../screens/new-task.js");
   const page = includedPage();

@@ -70,6 +70,13 @@ export interface StartPageComputer {
 export interface StartPageLibrary {
   /** What the person pinned that is known now, in their order. */
   readonly pinned: readonly StartPageItem[];
+  /**
+   * Pinned keys that are certainly gone: an Opensteer app no longer installed, an app no longer
+   * lent by a computer that is here and showing its apps, a removed device. Each would hold a
+   * place among the pins without ever being drawn, so the person could not unpin it. A key this
+   * client cannot judge yet (a list not read, a computer offline or unknown) is never among them.
+   */
+  readonly gone: readonly string[];
   /** The last things used across every kind, newest first, leaving out what is pinned. */
   readonly recent: readonly StartPageItem[];
   /** The person's own Opensteer apps. */
@@ -123,9 +130,29 @@ export function siteItemName(origin: string): string {
   }
 }
 
-/** Pins `key` at the end, or unpins it where it was. */
+/** At most two rows of six on New tab. */
+export const startPagePinLimit = 12;
+
+/** Why Pin is unavailable once the pins are full, wherever Pin is offered. */
+export const startPagePinLimitReason = `You can pin up to ${startPagePinLimit}`;
+
+/** Whether `key` can be pinned now: there is room for it. Unpinning is always possible. */
+export function canPin(pinned: readonly string[], key: string): boolean {
+  return pinned.includes(key) || pinned.length < startPagePinLimit;
+}
+
+/** Pins `key` at the end, or unpins it where it was; full pins take no more. */
 export function togglePinnedItem(pinned: readonly string[], key: string): readonly string[] {
-  return pinned.includes(key) ? pinned.filter((held) => held !== key) : [...pinned, key];
+  if (pinned.includes(key)) return pinned.filter((held) => held !== key);
+  return canPin(pinned, key) ? [...pinned, key] : pinned;
+}
+
+/** What this client has read so far, which is what lets it say a pinned item is gone. */
+export interface StartPageLibraryKnown {
+  /** The person's own Opensteer apps have been read. */
+  readonly plugins: boolean;
+  /** The Mac apps and phones lent to agents have been read. */
+  readonly approvedApps: boolean;
 }
 
 export interface StartPageLibraryInput {
@@ -141,6 +168,10 @@ export interface StartPageLibraryInput {
   readonly choice: BrowserIdentityChoice;
   readonly pinned?: readonly string[];
   readonly localMachineId?: string | null;
+  /** Which lists have been read; a pin of a kind not read yet is never called gone. */
+  readonly known?: StartPageLibraryKnown;
+  /** Devices removed from this Opensteer: their apps and phones are gone with them. */
+  readonly removedDevices?: readonly { readonly id: string }[];
 }
 
 /**
@@ -268,6 +299,21 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
     return item ? [item] : [];
   });
 
+  const gone = pinnedKeys.filter((key) => {
+    if (key.startsWith("site:")) return siteItemOrigin(key) === null;
+    if (key.startsWith("plugin:")) return input.known?.plugins === true && !own.has(key);
+    const lentOn = /^(app|phone):([^:]+):/u.exec(key);
+    if (!lentOn || lent.has(key)) return false;
+    const machineId = lentOn[2]!;
+    const machine = input.machines.find(({ id }) => id === machineId);
+    if (!machine) return input.removedDevices?.some(({ id }) => id === machineId) === true;
+    // Only a computer that is here and showing its apps can say one is no longer lent.
+    return (
+      input.known?.approvedApps === true &&
+      newOwnerViewReadiness(machine, lentOn[1] === "phone") === null
+    );
+  });
+
   const seen = new Set<string>();
   const sites = input.history.flatMap((entry) => {
     const origin = originOf(entry.url);
@@ -330,7 +376,7 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
       }),
     );
 
-  return { pinned, recent, apps: [...own.values()], computers, phones };
+  return { pinned, gone, recent, apps: [...own.values()], computers, phones };
 }
 
 /**

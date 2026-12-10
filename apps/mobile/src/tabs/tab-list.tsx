@@ -74,6 +74,7 @@ import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
 import { useTabDockReserve, useTabDockScroll, useTabDockYield } from "../shell/tab-dock-room.js";
 import { appear, enter, exit } from "../ui/motion.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
+import { ClearSearch } from "../ui/search-field.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   closeTabGroup,
@@ -820,6 +821,11 @@ export function TabList(props: TabListProps): ReactNode {
                   style={styles.searchInput}
                   value={query}
                 />
+                {/* iOS draws its own clear button in the field; elsewhere the field has none,
+                    and with Done gone from the root this is the way to empty it. */}
+                {Platform.OS === "ios" || query === "" ? null : (
+                  <ClearSearch onClear={() => setQuery("")} />
+                )}
               </GlassSurface>
             </Animated.View>
             {done === null ? null : (

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { startPagePinLimit, togglePinnedItem } from "./start-page-library.js";
 import type { BrowserIdentityChoice } from "./start-page-model.js";
 import type { ViewerIdentity } from "./viewer-scope.js";
 
@@ -7,10 +8,13 @@ export interface BrowserPreferencesStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
   keys(): readonly string[];
+  /**
+   * Calls back with the key another window of this app just changed in the same storage, or null
+   * when it cleared everything. Absent where nothing else shares the storage.
+   */
+  subscribe?(listener: (key: string | null) => void): () => void;
 }
 
-/** At most two rows of six on New tab. */
-export const startPagePinLimit = 12;
 const startPagePinKeyMax = 400;
 
 /** Device-local preference scoped to the signed-in person and deployment. */
@@ -20,6 +24,7 @@ export class BrowserPreferences {
   #choice: BrowserIdentityChoice | null = null;
   #pinned: readonly string[] | null = null;
   readonly #listeners = new Set<() => void>();
+  #unwatchStorage: (() => void) | null = null;
   readonly storage: BrowserPreferencesStorage | undefined;
   constructor(storage?: BrowserPreferencesStorage) {
     this.storage = storage;
@@ -44,7 +49,7 @@ export class BrowserPreferences {
     this.#choice = null;
     this.#enabled = true;
     this.#pinned = null;
-    for (const listener of this.#listeners) listener();
+    this.#notify();
     try {
       const key = this.#key();
       if (key) this.#enabled = this.storage?.getItem(key) !== "false";
@@ -93,31 +98,12 @@ export class BrowserPreferences {
   /**
    * The New tab items the person pinned, in their order: item keys from
    * `startPageLibrary`, any kind mixed. Kept on this device for this person and
-   * this Opensteer, one stored entry per pin so each stays small.
+   * this Opensteer, one stored entry per pin so each stays small. Another window
+   * of the app shares them: what it writes is read here as it lands.
    */
   get pinnedItems(): readonly string[] {
     if (this.#pinned) return this.#pinned;
-    const prefix = this.#pinPrefix();
-    let read: string[] = [];
-    try {
-      if (prefix && this.storage)
-        read = this.storage
-          .keys()
-          .flatMap((key) => {
-            if (!key.startsWith(prefix)) return [];
-            const at = Number(key.slice(prefix.length));
-            const value = this.storage!.getItem(key);
-            return Number.isInteger(at) && value && value.length <= startPagePinKeyMax
-              ? [{ at, value }]
-              : [];
-          })
-          .sort((a, b) => a.at - b.at)
-          .map(({ value }) => value)
-          .filter((value, index, all) => all.indexOf(value) === index)
-          .slice(0, startPagePinLimit);
-    } catch {
-      /* Without storage pins last for this session. */
-    }
+    const read = this.#storedPins() ?? [];
     this.#pinned = read;
     return read;
   }
@@ -136,13 +122,73 @@ export class BrowserPreferences {
     } catch {
       /* The in-memory pins still apply for this session. */
     }
-    for (const listener of this.#listeners) listener();
+    this.#notify();
+  }
+  /** Pins `key` at the end, or unpins it, over the pins as stored now; a full set takes no more. */
+  togglePinnedItem(key: string): void {
+    this.pinnedItems = togglePinnedItem(this.#currentPins(), key);
+  }
+  /** Unpins every one of `keys` that is pinned, over the pins as stored now. */
+  forgetPinnedItems(keys: readonly string[]): void {
+    const current = this.#currentPins();
+    if (!keys.some((key) => current.includes(key))) return;
+    this.pinnedItems = current.filter((key) => !keys.includes(key));
   }
   /** Calls back whenever `pinnedItems` may read differently: a pin, an unpin, another person. */
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    // Another window's pins are heard only while someone here is listening; without anyone, the
+    // next read goes to storage again.
+    if (this.#listeners.size === 1 && this.storage?.subscribe)
+      this.#unwatchStorage = this.storage.subscribe((key) => {
+        const prefix = this.#pinPrefix();
+        if (key !== null && (!prefix || !key.startsWith(prefix))) return;
+        this.#pinned = null;
+        this.#notify();
+      });
+    return () => {
+      this.#listeners.delete(listener);
+      if (this.#listeners.size > 0) return;
+      this.#unwatchStorage?.();
+      this.#unwatchStorage = null;
+      this.#pinned = null;
+    };
   };
+  #notify(): void {
+    for (const listener of this.#listeners) listener();
+  }
+  /**
+   * The pins as storage holds them now, so a change builds on what another window wrote since
+   * this one last read; the pins held here when storage can't be read.
+   */
+  #currentPins(): readonly string[] {
+    const stored = this.#storedPins();
+    if (stored) this.#pinned = stored;
+    return this.pinnedItems;
+  }
+  #storedPins(): readonly string[] | null {
+    const prefix = this.#pinPrefix();
+    if (!prefix || !this.storage) return null;
+    try {
+      return this.storage
+        .keys()
+        .flatMap((key) => {
+          if (!key.startsWith(prefix)) return [];
+          const at = Number(key.slice(prefix.length));
+          const value = this.storage!.getItem(key);
+          return Number.isInteger(at) && value && value.length <= startPagePinKeyMax
+            ? [{ at, value }]
+            : [];
+        })
+        .sort((a, b) => a.at - b.at)
+        .map(({ value }) => value)
+        .filter((value, index, all) => all.indexOf(value) === index)
+        .slice(0, startPagePinLimit);
+    } catch {
+      /* Without storage pins last for this session. */
+      return null;
+    }
+  }
   #pinPrefix(): string | null {
     return this.#scope
       ? `opensteer.pinned.v1:${encodeURIComponent(this.#scope.deploymentId)}:${encodeURIComponent(this.#scope.userId)}:`

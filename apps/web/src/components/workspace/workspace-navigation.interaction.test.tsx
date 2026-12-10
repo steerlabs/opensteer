@@ -46,6 +46,7 @@ import {
   firstTaskId,
   setRoot,
   resetHistory,
+  pushWithoutRouterState,
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
@@ -210,6 +211,53 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     const beforeClose = history.length;
     await closeSettings();
     expect(history.slice(beforeClose)).toEqual([{ path: "/", search: "", type: "PUSH" }]);
+  });
+});
+
+describe("addresses a page pushes without the router's state", () => {
+  const tasks = () =>
+    client
+      .getSnapshot()
+      .threads.filter((thread) => thread.purpose === "task")
+      .map((thread) => thread.id);
+  async function chooseTab() {
+    const place = pageTab();
+    await click(element(`.side-tab[data-place-key="${place.key}"] .side-tab__main`));
+    return place;
+  }
+
+  it("a tab chosen after the menu bar opened a task opens beside that task", async () => {
+    // The window's first entry and the menu bar's pushes all share the key "default".
+    await mount((source) => {
+      const [first] = source
+        .getSnapshot()
+        .threads.filter((thread) => thread.purpose === "task")
+        .map((thread) => thread.id);
+      return `/tasks/${first}`;
+    });
+    const [, second, third] = tasks();
+    await pushWithoutRouterState(`/tasks/${second}`);
+    await pushWithoutRouterState(`/tasks/${third}`);
+    expect(history.at(-1)!.path).toBe(`/tasks/${third}`);
+
+    const place = await chooseTab();
+    expect(history.at(-1)).toMatchObject({ path: `/tasks/${third}`, type: "PUSH" });
+    expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(place)));
+  });
+
+  it("a task the menu bar opens over a window that opened on Settings is the one a tab joins", async () => {
+    await mount("/settings/general");
+    await until("Settings never opened", () =>
+      expect(document.querySelector(".dialog--large")).not.toBeNull(),
+    );
+    const [task] = tasks();
+    await pushWithoutRouterState(`/tasks/${task}`);
+    await until("Settings never closed", () =>
+      expect(document.querySelector(".dialog--large")).toBeNull(),
+    );
+
+    await chooseTab();
+    expect(history.at(-1)).toMatchObject({ path: `/tasks/${task}`, type: "PUSH" });
   });
 });
 

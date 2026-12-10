@@ -11,10 +11,13 @@ import {
   type WaitingRequest,
 } from "@opensteer/core";
 import { MockHostClient } from "../mock/mock-host-client.js";
+import { mockAgentOperationRequestId, mockAgentWorkThreads } from "../mock/mock-agent-work.js";
+import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { mainDoneTasks, type HostSnapshot, type TaskEntry } from "./client.js";
 import {
   attentionCount,
   doneTaskList,
+  firstTaskAttention,
   heldThread,
   listedRowThreadId,
   sameTaskRow,
@@ -815,5 +818,45 @@ describe("taskWaitingReason", () => {
       tone: "working",
       line: "Working",
     });
+  });
+});
+
+describe("firstTaskAttention", () => {
+  async function home() {
+    const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
+    await client.load();
+    client.mockAgentWork();
+    return client.getSnapshot();
+  }
+
+  it("names the person's own task first, in the order Tasks lists them", async () => {
+    const snapshot = await home();
+    const asks = new Set(taskAttention(snapshot).map(({ threadId }) => threadId));
+    expect(asks.has(mockAgentWorkThreads.waiting)).toBe(true);
+    const listed = taskList(snapshot).working.find(
+      (row) => !row.connectedAgentTask && asks.has(row.threadId),
+    )!;
+    expect(firstTaskAttention(snapshot)).toMatchObject({
+      threadId: listed.threadId,
+      connectedAgentTask: false,
+    });
+  });
+
+  it("names a connected agent's session when it is the only one asking, as the count does", async () => {
+    const all = await home();
+    const snapshot: HostSnapshot = {
+      ...all,
+      waitingRequests: all.waitingRequests.filter(
+        ({ request }) => request.originatingThreadId === mockAgentWorkThreads.waiting,
+      ),
+    };
+    expect(taskAttention(snapshot)).toHaveLength(1);
+    expect(firstTaskAttention(snapshot)).toEqual({
+      threadId: mockAgentWorkThreads.waiting,
+      requestId: mockAgentOperationRequestId,
+      title: expect.any(String),
+      connectedAgentTask: true,
+    });
+    expect(firstTaskAttention({ ...snapshot, waitingRequests: [] })).toBeNull();
   });
 });

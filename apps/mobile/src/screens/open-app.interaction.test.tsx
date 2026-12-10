@@ -3,9 +3,13 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  approvedAppItemKey,
   BrowserPreferences,
   HostClientRequestError,
   pluginItemKey,
+  siteItemKey,
+  startPagePinLimit,
+  startPagePinLimitReason,
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
@@ -567,6 +571,57 @@ it("pins and unpins from a tile's menu, keeps the pins, and leaves pinned things
   await fromMenu("Pixel 7", "Unpin");
   expect(w.host.browserPreferences.pinnedItems).toEqual([]);
   expect(container.querySelector('[data-testid="new-tab-pinned"]')).toBeNull();
+});
+
+it("says why Pin does nothing once the pins are full, and Unpin still frees a place", async () => {
+  const w = await setup();
+  const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
+  const sites = Array.from({ length: startPagePinLimit - 1 }, (_, at) =>
+    siteItemKey(`https://site-${at}.example`),
+  );
+  const full = [...sites, pluginItemKey(trip.id)];
+  w.host.browserPreferences.pinnedItems = full;
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  await press("Apps");
+  await fromMenu("Inventory sync", "Pin");
+  expect(w.host.browserPreferences.pinnedItems).toEqual(full);
+  expect(container.querySelector('[data-role="action-line"]')?.textContent).toBe(
+    startPagePinLimitReason,
+  );
+  await fromMenu("Trip budget", "Unpin");
+  expect(w.host.browserPreferences.pinnedItems).toEqual(sites);
+  const inventory = (await listed(w.host)).find((plugin) => plugin.name === "Inventory sync")!;
+  await fromMenu("Inventory sync", "Pin");
+  expect(w.host.browserPreferences.pinnedItems).toEqual([...sites, pluginItemKey(inventory.id)]);
+  expect(container.querySelector('[data-role="action-line"]')).toBeNull();
+});
+
+it("forgets a pin whose app a ready computer no longer lends, keeping the rest", async () => {
+  const w = await setup();
+  const kept = approvedAppItemKey(w.app);
+  const removed = `app:${w.app.machineId}:com.example.removed`;
+  w.host.browserPreferences.pinnedItems = [kept, removed];
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  await waitFor(
+    () => w.host.browserPreferences.pinnedItems.length === 1,
+    "the gone pin was forgotten",
+  );
+  expect(w.host.browserPreferences.pinnedItems).toEqual([kept]);
+});
+
+it("keeps a pin it cannot judge: an app on a computer that is offline", async () => {
+  const w = await setup();
+  w.snapshot.machines = w.snapshot.machines.map((m) =>
+    m.id === w.app.machineId ? { ...m, status: "offline" as const } : m,
+  ) as HostSnapshot["machines"];
+  const removed = `app:${w.app.machineId}:com.example.removed`;
+  w.host.browserPreferences.pinnedItems = [removed];
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  await act(async () => {});
+  expect(w.host.browserPreferences.pinnedItems).toEqual([removed]);
 });
 
 it("keeps a pin through the phone's own storage, so it is there after a restart", async () => {

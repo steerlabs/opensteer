@@ -1,19 +1,26 @@
 import { describe, expect, it } from "vitest";
 import type { BrowserHistoryEntry, PluginSummaryView } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { BrowserPreferences, startPagePinLimit } from "./browser-preferences.js";
+import { BrowserPreferences } from "./browser-preferences.js";
 import { placeList } from "./places.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 import {
+  canPin,
   siteItemKey,
   siteItemOrigin,
   startPageLibrary,
+  startPagePinLimit,
   startPageRecentLimit,
   startPageShelves,
   togglePinnedItem,
   type StartPageLibraryInput,
 } from "./start-page-library.js";
-import { pluginItemKey, startPageIndex, startPageResults } from "./start-page-model.js";
+import {
+  approvedAppItemKey,
+  pluginItemKey,
+  startPageIndex,
+  startPageResults,
+} from "./start-page-model.js";
 
 const now = () => new Date("2026-10-19T12:00:00.000Z");
 const visit = (url: string, lastVisitAt: string): BrowserHistoryEntry => ({
@@ -191,6 +198,54 @@ describe("New tab's library", () => {
     }
   });
 
+  it("takes no pin past the limit, and always lets one go", () => {
+    const full = Array.from({ length: startPagePinLimit }, (_, n) => `plugin:${n}`);
+    expect(canPin(full.slice(1), "plugin:new")).toBe(true);
+    expect(canPin(full, "plugin:new")).toBe(false);
+    expect(canPin(full, "plugin:0")).toBe(true);
+    expect(togglePinnedItem(full, "plugin:new")).toBe(full);
+    expect(togglePinnedItem(full, "plugin:0")).toEqual(full.slice(1));
+  });
+
+  it("calls a pin gone only once what it names is read and certainly not there", async () => {
+    const { client, input, approvedApps, mini } = await world();
+    try {
+      const machines = client.getSnapshot().machines;
+      const offline = machines.find((machine) => machine.name === "Studio iMac")!;
+      const lent = approvedAppItemKey(approvedApps.find((app) => app.machineId === mini.id)!);
+      const uninstalled = pluginItemKey("plugin-removed");
+      const unlent = `app:${mini.id}:com.example.unlent`;
+      const onOffline = `app:${offline.id}:com.example.away`;
+      const removedPhone = "phone:dev_removed:0";
+      const unknownPhone = "phone:dev_unknown:0";
+      const malformed = "site:javascript:alert(1)";
+      const later = "future-kind:anything";
+      const pinned = [
+        lent,
+        uninstalled,
+        unlent,
+        onOffline,
+        removedPhone,
+        unknownPhone,
+        malformed,
+        later,
+      ];
+      const removedDevices = [{ id: "dev_removed" }];
+      // Nothing read yet: only what can never open is gone.
+      expect(startPageLibrary(input({ pinned, removedDevices })).gone).toEqual([
+        removedPhone,
+        malformed,
+      ]);
+      expect(
+        startPageLibrary(
+          input({ pinned, removedDevices, known: { plugins: true, approvedApps: true } }),
+        ).gone,
+      ).toEqual([uninstalled, unlent, removedPhone, malformed]);
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("shows a computer that lends apps but has none yet, and an away one by why", async () => {
     const { client, input, mini } = await world();
     try {
@@ -304,6 +359,72 @@ describe("pinned items", () => {
     expect(again.pinnedItems).toHaveLength(startPagePinLimit);
   });
 
+  /** One storage shared by windows, telling each of what the others write, as the browser does. */
+  const shared = () => {
+    const held = new Map<string, string>();
+    const listeners = new Map<number, Set<(key: string | null) => void>>();
+    const told = (from: number, key: string) => {
+      for (const [window, heard] of listeners)
+        if (window !== from) for (const listener of heard) listener(key);
+    };
+    return (window: number) => ({
+      keys: () => [...held.keys()],
+      getItem: (key: string) => held.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        held.set(key, value);
+        told(window, key);
+      },
+      removeItem: (key: string) => {
+        held.delete(key);
+        told(window, key);
+      },
+      subscribe: (listener: (key: string | null) => void) => {
+        const heard = listeners.get(window) ?? new Set();
+        heard.add(listener);
+        listeners.set(window, heard);
+        return () => heard.delete(listener);
+      },
+    });
+  };
+
+  it("build on what another window pinned since, and hear it as it lands", () => {
+    const storage = shared();
+    const first = new BrowserPreferences(storage(1));
+    const second = new BrowserPreferences(storage(2));
+    for (const preferences of [first, second])
+      preferences.setScope({ deploymentId: "dep", userId: "ada" });
+    let heard = 0;
+    const stop = first.subscribe(() => heard++);
+    // Both windows read the pins before either changed them.
+    expect(first.pinnedItems).toEqual([]);
+    expect(second.pinnedItems).toEqual([]);
+
+    first.togglePinnedItem("plugin:a");
+    expect(heard).toBe(1);
+    second.togglePinnedItem("plugin:b");
+    expect(second.pinnedItems).toEqual(["plugin:a", "plugin:b"]);
+    expect(heard).toBeGreaterThan(1);
+    expect(first.pinnedItems).toEqual(["plugin:a", "plugin:b"]);
+
+    second.forgetPinnedItems(["plugin:a"]);
+    expect(first.pinnedItems).toEqual(["plugin:b"]);
+    stop();
+    // Another person's pins, or none listening: nothing more is heard.
+    const before = heard;
+    second.togglePinnedItem("plugin:c");
+    expect(heard).toBe(before);
+    expect(first.pinnedItems).toEqual(["plugin:b", "plugin:c"]);
+  });
+
+  it("take no more once full", () => {
+    const { storage } = memory();
+    const preferences = new BrowserPreferences(storage);
+    preferences.setScope({ deploymentId: "dep", userId: "ada" });
+    for (let n = 0; n < startPagePinLimit + 1; n++) preferences.togglePinnedItem(`plugin:${n}`);
+    expect(preferences.pinnedItems).toHaveLength(startPagePinLimit);
+    expect(preferences.pinnedItems).not.toContain(`plugin:${startPagePinLimit}`);
+  });
+
   it("last the session when storage refuses them", () => {
     const preferences = new BrowserPreferences({
       keys: () => {
@@ -322,5 +443,7 @@ describe("pinned items", () => {
     preferences.setScope({ deploymentId: "dep", userId: "ada" });
     preferences.pinnedItems = ["plugin:p1"];
     expect(preferences.pinnedItems).toEqual(["plugin:p1"]);
+    preferences.togglePinnedItem("plugin:p2");
+    expect(preferences.pinnedItems).toEqual(["plugin:p1", "plugin:p2"]);
   });
 });

@@ -548,6 +548,32 @@ describe("the Tabs root", () => {
     expect(harness.dockYield).toBe(false);
   });
 
+  it("empties Search tabs from a clear control at its end on Android, where the field draws none", async () => {
+    const { Platform } = await import("react-native");
+    const os = Platform.OS;
+    Object.assign(Platform, { OS: "android" });
+    try {
+      const { container } = await mount();
+      expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
+      await search(container, "coffee");
+      expect(cardLabels(container)).toEqual(["Coffee shortlist"]);
+      await press(button(container, "Clear search"));
+      expect(
+        container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!.value,
+      ).toBe("");
+      expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+      expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
+    } finally {
+      Object.assign(Platform, { OS: os });
+    }
+  });
+
+  it("leaves clearing Search tabs to the field's own clear button on iOS", async () => {
+    const { container } = await mount();
+    await search(container, "coffee");
+    expect(container.querySelector('[aria-label="Clear search"]')).toBeNull();
+  });
+
   it("leaves the tab sheet its Done and the whole of its bar", async () => {
     const { container } = await mount("sheet");
     expect(container.querySelector('[aria-label="Done"]')).not.toBeNull();

@@ -348,6 +348,13 @@ describe("the drawer's layout", () => {
             expect(overlaps(frame, frames.frame(place)), "a control covers a place").toBe(false);
         }
         expect(overlaps(frames.frame(newTask), capsule), "New task covers the capsule").toBe(false);
+        // Every empty point is the ground that closes the drawer: from its top edge, across its
+        // whole width, down past the last row into the room at its foot.
+        const ground = frames.frame(container.querySelector('[data-testid="sidebar-ground"]')!);
+        expect(ground.x).toBeCloseTo(0, 0);
+        expect(ground.y).toBeCloseTo(0, 0);
+        expect(ground.width).toBeCloseTo(stage.width, 0);
+        expect(ground.y + ground.height).toBeGreaterThanOrEqual(capsule.y + capsule.height - 0.5);
         expect(inside(capsule, panel)).toBe(true);
         // Clear of the home indicator's zone.
         expect(capsule.y + capsule.height).toBeLessThanOrEqual(

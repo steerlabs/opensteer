@@ -201,7 +201,7 @@ export const connectedAgentsCopy = {
   "consent.launch.ended.detail":
     "It expired, or too many wrong codes were entered. Start connecting again from the agent.",
   "agents.row.tokenReuse": "Disconnected: its sign-in was used from two places",
-  "consent.allowed.title": "Connected agent added",
+  "consent.allowed.title": "External agent added",
   "consent.allowed.detail": "Go back to the agent to continue.",
   "consent.error.verificationChanged": agentConnectionVerificationChangedMessage,
   "consent.error.approve": "The connection couldn’t be approved. Try again.",
@@ -296,7 +296,7 @@ export const connectedAgentsCopy = {
   "chat.grant.refused": "This chat can’t use that",
   "messaging.title": "Messaging",
   "messaging.lead":
-    "Message Opensteer from Slack or iMessage. Each chat is a connected agent: you choose what it can use, and you can stop or disconnect it like any other.",
+    "Message Opensteer from Slack or iMessage. Each chat is an external agent: you choose what it can use, and you can stop or disconnect it like any other.",
   "messaging.add": "Add an account",
   "messaging.empty": "No messaging account yet. Add one to message Opensteer.",
   "messaging.loading": "Loading your messaging accounts…",

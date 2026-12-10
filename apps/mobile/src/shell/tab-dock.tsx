@@ -48,10 +48,16 @@ import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
  *
  * It is drawn once, by the shell, over the stack's pane rather than by each root: switching roots
  * fades one root into the other under a dock that stays put. It is there only while a root is the
- * screen in front, no field of that root is in use (`useTabDockYield`) and the keyboard is down,
- * so a task, a tab and everything else drilled into use the whole screen, and a field being
- * written in has the whole row. It leaves and returns with a short fade and a small move, on the
- * UI thread, and the field beside it grows and shrinks with it in the same frames.
+ * screen in front with nothing presented over it, no field of that root is in use
+ * (`useTabDockYield`) and the keyboard is down, so a task, a tab and everything else drilled into
+ * use the whole screen, and a field being written in has the whole row. It leaves and returns with
+ * a short fade and a small move, on the UI thread, and the field beside it grows and shrinks with
+ * it in the same frames.
+ *
+ * A sheet or modal over a root sends the dock away but leaves the field's room as it was. Android
+ * builds sheets inside the stack's own view, so a dock left there would stand over the sheet and
+ * take its taps; the field, though, rests under the sheet unchanged, and the dock fades back into
+ * the room it kept when the sheet closes rather than the field shrinking to make room again.
  *
  * A place's dot says what is happening in the other place only: something asking on Tasks while
  * Tabs is in front, an agent at work in Tabs while Tasks is. The place in front already shows it.
@@ -61,10 +67,12 @@ export type { TabDockDestination, TabDockPlacement } from "./tab-dock-room.js";
 
 /**
  * The stack's pane with the dock over it. `current` is the root in front, sheets aside, or null
- * on any other screen; `placement` is null where the sidebar is docked and there is no dock.
+ * on any other screen; `covered` says a sheet or modal is presented over it; `placement` is null
+ * where the sidebar is docked and there is no dock.
  */
 export function TabDockLayer(props: {
   readonly children: ReactNode;
+  readonly covered: boolean;
   readonly current: TabDockDestination | null;
   readonly onSelect: (destination: TabDockDestination) => void;
   readonly placement: TabDockPlacement | null;
@@ -83,12 +91,17 @@ export function TabDockLayer(props: {
       setYields((count) => count - 1);
     };
   }, []);
-  const visible = placement !== null && props.current !== null && yields === 0 && !keyboard;
+  const resting = placement !== null && props.current !== null && yields === 0;
+  // The keyboard a sheet raises is the sheet's own, so under one the field keeps its room.
+  const kept = resting && (props.covered || !keyboard);
+  const visible = resting && !props.covered && !keyboard;
   const presence = useSharedValue(visible ? 1 : 0);
+  const reserved = useSharedValue(kept ? 1 : 0);
   useEffect(() => {
     // One motion each way, the field's edge travelling as the dock fades and sinks.
     presence.value = withTiming(visible ? 1 : 0, { duration: duration.enter, easing: dockEasing });
-  }, [presence, visible]);
+    reserved.value = withTiming(kept ? 1 : 0, { duration: duration.enter, easing: dockEasing });
+  }, [kept, presence, reserved, visible]);
   const room = useMemo<TabDockRoom | null>(
     () =>
       placement === null
@@ -98,9 +111,10 @@ export function TabDockLayer(props: {
             placement,
             presence,
             reserve: placement === "bar" ? length + bar.gap : 0,
+            reserved,
             width: placement === "bar" ? length : bar.height,
           },
-    [bar.gap, bar.height, placement, presence],
+    [bar.gap, bar.height, placement, presence, reserved],
   );
   const scrollers = useRef(new Map<TabDockDestination, () => void>());
   const registry = useMemo<TabDockScrollRegistry>(

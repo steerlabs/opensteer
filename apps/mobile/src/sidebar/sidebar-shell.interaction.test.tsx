@@ -23,6 +23,9 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  *   or stays locked on Tasks or Tabs;
  * - the tab dock shows over a task or a tab, beside a docked sidebar, or is
  *   drawn by the screens rather than once over the stack's pane;
+ * - the tab dock stays in view under a sheet or modal over a root, where on
+ *   Android it stands over the sheet and takes its taps, or does not come back
+ *   when the sheet closes;
  * - a page in front keeps the docked sidebar, so the page and its agent's
  *   Thread make three panes;
  * - a page is handed different folds depending on how it was reached, so one
@@ -88,6 +91,7 @@ const harness = vi.hoisted(() => ({
   i18n: { isRTL: false },
   verticalBar: false,
   dock: null as null | {
+    readonly covered: boolean;
     readonly current: string | null;
     readonly onSelect: (destination: "Tasks" | "Tabs") => void;
     readonly placement: string | null;
@@ -102,11 +106,17 @@ vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.vertical
 vi.mock("../shell/tab-dock.js", () => ({
   TabDockLayer: (props: {
     children?: ReactNode;
+    covered: boolean;
     current: string | null;
     onSelect: (destination: "Tasks" | "Tabs") => void;
     placement: string | null;
   }) => {
-    harness.dock = { current: props.current, onSelect: props.onSelect, placement: props.placement };
+    harness.dock = {
+      covered: props.covered,
+      current: props.current,
+      onSelect: props.onSelect,
+      placement: props.placement,
+    };
     return (
       <div data-dock={props.placement ?? "none"} data-dock-current={props.current ?? "none"}>
         {props.children}
@@ -498,12 +508,30 @@ describe("the sidebar as the window changes shape", () => {
     const pane = container.querySelector('[data-testid="stack-column"]')!;
     expect(pane.querySelectorAll("[data-dock]")).toHaveLength(1);
     expect(pane.querySelector("[data-dock] main")).not.toBeNull();
-    expect(harness.dock).toMatchObject({ current: "Tasks", placement: "bar" });
+    expect(harness.dock).toMatchObject({ covered: false, current: "Tasks", placement: "bar" });
     await render([home, tabs]);
-    expect(harness.dock?.current).toBe("Tabs");
-    // A sheet over a root leaves the root in front.
+    expect(harness.dock).toMatchObject({ covered: false, current: "Tabs" });
+    // A sheet or modal over a root sends the dock away, the root kept marked beneath it, and
+    // closing it brings the dock back.
     await render([home, tabs, { key: "sheet", name: "OpenApp" }]);
-    expect(harness.dock?.current).toBe("Tabs");
+    expect(harness.dock).toMatchObject({ covered: true, current: "Tabs" });
+    await render([home, tabs]);
+    expect(harness.dock).toMatchObject({ covered: false, current: "Tabs" });
+    for (const name of [
+      "Agents",
+      "AgentAuthorization",
+      "SetupAi",
+      "NotificationsIntro",
+      "QuietlyMoved",
+    ]) {
+      await render([home, { key: name, name }]);
+      expect(harness.dock, name).toMatchObject({ covered: true, current: "Tasks" });
+    }
+    // A card pushed inside a sheet is still part of what is presented over the root.
+    await render([home, { key: "sheet", name: "OpenApp" }, { key: "inner", name: "Apps" }]);
+    expect(harness.dock?.covered).toBe(true);
+    await render([home]);
+    expect(harness.dock).toMatchObject({ covered: false, current: "Tasks" });
     // A task, a tab and anything else drilled into have the whole screen.
     await render([home, threadA]);
     expect(harness.dock?.current).toBeNull();

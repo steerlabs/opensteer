@@ -43,18 +43,30 @@ export function SearchField(props: {
         style={styles.input}
         value={props.value}
       />
-      {props.value === "" ? null : (
-        <Pressable
-          accessibilityLabel="Clear search"
-          accessibilityRole="button"
-          hitSlop={space[8]}
-          onPress={() => props.onChange("")}
-          style={styles.clear}
-        >
-          <Symbol name="xmark" size={10} tint={color.surfaceElevated} weight="bold" />
-        </Pressable>
-      )}
+      {props.value === "" ? null : <ClearSearch onClear={() => props.onChange("")} />}
     </View>
+  );
+}
+
+/** The clear glyph's own disc: small, with its touch reaching out around it. */
+const clearSize = 18;
+
+/**
+ * The control at a search field's end that empties it once something is typed: a small filled
+ * disc with a cross, drawn as the system draws its own, whose touch reaches a full target around
+ * it.
+ */
+export function ClearSearch(props: { readonly onClear: () => void }): ReactNode {
+  return (
+    <Pressable
+      accessibilityLabel="Clear search"
+      accessibilityRole="button"
+      hitSlop={(touchTarget - clearSize) / 2}
+      onPress={props.onClear}
+      style={styles.clear}
+    >
+      <Symbol name="xmark" size={10} tint={color.surfaceElevated} weight="bold" />
+    </Pressable>
   );
 }
 
@@ -63,9 +75,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: color.muted,
     borderRadius: radius.full,
-    height: 18,
+    height: clearSize,
     justifyContent: "center",
-    width: 18,
+    width: clearSize,
   },
   // No line height: iOS lifts a text field's glyphs inside a fixed one.
   input: {

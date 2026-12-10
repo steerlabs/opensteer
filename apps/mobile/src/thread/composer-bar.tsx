@@ -28,7 +28,9 @@ import type { ComposerShape } from "./composer-model.js";
  * What the message carries beside its words — the message it answers, the
  * places and files on it — is the shelf, inside the glass above the words
  * while the bar is open. At rest the capsule keeps its one line: a page the
- * bar picked up by itself is only its mark in the lane, before the words.
+ * bar picked up by itself is only its mark in the lane, before the words. So a
+ * shelf with something to say (a file uploading, an upload that failed) is
+ * reason for the composer to hand the bar its open shape, focused or not.
  *
  * It is glass because it floats over the foot of the transcript, which scrolls
  * on under it to the pane's bottom edge (`composer-dock.tsx`). Where there is no Liquid Glass the same shape is the opaque

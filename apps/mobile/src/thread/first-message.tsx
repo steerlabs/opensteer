@@ -440,8 +440,9 @@ export interface FirstMessageComputers {
  * placeholder or the draft's first line, the microphone — so on a root the tab
  * dock can always stand beside it. It opens into its two rows only while it is
  * in use: the field focused, dictation running, or a menu or sheet of its own
- * up; and while it is open on a root the dock steps aside and the bar takes the
- * row's whole width (`useTabDockYield`).
+ * up; or while what it carries needs to be seen, a file uploading or a reason
+ * Send waits. While it is open on a root the dock steps aside and the bar takes
+ * the row's whole width (`useTabDockYield`).
  *
  * Until it is sent, what scrolls is a stage. The invitation stands at the
  * optical centre of the room above the dock, a little above the middle (the
@@ -558,8 +559,9 @@ export function FirstMessageComposer(props: {
     ) ?? null;
   const written =
     displayedText.trim() !== "" || staged.items.length > 0 || (places?.chosen ?? 0) > 0;
-  // What the message carries besides its words, out of sight while the bar rests.
-  const carried = staged.items.length + (places?.chosen ?? 0);
+  // What the message carries besides its words, out of sight while the bar rests: its files,
+  // its places and the message it answers.
+  const carried = staged.items.length + (places?.chosen ?? 0) + (props.quote === null ? 0 : 1);
   // A quote alone is a reference, not a message: the durable record refuses
   // one, so Send waits for words or a file to go with it. When the only thing
   // missing is which AI to start on, Send asks that rather than standing dead.
@@ -781,8 +783,20 @@ export function FirstMessageComposer(props: {
     fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
   // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
   // with the draft's first line in it and the `+` counting what else it carries. A page it
-  // picked up by itself is only its mark in the capsule's lane.
-  const open = fieldFocused || dictating || sheetOpen || menuHeld;
+  // picked up by itself is only its mark in the capsule's lane. What it carries opens it, without
+  // the field or the keyboard, only while that has something to say: a file still uploading, or
+  // a reason it cannot go (a failed upload, a file waiting for the connection, a place that could
+  // not be added). Its shelf says so, and the bar rests again once it is settled.
+  const shelfSpeaks =
+    shelf.status !== null ||
+    shelf.pieces.some(
+      (piece) =>
+        piece.kind !== "place" && (piece.transfer === "uploading" || piece.transfer === "checking"),
+    );
+  // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
+  // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
+  const blockedDraft = written && blocker !== null && !blocker.choose;
+  const open = fieldFocused || dictating || sheetOpen || menuHeld || shelfSpeaks || blockedDraft;
   useTabDockYield(props.tabDock === true && open);
   const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
@@ -843,6 +857,14 @@ export function FirstMessageComposer(props: {
     if (fieldFocused) setMenuHeld(true);
   };
   const releaseMenu = (): void => setMenuHeld(false);
+  // iOS's menu says nothing when it is dismissed without a choice, so a touch anywhere in the
+  // bar's own screen is the proof it is gone: while a menu is up its touches are the menu's, and
+  // its choices act through their own handlers whatever the hold. A touch in the lane is left to
+  // the field, whose focus lets go of the hold without the bar closing and opening again in
+  // between; one that cannot focus it, while the bar is held, lets go here.
+  const releaseMenuOnTouch = (): void => {
+    if (menuHeld) setMenuHeld(false);
+  };
   const restLine = open ? "" : firstLine(displayedText);
   const away = props.computers?.away ?? null;
 
@@ -1003,7 +1025,10 @@ export function FirstMessageComposer(props: {
             field={
               <Pressable
                 accessible={false}
-                onPress={() => props.inputRef.current?.focus()}
+                onPress={() => {
+                  if (held) releaseMenuOnTouch();
+                  else props.inputRef.current?.focus();
+                }}
                 style={[styles.lane, !open && styles.laneRest]}
               >
                 {restLine === "" ? null : (
@@ -1110,6 +1135,7 @@ export function FirstMessageComposer(props: {
           keyboardLiftBehavior={props.started ? "always" : "never"}
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
+          onTouchStart={releaseMenuOnTouch}
           {...(props.scrollRef === undefined ? {} : { ref: props.scrollRef })}
           refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}

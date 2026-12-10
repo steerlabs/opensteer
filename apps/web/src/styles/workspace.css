@@ -3590,6 +3590,18 @@
   color: var(--ember);
 }
 
+/* Full pins: Pin stays in its place, quiet, and its tooltip says why it does nothing. */
+.start-tile__pin[aria-disabled="true"] {
+  cursor: default;
+}
+
+.start-grid__cell:hover .start-tile__pin[aria-disabled="true"],
+.start-grid__cell:focus-within .start-tile__pin[aria-disabled="true"],
+.start-tile__pin[aria-disabled="true"]:hover {
+  color: var(--text-soft);
+  opacity: 0.55;
+}
+
 /* Computers: each one's name over its apps; one that can't show them is its
    name and why, on one line. */
 .start-computer + .start-computer {

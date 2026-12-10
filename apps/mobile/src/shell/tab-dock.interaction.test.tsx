@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 /*
  * The tab dock, pressed and read the way a person does. What can go wrong:
  * - it stays over a task, a tab or anything else drilled into, or over the keyboard;
+ * - it stays in view and touchable under a sheet or modal over a root (Android draws the sheet
+ *   inside the stack's view, so the dock would stand over it and take its taps), or the field
+ *   beneath reflows as a sheet comes and goes;
  * - it shows beside a docked sidebar, whose rows already switch between the two;
  * - pressing the other place does not switch, or pressing the current one switches again
  *   instead of going back to the start of the list;
@@ -121,6 +124,7 @@ function Field(props: { readonly inUse?: boolean; readonly onTop?: () => void })
 }
 
 function mount(props: {
+  readonly covered?: boolean;
   readonly current: "Tasks" | "Tabs" | null;
   readonly inUse?: boolean;
   readonly placement?: "bar" | "rail" | null;
@@ -134,6 +138,7 @@ function mount(props: {
   act(() =>
     root.render(
       <TabDockLayer
+        covered={props.covered === true}
         current={props.current}
         onSelect={props.onSelect ?? (() => undefined)}
         placement={props.placement === undefined ? "bar" : props.placement}
@@ -145,20 +150,24 @@ function mount(props: {
       </TabDockLayer>,
     ),
   );
-  return Object.assign(container, {
-    /** The same layer with its field taken up or let go, as a focus or a blur does. */
-    use: (inUse: boolean) =>
-      act(() =>
-        root.render(
-          <TabDockLayer
-            current={props.current}
-            onSelect={props.onSelect ?? (() => undefined)}
-            placement={props.placement === undefined ? "bar" : props.placement}
-          >
-            <Field inUse={inUse} />
-          </TabDockLayer>,
-        ),
+  const draw = (inUse: boolean, covered: boolean) =>
+    act(() =>
+      root.render(
+        <TabDockLayer
+          covered={covered}
+          current={props.current}
+          onSelect={props.onSelect ?? (() => undefined)}
+          placement={props.placement === undefined ? "bar" : props.placement}
+        >
+          <Field inUse={inUse} />
+        </TabDockLayer>,
       ),
+    );
+  return Object.assign(container, {
+    /** The same layer with a sheet or modal presented over its root, or closed again. */
+    cover: (covered: boolean) => draw(props.inUse === true, covered),
+    /** The same layer with its field taken up or let go, as a focus or a blur does. */
+    use: (inUse: boolean) => draw(inUse, props.covered === true),
   });
 }
 
@@ -215,6 +224,28 @@ describe("the tab dock", () => {
     const container = mount({ current: "Tasks" });
     expect(shown(container)).toBe(false);
     expect(room(container)).toBe(0);
+  });
+
+  it("is away and out of reach under a sheet over its root, keeping the field's room, and returns as it closes", () => {
+    const onSelect = vi.fn();
+    const container = mount({ current: "Tabs", onSelect });
+    container.cover(true);
+    // Not drawn, not touchable, not reached by a screen reader.
+    expect(JSON.parse(dock(container)!.dataset["style"] ?? "{}")).toMatchObject({ opacity: 0 });
+    expect(dock(container)!.dataset["pointerEvents"]).toBe("none");
+    expect(dock(container)!.getAttribute("aria-hidden")).toBe("true");
+    expect(shown(container)).toBe(false);
+    // The root stays marked beneath, and its field rests unchanged under the sheet.
+    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
+    expect(room(container)).toBe(92 + 8);
+    // A keyboard the sheet raises is the sheet's own: the field beneath keeps its room.
+    harness.keyboard = true;
+    container.cover(true);
+    expect(room(container)).toBe(92 + 8);
+    harness.keyboard = false;
+    container.cover(false);
+    expect(shown(container)).toBe(true);
+    expect(room(container)).toBe(92 + 8);
   });
 
   it("is not there beside a docked sidebar, and the field keeps no room for it", () => {

@@ -7,6 +7,7 @@ import {
   startPageChoice,
   startPageIndex,
   startPageLibrary,
+  startPagePinLimitReason,
   startPageResults,
   startPageShelfNames,
   startPageShelves,
@@ -129,11 +130,13 @@ const selectConnection = (snapshot: HostSnapshot) => snapshot.connection;
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
+const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noRemovedDevices;
 
 /** The shelf last chosen, kept while the app runs: New tab comes back to it. */
 const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
 
 const noPlugins: readonly PluginSummaryView[] = [];
+const noRemovedDevices: readonly { readonly id: string }[] = [];
 
 /** The sheet's side margins: the stage the tiles are laid in. */
 const sheetEdge = space[16];
@@ -162,7 +165,9 @@ function OpenApp(props: {
   });
   const approvedApps = approved.data;
   // The person's own apps, read while this sheet is open; each opens its page as a tab.
-  const plugins = usePluginsList(hostClient, ownAppsFilter).state.plugins ?? noPlugins;
+  const pluginsList = usePluginsList(hostClient, ownAppsFilter).state;
+  const plugins = pluginsList.plugins ?? noPlugins;
+  const removedDevices = useHostSelector(hostClient, selectRemoved);
   const places = usePlaceList(hostClient);
   const [windows, setWindows] = useState<Windows>(new Map());
   const [opening, setOpening] = useState<Opening | null>(null);
@@ -257,9 +262,16 @@ function OpenApp(props: {
         pinned: pins.pinned,
         places,
         plugins,
+        known: {
+          // Every page of them: a later page may hold the pinned one.
+          plugins: pluginsList.plugins !== null && pluginsList.cursor === null,
+          approvedApps: approvedApps !== null,
+        },
+        removedDevices,
       }),
     // Each history change may bring new recents.
     [
+      approvedApps,
       browsing,
       choice,
       hereId,
@@ -269,10 +281,19 @@ function OpenApp(props: {
       pins.pinned,
       places,
       plugins,
+      pluginsList.cursor,
+      pluginsList.plugins,
       profileId,
+      removedDevices,
       revision,
     ],
   );
+  // A pin that is certainly gone would hold one of the places among the pins without ever being
+  // drawn, where it could not be unpinned.
+  const { forget: forgetPins } = pins;
+  useEffect(() => {
+    if (library.gone.length > 0) forgetPins(library.gone);
+  }, [forgetPins, library.gone]);
   const shelves = startPageShelves(library);
   const shown = shelves.includes(shelf) ? shelf : (shelves[0] ?? null);
   const chooseShelf = useCallback(
@@ -365,6 +386,9 @@ function OpenApp(props: {
     () => leaveFor(StackActions.push("Apps", { deploymentId })),
     [deploymentId, leaveFor],
   );
+  // Why Pin did nothing, said at the foot where an open's refusal is; each refusal is its own.
+  const [pinRefusal, setPinRefusal] = useState<ActionLineValue | null>(null);
+  const refusals = useRef(0);
   // Opening makes a tab; a lost answer may have made one, which the tab list then shows.
   const opener = useScreenAction<TabTarget, void>(hostClient, "open-app-sheet", {
     label: "open it",
@@ -380,10 +404,16 @@ function OpenApp(props: {
     async (target: TabTarget, key: string, name: string, phone: boolean) => {
       const machineId = "computerId" in target ? target.computerId : null;
       setOpening({ key, machineId: machineId ?? null, name, phone });
+      setPinRefusal(null);
       await opener.run(target);
     },
     [opener],
   );
+  const { dismiss: dismissOpen } = opener;
+  const dismiss = useCallback(() => {
+    setPinRefusal(null);
+    dismissOpen();
+  }, [dismissOpen]);
   const line = useMemo((): ActionLineValue | null => {
     const { outcome, issue } = opener.state;
     // The target computer's own reason, said about it, where the Host gave one.
@@ -409,8 +439,8 @@ function OpenApp(props: {
         haptic: "error",
       };
     }
-    return opener.line;
-  }, [hostClient, opener.line, opener.state, opening]);
+    return opener.line ?? pinRefusal;
+  }, [hostClient, opener.line, opener.state, opening, pinRefusal]);
   // One thing opens at a time, whichever tile or row started it.
   const openingKey = opener.running ? (opening?.key ?? null) : null;
 
@@ -487,7 +517,20 @@ function OpenApp(props: {
         {
           id: "pin",
           image: pinned ? "pin.slash" : "pin",
-          onPress: () => pins.toggle(item.key),
+          // The platform menu has no line under an entry to say why it is off, so Pin stays
+          // offered once the pins are full and says why at the foot instead of doing nothing.
+          onPress: () => {
+            if (pins.canPin(item.key)) {
+              setPinRefusal(null);
+              pins.toggle(item.key);
+            } else
+              setPinRefusal({
+                key: `pin-limit:${++refusals.current}`,
+                text: startPagePinLimitReason,
+                tone: "muted",
+                haptic: "warning",
+              });
+          },
           title: pinned ? "Unpin" : "Pin",
         },
       ];
@@ -669,7 +712,7 @@ function OpenApp(props: {
         >
           {line !== null ? (
             <View style={styles.footLine}>
-              <ActionLine line={line} onDismiss={opener.dismiss} />
+              <ActionLine line={line} onDismiss={dismiss} />
             </View>
           ) : null}
           {selected === null ? null : (

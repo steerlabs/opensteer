@@ -536,9 +536,16 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   // Includes choices made synchronously since the last router render.
   const latest = useRef<Address>(location);
   const seen = useRef(location);
-  // By entry, not identity: under Settings the address beneath is handed down afresh each time
-  // Settings moves, and it has not moved.
-  if (seen.current.key !== location.key) {
+  // By entry and address, not identity: under Settings the address beneath is handed down afresh
+  // each time Settings moves, and it has not moved. The key alone is not enough: every entry a
+  // page pushes without the router's state (the desktop's menu bar opening a task, a reload's
+  // first entry) shares the key "default", so two of them in a row differ only by address.
+  if (
+    seen.current.key !== location.key ||
+    seen.current.pathname !== location.pathname ||
+    seen.current.search !== location.search ||
+    seen.current.hash !== location.hash
+  ) {
     if (
       (latest.current.search !== location.search ||
         latest.current.pathname !== location.pathname ||
@@ -608,9 +615,12 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
   const mergeEntryState = useCallback<WorkspaceNavigation["mergeEntryState"]>(
     (patch) => {
       const { pathname, search: current, hash, state } = latest.current;
+      // Always in place: writing down what an entry did is never a step of its own, even under
+      // Settings, where a push would close it.
       go(
         { pathname, search: current, hash: hash ?? "" },
         { ...(typeof state === "object" && state !== null ? state : {}), ...patch },
+        true,
       );
     },
     [go],

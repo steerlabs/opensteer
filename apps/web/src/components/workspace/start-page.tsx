@@ -24,6 +24,7 @@ import {
   startPageChoice,
   startPageIndex,
   startPageLibrary,
+  startPagePinLimitReason,
   startPageShelfNames,
   startPageShelves,
   placeList,
@@ -184,6 +185,7 @@ function sameStart(left: HostSnapshot, right: HostSnapshot): boolean {
     left.browserPlacements === right.browserPlacements &&
     left.browserAvailable === right.browserAvailable &&
     left.machines === right.machines &&
+    left.removedDevices === right.removedDevices &&
     left.ownerViewWindowsAvailable === right.ownerViewWindowsAvailable &&
     left.connection === right.connection &&
     left.deploymentShape === right.deploymentShape &&
@@ -199,6 +201,8 @@ const approvedAppsCache = new WeakMap<HostClient, readonly ApprovedComputerApp[]
 const rememberedShelf = new WeakMap<HostClient, StartPageShelf>();
 
 const noPlugins: readonly PluginSummaryView[] = [];
+const noApprovedApps: readonly ApprovedComputerApp[] = [];
+const noRemovedDevices: NonNullable<HostSnapshot["removedDevices"]> = [];
 
 type Refusal =
   | { readonly kind: "message"; readonly text: string; readonly pick?: boolean }
@@ -242,7 +246,8 @@ export const StartPage = memo(function StartPage({
   readonly trailing: ReactNode;
 }) {
   const { nav, startPage } = useWorkspace();
-  const plugins = usePluginsList(hostClient, ownAppsFilter).state.plugins ?? noPlugins;
+  const pluginsList = usePluginsList(hostClient, ownAppsFilter).state;
+  const plugins = pluginsList.plugins ?? noPlugins;
   const pins = useStartPagePins(hostClient);
   const localMachineId = useHereId();
   const toolbarRef = useToastToolbar();
@@ -291,8 +296,9 @@ export const StartPage = memo(function StartPage({
     inputRef.current?.focus({ preventScroll: true });
   }, []);
 
-  const [approvedApps, setApprovedApps] = useState<readonly ApprovedComputerApp[]>(
-    () => approvedAppsCache.get(hostClient) ?? [],
+  // Null until read: only a read list can say a pinned app is no longer lent.
+  const [approvedApps, setApprovedApps] = useState<readonly ApprovedComputerApp[] | null>(
+    () => approvedAppsCache.get(hostClient) ?? null,
   );
   const connected = snapshot.connection === "connected";
   useEffect(() => {
@@ -321,7 +327,15 @@ export const StartPage = memo(function StartPage({
   }, [connected, hostClient, scope.deploymentId, scope.userId]);
 
   const index = useMemo(
-    () => startPageIndex({ snapshot, places, approvedApps, plugins, localMachineId, choice }),
+    () =>
+      startPageIndex({
+        snapshot,
+        places,
+        approvedApps: approvedApps ?? noApprovedApps,
+        plugins,
+        localMachineId,
+        choice,
+      }),
     [approvedApps, choice, localMachineId, places, plugins, snapshot],
   );
   const historyRevision = useSyncExternalStore(
@@ -354,8 +368,15 @@ export const StartPage = memo(function StartPage({
         choice,
         pinned: pins.pinned,
         localMachineId,
+        known: {
+          // Every page of them: a later page may hold the pinned one.
+          plugins: pluginsList.plugins !== null && pluginsList.cursor === null,
+          approvedApps: approvedApps !== null,
+        },
+        removedDevices: snapshot.removedDevices ?? noRemovedDevices,
       }),
     [
+      approvedApps,
       choice,
       historyRevision,
       hostClient,
@@ -364,10 +385,19 @@ export const StartPage = memo(function StartPage({
       pins.pinned,
       places,
       plugins,
+      pluginsList.cursor,
+      pluginsList.plugins,
       profileId,
       snapshot.machines,
+      snapshot.removedDevices,
     ],
   );
+  // A pin that is certainly gone would hold one of the places among the pins without ever being
+  // drawn, where it could not be unpinned.
+  const { forget: forgetPins } = pins;
+  useEffect(() => {
+    if (library.gone.length > 0) forgetPins(library.gone);
+  }, [forgetPins, library.gone]);
   const shelves = startPageShelves(library);
   const shown = shelves.includes(shelf) ? shelf : (shelves[0] ?? null);
   const choose = (next: StartPageShelf) => {
@@ -548,6 +578,7 @@ export const StartPage = memo(function StartPage({
       onOpen={() => void run(item.result)}
       onPin={() => pins.toggle(item.key)}
       pending={pending === item.result.key}
+      pinnable={pins.canPin(item.key)}
       pinned={pins.pinned.includes(item.key)}
       profileId={profileId}
       rescue={toField}
@@ -825,6 +856,7 @@ export const StartPage = memo(function StartPage({
             pins.toggle(menu.item.key);
             setMenu(null);
           }}
+          pinnable={pins.canPin(menu.item.key)}
           pinned={pins.pinned.includes(menu.item.key)}
           profileName={selected.presentation.name}
           windowsAvailable={snapshot.ownerViewWindowsAvailable === true}
@@ -1068,6 +1100,7 @@ function StartTile({
   onOpen,
   onPin,
   pending,
+  pinnable,
   pinned,
   profileId,
   rescue,
@@ -1081,6 +1114,8 @@ function StartTile({
   readonly onOpen: () => void;
   readonly onPin: () => void;
   readonly pending: boolean;
+  /** False once the pins are full: Pin stays in its place and says why it does nothing. */
+  readonly pinnable: boolean;
   readonly pinned: boolean;
   readonly profileId: string | null;
   readonly rescue: { readonly current: () => HTMLElement | null };
@@ -1132,7 +1167,7 @@ function StartTile({
           )}
           {occupant ? (
             <span className="start-tile__task">
-              <TaskMark mark={threadMark(occupant.threadId, snapshot)} size={14} />
+              <TaskMark mark={threadMark(occupant.threadId, snapshot)} size={16} />
               {occupant.acting ? (
                 <WorkingRing mark={threadMark(occupant.threadId, snapshot)} />
               ) : null}
@@ -1144,12 +1179,13 @@ function StartTile({
         {detail ? <span className="start-tile__where">{detail}</span> : null}
       </button>
       <button
+        aria-disabled={!pinnable || undefined}
         aria-label={`Pin ${item.name}`}
         aria-pressed={pinned}
         className="start-tile__pin"
-        onClick={onPin}
+        onClick={pinnable ? onPin : undefined}
         tabIndex={-1}
-        title={pinned ? "Unpin" : "Pin"}
+        title={pinned ? "Unpin" : pinnable ? "Pin" : startPagePinLimitReason}
         type="button"
       >
         <Icon name="pushpin" />
@@ -1244,6 +1280,7 @@ function TileMenuPopover({
   onClose,
   onOpen,
   onPin,
+  pinnable,
   pinned,
   profileName,
   windowsAvailable,
@@ -1254,6 +1291,7 @@ function TileMenuPopover({
   readonly onClose: () => void;
   readonly onOpen: (result: StartPageResult) => void;
   readonly onPin: () => void;
+  readonly pinnable: boolean;
   readonly pinned: boolean;
   readonly profileName: string;
   readonly windowsAvailable: boolean;
@@ -1285,11 +1323,24 @@ function TileMenuPopover({
       onClose={onClose}
     >
       <div className="picker__section">
-        <button className="picker__row" onClick={onPin} role="menuitem" type="button">
+        <button
+          className="picker__row"
+          disabled={!pinnable}
+          onClick={onPin}
+          role="menuitem"
+          type="button"
+        >
           <span className="picker__check picker__check--icon">
             <Icon name="pushpin" />
           </span>
-          <span className="picker__label">{pinned ? "Unpin" : "Pin"}</span>
+          {pinnable ? (
+            <span className="picker__label">{pinned ? "Unpin" : "Pin"}</span>
+          ) : (
+            <span className="picker__label-stack">
+              <span className="picker__label">Pin</span>
+              <span className="picker__detail">{startPagePinLimitReason}</span>
+            </span>
+          )}
         </button>
       </div>
       {app && app.target.kind === "app" && windows.length > 1 ? (

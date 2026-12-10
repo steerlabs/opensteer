@@ -42,6 +42,8 @@ const harness = vi.hoisted(() => ({
   actionLines: [] as unknown[],
   autoPage: null as BrowserPageContentPart | null,
   menus: new Map<string, readonly (MenuOption | readonly MenuOption[])[]>(),
+  /** Each menu's way of telling the bar it is about to take over, by its trigger's label. */
+  presents: new Map<string, () => void>(),
   composerProps: null as ComponentProps<typeof FirstMessageComposer> | null,
   contextLineProps: null as ComponentProps<typeof HomeContextLine> | null,
   deploymentId: "",
@@ -102,12 +104,15 @@ vi.mock("../thread/composer-menu.js", () => ({
   NativeMenu: (props: {
     readonly accessibilityLabel: string;
     readonly children?: ReactNode;
+    readonly onPresent?: () => void;
     readonly options: readonly (
       | { readonly id: string; readonly label: string }
       | readonly { readonly id: string; readonly label: string }[]
     )[];
   }) => {
     harness.menus.set(props.accessibilityLabel, props.options as never);
+    if (props.onPresent !== undefined)
+      harness.presents.set(props.accessibilityLabel, props.onPresent);
     return <div data-menu={props.accessibilityLabel}>{props.children}</div>;
   },
 }));
@@ -279,6 +284,7 @@ afterEach(() => {
   harness.composerProps = null;
   harness.contextLineProps = null;
   harness.menus.clear();
+  harness.presents.clear();
   harness.drafts = null;
   harness.hostClient = null;
   document.body.replaceChildren();
@@ -734,6 +740,43 @@ describe("NewTaskPane drawn as Tasks", () => {
     await act(async () => link("Scheduled").click());
     expect(tasks.onOpenDone).toHaveBeenCalledOnce();
     expect(tasks.onOpenScheduled).toHaveBeenCalledOnce();
+  });
+
+  it("lets go of a menu dismissed without a choice at the next touch, so the bar and dock are not left stuck", async () => {
+    const { container, render } = await loadHome();
+    await render(tasksRoot());
+    const isOpen = () => container.querySelector('[aria-label="Add a reference"]') !== null;
+    const field = container.querySelector("textarea")!;
+    // Writing, `+` is pressed: the field loses its focus to the menu, and the bar holds open.
+    const openMenu = async () => {
+      await act(async () => field.focus());
+      expect(isOpen()).toBe(true);
+      await act(async () => harness.presents.get("Message actions")!());
+      await act(async () => field.blur());
+      expect(isOpen(), "the bar holds its row while the menu is up").toBe(true);
+    };
+    await openMenu();
+    // iOS's menu is dismissed with a tap outside it and says nothing; the touch on the list
+    // that follows lets the bar rest.
+    const list = container.querySelector('[data-rn="ScrollView"]')!;
+    await act(async () => {
+      list.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(false);
+    // A touch on a row in the list lets go just the same.
+    await openMenu();
+    await act(async () => {
+      container
+        .querySelector("[data-task-row]")!
+        .dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(false);
+    // Nothing held, a touch leaves the bar as it was.
+    await act(async () => field.focus());
+    await act(async () => {
+      list.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+    expect(isOpen()).toBe(true);
   });
 
   it("stays the invitation beside a page, with no list and no room for the dock", async () => {

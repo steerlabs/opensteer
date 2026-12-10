@@ -76,7 +76,7 @@ import {
   type HostSnapshot,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
-  type TaskAttention,
+  firstTaskAttention,
   taskAttention,
   heldThread,
   listedRowThreadId,
@@ -116,6 +116,7 @@ import { usePlaceSuccession } from "./workspace/place-succession.js";
 import { TabCloserProvider } from "./workspace/tab-closer.js";
 import { ShortcutsHelp, useWorkspaceShortcuts } from "./workspace/shortcuts.js";
 import { useNewTab } from "./workspace/start-page.js";
+import { openSessionTask } from "./workspace/open-session-task.js";
 import {
   canonicalPlaceSearch,
   isSetupPath,
@@ -294,16 +295,6 @@ const selectAttentionCount = (snapshot: HostSnapshot) =>
 
 /** Asks the shell to open the first task asking something, at its question, as the Mac menu bar does. */
 export const needsYouSearchParam = "needs-you";
-
-/** The first task asking the person something, in the order Tasks lists them, with its request. */
-function firstAsk(snapshot: HostSnapshot): TaskAttention | null {
-  const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
-  for (const row of taskList(snapshot).working) {
-    const ask = asks.get(row.threadId);
-    if (ask && !row.connectedAgentTask) return ask;
-  }
-  return null;
-}
 
 const selectTasksRead = (snapshot: HostSnapshot) => snapshot.tasks !== null;
 
@@ -941,10 +932,20 @@ export function AppShell({
     if (askWanted === null || askWanted !== deploymentId || !tasksRead) return;
     setAskWanted(null);
     // Answered since it was announced, nothing is left to open: Home, where new work starts.
-    const ask = firstAsk(hostClient.getSnapshot());
-    if (ask) openConversation(conversationPath(ask.threadId), { focusRequest: ask.requestId });
+    const current = hostClient.getSnapshot();
+    const ask = firstTaskAttention(current);
+    // A connected agent's session asking opens in its own thread at the request, as the Agents
+    // roster opens it.
+    if (ask?.connectedAgentTask)
+      openSessionTask(
+        nav,
+        hostClient,
+        ask.threadId,
+        current.waitingRequests.find(({ request }) => request.id === ask.requestId) ?? null,
+      );
+    else if (ask) openConversation(conversationPath(ask.threadId), { focusRequest: ask.requestId });
     else openConversation("/");
-  }, [askWanted, deploymentId, hostClient, openConversation, tasksRead]);
+  }, [askWanted, deploymentId, hostClient, nav, openConversation, tasksRead]);
 
   // Away from the window, the app's icon counts the questions waiting on this
   // person, as the collapsed sidebar does. Leaving this Deployment clears it.

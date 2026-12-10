@@ -202,7 +202,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       ? frontParams["threadId"]
       : null;
   const swipes = sidebarSwipes(focused, props.state);
-  // The root in front, sheets aside, which the tab dock marks; on any other screen, none.
+  // The root in front, sheets aside, which the tab dock marks; on any other screen, none. The
+  // dock itself is away while anything is presented over that root (`covered`), on every
+  // platform: Android draws a sheet inside the stack's view, where a dock left in view would
+  // stand over it and take its taps.
+  const covered = presented >= 0;
   const root: TabDockDestination | null =
     deploymentId === null || focused === undefined || !isTopLevel(props.state, focused.key)
       ? null
@@ -557,6 +561,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                   testID="stack-column"
                 >
                   <TabDockLayer
+                    covered={covered}
                     current={root}
                     onSelect={switchRoot}
                     placement={
