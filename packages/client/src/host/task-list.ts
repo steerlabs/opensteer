@@ -70,10 +70,7 @@ export interface TaskRow {
 }
 
 export interface TaskList {
-  /**
-   * Work under way: tasks waiting on the reader first, then the ones working
-   * or waiting on someone else, each newest asked first.
-   */
+  /** Work under way, asking the reader or not, newest asked first. */
   readonly working: readonly TaskRow[];
   /** Stopped tasks and unread or currently open Done tasks, newest asked first. */
   readonly ready: readonly TaskRow[];
@@ -277,13 +274,10 @@ function arrange(
     else working.push(row);
   }
   taskRows.set(snapshot.tabs, nextRows);
-  // `sort` mutates the fresh arrays above, which Hermes needs because it
-  // lacks the change-by-copy array methods.
-  working.sort(
-    (left, right) =>
-      Number(right.tone === "needs-you") - Number(left.tone === "needs-you") ||
-      newestAsked(left, right),
-  );
+  // A task moves only when a person asks it for something. A question it asks
+  // back changes its mark, not its place. `sort` mutates the fresh arrays above,
+  // which Hermes needs because it lacks the change-by-copy array methods.
+  working.sort(newestAsked);
   ready.sort(newestAsked);
   done.sort(newestAsked);
   return {
