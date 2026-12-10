@@ -8,7 +8,6 @@ import {
   type InputHTMLAttributes,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
 import {
   inlineAutocomplete,
   parseNavigationInput,
@@ -23,6 +22,7 @@ import type { PluginSummaryView } from "@opensteer/protocol";
 import { useHostSelector } from "@opensteer/client/react";
 import { computerNotReadyStatus } from "@opensteer/client/integrations";
 import { NativeBrowserOverlay } from "../native-browser-overlays.js";
+import { WindowLayer } from "../window-layer.js";
 import { Icon } from "../icon.js";
 import { SiteMark } from "../site-mark.js";
 import { useToast } from "../toast.js";
@@ -522,9 +522,13 @@ export function OmniboxResults({
       ))}
     </ul>
   );
-  return anchor
-    ? createPortal(<NativeBrowserOverlay>{rect ? list : null}</NativeBrowserOverlay>, document.body)
-    : list;
+  return anchor ? (
+    <WindowLayer>
+      <NativeBrowserOverlay>{rect ? list : null}</NativeBrowserOverlay>
+    </WindowLayer>
+  ) : (
+    list
+  );
 }
 
 /** One of the person's own apps, in its cover's colours, at a row mark's size. */

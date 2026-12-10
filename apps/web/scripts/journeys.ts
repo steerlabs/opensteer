@@ -38,6 +38,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "task-marks", seconds: 6 },
   { name: "transcript-links", seconds: 11 },
   { name: "transcript-presentation", seconds: 10 },
+  { name: "window-drag", seconds: 30 },
 ];
 
 /** Journeys that `pnpm test:journeys` does not run, each with why and where it runs instead. */

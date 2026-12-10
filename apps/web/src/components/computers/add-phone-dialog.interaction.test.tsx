@@ -119,7 +119,8 @@ describe("AddPhoneDialog setup lifecycle", () => {
         </MemoryRouter>,
       );
     });
-    return { container, onClose, refresh, root };
+    // The dialog is drawn after the app, at the end of the document, not in its container.
+    return { container: document.body, onClose, refresh, root };
   }
 
   function button(container: HTMLElement, name: string): HTMLButtonElement {
@@ -407,6 +408,8 @@ describe("AddPhoneDialog setup lifecycle", () => {
     expect(status(browser.container)).toBe("Your turnChoose the phone in the list that opened");
 
     // The desktop picks a lone phone itself; it asks the page only when there are several.
+    // One dialog at a time: each is drawn at the end of the document.
+    act(() => browser.root.unmount());
     const desktop = await mount({
       chooseUsbDevice: vi.fn(),
       onUsbDeviceChoice: () => () => undefined,

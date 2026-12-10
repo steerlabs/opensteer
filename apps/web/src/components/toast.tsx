@@ -12,6 +12,7 @@ import {
   type RefCallback,
 } from "react";
 import { Icon } from "./icon.js";
+import { WindowLayer } from "./window-layer.js";
 
 /**
  * Transient feedback.
@@ -175,40 +176,42 @@ function ToastLayer({ children }: { readonly children: ReactNode }) {
         {children}
       </ToastPlacementContext.Provider>
       {toasts.length > 0 ? (
-        <div className="toast-layer" ref={layerRef}>
-          {toasts.map((toast) => (
-            <div
-              aria-live={toast.tone === "error" ? "assertive" : "polite"}
-              className={toast.tone === "error" ? "toast toast--error" : "toast"}
-              key={toast.id}
-              role={toast.tone === "error" ? "alert" : "status"}
-            >
-              <Icon name={toast.tone === "error" ? "alert-circle" : "check"} />
-              <span className="toast__message">{toast.message}</span>
-              {toast.action ? (
+        <WindowLayer>
+          <div className="toast-layer" ref={layerRef}>
+            {toasts.map((toast) => (
+              <div
+                aria-live={toast.tone === "error" ? "assertive" : "polite"}
+                className={toast.tone === "error" ? "toast toast--error" : "toast"}
+                key={toast.id}
+                role={toast.tone === "error" ? "alert" : "status"}
+              >
+                <Icon name={toast.tone === "error" ? "alert-circle" : "check"} />
+                <span className="toast__message">{toast.message}</span>
+                {toast.action ? (
+                  <button
+                    className="toast__action"
+                    onClick={() => {
+                      lapses.current.delete(toast.id);
+                      dismiss(toast.id);
+                      toast.action?.run();
+                    }}
+                    type="button"
+                  >
+                    {toast.action.label}
+                  </button>
+                ) : null}
                 <button
-                  className="toast__action"
-                  onClick={() => {
-                    lapses.current.delete(toast.id);
-                    dismiss(toast.id);
-                    toast.action?.run();
-                  }}
+                  aria-label="Dismiss"
+                  className="icon-btn toast__dismiss"
+                  onClick={() => dismiss(toast.id)}
                   type="button"
                 >
-                  {toast.action.label}
+                  <Icon name="close" />
                 </button>
-              ) : null}
-              <button
-                aria-label="Dismiss"
-                className="icon-btn toast__dismiss"
-                onClick={() => dismiss(toast.id)}
-                type="button"
-              >
-                <Icon name="close" />
-              </button>
-            </div>
-          ))}
-        </div>
+              </div>
+            ))}
+          </div>
+        </WindowLayer>
       ) : null}
     </ToastContext.Provider>
   );

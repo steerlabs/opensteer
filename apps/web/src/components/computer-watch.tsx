@@ -1,7 +1,7 @@
 import type { DisplayClientDiagnostic } from "@opensteer/protocol";
 import { NativeBrowserOverlay } from "./native-browser-overlays.js";
+import { WindowLayer } from "./window-layer.js";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { displayPictureWords, mediaPictureRetry, type HostClient } from "@opensteer/client/host";
 import {
   canStreamComputerDisplay,
@@ -403,7 +403,9 @@ interface WatchTheaterProps {
 function WatchTheater(props: WatchTheaterProps) {
   return (
     <NativeBrowserOverlay>
-      <WatchTheaterContent {...props} />
+      <WindowLayer>
+        <WatchTheaterContent {...props} />
+      </WindowLayer>
     </NativeBrowserOverlay>
   );
 }
@@ -425,7 +427,7 @@ function WatchTheaterContent({
     closeRef.current?.focus();
     return () => opener?.focus();
   }, []);
-  return createPortal(
+  return (
     <div
       className="watch-theater"
       onClick={(event) => {
@@ -457,7 +459,6 @@ function WatchTheaterContent({
         <div className="watch-theater__stage">{children}</div>
         {footer}
       </div>
-    </div>,
-    document.body,
+    </div>
   );
 }

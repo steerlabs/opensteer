@@ -459,7 +459,7 @@ describe("ComputerUseBlock", () => {
     expect(dialog().textContent).toContain("Notes");
     ready = false;
     await act(async () => connection.set(false));
-    const search = container.querySelector<HTMLInputElement>('input[type="search"]');
+    const search = dialog().querySelector<HTMLInputElement>('input[type="search"]');
     if (!search) throw new Error("search missing");
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -502,7 +502,7 @@ describe("ComputerUseBlock", () => {
     await click(button(container, "Add app"));
     await act(async () => vi.runAllTimersAsync());
     installed.mockImplementationOnce(() => old.promise);
-    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const search = dialog().querySelector<HTMLInputElement>('input[type="search"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
         search,
@@ -581,13 +581,13 @@ describe("ComputerUseBlock", () => {
     await act(async () => {
       await vi.runAllTimersAsync();
     });
-    await click(button(container, "Show more"));
+    await click(button(dialog(), "Show more"));
     expect(installed).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1, query: "" }), {
       signal: expect.any(AbortSignal),
     });
-    expect(container.querySelectorAll(".computer-use__list > li")).toHaveLength(2);
+    expect(dialog().querySelectorAll(".computer-use__list > li")).toHaveLength(2);
 
-    const search = container.querySelector<HTMLInputElement>('input[type="search"]');
+    const search = dialog().querySelector<HTMLInputElement>('input[type="search"]');
     if (!search) throw new Error("search missing");
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -601,7 +601,7 @@ describe("ComputerUseBlock", () => {
       expect.objectContaining({ offset: 0, query: "not" }),
       { signal: expect.any(AbortSignal) },
     );
-    expect(button(container, "Show more")).toBeNull();
+    expect(button(dialog(), "Show more")).toBeNull();
   });
 
   it("names the task that asked for a pending app and declines it, as on the thread's card", async () => {

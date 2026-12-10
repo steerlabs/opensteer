@@ -384,9 +384,11 @@ button.agent-row:hover,
   flex-direction: column;
   /* A dialog stands on a scrim that already dims the page, so it floats but
      stays opaque: glass behind a scrim would only blur shade. */
+  /* What stands on the dialog cuts its outline out of the dialog's own surface. */
+  --ground: var(--surface-elevated);
   border: 1px solid var(--rim-plate);
   border-radius: var(--radius-lg);
-  background: var(--sheen) var(--surface-elevated);
+  background: var(--sheen) var(--ground);
   box-shadow: var(--edge-plate), var(--lift-float);
   animation: dialog-in var(--duration-med) var(--ease-out);
   overflow: hidden;
@@ -410,8 +412,9 @@ button.agent-row:hover,
   max-height: none;
   /* The workspace's own sheet, lit from above as the work beside the sidebar is, rather than a
      grey plate: it is a place in the app, not a notice over it. */
+  --ground: var(--fill-sheet);
   border-color: var(--rim-sheet);
-  background: var(--light-sheet), var(--fill-sheet);
+  background: var(--light-sheet), var(--ground);
   box-shadow: var(--edge-sheet), var(--lift-dialog);
 }
 

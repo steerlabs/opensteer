@@ -8,7 +8,7 @@ import {
   type PointerEvent,
   type RefObject,
 } from "react";
-import { createPortal } from "react-dom";
+import { WindowLayer } from "../window-layer.js";
 
 /** How long a pointer rests on a page's piece before its preview shows. */
 const peekDelayMs = 420;
@@ -108,13 +108,14 @@ export function PiecePeek({
     }
   }, [anchor, thumbnail]);
   if (place === null) return null;
-  return createPortal(
-    <div aria-hidden className="piece-peek" style={place}>
-      {thumbnail ? <img alt="" className="piece-peek__shot" src={thumbnail} /> : null}
-      <p className="piece-peek__title">{title}</p>
-      {url ? <p className="piece-peek__address">{shownAddress(url)}</p> : null}
-    </div>,
-    document.body,
+  return (
+    <WindowLayer>
+      <div aria-hidden className="piece-peek" style={place}>
+        {thumbnail ? <img alt="" className="piece-peek__shot" src={thumbnail} /> : null}
+        <p className="piece-peek__title">{title}</p>
+        {url ? <p className="piece-peek__address">{shownAddress(url)}</p> : null}
+      </div>
+    </WindowLayer>
   );
 }
 

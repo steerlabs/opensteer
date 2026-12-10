@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
 import { handleModalKeyDown } from "../dialog.js";
 import { Icon } from "../icon.js";
 import { NativeBrowserOverlay } from "../native-browser-overlays.js";
+import { WindowLayer } from "../window-layer.js";
 
 /**
  * A photo on the shelf, as large as the window allows: its name and kind
@@ -17,7 +17,9 @@ export function ShelfPreview(props: {
 }) {
   return (
     <NativeBrowserOverlay>
-      <PreviewLayer {...props} />
+      <WindowLayer>
+        <PreviewLayer {...props} />
+      </WindowLayer>
     </NativeBrowserOverlay>
   );
 }
@@ -45,7 +47,7 @@ function PreviewLayer({
       if (returnTo?.isConnected) returnTo.focus();
     };
   }, []);
-  return createPortal(
+  return (
     <div
       className="shelf-preview"
       onKeyDown={(event) => handleModalKeyDown(event, layer.current, onClose)}
@@ -77,7 +79,6 @@ function PreviewLayer({
           </button>
         </figcaption>
       </figure>
-    </div>,
-    document.body,
+    </div>
   );
 }

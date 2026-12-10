@@ -11,6 +11,7 @@ import { usePlaceChecks, type DesktopPlaces } from "../../desktop/places-context
 import { act, failureWords } from "../use-action.js";
 import { Dialog } from "../dialog.js";
 import { ErrorNotice, OnboardingCard } from "../onboarding-card.js";
+import { WindowLayer } from "../window-layer.js";
 import { desktopFirstScreenWords } from "./desktop-first-screen-words.js";
 import { addThisMacWish, rememberAddThisMac } from "./add-this-mac.js";
 
@@ -775,17 +776,19 @@ export function MainComputerNotice({ places }: { readonly places: DesktopPlaces 
   const notice = snapshot.mainComputer?.notice;
   if (!notice || !bridge.dismissMainComputerNotice) return null;
   return (
-    <div className="toast-layer">
-      <div className="toast" role="status">
-        <span className="toast__message">{mainComputerNoticeWords(notice)}</span>
-        <button
-          className="toast__action"
-          onClick={() => void bridge.dismissMainComputerNotice?.().catch(() => undefined)}
-          type="button"
-        >
-          OK
-        </button>
+    <WindowLayer>
+      <div className="toast-layer">
+        <div className="toast" role="status">
+          <span className="toast__message">{mainComputerNoticeWords(notice)}</span>
+          <button
+            className="toast__action"
+            onClick={() => void bridge.dismissMainComputerNotice?.().catch(() => undefined)}
+            type="button"
+          >
+            OK
+          </button>
+        </div>
       </div>
-    </div>
+    </WindowLayer>
   );
 }

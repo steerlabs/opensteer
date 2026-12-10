@@ -258,6 +258,17 @@ export function WorkspaceLayout({
       <div className="workspace__middle" hidden={!work} ref={middleRef}>
         <ToastToolbarContext.Provider value={setToolbar}>{middle}</ToastToolbarContext.Provider>
       </div>
+      <section
+        aria-hidden={conversationHidden}
+        aria-label="Conversation"
+        className={`workspace__conversation${entering ? " workspace__conversation--entering" : ""}`}
+        id="workspace-conversation"
+        inert={conversationHidden}
+        ref={holdConversation}
+      >
+        <BesideSlot value={work ? null : beside}>{children}</BesideSlot>
+      </section>
+      {/* After the conversation, laid out before it: see workspace.css. */}
       {docked ? (
         <PaneResizeHandle
           ariaControls="workspace-conversation"
@@ -274,16 +285,6 @@ export function WorkspaceLayout({
           value={dockWidth}
         />
       ) : null}
-      <section
-        aria-hidden={conversationHidden}
-        aria-label="Conversation"
-        className={`workspace__conversation${entering ? " workspace__conversation--entering" : ""}`}
-        id="workspace-conversation"
-        inert={conversationHidden}
-        ref={holdConversation}
-      >
-        <BesideSlot value={work ? null : beside}>{children}</BesideSlot>
-      </section>
       {work ? null : <div className="workspace__beside" ref={setBeside} />}
     </div>
   );

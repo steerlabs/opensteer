@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
+import { WindowLayer } from "./window-layer.js";
 
 const focusableSelector =
   'button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex="-1"])';
@@ -273,19 +273,20 @@ function PopoverContent({
     items[nextIndex]?.focus();
   };
 
-  return createPortal(
-    <div
-      aria-label={label}
-      className={className ? `popover ${className}` : "popover"}
-      id={id}
-      onKeyDown={handlePanelKeyDown}
-      ref={panelRef}
-      role={role}
-      style={{ visibility: "hidden" }}
-      tabIndex={-1}
-    >
-      {children}
-    </div>,
-    document.body,
+  return (
+    <WindowLayer>
+      <div
+        aria-label={label}
+        className={className ? `popover ${className}` : "popover"}
+        id={id}
+        onKeyDown={handlePanelKeyDown}
+        ref={panelRef}
+        role={role}
+        style={{ visibility: "hidden" }}
+        tabIndex={-1}
+      >
+        {children}
+      </div>
+    </WindowLayer>
   );
 }

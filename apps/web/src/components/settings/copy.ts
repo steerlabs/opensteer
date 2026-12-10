@@ -145,18 +145,21 @@ export function settingsItem(
 }
 
 /**
- * Settings' sections, in two quiet groups: what this Opensteer connects to (agents, people,
- * devices, plugins), then how it thinks, signs in and runs.
+ * Settings' sections under Set up Opensteer, in three quiet groups read from the top: this
+ * Opensteer and you (General, where Settings opens, then Account); what your agents work with
+ * (AI, Plugins, Sign-ins); and what reaches out from them (External agents, Messaging, Devices).
+ * The agents' sections keep the phone's order.
  */
 export function settingsRail(
   kind: DeploymentDisplayKind,
 ): readonly (readonly SettingsRailItem[])[] {
-  return [
-    (["external-agents", "messaging", "devices", "plugins"] as const).map((id) =>
-      settingsItem(id, kind),
-    ),
-    (["ai", "sign-ins", "account", "general"] as const).map((id) => settingsItem(id, kind)),
-  ];
+  return (
+    [
+      ["general", "account"],
+      ["ai", "plugins", "sign-ins"],
+      ["external-agents", "messaging", "devices"],
+    ] as const
+  ).map((group) => group.map((id) => settingsItem(id, kind)));
 }
 
 /** Route matching, not labels, determines which settings category owns a detail page. */

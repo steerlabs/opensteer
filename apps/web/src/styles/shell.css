@@ -57,8 +57,8 @@ html.sidebar-drawer-open body {
 }
 
 /* The sidebar's seam follows the main column in the document, so that in the
-   desktop window it is a hole in the gutter that otherwise moves the window;
-   it is laid out between the two. */
+   desktop window it comes after the titlebars it crosses and stays a hole in
+   them (desktop.css); it is laid out between the two. */
 .app-shell > .seam {
   order: 1;
 }
