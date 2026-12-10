@@ -187,8 +187,9 @@ export function startPagePlaceNotice(place: StartPagePlace): StartPagePlaceNotic
   if (reason === null) return null;
   const { label, tone } = computerNotReadyStatus(reason);
   const machine = place.name;
+  // Only a computer is ever not ready: own apps and phones say so on each tile.
   const words = (said: string) =>
-    computerReasonWords(said, { machine, phone: place.kind === "phones", target: "its apps" });
+    computerReasonWords(said, { machine, phone: false, target: "its apps" });
   const notice = (sign: StartPageNoticeSign, detail: string): StartPagePlaceNotice => ({
     tone,
     sign,
@@ -236,6 +237,12 @@ export function startPagePlaceNotice(place: StartPagePlace): StartPagePlaceNotic
       return notice("problem", `Opensteer on ${machine} can’t open apps right now.`);
   }
 }
+
+/**
+ * Recent's most rows, as many as fit across each, so the places stay in view under it: the rest
+ * are a few letters away in the field.
+ */
+export const startPageRecentRows = 2;
 
 /** Two rows of eight on a wide New tab. */
 export const startPageRecentLimit = 16;

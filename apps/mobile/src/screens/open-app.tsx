@@ -1,5 +1,4 @@
 import {
-  chosenStartPagePlace,
   newTabProfiles,
   newTabTarget,
   normalizeNavigationInput,
@@ -9,6 +8,7 @@ import {
   startPageIndex,
   startPageLibrary,
   startPagePinLimitReason,
+  startPageRecentRows,
   startPageResults,
   type BrowserIdentityChoice,
   type HostClient,
@@ -24,6 +24,7 @@ import {
   useHostSelector,
   usePlaceList,
   useStartPagePins,
+  useStartPagePlace,
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
@@ -132,11 +133,6 @@ const selectRemoved = (snapshot: HostSnapshot) => snapshot.removedDevices ?? noR
 
 const noRemovedDevices: readonly { readonly id: string }[] = [];
 
-/**
- * Recent's most rows on a phone, so the places are in reach under it: the rest are a few letters
- * away in the field.
- */
-const recentRows = 2;
 /** How far above the foot the page fades into its ground. */
 const footFade = space[24];
 
@@ -166,15 +162,6 @@ function OpenApp(props: {
   const scoped = connected && scopeDeploymentId !== null && userId !== null;
   const hereId = useHereDeviceId(deploymentId);
   const pins = useStartPagePins(hostClient);
-  // The place whose apps show: the person's last choice, kept for the next new tab.
-  const [placeKey, setPlaceKey] = useState(() => hostClient.browserPreferences.lastStartPagePlace);
-  const choosePlace = useCallback(
-    (key: string) => {
-      setPlaceKey(key);
-      hostClient.browserPreferences.lastStartPagePlace = key;
-    },
-    [hostClient],
-  );
   const approved = useScreenRead(hostClient, {
     key: "approved-computer-apps",
     label: "your apps",
@@ -314,7 +301,7 @@ function OpenApp(props: {
   useEffect(() => {
     if (library.gone.length > 0) forgetPins(library.gone);
   }, [forgetPins, library.gone]);
-  const place = chosenStartPagePlace(library.places, placeKey);
+  const { place, choose: choosePlace } = useStartPagePlace(hostClient, library.places);
   const results = useMemo(
     () =>
       typing
@@ -598,7 +585,7 @@ function OpenApp(props: {
     );
   };
 
-  const recent = library.recent.slice(0, metrics.columns * recentRows);
+  const recent = library.recent.slice(0, metrics.columns * startPageRecentRows);
   // A line for where each lives only in a row where something says it (a Mac app's computer, a
   // phone), so a row of sites stays short and each row's names stay level.
   const rowSays = (items: readonly StartPageItem[]): readonly boolean[] =>

@@ -39,8 +39,9 @@ let linear: Float32Array | undefined;
  */
 export function faviconInk(favicon: string): FaviconInk | null {
   const known = cache.get(favicon);
-  if (known !== undefined) return known;
-  const ink = measure(favicon);
+  // Read again, an icon moves to the back of the line, so the one let go is the one unseen longest.
+  const ink = known !== undefined ? known : measure(favicon);
+  cache.delete(favicon);
   cache.set(favicon, ink);
   if (cache.size > cacheLimit) cache.delete(cache.keys().next().value!);
   return ink;

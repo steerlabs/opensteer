@@ -20,8 +20,8 @@
  *     moves), or by a way on (Add app, the notice that leads to a computer's
  *     page) that goes from under it.
  *  6. A narrow window does not lay the places along one line, wraps or cuts a
- *     place's name, loses the chosen place out of the line's view, or scrolls
- *     the page sideways.
+ *     place's name, loses the chosen place out of the line's view, lets Recent
+ *     run past two rows, or scrolls the page sideways.
  *  7. A computer that is back does not move back to its own place, or its
  *     apps do not open.
  *  8. A first read of the approved apps that fails is never read again.
@@ -411,6 +411,22 @@ try {
       const pageScrollsSideways = await page.evaluate(
         () => document.scrollingElement!.scrollWidth > window.innerWidth,
       );
+      // Recent keeps to two rows of what fits across, as the browser lays the grid out.
+      const recent = await page
+        .getByRole("region", { name: "Recent", exact: true })
+        .locator(".start-grid")
+        .evaluate((grid) => {
+          const tops = [...grid.querySelectorAll<HTMLElement>(".start-tile")].map((tile) =>
+            Math.round(tile.getBoundingClientRect().top),
+          );
+          return {
+            tracks: getComputedStyle(grid)
+              .gridTemplateColumns.split(" ")
+              .filter((track) => track.endsWith("px")).length,
+            firstRow: tops.filter((top) => top === tops[0]).length,
+            rows: new Set(tops).size,
+          };
+        });
       await shot("5-narrow.png");
       // The chosen chip names the place: under it, how many and the way on, or why it can't.
       const own = await choose("Your apps");
@@ -440,7 +456,7 @@ try {
       const headShown = await mini.locator(".start-places__head").isVisible();
       await shot("5b-narrow-needs-owner.png");
       await page.setViewportSize({ height: 900, width: 1280 });
-      const observed = { line, pageScrollsSideways, ownHead, notice, headShown };
+      const observed = { line, pageScrollsSideways, recent, ownHead, notice, headShown };
       expectThat(
         observed,
         line.scrolls && line.oneLine && line.tallest <= 34,
@@ -453,6 +469,11 @@ try {
         "the chosen place is out of the line's view",
       );
       expectThat(observed, !pageScrollsSideways, "the page scrolls sideways");
+      expectThat(
+        observed,
+        recent.tracks > 0 && recent.tracks === recent.firstRow && recent.rows <= 2,
+        "Recent is measured across other than it is laid out, or runs past two rows",
+      );
       expectThat(
         observed,
         !ownHead.title && /^\d+ apps?$/u.test(ownHead.count ?? "") && ownHead.action === "All apps",

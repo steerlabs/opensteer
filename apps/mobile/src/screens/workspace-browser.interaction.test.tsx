@@ -74,6 +74,7 @@ const state = vi.hoisted(() => ({
   safeArea: { bottom: 0, left: 0, right: 0, top: 0 },
   setOptions: vi.fn(),
   setParams: vi.fn(),
+  transitionEnd: new Set<(event: { data: { closing: boolean } }) => void>(),
   routes: [] as { key?: string; name: string; params?: object }[],
   /** The pair's own measured surface, as its reserved-regions provider reports it. */
   pair: { height: 760, width: 390 },
@@ -148,6 +149,11 @@ vi.mock("@react-navigation/native", async () => {
     },
     useRoute: () => ({ key: "page" }),
     useNavigation: () => ({
+      addListener: (name: string, listener: (event: { data: { closing: boolean } }) => void) => {
+        if (name !== "transitionEnd") return () => undefined;
+        state.transitionEnd.add(listener);
+        return () => state.transitionEnd.delete(listener);
+      },
       canGoBack: () => true,
       dispatch: state.dispatch,
       getState: () => ({ key: "stack", index: state.routes.length - 1, routes: state.routes }),
@@ -725,6 +731,7 @@ afterEach(() => {
   state.setOptions.mockReset();
   state.safeArea = { bottom: 0, left: 0, right: 0, top: 0 };
   state.setParams.mockReset();
+  state.transitionEnd.clear();
   state.routes = [];
   state.pair = { height: 760, width: 390 };
   state.layout = null;
@@ -1813,6 +1820,18 @@ describe("the page's bar", () => {
     await opened.render();
     return opened;
   }
+
+  it("lets the fade a tab came in with from New tab go once it has arrived, so it leaves as any tab does", async () => {
+    await openPage([], { arrival: "new-tab" });
+    const ended = (closing: boolean) =>
+      act(() => {
+        for (const end of state.transitionEnd) end({ data: { closing } });
+      });
+    ended(true);
+    expect(state.setParams).not.toHaveBeenCalledWith({ arrival: undefined });
+    ended(false);
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({ arrival: undefined });
+  });
 
   it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
     const opened = await openPage([{ acting: true, threadId: "thread-trip" }]);

@@ -11,12 +11,12 @@ import {
   useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
 import {
-  chosenStartPagePlace,
   newTabTarget,
   pageOpenTarget,
   profileAwayWords,
@@ -26,6 +26,7 @@ import {
   startPageIndex,
   startPageLibrary,
   startPagePinLimitReason,
+  startPageRecentRows,
   placeList,
   threadMark,
   webSearchUrl,
@@ -42,6 +43,7 @@ import {
   useHostSelector,
   usePlaceList,
   useStartPagePins,
+  useStartPagePlace,
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
@@ -280,15 +282,6 @@ export const StartPage = memo(function StartPage({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [menu, setMenu] = useState<TileMenu | null>(null);
-  // The place whose apps show: the person's last choice, kept for the next New tab.
-  const [placeKey, setPlaceKey] = useState(() => hostClient.browserPreferences.lastStartPagePlace);
-  const choosePlace = useCallback(
-    (key: string) => {
-      setPlaceKey(key);
-      hostClient.browserPreferences.lastStartPagePlace = key;
-    },
-    [hostClient],
-  );
   const pickerRef = useRef<HTMLButtonElement | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -437,7 +430,8 @@ export const StartPage = memo(function StartPage({
   const selected =
     index.profiles.find((profile) => sameIdentity(profile.identity, choice)) ??
     index.profiles.at(-1)!;
-  const place = chosenStartPagePlace(library.places, placeKey);
+  const { place, choose: choosePlace } = useStartPagePlace(hostClient, library.places);
+  const [recentGrid, recentAcross] = useTilesAcross();
   const leave = useCallback(() => nav.leaveLauncher(from), [from, nav]);
   useEffect(
     () =>
@@ -768,7 +762,14 @@ export const StartPage = memo(function StartPage({
               ) : null}
               {library.recent.length > 0 ? (
                 <Shelf id={`${listId}-recent`} name="Recent">
-                  <TileGrid>{library.recent.map((item) => tile(item, item.provenance))}</TileGrid>
+                  <TileGrid ref={recentGrid}>
+                    {library.recent
+                      .slice(
+                        0,
+                        recentAcross === null ? undefined : recentAcross * startPageRecentRows,
+                      )
+                      .map((item) => tile(item, item.provenance))}
+                  </TileGrid>
                 </Shelf>
               ) : null}
               {place ? (
@@ -891,8 +892,42 @@ function Shelf({
  * pane holds fewer to a row. A row is as tall as its tallest tile, so only a
  * row where something says where it lives keeps a line for it.
  */
-function TileGrid({ children }: { readonly children: ReactNode }) {
-  return <ul className="start-grid">{children}</ul>;
+function TileGrid({
+  children,
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly ref?: RefCallback<HTMLUListElement>;
+}) {
+  return (
+    <ul className="start-grid" ref={ref}>
+      {children}
+    </ul>
+  );
+}
+
+/**
+ * How many tiles a row of a grid holds, as the browser laid it out, kept as the pane is resized;
+ * null until it is laid out, and wherever nothing lays it out.
+ */
+function useTilesAcross(): readonly [RefCallback<HTMLUListElement>, number | null] {
+  const [across, setAcross] = useState<number | null>(null);
+  const ref = useCallback((grid: HTMLUListElement | null) => {
+    if (!grid) return;
+    const measure = () => {
+      // Laid out, the tracks read as lengths, one a column ("86px 86px …").
+      const tracks = getComputedStyle(grid)
+        .gridTemplateColumns.split(" ")
+        .filter((track) => track.endsWith("px")).length;
+      setAcross(tracks > 0 ? tracks : null);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, across];
 }
 
 /**

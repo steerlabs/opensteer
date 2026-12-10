@@ -89,7 +89,8 @@ describe("New tab's library", () => {
     // Recent mixes kinds: a Mac app or a phone says where it lives; a site and the person's own
     // app live here and say nothing.
     const recent = [...shelf("Recent").querySelectorAll<HTMLElement>(".start-tile")];
-    expect(recent.length).toBeGreaterThan(0);
+    // Nothing lays the grid out here, so Recent holds all it has.
+    expect(recent.length).toBeGreaterThan(2);
     const elsewhere = (tile: HTMLElement) => /^(app|phone):/u.test(tile.dataset.itemKey ?? "");
     expect(recent.some(elsewhere)).toBe(true);
     for (const tile of recent)
@@ -107,6 +108,25 @@ describe("New tab's library", () => {
     expect(element(".start-places__action", macMini).getAttribute("aria-label")).toBe(
       "Add an app on Mac mini",
     );
+  });
+
+  it("keeps Recent to two rows of as many tiles as the pane lays across", async () => {
+    // Laid out one across, as in the narrowest pane, it holds two of all it has.
+    const laidOut = window.getComputedStyle.bind(window);
+    const oneAcross = vi.spyOn(window, "getComputedStyle").mockImplementation((node, pseudo) => {
+      const style = laidOut(node, pseudo);
+      return node.classList.contains("start-grid")
+        ? ({ ...style, gridTemplateColumns: "86px" } as CSSStyleDeclaration)
+        : style;
+    });
+    try {
+      await openStartPage();
+      await until("Recent never kept to two rows", () =>
+        expect(shelf("Recent").querySelectorAll(".start-tile")).toHaveLength(2),
+      );
+    } finally {
+      oneAcross.mockRestore();
+    }
   });
 
   it("opens on the person's own apps, and a tile opens its app as a tab", async () => {

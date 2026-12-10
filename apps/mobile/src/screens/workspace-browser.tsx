@@ -120,6 +120,8 @@ import {
 import { AppFrame } from "../thread/app-frame.js";
 import { useAppUiActionHandler } from "../thread/app-ui-actions.js";
 import { ConversationLinksProvider } from "../thread/conversation-links.js";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { RootParamList } from "../navigation.js";
 import type { NativeMenuOption, NativeMenuSection } from "../thread/composer-menu.js";
 import { ThreadPane, type ThreadHeaderState } from "../thread/thread-pane.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
@@ -162,6 +164,7 @@ export function OpeningTabScreen({ route }: StaticScreenProps<OpeningTabRoute>):
  */
 export function WorkspaceBrowserScreen({ route }: StaticScreenProps<TabRoute>): ReactNode {
   const { selection } = useMobileState();
+  useArrivalSettled(route.params.arrival);
   if (selection.deploymentId !== route.params.deploymentId || selection.hostClient === null)
     return <DeploymentGate deploymentId={route.params.deploymentId} />;
   return (
@@ -173,6 +176,20 @@ export function WorkspaceBrowserScreen({ route }: StaticScreenProps<TabRoute>): 
       route={route.params}
     />
   );
+}
+
+/**
+ * A tab that faded in where New tab stood is, once there, any other tab: its Back and its swipe
+ * slide as a pushed tab's do, and are followed by the finger.
+ */
+function useArrivalSettled(arrival: TabRoute["arrival"]): void {
+  const navigation = useNavigation<NativeStackNavigationProp<RootParamList, "WorkspaceBrowser">>();
+  useEffect(() => {
+    if (arrival === undefined) return;
+    return navigation.addListener("transitionEnd", (event) => {
+      if (!event.data.closing) navigation.setParams({ arrival: undefined });
+    });
+  }, [arrival, navigation]);
 }
 
 function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabRoute }): ReactNode {
