@@ -869,6 +869,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       await fixture.dispose();
     }
   },
+  // A whole person-and-Passwords journey through a real browser: 25s alone, more on a loaded shard.
+  120_000,
 );
 
 it
