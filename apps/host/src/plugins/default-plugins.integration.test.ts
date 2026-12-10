@@ -142,7 +142,7 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
     expect(description, name).not.toMatch(/^(?:Query|Mutate) \S+$/u);
   const call = suggestionsCall(host, pluginId);
   expect(await call("get")).toEqual({ setup: "offered", items: [] });
-  // A caller that asks for a read only (a phone layout's section) gets a read, never a write.
+  // A caller that asks for a read only (a phone layout's sidebar) gets a read, never a write.
   const readOnly = (tool: string, input = {}) =>
     testRpcData(
       origin,
@@ -158,7 +158,7 @@ it("seeds Suggestions once, keeps a removal through a newer source, and installs
     status: "refused",
     code: "not_read_only",
   });
-  // An Off plugin's section says so: nothing of it runs.
+  // An Off plugin's read says so: nothing of it runs.
   const access = (value: "off" | "all") =>
     testRpcData(
       origin,

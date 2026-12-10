@@ -930,6 +930,7 @@ it("records a refusal that will not clear on the update and does not try it agai
       dataDirectory: directory,
       files: { list: vi.fn(), download: vi.fn() } as never,
       pages: { prepare: vi.fn() } as never,
+      ownerTools: { callTool: vi.fn() },
       startTask,
       onError,
       release: { ...shipped(), interfaceEpoch: interfaceEpoch + 1 },

@@ -174,7 +174,7 @@ import {
   mockSuggestionsPluginId,
 } from "./mock-plugins.js";
 import { MockSettingsFixtures } from "./settings-fixtures.js";
-import { MockPhoneInterface, mockElsewhereScreen, mockPhoneLayout } from "./mock-phone-layout.js";
+import { MockPhoneInterface, mockPhoneLayout } from "./mock-phone-layout.js";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type { PasswordSignInCard } from "@opensteer/protocol";
 import { BrowserCursorStore } from "../host/browser-cursor.js";
@@ -1920,8 +1920,8 @@ export interface MockHostClientOptions {
     readonly items?: readonly HomeSuggestion[];
   };
   /**
-   * `elsewhere`: the Home holds a phone layout with one sidebar section, read from a
-   * "Threads from elsewhere" plugin whose page opens each thread (`mock-phone-layout.ts`).
+   * `elsewhere`: the Home holds a phone layout whose sidebar is the tree of a "Threads from
+   * elsewhere" plugin, its threads in a section above Tasks (`mock-phone-layout.ts`).
    */
   readonly phoneLayout?: "elsewhere";
 
@@ -5121,7 +5121,7 @@ export class MockHostClient implements HostClient {
     const url =
       view.path === mockPluginPagePath
         ? this.#state.phoneInterface.isScreens(pluginId)
-          ? mockElsewhereScreen(path, theme)
+          ? this.enginePlugins.elsewhere.screen(path, theme)
           : this.enginePlugins.pageUrl(pluginId, theme, path)
         : (view.entryUrl ?? view.path);
     return { title: view.title ?? pluginId, url };

@@ -115,7 +115,7 @@ describe("Settings → Interface", () => {
     const dispatch = vi.spyOn(host, "dispatch");
     await render(host);
     await vi.waitFor(() => expect(text()).toContain("Custom"));
-    expect(text()).toContain("Adds Threads from elsewhere to the sidebar.");
+    expect(text()).toContain("One of your plugins draws the sidebar.");
     await act(async () => button("Use standard interface")?.click());
     await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
     expect(dispatch).toHaveBeenCalledWith(
@@ -136,13 +136,13 @@ describe("Settings → Interface", () => {
     await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
     // Another device publishes a layout; the Home's settings move, and this phone reads them.
     await act(async () => void host.phoneInterface.publish(mockPhoneLayout));
-    await vi.waitFor(() => expect(text()).toContain("Adds Threads from elsewhere"));
+    await vi.waitFor(() => expect(text()).toContain("One of your plugins draws the sidebar."));
   });
 
   it("says why a chosen layout is not drawn, and still offers the way back", async () => {
     const newer = await home(true);
     answering(newer, (mobile) => {
-      mobile["layout"] = { version: 2, sidebar: [] };
+      mobile["layout"] = { version: 3, sidebar: {} };
     });
     await render(newer);
     await vi.waitFor(() => expect(text()).toContain("needs a newer version of this app"));

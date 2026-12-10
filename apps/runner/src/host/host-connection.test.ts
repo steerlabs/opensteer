@@ -83,6 +83,7 @@ const testAgentSkills = {
     "opensteer:computers": "/runner/agent-skills/skills/computers",
     "opensteer:devices": "/runner/agent-skills/skills/devices",
     "opensteer:tasks": "/runner/agent-skills/skills/tasks",
+    "opensteer:interface": "/runner/agent-skills/skills/interface",
     "opensteer:automations": "/runner/agent-skills/skills/automations",
     "opensteer:projects": "/runner/agent-skills/skills/projects",
   },

@@ -9,7 +9,13 @@ import {
   cloneTestDatabase,
   ownTestDatabaseProducer,
 } from "@opensteer/database/test-support/database";
-import { personalWebBuildId, uiBuildStampPath, type UiPlatform } from "@opensteer/protocol";
+import {
+  personalWebBuildId,
+  uiBuildStampPath,
+  type PluginCallResult,
+  type UiPlatform,
+} from "@opensteer/protocol";
+import { vi } from "vitest";
 import { writeWebDistributionManifest } from "../../../../scripts/write-web-distribution-manifest.mjs";
 import {
   startPersonalRuntime,
@@ -198,10 +204,44 @@ export async function writeLayout(
   }
 }
 
-export const sampleLayout = (plugin: string, title = "Threads") => ({
-  version: 1,
-  sidebar: [{ id: "threads", title, rows: { plugin, tool: "listThreads" } }],
+/** A layout whose sidebar is `plugin`'s `tool`. */
+export const sampleLayout = (plugin: string, tool = sidebarTool) => ({
+  version: 2,
+  sidebar: { plugin, tool },
 });
+
+/** The sidebar tool `answerSidebar` answers for. */
+export const sidebarTool = "sidebar";
+/** The standard sidebar, as a tree. */
+export const standardTree = [
+  { type: "Tabs" },
+  { type: "NeedsYou" },
+  { type: "Tasks" },
+  { type: "Done" },
+];
+
+/**
+ * Answers the person's calls of any plugin's `sidebar` tool with `answer`, as a sidebar tool of
+ * theirs would (the standard sidebar by default), and makes every other call as the Home does:
+ * a page-only plugin's sidebar for a layout to name. The spy sees each call.
+ */
+export function answerSidebar(
+  host: PersonalRuntime,
+  answer: () => PluginCallResult | Promise<PluginCallResult> = () => ({
+    status: "completed",
+    value: { tree: standardTree },
+  }),
+) {
+  const executions = host.host.pluginRequests;
+  const through = executions.callOwner.bind(executions);
+  return vi
+    .spyOn(executions, "callOwner")
+    .mockImplementation(async (owner, input, ...rest) =>
+      input.tool === sidebarTool
+        ? { version: 1, result: await answer() }
+        : through(owner, input, ...rest),
+    );
+}
 
 /**
  * The stamp the repository's own build writes into a build: made from source of `from`, by
