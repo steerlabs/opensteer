@@ -221,7 +221,7 @@ it("validates prompt overhaul case inputs and mocked positive calls with product
             arguments:
               required.tool === "saved_login_request" ||
               required.tool === "chrome_cookies_request" ||
-              required.tool === "app_access_request"
+              required.tool === "access_request"
                 ? { ...args, reason: "Check the assigned account" }
                 : args,
           });
@@ -260,12 +260,9 @@ it("validates the new surface cases with each caller's production inventory", as
           name: required.tool,
           arguments: {
             ...required.args,
-            ...([
-              "plugin_account_request",
-              "app_access_request",
-              "saved_login_request",
-              "chrome_cookies_request",
-            ].includes(required.tool)
+            ...(["access_request", "saved_login_request", "chrome_cookies_request"].includes(
+              required.tool,
+            )
               ? { reason: "Complete the account check" }
               : {}),
             ...(["opensteer_task_delegate", "opensteer_task_create"].includes(required.tool)

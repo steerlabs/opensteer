@@ -33,6 +33,7 @@ import {
   maxDeploymentCatalogBytes,
   maxHostDiscoveryDocumentBytes,
   verifyAccessEndpoint,
+  verifyPersonalAccessEndpoint,
   type DeploymentConnection,
   type DeploymentConnectionInput,
 } from "./deployment-catalog.js";
@@ -1297,6 +1298,99 @@ describe("Host endpoint verification", () => {
     });
     controller.abort(new Error("user cancelled"));
     await expect(cancelled).rejects.toThrow("user cancelled");
+  });
+
+  it("fetches personal access-route and Host discovery concurrently with deterministic error precedence", async () => {
+    const origin = "https://studio.connect.opensteer.example";
+    const discovery = deploymentInput({ name: "Studio Mac" }).authority.document;
+    const route = personalAccessRoute(discovery, origin);
+    const routeGate = Promise.withResolvers<void>();
+    const discoveryGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+
+    const concurrentFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      started.push(url);
+      if (url.endsWith("/personal-access-route")) {
+        await routeGate.promise;
+        return new Response(JSON.stringify(route), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      await discoveryGate.promise;
+      return jsonResponse(discovery);
+    });
+
+    const verifying = verifyPersonalAccessEndpoint({
+      expectedDeploymentId: discovery.deploymentId,
+      expectedDiscovery: discovery,
+      fetch: concurrentFetch,
+      origin,
+    });
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    routeGate.resolve();
+    discoveryGate.resolve();
+    const verified = await verifying;
+    expect(verified.endpoint.origin).toBe(origin);
+    expect(verified.discovery.deploymentId).toBe(discovery.deploymentId);
+
+    // When the signed route verifies, a descriptor protocol version mismatch surfaces deterministically.
+    const routeSlowGate = Promise.withResolvers<void>();
+    const mismatchFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/personal-access-route")) {
+        await routeSlowGate.promise;
+        return new Response(JSON.stringify(route), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      }
+      return envelopeResponse(signDiscovery(discovery), {}, { apiVersion: hostApiVersion + 1 });
+    });
+    const mismatchPromise = verifyPersonalAccessEndpoint({
+      fetch: mismatchFetch,
+      origin,
+    });
+    routeSlowGate.resolve();
+    await expect(mismatchPromise).rejects.toMatchObject({ code: "client-too-old" });
+
+    // Route errors reject immediately and cancel a stalled descriptor fetch.
+    let stalledDescriptorSignal: AbortSignal | undefined;
+    const fastRouteFailFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/personal-access-route")) {
+        return new Response(null, { status: 404 });
+      }
+      stalledDescriptorSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    });
+    await expect(
+      verifyPersonalAccessEndpoint({
+        fetch: fastRouteFailFetch,
+        origin,
+      }),
+    ).rejects.toThrow(/HTTP 404/u);
+    expect(stalledDescriptorSignal?.aborted).toBe(true);
+
+    // Route errors also win over a descriptor version mismatch that arrives earlier.
+    const routeDelay = Promise.withResolvers<void>();
+    const routeWinsFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/personal-access-route")) {
+        await routeDelay.promise;
+        return new Response(null, { status: 404 });
+      }
+      return envelopeResponse(signDiscovery(discovery), {}, { apiVersion: hostApiVersion + 1 });
+    });
+    const routeWinsPromise = verifyPersonalAccessEndpoint({
+      fetch: routeWinsFetch,
+      origin,
+    });
+    routeDelay.resolve();
+    await expect(routeWinsPromise).rejects.toThrow(/HTTP 404/u);
   });
 });
 

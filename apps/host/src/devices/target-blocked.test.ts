@@ -29,6 +29,6 @@ it.each([
     );
     expect(blocked?.message).toBe(message);
     expect(blocked?.next).toBe(next);
-    expect(JSON.stringify(blocked)).not.toMatch(/computerId=|access=|computer_access_request/u);
+    expect(JSON.stringify(blocked)).not.toMatch(/computerId=|access=|access_request/u);
   },
 );

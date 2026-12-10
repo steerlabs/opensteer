@@ -15,8 +15,10 @@
  * the operation that reconciles the catalog and republishes the selection.
  */
 
-/** One directory sync per window, regardless of how many triggers arrive. */
+/** One ambient directory sync per window, regardless of how many triggers arrive. */
 export const accountDirectoryRefreshCooldownMilliseconds = 5 * 60 * 1_000;
+/** Shorter cooldown after a failed sync or for explicit recovery triggers. */
+export const accountDirectoryRecoveryCooldownMilliseconds = 15 * 1_000;
 
 export type AccountDirectoryRefreshTrigger =
   /** An Account credential changed, or the renderer read the auth state. */
@@ -30,7 +32,17 @@ export type AccountDirectoryRefreshTrigger =
   /** The machine resumed from sleep. */
   | "system-resume"
   /** A Host said Opensteer moved to another computer. */
-  | "host-moved";
+  | "host-moved"
+  /** Network connectivity returned while the directory or active connection was not ready. */
+  | "network-online"
+  /** The selected computer is unroutable or repeatedly unreachable, so its route may have changed. */
+  | "route-recovery";
+
+const recoveryTriggers = new Set<AccountDirectoryRefreshTrigger>([
+  "host-moved",
+  "network-online",
+  "route-recovery",
+]);
 
 export type AccountDirectoryRefreshOutcome =
   /** Another sync was already running; this trigger waited for it. */
@@ -54,6 +66,7 @@ export interface AccountDirectoryRefreshEvent {
 
 interface AccountDirectoryRefreshServiceOptions {
   readonly cooldownMilliseconds?: number;
+  readonly recoveryCooldownMilliseconds?: number;
   /**
    * Whether a background sync is worth attempting at all. This mirrors the
    * predicate the bridge already uses before it refreshes the directory: an
@@ -67,11 +80,13 @@ interface AccountDirectoryRefreshServiceOptions {
 
 export class AccountDirectoryRefreshService<T = unknown> {
   readonly #cooldownMilliseconds: number;
+  readonly #recoveryCooldownMilliseconds: number;
   readonly #eligible: () => boolean | Promise<boolean>;
   readonly #now: () => number;
   readonly #observe: (event: AccountDirectoryRefreshEvent) => void;
   #inFlight: Promise<T> | null = null;
   #lastAttemptFinishedAt: number | null = null;
+  #lastAttemptFailed = false;
   #refresh: (() => Promise<T>) | null = null;
 
   constructor(options: AccountDirectoryRefreshServiceOptions) {
@@ -80,7 +95,13 @@ export class AccountDirectoryRefreshService<T = unknown> {
     if (!Number.isFinite(cooldownMilliseconds) || cooldownMilliseconds < 0) {
       throw new TypeError("The Account directory refresh cooldown must be a non-negative number.");
     }
+    const recoveryCooldownMilliseconds =
+      options.recoveryCooldownMilliseconds ?? accountDirectoryRecoveryCooldownMilliseconds;
+    if (!Number.isFinite(recoveryCooldownMilliseconds) || recoveryCooldownMilliseconds < 0) {
+      throw new TypeError("The Account directory recovery cooldown must be a non-negative number.");
+    }
     this.#cooldownMilliseconds = cooldownMilliseconds;
+    this.#recoveryCooldownMilliseconds = recoveryCooldownMilliseconds;
     this.#eligible = options.eligible;
     this.#now = options.now ?? (() => Date.now());
     this.#observe = options.observe ?? (() => undefined);
@@ -137,7 +158,7 @@ export class AccountDirectoryRefreshService<T = unknown> {
     const lastAttemptFinishedAt = this.#lastAttemptFinishedAt;
     if (
       lastAttemptFinishedAt !== null &&
-      this.#now() - lastAttemptFinishedAt < this.#cooldownMilliseconds
+      this.#now() - lastAttemptFinishedAt < this.#cooldownFor(trigger)
     ) {
       return this.#report(trigger, "throttled");
     }
@@ -163,13 +184,30 @@ export class AccountDirectoryRefreshService<T = unknown> {
     }
   }
 
+  #cooldownFor(trigger: AccountDirectoryRefreshTrigger): number {
+    if (this.#lastAttemptFailed || recoveryTriggers.has(trigger)) {
+      return Math.min(this.#cooldownMilliseconds, this.#recoveryCooldownMilliseconds);
+    }
+    return this.#cooldownMilliseconds;
+  }
+
   #run(refresh: () => Promise<T>): Promise<T> {
     const running = this.#inFlight;
     if (running !== null) return running;
-    // A failed attempt restarts the cooldown too, so an unreachable control
-    // plane cannot turn window focus into a retry loop.
-    const operation = (async () => refresh())().finally(() => {
+    // A failed attempt still enters the shorter recovery cooldown so an
+    // unreachable control plane cannot turn focus or retries into a hot loop,
+    // without locking out recovery for the full ambient window.
+    let failed = false;
+    const operation = (async () => {
+      try {
+        return await refresh();
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    })().finally(() => {
       this.#inFlight = null;
+      this.#lastAttemptFailed = failed;
       this.#lastAttemptFinishedAt = this.#now();
     });
     this.#inFlight = operation;

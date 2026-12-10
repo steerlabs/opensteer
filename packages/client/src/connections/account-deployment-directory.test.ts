@@ -7,6 +7,7 @@ import {
 } from "@opensteer/control-plane-protocol";
 import { createId } from "@opensteer/core";
 import {
+  hostApiVersion,
   hostKeyFingerprint,
   type HostDiscoveryDocument,
   type HostDiscoveryEnvelope,
@@ -303,10 +304,18 @@ describe("AccountDeploymentDirectoryService", () => {
     let deployment = personalDirectoryDeployment(route, "offline");
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      expect(url).toBe(
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer",
+      if (
+        url ===
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
+      ) {
+        return json({ deployments: [deployment] }, url);
+      }
+      // Liveness-expired routes are probed before being marked asleep; when the
+      // Host is unreachable, sync falls back cleanly to the asleep projection.
+      expect(url.startsWith("https://studio.connect.opensteer.test/.well-known/opensteer")).toBe(
+        true,
       );
-      return json({ deployments: [deployment] }, url);
+      return new Response(null, { status: 503 });
     });
     const service = new AccountDeploymentDirectoryService({
       accountOrigin: "https://accounts.opensteer.test",
@@ -366,7 +375,9 @@ describe("AccountDeploymentDirectoryService", () => {
       ],
       selectedDeploymentId: personalDeploymentId,
     });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    // 1 directory GET + 2 parallel route-probe GETs for the liveness-expired sync,
+    // plus 1 directory GET (and 0 route probes) once remote access is disabled.
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it("offers only routed entries to the platform's Personal projection", async () => {
@@ -634,10 +645,18 @@ describe("AccountDeploymentDirectoryService", () => {
     };
     const fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
-      expect(url).toBe(
-        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer",
+      if (
+        url ===
+        "https://accounts.opensteer.test/v1/account/deployments?understands=canonical-personal&understands=one-opensteer"
+      ) {
+        return json({ deployments: [deployment] }, url);
+      }
+      // Liveness-expired routes are probed before being marked asleep; when the
+      // Host is unreachable, sync falls back cleanly to the asleep projection.
+      expect(url.startsWith("https://studio.connect.opensteer.test/.well-known/opensteer")).toBe(
+        true,
       );
-      return json({ deployments: [deployment] }, url);
+      return new Response(null, { status: 503 });
     });
     const service = new AccountDeploymentDirectoryService({
       accountOrigin: "https://accounts.opensteer.test",
@@ -718,6 +737,117 @@ describe("AccountDeploymentDirectoryService", () => {
     });
     await canonicalService.sync();
     expect((await canonicalCatalog.load()).deployments[0]?.mainComputerAsleep).toBeUndefined();
+  });
+
+  it("keeps a routed Mac live when Account liveness lapsed but its signed Connect route verifies", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const catalog = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles });
+    const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+    const deployment = personalDirectoryDeployment(route, "offline");
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://accounts.opensteer.test/")) {
+        return json({ deployments: [deployment] }, url);
+      }
+      if (
+        url === "https://studio.connect.opensteer.test/.well-known/opensteer/personal-access-route"
+      ) {
+        return json(route, url);
+      }
+      if (url === "https://studio.connect.opensteer.test/.well-known/opensteer") {
+        return json(testHostDescriptor(signDiscovery(personalDiscovery), ["connect-grant"]), url);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog,
+      fetch,
+    });
+
+    await service.sync();
+    const loaded = await catalog.load();
+    const saved = loaded.deployments[0];
+    expect(saved).toMatchObject({
+      preferredEndpointOrigin: "https://studio.connect.opensteer.test",
+      reachability: "routed",
+    });
+    expect(saved?.mainComputerAsleep).toBeUndefined();
+    // Refreshes projected liveness so desktop and mobile both observe the verified Host as awake.
+    if (saved?.reachability === "routed") {
+      expect(Date.parse(saved.accountLivenessExpiresAt!)).toBeGreaterThan(Date.now());
+    }
+  });
+
+  it("preserves HostVersionMismatchError instead of marking asleep when a liveness-expired route speaks another epoch", async () => {
+    const privateFiles = new MemoryPrivateFilesystem();
+    const catalog = new DeploymentCatalogStore({ filePath: catalogPath, privateFiles });
+    const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+    const deployment = personalDirectoryDeployment(route, "offline");
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.startsWith("https://accounts.opensteer.test/")) {
+        return json({ deployments: [deployment] }, url);
+      }
+      if (url.endsWith("/personal-access-route")) {
+        return json(route, url);
+      }
+      return json(
+        {
+          ...testHostDescriptor(signDiscovery(personalDiscovery), ["connect-grant"]),
+          apiVersion: hostApiVersion + 1,
+        },
+        url,
+      );
+    });
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog,
+      fetch,
+    });
+
+    await expect(service.sync()).resolves.toMatchObject({
+      syncedDeploymentIds: [],
+      unavailable: [{ deploymentId: personalDeploymentId, reason: "client-too-old" }],
+    });
+  });
+
+  it("propagates caller abort signal into issuePersonalHostSessionGrant", async () => {
+    const controller = new AbortController();
+    const fetch = vi.fn(
+      (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal?.reason ?? new Error("aborted")),
+            { once: true },
+          );
+        }),
+    );
+    const route = personalAccessRoute("https://studio.connect.opensteer.test", 7);
+    const service = new AccountDeploymentDirectoryService({
+      accountOrigin: "https://accounts.opensteer.test",
+      authorization: accountAuthorization(),
+      catalog: { reconcileAccountDeployments: vi.fn() },
+      fetch,
+    });
+    const pending = service.issuePersonalHostSessionGrant(
+      personalDeploymentId,
+      {
+        clientSurface: "native",
+        expectedAuthority: personalDiscovery,
+        expectedRoute: route,
+        targetKind: "personal-connect",
+      },
+      { signal: controller.signal },
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const reason = new Error("handover");
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+    expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 });
 

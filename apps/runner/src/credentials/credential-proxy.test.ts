@@ -159,7 +159,7 @@ describe("credential proxy", () => {
       expect(response.headers.get("x-opensteer-request-pending")).toBeNull();
       expect(await response.json()).toMatchObject({ result: { content: [] } });
     };
-    await call("browser_profile_request");
+    await call("access_request");
     await call("show_to_person");
     proxy.suspend();
     proxy.resume();

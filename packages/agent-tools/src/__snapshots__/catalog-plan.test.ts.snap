@@ -21,7 +21,7 @@ Opensteer is one person, their one agent, and their tasks. A task holds private 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
 - Never grant access, raise your power, or manage sign-in sessions, pairing or enrollment. Except for the phone PIN, sign-in-code and webhook cases here, never retrieve or reveal credentials.
-- To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards, profiles and access come from \`card_request\`, \`browser_profile_request\` and \`app_access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
+- To sign in, \`chrome_cookies_request\` or \`saved_login_request\` come before asking the person. Cards come from \`card_request\`; profiles, apps, device switches and plugin accounts from \`access_request\`. Opensteer fills secrets into the page without returning them; scripts in that page can read them, so never read back, print, log, copy or save filled values. Credentials go in the Request UI. \`computer_use\` raises Requests itself for a sleeping device, an off switch, missing OS permissions or a required update. Otherwise ask with \`ask_person\`, or on a delegation ask the delegating task.
 - A request to sign in covers its SMS/email code unless the person says otherwise: retrieve the fresh code through an already-granted plugin and enter it only into the genuine challenge. Never approve an Opensteer Request, repeat the code in replies or retain it.
 - A webhook result's address and secret are for the requested setup only: never commit them, put them in memory or send them elsewhere.
 
@@ -37,7 +37,7 @@ Routing:
 
 Helpers:
 - Your engine's native subagents work inside this Run, under its authority, and end with it.
-- \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn; its message is all it knows, so give the goal, context, constraints, completion criteria and any skill to use. \`computerId\`, \`model\` and \`aiAccountId\` choose where and on what it runs. Continuing a finished task with \`taskId\` keeps its computer, AI account and model; active work takes \`opensteer_task_send\`.
+- \`opensteer_task_delegate\` starts independent work in its own task that outlives your turn; its message is all it knows, so give the goal, context, constraints, completion criteria and any skill to use. \`computerId\`, \`model\` and \`aiAccountId\` choose where and on what it runs; \`accessMode\` narrows what it may do. Continuing a finished task with \`taskId\` keeps its computer, AI account and model; active work takes \`opensteer_task_send\`.
 - A delegated result returns automatically, waking you if your turn ended, unless you read it first with a wait or \`opensteer_delegation_status\`. Empty final replies wake nobody.
 - A question a delegated task's engine asks can reach you. Use \`opensteer_request_answer\` when the answer follows from the task or the person's instructions. \`ask_person\` and approvals go to the person.
 - Waits block for at most 100 seconds and a timeout stops nothing; longer work returns by itself, so polling gains nothing.
@@ -196,6 +196,265 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "type": "object",
     },
     "name": "opensteer_state",
+  },
+  {
+    "access": "write",
+    "callers": [
+      "run",
+      "program",
+    ],
+    "description": "Ask the person for one thing this task lacks: a device switch, a Mac app, a phone screen, a device data app, a plugin account or a browser profile. A refusal's next names the exact ask to copy; listings give the ids for one made up front. Ask for several at once with parallel calls. Pending grants nothing: continue other work, and the answer returns here or resumes this task in a new Run. Never repeat a pending or declined ask in this task. Sign-ins and cards have their own tools.",
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "ask": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "One switch a computer or phone reports as off, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. Never for an offline device or one agents can't use.",
+              "properties": {
+                "access": {
+                  "description": "The capability id the device reports, or full_disk_access.",
+                  "enum": [
+                    "browser",
+                    "apps",
+                    "files",
+                    "commands",
+                    "agents",
+                    "full_disk_access",
+                  ],
+                  "type": "string",
+                },
+                "computerId": {
+                  "anyOf": [
+                    {
+                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                    {
+                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                  ],
+                  "description": "Computer or phone from the refusal or computer_list.",
+                },
+                "kind": {
+                  "const": "computer",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "computerId",
+                "access",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "description": "One Mac app, operated through computer_use. Only a running task can ask.",
+              "properties": {
+                "access": {
+                  "description": "read observes; read-write also acts.",
+                  "enum": [
+                    "read",
+                    "read-write",
+                  ],
+                  "type": "string",
+                },
+                "app": {
+                  "description": "Mac app name, path or bundle ID.",
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "computerId": {
+                  "anyOf": [
+                    {
+                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                    {
+                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                  ],
+                  "description": "The Mac, from computer_apps; omit for this task's computer.",
+                },
+                "kind": {
+                  "const": "app",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "app",
+                "access",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "description": "A whole phone screen, operated through computer_use. A Mac-driven iPhone screen needs its own approval.",
+              "properties": {
+                "access": {
+                  "description": "read observes; read-write also acts.",
+                  "enum": [
+                    "read",
+                    "read-write",
+                  ],
+                  "type": "string",
+                },
+                "computerId": {
+                  "anyOf": [
+                    {
+                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                    {
+                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                  ],
+                  "description": "The phone, from computer_apps.",
+                },
+                "kind": {
+                  "const": "phone",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "computerId",
+                "access",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "description": "A device data app, whose tools appear in plugin_search.",
+              "properties": {
+                "access": {
+                  "description": "read observes; read-write also acts.",
+                  "enum": [
+                    "read",
+                    "read-write",
+                  ],
+                  "type": "string",
+                },
+                "computerId": {
+                  "anyOf": [
+                    {
+                      "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                    {
+                      "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                      "type": "string",
+                    },
+                  ],
+                  "description": "Its computer, when known; otherwise the person chooses.",
+                },
+                "dataApp": {
+                  "description": "calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "kind": {
+                  "const": "data-app",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "dataApp",
+                "access",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "description": "An account linked to a plugin requirement, which can be one already saved. Credentials stay with the person.",
+              "properties": {
+                "kind": {
+                  "const": "plugin-account",
+                  "type": "string",
+                },
+                "pluginId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "requirement": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "scope": {
+                  "enum": [
+                    "app",
+                    "user",
+                  ],
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+                "pluginId",
+                "requirement",
+                "scope",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "description": "A browser profile when none in browser_profile_list fits; omit both fields to let the person choose. Signed-out work needs no new profile.",
+              "properties": {
+                "kind": {
+                  "const": "browser-profile",
+                  "type": "string",
+                },
+                "name": {
+                  "description": "A new profile's suggested name: 1–2 plain words, e.g. Work or Finance.",
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string",
+                },
+                "profileId": {
+                  "description": "An existing profile to be granted.",
+                  "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+                  "type": "string",
+                },
+              },
+              "required": [
+                "kind",
+              ],
+              "type": "object",
+            },
+          ],
+        },
+        "operationKey": {
+          "description": "Retry key; usually omit.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string",
+        },
+        "reason": {
+          "description": "Why this task needs it.",
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "ask",
+        "reason",
+      ],
+      "type": "object",
+    },
+    "name": "access_request",
   },
   {
     "access": "read",
@@ -847,7 +1106,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with app_access_request.",
+    "description": "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with access_request.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -886,127 +1145,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "type": "object",
     },
     "name": "computer_apps",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Ask the person to allow one capability a computer or phone reports (browser, apps, files, commands, or agents to run tasks there) when a refusal or computer_list shows it is not allowed yet, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. The person answers Allow or Not now. Never ask for an offline device or one agents can't use, and never ask again after Not now in this task. For an app (Calendar, Photos, …) use app_access_request. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "description": "The capability id the device reports, or full_disk_access.",
-          "enum": [
-            "browser",
-            "apps",
-            "files",
-            "commands",
-            "agents",
-            "full_disk_access",
-          ],
-          "type": "string",
-        },
-        "computerId": {
-          "anyOf": [
-            {
-              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-            {
-              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-          ],
-          "description": "Computer or phone from the refusal or computer_list.",
-        },
-        "operationKey": {
-          "description": "Retry key; usually omit.",
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "description": "Why this task needs that access.",
-          "maxLength": 500,
-          "minLength": 1,
-          "type": "string",
-        },
-      },
-      "required": [
-        "computerId",
-        "access",
-        "reason",
-      ],
-      "type": "object",
-    },
-    "name": "computer_access_request",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. A Trigger occurrence can ask for one and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "access": {
-          "enum": [
-            "read",
-            "read-write",
-          ],
-          "type": "string",
-        },
-        "app": {
-          "description": "Mac app name, path or bundle ID, operated through computer_use.",
-          "maxLength": 255,
-          "minLength": 1,
-          "type": "string",
-        },
-        "computerId": {
-          "anyOf": [
-            {
-              "pattern": "^dev_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-            {
-              "pattern": "^rnr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-              "type": "string",
-            },
-          ],
-          "description": "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet.",
-        },
-        "dataApp": {
-          "description": "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
-          "maxLength": 64,
-          "minLength": 1,
-          "type": "string",
-        },
-        "operationKey": {
-          "description": "Retry key; usually omit.",
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "maxLength": 4000,
-          "minLength": 1,
-          "type": "string",
-        },
-      },
-      "required": [
-        "access",
-        "reason",
-      ],
-      "type": "object",
-    },
-    "name": "app_access_request",
   },
   {
     "access": "write",
@@ -1123,91 +1261,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "type": "object",
     },
     "name": "browser_profile_list",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Ask the person for a browser profile when none in browser_profile_list fits: they want a new one, or the work needs a separate identity. An available profile just opens. Signed-out work does not need a new profile: a profile browses signed-out sites with an aged identity, while a Guest tab is a brand-new browser that sites challenge more. Only the person creates or grants profiles; when fulfilled, open the profile the result names.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "operationKey": {
-          "description": "Retry key; usually omit.",
-          "maxLength": 128,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "maxLength": 500,
-          "minLength": 1,
-          "type": "string",
-        },
-        "suggestion": {
-          "oneOf": [
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "existing",
-                  "type": "string",
-                },
-                "profileId": {
-                  "pattern": "^bpr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-                "profileId",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "new",
-                  "type": "string",
-                },
-                "suggestedName": {
-                  "description": "1–2 plain words, e.g. Work or Finance.",
-                  "maxLength": 120,
-                  "minLength": 1,
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-              ],
-              "type": "object",
-            },
-            {
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "const": "user_choice",
-                  "type": "string",
-                },
-              },
-              "required": [
-                "kind",
-              ],
-              "type": "object",
-            },
-          ],
-        },
-      },
-      "required": [
-        "reason",
-        "suggestion",
-      ],
-      "type": "object",
-    },
-    "name": "browser_profile_request",
   },
   {
     "access": "write",
@@ -1717,7 +1770,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through plugin_account_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -2755,50 +2808,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
       "program",
-    ],
-    "description": "Ask the person in Needs you to link an account to a plugin requirement. Account linking includes use of an existing saved account. Leave credentials to the person. When a request is pending, continue other work and wait for its answer.",
-    "input": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "pluginId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
-        "reason": {
-          "maxLength": 4000,
-          "minLength": 1,
-          "type": "string",
-        },
-        "requirement": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string",
-        },
-        "scope": {
-          "enum": [
-            "app",
-            "user",
-          ],
-          "type": "string",
-        },
-      },
-      "required": [
-        "pluginId",
-        "requirement",
-        "scope",
-        "reason",
-      ],
-      "type": "object",
-    },
-    "name": "plugin_account_request",
-  },
-  {
-    "access": "read",
-    "callers": [
-      "run",
-      "program",
       "connection",
     ],
     "description": "List Requests across reachable tasks, newest first. Non-secret question Requests include their details and outcome. A pending Request is not permission.",
@@ -3035,6 +3044,16 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "accessMode": {
+          "description": "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+          ],
+          "type": "string",
+        },
         "aiAccountId": {
           "description": "From opensteer_ai_account_list.",
           "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -3414,6 +3433,16 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "accessMode": {
+          "description": "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+          ],
+          "type": "string",
+        },
         "aiAccountId": {
           "description": "From opensteer_ai_account_list.",
           "pattern": "^hin_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",

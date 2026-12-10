@@ -410,9 +410,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     access: "read" | "read-write" = "read-write",
   ) {
     if (!world.phoneId || !world.fakePhone) throw new Error("Missing phone");
-    const result = await gateway.call("app_access_request", {
-      computerId: world.phoneId,
-      access,
+    const result = await gateway.call("access_request", {
+      ask: { kind: "phone", computerId: world.phoneId, access },
       reason: "Use the phone",
     });
     expect(result.isError).toBeUndefined();
@@ -671,10 +670,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       try {
         const run = await world.startRun("Retain cancelled action audit");
         const gateway = await world.gateway(run);
-        await gateway.call("app_access_request", {
-          computerId: world.macId,
-          app: "Notes",
-          access: "read-write",
+        await gateway.call("access_request", {
+          ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
           reason: "Audit partial actions",
         });
         const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -862,10 +859,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Type a saved login");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read-write",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
         reason: "Type a saved login",
       });
       const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -902,10 +897,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const run = await world.startRun("Observe Notes, Calendar, Notes");
       const gateway = await world.gateway(run);
       for (const app of ["Notes", "Calendar"]) {
-        await gateway.call("app_access_request", {
-          computerId: world.macId,
-          app,
-          access: "read",
+        await gateway.call("access_request", {
+          ask: { kind: "app", computerId: world.macId, app, access: "read" },
           reason: "Read app",
         });
         const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -1077,10 +1070,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Use Notes code");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read-write",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
         reason: "Write Notes",
       });
       const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -1256,10 +1247,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Mac guest result contract");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read-write",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
         reason: "Check action results",
       });
       const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -1314,10 +1303,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Mixed Mac version");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read" },
         reason: "Read Notes",
       });
       const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -1401,10 +1388,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Remember Notes after finishing");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read-write",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
         reason: "Read Notes",
       });
       const [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -1578,18 +1563,15 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     try {
       const run = await world.startRun("Included places");
       const gateway = await world.gateway(run);
-      await gateway.call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: "read",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read" },
         reason: "Read included Notes",
       });
       let [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
       if (!setup) throw new Error("Missing app approval");
       await world.approveOnMac(setup);
-      await gateway.call("app_access_request", {
-        computerId: world.phoneId,
-        access: "read",
+      await gateway.call("access_request", {
+        ask: { kind: "phone", computerId: world.phoneId, access: "read" },
         reason: "Read included phone",
       });
       [setup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -2323,10 +2305,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     });
 
     // 3. Request under ask: pending, and the Mac is told to review it now.
-    const pending = await a.call("app_access_request", {
-      computerId: world.macId,
-      app: "Notes",
-      access: "read-write",
+    const pending = await a.call("access_request", {
+      ask: { kind: "app", computerId: world.macId, app: "Notes", access: "read-write" },
       reason: "Add the groceries to the shared list.",
     });
     expect(pending.isError).toBeUndefined();
@@ -2468,9 +2448,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       access: "read" | "read-write",
     ): Promise<string> => {
       const body = json(
-        await gateway.call("app_access_request", {
-          app,
-          access,
+        await gateway.call("access_request", {
+          ask: { kind: "app", app, access },
           reason: `Use ${app}.`,
         }),
       );
@@ -2567,9 +2546,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     const world = await createWorld(database);
     const runA = await world.startRun("Shopping list");
     const a = await world.gateway(runA);
-    await a.call("app_access_request", {
-      app: "Notes",
-      access: "read-write",
+    await a.call("access_request", {
+      ask: { kind: "app", app: "Notes", access: "read-write" },
       reason: "Add the groceries.",
     });
     const [notesSetup] = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
@@ -2584,10 +2562,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
 
     // A new app is fulfilled in the same result and its handle works at once.
     const calendar = json(
-      await a.call("app_access_request", {
-        computerId: world.macId,
-        app: "Calendar",
-        access: "read-write",
+      await a.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Calendar", access: "read-write" },
         reason: "Add the dentist appointment.",
       }),
     );
@@ -2609,9 +2585,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
 
     // More access than an approval holds is a prompt on the Mac, even now.
     const textEdit = json(
-      await a.call("app_access_request", {
-        app: "TextEdit",
-        access: "read",
+      await a.call("access_request", {
+        ask: { kind: "app", app: "TextEdit", access: "read" },
         reason: "Read the draft.",
       }),
     );
@@ -2622,9 +2597,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     });
     const reviews = world.fakeMac.reviews.length;
     const widen = json(
-      await a.call("app_access_request", {
-        app: "TextEdit",
-        access: "read-write",
+      await a.call("access_request", {
+        ask: { kind: "app", app: "TextEdit", access: "read-write" },
         reason: "Fix the typo in the draft.",
       }),
     );
@@ -2654,16 +2628,14 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
 
     // The deny list and an unknown app answer in the Mac's own words.
     expect(
-      await a.call("app_access_request", {
-        app: "1Password",
-        access: "read",
+      await a.call("access_request", {
+        ask: { kind: "app", app: "1Password", access: "read" },
         reason: "Find the Wi-Fi password.",
       }),
     ).toEqual(toolRefusal("invalid_input", "Opensteer does not operate password managers."));
     expect(
-      await a.call("app_access_request", {
-        app: "Photoshop",
-        access: "read",
+      await a.call("access_request", {
+        ask: { kind: "app", app: "Photoshop", access: "read" },
         reason: "Crop the photo.",
       }),
     ).toEqual(toolRefusal("conflict", 'No app on this Mac is called "Photoshop".'));
@@ -2682,9 +2654,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       requestId: "block-calendar",
     });
     expect(
-      await a.call("app_access_request", {
-        app: "Calendar",
-        access: "read",
+      await a.call("access_request", {
+        ask: { kind: "app", app: "Calendar", access: "read" },
         reason: "Look at the week.",
       }),
     ).toEqual(
@@ -2735,9 +2706,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     const studio = await world.addMac("Studio Mac");
     const d2 = await world.gateway(runD);
     expect(
-      await d2.call("app_access_request", {
-        app: "Notes",
-        access: "read",
+      await d2.call("access_request", {
+        ask: { kind: "app", app: "Notes", access: "read" },
         reason: "Read the notes.",
       }),
     ).toEqual(
@@ -2751,10 +2721,8 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     world.fakeMac.detach();
     const setupRequests = await world.persistence.listComputerAppSetupRequests(world.owner.userId);
     expect(
-      await a.call("app_access_request", {
-        computerId: world.macId,
-        app: "Mail",
-        access: "read",
+      await a.call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Mail", access: "read" },
         reason: "Find the invoice.",
       }),
     ).toEqual(toolRefusal("conflict", `${mac} is offline.`));
@@ -2779,13 +2747,12 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
     });
 
     // A Trigger occurrence acts as its anchor task (Brief T5): it is offered computer_use and
-    // app_access_request, and follows the same computerId validation as a Run.
+    // access_request, and follows the same computerId validation as a Run.
     await world.fakeMac.attach();
     const trigger = await world.gateway(runA, true);
     expect(
-      await trigger.call("app_access_request", {
-        app: "Notes",
-        access: "read",
+      await trigger.call("access_request", {
+        ask: { kind: "app", app: "Notes", access: "read" },
         reason: "Look.",
       }),
     ).toMatchObject({

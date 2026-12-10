@@ -28,7 +28,7 @@ describe("Opensteer tool registry", () => {
         "opensteer_task_send",
         "opensteer_task_wait",
         "opensteer_request_answer",
-        "computer_access_request",
+        "access_request",
         "opensteer_ai_account_list",
       ]),
     );

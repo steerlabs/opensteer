@@ -1,15 +1,10 @@
-import { DeviceFactsSchema, DeviceIdSchema, requestReasonMaxLength } from "@opensteer/core";
-import { IntegrationAccessSchema } from "@opensteer/integration-core/access";
+import { DeviceFactsSchema, DeviceIdSchema } from "@opensteer/core";
 import { LiveMachineFactsSchema } from "@opensteer/protocol";
 import { z } from "zod";
 import { defineAgentTool } from "../registry.js";
-import { CursorSchema, OperationKeySchema } from "./inputs.js";
-import {
-  AppAccessRequestOutputSchema,
-  ComputerAppsOutputSchema,
-  ComputerUseOutputSchema,
-} from "./computer-outputs.js";
-import { AgentLinkSchema, RequestCreationOutputSchema } from "./outputs.js";
+import { CursorSchema } from "./inputs.js";
+import { ComputerAppsOutputSchema, ComputerUseOutputSchema } from "./computer-outputs.js";
+import { AgentLinkSchema } from "./outputs.js";
 import { directInput } from "./tabs.js";
 
 const accessState = z.enum(["enabled", "disabled", "unsupported"]);
@@ -98,25 +93,6 @@ export const computer_use = defineAgentTool({
   destructive: true,
 });
 
-export const computer_access_request = defineAgentTool({
-  name: "computer_access_request",
-  opensRequest: true,
-  title: "Request computer access",
-  description:
-    "Ask the person to allow one capability a computer or phone reports (browser, apps, files, commands, or agents to run tasks there) when a refusal or computer_list shows it is not allowed yet, or macOS Full Disk Access when authorized SSH work needs protected files and the other-computers note says it is off. The person answers Allow or Not now. Never ask for an offline device or one agents can't use, and never ask again after Not now in this task. For an app (Calendar, Photos, …) use app_access_request. Access granted later resumes in a new Run; app, profile and system permissions still apply.",
-  input: z.strictObject({
-    computerId: DeviceIdSchema.describe("Computer or phone from the refusal or computer_list."),
-    access: z
-      .enum(["browser", "apps", "files", "commands", "agents", "full_disk_access"])
-      .describe("The capability id the device reports, or full_disk_access."),
-    reason: z.string().trim().min(1).max(500).describe("Why this task needs that access."),
-    operationKey: OperationKeySchema.optional(),
-  }),
-  output: RequestCreationOutputSchema,
-  access: "write",
-  callers: ["run", "program"] as const,
-});
-
 export const ComputerAppsInputSchema = z.strictObject({
   computerId: DeviceIdSchema.optional().describe(
     "computerId from this listing or computer_list; omit to list Macs and phone screens.",
@@ -135,73 +111,11 @@ export const computer_apps = defineAgentTool({
   name: "computer_apps",
   title: "List Mac apps and phones",
   description:
-    "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with app_access_request.",
+    "List Macs set up for computer use and phone screens (Android Agent Phones and Mac-driven iPhones). Each visible app or phone has access (read/read-write) or blocked {code,message,next}. A computer can carry its own blocker. Pass a computerId to list that Mac's or phone's installed apps, filtered by query; phone apps include the opaque appId that launch takes. Listing grants no access; ask with access_request.",
   input: ComputerAppsInputSchema,
   output: ComputerAppsOutputSchema,
   access: "read",
   callers: ["run", "program", "connection"] as const,
 });
 
-/**
- * One app on one Mac, a whole phone, or one device data app. The Host resolves
- * what `app` and `dataApp` name.
- */
-export const AppAccessRequestInputSchema = z
-  .strictObject({
-    computerId: DeviceIdSchema.optional().describe(
-      "computerId from computer_apps or computer_list. Omit for a Mac app on this task’s computer; for dataApp, the person chooses its computer if it has no connection yet.",
-    ),
-    app: z
-      .string()
-      .trim()
-      .min(1)
-      .max(255)
-      .optional()
-      .describe("Mac app name, path or bundle ID, operated through computer_use."),
-    dataApp: z
-      .string()
-      .trim()
-      .min(1)
-      .max(64)
-      .optional()
-      .describe(
-        "A data app whose tools appear in plugin_search: calendar, contacts, reminders or messages on a Mac; calendar, contacts, reminders, photos or location on an iPhone.",
-      ),
-    access: IntegrationAccessSchema,
-    reason: z.string().trim().min(1).max(requestReasonMaxLength),
-    operationKey: OperationKeySchema.optional(),
-  })
-  .superRefine((input, context) => {
-    const named = [input.app, input.dataApp].filter((value) => value !== undefined);
-    if (named.length > 1)
-      context.addIssue({
-        code: "custom",
-        message: "Name one of app or dataApp",
-        path: ["app"],
-      });
-    if (named.length === 0 && input.computerId === undefined)
-      context.addIssue({
-        code: "custom",
-        message: "Name the app on a Mac, a dataApp, or the phone by its computerId",
-        path: ["app"],
-      });
-  });
-export const app_access_request = defineAgentTool({
-  name: "app_access_request",
-  opensRequest: true,
-  title: "Request an app or phone",
-  description:
-    "Ask the person for access. For a device data app on a Mac or iPhone pass dataApp and its computerId, when known. A Trigger occurrence can ask for one and returns pending without a continuation. Only a running task can ask for computer_use access: pass app for one Mac app and its computerId unless the task runs there, or only computerId for a whole phone screen. A Mac-driven iPhone screen needs its own approval. read observes and read-write also acts. Pending grants no access. Never repeat a pending or declined ask.",
-  input: AppAccessRequestInputSchema,
-  output: AppAccessRequestOutputSchema,
-  access: "write",
-  callers: ["run", "program"] as const,
-});
-
-export const computerTools = [
-  computer_list,
-  computer_use,
-  computer_apps,
-  computer_access_request,
-  app_access_request,
-] as const;
+export const computerTools = [computer_list, computer_use, computer_apps] as const;

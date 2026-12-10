@@ -16,6 +16,7 @@ import {
   type Message,
   type Run,
   type Thread,
+  type ThreadAccessMode,
   type ThreadInput,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
@@ -505,6 +506,70 @@ describe("Product tool handlers", () => {
     expect(authenticate).toHaveBeenCalledWith("run-token");
   });
 
+  describe("a delegated task's access mode", () => {
+    /** A task running in `auto` delegates, asking for `accessMode` when given. */
+    function delegate(accessMode?: ThreadAccessMode, taskId?: Thread["id"]) {
+      const current = thread(currentThreadId, nativeHarnessId, "Owner task", null, {
+        accessMode: "auto",
+      });
+      const child = thread(createId("thread"), nativeHarnessId, "Child", current.id);
+      const childRun = run(child);
+      const childMessage = message(child.id, childRun.id, "Delegated task");
+      const delegateThread = vi.fn(async () => ({
+        assignment: { id: createId("delegation") },
+        input: inboxInput(childMessage, childRun, "queue"),
+        message: childMessage,
+        run: childRun,
+        thread: child,
+        wasDuplicate: false,
+      }));
+      const assertAccessMode = vi.fn((..._check: unknown[]) => {});
+      const { service } = makeService({
+        assertAccessMode,
+        commands: { delegateThread, enqueueThreadInput: vi.fn() },
+        messages: [],
+        threads: [current],
+      });
+      const result = service.handle("run-token", {
+        type: "thread.delegate",
+        requestId: crypto.randomUUID(),
+        message: "Check the invoices",
+        title: "Child",
+        ...(accessMode ? { accessMode } : {}),
+        ...(taskId ? { taskId } : {}),
+      });
+      return { result, delegateThread, assertAccessMode };
+    }
+
+    it("narrows to a lower mode the engine there can keep", async () => {
+      const { result, delegateThread, assertAccessMode } = delegate("approval-required");
+      await result;
+      expect(delegateThread).toHaveBeenCalledWith(
+        expect.objectContaining({ accessMode: "approval-required" }),
+      );
+      expect(assertAccessMode).toHaveBeenCalledWith(environmentId, "native", "approval-required");
+    });
+    it("refuses a mode above the caller's", async () => {
+      const { result, delegateThread } = delegate("full-access");
+      await expect(result).rejects.toMatchObject({
+        code: "forbidden",
+        message: "A delegated task's access mode cannot exceed this task's",
+      });
+      expect(delegateThread).not.toHaveBeenCalled();
+    });
+    it("refuses a mode for an existing task, which keeps its own", async () => {
+      const { result, delegateThread } = delegate("approval-required", targetThreadId);
+      await expect(result).rejects.toThrow("An existing task keeps its access mode");
+      expect(delegateThread).not.toHaveBeenCalled();
+    });
+    it("inherits the caller's mode when none is asked for", async () => {
+      const { result, delegateThread, assertAccessMode } = delegate();
+      await result;
+      expect(delegateThread).toHaveBeenCalledWith(expect.objectContaining({ accessMode: "auto" }));
+      expect(assertAccessMode).not.toHaveBeenCalled();
+    });
+  });
+
   it("refuses by name when a selected model is unavailable on the hosting computer", async () => {
     const current = thread(currentThreadId, nativeHarnessId, "Owner task", null, {});
     const delegateThread = vi.fn();
@@ -712,17 +777,16 @@ describe("Product tool handlers", () => {
     const computerId = createId("runner");
     expect(
       await service.handle("run-token", {
-        type: "computer.access.request",
+        type: "access.request",
         requestId: callId,
-        computerId,
-        access: "full_disk_access",
+        ask: { kind: "computer", computerId, access: "full_disk_access" },
         reason: "Read Mail",
       }),
     ).toMatchObject({
-      type: "computer.access.request.result",
+      type: "access.request.result",
     });
     expect(request).toHaveBeenCalledWith({
-      callId: mcpToolCallId(`run:${claims.runId}`, callId, "operation", "computer_access_request"),
+      callId: mcpToolCallId(`run:${claims.runId}`, callId, "operation", "access_request"),
       computerId,
       reason: "Read Mail",
       claims,
@@ -968,6 +1032,7 @@ function makeService(options: {
     typeof ProductToolsTestClient
   >[0]["machineFullDiskAccess"];
   admitRunToolCall?: ReturnType<typeof vi.fn>;
+  assertAccessMode?: ConstructorParameters<typeof ProductToolsTestClient>[0]["assertAccessMode"];
   browser?: Partial<
     Pick<
       BrowserService,
@@ -1422,6 +1487,7 @@ function makeService(options: {
       canRunHarness: (_environment, driverKind) =>
         options.unavailableHarnessId === undefined ||
         driverKind !== (options.unavailableHarnessId === nativeHarnessId ? "native" : "codex"),
+      ...(options.assertAccessMode ? { assertAccessMode: options.assertAccessMode } : {}),
       commands,
       isEnvironmentConnected: (id) =>
         environments.includes(id) && id !== options.disconnectedEnvironmentId,

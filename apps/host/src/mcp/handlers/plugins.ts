@@ -24,6 +24,7 @@ import {
   type PluginAgentStore,
 } from "@opensteer/database";
 import type { AgentToolHandlers, ToolCall } from "./types.js";
+import type { AccessAskOf } from "@opensteer/agent-tools/tools";
 import { requireRun } from "../operations.js";
 import {
   callerLineage,
@@ -708,14 +709,18 @@ export class PluginToolHandlers {
     if (!id) throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
     return id;
   }
-  async #accountRequest(c: ToolCall<"plugin_account_request">) {
+  /** An account for a plugin requirement, asked through `access_request`. */
+  requestAccount(c: ToolCall<"access_request">, ask: AccessAskOf<"plugin-account">) {
+    return this.options.authority.scoped(c.caller, () => this.#accountRequest(c, ask));
+  }
+  async #accountRequest(c: ToolCall<"access_request">, ask: AccessAskOf<"plugin-account">) {
     const caller = c.caller.kind === "connection" ? requireRun(c.caller) : c.caller;
     const context = this.options.authority.admit(caller);
-    await this.options.authority.assert(context, "account-request", c.input.pluginId);
+    await this.options.authority.assert(context, "account-request", ask.pluginId);
     const target = {
-      plugin: c.input.pluginId,
-      requirement: c.input.requirement,
-      scope: c.input.scope,
+      plugin: ask.pluginId,
+      requirement: ask.requirement,
+      scope: ask.scope,
     };
     const [detail] = await this.options.service.installed(
       { plugins: [target.plugin] },
@@ -948,7 +953,6 @@ export class PluginToolHandlers {
         });
       },
       opensteer_plugin_export: (c) => this.export(c),
-      plugin_account_request: (c) => this.#accountRequest(c),
     };
     const scope = <K extends keyof AgentToolHandlers>(name: K) => {
       const handler = handlers[name] as ((c: ToolCall<K>) => Promise<unknown>) | undefined;

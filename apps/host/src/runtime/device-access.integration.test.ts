@@ -84,9 +84,8 @@ it("holds device access through MCP and resumes with rebuilt routes after the po
       if (args[1] === "device-access") stopped.resolve();
       return result;
     });
-    const held = callMcpTool(host.origin, run.toolsToken, "computer_access_request", {
-      computerId: target.runnerId,
-      access: "files",
+    const held = callMcpTool(host.origin, run.toolsToken, "access_request", {
+      ask: { kind: "computer", computerId: target.runnerId, access: "files" },
       reason: "Read project",
     });
     void held.catch(() => undefined);

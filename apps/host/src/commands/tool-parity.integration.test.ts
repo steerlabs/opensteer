@@ -204,9 +204,9 @@ const withoutTool: Readonly<Record<string, string>> = {
   "viewer.quietTasks.update": "no tool sets quiet-task days; only the person's settings screen",
   "viewer.timeZone.update": "no tool sets the time zone; only the person's apps send it",
   "integration.grant.revoke":
-    "no tool revokes a device grant: computer_apps lists, app_access_request asks for more",
+    "no tool revokes a device grant: computer_apps lists, access_request asks for more",
   "integration.disconnect":
-    "no tool disconnects a device app: computer_apps lists, app_access_request asks for more",
+    "no tool disconnects a device app: computer_apps lists, access_request asks for more",
   "trigger.secrets.set":
     "no legacy tool sets automation secrets; added directly through opensteer_command",
   "plugins.hosted.deploy":
@@ -286,7 +286,7 @@ const withoutTool: Readonly<Record<string, string>> = {
   "thread.access.update":
     "only opensteer_command sends it: it waited for an agent handler until the step column went (Stage 6)",
   "browser.profile.create":
-    "no tool makes a profile: browser_profile_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
+    "no tool makes a profile: access_request opens a browser.access Request for the person (and holds the Run's call for their answer); the door's own answers are held below",
 };
 /**
  * Commands an agent runs now that a tool performs and the recording does not cover yet, each with its tool;

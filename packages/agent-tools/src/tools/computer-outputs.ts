@@ -1,6 +1,5 @@
-import { BlockedSchema, RequestStatusSchema } from "@opensteer/core";
+import { BlockedSchema } from "@opensteer/core";
 import { z } from "zod";
-import { AgentLinkSchema } from "./agent-links.js";
 
 const AccessSchema = z.union([
   z.object({ access: z.enum(["read", "read-write"]), blocked: z.never().optional() }),
@@ -66,15 +65,4 @@ export const ComputerUseOutputSchema = z.object({
   ),
   structuredContent: z.record(z.string(), z.unknown()).optional(),
   isError: z.boolean().optional(),
-});
-export const AppAccessRequestOutputSchema = z.object({
-  computerId: z.string().optional(),
-  computer: z.string().optional(),
-  app: z.object({ displayName: z.string(), bundleId: z.string() }).nullable().optional(),
-  link: AgentLinkSchema.optional(),
-  status: RequestStatusSchema.or(z.literal("blocked")),
-  kind: z.string(),
-  replayed: z.boolean().optional(),
-  requestId: z.string().nullable(),
-  next: z.string().min(1),
 });

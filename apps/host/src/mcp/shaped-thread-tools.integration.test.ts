@@ -170,6 +170,7 @@ function setup(storeFixture: StoreFixture, f: Fixture) {
     },
     isEnvironmentConnected: () => true,
     canRunHarness: () => true,
+    assertAccessMode: () => {},
     browserSources: {} as never,
     savedLogins: {} as never,
     deviceAccess: {} as never,

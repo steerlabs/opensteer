@@ -1440,7 +1440,7 @@
           }
         }
       ],
-      "note": "today's `app_access_request` is this ask (`h/devices.ts:180`)",
+      "note": "today's `access_request` (kind `app`) is this ask (`h/devices.ts:180`)",
       "effect": {
         "where": "outside",
         "why": "device-routes.ts:246: the device's app approvals",
@@ -1611,7 +1611,7 @@
           }
         }
       ],
-      "note": "today's `app_access_request {dataApp}`",
+      "note": "today's `access_request` (kind `data-app`)",
       "effect": {
         "where": "outside",
         "why": "device-routes.ts:312: a device grant",
@@ -2572,7 +2572,7 @@
           }
         }
       ],
-      "note": "today's `plugin_account_request`",
+      "note": "today's `access_request` (kind `plugin-account`)",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1096: the plugin engine's own work",
@@ -2618,7 +2618,7 @@
           }
         }
       ],
-      "note": "today's `plugin_account_request`",
+      "note": "today's `access_request` (kind `plugin-account`)",
       "effect": {
         "where": "outside",
         "why": "plugin-owner-api.ts:1131: the plugin engine's own work",

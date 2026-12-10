@@ -167,7 +167,7 @@ export function normalizeToolError(
             ? "Check computer_list; wait until it wakes and do not request access."
             : failure.reason === "device-offline"
               ? "Check computer_list; do not request access while it is offline."
-              : "Use computer_access_request if needed.")
+              : "Use access_request if needed.")
     }`;
   }
   return {

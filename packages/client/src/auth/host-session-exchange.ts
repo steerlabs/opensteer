@@ -154,9 +154,11 @@ export class HostSessionExchange {
     this.#unauthenticatedUntil.delete(key);
     let leased: AccountHostSessionGrant;
     try {
-      leased = await this.#leaseGrant(resolved);
+      leased = await this.#leaseGrant(resolved, options.signal);
+      options.signal?.throwIfAborted();
       leased.signal.throwIfAborted();
     } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason;
       throw this.#fail(key, accountFailure(error));
     }
     const grant = IssueAccountHostSessionGrantResponseSchema.parse(leased.response).grant;
@@ -222,6 +224,7 @@ export class HostSessionExchange {
           : (options.signal ?? accountSignal),
       );
     } catch (error) {
+      if (options.signal?.aborted) throw options.signal.reason;
       if (error instanceof HostSessionExchangeError) throw error;
       throw this.#fail(
         key,
@@ -289,17 +292,26 @@ export class HostSessionExchange {
     );
   }
 
-  #leaseGrant(resolved: ResolvedConnection): Promise<AccountHostSessionGrant> {
+  #leaseGrant(
+    resolved: ResolvedConnection,
+    signal?: AbortSignal,
+  ): Promise<AccountHostSessionGrant> {
     if (resolved.access !== "connect" || resolved.route === null) {
       throw new Error("An Account grant requires a Connect route.");
     }
     const deploymentId = DeploymentIdSchema.parse(resolved.deploymentId);
-    return this.#account.issuePersonalHostSessionGrant(deploymentId, {
-      clientSurface: this.#clientSurface,
-      expectedAuthority: PersonalHostAccessAuthoritySchema.parse(resolved.route.document.authority),
-      expectedRoute: resolved.route,
-      targetKind: "personal-connect",
-    });
+    return this.#account.issuePersonalHostSessionGrant(
+      deploymentId,
+      {
+        clientSurface: this.#clientSurface,
+        expectedAuthority: PersonalHostAccessAuthoritySchema.parse(
+          resolved.route.document.authority,
+        ),
+        expectedRoute: resolved.route,
+        targetKind: "personal-connect",
+      },
+      signal ? { signal } : undefined,
+    );
   }
 
   #requireKind(resolved: ResolvedConnection): SessionExchangeCredential["kind"] {

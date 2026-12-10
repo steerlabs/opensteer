@@ -430,7 +430,7 @@ describe("personal connection admission", () => {
     }
   });
 
-  it("defers personal attach while offline and aborts the old path before opening a socket", async () => {
+  it("attempts personal attach even while OS reports offline, promotes network on ready, and aborts the old path on handover", async () => {
     const listeners = new Set<(network: ClientNetworkState, path: ClientNetworkPath) => void>();
     const change = (state: ClientNetworkState, path: ClientNetworkPath) =>
       listeners.forEach((listener) => listener(state, path));
@@ -459,14 +459,15 @@ describe("personal connection admission", () => {
       webSocketFactory: open,
     });
     try {
-      await client.load();
-      expect(prepareSocket).not.toHaveBeenCalled();
-      change("online", "changed");
-      expect(prepareSocket).toHaveBeenCalledOnce();
+      void client.load();
+      await vi.waitFor(() => expect(prepareSocket).toHaveBeenCalledOnce());
       change("online", "changed");
       await client.load();
       expect(prepareSocket).toHaveBeenCalledTimes(2);
-      expect(client.connection.getSnapshot().phase).toBe("ready");
+      expect(client.connection.getSnapshot()).toMatchObject({
+        phase: "ready",
+        network: "online",
+      });
       first.resolve();
       await first.promise;
       expect(open).toHaveBeenCalledOnce();
@@ -474,6 +475,158 @@ describe("personal connection admission", () => {
       first.resolve();
       client.dispose();
       host.dispose();
+    }
+  });
+
+  it("escalates openDeadlineMs across retries and skips blocking explicit diagnostic after open timeout", async () => {
+    vi.useFakeTimers();
+    const close = vi.fn();
+    const diagnose = vi.fn<typeof globalThis.fetch>(() => new Promise(() => {}));
+    const open = vi.fn(() => ({
+      readyState: 0,
+      binaryType: "arraybuffer" as const,
+      close,
+      send: vi.fn(),
+      addEventListener: vi.fn(),
+    }));
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: diagnose,
+      random: () => 1,
+      reconnectBaseDelayMs: 100,
+      realtimeLiveness: { idleMs: 15_000, deadlineMs: 6_000, openDeadlineMs: 5_000 },
+      webSocketFactory: open,
+    });
+    try {
+      // Attempt 0: 5 s open deadline
+      client.connection.retry();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(open).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      // Timeout failed immediately without waiting 5s for the hanging explicit diagnostic GET.
+      expect(client.connection.getSnapshot().phase).toBe("recovering");
+      expect(close).toHaveBeenCalledTimes(1);
+      // Attempt 1 (after 100ms backoff): 10 s open deadline
+      await vi.advanceTimersByTimeAsync(100);
+      expect(open).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(close).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(2);
+      // Attempt 2 (after 200ms backoff): 20 s open deadline
+      await vi.advanceTimersByTimeAsync(200);
+      expect(open).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(close).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(3);
+      // Attempt 3 (after 400ms backoff): capped at 25 s open deadline
+      await vi.advanceTimersByTimeAsync(400);
+      expect(open).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(24_999);
+      expect(close).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledTimes(4);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets the attach deadline on valid frames before synchronization up to a 2x total cap", async () => {
+    vi.useFakeTimers();
+    let socket!: MockPersonalSocket;
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      realtimeLiveness: { idleMs: 400, deadlineMs: 400 },
+      webSocketFactory: () => {
+        socket = new MockPersonalSocket(() => undefined);
+        return socket;
+      },
+    });
+    try {
+      const loaded = client.load();
+      // Attach silence deadline is 800ms; total cap is 2x (1,600ms).
+      await vi.advanceTimersByTimeAsync(600);
+      socket.emit("message", { data: JSON.stringify({ type: "host.pong", nonce: "progress-1" }) });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(client.connection.getSnapshot().trying).toBe(true);
+      // Even with another valid frame at 1,200ms, total duration caps at 1,600ms.
+      socket.emit("message", { data: JSON.stringify({ type: "host.pong", nonce: "progress-2" }) });
+      await vi.advanceTimersByTimeAsync(399);
+      expect(client.connection.getSnapshot().trying).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await loaded;
+      expect(client.connection.getSnapshot().phase).toBe("recovering");
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reuses initial capability evidence on first attach and revalidates only on reattach", async () => {
+    const host = new MockPersonalHost();
+    const calls: Array<{ readonly revalidate?: boolean } | undefined> = [];
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      capabilities: async (options) => {
+        calls.push(options);
+        return ["thread-titles-v1"];
+      },
+      webSocketFactory: host.connect,
+    });
+    try {
+      await client.load();
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]).toBeUndefined();
+      expect(client.getSnapshot().threadRenameAvailable).toBe(true);
+
+      client.connection.retry();
+      await client.load();
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls[1]).toEqual({ revalidate: true });
+    } finally {
+      client.dispose();
+      host.dispose();
+    }
+  });
+
+  it("treats a synchronous socket.send error during liveness probe as retryable instead of blocking", async () => {
+    vi.useFakeTimers();
+    let throwOnPing = true;
+    const host = new MockPersonalHost();
+    const client = new HttpHostClient({
+      baseUrl: "http://scoped-host",
+      fetch: host.fetch,
+      reconnectBaseDelayMs: 50,
+      realtimeLiveness: { idleMs: 500, deadlineMs: 500 },
+      webSocketFactory: () => {
+        const socket = host.connect();
+        const realSend = socket.send.bind(socket);
+        socket.send = (data) => {
+          if (throwOnPing && typeof data === "string" && data.includes('"client.ping"')) {
+            throwOnPing = false;
+            throw new Error("Socket is already in CLOSING or CLOSED state");
+          }
+          realSend(data);
+        };
+        return socket;
+      },
+    });
+    try {
+      const initial = client.load();
+      await vi.advanceTimersByTimeAsync(0);
+      await initial;
+      expect(client.connection.getSnapshot().phase).toBe("ready");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(client.connection.getSnapshot().phase).not.toBe("blocked");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.connection.getSnapshot().phase).toBe("ready");
+    } finally {
+      client.dispose();
+      host.dispose();
+      vi.useRealTimers();
     }
   });
 });

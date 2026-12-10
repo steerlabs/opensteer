@@ -1131,9 +1131,8 @@ it("keeps person and Guest placement while Browser is off and continues a pendin
       },
     );
     const stopSpy = vi.spyOn(home.store, "stopHeldRun");
-    const held = callMcpTool(home.origin, run.toolsToken, "computer_access_request", {
-      computerId: browser.runnerId,
-      access: "browser",
+    const held = callMcpTool(home.origin, run.toolsToken, "access_request", {
+      ask: { kind: "computer", computerId: browser.runnerId, access: "browser" },
       reason: "Use browser",
     });
     const requestId = await withTimeout(opened.promise, 5000, {

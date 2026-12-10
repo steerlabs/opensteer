@@ -358,9 +358,12 @@ suite.sequential("production Swift core against real Host and PostgreSQL", () =>
       gateway = await integrationGateway(run.integrationTools);
       for (const app of approvedApps) {
         stage = `${app.definitionId}-agent-access`;
-        await gateway.call("app_access_request", {
-          access: app.access,
-          dataApp: app.definitionId.replace(/^apple-/u, ""),
+        await gateway.call("access_request", {
+          ask: {
+            kind: "data-app",
+            access: app.access,
+            dataApp: app.definitionId.replace(/^apple-/u, ""),
+          },
           reason: `Exercise the native ${app.name} dispatcher`,
         });
         const pending = await host.store.integrationRequests.listPendingIntegrationAccessRequests(

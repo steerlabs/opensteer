@@ -194,8 +194,21 @@ export function agentToolHandlers(options: {
         ? sessionPerson().credentials({ ...c, caller: c.caller }, "login")
         : p.saved_login_request(c),
     chrome_cookies_request: async (c) => await p.chrome_cookies_request(c),
-    browser_profile_request: async (c) => await p.browser_profile_request(c),
-    computer_access_request: async (c) => await p.computer_access_request(c),
+    // One ask, whatever it is for: each kind goes to the domain that grants it.
+    access_request: async (c) => {
+      const { ask } = c.input;
+      switch (ask.kind) {
+        case "computer":
+          return await p.requestComputerAccess(c, ask);
+        case "browser-profile":
+          return await p.requestBrowserProfile(c, ask);
+        case "plugin-account":
+          if (!options.plugins) throw refused("conflict", "This Home has no plugins.");
+          return await options.plugins.requestAccount(c, ask);
+        default:
+          return await d.requestAppAccess(c, ask);
+      }
+    },
     opensteer_automation_read: async (c) => t.read(c),
     opensteer_automation_update: async (c) => t.write(c),
     opensteer_automation_control: async (c) => t.write(c),
@@ -203,7 +216,6 @@ export function agentToolHandlers(options: {
     opensteer_automation_create: async (c) => await t.write(c),
     computer_use: async (c) => await d.computer_use(c),
     computer_apps: async (c) => await d.computer_apps(c),
-    app_access_request: async (c) => await d.app_access_request(c),
   };
   if (options.discoverSources) {
     const discover = discoverHandler(handlers, options.discoverSources);

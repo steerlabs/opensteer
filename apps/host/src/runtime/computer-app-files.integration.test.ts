@@ -136,9 +136,8 @@ integration("files between a Run and an app on another computer", () => {
     const gateway = await integrationGateway(run.integrationTools);
     closers.unshift(() => gateway.close());
     const held = await startHeldRequest(host, run.runId, () =>
-      gateway.call("app_access_request", {
-        access: "read-write",
-        dataApp: "messages",
+      gateway.call("access_request", {
+        ask: { kind: "data-app", access: "read-write", dataApp: "messages" },
         reason: "Work with a photo",
       }),
     );

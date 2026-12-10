@@ -130,10 +130,8 @@ integration.sequential("Computer use for a connected agent, through its session"
     if (options.ownTaskAsked && onMac) {
       const asked = await (
         await world.gateway(await world.startRun("Ask for Notes"))
-      ).call("app_access_request", {
-        computerId: world.macId,
-        app: "Notes",
-        access: options.ownTaskAsked,
+      ).call("access_request", {
+        ask: { kind: "app", computerId: world.macId, app: "Notes", access: options.ownTaskAsked },
         reason: "Use Notes",
       });
       expect(asked.isError).toBeUndefined();
@@ -155,10 +153,15 @@ integration.sequential("Computer use for a connected agent, through its session"
     else {
       const asked = await (
         await world.gateway(await world.startRun("Ask for device access"))
-      ).call("app_access_request", {
-        computerId: onMac ? world.macId : world.phoneId,
-        ...(onMac ? { app: "Notes" } : {}),
-        access: options.access ?? "read-write",
+      ).call("access_request", {
+        ask: onMac
+          ? {
+              kind: "app",
+              computerId: world.macId,
+              app: "Notes",
+              access: options.access ?? "read-write",
+            }
+          : { kind: "phone", computerId: world.phoneId, access: options.access ?? "read-write" },
         reason: onMac ? "Use Notes" : "Use the phone",
       });
       expect(asked.isError).toBeUndefined();
@@ -885,7 +888,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         expect(JSON.stringify(read)).toContain(
           `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
         );
-        expect(JSON.stringify(read)).not.toContain("computer_access_request");
+        expect(JSON.stringify(read)).not.toContain("access_request");
         expect(s.world.fakeMac.frames.some(({ operation }) => operation === "bind")).toBe(false);
       } finally {
         await s.world.close();
@@ -1043,7 +1046,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       expect(JSON.stringify(listed)).toContain(
         `Screen & apps access is off on ${mac}. The person can turn it on in Opensteer.`,
       );
-      expect(JSON.stringify(listed)).not.toContain("computer_access_request");
+      expect(JSON.stringify(listed)).not.toContain("access_request");
     } finally {
       await s.world.close();
     }
@@ -2129,10 +2132,8 @@ integration.sequential("Computer use for a connected agent, through its session"
     try {
       // The person's own task has Notes approved on their Mac.
       const gateway = await s.world.gateway(await s.world.startRun("Use Notes"));
-      await gateway.call("app_access_request", {
-        computerId: s.world.macId,
-        app: "Notes",
-        access: "read-write",
+      await gateway.call("access_request", {
+        ask: { kind: "app", computerId: s.world.macId, app: "Notes", access: "read-write" },
         reason: "Write Notes",
       });
       const [setup] = await s.world.persistence.listComputerAppSetupRequests(s.world.owner.userId);

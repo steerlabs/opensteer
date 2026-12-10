@@ -2425,7 +2425,10 @@ export class HttpHostClient {
       this.#finishLoad();
       this.references.reconnect();
       this.#invalidatePersonalRemoteAccess();
-      this.#reverifyCapabilities();
+      // First attach reuses the fresh verification evidence that just authorized this client;
+      // subsequent reattachments revalidate in case the Host upgraded across the gap.
+      if (reattached) this.#reverifyCapabilities();
+      else void this.#refreshCapabilities().catch(() => undefined);
       this.#resources.resume();
       if (reattached) this.#noticesMissed();
     } else if (forgot) this.#resources.resume();
@@ -4544,7 +4547,10 @@ export class HttpHostClient {
         .catch(() => undefined);
     if (
       this.#doneDepth > 0 &&
-      this.#donePages?.stamp !== this.#doneStamp() &&
+      (this.#donePages?.stamp !== this.#doneStamp() ||
+        (this.#donePages.window.hasMore &&
+          this.#donePages.window.nextBefore !== null &&
+          this.#donePages.entries.length < this.#doneDepth)) &&
       !this.#taskReads.busy("done")
     )
       void this.#requestDone().catch(() => undefined);
@@ -5216,7 +5222,7 @@ export class HttpHostClient {
       } catch (error) {
         signal.removeEventListener("abort", abort);
         this.#probe = undefined;
-        reject(error);
+        reject(new HostTransportError("unreachable", { cause: error }));
       }
     });
   }
@@ -5333,7 +5339,10 @@ export class HttpHostClient {
       if (handshakeFailed || attempt.signal.aborted) return;
       handshakeFailed = true;
       this.#clearSocketDeadlines();
-      if (attempt.intent === "explicit") {
+      if (
+        attempt.intent === "explicit" &&
+        !(error instanceof HostTransportError && error.code === "timed-out")
+      ) {
         void this.#diagnoseHandshake(attempt.signal).then((diagnosis) => {
           if (attempt.signal.aborted) return;
           this.#socketFailed(diagnosis ?? error, reason);
@@ -5369,20 +5378,43 @@ export class HttpHostClient {
     const attachDeadlineMs = liveness
       ? Math.min(realtimeAttachDeadlineMs, liveness.idleMs + liveness.deadlineMs)
       : realtimeAttachDeadlineMs;
+    const openDeadlineMs =
+      liveness?.openDeadlineMs !== undefined
+        ? Math.min(
+            Math.max(liveness.openDeadlineMs, 25_000),
+            liveness.openDeadlineMs * 2 ** Math.min(attempt.attempt, 3),
+          )
+        : attachDeadlineMs;
+    const maxAttachDurationMs = attachDeadlineMs * 2;
+    let attachStartedAt = 0;
+    const armAttachDeadline = () => {
+      clearTimeout(this.#attachDeadline);
+      const remaining = Math.min(
+        attachDeadlineMs,
+        attachStartedAt + maxAttachDurationMs - Date.now(),
+      );
+      if (remaining <= 0) {
+        if (this.#socket === socket)
+          failed(new HostTransportError("timed-out"), "Realtime channel silent");
+        return;
+      }
+      this.#attachDeadline = setTimeout(() => {
+        if (this.#socket === socket)
+          failed(new HostTransportError("timed-out"), "Realtime channel silent");
+      }, remaining);
+      unrefTimer(this.#attachDeadline);
+    };
     this.#openDeadline = setTimeout(() => {
       if (this.#socket === socket)
         failed(new HostTransportError("timed-out"), "Realtime socket did not open");
-    }, liveness?.openDeadlineMs ?? attachDeadlineMs);
+    }, openDeadlineMs);
     unrefTimer(this.#openDeadline);
     socket.addEventListener("open", () => {
       if (this.#socket !== socket || handshakeFailed) return;
       clearTimeout(this.#openDeadline);
       this.#openDeadline = undefined;
-      this.#attachDeadline = setTimeout(() => {
-        if (this.#socket === socket)
-          failed(new HostTransportError("timed-out"), "Realtime channel silent");
-      }, attachDeadlineMs);
-      unrefTimer(this.#attachDeadline);
+      attachStartedAt = Date.now();
+      armAttachDeadline();
       let waited: ReturnType<typeof setTimeout> | undefined;
       const ready = new Promise<void>((resolve) => {
         waited = setTimeout(resolve, savedStartWaitMs);
@@ -5420,7 +5452,10 @@ export class HttpHostClient {
       try {
         const message: unknown = JSON.parse(data);
         parsed = true;
-        if (this.#stream.receive(message, wireBytes)) return;
+        if (this.#stream.receive(message, wireBytes)) {
+          if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
+          return;
+        }
         if (
           message &&
           typeof message === "object" &&
@@ -5430,7 +5465,10 @@ export class HttpHostClient {
         )
           throw new Error("Invalid personal scope frame.");
         const notice = HostToClientMessageSchema.safeParse(message);
-        if (notice.success) this.#applyNotice(notice.data);
+        if (notice.success) {
+          if (!this.#stream.ready && this.#attachDeadline !== undefined) armAttachDeadline();
+          this.#applyNotice(notice.data);
+        }
       } catch {
         this.#frameRejected(parsed ? "schema" : "json", wireBytes);
         this.#socketFailed(
@@ -5502,6 +5540,8 @@ export class HttpHostClient {
     this.#stream.disconnect();
     this.#invalidateAttention();
     this.#resources.abort();
+    this.#taskReads.stopAll();
+    this.#waitingRequestReads.stop("waiting-requests");
     this.#finishLoad();
     socket?.close(1000, reason);
   }

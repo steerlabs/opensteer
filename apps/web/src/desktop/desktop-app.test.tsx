@@ -831,8 +831,9 @@ it("keeps a verified local owner client connecting while the browser reports off
     expect(container.textContent).not.toContain("You're offline");
     expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
 
-    // Remote Connect place respects navigator.onLine === false: sends nothing, shows offline
-    // after the 5 s hold, and omits Try again.
+    // Remote Connect place respects navigator.onLine === false as an offline hint: it still
+    // probes in the foreground in case the browser signal is stale, while showing offline
+    // after the 5 s hold and omitting Try again.
     await act(async () => root.unmount());
     hostRequests.length = 0;
     const remoteRoot = createRoot(container);
@@ -860,7 +861,7 @@ it("keeps a verified local owner client connecting while the browser reports off
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5_000);
       });
-      expect(hostRequests.filter((path) => path.startsWith(`/host/${remoteId}/`))).toEqual([]);
+      expect(hostRequests.some((path) => path.startsWith(`/host/${remoteId}/`))).toBe(true);
       expect(container.textContent).toContain("You're offline");
       expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual([]);
     } finally {

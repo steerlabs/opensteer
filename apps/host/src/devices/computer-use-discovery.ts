@@ -3,6 +3,7 @@ import type { PhoneDisplayDefinitionId } from "@opensteer/core";
 import type { CallableIntegrationTool } from "@opensteer/database";
 import type { IntegrationAccess, IntegrationConnectionId } from "@opensteer/integration-core";
 import type { Blocked } from "@opensteer/core";
+import { accessRequestCall } from "@opensteer/agent-tools/tools";
 
 function toolReference(callable: CallableIntegrationTool): string {
   return `${callable.grant.id}.${callable.tool.id}.${callable.tool.schemaDigest}`;
@@ -30,10 +31,11 @@ export function computerToolRefs(
  * Every computer-use ask has this one shape. The ordinary `integration` form
  * names no app, so it can neither add an app nor say which one to grant.
  */
-export const computerAppRequestShape = "app_access_request {computerId, app, access, reason}";
+export const computerAppRequestShape =
+  'access_request with ask {kind:"app", computerId, app, access}';
 
 /** A phone is asked for whole, so its ask names the phone and no app. */
-export const phoneRequestShape = "app_access_request {computerId, access, reason}";
+export const phoneRequestShape = 'access_request with ask {kind:"phone", computerId, access}';
 
 export const noPhone =
   "No phone display is set up for agents. The person adds one from Computers in Opensteer, with the phone plugged in.";
@@ -106,7 +108,7 @@ export function pendingOnComputerNextAction(machine: string, connection = false)
   // A connected agent never asks for access itself, so it is told only what the person decides.
   if (connection)
     return `The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet.`;
-  return `The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet. Its outcome goes to the task that opened it; a running task can call app_access_request if it needs its own continuation. Automation occurrences receive no continuation.`;
+  return `The owner can answer the pending request for ${machine} from any Opensteer app. A pending request grants nothing yet. Its outcome goes to the task that opened it; a running task can call access_request if it needs its own continuation. Automation occurrences receive no continuation.`;
 }
 
 /** What a connected agent is told when a target it holds needs the person's approval first. */
@@ -160,7 +162,7 @@ export function computerAppDiscovery(facts: ComputerAppDiscoveryFacts): Computer
     `${name} needs access for this task.`,
     facts.connectedAgent
       ? connectionAccessRequired
-      : `Request access with app_access_request {computerId:${JSON.stringify(facts.computerId)}, app:${JSON.stringify(facts.app)}, access:"read-write", reason:"<why you need it>"}; ${facts.machine.appApproval === "automatic" ? "access is approved automatically." : "the owner can approve from any Opensteer app."}`,
+      : `Request access with ${accessRequestCall({ kind: "app", computerId: facts.computerId, app: facts.app, access: "read-write" })}; ${facts.machine.appApproval === "automatic" ? "access is approved automatically." : "the owner can approve from any Opensteer app."}`,
   );
 }
 export interface PhoneDiscoveryFacts extends CommonFacts {
@@ -211,7 +213,7 @@ export function phoneDiscovery(facts: PhoneDiscoveryFacts): ComputerAccess {
     `${name} needs access for this task.`,
     facts.connectedAgent
       ? connectionAccessRequired
-      : `Request access with app_access_request {computerId:${JSON.stringify(facts.phone.computerId)}, access:"read-write", reason:"<why you need it>"}; the owner can approve from any Opensteer app.`,
+      : `Request access with ${accessRequestCall({ kind: "phone", computerId: facts.phone.computerId, access: "read-write" })}; the owner can approve from any Opensteer app.`,
   );
 }
 
@@ -254,7 +256,7 @@ function phoneProblem(
       `Apps access is off on ${phone.name}.`,
       connection
         ? `Ask the person to turn on Apps access for ${phone.name} in Opensteer.`
-        : `Ask with computer_access_request {computerId:${JSON.stringify(phone.computerId)}, access:"apps", reason:"<why you need it>"}.`,
+        : `Ask with ${accessRequestCall({ kind: "computer", computerId: phone.computerId, access: "apps" })}.`,
     );
   if (reason === "driver-update-required")
     return blocked(

@@ -75,7 +75,7 @@ async function setup(storeFixture: StoreFixture, suffix: string) {
   const input = {
     caller: { claims } as RunCaller,
     result: { requestId: opened.request.id, status: "pending" },
-    tool: "browser_profile_request",
+    tool: "access_request",
     admittedAt: Date.now(),
     steersAtAdmission: 0,
     limitMs: 45_000,

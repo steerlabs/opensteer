@@ -2,6 +2,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { DeviceIdSchema, createId, HarnessIdSchema, type ContentPart } from "@opensteer/core";
 import { createDatabase, OpensteerStore } from "@opensteer/database";
 import { ComputerUseSessionIdSchema, readComputerUseResultHeadline } from "@opensteer/protocol";
+import { accessRequestCall } from "@opensteer/agent-tools/tools";
 import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -116,10 +117,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
   ): Promise<void> {
     const { fakePhone, phoneId } = phoneOf(world);
     const asked = json(
-      await gateway.call("app_access_request", {
-        access,
+      await gateway.call("access_request", {
+        ask: { kind: "phone", access, computerId: phoneId },
         reason: "Text the driver the gate code.",
-        computerId: phoneId,
       }),
     );
     expect(asked).toMatchObject({ kind: "computer.app.access", status: "pending" });
@@ -155,7 +155,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
         computerId: phoneId,
         blocked: {
           code: "access_required",
-          next: expect.stringContaining(`computerId:${JSON.stringify(phoneId)}`),
+          next: expect.stringContaining(
+            accessRequestCall({ kind: "phone", computerId: phoneId, access: "read-write" }),
+          ),
         },
       });
       expect(row).not.toHaveProperty("access");
@@ -575,10 +577,8 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     });
     inventory.mockClear();
     policy.mockClear();
-    const invalidApp = await gateway.call("app_access_request", {
-      computerId: world.phoneId!,
-      app: "Messages",
-      access: "read",
+    const invalidApp = await gateway.call("access_request", {
+      ask: { kind: "app", computerId: world.phoneId!, app: "Messages", access: "read" },
       reason: "List messages",
     });
     expect(invalidApp.isError).toBe(true);
@@ -590,9 +590,8 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     });
     inventory.mockClear();
     policy.mockClear();
-    const invalidPhone = await gateway.call("app_access_request", {
-      computerId: world.macId,
-      access: "read",
+    const invalidPhone = await gateway.call("access_request", {
+      ask: { kind: "phone", computerId: world.macId, access: "read" },
       reason: "See the screen",
     });
     expect(invalidPhone.isError).toBe(true);
@@ -721,9 +720,8 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const runB = await world.startRun("Competing display holder");
     const gatewayB = await world.gateway(runB);
     const request = json(
-      await gatewayB.call("app_access_request", {
-        computerId: phoneId,
-        access: "read",
+      await gatewayB.call("access_request", {
+        ask: { kind: "phone", computerId: phoneId, access: "read" },
         reason: "Check the phone",
       }),
     );
@@ -761,25 +759,22 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
       total: 1,
     });
     expect(
-      await a.call("app_access_request", {
-        access: "read",
-        app: "Messages",
+      await a.call("access_request", {
+        ask: { kind: "app", access: "read", app: "Messages", computerId: phoneId },
         reason: "Read the messages.",
-        computerId: phoneId,
       }),
     ).toEqual(
       toolRefusal(
         "invalid_input",
-        `${phone} is a phone, which is asked for whole: call app_access_request {computerId, access, reason} without app.`,
+        `${phone} is a phone, which is asked for whole: call access_request with ask {kind:"phone", computerId, access}.`,
       ),
     );
 
     // 2. Ask for the whole phone: a durable Request, with no phone relay.
     const pending = json(
-      await a.call("app_access_request", {
-        access: "read-write",
+      await a.call("access_request", {
+        ask: { kind: "phone", access: "read-write", computerId: phoneId },
         reason: "Text the driver the gate code.",
-        computerId: phoneId,
       }),
     );
     expect(pending).toMatchObject({
@@ -927,10 +922,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const b = await world.gateway(runB);
     await (async () => {
       const asked = json(
-        await b.call("app_access_request", {
-          access: "read",
+        await b.call("access_request", {
+          ask: { kind: "phone", access: "read", computerId: phoneId },
           reason: "Check the lunch order.",
-          computerId: phoneId,
         }),
       );
       // The phone already covers this task’s ask, so it comes straight back.
@@ -1010,10 +1004,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const other = await world.gateway(second);
     await (async () => {
       const asked = json(
-        await other.call("app_access_request", {
-          access: "read",
+        await other.call("access_request", {
+          ask: { kind: "phone", access: "read", computerId: phoneId },
           reason: "Check the lunch order.",
-          computerId: phoneId,
         }),
       );
       expect(asked).not.toHaveProperty("toolRefs");
@@ -1117,7 +1110,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     expect(text(await phoneCode(gateway, "await p.observe()"))).toContain(`Looked at ${phone}`);
     expect(await phoneCode(gateway, 'await p.act([{ type: "wake" }])')).toEqual(
       refusal(
-        `failed: ${phone} allows seeing only. Ask for read-write access to act: call app_access_request {computerId, access, reason} with access "read-write"; do not retry this call until it is fulfilled.`,
+        `failed: ${phone} allows seeing only. Ask for read-write access to act: call access_request for it with access "read-write"; do not retry this call until it is fulfilled.`,
       ),
     );
 
@@ -1190,10 +1183,9 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     const strangers = await world.addStrangersPhone("Someone else's Pixel");
     const gateway = await world.gateway(await world.startRun("Text the driver"));
     const ask = (runnerId: string) =>
-      gateway.call("app_access_request", {
-        access: "read",
+      gateway.call("access_request", {
+        ask: { kind: "phone", access: "read", computerId: runnerId },
         reason: "Look at it.",
-        computerId: runnerId,
       });
     const unknown = (runnerId: string) =>
       `No phone display set up for agents has computerId ${runnerId}. Call computer_apps to list your phones and their computerIds.`;
@@ -1204,7 +1196,7 @@ integration.sequential("An Android phone, end to end as a model sees it", () => 
     expect(await ask(world.macId)).toEqual(
       toolRefusal(
         "invalid_input",
-        `${mac} is a Mac, whose apps are asked for one at a time: call app_access_request {computerId, app, access, reason}.`,
+        `${mac} is a Mac, whose apps are asked for one at a time: call access_request with ask {kind:"app", computerId, app, access}.`,
       ),
     );
     fakePhone.detach();

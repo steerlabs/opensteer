@@ -485,7 +485,7 @@ run("Browser profiles through a whole deployment", () => {
       equal(
         evidence,
         `${kind} can request a profile`,
-        report.tools!.includes("browser_profile_request"),
+        report.tools!.includes("access_request"),
         true,
       );
       equal(

@@ -31,8 +31,8 @@ description: Set up the person's Opensteer Home, connect chosen tools and sugges
 
 4. **Connect their choices and save confirmed facts.** For chosen cloud tools, find the catalog ID
    with `opensteer_plugin_catalog`, install with `opensteer_plugin_install` if needed, and use
-   `plugin_account_request` for accounts that need linking. For chosen Mac device data apps, use
-   `app_access_request`. The person chooses access in Needs you or Plugins. Describe verified
+   `access_request` (`ask` kind `plugin-account`) for accounts that need linking. For chosen Mac
+   device data apps, use `access_request` (kind `data-app`). The person chooses access in Needs you or Plugins. Describe verified
    access and mark pending requests as pending.
 
    Follow `opensteer:memory` to save only facts the person confirmed in `AGENTS.md` under

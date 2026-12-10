@@ -621,7 +621,10 @@ function homeStep(name: string, args: unknown): ToolStep {
         ? null
         : name === "opensteer_task_create" || name === "opensteer_task_delegate"
           ? (stringField(args, "title") ?? firstLine(stringField(args, "message") ?? ""))
-          : stringField(args, "title", "name", "site", "directory"),
+          : name === "access_request"
+            ? // The agent's own reason, which is what the person reads beside the ask.
+              stringField(args, "reason")
+            : stringField(args, "title", "name", "site", "directory"),
   });
 }
 const homeReads =
@@ -640,6 +643,11 @@ function homeAction(name: string, args: unknown): string | null {
         : stringField(args, "profileId")
           ? "profile"
           : "fresh";
+    case "access_request": {
+      // What was asked for: the ask's kind, with a Mac's Full Disk Access named apart.
+      const ask = isRecord(record.ask) ? record.ask : {};
+      return ask.access === "full_disk_access" ? "full_disk_access" : stringField(ask, "kind");
+    }
     default:
       return stringField(args, "action", "target", "access");
   }

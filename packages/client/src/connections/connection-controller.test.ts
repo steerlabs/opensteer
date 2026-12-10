@@ -385,13 +385,18 @@ describe("session recovery owner", () => {
     life.network("offline");
     const connection = createConnectionController({
       lifecycle: life.port,
-      driver: { connect: async () => lease() },
+      driver: {
+        connect: async () => {
+          throw new HostTransportError("unreachable");
+        },
+      },
     });
     connection.start();
     await vi.advanceTimersByTimeAsync(4999);
     expect(connection.getSnapshot().showInterruption).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(connection.getSnapshot().showInterruption).toBe(true);
+    expect(connection.getSnapshot().issue).toMatchObject({ code: "connection", reason: "offline" });
     connection.dispose();
     const blocked = createConnectionController({
       driver: {
@@ -408,6 +413,180 @@ describe("session recovery owner", () => {
       issue: { code: "sign-in" },
     });
     blocked.dispose();
+  });
+
+  it("treats OS offline as a hint: retries on offline backoff, promotes network on live traffic, and allows explicit retry", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    life.network("offline");
+    let reachable = false;
+    const seenAttempts: number[] = [];
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      random: () => 1,
+      backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 1_500, offlineMaximumMs: 15_000 },
+      driver: {
+        async connect(attempt) {
+          seenAttempts.push(attempt.attempt);
+          if (!reachable) throw new HostTransportError("unreachable");
+          return lease();
+        },
+      },
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seenAttempts).toEqual([0]);
+      // Uses offlineBaseMs (1.5s) instead of halting forever or spinning at online baseMs (300ms).
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(seenAttempts).toEqual([0]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(seenAttempts).toEqual([0, 1]);
+      // Explicit retry runs immediately even while OS still reports offline.
+      reachable = true;
+      connection.retry();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seenAttempts).toEqual([0, 1, 0]);
+      expect(connection.getSnapshot()).toMatchObject({
+        phase: "ready",
+        network: "online",
+        showInterruption: false,
+      });
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("keeps a live lease on false OS offline when urgent probe succeeds, and drops to offline backoff when probe fails", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    let probeOutcome: "ok" | "fail" = "ok";
+    let closes = 0;
+    let connects = 0;
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      random: () => 1,
+      backoff: { baseMs: 300, maximumMs: 5_000, offlineBaseMs: 2_000, offlineMaximumMs: 10_000 },
+      driver: {
+        async connect() {
+          connects++;
+          return {
+            ...lease(),
+            close: () => {
+              closes++;
+            },
+            probe: async () => {
+              if (probeOutcome === "fail") throw new HostTransportError("unreachable");
+            },
+          };
+        },
+      },
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connection.getSnapshot()).toMatchObject({ phase: "ready", network: "online" });
+      // Transient/false OS offline probes instead of closing the working socket.
+      life.network("offline", "same");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closes).toBe(0);
+      expect(connects).toBe(1);
+      expect(connection.getSnapshot()).toMatchObject({ phase: "ready", network: "online" });
+      // When the probe actually fails while OS reports offline, drop to offline backoff.
+      probeOutcome = "fail";
+      life.network("offline", "same");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(closes).toBe(1);
+      expect(connection.getSnapshot()).toMatchObject({
+        phase: "recovering",
+        network: "offline",
+        issue: { code: "connection", reason: "offline" },
+      });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(connects).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(connects).toBe(2);
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("restarts an offline-era handshake immediately on offline->online without cancelling slow online handshakes on same-path noise", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    life.network("offline");
+    const attempts: ConnectionAttempt[] = [];
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      random: () => 1,
+      backoff: { baseMs: 100, maximumMs: 1_000 },
+      driver: {
+        connect(attempt) {
+          attempts.push(attempt);
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      connection.start();
+      expect(attempts).toHaveLength(1);
+      // Offline -> online aborts the offline-era handshake immediately, even if young.
+      await vi.advanceTimersByTimeAsync(200);
+      life.network("online", "reachable");
+      expect(attempts[0]!.signal.aborted).toBe(true);
+      expect(attempts).toHaveLength(2);
+      // Repeated same-path radio notifications do not cancel a slow online handshake or reset attempt count.
+      attempts[1]!.fail?.(classifyClientFailure(new HostTransportError("unreachable")));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(attempts).toHaveLength(3);
+      expect(attempts[2]!.attempt).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      life.network("online", "same");
+      life.network("online", "same");
+      expect(attempts[2]!.signal.aborted).toBe(false);
+      expect(attempts).toHaveLength(3);
+      // Failure continues escalating attempt count instead of resetting on same-path noise.
+      attempts[2]!.fail?.(classifyClientFailure(new HostTransportError("unreachable")));
+      await vi.advanceTimersByTimeAsync(200);
+      expect(attempts).toHaveLength(4);
+      expect(attempts[3]!.attempt).toBe(2);
+    } finally {
+      connection.dispose();
+    }
+  });
+
+  it("releases a suspended background lease on offline and sets the offline issue", async () => {
+    vi.useFakeTimers();
+    const life = lifecycle();
+    let closes = 0;
+    const connection = createConnectionController({
+      lifecycle: life.port,
+      driver: {
+        async connect() {
+          return {
+            ...lease(),
+            close: () => {
+              closes++;
+            },
+          };
+        },
+      },
+    });
+    try {
+      connection.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connection.getSnapshot().phase).toBe("ready");
+      life.background();
+      life.network("offline", "same");
+      expect(closes).toBe(1);
+      expect(connection.getSnapshot()).toMatchObject({
+        phase: "recovering",
+        network: "offline",
+        issue: { code: "connection", reason: "offline" },
+      });
+    } finally {
+      connection.dispose();
+    }
   });
   it.each(["unauthorized", "forbidden", "identity-mismatch"])(
     "evicts session scope atomically after %s",
