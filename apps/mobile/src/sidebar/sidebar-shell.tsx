@@ -25,19 +25,12 @@ import {
   I18nManager,
   StyleSheet,
   useWindowDimensions,
+  View,
   type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
 import { dismissKeyboard } from "../ui/composer-editor.js";
-import ReanimatedDrawerLayout, {
-  DrawerKeyboardDismissMode,
-  DrawerLockMode,
-  DrawerPosition,
-  DrawerState,
-  DrawerType,
-  type DrawerLayoutMethods,
-} from "react-native-gesture-handler/ReanimatedDrawerLayout";
-import Animated, { useSharedValue, type SharedValue } from "react-native-reanimated";
+import Animated, { type SharedValue } from "react-native-reanimated";
 import {
   ReservedRegionsProvider,
   useReservedRegions,
@@ -59,7 +52,11 @@ import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-contex
 import { appear, exit } from "../ui/motion.js";
 import { Pane } from "../ui/pane.js";
 import { TabDockLayer, type TabDockDestination } from "../shell/tab-dock.js";
-import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
+import {
+  SidebarDrawer,
+  type SidebarDrawerMethods,
+  type SidebarDrawerState,
+} from "./sidebar-drawer.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
 import {
   SidebarControlContext,
@@ -88,41 +85,45 @@ import {
  * Where the window has room, the sidebar docks as a column beside the stack,
  * so a task or a destination is always one press from another; there is
  * no hiding it. A page in front takes the sidebar's side instead, for itself
- * and its agent's Thread: never three panes. Elsewhere it is Gesture Handler's
- * Reanimated drawer, whose drag and settle run on the UI thread and honour the
- * system's Reduce Motion setting. The shell measures its own surface and the
- * regions the system reserves in it — a fold, a camera — and decides which.
- * Deciding never navigates and never moves the stack in the tree, so folding
- * and unfolding keep every screen, draft, scroll position and stream exactly
- * where it was.
+ * and its agent's Thread: never three panes. Elsewhere it is the shell's own
+ * drawer (`SidebarDrawer`), whose drag and settle run on the UI thread and
+ * honour the system's Reduce Motion setting. The shell measures its own
+ * surface and the regions the system reserves in it — a fold, a camera — and
+ * decides which. Deciding never navigates and never moves the stack in the
+ * tree, so folding and unfolding keep every screen, draft, scroll position and
+ * stream exactly where it was.
  *
- * The drawer can be dragged open only from a root — Tasks or Tabs, which
- * carry the Menu and have no Back of their own — so it never competes with
- * a drill-in's swipe back or a sheet's gestures.
+ * The drawer can be swiped open only from a root — Home or Tabs, which carry
+ * the Menu and have no Back of their own — so it never competes with a
+ * drill-in's swipe back or a sheet's gestures. There the swipe starts anywhere
+ * on the screen, not only at its edge.
  *
  * The drawer is not a panel beside the screen: it comes in over the whole
- * window, every platform alike, and the screen beneath blurs and dims away
- * under it as it comes (`SidebarBackdrop`), following the finger. Its rows and
- * round controls stand on that backdrop with no panel edge of their own, so
- * closing it is its Close, a tap on its empty ground, the swipe back toward
- * the leading edge, Back on Android and the screen reader's escape.
+ * window, every platform alike, and the screen beneath sinks back, blurs and
+ * dims away under it as it comes (`SidebarBackdrop`), following the finger.
+ * Its rows and round controls stand on that glass with no panel edge of their
+ * own, so closing it is its Close, a tap on its empty ground, the swipe back
+ * toward the leading edge, Back on Android and the screen reader's escape.
+ * Beside iPhone Duo's vertical bar, which UIKit pins to the window with the
+ * screen's own bar items in it, the screen stays where it is under the glass,
+ * so the Menu is never pulled away from its bar.
  *
  * Over the stack's own pane it draws the tab dock between those two roots
- * (`TabDockLayer`), once, so the backdrop covers it and switching roots
- * fades one into the other beneath a dock that stays where it is. Docked as a
- * column, the sidebar's rows switch between them and there is no dock.
+ * (`TabDockLayer`), once, so the glass covers it and switching roots fades
+ * one into the other beneath a dock that stays where it is.
+ * Docked as a column, the sidebar's rows switch between them and there is no
+ * dock.
  */
 /** The narrowest drawer worth opening: past a fold nearer than this it may cross it. */
 const sidebarMinimumWidth = 260;
 
 /**
- * The sidebar row each place over Home belongs to, or Home's own (Tasks) with
- * nothing over it: a tab opened alone is one of Tabs, and the Home's own page
- * is its footer row. A task is marked by its own row instead.
+ * The sidebar row each place over Home belongs to: a tab opened alone is one
+ * of Tabs, and the Home's own page is its footer row. A task is marked by its
+ * own row instead, and Home itself — a new task — by none.
  */
 const destinations: Readonly<Partial<Record<string, SidebarDestination>>> = {
   Deployment: "Deployment",
-  Home: "Tasks",
   Tabs: "Tabs",
   WorkspaceBrowser: "Tabs",
 };
@@ -153,7 +154,7 @@ export function SidebarShell(props: ShellProps): ReactNode {
 }
 
 function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode {
-  const drawer = useRef<DrawerLayoutMethods>(null);
+  const drawer = useRef<SidebarDrawerMethods>(null);
   const regions = useReservedRegions();
   const ready = useReservedRegionsReady();
   const window = useWindowDimensions();
@@ -212,7 +213,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       ? null
       : focused.name === "Tabs"
         ? "Tabs"
-        : "Tasks";
+        : "Home";
   // However it was reached, a page in front — a tab, app or phone its route
   // names — arranges itself and whoever is beside it around the folds it can
   // use, in the sidebar's room too.
@@ -291,7 +292,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const close = useCallback(() => {
     if (!visibleRef.current || closing.current) return;
     closing.current = true;
-    drawer.current?.closeDrawer();
+    drawer.current?.close();
   }, []);
   const open = useCallback((from?: HostInstance | null) => {
     // Docked, the sidebar is already beside the screen: the keyboard and the
@@ -303,7 +304,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     trigger.current = from ?? null;
     restoreFocus.current = true;
     closing.current = false;
-    drawer.current?.openDrawer();
+    drawer.current?.open();
   }, []);
   const control = useMemo<SidebarControl>(() => ({ close, open }), [close, open]);
   useEffect(() => {
@@ -313,11 +314,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     };
   }, [control]);
 
-  const onDrawerStateChanged = useCallback((state: DrawerState, willShow: boolean) => {
-    if (state === DrawerState.IDLE || willShow) closing.current = false;
-    // A drag reports `willShow` as false while it is still deciding, so any
-    // movement counts as covering the screen until the drawer settles.
-    const next = state === DrawerState.IDLE ? willShow : true;
+  const onDrawerStateChanged = useCallback((state: SidebarDrawerState, willShow: boolean) => {
+    if (state === "idle" || willShow) closing.current = false;
+    // A drag has not decided where it will rest, so any movement counts as
+    // covering the screen until the drawer settles.
+    const next = state === "idle" ? willShow : true;
     if (visibleRef.current === next) return;
     visibleRef.current = next;
     setVisible(next);
@@ -387,7 +388,9 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         : null;
     };
     /** One of the Deployment's own screens, which name nothing but the Deployment. */
-    const show = (name: "Deployment" | "DoneTasks" | "Home" | "Tabs" | "TaskSearch"): void => {
+    const show = (
+      name: "Deployment" | "DoneTasks" | "Home" | "Schedules" | "Tabs" | "TaskSearch",
+    ): void => {
       const deployment = homeDeployment();
       if (deployment === null) return leave();
       go({ name, params: { deploymentId: deployment } });
@@ -401,6 +404,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       onDeployment: () => show("Deployment"),
       onHome: () => show("Home"),
       onOpenDone: () => show("DoneTasks"),
+      onOpenScheduled: () => show("Schedules"),
       onOpenQuietlyMoved: (targetDeploymentId) =>
         present(StackActions.push("QuietlyMoved", { deploymentId: targetDeploymentId })),
       onAgents: (targetDeploymentId) =>
@@ -445,7 +449,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         home !== undefined && isRecord(home.params) ? home.params["deploymentId"] : undefined;
       if (typeof deployment !== "string") return;
       const action = openTopLevel(latest.current, {
-        name: to === "Tabs" ? "Tabs" : "Home",
+        name: to,
         params: { deploymentId: deployment },
       });
       if (action !== null) props.navigation.dispatch(action);
@@ -496,27 +500,21 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     <SidebarControlContext.Provider value={control}>
       <SidebarDockedContext.Provider value={docked}>
         <SidebarVisibleContext.Provider value={visible}>
-          <ReanimatedDrawerLayout
-            drawerBackgroundColor="transparent"
-            drawerLockMode={
-              swipes && !docked ? DrawerLockMode.UNLOCKED : DrawerLockMode.LOCKED_CLOSED
-            }
-            // The leading edge, where the column docks and iOS's own swipe starts.
-            drawerPosition={rtl ? DrawerPosition.RIGHT : DrawerPosition.LEFT}
-            drawerType={DrawerType.FRONT}
-            drawerWidth={drawerWidth}
-            edgeWidth={28}
-            keyboardDismissMode={DrawerKeyboardDismissMode.ON_DRAG}
-            onDrawerStateChanged={onDrawerStateChanged}
-            // The backdrop under the drawer is the shell's own; the library's scrim stays clear.
-            overlayColor="transparent"
+          <SidebarDrawer
+            onStateChanged={onDrawerStateChanged}
+            // Beside iPhone Duo's vertical bar the screen must stay under the bar UIKit pins.
+            recede={!verticalBar}
             ref={drawer}
-            renderNavigationView={renderDrawer}
+            renderPanel={renderDrawer}
+            // The leading edge, where the column docks and iOS's own swipe starts.
+            side={rtl ? "right" : "left"}
+            swipeOpen={swipes && !docked}
+            width={drawerWidth}
           >
-            {(progress?: SharedValue<number>) => (
+            {() => (
               /* The children keep their place in this row whatever the window
                  does: the column and its gap come and go before them. */
-              <Stage docked={docked} progress={progress} visible={visible}>
+              <View style={styles.row}>
                 {column === null ? null : (
                   <Animated.View
                     entering={appear}
@@ -571,34 +569,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                     {props.children}
                   </TabDockLayer>
                 </Pane>
-              </Stage>
+              </View>
             )}
-          </ReanimatedDrawerLayout>
+          </SidebarDrawer>
         </SidebarVisibleContext.Provider>
       </SidebarDockedContext.Provider>
     </SidebarControlContext.Provider>
-  );
-}
-
-/**
- * The row the stack and any docked column stand in, and over it, while the drawer can come in,
- * the backdrop it arrives over. The row is the same element whatever the window does, so the
- * stack never remounts; on Android 12 and later the row itself is what blurs.
- */
-function Stage(props: {
-  readonly children: ReactNode;
-  readonly docked: boolean;
-  readonly progress: SharedValue<number> | undefined;
-  readonly visible: boolean;
-}): ReactNode {
-  const fallback = useSharedValue(0);
-  const progress = props.progress ?? fallback;
-  const blur = useSidebarStageStyle(progress, props.visible);
-  return (
-    <>
-      <Animated.View style={[styles.row, blur]}>{props.children}</Animated.View>
-      {props.docked ? null : <SidebarBackdrop progress={progress} visible={props.visible} />}
-    </>
   );
 }
 

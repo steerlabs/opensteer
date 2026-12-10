@@ -141,7 +141,6 @@ import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
 import { DockStatusRow, FloatingJumpControl } from "./floating-working-control.js";
 import { RunPageSlot } from "./run-page.js";
-import { SurfaceStrip } from "./surface-strip.js";
 import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { useWaitingEdit } from "./waiting-edit.js";
@@ -522,10 +521,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     tail.current.follows = follows;
     setAtTail(follows);
   }, []);
-  // How far below the bar the transcript starts: under the Run's page, then
-  // under the strip of the conversation's other places.
+  // How far below the bar the transcript starts: under the Run's page, or its row
+  // beside a page, while either shows. Nothing else stands between the bar and the words.
   const [pageInset, setPageInset] = useState(0);
-  const [stripInset, setStripInset] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
@@ -1757,11 +1755,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             contentTop={
               headerClearance +
               pageInset +
-              stripInset +
               space[12] +
               (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
             }
-            indicatorTop={headerClearance + pageInset + stripInset}
+            indicatorTop={headerClearance + pageInset}
             paddingLeft={sides.paddingLeft}
             paddingRight={sides.paddingRight}
             data={items}
@@ -1806,17 +1803,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           threadId={threadId}
           top={headerClearance}
           yielding={editing.edit !== null}
-        />
-      )}
-      {snapshot.user === null ? null : (
-        <SurfaceStrip
-          beside={companion !== null}
-          hostClient={hostClient}
-          onInset={setStripInset}
-          onOpen={openSurface}
-          runId={stopTarget?.id ?? null}
-          threadId={threadId}
-          top={companion === null ? headerClearance : headerClearance + pageInset}
         />
       )}
       <OverDock>

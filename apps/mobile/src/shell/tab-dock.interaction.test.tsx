@@ -118,17 +118,17 @@ afterEach(() => {
 /** A root's bottom field: the room it keeps at its end for the dock, and whether it is in use. */
 function Field(props: { readonly inUse?: boolean; readonly onTop?: () => void }): ReactNode {
   const reserve = useTabDockReserve(true) as unknown as { marginEnd: number };
-  useTabDockScroll("Tasks", props.onTop ?? null);
+  useTabDockScroll("Home", props.onTop ?? null);
   useTabDockYield(props.inUse === true);
   return <output data-room={reserve.marginEnd} />;
 }
 
 function mount(props: {
   readonly covered?: boolean;
-  readonly current: "Tasks" | "Tabs" | null;
+  readonly current: "Home" | "Tabs" | null;
   readonly inUse?: boolean;
   readonly placement?: "bar" | "rail" | null;
-  readonly onSelect?: (destination: "Tasks" | "Tabs") => void;
+  readonly onSelect?: (destination: "Home" | "Tabs") => void;
   readonly onTop?: () => void;
 }) {
   const container = document.createElement("div");
@@ -173,7 +173,7 @@ function mount(props: {
 
 const dock = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('[data-testid="tab-dock"]');
-const tab = (container: HTMLElement, id: "tasks" | "tabs") =>
+const tab = (container: HTMLElement, id: "home" | "tabs") =>
   container.querySelector<HTMLElement>(`[data-testid="tab-dock-${id}"]`)!;
 const room = (container: HTMLElement) =>
   Number(container.querySelector("output")!.getAttribute("data-room"));
@@ -188,16 +188,16 @@ const shown = (container: HTMLElement) => {
 
 describe("the tab dock", () => {
   it("is two tabs of one bar, with the current one selected and filled", () => {
-    const container = mount({ current: "Tasks" });
+    const container = mount({ current: "Home" });
     expect(container.querySelectorAll('[role="tablist"]')).toHaveLength(1);
-    const tasks = tab(container, "tasks");
+    const home = tab(container, "home");
     const tabs = tab(container, "tabs");
-    expect([tasks.getAttribute("role"), tabs.getAttribute("role")]).toEqual(["tab", "tab"]);
-    expect(tasks.getAttribute("aria-label")).toBe("Tasks");
+    expect([home.getAttribute("role"), tabs.getAttribute("role")]).toEqual(["tab", "tab"]);
+    expect(home.getAttribute("aria-label")).toBe("Home");
     expect(tabs.getAttribute("aria-label")).toBe("Tabs");
-    expect(tasks.getAttribute("aria-selected")).toBe("true");
+    expect(home.getAttribute("aria-selected")).toBe("true");
     expect(tabs.getAttribute("aria-selected")).toBe("false");
-    expect(tasks.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("house.fill");
+    expect(home.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("house.fill");
     expect(tabs.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
       "square.on.square",
     );
@@ -221,7 +221,7 @@ describe("the tab dock", () => {
 
   it("leaves while the keyboard is up, and the field takes back its room", () => {
     harness.keyboard = true;
-    const container = mount({ current: "Tasks" });
+    const container = mount({ current: "Home" });
     expect(shown(container)).toBe(false);
     expect(room(container)).toBe(0);
   });
@@ -249,13 +249,13 @@ describe("the tab dock", () => {
   });
 
   it("is not there beside a docked sidebar, and the field keeps no room for it", () => {
-    const container = mount({ current: "Tasks", placement: null });
+    const container = mount({ current: "Home", placement: null });
     expect(dock(container)).toBeNull();
     expect(room(container)).toBe(0);
   });
 
   it("keeps no room in the field where it stands in the vertical bar's column", () => {
-    const container = mount({ current: "Tasks", placement: "rail" });
+    const container = mount({ current: "Home", placement: "rail" });
     expect(shown(container)).toBe(true);
     expect(room(container)).toBe(0);
   });
@@ -263,18 +263,18 @@ describe("the tab dock", () => {
   it("switches to the other root with a light tick, and takes the current one back to its start", () => {
     const onSelect = vi.fn();
     const onTop = vi.fn();
-    const container = mount({ current: "Tasks", onSelect, onTop });
+    const container = mount({ current: "Home", onSelect, onTop });
     act(() => tab(container, "tabs").click());
     expect(onSelect).toHaveBeenCalledWith("Tabs");
     expect(harness.selection).toHaveBeenCalledOnce();
-    act(() => tab(container, "tasks").click());
+    act(() => tab(container, "home").click());
     expect(onSelect).toHaveBeenCalledOnce();
     expect(onTop).toHaveBeenCalledOnce();
     expect(harness.selection).toHaveBeenCalledOnce();
   });
 
   it("steps aside the moment its root's field is in use, with no keyboard event, and comes back as it is let go", () => {
-    const container = mount({ current: "Tasks" });
+    const container = mount({ current: "Home" });
     expect(shown(container)).toBe(true);
     container.use(true);
     expect(shown(container)).toBe(false);
@@ -284,27 +284,25 @@ describe("the tab dock", () => {
     expect(room(container)).toBe(92 + 8);
   });
 
-  it("marks only the place not in front: what asks on Tasks from Tabs, an agent at work in Tabs from Tasks", () => {
+  it("marks only the place not in front: what asks on Home from Tabs, an agent at work in Tabs from Home", () => {
     harness.asking = 2;
     harness.working = 1;
     const container = mount({ current: "Tabs" });
-    expect(tab(container, "tasks").getAttribute("aria-label")).toBe(
-      "Tasks, 2 waiting for your answer",
+    expect(tab(container, "home").getAttribute("aria-label")).toBe(
+      "Home, 2 waiting for your answer",
     );
     expect(tab(container, "tabs").getAttribute("aria-label")).toBe("Tabs, an agent is working");
-    expect(container.querySelector('[data-testid="tab-dock-tasks-mark"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="tab-dock-home-mark"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="tab-dock-tabs-mark"]')).toBeNull();
-    const onTasks = mount({ current: "Tasks" });
+    const onHome = mount({ current: "Home" });
     // Still said to a screen reader, never drawn on the place in front.
-    expect(tab(onTasks, "tasks").getAttribute("aria-label")).toBe(
-      "Tasks, 2 waiting for your answer",
-    );
-    expect(onTasks.querySelector('[data-testid="tab-dock-tasks-mark"]')).toBeNull();
-    expect(onTasks.querySelector('[data-testid="tab-dock-tabs-mark"]')).not.toBeNull();
+    expect(tab(onHome, "home").getAttribute("aria-label")).toBe("Home, 2 waiting for your answer");
+    expect(onHome.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();
+    expect(onHome.querySelector('[data-testid="tab-dock-tabs-mark"]')).not.toBeNull();
     harness.asking = 0;
     harness.working = 0;
     const quiet = mount({ current: "Tabs" });
-    expect(quiet.querySelector('[data-testid="tab-dock-tasks-mark"]')).toBeNull();
+    expect(quiet.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();
     expect(quiet.querySelector('[data-testid="tab-dock-tabs-mark"]')).toBeNull();
   });
 });

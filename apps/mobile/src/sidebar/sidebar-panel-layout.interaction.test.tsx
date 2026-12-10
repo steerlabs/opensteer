@@ -241,6 +241,7 @@ async function draw(stage: Stage, fontScale: number) {
             onHome: noop,
             onOpenDone: noop,
             onOpenLayoutPage: noop,
+            onOpenScheduled: noop,
             onOpenQuietlyMoved: noop,
             onOpenTask: noop,
             onSearch: noop,
@@ -250,7 +251,7 @@ async function draw(stage: Stage, fontScale: number) {
           clearanceBottom={0}
           clearanceTop={0}
           deploymentId="dep_1"
-          destination="Tasks"
+          destination="Tabs"
           docked={stage.docked}
           rail={stage.rail === true}
           scroll={{ offset: 0 }}
@@ -300,9 +301,7 @@ describe("the drawer's layout", () => {
         const panel: Rect = { height: stage.window.height, width: stage.width, x: 0, y: 0 };
         const rail = stage.rail === true;
         const listEnd = stage.width - (rail ? stage.insets.right : 0);
-        const places = ["Tasks", "Tabs", "External agents"].map((words) =>
-          textElement(container, words),
-        );
+        const places = ["Tabs", "External agents"].map((words) => textElement(container, words));
         // A place's label is whole: it may take a second line between its words, never inside one.
         const placeWords = new Set(places.map((place) => place.textContent));
         expect(

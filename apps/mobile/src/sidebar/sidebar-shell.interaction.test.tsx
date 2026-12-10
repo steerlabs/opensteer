@@ -17,10 +17,10 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  *   regions arrived;
  * - choosing a task, Tabs or the Home's page from the sidebar piles screens
  *   up behind Back, or rebuilds Home instead of returning to the mounted one;
- * - the row for the place the stack is opened into is not marked, or a
- *   drill-in is marked;
- * - the edge swipe opens the drawer over a drill-in, taking its swipe back,
- *   or stays locked on Tasks or Tabs;
+ * - the row for the place the stack is opened into is not marked, a drill-in
+ *   is marked, or Home — a new task — marks a row;
+ * - the swipe opens the drawer over a drill-in, taking its swipe back, or
+ *   stays locked on Home or Tabs;
  * - the tab dock shows over a task or a tab, beside a docked sidebar, or is
  *   drawn by the screens rather than once over the stack's pane;
  * - the tab dock stays in view under a sheet or modal over a root, where on
@@ -34,9 +34,11 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  *   happened to be in front;
  * - docking dismisses the keyboard or moves focus;
  * - the docked sidebar steals screen-reader focus on every fold;
- * - the drawer is a panel beside a pushed-aside screen again, the library's
- *   own scrim shows, or the backdrop the screen blurs away under does not
- *   follow the drawer, is drawn beside a docked column, or is missing;
+ * - the drawer covers the whole window again, so a swipe shows nothing of it
+ *   until the finger is far across, rather than pushing the screen aside with
+ *   a strip of it left to tap; or beside iPhone Duo's vertical bar it pushes
+ *   the screen out from under the bar UIKit pins there;
+ * - a docked column is handed a drawer to fill;
  * - its Close does not close it;
  * - beside iPhone Duo's vertical bar its controls are not told to stand in
  *   that bar's column.
@@ -76,15 +78,13 @@ const harness = vi.hoisted(() => ({
     scroll: { offset: number };
     shelves: { list: unknown };
   }[],
-  /** The drawer's progress, as the library hands it to the drawer and to what it covers. */
+  /** The drawer's progress, as the drawer hands it to the sidebar and to the screen. */
   progress: { value: 0 },
-  backdrops: [] as { progress: unknown; visible: boolean }[],
   drawer: {
-    lock: "",
-    overlayColor: "",
     panel: null as ReactNode,
-    position: "",
-    type: "",
+    recede: false,
+    side: "",
+    swipeOpen: false,
     width: 0,
     onState: null as null | ((state: string, willShow: boolean) => void),
   },
@@ -93,7 +93,7 @@ const harness = vi.hoisted(() => ({
   dock: null as null | {
     readonly covered: boolean;
     readonly current: string | null;
-    readonly onSelect: (destination: "Tasks" | "Tabs") => void;
+    readonly onSelect: (destination: "Home" | "Tabs") => void;
     readonly placement: string | null;
   },
   openDrawer: vi.fn(),
@@ -108,7 +108,7 @@ vi.mock("../shell/tab-dock.js", () => ({
     children?: ReactNode;
     covered: boolean;
     current: string | null;
-    onSelect: (destination: "Tasks" | "Tabs") => void;
+    onSelect: (destination: "Home" | "Tabs") => void;
     placement: string | null;
   }) => {
     harness.dock = {
@@ -153,14 +153,6 @@ vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
   useSharedValue: (value: unknown) => ({ value }),
 }));
-// The backdrop is drawn and measured in its own right; here, where the shell puts it and what it is given.
-vi.mock("./backdrop.js", () => ({
-  SidebarBackdrop: (props: { progress: unknown; visible: boolean }) => {
-    harness.backdrops.push(props);
-    return <div data-backdrop />;
-  },
-  useSidebarStageStyle: () => ({}),
-}));
 vi.mock("../ui/motion.js", () => ({ appear: {}, exit: {}, move: undefined }));
 vi.mock("react-native-reserved-regions", () => ({
   ReservedRegionsProvider: (props: {
@@ -199,46 +191,37 @@ function flatten(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));
   return typeof style === "object" && style !== null ? (style as Record<string, unknown>) : {};
 }
-vi.mock("react-native-gesture-handler/ReanimatedDrawerLayout", async () => {
-  const React = await vi.importActual<typeof import("react")>("react");
-  return {
-    default: React.forwardRef(function Drawer(
-      props: {
-        children?: ReactNode | ((progress: unknown) => ReactNode);
-        drawerLockMode: string;
-        drawerPosition: string;
-        drawerType: string;
-        drawerWidth: number;
-        onDrawerStateChanged: (state: string, willShow: boolean) => void;
-        overlayColor: string;
-        renderNavigationView: (progress: unknown) => ReactNode;
-      },
-      ref,
-    ) {
-      React.useImperativeHandle(ref, () => ({
-        closeDrawer: harness.closeDrawer,
-        openDrawer: harness.openDrawer,
-      }));
-      harness.drawer.lock = props.drawerLockMode;
-      harness.drawer.overlayColor = props.overlayColor;
-      harness.drawer.position = props.drawerPosition;
-      harness.drawer.type = props.drawerType;
-      harness.drawer.width = props.drawerWidth;
-      harness.drawer.onState = props.onDrawerStateChanged;
-      return (
-        <div>
-          <aside>{props.renderNavigationView(harness.progress)}</aside>
-          {typeof props.children === "function" ? props.children(harness.progress) : props.children}
-        </div>
-      );
-    }),
-    DrawerKeyboardDismissMode: { ON_DRAG: "on-drag" },
-    DrawerLockMode: { LOCKED_CLOSED: "locked-closed", UNLOCKED: "unlocked" },
-    DrawerPosition: { LEFT: "left", RIGHT: "right" },
-    DrawerState: { IDLE: "idle", SETTLING: "settling" },
-    DrawerType: { FRONT: "front", SLIDE: "slide" },
-  };
-});
+// The drawer's gesture and spring run on the UI thread and are its own; here, what the shell hands
+// it, and its open and close as the shell asks for them.
+vi.mock("./sidebar-drawer.js", () => ({
+  SidebarDrawer: (props: {
+    children: (progress: unknown) => ReactNode;
+    onStateChanged: (state: string, willShow: boolean) => void;
+    recede: boolean;
+    ref?: { current: unknown } | ((value: unknown) => void);
+    renderPanel: (progress: unknown) => ReactNode;
+    side: string;
+    swipeOpen: boolean;
+    width: number;
+  }) => {
+    const methods = { close: harness.closeDrawer, open: harness.openDrawer };
+    if (typeof props.ref === "function") props.ref(methods);
+    else if (props.ref) props.ref.current = methods;
+    harness.drawer.recede = props.recede;
+    harness.drawer.side = props.side;
+    harness.drawer.swipeOpen = props.swipeOpen;
+    harness.drawer.width = props.width;
+    harness.drawer.onState = props.onStateChanged;
+    const panel = props.renderPanel(harness.progress);
+    harness.drawer.panel = panel;
+    return (
+      <div>
+        <aside>{panel}</aside>
+        {props.children(harness.progress)}
+      </div>
+    );
+  },
+}));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useHostUserId: () => "user-a",
   useMobileClient: () => ({ drafts: harness.drafts }),
@@ -284,7 +267,6 @@ afterEach(() => {
   harness.regions = [];
   harness.fontScale = 1;
   harness.panels = [];
-  harness.backdrops = [];
   harness.dismiss.mockReset();
   harness.sendAccessibilityEvent.mockReset();
   harness.dispatch.mockReset();
@@ -381,31 +363,31 @@ function stackStyle(container: HTMLElement): Record<string, unknown> {
 }
 
 describe("the sidebar as the window changes shape", () => {
-  it("lets the edge swipe open the drawer on Tasks and Tabs and leaves a drill-in's to its Back", async () => {
+  it("lets a swipe open the drawer on Home and Tabs and leaves a drill-in's to its Back", async () => {
     const tabs = { key: "tabs", name: "Tabs", params: { deploymentId: "deployment-a" } };
     const { render } = await mount([home]);
-    expect(harness.drawer.lock).toBe("unlocked");
+    expect(harness.drawer.swipeOpen).toBe(true);
     await render([home, tabs]);
-    expect(harness.drawer.lock).toBe("unlocked");
-    // A task opened over Tasks keeps the native swipe back, and is marked open.
+    expect(harness.drawer.swipeOpen).toBe(true);
+    // A task opened over Home keeps the native swipe back, and is marked open.
     await render([home, threadA]);
-    expect(harness.drawer.lock).toBe("locked-closed");
+    expect(harness.drawer.swipeOpen).toBe(false);
     expect(lastPanel().selectedThreadId).toBe("thread-a");
     // A subagent drilled into over it leaves its task marked.
     await render([home, threadA, { key: "subagent", name: "Subagent" }]);
-    expect(harness.drawer.lock).toBe("locked-closed");
+    expect(harness.drawer.swipeOpen).toBe(false);
     expect(lastPanel().selectedThreadId).toBe("thread-a");
     // A sheet over a root leaves it in charge.
     await render([home, tabs, { key: "sheet", name: "OpenApp" }]);
-    expect(harness.drawer.lock).toBe("unlocked");
+    expect(harness.drawer.swipeOpen).toBe(true);
     // Phone setup over Home is a step to finish, not somewhere to be.
     await render([home, { key: "setup", name: "SetUpPhone" }]);
-    expect(harness.drawer.lock).toBe("locked-closed");
+    expect(harness.drawer.swipeOpen).toBe(false);
     // A tab opened from Tabs is drilled into: its own swipe goes back to the grid.
     await render([home, tabs, { key: "tab", name: "WorkspaceBrowser", params: tabBRoute }]);
-    expect(harness.drawer.lock).toBe("locked-closed");
+    expect(harness.drawer.swipeOpen).toBe(false);
     await render([home]);
-    expect(harness.drawer.lock).toBe("unlocked");
+    expect(harness.drawer.swipeOpen).toBe(true);
     expect(mounts).toEqual({ count: 1, unmounts: 0 });
   });
 
@@ -431,10 +413,10 @@ describe("the sidebar as the window changes shape", () => {
 
   it("opens the drawer from the leading edge, which is the right in a right-to-left language", async () => {
     await mount([home, threadA]);
-    expect(harness.drawer.position).toBe("left");
+    expect(harness.drawer.side).toBe("left");
     harness.i18n.isRTL = true;
     await mount([home, threadA]);
-    expect(harness.drawer.position).toBe("right");
+    expect(harness.drawer.side).toBe("right");
   });
 
   it("opens a row's place over the same mounted Home, from wherever the reader is", async () => {
@@ -469,7 +451,7 @@ describe("the sidebar as the window changes shape", () => {
     });
   });
 
-  it("marks Tasks on Tasks, Tabs on Tabs and the tabs over it, and the Home's row on its page", async () => {
+  it("marks nothing on Home, Tabs on Tabs and the tabs over it, and the Home's row on its page", async () => {
     const tabs = { key: "tabs", name: "Tabs", params: { deploymentId: "deployment-a" } };
     const { render } = await mount([home, threadA]);
     // A task is marked by its own row.
@@ -498,8 +480,9 @@ describe("the sidebar as the window changes shape", () => {
       { key: "apps", name: "Apps", params: { deploymentId: "deployment-a" } },
     ]);
     expect(lastPanel().destination).toBe("Deployment");
+    // Home is a new task: New task is the way there, and no row is marked.
     await render([home]);
-    expect(lastPanel()).toMatchObject({ destination: "Tasks", selectedThreadId: null });
+    expect(lastPanel()).toMatchObject({ destination: null, selectedThreadId: null });
   });
 
   it("draws the tab dock once over the stack's pane, marking the root in front and nothing else", async () => {
@@ -508,7 +491,7 @@ describe("the sidebar as the window changes shape", () => {
     const pane = container.querySelector('[data-testid="stack-column"]')!;
     expect(pane.querySelectorAll("[data-dock]")).toHaveLength(1);
     expect(pane.querySelector("[data-dock] main")).not.toBeNull();
-    expect(harness.dock).toMatchObject({ covered: false, current: "Tasks", placement: "bar" });
+    expect(harness.dock).toMatchObject({ covered: false, current: "Home", placement: "bar" });
     await render([home, tabs]);
     expect(harness.dock).toMatchObject({ covered: false, current: "Tabs" });
     // A sheet or modal over a root sends the dock away, the root kept marked beneath it, and
@@ -525,13 +508,13 @@ describe("the sidebar as the window changes shape", () => {
       "QuietlyMoved",
     ]) {
       await render([home, { key: name, name }]);
-      expect(harness.dock, name).toMatchObject({ covered: true, current: "Tasks" });
+      expect(harness.dock, name).toMatchObject({ covered: true, current: "Home" });
     }
     // A card pushed inside a sheet is still part of what is presented over the root.
     await render([home, { key: "sheet", name: "OpenApp" }, { key: "inner", name: "Apps" }]);
     expect(harness.dock?.covered).toBe(true);
     await render([home]);
-    expect(harness.dock).toMatchObject({ covered: false, current: "Tasks" });
+    expect(harness.dock).toMatchObject({ covered: false, current: "Home" });
     // A task, a tab and anything else drilled into have the whole screen.
     await render([home, threadA]);
     expect(harness.dock?.current).toBeNull();
@@ -569,7 +552,7 @@ describe("the sidebar as the window changes shape", () => {
       },
     });
     await render([home, tabs]);
-    act(() => harness.dock?.onSelect("Tasks"));
+    act(() => harness.dock?.onSelect("Home"));
     expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP_TO_TOP" });
     expect(mounts).toEqual({ count: 1, unmounts: 0 });
   });
@@ -629,7 +612,7 @@ describe("the sidebar as the window changes shape", () => {
     });
     // Docking is not opening: nothing takes screen-reader focus as it appears.
     expect(harness.sendAccessibilityEvent).not.toHaveBeenCalled();
-    expect(harness.drawer.lock).toBe("locked-closed");
+    expect(harness.drawer.swipeOpen).toBe(false);
   });
 
   it("puts a task chosen from the docked sidebar over the same mounted Home, never behind another task", async () => {
@@ -769,27 +752,36 @@ describe("the sidebar as the window changes shape", () => {
 });
 
 describe("the drawer over the screen", () => {
-  it("comes in over the whole window, its scrim clear and its backdrop following it", async () => {
+  it("comes in over the whole window, the screen sinking back under it, and counts any movement as covering it", async () => {
     const { container } = await mount([home]);
-    expect(harness.drawer).toMatchObject({
-      overlayColor: "transparent",
-      type: "front",
-      width: 390,
-    });
+    expect(harness.drawer).toMatchObject({ recede: true, width: 390 });
     const drawer = harness.panels.find((panel) => !panel.docked)!;
-    expect(drawer).toMatchObject({ rail: false, width: 390 });
-    // The drawer and the backdrop over the screen move on the one progress the drawer reports.
+    expect(drawer).toMatchObject({ rail: false, visible: false, width: 390 });
+    // The list arrives on the one progress the drawer reports, with the screen under it.
     expect(drawer.progress).toBe(harness.progress);
-    expect(harness.backdrops.at(-1)?.progress).toBe(harness.progress);
-    // Over the stack's pane and its dock, outside the pane itself.
-    const backdrop = container.querySelector("[data-backdrop]")!;
+    // The stack's pane, its dock with it, is the screen the drawer covers; the sidebar is apart.
     const pane = container.querySelector('[data-testid="stack-column"]')!;
-    expect(pane.contains(backdrop)).toBe(false);
-    expect(backdrop.compareDocumentPosition(pane) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
-    // It is there while the drawer is.
-    expect(harness.backdrops.at(-1)?.visible).toBe(false);
-    act(() => harness.drawer.onState?.("settling", true));
-    expect(harness.backdrops.at(-1)?.visible).toBe(true);
+    expect(container.querySelector("aside")!.contains(pane)).toBe(false);
+    expect(main(container).dataset["covered"]).toBe("false");
+    // A drag has not decided where it rests: the screen counts as covered from the first point.
+    act(() => harness.drawer.onState?.("dragging", false));
+    expect(main(container).dataset["covered"]).toBe("true");
+    expect(harness.dismiss).toHaveBeenCalled();
+    act(() => harness.drawer.onState?.("settling", false));
+    expect(main(container).dataset["covered"]).toBe("true");
+    act(() => harness.drawer.onState?.("idle", false));
+    expect(main(container).dataset["covered"]).toBe("false");
+    act(() => harness.drawer.onState?.("idle", true));
+    expect(main(container).dataset["covered"]).toBe("true");
+    expect(harness.panels.at(-1)?.visible).toBe(true);
+  });
+
+  it("spans the whole of a wide window that does not dock it", async () => {
+    harness.bounds = { height: 900, width: 700 };
+    harness.fontScale = 3;
+    await mount([home]);
+    expect(lastPanel().docked).toBe(false);
+    expect(harness.drawer.width).toBe(700);
   });
 
   it("stops at a fold nearer than the far side rather than lying across it", async () => {
@@ -809,19 +801,20 @@ describe("the drawer over the screen", () => {
     expect(harness.closeDrawer).toHaveBeenCalledOnce();
   });
 
-  it("tells the drawer beside iPhone Duo's vertical bar to stand its controls in that bar's column", async () => {
+  it("comes in over the whole window beside iPhone Duo's vertical bar, its controls in that bar's column", async () => {
     harness.verticalBar = true;
     await mount([home]);
     expect(harness.panels.find((panel) => !panel.docked)?.rail).toBe(true);
-    expect(harness.drawer.width).toBe(390);
+    // UIKit pins that bar and the screen's bar items to the window: the screen stays under it.
+    expect(harness.drawer).toMatchObject({ recede: false, width: 390 });
   });
 
-  it("draws no backdrop beside a docked column, which covers nothing", async () => {
+  it("hands the drawer nothing to fill beside a docked column, and no swipe to open it", async () => {
     harness.bounds = { height: 1133, width: 744 };
-    const { container } = await mount([home]);
+    await mount([home]);
     expect(lastPanel()).toMatchObject({ docked: true });
-    expect(lastPanel().progress).toBeUndefined();
-    expect(container.querySelector("[data-backdrop]")).toBeNull();
+    expect(harness.drawer.panel).toBeNull();
+    expect(harness.drawer.swipeOpen).toBe(false);
   });
 });
 

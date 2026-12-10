@@ -36,11 +36,11 @@ import {
 import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
 
 /**
- * The tab dock: Tasks and Tabs, the Home's two places, as one small glass capsule that switches
+ * The tab dock: Home (a new task) and Tabs, the Home's two places, as one small glass capsule that switches
  * between them.
  *
  * It costs no row of its own. On a phone it stands at the trailing end of the root's own bottom
- * field — the composer on Tasks, Search tabs on Tabs — at that field's height and baseline, and
+ * field — the composer on Home, Search tabs on Tabs — at that field's height and baseline, and
  * the field keeps room for it (`useTabDockReserve`). Beside iPhone Duo's vertical bar it stands
  * upright in that bar's column instead, its foot level with the field's, and the field keeps no
  * room. Where the sidebar is docked as a column its rows are the way between the two and there
@@ -59,8 +59,9 @@ import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
  * take its taps; the field, though, rests under the sheet unchanged, and the dock fades back into
  * the room it kept when the sheet closes rather than the field shrinking to make room again.
  *
- * A place's dot says what is happening in the other place only: something asking on Tasks while
- * Tabs is in front, an agent at work in Tabs while Tasks is. The place in front already shows it.
+ * A place's dot says what is happening in the other place only: a task asking something while
+ * Tabs is in front, an agent at work in Tabs while Home is. Home's own Menu opens the sidebar,
+ * where the task that asks says so in its row.
  */
 
 export type { TabDockDestination, TabDockPlacement } from "./tab-dock-room.js";
@@ -179,7 +180,7 @@ function TabDock(props: {
     : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
   // The last root shown keeps its mark while the dock is away, so it returns where it left.
   // Taken up as the root changes, in the same render, so the new root's mark is never a frame late.
-  const [marked, setMarked] = useState<TabDockDestination>(props.current ?? "Tasks");
+  const [marked, setMarked] = useState<TabDockDestination>(props.current ?? "Home");
   if (props.current !== null && props.current !== marked) setMarked(props.current);
   const presence = room.presence;
   // Away, the dock sinks a little toward the edge it stands at: down in the bar, out to the side
@@ -195,7 +196,7 @@ function TabDock(props: {
     }),
     [away, rail],
   );
-  const index = marked === "Tasks" ? 0 : 1;
+  const index = marked === "Home" ? 0 : 1;
   const offset = useSharedValue(index * item);
   useEffect(() => {
     offset.value = withSpring(index * item, pillSpring);
@@ -236,12 +237,12 @@ function TabDock(props: {
             testID="tab-dock-pill"
           />
           <DockItem
-            current={marked === "Tasks"}
-            icon={marked === "Tasks" ? "house.fill" : "house"}
-            label={tasksLabel(asking)}
-            mark={asking > 0 && marked !== "Tasks" ? color.amber : null}
-            onPress={() => props.onSelect("Tasks")}
-            testID="tab-dock-tasks"
+            current={marked === "Home"}
+            icon={marked === "Home" ? "house.fill" : "house"}
+            label={homeLabel(asking)}
+            mark={asking > 0 && marked !== "Home" ? color.amber : null}
+            onPress={() => props.onSelect("Home")}
+            testID="tab-dock-home"
           />
           {hostClient === null ? (
             <DockItem {...tabs} label="Tabs" mark={null} />
@@ -254,9 +255,9 @@ function TabDock(props: {
   );
 }
 
-/** What a screen reader says for Tasks: its name and, while any task asks something, how many. */
-export function tasksLabel(asking: number): string {
-  return asking === 0 ? "Tasks" : `Tasks, ${attentionPhrase(asking)}`;
+/** What a screen reader says for Home: its name and, while any task asks something, how many. */
+export function homeLabel(asking: number): string {
+  return asking === 0 ? "Home" : `Home, ${attentionPhrase(asking)}`;
 }
 
 interface DockItemProps {

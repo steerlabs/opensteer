@@ -7,7 +7,7 @@ import { layoutPanes, layoutPhones, type LayoutPhone } from "../../test-support/
 import { layout, layoutWindow, type Frames, type Rect } from "../../test-support/yoga-frames.js";
 
 /*
- * The tab dock and Tasks' composer laid out together by React Native's own layout engine, as the
+ * The tab dock and Home's composer laid out together by React Native's own layout engine, as the
  * shell draws the dock over the stack's pane. What can go wrong:
  * - the dock and the composer's bar are two rows, or one row whose heights, feet or gutters
  *   differ by a point, so they read as two things that happen to be near each other;
@@ -233,7 +233,7 @@ afterEach(() => {
 const bottom = (rect: Rect): number => rect.y + rect.height;
 const right = (rect: Rect): number => rect.x + rect.width;
 
-/** Tasks on a phone's pane, with the dock the shell draws over that pane. */
+/** Home on a phone's pane, with the dock the shell draws over that pane. */
 async function tasks(
   phone: LayoutPhone,
   options: { readonly fontScale?: number; readonly placement?: "bar" | "rail" | null } = {},
@@ -254,7 +254,7 @@ async function tasks(
       <View style={{ height: phone.window.height, width: phone.window.width }}>
         <TabDockLayer
           covered={false}
-          current="Tasks"
+          current="Home"
           onSelect={() => undefined}
           placement={placement}
         >
@@ -307,7 +307,7 @@ const phones = [
 /** The reading column a pane wider than it keeps the row to (`deriveLayout`). */
 const readingWidth = 560;
 
-describe("the tab dock beside Tasks' composer", () => {
+describe("the tab dock beside Home's composer", () => {
   for (const phone of [compact, ...others])
     for (const fontScale of [1, 3.571])
       it(`shares one row with the composer's bar on ${phone.name} at text size ${fontScale}`, async () => {
@@ -333,15 +333,15 @@ describe("the tab dock beside Tasks' composer", () => {
         // Its foot is where the composer's always is: clear of the home indicator.
         expect(phone.window.height - bottom(dock)).toBeCloseTo(Math.max(phone.insets.bottom, 8), 1);
         // Each place is a whole finger's target, inside the glass.
-        for (const id of ["tab-dock-tasks", "tab-dock-tabs"]) {
+        for (const id of ["tab-dock-home", "tab-dock-tabs"]) {
           const place = frames.frame(byTestId(container, id));
           expect(place.width).toBeGreaterThanOrEqual(44);
           expect(place.height).toBeGreaterThanOrEqual(44);
           expect(place.x).toBeGreaterThanOrEqual(dock.x - 0.5);
           expect(right(place)).toBeLessThanOrEqual(right(dock) + 0.5);
         }
-        // The two sit side by side, Tasks first.
-        const first = frames.frame(byTestId(container, "tab-dock-tasks"));
+        // The two sit side by side, Home first.
+        const first = frames.frame(byTestId(container, "tab-dock-home"));
         const second = frames.frame(byTestId(container, "tab-dock-tabs"));
         expect(second.x).toBeCloseTo(right(first), 1);
         expect(second.y).toBeCloseTo(first.y, 1);
@@ -357,7 +357,7 @@ describe("the tab dock beside Tasks' composer", () => {
       // Upright: a field's width across, its two places one over the other.
       expect(Math.abs(dock.width - 48)).toBeLessThanOrEqual(1);
       expect(Math.abs(dock.height - 92)).toBeLessThanOrEqual(1);
-      const first = frames.frame(byTestId(container, "tab-dock-tasks"));
+      const first = frames.frame(byTestId(container, "tab-dock-home"));
       const second = frames.frame(byTestId(container, "tab-dock-tabs"));
       expect(second.y).toBeCloseTo(bottom(first), 1);
       expect(second.x).toBeCloseTo(first.x, 1);
@@ -395,7 +395,7 @@ function field(container: Element): HTMLTextAreaElement {
 /** Where the bar's trailing edge stands with the whole row its own: the screen's gutter. */
 const wholeRowEdge = (phone: LayoutPhone): number => phone.window.width - phone.insets.right - 8;
 
-describe("Tasks' bottom row as the field is used", () => {
+describe("Home's bottom row as the field is used", () => {
   for (const phone of [compact, duo])
     for (const keyboard of [false, true])
       it(`gives the open bar the whole row the moment the field is focused, ${keyboard ? "with" : "with no"} on-screen keyboard, on ${phone.name}`, async () => {

@@ -13,7 +13,7 @@ import {
 } from "@opensteer/client/react";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
-import { notSent, notSentIssue, refreshNow } from "../ui/connection-live.js";
+import { notSent, notSentIssue } from "../ui/connection-live.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import {
   emptyExecutionPreferences,
@@ -49,7 +49,6 @@ import * as Haptics from "expo-haptics";
 import {
   ActivityIndicator,
   Pressable,
-  RefreshControl,
   StyleSheet,
   View,
   type ScrollViewInstance,
@@ -87,13 +86,6 @@ import { bubbleSettleMs, exit } from "../ui/motion.js";
 import { AppText, Notice } from "../ui/primitives.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { HomeContextLine } from "../home/home-context-line.js";
-import {
-  hasOpenTasks,
-  OpenTasks,
-  TaskLinks,
-  useDoneCount,
-  useOpenTaskList,
-} from "../home/open-tasks.js";
 import { delay } from "@opensteer/shared/delay";
 
 const homeQuestion = "What do you want to get done?";
@@ -102,22 +94,17 @@ const selectUserId = (snapshot: { readonly user: { readonly id: UserId } | null 
   snapshot.user?.id ?? null;
 
 /**
- * Drawn as Tasks, a root of the Home: the open tasks stand above the composer in place of the
- * invitation while there are any, Done and Scheduled are links at their end, and the composer
- * shares its row with the tab dock.
+ * Drawn as Home, a root of the Home's stack: the composer shares its row with the tab dock. The
+ * tasks themselves are in the sidebar, so Home is only ever a new task.
  */
-export interface TasksRoot {
-  readonly onOpenDone: () => void;
-  readonly onOpenScheduled: () => void;
-  /** A task, at the question it asks when it asks one. */
-  readonly onOpenTask: (threadId: string, requestId?: string) => void;
+export interface HomeRoot {
   /** What scrolls above the composer, for going back to its start. */
   readonly scrollRef: Ref<ScrollViewInstance>;
 }
 
 /**
  * A new task, before it exists: made by its first message, so looking and
- * leaving leaves nothing behind. Drawn as Tasks, or beside a page on a wider
+ * leaving leaves nothing behind. Drawn as Home, or beside a page on a wider
  * window; both are views of the one Home draft. It mounts only once the
  * signed-in person is known, keyed by them, because its draft is theirs.
  */
@@ -143,8 +130,8 @@ export function NewTaskPane(props: {
   readonly voice?: boolean;
   /** Whose saved view is on screen, until the Host has said who is signed in. */
   readonly savedUserId?: UserId | null;
-  /** Drawn as Tasks rather than beside a page. */
-  readonly tasks?: TasksRoot | undefined;
+  /** Drawn as Home rather than beside a page. */
+  readonly root?: HomeRoot | undefined;
 }): ReactNode {
   const userId = useHostSelector(props.hostClient, selectUserId) ?? props.savedUserId ?? null;
   if (userId === null) {
@@ -168,7 +155,7 @@ function NewTask(props: {
   readonly topInset?: number | undefined;
   readonly userId: UserId;
   readonly voice?: boolean;
-  readonly tasks?: TasksRoot | undefined;
+  readonly root?: HomeRoot | undefined;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();
   const client = useMobileClient();
@@ -176,11 +163,7 @@ function NewTask(props: {
   const snapshot = useHostSelector(props.hostClient, selectNewTaskHost, sameNewTaskHost);
   const { deploymentId, hostClient, onClearFolder, onStarted, userId } = props;
   const suggestions = useHomeSuggestions(hostClient);
-  const tasksRoot = props.tasks ?? null;
-  const openList = useOpenTaskList(tasksRoot === null ? null : hostClient);
-  const doneCount = useDoneCount(tasksRoot === null ? null : hostClient, openList);
-  const listed = tasksRoot !== null && hasOpenTasks(openList);
-  const [refreshing, setRefreshing] = useState(false);
+  const root = props.root ?? null;
   const draftId = homeDraftId;
   const draftKey = newTaskDraftKey(draftId);
   useDraftVersion(drafts, deploymentId, userId, draftKey);
@@ -844,21 +827,8 @@ function NewTask(props: {
           />
         ) : null
       }
-      list={listed}
-      refreshControl={
-        listed ? (
-          <RefreshControl
-            onRefresh={() => {
-              setRefreshing(true);
-              void refreshNow(hostClient).finally(() => setRefreshing(false));
-            }}
-            refreshing={refreshing}
-            tintColor={color.muted}
-          />
-        ) : undefined
-      }
-      scrollRef={tasksRoot?.scrollRef}
-      tabDock={tasksRoot !== null}
+      scrollRef={root?.scrollRef}
+      tabDock={root !== null}
       places={places}
       placeholder="Ask Opensteer to…"
       usageScope={{ deploymentId, userId }}
@@ -872,8 +842,7 @@ function NewTask(props: {
       sending={sending}
       staged={staged}
       started={sent !== null}
-      // The open tasks are what to look at first; ways to begin are for an empty Tasks.
-      starters={listed ? undefined : suggestions.starters}
+      starters={suggestions.starters}
       // While what was sent is being written down, the draft still holds it.
       text={starting === null ? text : ""}
       topInset={props.topInset}
@@ -901,32 +870,10 @@ function NewTask(props: {
             />
           ) : null}
         </View>
-      ) : listed && openList !== null && tasksRoot !== null ? (
-        <Animated.View exiting={exit}>
-          <OpenTasks
-            deploymentId={deploymentId}
-            doneCount={doneCount}
-            hostClient={hostClient}
-            list={openList}
-            notices={notices}
-            onOpenDone={tasksRoot.onOpenDone}
-            onOpenScheduled={tasksRoot.onOpenScheduled}
-            onOpenTask={tasksRoot.onOpenTask}
-            title={homeQuestion}
-            userId={userId}
-          />
-        </Animated.View>
       ) : (
         <Animated.View exiting={exit} style={styles.invitation}>
           <FirstMessageInvitation context={contextLine} title={homeQuestion} />
           {notices}
-          {tasksRoot === null ? null : (
-            <TaskLinks
-              doneCount={doneCount}
-              onOpenDone={tasksRoot.onOpenDone}
-              onOpenScheduled={tasksRoot.onOpenScheduled}
-            />
-          )}
         </Animated.View>
       )}
     </FirstMessageComposer>
@@ -949,7 +896,7 @@ export function HeldNewTaskPane(props: {
   readonly voice?: boolean;
   /** What scrolls above the composer, for going back to its start. */
   readonly scrollRef?: Ref<ScrollViewInstance> | undefined;
-  /** Drawn as Tasks: the composer shares its row with the tab dock. */
+  /** Drawn as Home: the composer shares its row with the tab dock. */
   readonly tabDock?: boolean;
 }): ReactNode {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList>>();

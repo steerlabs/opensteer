@@ -7186,52 +7186,50 @@ describe("the Run's page above the conversation", () => {
     expect(host.client.retainBrowserWatch).toHaveBeenCalledTimes(2);
   });
 
-  it("names the conversation's other places in a strip under the bar, and starts the transcript below it", async () => {
+  it("starts the transcript under the bar whatever tabs the conversation holds, and only the Run's page takes room above it", async () => {
     const runId = createId("run");
     const held = [{ taskId: conversationId }];
+    const tabs = (usedBy: typeof held) =>
+      tabStoreFixture([
+        tabFixture({ tabId: pageTab, url: "https://example.com/", usedBy }),
+        tabFixture({ tabId: nextTab, usedBy }),
+      ]);
     const initial = {
       ...snapshotFor({
         entries: [ran(runId)],
         run: { id: runId, status: "running" },
         threadId: conversationId,
       }),
-      tabs: tabStoreFixture([
-        tabFixture({ tabId: pageTab, url: "https://example.com/", usedBy: held }),
-        tabFixture({ tabId: nextTab, usedBy: held }),
-      ]),
+      tabs: tabs([]),
     };
     const host = fakeHost(initial);
-    const { container } = await mount(host, conversationId, { header: true });
+    const { container } = await mount(host, conversationId);
     await layOut();
-    const named = () =>
-      [...container.querySelectorAll('[data-testid="surface-strip"] button')].map((chip) =>
-        chip.getAttribute("aria-label"),
-      );
-    // No Run page: every place the conversation holds.
-    expect(named()).toEqual([pageTab, nextTab]);
     const top = () => flatten(harness.list?.contentContainerStyle)["paddingTop"] as number;
-    const before = top();
-    act(() =>
-      harness.layouts.get("surface-strip")?.({
-        nativeEvent: { layout: { height: 44, width: 390 } },
-      }),
-    );
-    expect(top()).toBe(before + 44);
-    // While the Run's page is open above the pane, the strip hides so nothing stacks under it.
+    const controls = () =>
+      [...container.querySelectorAll("button")].map(
+        (button) => button.getAttribute("aria-label") ?? button.textContent,
+      );
+    const rest = top();
+    const drawn = controls();
+    // Holding tabs, with no Run page to show, draws nothing and takes no room: the Run
+    // says where it is, and the replies name the pages it used.
+    host.move({ ...initial, tabs: tabs(held) });
+    expect(controls()).toEqual(drawn);
+    expect(top()).toBe(rest);
+    // The Run's page opens above the conversation and the transcript starts under it.
     await act(async () => host.runPlaces.accept(entered(runId, conversationId)));
     host.paint();
     expect(card(container)).not.toBeNull();
-    expect(named()).toEqual([]);
-    // Folding the Run's page into the bar brings the strip back with the other place.
+    // The bar is zero tall here, so the page reaches 240 below it.
+    act(() =>
+      harness.layouts.get("run-page")?.({ nativeEvent: { layout: { height: 240, width: 390 } } }),
+    );
+    expect(top()).toBe(rest + 240);
+    // Folded, it gives the room back; the held tabs take none of it.
     await press(container, "Fold page");
     expect(card(container)).toBeNull();
-    expect(named()).toEqual([nextTab]);
-    await press(container, nextTab);
-    expect(harness.dispatch).toHaveBeenLastCalledWith({
-      type: "PUSH",
-      name: "WorkspaceBrowser",
-      params: { deploymentId, threadId: conversationId, tabId: nextTab },
-    });
+    expect(top()).toBe(rest);
   });
 
   it("shows its tab in the browser page beside the conversation, in place", async () => {
