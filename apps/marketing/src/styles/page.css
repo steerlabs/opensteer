@@ -1,6 +1,18 @@
-/* Download, support, legal and not-found pages: one reading column under the shared nav. */
+/* Download, support, legal and not-found pages: one matte pane, one reading column, under the
+   shared nav. The same pane the home page is built from. */
 .page {
+  margin: 8px;
+  border-radius: 16px;
+  background:
+    radial-gradient(70% 50% at 50% 0%, rgb(230 190 176 / 5%), rgb(230 190 176 / 0%) 70%),
+    var(--pane);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
   padding-block: clamp(48px, 9vh, 96px) clamp(72px, 12vh, 128px);
+}
+.plate {
+  background: var(--sheen), var(--fill-plate);
+  border: 1px solid var(--rim-plate);
+  box-shadow: var(--edge-plate);
 }
 .page h1 {
   margin: 0;
@@ -143,7 +155,6 @@
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 .doc__toc ol {
   display: grid;
@@ -204,18 +215,9 @@
   margin-inline: auto;
 }
 .moment__icon {
-  display: grid;
-  place-items: center;
-  width: 96px;
-  height: 96px;
+  width: 64px;
+  height: auto;
   margin-bottom: 28px;
-  border-radius: 22px;
-  background: #0a0a0a;
-  border: 1px solid var(--line-strong);
-}
-.moment__icon .orb {
-  width: 62%;
-  height: 62%;
 }
 .moment__ctas {
   display: flex;

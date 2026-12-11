@@ -1,0 +1,233 @@
+/* Every film: a fixed size canvas the camera pans and zooms across, and the hero's pause control. */
+
+.film-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity 600ms var(--ease-out);
+}
+.film-view.is-rewinding {
+  opacity: 0;
+}
+.film {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transition-property: transform;
+  transition-timing-function: cubic-bezier(0.65, 0, 0.2, 1);
+  will-change: transform;
+  contain: layout style;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.film.is-snap,
+.film.is-snap *,
+.film.is-snap *::before,
+.film.is-snap *::after {
+  transition: none !important;
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+}
+
+/* ---------- Cursors: the person's macOS arrow and the agents' named pointers ---------- */
+.fc {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 260ms var(--ease-out);
+}
+.fc.is-on {
+  opacity: 1;
+}
+.fc svg {
+  display: block;
+  width: 20px;
+  height: 24px;
+  margin: -2px 0 0 -3px;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 45%));
+  transform-origin: 3px 2px;
+  transition: scale 70ms ease-out;
+}
+/* The press itself: the arrow dips for the moment the button is down. */
+.fc.is-down svg {
+  scale: 0.88;
+}
+.fc--you svg path {
+  fill: #111;
+  stroke: #fff;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+.fc::after {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 40%);
+  opacity: 0;
+  scale: 0.3;
+}
+.fc.is-click::after {
+  animation: fc-click 380ms var(--ease-out);
+}
+@keyframes fc-click {
+  0% {
+    opacity: 0.85;
+    scale: 0.3;
+  }
+  100% {
+    opacity: 0;
+    scale: 1.4;
+  }
+}
+/* A finger on glass: the phone's touches. */
+.fc--touch svg {
+  display: none;
+}
+.fc--touch::before {
+  content: "";
+  position: absolute;
+  left: -17px;
+  top: -17px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 26%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 45%),
+    0 4px 14px rgb(0 0 0 / 30%);
+  backdrop-filter: blur(2px);
+  transition:
+    scale 120ms ease-out,
+    opacity 120ms ease-out;
+}
+/* Like iOS's own "show touches": the finger appears where it lands and lifts away. */
+.fc--touch.is-on:not(.is-down)::before {
+  opacity: 0;
+  scale: 1.25;
+}
+.fc--touch.is-down::before {
+  opacity: 1;
+  scale: 0.92;
+}
+.fc--touch::after {
+  display: none;
+}
+
+/* ---------- The pause control ---------- */
+/* One quiet control: pause. It surfaces when the pointer is over the film or it has focus. */
+.film-toggle {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 50%;
+  background: rgb(20 16 14 / 55%);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: opacity 260ms var(--ease-out);
+}
+.hero__film:hover .film-toggle,
+.film-toggle:focus-visible,
+.film-toggle.is-paused {
+  opacity: 1;
+}
+@media (hover: none) {
+  .film-toggle {
+    opacity: 0.7;
+  }
+}
+.film-toggle svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+.film-toggle .i-play,
+.film-toggle.is-paused .i-pause {
+  display: none;
+}
+.film-toggle.is-paused .i-play {
+  display: block;
+}
+
+/* ---------- Beams: a command crossing from one device to another ---------- */
+.beam {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 55;
+  width: 96px;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgb(241 202 190 / 0%) 0%,
+    rgb(241 202 190 / 35%) 55%,
+    #fff6f1 92%,
+    #fff 100%
+  );
+  box-shadow: 0 0 18px 4px rgb(236 176 148 / 38%);
+  offset-rotate: auto;
+  offset-anchor: 94% 50%;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgb(255 226 212 / 90%));
+}
+.beam::after {
+  content: "";
+  position: absolute;
+  right: -5px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, #fff 0 35%, rgb(255 226 212 / 70%) 60%, transparent);
+}
+.beam-hit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 55;
+  width: 64px;
+  height: 64px;
+  margin: -32px 0 0 -32px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgb(255 240 232 / 85%),
+    rgb(236 176 148 / 35%) 45%,
+    transparent
+  );
+  pointer-events: none;
+}
+
+/* ---------- Scenes: smaller films of one surface, in the sections below the hero ---------- */
+.scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+.sc {
+  position: absolute;
+  inset: 0;
+}
+/* A conversation shown at its latest turn, as it sits once a task has been running a while. */
+.sc--latest .dk .tr {
+  margin-bottom: 0;
+}

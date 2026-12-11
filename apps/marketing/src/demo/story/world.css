@@ -1,0 +1,312 @@
+/* The hero's set around the window: glows, devices and the threads of light. */
+
+.wd {
+  position: absolute;
+  inset: 0;
+  color: #f5f4f2;
+  font-family: "Inter Variable", Inter, sans-serif;
+}
+.wd__glow {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(40px);
+}
+.wd__glow--a {
+  left: 800px;
+  top: 500px;
+  width: 1300px;
+  height: 900px;
+  background: radial-gradient(closest-side, rgb(236 176 148 / 22%), transparent);
+}
+.wd__glow--b {
+  left: 1900px;
+  top: 200px;
+  width: 900px;
+  height: 1000px;
+  background: radial-gradient(closest-side, rgb(160 100 74 / 18%), transparent);
+  opacity: 0;
+  transition: opacity 1200ms;
+}
+.wd[data-phone="1"] .wd__glow--b {
+  opacity: 1;
+}
+.wd__win,
+.wd__phone {
+  position: absolute;
+}
+.wd__phone {
+  opacity: 0;
+  translate: 120px 60px;
+  rotate: 4deg;
+  transition:
+    opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
+    translate 1100ms cubic-bezier(0.16, 1, 0.3, 1),
+    rotate 1100ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.wd[data-phone="1"] .wd__phone {
+  opacity: 1;
+  translate: 0 0;
+  rotate: 0deg;
+}
+
+/* ---------- Threads of light between the Mac and what it reaches ---------- */
+.threads {
+  position: absolute;
+  inset: 0;
+  width: 2800px;
+  height: 1500px;
+  overflow: visible;
+  pointer-events: none;
+}
+.th path {
+  fill: none;
+  stroke-linecap: round;
+}
+.th__glow {
+  stroke: rgb(236 176 148 / 35%);
+  stroke-width: 10;
+  filter: blur(8px);
+  opacity: 0;
+  transition: opacity 800ms;
+}
+.th__line {
+  stroke: rgb(241 202 190 / 70%);
+  stroke-width: 2;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset 1100ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+.th__pulse {
+  stroke: #fff4ee;
+  stroke-width: 3;
+  stroke-dasharray: 0.08 0.92;
+  stroke-dashoffset: 0.08;
+  opacity: 0;
+  filter: drop-shadow(0 0 6px #f1cabe);
+}
+.th.is-on .th__glow {
+  opacity: 1;
+}
+.th.is-on .th__line {
+  stroke-dashoffset: 0;
+}
+.th.is-on .th__pulse {
+  opacity: 1;
+  animation: th-pulse 2.4s cubic-bezier(0.45, 0, 0.55, 1) 900ms infinite;
+}
+@keyframes th-pulse {
+  from {
+    stroke-dashoffset: 0.08;
+  }
+  to {
+    stroke-dashoffset: -0.92;
+  }
+}
+
+/* ---------- Devices the person pools ---------- */
+.wd__devices {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+/* A machine materialises where the light from its row in Settings → Devices lands. */
+.dv {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: scale(0.8);
+  transform-origin: 50% 0;
+  opacity: 0;
+  scale: 0.5;
+  filter: blur(10px);
+  transition:
+    opacity 600ms cubic-bezier(0.22, 1, 0.36, 1),
+    scale 900ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wd[data-pool="1"] .dv {
+  opacity: 1;
+  scale: 1;
+  filter: none;
+}
+.wd[data-pool="1"] .dv--mini {
+  transition-delay: 90ms;
+}
+.wd[data-pool="1"] .dv--studio {
+  transition-delay: 180ms;
+}
+.wd[data-pool="1"] .dv--pixel {
+  transition-delay: 270ms;
+}
+.dv--mbp {
+  left: 740px;
+  top: 1140px;
+}
+.dv--mini {
+  left: 1230px;
+  top: 1278px;
+}
+.dv--studio {
+  left: 1625px;
+  top: 1246px;
+}
+.dv--pixel {
+  left: 1958px;
+  top: 1150px;
+}
+.dv__tag {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-top: 16px;
+  white-space: nowrap;
+}
+.dv__tag b {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.dv__tag small {
+  color: #8e8a86;
+  font-size: 13px;
+}
+.dv__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 6px;
+  padding: 4px 10px 4px 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 6%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%);
+  color: #cecbc7;
+  font-size: 16px;
+  opacity: 0;
+  scale: 0.9;
+  transition:
+    opacity 400ms,
+    scale 500ms cubic-bezier(0.34, 1.3, 0.5, 1);
+}
+.dv.is-busy .dv__status {
+  opacity: 1;
+  scale: 1;
+}
+.dv .tm--xs .ic {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3;
+  fill: none;
+  stroke: currentColor;
+}
+.dv .tm--agent .ic {
+  fill: currentColor;
+  stroke: none;
+}
+.dv__lid {
+  width: 330px;
+  height: 212px;
+  padding: 9px 9px 12px;
+  border-radius: 14px 14px 4px 4px;
+  background: #0d0d0d;
+  box-shadow:
+    inset 0 0 0 1.5px #3b3936,
+    0 30px 60px -20px rgb(0 0 0 / 80%);
+}
+.dv__screen {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 5px;
+  background: linear-gradient(150deg, #2a1f3c, #131826 60%, #0c111b);
+}
+.dv__base {
+  width: 380px;
+  height: 13px;
+  border-radius: 2px 2px 12px 12px;
+  background: linear-gradient(#c9c6c1, #8e8a85);
+  box-shadow: 0 16px 30px -10px rgb(0 0 0 / 80%);
+}
+.dv__box {
+  position: relative;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #d7d4cf 0%, #b4b0aa 55%, #9b978f 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 80%),
+    inset 0 -2px 3px rgb(0 0 0 / 25%),
+    0 26px 40px -14px rgb(0 0 0 / 85%);
+}
+.dv--mini .dv__box {
+  width: 200px;
+  height: 52px;
+  border-radius: 16px;
+}
+.dv--studio .dv__box {
+  width: 150px;
+  height: 92px;
+  border-radius: 18px;
+}
+.dv__led {
+  position: absolute;
+  left: 18px;
+  bottom: 12px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f4f2ee;
+  box-shadow: 0 0 6px #fff;
+  opacity: 0.4;
+  transition: opacity 400ms;
+}
+.dv.is-busy .dv__led {
+  opacity: 1;
+}
+.dv__ports {
+  position: absolute;
+  right: 18px;
+  bottom: 14px;
+  display: flex;
+  gap: 6px;
+}
+.dv__ports i {
+  width: 7px;
+  height: 4px;
+  border-radius: 2px;
+  background: #5a5751;
+}
+.dv__phone {
+  width: 104px;
+  height: 212px;
+  padding: 5px;
+  border-radius: 16px;
+  background: #1c1d20;
+  box-shadow:
+    inset 0 0 0 1.5px #3c3d42,
+    0 26px 40px -14px rgb(0 0 0 / 85%);
+}
+.dv__phoneScreen {
+  height: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #f4f6f8;
+  color: #1d2129;
+}
+.pxl__status {
+  display: flex;
+  justify-content: space-between;
+  padding: 5px 9px;
+  font-size: 7px;
+  font-weight: 600;
+}
+.pxl__indicators {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.pxl__indicators .ic {
+  width: 7px;
+  height: 7px;
+  stroke-width: 2.4;
+}

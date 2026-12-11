@@ -1,0 +1,165 @@
+/* The websites and the Mac app inside the film. They are other people's pixels, so they use their
+   own light materials rather than Opensteer's. */
+
+.site {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #f7f6f3;
+  color: #1d2129;
+  font-family:
+    "Inter Variable",
+    Inter,
+    -apple-system,
+    sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: left;
+}
+.site__scroll {
+  transition: translate 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---------- The working pointer (product spec: 16x18 arrow, label at +11/+15) ----------
+   Its position is the engine's spring (Film glide), written to `translate` each frame, so nothing
+   here transitions it. */
+.acur {
+  --tone: #007eab;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 180ms;
+  pointer-events: none;
+}
+.site.is-aimed > .acur {
+  opacity: 1;
+}
+.site.is-idle > .acur {
+  opacity: 0;
+}
+.acur .acur__ptr {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  width: 16px;
+  height: 18px;
+  overflow: visible;
+  color: var(--tone);
+  fill: currentColor;
+  stroke: #fff;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+  filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 22%));
+  transform-origin: 2px 2px;
+  scale: 0.7;
+  transition: scale 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.site.is-aimed > .acur .acur__ptr {
+  scale: 1;
+}
+.acur__name {
+  position: absolute;
+  left: 11px;
+  top: 15px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 2px;
+  border-radius: 5px;
+  background: var(--tone);
+  color: #fff;
+  font:
+    600 11px/16px "Inter Variable",
+    Inter,
+    sans-serif;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 18%);
+  transition:
+    opacity 220ms,
+    scale 220ms;
+  transform-origin: 0 0;
+}
+.site.is-flip > .acur .acur__name {
+  left: auto;
+  right: 4px;
+  transform-origin: 100% 0;
+}
+.site.is-flip-y > .acur .acur__name {
+  top: auto;
+  bottom: 6px;
+}
+/* At rest for a while, the label folds away, as the product's does. */
+.site.is-quiet > .acur .acur__name {
+  opacity: 0;
+  scale: 0.92;
+}
+.acur__name .ic {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3;
+}
+.acur--sky {
+  --tone: #007eab;
+}
+.acur--green {
+  --tone: #098926;
+}
+.acur--purple {
+  --tone: #8962c5;
+}
+.acur--magenta {
+  --tone: #b74ea5;
+}
+.acur--amber {
+  --tone: #b5651d;
+}
+/* An outside agent's pointer wears its own mark: ChatGPT's, white on near-black. */
+.acur--ink {
+  --tone: #1f1f1f;
+}
+.acur--ink .acur__name .ic {
+  stroke: none;
+  fill: currentColor;
+}
+.acur.is-click::after {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: -10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--tone);
+  animation: acur-click 460ms ease-out forwards;
+}
+@keyframes acur-click {
+  from {
+    opacity: 0.9;
+    scale: 0.4;
+  }
+  to {
+    opacity: 0;
+    scale: 1.5;
+  }
+}
+
+/* ---------- A Mac window's traffic lights ---------- */
+.nm__lights {
+  display: flex;
+  gap: 7px;
+}
+.nm__lights i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+.nm__lights i:nth-child(2) {
+  background: #febc2e;
+}
+.nm__lights i:nth-child(3) {
+  background: #28c840;
+}

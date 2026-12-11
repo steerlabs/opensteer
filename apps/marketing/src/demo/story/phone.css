@@ -1,0 +1,721 @@
+/* Opensteer for iPhone (apps/mobile theme + layout), 393 x 852 points in a titanium frame. */
+
+.ip {
+  --ground: #111113;
+  --float: #222225;
+  --text: #f5f4f2;
+  --soft: #cecbc7;
+  --muted: #8e8a86;
+  --ember: #e6beb0;
+  --ink: #1b120e;
+  --green: #71c6a5;
+  --amber: #dfb36b;
+  --red: #e77e76;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  position: absolute;
+  width: 421px;
+  height: 880px;
+  padding: 14px;
+  border-radius: 68px;
+  background: linear-gradient(145deg, #5d5a56, #2d2b29 40%, #45423f 70%, #252321);
+  box-shadow:
+    inset 0 0 0 1.5px rgb(255 255 255 / 22%),
+    inset 0 0 0 4px #121212,
+    0 60px 120px -30px rgb(0 0 0 / 90%),
+    0 30px 50px -30px rgb(0 0 0 / 70%);
+  font-family: -apple-system, "SF Pro Text", "Inter Variable", Inter, sans-serif;
+  color: var(--text);
+  text-align: left;
+}
+.ip__btn {
+  position: absolute;
+  width: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #2a2826, #57534f);
+}
+.ip__btn--a {
+  left: -3px;
+  top: 150px;
+  height: 30px;
+}
+.ip__btn--b {
+  left: -3px;
+  top: 210px;
+  height: 58px;
+}
+.ip__btn--c {
+  left: -3px;
+  top: 282px;
+  height: 58px;
+}
+.ip__btn--p {
+  right: -3px;
+  top: 236px;
+  height: 92px;
+}
+.ip__glassFace {
+  width: 393px;
+  height: 852px;
+  overflow: hidden;
+  border-radius: 55px;
+  background: #000;
+}
+.ip__screen {
+  position: relative;
+  width: 393px;
+  height: 852px;
+  overflow: hidden;
+  background: var(--ground);
+}
+.ip__island {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  width: 119px;
+  height: 34px;
+  translate: -50% 0;
+  border-radius: 20px;
+  background: #000;
+  z-index: 9;
+}
+.ip__home {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  width: 138px;
+  height: 5px;
+  translate: -50% 0;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 75%);
+  z-index: 9;
+}
+.ip__status {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 54px;
+  padding: 2px 31px 0 48px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.ip__status span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ip__status span .ic {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.5;
+}
+.ip__status span .ip__batt {
+  width: 25px;
+  height: 19px;
+  stroke-width: 1.8;
+}
+.ip__appIcon {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.ip .ic {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- Screens ---------- */
+.ip__stack {
+  position: absolute;
+  inset: 0;
+}
+.ip__scr {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 59px;
+  background: var(--ground);
+  opacity: 0;
+  visibility: hidden;
+  translate: 24px 0;
+  transition:
+    opacity 380ms var(--ease),
+    translate 480ms cubic-bezier(0.5, 0, 0.2, 1),
+    visibility 0s 480ms;
+}
+.ip__scr.is-shown,
+.ip[data-scr="drawer"] [data-scr="home"] {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  transition:
+    opacity 380ms var(--ease),
+    translate 480ms cubic-bezier(0.5, 0, 0.2, 1);
+}
+/* The drawer opens over Home: Home rounds, shrinks and frosts behind it. */
+.ip__drawer {
+  translate: -100% 0;
+  opacity: 1;
+  z-index: 3;
+}
+.ip[data-scr="drawer"] [data-scr="home"] {
+  scale: 0.94;
+  translate: 5% 0;
+  border-radius: 38px;
+  filter: blur(6px) brightness(0.6);
+}
+.ip__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  padding: 0 16px;
+}
+.ip__bar--nav b {
+  overflow: hidden;
+  max-width: 245px;
+  font-size: 17px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ip__glass {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 8%);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 16%),
+    inset 0 1px 0 rgb(255 255 255 / 9%);
+  backdrop-filter: blur(20px);
+  color: var(--text);
+  transition: scale 160ms;
+}
+.ip .is-press {
+  scale: 0.94;
+}
+
+/* Home */
+.ip__ask {
+  margin: auto 24px;
+  max-width: 310px;
+  padding-bottom: 60px;
+  font-size: 34px;
+  font-weight: 680;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+}
+.ip__bottom {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: auto;
+  padding: 0 8px 34px;
+}
+.ip__cmp {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  height: 48px;
+  padding: 2px;
+  border-radius: 24px;
+  background: rgb(45 45 49 / 66%);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 12%),
+    inset 0 1px 0 rgb(255 255 255 / 7%);
+  backdrop-filter: blur(24px);
+}
+.ip__round {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--soft);
+}
+.ip__cmpText {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 17px;
+  white-space: nowrap;
+}
+.ip__hint {
+  color: var(--muted);
+}
+.ip__typed:not(:empty) + .ip__hint {
+  display: none;
+}
+.ip__typed.is-typing::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 20px;
+  margin-left: 1px;
+  vertical-align: -4px;
+  background: var(--ember);
+}
+.ip__trail {
+  display: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.ip__cmp[data-trail="voice"] .ip__trail--voice,
+.ip__cmp[data-trail="send"] .ip__trail--send,
+.ip__cmp[data-trail="stop"] .ip__trail--stop {
+  display: grid;
+}
+.ip__trail--voice {
+  color: var(--soft);
+}
+.ip__trail--send {
+  scale: 0.82;
+  background: var(--ember);
+  color: var(--ink);
+}
+.ip__trail--stop {
+  scale: 0.82;
+  background: var(--red);
+}
+.ip__trail--stop .ic {
+  width: 18px;
+  height: 18px;
+  fill: #2a0f0d;
+  color: #2a0f0d;
+}
+.ip__dock {
+  display: flex;
+  gap: 0;
+  height: 48px;
+  padding: 2px;
+  border-radius: 24px;
+  background: rgb(45 45 49 / 66%);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 12%),
+    inset 0 1px 0 rgb(255 255 255 / 7%);
+}
+.ip__dock span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.ip__dock span.is-on {
+  background: rgb(255 255 255 / 10%);
+  color: var(--text);
+}
+.ip__dock svg {
+  width: 21px;
+  height: 21px;
+}
+.ip__mark {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px #121212;
+}
+
+/* Drawer */
+.ip__drawer {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+.ip__drawer .ip__bar {
+  padding: 0 8px;
+}
+.ip__dest {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 16px;
+  font-size: 23px;
+  font-weight: 500;
+  letter-spacing: -0.2px;
+  line-height: 28px;
+}
+.ip__dest:first-of-type {
+  margin-top: 14px;
+}
+.ip__dest .ic,
+.ip__dest svg {
+  width: 26px;
+  height: 26px;
+  color: var(--soft);
+}
+.ip__dest em {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 15px;
+  font-style: normal;
+}
+.ip__destDot {
+  width: 9px;
+  height: 9px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--green);
+}
+.ip__sec {
+  display: block;
+  margin: 26px 16px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.ip__sec em {
+  margin-left: 6px;
+  font-style: normal;
+  font-weight: 400;
+}
+.ip__rows {
+  display: flex;
+  flex-direction: column;
+}
+.ip__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 12px 8px 16px;
+  border-radius: 12px;
+  transition: background 160ms;
+}
+.ip__row > span:not(.tm) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.ip__row b {
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 23px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ip__row[data-state="idle"] b,
+.ip__row[data-state="wait"] b {
+  color: var(--soft);
+  font-weight: 400;
+}
+.ip__rowAsk {
+  display: none;
+  color: color-mix(in srgb, var(--amber) 55%, var(--text));
+  font-size: 13px;
+  line-height: 18px;
+}
+.ip__row[data-state="ask"] .ip__rowAsk {
+  display: block;
+}
+.ip__rowState {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.ip__row[data-state="work"] .ip__rowState {
+  background: conic-gradient(transparent 0 35%, rgb(206 203 199 / 25%) 60%, #cecbc7);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.8px), #000 calc(100% - 1.7px));
+  animation: ts-spin 1.8s linear infinite;
+}
+.ip__row[data-state="ask"] .ip__rowState {
+  width: 9px;
+  height: 9px;
+  background: var(--amber);
+}
+.ip__row[data-state="wait"] .ip__rowState {
+  width: 9px;
+  height: 11px;
+  border-radius: 0;
+  background: linear-gradient(
+    90deg,
+    var(--muted) 0 3.5px,
+    transparent 3.5px 5.5px,
+    var(--muted) 5.5px
+  );
+}
+.ip__row[data-show="0"] {
+  display: none;
+}
+.ip__row[data-state="done"] b {
+  color: var(--soft);
+}
+.ip__row.is-press {
+  background: rgb(255 255 255 / 8%);
+}
+.tm--ip {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+}
+.tm--ip .ic {
+  width: 17px;
+  height: 17px;
+  stroke-width: 2.2;
+}
+.ip__drawerFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding: 0 8px 34px;
+}
+.ip__me {
+  font-size: 15px;
+  font-weight: 600;
+}
+.ip__search {
+  width: auto;
+  flex: 1;
+  border-radius: 24px;
+  justify-items: start;
+  padding-left: 14px;
+}
+.ip__new {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: var(--ember);
+  color: var(--ink);
+}
+
+/* Conversation */
+.ip__tr {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 16px 8px;
+}
+.ip__msg {
+  align-self: flex-end;
+  max-width: 84%;
+  padding: 9px 14px;
+  border-radius: 20px 20px 7px 20px;
+  background: var(--ember);
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 21px;
+}
+.ip__msg--later,
+.ip__say {
+  display: none;
+}
+/* A turn the script has marked as said rises into view. */
+.ip__msg--later.is-said,
+.ip__say.is-said {
+  display: block;
+  animation: tr-rise 540ms var(--ease);
+}
+.ip__say {
+  margin: 0;
+  font-size: 16px;
+  line-height: 23px;
+}
+.ip__work {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--soft);
+  font-size: 15px;
+}
+.ip__ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: conic-gradient(transparent 0 35%, rgb(206 203 199 / 25%) 60%, #cecbc7);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.8px), #000 calc(100% - 1.7px));
+  animation: ts-spin 1.8s linear infinite;
+}
+.ip__work.is-done .ip__ring {
+  width: 8px;
+  height: 8px;
+  margin: 3px;
+  background: #71c6a5;
+  mask: none;
+  animation: none;
+}
+.ip__live {
+  position: relative;
+  width: 100%;
+  height: 230px;
+  flex: none;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgb(113 198 165 / 65%);
+}
+.ip__liveIn {
+  width: 778px;
+  height: 584px;
+  transform: scale(0.4627);
+  transform-origin: 0 0;
+}
+.ip__liveTag {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 5px;
+  border-radius: 8px;
+  background: rgb(8 8 8 / 72%);
+  backdrop-filter: blur(10px);
+  font-size: 12px;
+  font-weight: 500;
+}
+.ip__bottom--thread {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.ip__req {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 13px 12px;
+  border-radius: 24px;
+  background: var(--float);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--amber) 32%, transparent),
+    inset 0 1px 0 rgb(230 190 176 / 30%),
+    0 12px 32px -16px rgb(0 0 0 / 60%);
+}
+.ip.is-asking .ip__req {
+  display: flex;
+  animation: tr-rise 380ms var(--ease);
+}
+.ip__reqHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+}
+.ip__reqHead .ic {
+  width: 17px;
+  height: 17px;
+  color: var(--amber);
+}
+.ip__reqHead b {
+  font-size: 17px;
+  font-weight: 600;
+}
+.ip__req p {
+  margin: 0;
+  color: var(--soft);
+  font-size: 15px;
+  line-height: 21px;
+}
+.ip__reqBtns {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+.ip__reqBtns span {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  height: 44px;
+  border-radius: 22px;
+  background: rgb(255 255 255 / 8%);
+  font-size: 17px;
+  font-weight: 600;
+  transition: scale 160ms;
+}
+.ip__reqBtns .is-main {
+  background: var(--ember);
+  color: var(--ink);
+}
+
+/* An iOS notification banner: the task that needs the person, from wherever it runs. */
+.ip__push {
+  position: absolute;
+  top: 54px;
+  left: 10px;
+  right: 10px;
+  z-index: 10;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 13px 14px 13px 13px;
+  border-radius: 26px;
+  background: rgb(56 57 63 / 88%);
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 16%),
+    0 12px 30px -8px rgb(0 0 0 / 70%);
+  opacity: 0;
+  translate: 0 -185%;
+  scale: 0.96;
+  transition:
+    translate 620ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 300ms,
+    scale 620ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.ip.has-push .ip__push {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
+}
+.ip__push.is-press {
+  scale: 0.97;
+}
+.ip__pushIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.ip__pushText {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+  font-size: 15px;
+  line-height: 20px;
+}
+.ip__pushText b {
+  font-weight: 600;
+}
+.ip__pushText span {
+  color: rgb(245 244 242 / 86%);
+}
+.ip__push time {
+  flex: none;
+  color: rgb(245 244 242 / 55%);
+  font-size: 13px;
+  line-height: 20px;
+}
