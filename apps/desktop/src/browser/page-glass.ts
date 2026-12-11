@@ -1,6 +1,7 @@
 import { BaseWindow, WebContentsView } from "electron";
 import type { DesktopGlassScene, DesktopWindowRect } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
+import { auxiliaryWindowOptions } from "../app/auxiliary-window.js";
 import { configureDesktopWindowNavigation } from "../app/electron-window.js";
 import { DesktopAppOriginPolicy } from "../app/navigation-policy.js";
 
@@ -29,6 +30,7 @@ export class PageGlass {
     this.#parent = parent;
     this.#onOrdered = onOrdered;
     this.#window = new BaseWindow({
+      ...auxiliaryWindowOptions,
       parent,
       transparent: true,
       frame: false,
@@ -37,12 +39,9 @@ export class PageGlass {
       movable: false,
       minimizable: false,
       maximizable: false,
-      fullscreenable: false,
       closable: false,
       thickFrame: false,
       hasShadow: false,
-      show: false,
-      skipTaskbar: true,
       backgroundColor: "#00000000",
     });
     this.#window.setIgnoreMouseEvents(true);

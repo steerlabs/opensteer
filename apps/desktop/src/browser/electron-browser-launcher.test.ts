@@ -915,7 +915,7 @@ describe("ElectronBrowserLauncher focus", () => {
     },
   );
 
-  it("keeps every browser view resting where it cannot take native focus", async () => {
+  it("keeps resting views out of native focus and full-screen Spaces", async () => {
     electron.hosts.length = 0;
     electron.views.length = 0;
     const launcher = new ElectronBrowserLauncher({
@@ -934,9 +934,15 @@ describe("ElectronBrowserLauncher focus", () => {
       expect(host.showInactive).not.toHaveBeenCalled();
       expect(host.show).not.toHaveBeenCalled();
       expect(host.options.type).toBe(process.platform === "darwin" ? "panel" : undefined);
-      expect(host.options.focusable).toBe(false);
-      expect(host.options.enableLargerThanScreen).toBe(true);
-      expect(host.options).toMatchObject({ width: 2560, height: 1600 });
+      expect(host.options).toMatchObject({
+        focusable: false,
+        fullscreenable: false,
+        show: false,
+        hiddenInMissionControl: true,
+        enableLargerThanScreen: true,
+        width: 2560,
+        height: 1600,
+      });
     }
 
     const page = browser.context.pages()[0];

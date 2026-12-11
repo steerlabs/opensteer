@@ -18,6 +18,7 @@ import {
   type MenuBarRowTarget,
 } from "@opensteer/client/computers";
 import { z } from "zod";
+import { desktopPanelOptions } from "./auxiliary-window.js";
 import { menuBarChannels, menuBarPopoverUrl } from "./menu-bar-channels.js";
 import type { DesktopMenuBarService } from "./menu-bar-service.js";
 import type { ShutdownLog } from "./desktop-shutdown.js";
@@ -275,20 +276,15 @@ export class DesktopMenuBar {
     const existing = this.#popover;
     if (existing && !existing.isDestroyed()) return existing;
     const popover = this.#options.createWindow({
+      ...desktopPanelOptions(),
       ...menuBarPopoverSize,
       alwaysOnTop: true,
-      frame: false,
-      fullscreenable: false,
-      hiddenInMissionControl: true,
       maximizable: false,
       minimizable: false,
       movable: false,
       resizable: false,
-      show: false,
-      skipTaskbar: true,
       title: "Opensteer",
       backgroundColor: "#101010",
-      ...(process.platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: this.#options.webPreferences,
     });
     lockMenuBarNavigation(popover.webContents);

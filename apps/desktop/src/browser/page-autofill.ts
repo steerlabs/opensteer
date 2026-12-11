@@ -1,6 +1,7 @@
 import { BaseWindow, WebContentsView } from "electron";
 import type { DesktopAutofillScene, DesktopWindowRect } from "@opensteer/protocol/desktop";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
+import { auxiliaryWindowOptions } from "../app/auxiliary-window.js";
 import { configureDesktopWindowNavigation } from "../app/electron-window.js";
 import { DesktopAppOriginPolicy } from "../app/navigation-policy.js";
 import {
@@ -41,6 +42,7 @@ export class PageAutofill {
     this.#parent = parent;
     this.#dismiss = callbacks.dismiss;
     this.#window = new BaseWindow({
+      ...auxiliaryWindowOptions,
       parent,
       transparent: true,
       frame: false,
@@ -49,13 +51,10 @@ export class PageAutofill {
       movable: false,
       minimizable: false,
       maximizable: false,
-      fullscreenable: false,
       closable: false,
       thickFrame: false,
       acceptFirstMouse: true,
       hasShadow: false,
-      show: false,
-      skipTaskbar: true,
       backgroundColor: "#00000000",
     });
     this.#view = new WebContentsView({

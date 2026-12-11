@@ -166,6 +166,7 @@ describe("TabCaptureService", () => {
     expect(service.start()).toBe(boot);
     expect(service.health()).toEqual({ state: "booting", respawns: 0 });
     const window = await ready(service);
+    expect(window.options).toMatchObject({ show: false, focusable: false, fullscreenable: false });
     expect(service.health()).toEqual({ state: "ready", respawns: 0 });
     const session = partition();
     expect(session.protocol.isProtocolHandled(internalEncoderScheme)).toBe(true);

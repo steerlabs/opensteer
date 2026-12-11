@@ -4,6 +4,7 @@ import type {
   Screen,
   WebPreferences,
 } from "electron";
+import { desktopPanelOptions } from "../app/auxiliary-window.js";
 import { configureDesktopWindowNavigation } from "../app/electron-window.js";
 import { DesktopAppOriginPolicy } from "../app/navigation-policy.js";
 
@@ -46,22 +47,16 @@ export class ComputerAppSetupPanel {
       return;
     }
     const workArea = this.#options.screen.getPrimaryDisplay().workArea;
-    const platform = this.#options.platform ?? process.platform;
     const window = this.#options.windowFactory({
+      ...desktopPanelOptions(this.#options.platform),
       alwaysOnTop: true,
-      frame: false,
-      fullscreenable: false,
       hasShadow: false,
       height: panelHeight,
-      hiddenInMissionControl: true,
       maximizable: false,
       minimizable: false,
       resizable: false,
-      show: false,
-      skipTaskbar: true,
       title: "Set up",
       transparent: true,
-      ...(platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: this.#options.webPreferences,
       width: panelWidth,
       x: workArea.x + workArea.width - panelWidth - panelMargin,

@@ -77,6 +77,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { desktopBrowserAppShortcut } from "../app/application-menu.js";
+import { desktopPanelOptions } from "../app/auxiliary-window.js";
 import type { DesktopDownloads } from "../downloads/desktop-downloads.js";
 import {
   extensionNavigationEnded,
@@ -724,16 +725,11 @@ class ElectronBrowserViewPool {
       }
       const transparentRestingHost = process.platform !== "linux";
       host = new BaseWindow({
+        ...desktopPanelOptions(),
+        ...bounds,
         enableLargerThanScreen: true,
         focusable: false,
-        frame: false,
-        ...bounds,
-        hiddenInMissionControl: true,
-        // Resting pages need a native owner that cannot activate the app.
-        ...(process.platform === "darwin" ? { type: "panel" } : {}),
         ...(transparentRestingHost ? { opacity: 0 } : {}),
-        show: false,
-        skipTaskbar: true,
       });
       host.setIgnoreMouseEvents(true);
       host.contentView.addChildView(view);
