@@ -20,7 +20,7 @@ import { enqueueChannelConversationStatus } from "./channel-deliveries.js";
 import { topLevelThread } from "./thread-lineage.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
-import { bindAnswerAttachments } from "./attachment-store.js";
+import { bindAnswerAttachments, lockAnswerAttachments } from "./attachment-store.js";
 import {
   AssignmentIdSchema,
   BrowserProfileIdSchema,
@@ -493,6 +493,13 @@ export class RequestStore {
         .where("id", "=", input.requestId)
         .executeTakeFirst();
       if (origin) await lockRequestThreads(transaction, [origin.originatingThreadId]);
+      if (input.response.kind === "form" && input.response.attachments)
+        await lockAnswerAttachments(
+          transaction,
+          Object.values(input.response.attachments)
+            .flat()
+            .map((part) => part.artifactId),
+        );
       const row = await transaction
         .selectFrom("requests")
         .selectAll()

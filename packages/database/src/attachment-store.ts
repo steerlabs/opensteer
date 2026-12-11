@@ -558,6 +558,26 @@ function assertSameMetadata(row: AttachmentRow, part: ArtifactContentPart): void
 }
 
 /**
+ * Locks the uploads an answer names, before its question's Request row, as the
+ * lock order puts attachments ahead of requests. The bind that follows finds
+ * them already held.
+ */
+export async function lockAnswerAttachments(
+  transaction: Transaction<DatabaseSchema>,
+  artifactIds: readonly string[],
+): Promise<void> {
+  const ids = [...new Set(artifactIds)];
+  if (ids.length === 0) return;
+  await transaction
+    .selectFrom("attachments")
+    .select("id")
+    .where("id", "in", ids)
+    .orderBy("id")
+    .forNoKeyUpdate()
+    .execute();
+}
+
+/**
  * Binds the files the person attached to their answer to the question it
  * answers, in the answer's transaction. Each must be their own finished upload
  * that nothing owns yet, whose name, type and size are the ones they answered with.
