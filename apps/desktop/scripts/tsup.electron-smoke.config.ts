@@ -27,6 +27,7 @@ export const smokeConfig = {
     "scripts/electron-media-plane-smoke.ts",
     "scripts/electron-browser-stealth-smoke.ts",
     "scripts/electron-cdp-boundary-smoke.ts",
+    "scripts/electron-pdf-smoke.ts",
     "scripts/electron-extensions-smoke.ts",
     "scripts/electron-computer-use-smoke.ts",
     "scripts/electron-display-smoke.ts",

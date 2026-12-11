@@ -34,9 +34,12 @@
  *    by known target and no extension address) and drops them after its binding ends or its
  *    Disconnect closes it. A Run's recorded places (`#placeData`) skip an extension's page.
  * 5. Pictures and downloads: a screenshot is pixels of a page the connection holds; in Electron a
- *    connection-controlled page cannot navigate, frame-navigate or redirect to an extension's
- *    address (`electron-browser-launcher.ts`); `Browser.downloadWillBegin` meets door 1 (and the
- *    Host's browser-level rule on a shared root).
+ *    connection-controlled page cannot navigate, frame-navigate or redirect to, or load from, a
+ *    profile extension's address (`electron-browser-launcher.ts`, `browser-session-policy.ts`):
+ *    the browser's built-in PDF viewer is the browser's, so a PDF shows there as anywhere
+ *    (`apps/desktop/src/browser/extensions/pdf-viewer.ts`), its frames still unnamed by doors
+ *    1–2; `Browser.downloadWillBegin` meets door 1 (and the Host's browser-level rule on a shared
+ *    root).
  *
  * The same doors keep a page on an address of this Home from every agent, a connected agent's or
  * the person's own: `ThisHomeAddressSet` (`./homeAddress.ts`) lists where.

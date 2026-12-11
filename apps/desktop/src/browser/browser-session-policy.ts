@@ -15,6 +15,7 @@ import {
   recordExtensionRedirect,
   takeDynamicExtensionRequestHop,
 } from "./extensions/extension-redirects.js";
+import { isPdfViewerOrigin, isPdfViewerUrl } from "./extensions/pdf-viewer.js";
 import { mayReachExtensionResource } from "./extensions/web-accessible.js";
 import { isLoopbackHostname } from "@opensteer/core";
 import { browserPagePermissionsPolicy } from "@opensteer/browser-runtime-core/page-policy";
@@ -57,7 +58,7 @@ export interface BrowserSessionPolicyOptions {
   readonly onUploadRequest?: (webContentsId: number, requestId: number) => void;
   readonly onRequestFinished?: (requestId: number) => void;
   readonly onMainFrameRequest?: (webContentsId: number, method: string) => void;
-  /** Whether a WebContents is currently controlled by a connected agent (cancels `chrome-extension:` requests and denies clipboard writes). */
+  /** Whether a WebContents is currently controlled by a connected agent (cancels the profile's `chrome-extension:` requests and denies clipboard writes). */
   readonly isConnectionWebContents?: (webContentsId: number) => boolean;
   /**
    * Called in `setPermissionRequestHandler` right before granting a human page's
@@ -152,8 +153,8 @@ export function bindBrowserSessionRequestGate(
 
 /**
  * The rules every Browser Session page shares: no device permissions except
- * HTML fullscreen, downloads owned by the desktop, negotiated WebAuthn policy, only web schemes, and a Chrome
- * user agent.
+ * HTML fullscreen, downloads owned by the desktop, negotiated WebAuthn policy, only web schemes
+ * (the browser's own only for its PDF viewer), and a Chrome user agent.
  */
 export function applyBrowserSessionPolicy(
   session: Session,
@@ -185,14 +186,18 @@ export function applyBrowserSessionPolicy(
       options.onMainFrameRequest?.(details.webContentsId, details.method);
     const kind = classifyBrowserRequest(details.url);
     if (kind === "denied") callback({ cancel: true });
+    else if (kind === "browser") callback({ cancel: !isPdfViewerResourceRequest(details) });
     // An extension's own files are part of the browser, not the web: they
     // never wait for the profile's cookies, and its worker starts from them.
-    // Pages controlled by a connected agent cannot load or probe extension URLs (M1a, S1);
-    // any other page loads only what the extension lists as web-accessible for it.
+    // Pages controlled by a connected agent cannot load or probe the profile's extensions (M1a,
+    // S1), nor open any extension page as their own; the built-in PDF viewer is the browser's,
+    // so a PDF shows in their pages too. Any page loads only what an extension lists as
+    // web-accessible for it.
     else if (kind === "extension") {
       const cancel =
         (details.webContentsId !== undefined &&
-          options.isConnectionWebContents?.(details.webContentsId) === true) ||
+          options.isConnectionWebContents?.(details.webContentsId) === true &&
+          (details.resourceType === "mainFrame" || !isPdfViewerUrl(details.url))) ||
         !mayRequestExtensionResource(session, details);
       callback({ cancel });
     } else if (requestGates.has(session))
@@ -569,11 +574,27 @@ function mayRequestExtensionResource(
 }
 
 /**
+ * The browser's own resources load only as the built-in PDF viewer's shared code and styles
+ * (`chrome://resources/…`): a subresource its frame asks for, never a navigation, never for any
+ * other frame. A request the frame no longer stands behind, or one no frame made, gets none.
+ */
+function isPdfViewerResourceRequest(details: Electron.OnBeforeRequestListenerDetails): boolean {
+  if (details.resourceType === "mainFrame" || details.resourceType === "subFrame") return false;
+  if (!details.url.startsWith("chrome://resources/")) return false;
+  try {
+    return isPdfViewerOrigin(details.frame?.origin);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Classifies one request URL without adding a second `new URL()` parse on the hot web path:
  * Chromium delivers canonical URLs here, so ordinary `https://`/`http://` requests skip extension
  * recursion while `chrome-extension:` and `blob:`/`filesystem:` wrappers are still caught.
+ * `chrome:` is the browser's own scheme.
  */
-function classifyBrowserRequest(value: string): "denied" | "extension" | "web" {
+function classifyBrowserRequest(value: string): "browser" | "denied" | "extension" | "web" {
   if (value.startsWith("chrome-extension:")) return "extension";
   if (value.startsWith("https://") && fastCanonicalAuthority(value, 8)) return "web";
   if (value.startsWith("http://") && fastCanonicalAuthority(value, 7)) return "web";
@@ -582,6 +603,7 @@ function classifyBrowserRequest(value: string): "denied" | "extension" | "web" {
   try {
     const parsed = new URL(value);
     if (parsed.protocol === "chrome-extension:") return "extension";
+    if (parsed.protocol === "chrome:") return "browser";
     if (
       (parsed.protocol === "blob:" || parsed.protocol === "filesystem:") &&
       isExtensionUrl(parsed.pathname)

@@ -88,6 +88,7 @@ import {
   takeExtensionRedirect,
   type ExtensionRedirect,
 } from "./extensions/extension-redirects.js";
+import { isPdfViewerUrl } from "./extensions/pdf-viewer.js";
 import { mayReachExtensionResource } from "./extensions/web-accessible.js";
 import { boundPageRestore, ElectronPageRestoreSchema, WakeSeeds } from "./page-restore.js";
 import {
@@ -1726,11 +1727,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         event.preventDefault();
     });
     // Observed on Electron: `will-frame-navigate` fires for `data:`/`blob:` iframes (not `srcdoc`),
-    // and Electron itself refuses nothing at the navigation level.
+    // and Electron itself refuses nothing at the navigation level. The built-in PDF viewer is the
+    // browser's, not the profile's: it shows a PDF in a connection-controlled page too.
     view.webContents.on("will-frame-navigate", (details) => {
       if (!isExtensionUrl(details.url)) return;
       if (
-        this.#connectionControlled ||
+        (this.#connectionControlled && !isPdfViewerUrl(details.url)) ||
         !mayPageReachExtension(pageContents, details.url, [details.initiator])
       )
         details.preventDefault();
