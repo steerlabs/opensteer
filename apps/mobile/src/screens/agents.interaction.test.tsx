@@ -44,7 +44,21 @@ vi.mock("@react-navigation/native", () => ({
   StackActions: {
     push: (name: string, params: object) => ({ type: "PUSH", payload: { name, params } }),
   },
-  useNavigation: () => ({ dispatch: state.dispatch, goBack: state.goBack }),
+  useNavigation: () => ({
+    dispatch: state.dispatch,
+    getState: () => undefined,
+    goBack: state.goBack,
+  }),
+}));
+// Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what the list asks.
+vi.mock("../top-level.js", () => ({
+  enterTopLevel: (
+    navigation: { dispatch: (action: object) => void },
+    target: { name: string; params: object },
+  ) => {
+    navigation.dispatch({ type: "ENTER", payload: target });
+    return true;
+  },
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId: "deployment-a", hostClient: state.host } }),
@@ -175,16 +189,14 @@ describe("the list of agents on the phone", () => {
     expect(page.querySelector('[data-testid="agents-split"]')).toBeNull();
   });
 
-  it("closes, then opens a working agent's task on the Thread screen a task opens in", async () => {
+  it("enters a working agent's task as a root, which takes the sheet away with it", async () => {
     const client = seeded();
     client.mockAgentWork();
     const page = await open(client);
     await vi.waitFor(() => expect(rowNamed(page, "Claude, working")).toBeDefined());
     await act(async () => rowNamed(page, "Claude, working")!.click());
-    expect(state.goBack).toHaveBeenCalledOnce();
-    expect(state.goBack.mock.invocationCallOrder[0]).toBeLessThan(
-      state.dispatch.mock.invocationCallOrder[0]!,
-    );
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(state.dispatch.mock.calls[0]?.[0].type).toBe("ENTER");
     expect(pushed()).toEqual([
       {
         name: "Thread",

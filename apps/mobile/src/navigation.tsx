@@ -275,17 +275,10 @@ const RootStack = createNativeStackNavigator({
     // One schedule, from Automations. Its name is the large title, set once
     // it loads.
     Schedule: { screen: ScheduleScreen, options: { headerLargeTitle: true, title: "" } },
-    // A task, over Home (or whatever opened it): Back returns there. One just sent from
-    // Home fades in where the composer was, its words settled where they were sent.
-    Thread: {
-      screen: ThreadScreen,
-      options: ({ route }) => ({
-        title: "Thread",
-        ...(isRecord(route.params) && route.params["started"] === true
-          ? { animation: "fade" as const, animationDuration: 220 }
-          : {}),
-      }),
-    },
+    // A task. Opened from the sidebar, a link or Home's Send it is a root over Home, beside the
+    // new task rather than deeper (`top-level.ts`); opened from inside another root it is a
+    // drill-in, and Back returns there.
+    Thread: { screen: ThreadScreen, options: { title: "Thread" } },
     // A subagent's own read-only conversation, pushed over the one that started
     // it; its own header names it, and Back returns to the parent.
     Subagent: { screen: SubagentScreen, options: { title: "Subagent" } },
@@ -583,8 +576,6 @@ type OpensteerRootParamList = {
      */
     readonly messageId?: string | undefined;
     readonly requestId?: string;
-    /** Just sent from Home: it fades in over the composer rather than sliding. */
-    readonly started?: boolean;
     readonly threadId: string;
   };
   readonly RunningNow: { readonly deploymentId: string; readonly threadId: string };

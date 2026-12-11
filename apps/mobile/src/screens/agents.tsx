@@ -8,6 +8,7 @@ import { useMobileState } from "../ui/mobile-client-context.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { SheetScroll } from "../ui/sheet-scroll.js";
+import { enterTopLevel } from "../top-level.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   AgentRow,
@@ -87,13 +88,14 @@ function AgentsList(props: {
     }
     const requestId =
       line.state === "asking" && line.sessionId !== null ? asking.get(line.sessionId) : undefined;
-    leaveTo(
-      StackActions.push("Thread", {
-        deploymentId,
-        threadId: line.threadId,
-        ...(requestId === undefined ? {} : { requestId }),
-      }),
-    );
+    // Chosen from the sidebar, its work is a root as a task chosen there is, and the sheet goes
+    // with whatever stood over Home.
+    const target = {
+      deploymentId,
+      threadId: line.threadId,
+      ...(requestId === undefined ? {} : { requestId }),
+    };
+    if (!enterTopLevel(navigation, { name: "Thread", params: target })) navigation.goBack();
   };
   const now = new Date();
   const signIns = (flow.signIns ?? []).map((signIn) => ({

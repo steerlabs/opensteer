@@ -15,7 +15,7 @@ import {
 } from "../thread/thread-pane.js";
 import { TaskStateIndicator } from "../thread/task-status.js";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
-import { openTopLevel } from "../top-level.js";
+import { enterTopLevel } from "../top-level.js";
 import { ThreadMenu, ThreadMenuChevron } from "../thread/thread-menu.js";
 import { useAssignmentStopLine } from "../thread/reviewed-stop.js";
 import { ThreadName, ThreadSubtitle } from "../thread/thread-subtitle.js";
@@ -358,20 +358,17 @@ function ThreadTitle(
   }, [navigation]);
   // Done on the task in view moves on to the next one, while it is still in view.
   const onMarkedDone = (next: string | null) => {
-    const state = navigation.getState();
     if (
-      state === undefined ||
       !navigation.isFocused() ||
       listedRowThreadId(hostClient.getSnapshot(), threadId) !== threadId
     )
       return;
-    const action = openTopLevel(
-      state,
+    enterTopLevel(
+      navigation,
       next === null
         ? { name: "Home", params: { deploymentId } }
         : { name: "Thread", params: { deploymentId, threadId: next } },
     );
-    if (action !== null) navigation.dispatch(action);
   };
   return (
     <ThreadTitlePill

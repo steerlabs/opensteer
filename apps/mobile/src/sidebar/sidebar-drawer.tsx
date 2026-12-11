@@ -4,7 +4,6 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
-  useRef,
   useState,
   type ReactNode,
   type Ref,
@@ -15,6 +14,7 @@ import Animated, {
   cancelAnimation,
   Easing,
   ReduceMotion,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -34,12 +34,6 @@ import {
   sink,
   stretch,
 } from "./sidebar-motion.js";
-
-/**
- * Where the drawer is: at rest (`idle`, open or closed as `willShow` says), following a finger
- * (`dragging`), or springing to where `willShow` says it will rest (`settling`).
- */
-export type SidebarDrawerState = "dragging" | "idle" | "settling";
 
 export interface SidebarDrawerMethods {
   readonly close: () => void;
@@ -65,12 +59,20 @@ export interface SidebarDrawerMethods {
  * (`release`); a throw goes the way it was thrown. Open, a swipe back anywhere closes it, as does
  * a tap on any of its empty ground. A swipe may also catch the drawer while it is still moving.
  *
+ * Where the drawer is has one account, the UI thread's: how far across it is, where it rests or
+ * is heading, and whether a finger has it. Whether it covers the screen — and so takes the
+ * screen's touches, hides it from a screen reader and is told to the shell — is read from those
+ * same values, never reported by the end of an animation or a gesture. An end can be cut short,
+ * cancelled or never delivered; the drawer's own position cannot disagree with itself, so a
+ * clear drawer can never keep the screen's touches, nor a drawn one let them through.
+ *
  * The system's Reduce Motion setting makes every settle a jump to where it rests.
  */
 export function SidebarDrawer(props: {
   /** The screen, given the drawer's progress from 0 (closed) to 1 (open). */
   readonly children: (progress: SharedValue<number>) => ReactNode;
-  readonly onStateChanged: (state: SidebarDrawerState, willShow: boolean) => void;
+  /** Told whenever the drawer starts or stops covering the screen: anything but closed at rest. */
+  readonly onShownChanged: (shown: boolean) => void;
   /**
    * Whether the screen sinks back under the glass. Beside iPhone Duo's vertical bar, where UIKit
    * pins that bar and the screen's own bar items to the window, it stays where it is: a screen
@@ -87,97 +89,121 @@ export function SidebarDrawer(props: {
   /** How wide the list stands: the window, or up to a fold nearer than its far side. */
   readonly width: number;
 }): ReactNode {
-  const { onStateChanged, recede, swipeOpen, width } = props;
+  const { recede, swipeOpen, width } = props;
   const sign = props.side === "left" ? 1 : -1;
   const travel = drawerTravel(width);
-  // How far the finger has carried it, in points of `travel`, and where it is heading.
+  // The drawer as the UI thread has it, the only account there is. Outside a drag, `offset` is
+  // always at `target`'s end or on its way there.
+  /** How far across it is, in points of `travel` (a little more while pulled past open). */
   const offset = useSharedValue(0);
+  /** Where it rests or is heading: 1 open, 0 closed. */
   const target = useSharedValue(0);
+  /** Whether a finger has it. */
+  const held = useSharedValue(false);
   // Where a drag took hold of it, and how far the finger had come before the drag began.
   const origin = useSharedValue(0);
   const lead = useSharedValue(0);
   // Reanimated rebuilds a worklet when what it closes over changes, so none of these takes a
   // dependency list (which native ignores, with a warning).
   const progress = useDerivedValue(() => Math.min(1, Math.max(0, offset.value / travel)));
-  // Anything but closed and at rest: the screen is covered, or about to be.
+
+  // Anything but closed and at rest covers the screen: held, open or on its way open, or not yet
+  // all the way back. Read from the drawer itself whenever those change, so it holds however a
+  // drag or a settle ended. This thread keeps the answer for what only it can draw.
   const [shown, setShown] = useState(false);
-  // Whether the drawer is on its way open or open, as this thread last heard: Menu's open may
-  // wait a frame, and a close in that frame must overtake it.
-  const wanted = useRef(false);
-  // What the drawer last said it was doing, so a new width can end a settle it cuts short.
-  const phase = useRef<SidebarDrawerState>("idle");
-  const report = useCallback(
-    (state: SidebarDrawerState, willShow: boolean) => {
-      phase.current = state;
-      wanted.current = willShow;
-      setShown(state !== "idle" || willShow);
-      onStateChanged(state, willShow);
+  useAnimatedReaction(
+    () => held.value || target.value === 1 || offset.value > 0,
+    (covering, previous) => {
+      if (covering !== previous) scheduleOnRN(setShown, covering);
     },
-    [onStateChanged],
   );
+  const tell = useEffectEvent((next: boolean) => props.onShownChanged(next));
+  useEffect(() => tell(shown), [shown]);
+
   const settle = useCallback(
     (show: boolean, velocity: number) => {
       "worklet";
       target.value = show ? 1 : 0;
-      offset.value = withSpring(show ? travel : 0, { ...spring, velocity }, (finished) => {
-        "worklet";
-        if (finished) scheduleOnRN(report, "idle", show);
-      });
+      offset.value = withSpring(show ? travel : 0, { ...spring, velocity });
     },
-    [offset, report, target, travel],
+    [offset, target, travel],
   );
 
-  // A new width — a rotation, a fold — puts the drawer where it was heading, at the new reach.
-  // Cutting a settle short means its own end never comes, so the snap reports it: otherwise a
-  // closed drawer would still count as shown and its clear panel would keep the screen's touches.
-  // Where it was heading is this thread's own word for it, as the UI thread's target may still be
-  // on its way. Only the width runs this: a new `report` must not cut a moving drawer short.
-  const rest = useEffectEvent((reach: number) => {
-    if (phase.current === "dragging") return;
-    const show = wanted.current;
-    cancelAnimation(offset);
-    target.value = show ? 1 : 0;
-    offset.value = show ? reach : 0;
-    if (phase.current === "settling") report("idle", show);
-  });
-  useEffect(() => rest(travel), [travel]);
+  // A new width — a rotation, a fold — puts the drawer where it was heading, at the new reach. A
+  // finger keeps hold of it.
+  useEffect(() => {
+    scheduleOnUI(() => {
+      "worklet";
+      if (held.value) return;
+      cancelAnimation(offset);
+      offset.value = target.value === 1 ? travel : 0;
+    });
+  }, [held, offset, target, travel]);
 
   // Opened from Menu: no throw to keep, so the parts unfold one after another over the reveal's
-  // curve rather than springing in together in the first frames. It runs on the UI thread, where
-  // the drawer's own values are: a write from here reaches them only later.
+  // curve rather than springing in together in the first frames.
   const unfold = useCallback(() => {
     "worklet";
-    target.value = 1;
-    offset.value = withTiming(travel, revealTiming, (finished) => {
-      "worklet";
-      if (finished) scheduleOnRN(report, "idle", true);
-    });
-  }, [offset, report, target, travel]);
-  // Glass is held wherever a swipe could open the drawer; anywhere else it is made as the drawer
-  // is asked for, and the drawer waits the one frame that takes, so it never frosts from nothing.
+    offset.value = withTiming(travel, revealTiming);
+  }, [offset, travel]);
+  // Glass is held wherever a swipe could open the drawer, and while it covers the screen;
+  // anywhere else it is made as the drawer is asked for. Asked there, the drawer first covers the
+  // screen without moving, and unfolds the frame after the glass is made, so it never frosts from
+  // nothing. A close in that frame leaves nothing to unfold.
   const ready = shown || swipeOpen;
   const open = useCallback(() => {
-    if (wanted.current && target.value === 1) return;
-    wanted.current = true;
-    report("settling", true);
-    if (ready) scheduleOnUI(unfold);
-    else
-      requestAnimationFrame(() => {
-        if (wanted.current) scheduleOnUI(unfold);
-      });
-  }, [ready, report, target, unfold]);
+    scheduleOnUI(() => {
+      "worklet";
+      if (held.value || target.value === 1) return;
+      target.value = 1;
+      if (ready) unfold();
+    });
+  }, [held, ready, target, unfold]);
+  useEffect(() => {
+    if (!ready) return;
+    const frame = requestAnimationFrame(() =>
+      scheduleOnUI(() => {
+        "worklet";
+        if (!held.value && target.value === 1 && offset.value === 0) unfold();
+      }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [held, offset, ready, target, unfold]);
+  // Closing a drawer already closed or on its way closed changes nothing: starting its spring
+  // again from rest would stall the slide. A close takes the drawer even from a finger holding
+  // it: the shell closes it only when what lies under it has changed — a choice, another screen,
+  // the sidebar docking beside it — so it must not open again where the finger lets go. That
+  // release, coming later, finds nothing held.
   const close = useCallback(() => {
-    const waiting = wanted.current;
-    wanted.current = false;
-    if (!waiting && target.value === 0 && offset.value === 0) return;
-    report("settling", false);
-    settle(false, 0);
-  }, [offset, report, settle, target]);
+    scheduleOnUI(() => {
+      "worklet";
+      if (!held.value && target.value === 0) return;
+      held.value = false;
+      settle(false, 0);
+    });
+  }, [held, settle, target]);
   useImperativeHandle(props.ref, () => ({ close, open }), [close, open]);
 
   const opened = useCallback(() => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft).catch(() => undefined);
   }, []);
+  // A finger lets go once per hold: as it deactivates, with its speed, or — if the gesture ended
+  // without passing through there (cancelled by the system, its handler reconfigured, its view
+  // gone) — as it finalizes, which every gesture does, from where the finger left it.
+  const letGo = useCallback(
+    (velocity: number) => {
+      "worklet";
+      if (!held.value) return;
+      held.value = false;
+      // Where the throw would carry it, as a flick is read anywhere else on the system.
+      const projected = offset.value + velocity * release.projection;
+      const show =
+        Math.abs(velocity) > release.flick ? velocity > 0 : projected > release.line * travel;
+      if (show && target.value === 0) scheduleOnRN(opened);
+      settle(show, velocity);
+    },
+    [held, offset, opened, settle, target, travel],
+  );
   const pan = usePanGesture({
     // Closed, only toward the far side; once it shows, either way, so a moving drawer can be
     // caught and thrown back.
@@ -187,29 +213,27 @@ export function SidebarDrawer(props: {
     onActivate: (event) => {
       "worklet";
       cancelAnimation(offset);
+      held.value = true;
       // Caught past open, the finger takes hold of the pull that put it there, so it stays put.
       origin.value =
         offset.value > travel ? travel + overpullFrom(offset.value - travel) : offset.value;
       // The drawer starts from where it is, not from where the finger was before it moved.
       lead.value = event.translationX;
-      scheduleOnRN(report, "dragging", target.value === 1);
     },
     onUpdate: (event) => {
       "worklet";
+      if (!held.value) return;
       const moved = (event.translationX - lead.value) * sign;
       const pulled = origin.value + moved;
       offset.value = pulled > travel ? travel + overpull(pulled - travel) : Math.max(0, pulled);
     },
     onDeactivate: (event) => {
       "worklet";
-      const velocity = event.velocityX * sign;
-      // Where the throw would carry it, as a flick is read anywhere else on the system.
-      const projected = offset.value + velocity * release.projection;
-      const show =
-        Math.abs(velocity) > release.flick ? velocity > 0 : projected > release.line * travel;
-      if (show && target.value === 0) scheduleOnRN(opened);
-      scheduleOnRN(report, "settling", show);
-      settle(show, velocity);
+      letGo(event.canceled ? 0 : event.velocityX * sign);
+    },
+    onFinalize: () => {
+      "worklet";
+      letGo(0);
     },
   });
 

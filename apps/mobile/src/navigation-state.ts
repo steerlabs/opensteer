@@ -61,8 +61,8 @@ export function deploymentRoot(deploymentId: string): InitialState {
 }
 
 /**
- * A deep link opens its task over Home, as a row of the sidebar would: Back
- * returns to Home, whose Menu holds every other task.
+ * A deep link opens its task over Home, as a row of the sidebar would: a root
+ * whose Menu, and swipe, open the sidebar with every other task.
  */
 export function threadRoot(destination: ThreadDestination): InitialState {
   return {
