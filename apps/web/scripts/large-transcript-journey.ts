@@ -213,6 +213,7 @@ async function installFixture(context: BrowserContext) {
                 },
                 waitingRequests: next.waitingRequests.filter(
                   ({ request }) =>
+                    request.originatingThreadId === null ||
                     !ids.has(request.originatingThreadId) ||
                     (showRequests && request.originatingThreadId === first),
                 ),

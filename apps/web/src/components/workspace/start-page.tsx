@@ -78,7 +78,7 @@ import {
   type PlaceMemoryScope,
   type StartPageLink,
 } from "./navigation.js";
-import { useFocusRescue } from "./occupant-marks.js";
+import { AgentOccupantGlyph, useFocusRescue } from "./occupant-marks.js";
 import { StartPlaces } from "./start-places.js";
 import { useWorkspace } from "./workspace-context.js";
 
@@ -993,7 +993,9 @@ function StartTile({
   const where = item.kind === "app" ? `${item.name} on ${item.provenance}` : item.name;
   const live = [
     item.tabs === 1 ? "open" : item.tabs > 1 ? `open in ${item.tabs} tabs` : null,
-    occupant ? (occupant.acting ? "a task is working here" : "a task is here") : null,
+    occupant
+      ? `${occupant.owner.kind === "agent" ? "an agent" : "a task"} is ${occupant.acting ? "working " : ""}here`
+      : null,
     result.notReady ? computerNotReadyStatus(result.notReady).label : null,
   ].filter(Boolean);
   return (
@@ -1029,11 +1031,16 @@ function StartTile({
           ) : (
             <TileArt hostClient={hostClient} item={item} />
           )}
-          {occupant ? (
+          {occupant?.owner.kind === "agent" ? (
             <span className="start-tile__task">
-              <TaskMark mark={threadMark(occupant.threadId, snapshot)} size={16} />
+              <AgentOccupantGlyph connectionId={occupant.owner.connectionId} />
+              {occupant.acting ? <WorkingRing /> : null}
+            </span>
+          ) : occupant ? (
+            <span className="start-tile__task">
+              <TaskMark mark={threadMark(occupant.owner.threadId, snapshot)} size={16} />
               {occupant.acting ? (
-                <WorkingRing mark={threadMark(occupant.threadId, snapshot)} />
+                <WorkingRing mark={threadMark(occupant.owner.threadId, snapshot)} />
               ) : null}
             </span>
           ) : null}

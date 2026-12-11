@@ -5169,7 +5169,7 @@ html[data-tab-sorting] * {
   height: 14px;
 }
 
-/* ---- A connected agent's own task: its head, its trace, its bar, its requests ---- */
+/* ---- A connected agent's view: its head, its days, its bar, its requests ---- */
 
 /* The agent's mark stands where a task's mark does, round, in the ring a working task wears. */
 .conv-header__mark > .agent-mark.card__row-glyph {
@@ -5205,41 +5205,68 @@ html[data-tab-sorting] * {
 }
 
 /* The trace starts straight at the work, in the rhythm of a task's own. */
-.session-trace {
+.work-trace {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
   margin: var(--space-12) 0;
 }
 
-.session-trace__empty {
+.work-trace__empty {
   margin: var(--space-12) 0;
   color: var(--muted);
   font-size: var(--text-md);
 }
 
-.session-trace__stretch {
+.work-trace__stretch {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
 
-.session-trace__stretch + .session-trace__stretch {
+.work-trace__stretch + .work-trace__stretch {
   margin-top: var(--space-6);
 }
 
-.session-trace__place .trace-place__stop svg {
+.work-trace__place .trace-place__stop svg {
   width: 13px;
   height: 13px;
   color: var(--muted-dim);
 }
 
 /* A stretch's steps stand under its place, on the same edge. */
-.session-trace .trace-step__lines.session-trace__steps {
+.work-trace .trace-step__lines.work-trace__steps {
   margin: 0;
 }
 
-.session-step--active .trace-step__label {
+/* An agent's view: its days in order, each opened by a quiet date. */
+.agent-view__day-label {
+  margin: var(--space-6) 0 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agent-view__command .trace-place__title {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-view .composer-dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+/* What the Home itself asks, answered on Home above the composer. */
+.home-asks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin-bottom: var(--space-8);
+}
+
+.work-step--active .trace-step__label {
   background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
     100%;
   -webkit-background-clip: text;
@@ -5249,7 +5276,7 @@ html[data-tab-sorting] * {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-step--active .trace-step__label {
+  .work-step--active .trace-step__label {
     background: none;
     color: var(--text-soft);
     animation: none;
@@ -5257,13 +5284,13 @@ html[data-tab-sorting] * {
 }
 
 /* Waiting on the person's Allow: the ask's own amber. */
-.session-step--asking .trace-step__icon,
-.session-step--asking .trace-step__detail {
+.work-step--asking .trace-step__icon,
+.work-step--asking .trace-step__detail {
   color: var(--amber-text);
 }
 
 /* Why a step did not go as asked, on the line under it, as a failed step's reason reads. */
-.session-step__why {
+.work-step__why {
   margin: 0 0 var(--space-4);
   padding-left: var(--space-24);
   color: var(--amber-text);
@@ -5272,13 +5299,13 @@ html[data-tab-sorting] * {
   overflow-wrap: anywhere;
 }
 
-.session-step--refused .session-step__why,
-.session-step--unknown .session-step__why {
+.work-step--refused .work-step__why,
+.work-step--unknown .work-step__why {
   color: var(--muted);
 }
 
-/* Where the composer would be: one thin line, its state, its clock, and Stop. */
-.session-bar {
+/* Where the composer would be: one thin line, its state, its clock, Watch, and Stop or Resume. */
+.agent-dock {
   display: grid;
   gap: var(--space-6);
   padding: var(--space-8) var(--space-8) var(--space-8) var(--space-14);
@@ -5287,14 +5314,14 @@ html[data-tab-sorting] * {
   background: var(--surface-raised);
 }
 
-.session-bar__row {
+.agent-dock__row {
   display: flex;
   align-items: center;
   gap: var(--space-10);
   min-height: var(--control-height-sm);
 }
 
-.session-bar__dot {
+.agent-dock__dot {
   width: 7px;
   height: 7px;
   flex: none;
@@ -5302,23 +5329,23 @@ html[data-tab-sorting] * {
   background: var(--muted-dim);
 }
 
-.session-bar__dot--working {
+.agent-dock__dot--working {
   background: var(--green);
   animation: breathe 1.6s ease-in-out infinite;
 }
 
-.session-bar__dot--asking,
-.session-bar__dot--failed {
+.agent-dock__dot--asking,
+.agent-dock__dot--failed {
   background: var(--amber);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-bar__dot--working {
+  .agent-dock__dot--working {
     animation: none;
   }
 }
 
-.session-bar__status {
+.agent-dock__status {
   min-width: 0;
   overflow: hidden;
   color: var(--text-soft);
@@ -5327,7 +5354,7 @@ html[data-tab-sorting] * {
   white-space: nowrap;
 }
 
-.session-bar__time {
+.agent-dock__time {
   flex: none;
   color: var(--muted-dim);
   font-family: var(--font-mono);
@@ -5335,14 +5362,25 @@ html[data-tab-sorting] * {
   font-variant-numeric: tabular-nums;
 }
 
-.session-bar__time::before {
+.agent-dock__time::before {
   margin-right: var(--space-10);
   font-family: var(--font-sans);
   content: "·";
 }
 
-.session-bar__stop {
+.agent-dock__watch,
+.agent-dock__stop,
+.agent-dock__resume {
   flex: none;
+}
+
+/* The controls stand together at the line's end. */
+.agent-dock__status + .agent-dock__watch,
+.agent-dock__status + .agent-dock__stop,
+.agent-dock__status + .agent-dock__resume,
+.agent-dock__time + .agent-dock__watch,
+.agent-dock__time + .agent-dock__stop,
+.agent-dock__time + .agent-dock__resume {
   margin-left: auto;
 }
 

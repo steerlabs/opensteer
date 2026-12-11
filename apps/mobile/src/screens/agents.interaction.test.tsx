@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
+import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -46,8 +46,8 @@ vi.mock("@react-navigation/native", () => ({
   },
   useNavigation: () => ({
     dispatch: state.dispatch,
-    getState: () => undefined,
     goBack: state.goBack,
+    getState: () => undefined,
   }),
 }));
 // Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what the list asks.
@@ -79,7 +79,9 @@ vi.mock("../ui/primitives.js", () => ({
       {props.children}
     </span>
   ),
-  StatusDot: (props: { tone: string }) => <i data-dot={props.tone} />,
+  StatusDot: (props: { tone: string; ring?: boolean }) => (
+    <i data-dot={props.tone} data-ring={props.ring === true ? "" : undefined} />
+  ),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => false }));
@@ -169,10 +171,14 @@ describe("the list of agents on the phone", () => {
     expect(claude.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("green");
     expect(claude.textContent).toContain("Travel");
     expect(claude.getAttribute("aria-label")).toMatch(/^Claude, working in Travel on Studio Mac/u);
-    // Quiet: no ring, no dot, and nothing more than its name and when it was last used.
+    // Stopped by the person: a ring rather than a dot, and its line says so.
     const errand = rowNamed(page, "Errand")!;
     expect(errand.querySelector("[data-mark]")?.getAttribute("data-working")).toBe("false");
-    expect(errand.querySelector("[data-dot]")).toBeNull();
+    expect(errand.querySelector("[data-dot]")?.hasAttribute("data-ring")).toBe(true);
+    expect(errand.getAttribute("aria-label")).toMatch(/^Errand\. Stopped/u);
+    // Quiet: no ring, no dot, and nothing more than its name and when it was last used.
+    const chatgpt = rowNamed(page, "ChatGPT")!;
+    expect(chatgpt.querySelector("[data-dot]")).toBeNull();
     // Busy rows first, then the hairline, then the quiet ones.
     const split = page.querySelector('[data-testid="agents-split"]')!;
     const order = [
@@ -180,7 +186,9 @@ describe("the list of agents on the phone", () => {
     ];
     const at = order.indexOf(split);
     expect(order.slice(0, at).every((row) => row.querySelector("[data-dot]"))).toBe(true);
-    expect(order.slice(at + 1).some((row) => row.querySelector("[data-dot]"))).toBe(false);
+    expect(
+      order.slice(at + 1).some((row) => row.querySelector("[data-dot]:not([data-ring])")),
+    ).toBe(false);
   });
 
   it("draws no hairline when every agent is quiet", async () => {
@@ -189,7 +197,7 @@ describe("the list of agents on the phone", () => {
     expect(page.querySelector('[data-testid="agents-split"]')).toBeNull();
   });
 
-  it("enters a working agent's task as a root, which takes the sheet away with it", async () => {
+  it("enters a working agent's one thread as a root, which takes the sheet away with it", async () => {
     const client = seeded();
     client.mockAgentWork();
     const page = await open(client);
@@ -199,21 +207,20 @@ describe("the list of agents on the phone", () => {
     expect(state.dispatch.mock.calls[0]?.[0].type).toBe("ENTER");
     expect(pushed()).toEqual([
       {
-        name: "Thread",
-        params: { deploymentId: "deployment-a", threadId: mockAgentWorkThreads.working },
+        name: "AgentView",
+        params: {
+          deploymentId: "deployment-a",
+          connectionId: mockAgentWorkAgents.working,
+        },
       },
     ]);
   });
 
-  it("puts an asking agent first, its ask in amber, and lands on the question it asks", async () => {
+  it("puts an asking agent first, its ask in amber, and opens its thread, where the ask stands", async () => {
     const client = seeded();
-    client.mockAgentWork({ livePanel: "needs-you" });
+    // Grok waits on the person's answer to its operation.
+    client.mockAgentWork();
     const page = await open(client);
-    const requestId = client
-      .getSnapshot()
-      .waitingRequests.find(
-        ({ request }) => request.originatingThreadId === mockAgentWorkThreads.waiting,
-      )!.request.id;
     await vi.waitFor(() => expect(rows(page)[0]?.getAttribute("aria-label")).toMatch(/, asking/u));
     const asking = rows(page)[0]!;
     expect(asking.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("amber");
@@ -221,24 +228,22 @@ describe("the list of agents on the phone", () => {
     await act(async () => asking.click());
     expect(pushed()).toEqual([
       {
-        name: "Thread",
+        name: "AgentView",
         params: {
           deploymentId: "deployment-a",
-          threadId: mockAgentWorkThreads.waiting,
-          requestId,
+          connectionId: mockAgentWorkAgents.waiting,
         },
       },
     ]);
   });
 
-  it("opens the page of an agent with nothing to open", async () => {
+  it("opens the thread of an agent with nothing under way, never Settings", async () => {
     const page = await open(seeded());
     await vi.waitFor(() => expect(rowNamed(page, "Errand")).toBeDefined());
     await act(async () => rowNamed(page, "Errand")!.click());
-    expect(state.goBack).toHaveBeenCalledOnce();
     expect(pushed()).toEqual([
       {
-        name: "ConnectedAgent",
+        name: "AgentView",
         params: { deploymentId: "deployment-a", connectionId: expect.stringMatching(/^mcn_/u) },
       },
     ]);

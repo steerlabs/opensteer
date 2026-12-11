@@ -232,6 +232,7 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         "0198_direct_messages",
         "0199_planned_runner_stops",
         "0200_answer_attachments",
+        "0201_agent_entity_contract",
       ]);
       const endings = await sql<{ name: string; definition: string }>`
         select conname as name, pg_get_constraintdef(oid) as definition
@@ -239,13 +240,14 @@ test.each(["empty", "personal", "personal-0035"] as const)(
         where conname in ('agent_operations_ending_check', 'agent_sessions_end_reason_check')
         order by conname
       `.execute(database);
+      // A task's Done ends no agent's work since 0201_agent_entity_contract, and sessions are gone.
       expect(endings.rows).toEqual([
         {
           name: "agent_operations_ending_check",
-          definition: expect.stringMatching(/'profile-deleted'.*'task-done'/u),
+          definition: expect.stringMatching(/'profile-deleted'.*'contact-lost'/u),
         },
-        { name: "agent_sessions_end_reason_check", definition: expect.stringContaining("'done'") },
       ]);
+      expect(endings.rows[0]!.definition).not.toContain("task-done");
       expect(await legacyState(database)).toEqual({ legacy: false, cursor: false });
       const indexes = await sql<{ name: string }>`
         select indexname as name from pg_indexes

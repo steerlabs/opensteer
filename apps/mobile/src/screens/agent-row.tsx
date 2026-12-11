@@ -57,6 +57,8 @@ export const AgentRow = memo(function AgentRow(props: {
     <View style={styles.trailing} testID="agent-row-trailing">
       {row.trailing === null ? null : row.trailing.kind === "dot" ? (
         <StatusDot live={row.trailing.tone === "green"} size={8} tone={row.trailing.tone} />
+      ) : row.trailing.kind === "ring" ? (
+        <StatusDot ring size={8} tone="muted" />
       ) : row.trailing.kind === "time" ? (
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}

@@ -1361,7 +1361,10 @@ export const runnerRestartingCloseCode = 4012;
  * and when they resume. Sent only to a Home whose welcome accepts it.
  */
 export const runnerAgentStopCapability = "runner-agent-stop-v1" as const;
-/** A Runner that parses a connected agent session's `alwaysAsk` and `noLaunch` fields. */
+/**
+ * A Runner that parses the `alwaysAsk` and `noLaunch` fields a connected agent's direct work adds.
+ * The token keeps its released name: Runners negotiate it.
+ */
 export const agentSessionGuardsCapability = "agent-session-guards-v1" as const;
 /** A Runner that accepts optional `folder` on `run.execute` to run tasks in a specific directory. */
 export const threadFoldersCapability = "thread-folders-v1" as const;

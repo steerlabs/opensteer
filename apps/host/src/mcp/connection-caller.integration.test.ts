@@ -24,16 +24,18 @@ import {
   ModelSelectionSchema,
   ThreadIdSchema,
   MessageIdSchema,
+  workOwnerKey,
   type AgentGrant,
   type RunId,
   type UserId,
+  type WorkOwner,
 } from "@opensteer/core";
 import {
   AgentConnectionStore,
   assertLineageCompatibleReuse,
-  beginAgentSession,
   commandAdmission,
   commandSubject,
+  openAgentWork,
   type OpensteerStore,
 } from "@opensteer/database";
 import {
@@ -47,7 +49,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { expect, vi } from "vitest";
 import { writeAgentHomeSettings } from "@opensteer/database/test-support/personal";
 import { startPersonalQueuedRunFixture } from "@opensteer/database/test-support/personal-run";
-import { readableTabTasks } from "../tabs/tab-authority.js";
+import { readableTabWork } from "../tabs/tab-authority.js";
 import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import { mcpResourceMetadataPath } from "./connections/connection-oauth.js";
 import {
@@ -131,10 +133,8 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     });
     const own = await createTask(agent, f, "discover-own");
     const theirs = await createTask(selected, f, "discover-other");
-    const direct = await beginAgentSession(storeFixture.database, {
-      userId: f.userId,
-      agentConnectionId: selected.id,
-    });
+    // The selected agent's own direct work is no task: there is nothing more to list.
+    await openAgentWork(storeFixture.database, { userId: f.userId, connectionId: selected.id });
     const ids = async (client: Client) => {
       const result = await client.callTool({ name: "discover", arguments: {} });
       expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
@@ -147,7 +147,6 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     const read = async (id: string) =>
       agent.client.callTool({ name: "discover", arguments: { id } });
     expect((await read(theirs)).structuredContent).toMatchObject({ item: { id: theirs } });
-    expect(await read(direct.session.threadId)).toEqual(await read(createId("thread")));
   });
 
   it("refuses with Everything any change to another connected agent's task, the same way whatever its state or mode", async ({
@@ -191,7 +190,7 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     expect(JSON.stringify(idle)).not.toContain("access mode");
   });
 
-  it("shows a disconnected agent no task in a tab's users, not even its own task's", async ({
+  it("shows a disconnected agent no work in a tab's users, not even its own task's or its own", async ({
     storeFixture,
   }) => {
     const f = await storeFixture.startRunFixture("tab-users-ended");
@@ -206,13 +205,14 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
       kind: "connection",
       caller: { connectionId: agent.id, userId: f.userId },
     } as never;
-    expect(await readableTabTasks(actor, [own, f.threadId], storeFixture.database)).toEqual(
-      new Set([own]),
+    const ownTask: WorkOwner = { kind: "task", threadId: own };
+    const itself: WorkOwner = { kind: "agent", connectionId: agent.id };
+    const users: WorkOwner[] = [ownTask, { kind: "task", threadId: f.threadId }, itself];
+    expect(await readableTabWork(actor, users, storeFixture.database)).toEqual(
+      new Set([workOwnerKey(ownTask), workOwnerKey(itself)]),
     );
     await agent.revoke();
-    expect(await readableTabTasks(actor, [own, f.threadId], storeFixture.database)).toEqual(
-      new Set(),
-    );
+    expect(await readableTabWork(actor, users, storeFixture.database)).toEqual(new Set());
   });
 
   it("keeps an approval-required connection out of full-access changes", async ({
@@ -512,39 +512,6 @@ describeStore("connected agents on the Opensteer MCP", (it) => {
     expect(await storeFixture.store.getThreadForOwner(threadId, f.userId)).toMatchObject({
       harnessInstanceId: second.id,
     });
-  });
-
-  it("explains both taskId crossings in its own lineage and hides a foreign direct task", async ({
-    storeFixture,
-  }) => {
-    const f = await storeFixture.startRunFixture("connection-task-kinds");
-    const url = await serveMcp(storeFixture);
-    const makeAgent = () =>
-      connection(storeFixture.store, url, {
-        userId: f.userId,
-        accessMode: "full-access",
-        grant: {
-          scope: "selected",
-          tasks: true,
-          resources: [{ kind: "browser-profile", profileId: createId("browserProfile") }],
-        },
-      });
-    const [agent, foreign] = await Promise.all([makeAgent(), makeAgent()]);
-    const startDirect = async (agentConnectionId: typeof agent.id) =>
-      (await beginAgentSession(storeFixture.database, { userId: f.userId, agentConnectionId }))
-        .session.threadId;
-    const direct = await startDirect(agent.id);
-    const other = await startDirect(foreign.id);
-    const native = await createTask(agent, f, "person-agent-work");
-    expect(
-      errorText(await agent.client.callTool({ name: "discover", arguments: { taskId: native } })),
-    ).toContain("Pass a direct-work taskId");
-    expect(errorText(await send(agent, direct, "send-to-direct"))).toContain(
-      "Pass a taskId for work run by one of the person's agents",
-    );
-    expect((await send(agent, other, "send-to-foreign")).structuredContent).toEqual(
-      (await send(agent, createId("thread"), "send-to-missing")).structuredContent,
-    );
   });
 
   it("does not let a connection use the removed inspection and update tools", async ({
@@ -2496,11 +2463,12 @@ describeStore("connection grants and lineage", (it) => {
           await continueSubmission.promise;
         },
         assertCallComputerRunning: () => {},
-        session: () => undefined,
+        direct: () => undefined,
       },
     } as unknown as ConstructorParameters<typeof PluginExecutions>[0]);
     const caller = {
       kind: "run",
+      key: `run:${f.run.id}`,
       userId: f.userId,
       accessMode: "full-access",
       thread: f.thread,
@@ -2510,7 +2478,7 @@ describeStore("connection grants and lineage", (it) => {
         grant: { scope: "everything" },
         grantRevision: 1,
       },
-    } as RunCaller;
+    } as unknown as RunCaller;
     const submission = service.execute(caller, "execute", { code: "return 1" });
     const rejected = expect(submission).rejects.toMatchObject({ code: "forbidden" });
     try {
@@ -2561,11 +2529,12 @@ describeStore("connection grants and lineage", (it) => {
         admit: pluginCaller,
         assert: async () => {},
         assertCallComputerRunning: () => {},
-        session: () => undefined,
+        direct: () => undefined,
       },
     } as unknown as ConstructorParameters<typeof PluginExecutions>[0]);
     const caller = {
       kind: "run",
+      key: `run:${f.run.id}`,
       userId: f.userId,
       accessMode: "full-access",
       thread: f.thread,
@@ -2575,7 +2544,7 @@ describeStore("connection grants and lineage", (it) => {
         grant: { scope: "everything" },
         grantRevision: 1,
       },
-    } as RunCaller;
+    } as unknown as RunCaller;
     await expect(service.execute(caller, "execute", { code: "return 1" })).rejects.toMatchObject({
       code: "forbidden",
     });

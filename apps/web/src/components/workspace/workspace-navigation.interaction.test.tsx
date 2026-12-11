@@ -15,6 +15,7 @@ import {
   taskAttention,
   taskUnderWay,
   unwrapRpcResult,
+  type PlaceOccupant,
   type TranscriptFixtureSnapshot,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -50,6 +51,12 @@ import {
 } from "./workspace.interaction.test-support.js";
 import { composerText, rewrite } from "../composer-editor.test-support.js";
 /** The task that handed work to another, which the mock's family and task line belong to. */
+/** The task an occupant is: every place in these scenes is held by tasks. */
+function taskOf(occupant: PlaceOccupant): string {
+  if (occupant.owner.kind !== "task") throw new Error("Expected a task in this place");
+  return occupant.owner.threadId;
+}
+
 function delegating(source: { getSnapshot(): TranscriptFixtureSnapshot }): string {
   const assignment = Object.values(source.getSnapshot().assignments)[0];
   if (!assignment) throw new Error("The mock hands out no work");
@@ -329,11 +336,11 @@ describe("selection actions own exactly their axis, one history entry each", () 
     const before = history.length;
     await click(
       element(
-        `.side-tab[data-place-key="${place.key}"] .occupant-mark[data-thread-id="${occupant.threadId}"]`,
+        `.side-tab[data-place-key="${place.key}"] .occupant-mark[data-thread-id="${taskOf(occupant)}"]`,
       ),
     );
     expect(history.length).toBe(before + 1);
-    expect(history.at(-1)!.path).toBe(`/tasks/${occupant.threadId}`);
+    expect(history.at(-1)!.path).toBe(`/tasks/${taskOf(occupant)}`);
     expect(placeParams(history.at(-1)!.search)).toBe(placeParams(tabSearch(place)));
   });
 
@@ -539,12 +546,12 @@ describe("focus never lands on the body", () => {
     const place = pageTab();
     const occupant = place.occupants[0]!;
     const face = element<HTMLButtonElement>(
-      `.side-tab[data-place-key="${place.key}"] .occupant-mark[data-thread-id="${occupant.threadId}"]`,
+      `.side-tab[data-place-key="${place.key}"] .occupant-mark[data-thread-id="${taskOf(occupant)}"]`,
     );
     face.focus();
     expect(document.activeElement).toBe(face);
     await act(async () => {
-      await client.stopRun(occupant.threadId).catch(() => undefined);
+      await client.stopRun(taskOf(occupant)).catch(() => undefined);
     });
     await until("The face never left and handed focus to its tab row", () => {
       expect(face.isConnected).toBe(false);
@@ -561,9 +568,7 @@ describe("a task asking something", () => {
     await mount((source) => `/${tabSearch(pageTab(source))}`);
     const place = pageTab();
     const snapshot = client.getSnapshot();
-    const asking = taskList(snapshot).working.find(
-      (row) => row.tone === "needs-you" && !row.connectedAgentTask,
-    );
+    const asking = taskList(snapshot).working.find((row) => row.tone === "needs-you");
     const ask = taskAttention(snapshot).find(({ threadId }) => threadId === asking?.threadId);
     if (!asking || !ask) throw new Error("The mock lists no task asking something");
     const tasks = element(".side-section--tasks");
@@ -1033,13 +1038,13 @@ it("keeps the person on their tab when a docked task moves tabs, and jumps from 
   await mount((source) => {
     const places = placeList(source.getSnapshot());
     const acting = places.find((place) => place.title === "Le Petit Jardin")!;
-    const threadId = acting.occupants[0]!.threadId;
+    const threadId = taskOf(acting.occupants[0]!);
     return `/tasks/${threadId}?panel=browser&tab=${acting.key}`;
   });
   const places = placeList(client.getSnapshot());
   const acting = places.find((place) => place.title === "Le Petit Jardin")!;
   const reading = places.find((place) => place.title === "Your reading list")!;
-  const threadId = acting.occupants[0]!.threadId;
+  const threadId = taskOf(acting.occupants[0]!);
   const shownTab = () => element<HTMLElement>(".browser-view").dataset.browserTab;
   const liveCard = () => document.querySelector(".conv-header .viewfinder");
   const composer = element("[data-composer-input]");

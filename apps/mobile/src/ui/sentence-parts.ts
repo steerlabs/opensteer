@@ -22,19 +22,6 @@ export function sentence(
 }
 
 /**
- * A sentence from words with one slot for an address, such as a copy table's template:
- * `sentenceAround((slot) => workWords("work.header", { origin: slot }), origin)`.
- */
-export function sentenceAround(
-  words: (slot: string) => string,
-  address: string,
-): readonly SentencePart[] {
-  const slot = String.fromCharCode(0);
-  const [before = "", after = ""] = words(slot).split(slot);
-  return [...(before === "" ? [] : [before]), { address }, ...(after === "" ? [] : [after])];
-}
-
-/**
  * A native row's detail that may be an address: the row draws it as one only when it is one
  * (`isAddress`), and words as words.
  */

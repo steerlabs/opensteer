@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createId, type RunnerId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol/browser";
 import type { PasswordSignInAvailability } from "@opensteer/protocol";
+import { agentWorkBinding } from "@opensteer/database";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -230,8 +231,10 @@ describe("saved-login wakes racing saved_login_request", () => {
 
 describe("a connected agent before the person answers", () => {
   const studio = { name: "Studio Mac", runnerId: createId("runner") };
+  const connectionId = createId("agentConnection");
   const ids = {
-    sessionId: createId("agentSession"),
+    connectionId,
+    generation: 1,
     operationId: createId("agentOperation"),
     profileId: createId("browserProfile"),
   };
@@ -244,21 +247,20 @@ describe("a connected agent before the person answers", () => {
     service.close();
     passwords.probe.mockResolvedValue(available as PasswordSignInAvailability);
     passwords.probeCard.mockResolvedValue(available as "has-card");
-    const requestForSession = vi.fn(async () => ({
+    const requestForAgent = vi.fn(async () => ({
       status: "declined" as const,
       site,
       requestId: createId("request"),
     }));
-    (passwords as unknown as Record<string, unknown>).requestForSession = requestForSession;
-    const result = service.useSessionCredential({
+    (passwords as unknown as Record<string, unknown>).requestForAgent = requestForAgent;
+    const result = service.useAgentCredential({
       credential,
       target,
       ownerId: input.ownerId,
-      taskId: input.threadId,
       reason: "Sign in",
       site,
       scope: {
-        bindingId: "session:s",
+        bindingId: agentWorkBinding(connectionId, 1),
         ...ids,
         grantRevision: 1,
         tabGeneration: 1,
@@ -266,7 +268,7 @@ describe("a connected agent before the person answers", () => {
         authorized: async () => true,
       },
     });
-    return { input, requestForSession, result };
+    return { input, requestForAgent, result };
   }
 
   it.each([
@@ -277,10 +279,10 @@ describe("a connected agent before the person answers", () => {
     async (credential, saved, none) => {
       const mac = browserOn(studio, true);
       const asked = async (available: string) => {
-        const { requestForSession, result } = session(mac, credential, available);
+        const { requestForAgent, result } = session(mac, credential, available);
         const answer = await result;
-        expect(requestForSession).toHaveBeenCalledOnce();
-        const [request] = requestForSession.mock.calls[0] as unknown as [Record<string, unknown>];
+        expect(requestForAgent).toHaveBeenCalledOnce();
+        const [request] = requestForAgent.mock.calls[0] as unknown as [Record<string, unknown>];
         const {
           admitStart: _admit,
           direct: _direct,

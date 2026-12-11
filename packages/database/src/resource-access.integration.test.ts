@@ -101,7 +101,7 @@ describeStore("an execution resolves to a known owner, an agent connection, or n
       `run:${createId("run")}`,
       `trigger:${createId("triggerOccurrence")}`,
       `watch:${createId("triggerWatchActivation")}`,
-      `session:${createId("agentSession")}`,
+      `agent:mcn_${crypto.randomUUID()}:1`,
     ]) {
       await expect(admit(unknown)).rejects.toMatchObject(refused);
       await expect(bindingAgentConnectionId(database, unknown)).rejects.toMatchObject(refused);
@@ -310,7 +310,7 @@ describeStore("a grant's covering resources", (it) => {
       return created.id;
     };
     const held = async (agentConnectionId: string) =>
-      (await liveAgentConnection(database, f.userId, agentConnectionId)).grant;
+      (await liveAgentConnection(database, f.userId, agentConnectionId, { acting: false })).grant;
     const admit = (agentConnectionId: string, grantTarget?: AgentGrantTarget) =>
       admitExecution(database, {
         ownerUserId: f.userId,

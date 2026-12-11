@@ -60,7 +60,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     jti: randomUUID(),
   };
   const agentToken = randomUUID();
-  const connectionId = randomUUID();
+  const connectionId = createId("agentConnection");
   const http = createServer();
   http.listen(0, "127.0.0.1");
   await once(http, "listening");

@@ -12,7 +12,7 @@ import {
   type ThreadAccessMode,
   type ThreadId,
 } from "@opensteer/core";
-import { AgentConnectionStore, admitCommand, beginAgentSession } from "@opensteer/database";
+import { AgentConnectionStore, admitCommand } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { expect, it, vi } from "vitest";
 import {
@@ -544,12 +544,13 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(pending.structuredContent).toMatchObject({ status: "pending" });
     const askedBy = await host.store.database
       .selectFrom("requests")
-      .innerJoin("agentSessions", "agentSessions.id", "requests.originatingAgentSessionId")
-      .select(["requests.id", "requests.command", "requests.status"])
-      .where("agentSessions.connectionId", "=", asking.id)
+      .select(["id", "command", "status", "originatingThreadId"])
+      .where("originatingConnectionId", "=", asking.id)
       .execute();
     expect(askedBy).toHaveLength(1);
     expect(askedBy[0]!.command).toMatchObject({ type: "harness.rename" });
+    // The connection asked for itself: no task holds its ask.
+    expect(askedBy[0]!.originatingThreadId).toBeNull();
     // The person's Disconnect, as the app sends it: it stops the lineage.
     await testRpcData(
       host.origin,
@@ -567,18 +568,15 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     });
 
     // Activity says who did it, in one list (C5, AC5): a connection by its own name, done,
-    // asked, declined and approved; your own agent by its engine, from its task.
+    // asked, declined and approved.
     type Activity = {
       operations: unknown[];
       commands?: { sentence: string; status: string; outcome: string | null; type: string }[];
     };
-    const activityOf = async (input: { connectionId: string } | { threadId: ThreadId }) =>
-      (await testRpcData(
-        host.origin,
-        "connectionId" in input ? "connections.activity" : "threads.activity",
-        input as never,
-        { headers: host.ownerHeaders },
-      )) as Activity;
+    const activityOf = async (input: { connectionId: string }) =>
+      (await testRpcData(host.origin, "connections.activity", input as never, {
+        headers: host.ownerHeaders,
+      })) as Activity;
     const doneByConnection = await activityOf({ connectionId: everything.id });
     expect(doneByConnection.commands).toEqual([
       expect.objectContaining({
@@ -659,138 +657,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       ["approved", "done"],
     ]);
     for (const { sentence } of settled) expect(sentence).toMatch(/^Reviewed agent asked to /u);
-    // A connected agent marks its own session's task Done: a narrowing command, which the rule
-    // runs now even for a Supervised connection. The Done ends the session it was sent in.
-    const { session } = await beginAgentSession(host.store.database, {
-      userId: owner,
-      agentConnectionId: reviewed.id,
-    });
-    const sessionRow = () =>
-      host.store.database
-        .selectFrom("agentSessions")
-        .select(["status", "endReason"])
-        .where("id", "=", session.id)
-        .executeTakeFirstOrThrow();
-    const markDone = { type: "thread.done.set", threadId: session.threadId, done: true };
-    const doneLedger = () =>
-      host.store.database
-        .selectFrom("commands")
-        .select(["status", "authoritySource"])
-        .where("type", "=", "thread.done.set")
-        .execute();
-    // Another connection, holding nothing of this task, gets the one not found for the same
-    // Done, and the session goes on.
-    const unrelated = await connect({ scope: "selected", tasks: true, resources: [] }, "Unrelated");
-    expect(
-      (await call(unrelated.client, "opensteer_command", { command: markDone })).structuredContent,
-    ).toEqual({ error: { code: "not_found", message: "That item is unavailable.", next: null } });
-    expect(await sessionRow()).toEqual({ status: "active", endReason: null });
-    expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toBeNull();
-    expect(await doneLedger()).toEqual([]);
-    /** The call as a client sends it: the same session and request ID again is its own retry. */
-    const sendDone = async () => {
-      const response = await fetch(new URL(mcpResourcePath, host.origin), {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${reviewed.token}`,
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-          "mcp-session-id": "own-session-done",
-          "mcp-protocol-version": "2025-11-25",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 7,
-          method: "tools/call",
-          params: {
-            name: "opensteer_command",
-            arguments: { taskId: session.threadId, command: markDone },
-          },
-        }),
-      });
-      const body = (await response.json()) as {
-        result?: { structuredContent?: { result?: Record<string, unknown> } };
-      };
-      return body.result?.structuredContent;
-    };
-    const ownDone = await sendDone();
-    expect(ownDone).toMatchObject({
-      status: "done",
-      result: {
-        type: "thread.done.set",
-        thread: { id: session.threadId, doneBy: "agent", doneAt: expect.any(String) },
-        wasDuplicate: false,
-      },
-    });
-    // The Home's record: one command, the connection's own, succeeded, and nothing was asked.
-    const recorded = [
-      {
-        status: "succeeded",
-        authoritySource: { kind: "connection", userId: owner, connectionId: reviewed.id },
-      },
-    ];
-    expect(await doneLedger()).toEqual(recorded);
-    expect(
-      (
-        await host.store.database
-          .selectFrom("requests")
-          .select("command")
-          .where("originatingThreadId", "=", session.threadId)
-          .execute()
-      ).filter(({ command }) => (command as { type?: string } | null)?.type === "thread.done.set"),
-    ).toEqual([]);
-    expect((await host.store.getThreadForOwner(session.threadId, owner))?.doneAt).toEqual(
-      expect.any(String),
-    );
-    expect(await sessionRow()).toEqual({ status: "ended", endReason: "done" });
-    // The client's retry, after the session it was sent in has ended: the same receipt, read as
-    // a duplicate, and nothing done a second time.
-    expect(await sendDone()).toEqual({
-      ...ownDone,
-      result: { ...ownDone?.result, wasDuplicate: true },
-    });
-    expect(await doneLedger()).toEqual(recorded);
-    expect(
-      await call(reviewed.client, "ask_person", {
-        title: "Continue the finished task?",
-        questions: [{ question: "Continue?" }],
-        taskId: session.threadId,
-      }),
-    ).toMatchObject({
-      isError: true,
-      structuredContent: {
-        error: { message: "This task's session ended. Leave out taskId to start a new one." },
-      },
-    });
-    // Your own agent: its engine's name, from its task, for what it did and what it asked.
-    const engine = (await host.store.getHarnessInstance(machine.harnessInstanceId as never))!.name;
-    const fullTask = await host.store.database
-      .selectFrom("runs")
-      .innerJoin("threads", "threads.id", "runs.threadId")
-      .select(["threads.id", "threads.title"])
-      .where("threads.title", "=", "commands-full")
-      .executeTakeFirstOrThrow();
-    expect((await activityOf({ threadId: fullTask.id })).commands).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          status: "done",
-          sentence: `${engine}, from the task “commands-full”, renamed an AI engine account: “${engine}”`,
-        }),
-      ]),
-    );
-    const supervisedTask = await host.store.database
-      .selectFrom("threads")
-      .select("id")
-      .where("title", "=", "commands-supervised")
-      .executeTakeFirstOrThrow();
-    expect((await activityOf({ threadId: supervisedTask.id })).commands).toEqual([
-      expect.objectContaining({
-        status: "declined",
-        sentence: expect.stringMatching(
-          /, from the task “commands-supervised”, asked to rename an AI engine account/u,
-        ),
-      }),
-    ]);
 
     // A selected grant holds no engine: not listed, and not there, in the same bytes as nothing.
     const selected = await connect({ scope: "selected", tasks: true, resources: [] });
@@ -872,9 +738,8 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     expect(
       await host.store.database
         .selectFrom("requests")
-        .innerJoin("agentSessions", "agentSessions.id", "requests.originatingAgentSessionId")
-        .select("requests.id")
-        .where("agentSessions.connectionId", "=", selected.id)
+        .select("id")
+        .where("originatingConnectionId", "=", selected.id)
         .execute(),
     ).toEqual([]);
     const theirs = await task("The person's lineageTask task", "full-access");
@@ -1065,19 +930,23 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
       JSON.stringify(submitWithdrawn.content),
     ).toMatchObject({ status: "withdrawn" });
     // M3: an answered ask reads, on every agent surface, as one value-free status, with nothing
-    // of who answered or on which of the person's devices: here a Run's Request tools, on the
-    // ask the person approved above.
-    const readAnswered = await call(full, "opensteer_request_read", { requestId: first.id });
-    expect(readAnswered.isError, JSON.stringify(readAnswered.content)).not.toBe(true);
-    const answered = (readAnswered.structuredContent as { request: Record<string, unknown> })
-      .request;
-    expect(answered.status).toBe("approved-done");
+    // of who answered or on which of the person's devices: here the asking agent's own requests,
+    // on the ask the person approved above.
+    const reviewedRequests = (
+      (await call(reviewed.client, "opensteer_state", { area: "requests" })).structuredContent!
+        .view as { requests: { request: Record<string, unknown> }[] }
+    ).requests;
+    const answered = reviewedRequests.find(({ request }) => request.id === first.id)?.request;
+    expect(answered?.status).toBe("approved-done");
     expect(answered).not.toHaveProperty("settlementProvenance");
-    const fullList = JSON.stringify(
-      (await call(full, "opensteer_request_list", {})).structuredContent,
+    expect(JSON.stringify(reviewedRequests)).not.toMatch(/deviceLabel|settlementProvenance/u);
+    // A task's Run reads none of it: a connected agent's own asks are in no task.
+    expect((await call(full, "opensteer_request_read", { requestId: first.id })).isError).toBe(
+      true,
     );
-    expect(fullList).toContain(first.id);
-    expect(fullList).not.toMatch(/deviceLabel|settlementProvenance/u);
+    expect(
+      JSON.stringify((await call(full, "opensteer_request_list", {})).structuredContent),
+    ).not.toContain(first.id);
 
     // The reads sent as POST write nothing (AD10 2d): every statement the Home issues while the
     // person makes each is a read, apart from what signing a request in does for any call, which
@@ -1415,14 +1284,14 @@ const doorRoutes = new Map<string, DoorRoute>([
     "POST /internal/v1/agent-tools/call",
     {
       kind: "not a Home command",
-      why: "the agents’ tools: a direct tool goes through AgentSessionService.run(), opensteer_command through the door",
+      why: "the agents’ tools: a direct tool goes through AgentWorkService.run(), opensteer_command through the door",
     },
   ],
   [
     "POST /mcp",
     {
       kind: "not a Home command",
-      why: "connected agents’ MCP endpoint: a direct tool goes through AgentSessionService.run(), opensteer_command through the door",
+      why: "connected agents’ MCP endpoint: a direct tool goes through AgentWorkService.run(), opensteer_command through the door",
     },
   ],
   [
@@ -1436,7 +1305,7 @@ const doorRoutes = new Map<string, DoorRoute>([
     "POST /internal/v1/mcp",
     {
       kind: "not a Home command",
-      why: "the agents’ MCP endpoint: a direct tool goes through AgentSessionService.run(), opensteer_command through the door",
+      why: "the agents’ MCP endpoint: a direct tool goes through AgentWorkService.run(), opensteer_command through the door",
     },
   ],
   [
@@ -1746,18 +1615,6 @@ it("reports a failed plugin build to the person and the connected agent that ask
         ),
       },
     });
-    const receiptPreview = async (id: string) =>
-      (
-        await host.store.database
-          .selectFrom("transcriptItems")
-          .select("view")
-          .where("id", "=", `request:${id}`)
-          .where("visible", "=", true)
-          .executeTakeFirstOrThrow()
-      ).view.preview;
-    expect
-      .soft(await receiptPreview(requestId))
-      .toContain(`You approved this, but the plugin did not build: ${message}`);
     // If writing the Request's receipt was interrupted, the same approval reads what the
     // attempt recorded. It never sends another install.
     await host.store.database
@@ -1815,9 +1672,7 @@ it("reports a failed plugin build to the person and the connected agent that ask
       { headers: host.ownerHeaders },
     );
     expect(install).toHaveBeenCalledTimes(1);
-    expect
-      .soft(await receiptPreview(declinedId))
-      .toBe("You declined this. Opensteer did not run it.");
+    expect(await host.store.requests.get(declinedId)).toMatchObject({ status: "declined" });
     const warnings = ["GET /orders — This operation cannot be exposed as a tool."];
     install.mockResolvedValueOnce({
       status: "installed",

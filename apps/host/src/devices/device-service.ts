@@ -21,18 +21,17 @@ import {
   iphoneScreenDefinitionId,
   type PhoneDisplayDefinitionId,
 } from "@opensteer/protocol";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { TabIdSchema, WindowIdSchema, type TabId, type WindowId } from "@opensteer/core";
 import {
   AgentOperationTargetSchema,
   agentGrantAccess,
-  AgentSessionIdSchema,
   OpensteerError,
   ToolBlockedError,
   refused,
   UserIdSchema,
-  type AgentSessionId,
+  type AgentConnectionId,
   type RunId,
   type RunnerId,
   type ThreadId,
@@ -46,8 +45,14 @@ import type {
   IntegrationDiscoveryRequester,
   IntegrationPlatformStore,
   IntegrationRequester,
+  AgentWorkBinding,
 } from "@opensteer/database";
-import { integrationConnectionGrantTarget } from "@opensteer/database";
+import {
+  agentWorkBinding,
+  integrationConnectionGrantTarget,
+  isAgentWorkBinding,
+  parseAgentWorkBinding,
+} from "@opensteer/database";
 import { accessCoversEffect, type IntegrationAccess } from "@opensteer/integration-core/access";
 import type { IntegrationDefinition } from "@opensteer/integration-core/adapter";
 import { integrationDefinitionSummary } from "@opensteer/integration-core/adapter";
@@ -130,7 +135,7 @@ import {
 import { DeviceAccessRefusal, type KnownDevice } from "../administration/device-access.js";
 import type { DeviceDriverIdentity } from "@opensteer/core";
 import { deviceAccessBlocked } from "./target-blocked.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { sanitizeToolResult, type ServerToolResult } from "../plugins/parts/server-mcp.js";
 import type { ServerPart } from "../plugins/parts/server-part.js";
 import type { TabServicePort } from "../tabs/ports.js";
@@ -203,21 +208,21 @@ interface RunFileRoute {
  * operation, and keeps their approvals and built-in installations.
  */
 /**
- * A connected agent's session driving the one app or phone screen its operation was admitted
- * for. Every callback stays on that target, and the session binding is its only authority.
+ * A connected agent's direct work driving the one app or phone screen its operation was admitted
+ * for. Every callback stays on that target, and the work binding is its only authority.
  */
-export interface ComputerSessionCaller {
+export interface ComputerAgentCaller {
   readonly ownerUserId: UserId;
-  readonly sessionId: AgentSessionId;
-  readonly taskId: ThreadId;
-  readonly bindingId: `session:${string}`;
+  readonly connectionId: AgentConnectionId;
+  /** The open work the operation runs in: `agent:<connectionId>:<generation>`. */
+  readonly bindingId: AgentWorkBinding;
   /** The approval row (a Mac app, or a phone screen) the operation named. */
   readonly target: IntegrationConnectionId;
   readonly generation: string;
   readonly deviceId: DeviceId;
   readonly driver?: DeviceDriverIdentity;
   readonly readOnly: boolean;
-  /** Re-admits the operation's session and target; called before every command. */
+  /** Re-admits the operation's work and target; called before every command. */
   readonly recheck: () => Promise<void>;
   readonly submitted?: (mayHaveEffect?: boolean) => void;
   readonly stopped?: () => never;
@@ -236,50 +241,61 @@ export interface ComputerProgramCaller {
   readonly connectionWork?: true;
 }
 
-/** A computer call's caller: a Run, a connected agent's session, or an automation script. */
-type ComputerCaller = ToolCaller & {
-  readonly session?: ComputerSessionCaller;
-  readonly program?: ComputerProgramCaller;
-};
+/**
+ * A computer call's caller: a Run or an automation script, both in a task, or a connected
+ * agent's direct work, which is in none.
+ */
+type ComputerCaller =
+  | (ToolCaller & { readonly agent?: undefined; readonly program?: ComputerProgramCaller })
+  | {
+      readonly run: null;
+      readonly agentBindingId: AgentWorkBinding;
+      readonly agent: ComputerAgentCaller;
+      readonly program?: undefined;
+    };
 
 /**
- * The key a session's computer work is kept under in the REPL and the computer-use service: its
- * own id in the shape those keys take. It names no Run, and nothing reads authority from it.
+ * The key one generation of a connected agent's work keeps its computer work under in the REPL
+ * and the computer-use service, in the shape those keys take: derived from its binding, so each
+ * generation has its own and a closing one never reaches the next. It names no Run, and nothing
+ * reads authority from it.
  */
-export function agentSessionComputerKey(sessionId: AgentSessionId): RunId {
-  return `run_${sessionId.slice(sessionId.indexOf("_") + 1)}` as RunId;
+export function agentWorkComputerKey(bindingId: AgentWorkBinding): RunId {
+  const hex = createHash("sha256").update(bindingId).digest("hex");
+  return `run_${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((Number.parseInt(hex[16]!, 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}` as RunId;
 }
 
 /**
- * What ends with a connected agent's session (Stop, Disconnect, idle): its computer-use sessions,
- * which tell the Mac or phone to close, and its script context. Anything but a session binding is
- * left alone.
+ * What ends with one generation of a connected agent's work (Stop, Disconnect, narrowing, idle):
+ * its computer-use sessions, which tell the Mac or phone to close, and its script context.
+ * Anything but an agent work binding is left alone.
  */
-export async function endSessionComputerWork(
+export async function endAgentWorkComputers(
   bindingId: string,
   ports: {
     readonly computerUse:
-      { closeForAgentSession(runId: RunId, sessionId: AgentSessionId): Promise<void> } | undefined;
-    readonly devices: Pick<DeviceService, "endComputerSession">;
+      { closeForAgent(runId: RunId, connectionId: AgentConnectionId): Promise<void> } | undefined;
+    readonly devices: Pick<DeviceService, "endAgentComputerWork">;
   },
 ): Promise<void> {
-  const session = AgentSessionIdSchema.safeParse(bindingId.replace(/^session:/u, ""));
-  if (!bindingId.startsWith("session:") || !session.success) return;
+  const work = parseAgentWorkBinding(bindingId);
+  if (!work) return;
+  const binding = agentWorkBinding(work.connectionId, work.generation);
   await Promise.all([
-    ports.computerUse?.closeForAgentSession(agentSessionComputerKey(session.data), session.data),
-    ports.devices.endComputerSession(session.data),
+    ports.computerUse?.closeForAgent(agentWorkComputerKey(binding), work.connectionId),
+    ports.devices.endAgentComputerWork(binding),
   ]);
 }
 
 function computerOwner(caller: ComputerCaller): UserId {
   if (caller.run) return caller.run.requestedBy;
-  if (caller.session) return caller.session.ownerUserId;
+  if (caller.agent) return caller.agent.ownerUserId;
   if (caller.program) return caller.program.ownerUserId;
   throw refused("conflict", "This computer context has ended.");
 }
 
 /** What a target that is not this session's reads as: nothing about whether it exists. */
-function notThisSessionsTarget(): never {
+function notThisAgentsTarget(): never {
   throw refused(
     "not_found",
     "No app or phone screen shared with this agent matches. Call discover for what you can use.",
@@ -564,7 +580,8 @@ export class DeviceService {
     facts = this.localDiscoveryFacts(input.ownerUserId),
   ): Promise<Entry[]> {
     const connectedAgent =
-      input.connectionId !== undefined || input.agentBindingId?.startsWith("session:") === true;
+      input.connectionId !== undefined ||
+      (input.agentBindingId !== undefined && isAgentWorkBinding(input.agentBindingId));
     const { connectionFor } = facts;
     const readRuntime = (deviceId: DeviceId, definitionId: string) =>
       Promise.all([
@@ -852,11 +869,11 @@ export class DeviceService {
           !accessCoversEffect(current.grant.access, operation.effect)
         )
           throw new IntegrationAuthorizationRequiredError(callable);
-        if (caller.session) await this.#assertSessionComputer(caller.session, connection);
-        // A connected agent's own call (its session's script or its plugin call) reads its words.
+        if (caller.agent) await this.#assertAgentComputer(caller.agent, connection);
+        // A connected agent's own call (its script or its plugin call) reads its words.
         const blocked = await this.localDeviceAccessBlocked(
           connection.deviceId,
-          caller.session !== undefined || caller.agentBindingId.startsWith("session:"),
+          caller.agent !== undefined || isAgentWorkBinding(caller.agentBindingId),
           undefined,
           definition.id,
         );
@@ -1110,7 +1127,7 @@ export class DeviceService {
     existingTab?: ExistingNativeTab,
     facts?: Awaited<ReturnType<DeviceService["computerAccess"]>>,
   ): Promise<ReplReply> {
-    if ((!caller.run && !caller.session) || !this.#computerUse)
+    if ((!caller.run && !caller.agent) || !this.#computerUse)
       throw refused("forbidden", "Computer use requires a running task.");
     try {
       return await this.#callComputerOperation(
@@ -1233,7 +1250,7 @@ export class DeviceService {
     facts?: Awaited<ReturnType<DeviceService["computerAccess"]>>,
   ): Promise<ReplReply> {
     const run = caller.run;
-    if ((!run && !caller.session) || !this.#computerUse)
+    if ((!run && !caller.agent) || !this.#computerUse)
       throw refused("forbidden", "Computer use requires a running task.");
     const owner = computerOwner(caller);
     const authority = this.#computerUseAuthority(caller);
@@ -1287,7 +1304,7 @@ export class DeviceService {
       )
         throw new ComputerUseError(
           "failed",
-          caller.session
+          caller.agent
             ? `${connection.runnerName} allows seeing only. The person can share it with read-write access under Connected agents; do not retry this call until they do.`
             : `${connection.runnerName} allows seeing only. Ask for read-write access to act: call access_request for it with access "read-write"; do not retry this call until it is fulfilled.`,
         );
@@ -1295,7 +1312,7 @@ export class DeviceService {
         "forbidden",
         row === "act"
           ? "This task does not have read-write access to this app or phone. Request read-write access before acting."
-          : caller.session
+          : caller.agent
             ? "This app or phone is no longer approved for this task. Call discover for current access."
             : "This app or phone is no longer approved for this task. Call computer_apps for current access.",
       );
@@ -1321,7 +1338,7 @@ export class DeviceService {
             )
           : phoneAvailabilityDetail({
               attached: false,
-              connection: !!caller.session,
+              connection: !!caller.agent,
               definitionId: isPhoneDisplayDefinitionId(definition.id) ? definition.id : undefined,
               availability:
                 (await this.#deviceApps.availability?.(placement.deviceId)) ?? undefined,
@@ -1335,7 +1352,7 @@ export class DeviceService {
     // cannot read `noLaunch` would launch one, so it is refused before any frame.
     if (
       mac &&
-      caller.session?.readOnly &&
+      caller.agent?.readOnly &&
       (operation === "windows" || operation === "bind") &&
       !(await this.#deviceApps.agentSessionGuardsSupported(placement.deviceId))
     ) {
@@ -1469,7 +1486,7 @@ export class DeviceService {
                       currentLease,
                       authorizedTarget,
                       operation,
-                      caller.session?.readOnly && (operation === "windows" || operation === "bind")
+                      caller.agent?.readOnly && (operation === "windows" || operation === "bind")
                         ? { ...rawArgs, noLaunch: true }
                         : rawArgs,
                       signal,
@@ -1709,7 +1726,7 @@ export class DeviceService {
    * does not exist. The generation is the approval's revision, so a changed approval is reviewed
    * again before the script runs.
    */
-  async sessionComputerTarget(
+  async agentComputerTarget(
     requester: { readonly ownerUserId: UserId; readonly connectionId: string },
     computerId: DeviceId,
     app: string | undefined,
@@ -1725,14 +1742,14 @@ export class DeviceService {
               (entry) =>
                 entry.bundleId.toLowerCase() === needle || entry.name.toLowerCase() === needle,
             )?.connectionId;
-    if (!connectionId) notThisSessionsTarget();
+    if (!connectionId) notThisAgentsTarget();
     const id = IntegrationConnectionIdSchema.parse(connectionId);
     const placement = await this.#store.getDeviceComputerConnectionForCall({
       connectionId: id,
       ownerUserId: requester.ownerUserId,
       includeRecordedAppName: app !== undefined,
     });
-    if (!placement || placement.deviceId !== computerId) notThisSessionsTarget();
+    if (!placement || placement.deviceId !== computerId) notThisAgentsTarget();
     const computer = placement.connection.computer;
     const grant = integrationConnectionGrantTarget({
       id,
@@ -1742,7 +1759,7 @@ export class DeviceService {
     });
     const currentGrant = await this.#store.requesterGrant(requester);
     if (grant.kind !== "computer-app" || !currentGrant || !agentGrantAccess(currentGrant, grant))
-      notThisSessionsTarget();
+      notThisAgentsTarget();
     // The device's refusal, worded for the connected agent: read once, for the driver and the call.
     const blocked = await this.localDeviceAccessBlocked(
       placement.deviceId,
@@ -1750,7 +1767,7 @@ export class DeviceService {
       undefined,
       placement.connection.definitionId ?? undefined,
     );
-    const driver = await this.#sessionDeviceDriver(placement, true, { blocked });
+    const driver = await this.#agentDeviceDriver(placement, true, { blocked });
     const bundleId = computer?.app?.bundleId;
     // The name the person approved the app under: the alias a grant recorded, else the name the
     // approval itself stored (an app added from its device page has no grant). Never what the
@@ -1779,7 +1796,7 @@ export class DeviceService {
     };
   }
 
-  async #sessionDeviceDriver(
+  async #agentDeviceDriver(
     placement: ComputerPlacement,
     entry = false,
     known?: { readonly blocked: Awaited<ReturnType<DeviceService["localDeviceAccessBlocked"]>> },
@@ -1815,7 +1832,7 @@ export class DeviceService {
     return driver;
   }
 
-  async #assertSessionComputer(session: ComputerSessionCaller, placement?: ComputerPlacement) {
+  async #assertAgentComputer(session: ComputerAgentCaller, placement?: ComputerPlacement) {
     const current =
       placement ??
       (await this.#store.getDeviceComputerConnectionForCall({
@@ -1823,8 +1840,8 @@ export class DeviceService {
         ownerUserId: session.ownerUserId,
       }));
     if (!current || current.runnerRevoked || current.deviceId !== session.deviceId)
-      notThisSessionsTarget();
-    const driver = await this.#sessionDeviceDriver(current);
+      notThisAgentsTarget();
+    const driver = await this.#agentDeviceDriver(current);
     await session.recheck();
     if (session.generation !== computerApprovalGeneration(driver, current.connection.computer))
       throw refused(
@@ -1835,11 +1852,11 @@ export class DeviceService {
       throw new DeviceAccessRefusal("device-asleep", current.deviceId, "apps", current.runnerName);
   }
 
-  /** The access facts a computer call reads: the Run's, the session binding's, or the automation's. */
+  /** The access facts a computer call reads: the Run's, the agent work's, or the automation's. */
   #computerAccessFor(caller: ComputerCaller, tools?: readonly CallableIntegrationTool[]) {
     if (caller.run)
       return this.computerAccess(
-        { ownerUserId: caller.run.requestedBy, threadId: caller.threadId },
+        { ownerUserId: caller.run.requestedBy, threadId: caller.run.threadId },
         caller.run,
         tools,
       );
@@ -1853,29 +1870,29 @@ export class DeviceService {
         undefined,
         tools,
       );
-    const session = caller.session;
+    const session = caller.agent;
     if (!session) throw refused("conflict", "This computer context has ended.");
     return this.computerAccess(
       {
         ownerUserId: session.ownerUserId,
         agentBindingId: session.bindingId,
-        runId: agentSessionComputerKey(session.sessionId),
+        runId: agentWorkComputerKey(session.bindingId),
       },
       undefined,
       tools,
     );
   }
 
-  /** What the computer-use service checks a session against: the Run, session, or automation binding. */
+  /** What the computer-use service checks a session against: the Run, agent work, or automation binding. */
   #computerUseAuthority(caller: ComputerCaller): ComputerUseContext {
     if (caller.run) return caller.run;
     if (caller.program) {
       const program = caller.program;
       const authority: ComputerUseSessionAuthority = {
-        kind: "agent-session",
+        kind: "binding",
         runId: program.replKey,
         bindingGeneration: 0,
-        threadId: program.threadId,
+        owner: { kind: "task", threadId: program.threadId },
         assertDispatch: async () => {
           await program.recheck?.();
         },
@@ -1891,18 +1908,18 @@ export class DeviceService {
       };
       return authority;
     }
-    const session = caller.session;
+    const session = caller.agent;
     if (!session) throw refused("conflict", "This computer context has ended.");
     const authority: ComputerUseSessionAuthority = {
-      kind: "agent-session",
-      runId: agentSessionComputerKey(session.sessionId),
+      kind: "binding",
+      runId: agentWorkComputerKey(session.bindingId),
       bindingGeneration: 0,
-      threadId: session.taskId,
-      sessionId: session.sessionId,
+      owner: { kind: "agent", connectionId: session.connectionId },
+      work: parseAgentWorkBinding(session.bindingId)!,
       ...(session.driver ? { driver: session.driver } : {}),
-      assertDispatch: () => this.#assertSessionComputer(session),
+      assertDispatch: () => this.#assertAgentComputer(session),
       ...(session.submitted ? { submitted: session.submitted } : {}),
-      // The resolver refuses an ended session; each callback checks its exact target itself.
+      // The resolver refuses closed work; each callback checks its exact target itself.
       assertActive: async () => {
         const tools = await this.listCallableTools({
           ownerUserId: session.ownerUserId,
@@ -1919,18 +1936,18 @@ export class DeviceService {
     caller: ComputerCaller,
     request: ComputerReplInvocation,
   ): Promise<ReplReply> {
-    if (!caller?.run && !caller?.session && !caller?.program)
+    if (!caller?.run && !caller?.agent && !caller?.program)
       throw refused("conflict", "This computer context has ended.");
     if (caller.program) {
       request.signal.throwIfAborted();
       await caller.program.recheck?.();
       request.signal.throwIfAborted();
     }
-    const session = caller.session;
+    const session = caller.agent;
     // A session stays on its one target, and re-admits before each command it sends.
     if (session) {
       request.signal.throwIfAborted();
-      await this.#assertSessionComputer(session);
+      await this.#assertAgentComputer(session);
       request.signal.throwIfAborted();
       if (session.readOnly && !computerObservations.has(request.operation))
         throw refused(
@@ -1947,7 +1964,7 @@ export class DeviceService {
         request.operation !== "phones" &&
         request.target !== session.target
       )
-        notThisSessionsTarget();
+        notThisAgentsTarget();
     }
     if (request.operation === "tab") {
       if (
@@ -1961,7 +1978,7 @@ export class DeviceService {
       let facts: ReturnType<DeviceService["computerAccess"]> | undefined;
       const computerAccess = () =>
         (facts ??= this.computerAccess(
-          { ownerUserId: claims.requestedBy, threadId: caller.threadId },
+          { ownerUserId: claims.requestedBy, threadId: claims.threadId },
           claims,
         ));
       return bindNativeTab(
@@ -2050,7 +2067,7 @@ export class DeviceService {
       )
         throw refused(
           "forbidden",
-          caller.session
+          caller.agent
             ? "This phone is no longer approved for this task. Call discover for current access."
             : "This phone is no longer approved for this task. Call computer_apps for current access.",
         );
@@ -2064,7 +2081,7 @@ export class DeviceService {
         },
         phones,
         session
-          ? this.#sessionInventoryAuthority(
+          ? this.#agentInventoryAuthority(
               connection.deviceId,
               session,
               request.signal,
@@ -2089,11 +2106,11 @@ export class DeviceService {
     );
   }
 
-  async runSessionInventory<Result>(
+  async runAgentInventory<Result>(
     deviceId: DeviceId,
-    caller: Pick<ComputerSessionCaller, "recheck" | "ownerUserId" | "bindingId">,
+    caller: Pick<ComputerAgentCaller, "recheck" | "ownerUserId" | "bindingId">,
     signal: AbortSignal,
-    session: ComputerSessionCaller | undefined,
+    session: ComputerAgentCaller | undefined,
     read: (authority: ComputerInventoryAuthority) => Promise<Result>,
   ): Promise<Result> {
     // Only a connected agent's direct work reads a device's inventory here.
@@ -2107,7 +2124,7 @@ export class DeviceService {
     try {
       work.signal.throwIfAborted();
       const result = await read(
-        this.#sessionInventoryAuthority(deviceId, caller, work.signal, driver, session),
+        this.#agentInventoryAuthority(deviceId, caller, work.signal, driver, session),
       );
       work.signal.throwIfAborted();
       return result;
@@ -2119,12 +2136,12 @@ export class DeviceService {
     }
   }
 
-  #sessionInventoryAuthority(
+  #agentInventoryAuthority(
     deviceId: DeviceId,
-    caller: Pick<ComputerSessionCaller, "recheck" | "ownerUserId" | "bindingId">,
+    caller: Pick<ComputerAgentCaller, "recheck" | "ownerUserId" | "bindingId">,
     signal: AbortSignal,
     driver: DeviceDriverIdentity | undefined,
-    session: ComputerSessionCaller | undefined,
+    session: ComputerAgentCaller | undefined,
   ): ComputerInventoryAuthority {
     return {
       signal,
@@ -2134,13 +2151,13 @@ export class DeviceService {
       assertCurrent: async () => {
         signal.throwIfAborted();
         if (session) {
-          await this.#assertSessionComputer(session);
+          await this.#assertAgentComputer(session);
         } else {
           const grant = await this.#store.requesterGrant({
             ownerUserId: caller.ownerUserId,
             agentBindingId: caller.bindingId,
           });
-          if (grant?.scope !== "everything") notThisSessionsTarget();
+          if (grant?.scope !== "everything") notThisAgentsTarget();
           await caller.recheck();
         }
         const blocked = await this.localDeviceAccessBlocked(
@@ -2206,7 +2223,7 @@ export class DeviceService {
   }
 
   readonly #computerOperationSettlements = new Map<string, { runId: RunId; done: Promise<void> }>();
-  readonly #replCallers = new Map<string, ToolCaller>();
+  readonly #replCallers = new Map<string, ComputerCaller>();
   readonly #replTargets = new Map<string, Set<string>>();
   async runComputerCode(caller: ToolCaller, code: string, signal: AbortSignal) {
     const run = caller.run;
@@ -2262,7 +2279,6 @@ export class DeviceService {
     await program.recheck?.();
     const caller: ComputerCaller = {
       run: null,
-      threadId: program.threadId,
       agentBindingId: program.bindingId,
       ...(program.connectionWork ? { connectionWork: true as const } : {}),
       program,
@@ -2276,14 +2292,13 @@ export class DeviceService {
     );
   }
 
-  async runSessionComputerCode(session: ComputerSessionCaller, code: string, signal: AbortSignal) {
-    await this.#assertSessionComputer(session);
-    const key = agentSessionComputerKey(session.sessionId);
+  async runAgentComputerCode(session: ComputerAgentCaller, code: string, signal: AbortSignal) {
+    await this.#assertAgentComputer(session);
+    const key = agentWorkComputerKey(session.bindingId);
     const caller: ComputerCaller = {
       run: null,
-      threadId: session.taskId,
       agentBindingId: session.bindingId,
-      session,
+      agent: session,
     };
     this.#replCallers.set(`${key}:0`, caller);
     const work = this.#beginConnectedComputerWork(session.deviceId, session.driver, signal);
@@ -2306,7 +2321,7 @@ export class DeviceService {
               submitted
                 ? {
                     ...caller,
-                    session: {
+                    agent: {
                       ...session,
                       submitted: (mayHaveEffect) => {
                         session.submitted?.();
@@ -2333,9 +2348,9 @@ export class DeviceService {
     }
   }
 
-  /** A session ended (Stop, Disconnect, idle): its script context goes with it. */
-  async endComputerSession(sessionId: AgentSessionId): Promise<void> {
-    const key = agentSessionComputerKey(sessionId);
+  /** One generation of an agent's work closed (Stop, Disconnect, idle): its script context goes with it. */
+  async endAgentComputerWork(bindingId: AgentWorkBinding): Promise<void> {
+    const key = agentWorkComputerKey(bindingId);
     this.#replCallers.delete(`${key}:0`);
     this.#replTargets.delete(`${key}:0`);
     await this.computerRepl.endRun(key);

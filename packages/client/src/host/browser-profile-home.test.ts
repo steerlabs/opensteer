@@ -66,7 +66,7 @@ describe("home-aware profile commands", () => {
                     count === 0 ? "browser-placement-unavailable" : "browser-placement-ambiguous",
                 },
         });
-        expect(client.getSnapshot().requests[request.originatingThreadId]).toContainEqual(
+        expect(client.getSnapshot().requests[request.originatingThreadId!]).toContainEqual(
           expect.objectContaining({ id: request.id, status: "pending" }),
         );
       } else {

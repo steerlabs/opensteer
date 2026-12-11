@@ -32,7 +32,13 @@ export type ReferenceDestination =
       messageId: MessageId;
       location: "transcript" | "input-queue";
     }
-  | { kind: "request"; threadId: ThreadId; requestId: RequestId; status: Request["status"] }
+  | {
+      kind: "request";
+      /** Null for an ask outside any task: a connected agent's own, or the Home's. */
+      threadId: ThreadId | null;
+      requestId: RequestId;
+      status: Request["status"];
+    }
   | { kind: "automation"; triggerId: TriggerId }
   | { kind: "computer"; runnerId: RunnerId }
   | { kind: "attachment"; attachmentId: AttachmentId }

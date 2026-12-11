@@ -1,4 +1,4 @@
-import type { SessionPersonTools } from "./session-person.js";
+import type { AgentPersonTools } from "./agent-person.js";
 import { refused } from "@opensteer/core";
 import { discoverHandler } from "./discover.js";
 import { TabToolHandlers } from "./tabs.js";
@@ -17,7 +17,7 @@ import type { CommandTools } from "./commands.js";
 export function agentToolHandlers(options: {
   readonly administration: AdministrationToolHandlers;
   readonly product: ProductToolHandlers;
-  readonly sessionPerson?: SessionPersonTools;
+  readonly agentPerson?: AgentPersonTools;
   readonly devices: DeviceToolHandlers;
   readonly triggers: TriggerToolHandlers;
   readonly tabs: TabToolHandlers;
@@ -31,10 +31,10 @@ export function agentToolHandlers(options: {
   const p = options.product,
     d = options.devices,
     t = options.triggers;
-  const sessionPerson = () => {
-    if (!options.sessionPerson)
+  const agentPerson = () => {
+    if (!options.agentPerson)
       throw refused("conflict", "This Home cannot open a Request for direct work.");
-    return options.sessionPerson;
+    return options.agentPerson;
   };
   const commands = options.commands;
   const door = () => {
@@ -162,7 +162,7 @@ export function agentToolHandlers(options: {
     ),
     ask_person: (c) =>
       c.caller.kind === "connection"
-        ? sessionPerson().question({ ...c, caller: c.caller })
+        ? agentPerson().question({ ...c, caller: c.caller })
         : p.ask_person(c),
     send_to_person: async (c) => await p.send_to_person(c),
     show_to_person: Object.assign(
@@ -187,11 +187,11 @@ export function agentToolHandlers(options: {
     opensteer_request_withdraw: async (c) => await p.opensteer_request_withdraw(c),
     card_request: (c) =>
       c.caller.kind === "connection"
-        ? sessionPerson().credentials({ ...c, caller: c.caller }, "card")
+        ? agentPerson().credentials({ ...c, caller: c.caller }, "card")
         : p.card_request(c),
     saved_login_request: (c) =>
       c.caller.kind === "connection"
-        ? sessionPerson().credentials({ ...c, caller: c.caller }, "login")
+        ? agentPerson().credentials({ ...c, caller: c.caller }, "login")
         : p.saved_login_request(c),
     chrome_cookies_request: async (c) => await p.chrome_cookies_request(c),
     // One ask, whatever it is for: each kind goes to the domain that grants it.

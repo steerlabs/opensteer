@@ -1207,9 +1207,7 @@ describeStore("managed memory passes", (it) => {
         .filter((entry) => entry.kind === "request")
         .find(({ request }) => request.id === opened.request.id)!;
       expect(waiting).toMatchObject({
-        originThreadId: light.anchorThreadId,
-        navigationThreadId: light.anchorThreadId,
-        purpose: "background-job",
+        navigation: { kind: "task", threadId: light.anchorThreadId, purpose: "background-job" },
         request: { originatingThreadId: light.anchorThreadId, originatingRunId: admitted.run.id },
       });
       await expect(

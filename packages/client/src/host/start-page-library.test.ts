@@ -1,3 +1,4 @@
+import { workOwnerKey } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { BrowserProfileIdSchema, type Tab } from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
@@ -213,8 +214,8 @@ describe("New tab's library", () => {
                   item.art.app.target.app.bundleId.toLowerCase(),
         );
         expect(item.tabs).toBe(held.length);
-        expect(new Set(item.occupants.map((occupant) => occupant.threadId))).toEqual(
-          new Set(held.flatMap((place) => place.occupants.map((occupant) => occupant.threadId))),
+        expect(new Set(item.occupants.map(({ owner }) => workOwnerKey(owner)))).toEqual(
+          new Set(held.flatMap((place) => place.occupants.map(({ owner }) => workOwnerKey(owner)))),
         );
       }
     } finally {

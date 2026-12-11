@@ -6,8 +6,7 @@ import type {
   AgentOperationOutcome,
   AgentOperationState,
   AgentOperationTarget,
-  AgentSessionEndReason,
-  AgentSessionId,
+  AgentConnectionId,
   CommandRequestOutcome,
   DeviceFacts,
   DeviceId,
@@ -811,8 +810,6 @@ export interface ThreadTable {
   nextRunOrdinal: Generated<number>;
   /** The connected agent whose lineage this task is in; immutable, inherited by child tasks. */
   originConnectionId: Generated<string | null>;
-  /** `external`: an agent session's task; it never starts a native Run. */
-  worker: Generated<"native" | "external">;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -1172,15 +1169,19 @@ export interface RequestTable {
   mode: Request["mode"];
   status: Request["status"];
 
-  originatingThreadId: ThreadId;
+  /**
+   * The task it was asked in: always for a Run, an Occurrence or a Watch; never for a connected
+   * agent's direct work; for the Home, only when it asks inside a task.
+   */
+  originatingThreadId: ThreadId | null;
   /** Exactly one origin is present; a Trigger Occurrence creates no Run row. */
   originatingRunId: RunId | null;
   originatingOccurrenceId: TriggerOccurrenceId | null;
   originatingWatchActivationId: Generated<
     import("@opensteer/core").TriggerWatchActivationId | null
   >;
-  /** The agent session that asked, for a Request about an external agent's direct work. */
-  originatingAgentSessionId: Generated<AgentSessionId | null>;
+  /** The connected agent that asked about its direct work, which has no task. */
+  originatingConnectionId: Generated<AgentConnectionId | null>;
   /** Home-originated Request key (e.g. signed-out AI, usage limit, Mac Home permissions). */
   originatingHomeKey: Generated<string | null>;
   /** Unified settlement descriptor governing how this Request settles. */
@@ -1619,10 +1620,12 @@ interface BrowserSessionAttachmentTable {
   updatedAt: Timestamp;
 }
 
+/** Work that used a browser: a task's (with its Run, if any) or a connected agent's. */
 interface BrowserSessionUseTable {
   id: string;
   sessionId: BrowserSessionId;
-  threadId: ThreadId;
+  threadId: ThreadId | null;
+  connectionId: Generated<AgentConnectionId | null>;
   runId: RunId | null;
   tabId: string | null;
   pageTitle: ColumnType<string | null, string | null | undefined, string | null>;
@@ -2046,6 +2049,8 @@ export interface AgentConnectionTable {
   /** A connected agent's idle deadline (90 days after its last use); its sign-in window before. */
   expiresAt: Timestamp;
   revokedAt: NullableTimestamp;
+  /** When the person pressed Stop: every call it makes is refused until they press Resume. */
+  stoppedAt: Generated<Date | null>;
   /** Who revoked it: the person, or the Home on a reused refresh token. Null for a bridge. */
   revokedCause: Generated<"person" | "token-reuse" | null>;
   grant: ColumnType<AgentGrant, AgentGrant | undefined, AgentGrant>;
@@ -2166,23 +2171,23 @@ interface AgentDirectoryCacheTable {
   acceptedAt: Date;
 }
 
-export interface AgentSessionTable {
-  id: AgentSessionId;
-  connectionId: string;
+/**
+ * A connected agent's direct work, one row per connection that ever worked: the generation of
+ * its open work, which names the binding its live resources hang off (`agent:<id>:<generation>`),
+ * and when that work was last active. Null `activeAt`: closed, nothing held.
+ */
+export interface AgentWorkTable {
+  connectionId: AgentConnectionId;
   userId: UserId;
-  threadId: ThreadId;
-  status: "active" | "ended";
-  startedAt: Generated<Date>;
-  lastActiveAt: Generated<Date>;
-  endedAt: Date | null;
-  endReason: AgentSessionEndReason | null;
-  stopNoticeDeliveredAt: Date | null;
+  generation: Generated<number>;
+  activeAt: Date | null;
 }
 
 export interface AgentOperationTable {
   id: AgentOperationId;
-  sessionId: AgentSessionId;
-  connectionId: string;
+  connectionId: AgentConnectionId;
+  /** The generation of the agent's work it ran in (`agent_work`). */
+  generation: number;
   userId: UserId;
   operationKey: string;
   tool: string;
@@ -2211,17 +2216,19 @@ export interface AgentOperationTable {
   updatedAt: Generated<Date>;
 }
 
-export interface AgentSessionDeviceHoldTable {
+/** A device a connected agent's open work holds, reserved before its first frame. */
+export interface AgentDeviceHoldTable {
   id: string;
-  sessionId: AgentSessionId;
+  connectionId: AgentConnectionId;
+  generation: number;
   deviceName: string;
   homeProcessId: string;
   unconfirmedAt: Date | null;
 }
 
 export interface DatabaseSchema {
-  agentSessions: AgentSessionTable;
-  agentSessionDeviceHolds: AgentSessionDeviceHoldTable;
+  agentWork: AgentWorkTable;
+  agentDeviceHolds: AgentDeviceHoldTable;
   agentOperations: AgentOperationTable;
   pluginOauthRecords: {
     id: string;
@@ -2260,7 +2267,8 @@ export interface DatabaseSchema {
     runId: RunId | null;
     occurrenceId: TriggerOccurrenceId | null;
     watchActivationId: import("@opensteer/core").TriggerWatchActivationId | null;
-    agentSessionId: Generated<AgentSessionId | null>;
+    /** The connected agent whose direct work it is: such a run has no task. */
+    originatingConnectionId: Generated<AgentConnectionId | null>;
     caller: string;
     mode: "ask" | "automatic";
     state:

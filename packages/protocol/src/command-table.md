@@ -5,7 +5,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 (an Auto answer that differs is shown beside it), (c) a connected agent with `everything`,
 (d) a connected agent with a selected grant. `nf`: not found.
 
-## Tasks, inputs, Requests (26)
+## Tasks, inputs, Requests (25)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -32,7 +32,6 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `assignment.cancel` | delegation ← `assignmentId` → worker task | narrow | now | now | now | now | `h/product.ts:927` passes `admission`; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `request.respond` | Request ← `requestId` (its kind, origin task); answer to `harness.input` widen-self / allow a permission kind approve / decline narrow | widen-self / approve / narrow | now/ask | now/ask | now/ask | now/ask | answer face exists (`h/product.ts:964`); allow face "asks" = points at the same Request (no new one); decline face B; X11: the Run that asked goes on, in its lineage, so a connection asks unless that lineage is its own; D0a: differs from the tool at f4d789f84: the tool is not on a connection's surface today; the design gives a connection the same table cut to its grant (brief C2) |
 | `request.command.approve` | a command Request ← `requestId`; the person approves the command exactly as proposed | person-view | nf | nf | nf | nf | A4: the person's answer to a command Request, on their own screen; to an agent it reads as a command that does not exist |
-| `agent.session.stop` | a connected agent's direct session ← `threadId`,`agentSessionId` | narrow | now | ask | now | now | (c)(d): its own session only; another connection's → nf |
 | `attachment.upload.create` | an upload slot for the person's client ← name, size | person-view | nf | nf | nf | nf | bytes arrive on the session-bound binary route; agents pass files by path |
 | `attachment.upload.discard` | same ← `attachmentId` | person-view | nf | nf | nf | nf |  |
 
@@ -116,7 +115,7 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `mainComputer.change.cancel` | same | identity | nf | nf | nf | nf | person only: agents may never run it, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `session.revoke` | another signed-in client ← `sessionId` | narrow | now | ask | now | nf | `server.ts:2452` |
 
-## Connected agents (7)
+## Connected agents (9)
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -125,6 +124,8 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 | `connection.token.create` | a new token connection ← label, accessMode, grant | person-view | nf | nf | nf | nf | creates a direct access token shown once to the person; never available to agents or Runs |
 | `connection.update` | a connection, a chat included ← `connectionId`; grant ⊆ and mode ≤ narrow / otherwise widen-other | narrow / widen-other | now/ask | ask | now/ask | now/ask | on the branch a chat's grant and mode are edited here (`channel-handlers.ts:64-65` comment); (c)(d): own connection only — a chat is another principal, not_found |
 | `connection.revoke` | a connection, a chat included ← `connectionId` (a chat's Disconnect) | narrow | now | ask | now | now | (c)(d): own connection only; a chat is another principal, not_found |
+| `agent.stop` | a connected agent ← `connectionId`: its work ends, its asks close, every call refused until Resume | narrow | nf | nf | nf | nf | person only, as `agent.resume`: an agent never stops itself or another; every agent reads it as not there. A narrowing, so it runs on a sealed Home |
+| `agent.resume` | same | widen-other | nf | nf | nf | nf | person only: an agent may never lift a Stop, its own or another's, not even at Full access or through an approved proposal; every agent reads it as not there |
 | `connection.remove` | a revoked or expired entry in the list, a chat included | preference | now | ask | nf | nf |  |
 | `connection.uncertain.acknowledge` | "Check its last action" | person-view | nf | nf | nf | nf | the person's acknowledgement of evidence; an agent must not clear it |
 

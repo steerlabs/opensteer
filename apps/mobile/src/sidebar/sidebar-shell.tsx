@@ -3,7 +3,15 @@ import { sideMemory } from "../side-memory.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
-import { openTopLevel, topLevelRoute, type StackView, type TopLevelTarget } from "../top-level.js";
+import {
+  homePlace,
+  openTopLevel,
+  placeTarget,
+  topLevelRoute,
+  type HomePlace,
+  type StackView,
+  type TopLevelTarget,
+} from "../top-level.js";
 import {
   useCallback,
   useEffect,
@@ -45,7 +53,7 @@ import { color } from "../theme.js";
 import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { appear, exit } from "../ui/motion.js";
 import { Pane } from "../ui/pane.js";
-import { TabDockLayer, type TabDockDestination } from "../shell/tab-dock.js";
+import { TabDockLayer } from "../shell/tab-dock.js";
 import { SidebarDrawer, type SidebarDrawerMethods } from "./sidebar-drawer.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
 import {
@@ -93,9 +101,10 @@ import { SidebarPanel, type ShelfMemory, type SidebarActions } from "./sidebar-p
  * screen's own bar items in it, the screen stays where it is under the glass,
  * so the Menu is never pulled away from its bar.
  *
- * Over the stack's own pane it draws the tab dock between Home and Tabs
- * (`TabDockLayer`), once, so the glass covers it and switching roots fades
- * one into the other beneath a dock that stays where it is.
+ * Over the stack's own pane it draws the tab dock between Home's two places,
+ * a new task and Tabs (`TabDockLayer`), once, so the glass covers it and
+ * switching fades one place into the other beneath a dock that stays where it
+ * is.
  * Docked as a column, the sidebar's rows switch between them and there is no
  * dock.
  */
@@ -160,10 +169,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const presented = presentedFrom(props.state);
   // The root in front (`top-level.ts`), whatever is drilled into over it or presented over it.
   // The sidebar marks it, and tapping its mark returns to it: a subagent opened from a task leaves
-  // that task marked, and a task opened from Tabs leaves Tabs marked.
+  // that task marked, and a tab opened from Tabs leaves Tabs marked.
   const current = deploymentId === null ? undefined : topLevelRoute(props.state);
+  // Which of Home's places is in front, while Home is the root.
+  const place = current?.name === "Home" ? homePlace(current) : null;
   const destination =
-    current?.name === "Deployment" || current?.name === "Tabs" ? current.name : null;
+    current?.name === "Deployment" ? "Deployment" : place === "Tabs" ? "Tabs" : null;
   const selectedThreadId = current?.name === "Thread" ? threadIdOf(current.params) : null;
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
@@ -171,13 +182,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // Whether the screen in front, sheets aside, is that root: only there may a swipe open the
   // drawer, and only there does the dock stand.
   const atRoot = focused !== undefined && focused.key === current?.key;
-  // The dock marks the root in front when it is one of the two it switches between; a task's own
-  // composer stands at its foot. It is away while anything is presented over that root
-  // (`covered`), on every platform: Android draws a sheet inside the stack's view, where a dock
-  // left in view would stand over it and take its taps.
+  // The dock marks Home's place while Home is the screen in front; a task's own composer stands
+  // at its foot. It is away while anything is presented over Home (`covered`), on every
+  // platform: Android draws a sheet inside the stack's view, where a dock left in view would
+  // stand over it and take its taps.
   const covered = presented >= 0;
-  const root: TabDockDestination | null =
-    atRoot && (current?.name === "Home" || current?.name === "Tabs") ? current.name : null;
+  const root: HomePlace | null = atRoot ? place : null;
   // However it was reached, a page in front — a tab, app or phone its route
   // names — arranges itself and whoever is beside it around the folds it can
   // use, in the sidebar's room too.
@@ -398,20 +408,15 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     };
   }, [close, leave, props.navigation]);
 
-  // The dock goes between the roots the same way the sidebar's rows do.
-  const switchRoot = useCallback(
-    (to: TabDockDestination) => {
+  // The dock goes between Home's places the same way the sidebar's rows do.
+  const switchPlace = useCallback(
+    (to: HomePlace) => {
       const home = latest.current.routes[0];
       const deployment =
         home !== undefined && isRecord(home.params) ? home.params["deploymentId"] : undefined;
-      if (typeof deployment !== "string") return false;
-      const action = openTopLevel(latest.current, {
-        name: to,
-        params: { deploymentId: deployment },
-      });
-      if (action === null) return false;
-      props.navigation.dispatch(action);
-      return true;
+      if (typeof deployment !== "string") return;
+      const action = openTopLevel(latest.current, placeTarget(to, deployment));
+      if (action !== null) props.navigation.dispatch(action);
     },
     [props.navigation],
   );
@@ -520,7 +525,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                   <TabDockLayer
                     covered={covered}
                     current={root}
-                    onSelect={switchRoot}
+                    onSelect={switchPlace}
                     placement={
                       deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"
                     }

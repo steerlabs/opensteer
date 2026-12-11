@@ -1,8 +1,9 @@
-import type { RunnerId } from "./ids.js";
+import type { AgentConnectionId, RunnerId, ThreadId } from "./ids.js";
 import { PluginIdSchema } from "./plugin-id.js";
 import { DeviceIdSchema } from "./devices.js";
 import { z } from "zod";
 import {
+  AgentConnectionIdSchema,
   BrowserProfileIdSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
@@ -12,6 +13,7 @@ import {
   WindowIdSchema,
 } from "./ids.js";
 import { IsoDateTimeSchema } from "./models.js";
+import { workOwnerKey, type WorkOwner } from "./work-owner.js";
 export {
   TabIdSchema,
   TabGroupIdSchema,
@@ -41,11 +43,46 @@ export const TabKindSchema = z.enum(["page", "window", "phone", "plugin"]);
 export type TabKind = z.infer<typeof TabKindSchema>;
 export const TabStateSchema = z.enum(["open", "asleep", "unavailable"]);
 export type TabState = z.infer<typeof TabStateSchema>;
+const tabTask = { taskId: ThreadIdSchema };
+const tabAgent = { connectionId: AgentConnectionIdSchema };
+/** Who opened a tab: the person, a task, or a connected agent working directly. */
 export const TabOpenedBySchema = z.union([
   z.literal("person"),
-  z.strictObject({ taskId: ThreadIdSchema }),
+  z.strictObject(tabTask),
+  z.strictObject(tabAgent),
 ]);
 export type TabOpenedBy = z.infer<typeof TabOpenedBySchema>;
+const holdingSince = { since: IsoDateTimeSchema.optional() };
+/**
+ * Work that holds a tab, a task or a connected agent, with when it last took the tab up
+ * (`since`): a script's bind of it, a Run's or an agent's last action in it.
+ */
+export const TabHolderSchema = z.union([
+  z.strictObject({ ...tabTask, ...holdingSince }),
+  z.strictObject({ ...tabAgent, ...holdingSince }),
+]);
+export type TabHolder = z.infer<typeof TabHolderSchema>;
+type TabWorkRef = { readonly taskId: ThreadId } | { readonly connectionId: AgentConnectionId };
+/** The work a tab's opener or holder names. */
+export function tabWorkOwner(ref: TabWorkRef): WorkOwner {
+  return "taskId" in ref
+    ? { kind: "task", threadId: ref.taskId }
+    : { kind: "agent", connectionId: ref.connectionId };
+}
+/** How a tab names the work that opened or holds it. */
+export function tabWorkRef(
+  owner: WorkOwner,
+): { taskId: ThreadId } | { connectionId: AgentConnectionId } {
+  return owner.kind === "task" ? { taskId: owner.threadId } : { connectionId: owner.connectionId };
+}
+/** How a tab names who opened it: the person (no work), or the work that did. */
+export function tabOpenedBy(owner: WorkOwner | null): TabOpenedBy {
+  return owner ? tabWorkRef(owner) : "person";
+}
+/** How a tab names work that holds it, with when that work last took it up. */
+export function tabHolder(owner: WorkOwner, since?: string): TabHolder {
+  return { ...tabWorkRef(owner), ...(since === undefined ? {} : { since }) };
+}
 /** The one test for an extension's address (see `@opensteer/shared/extensionUrl`). */
 export { isExtensionUrl } from "@opensteer/shared/extensionUrl";
 
@@ -189,13 +226,10 @@ export const TabSchema = z
     unavailableReason: z.string().min(1).max(1000).optional(),
     openedBy: TabOpenedBySchema,
     /**
-     * The tasks that hold the tab, each with when its work last took the tab up (`since`): a
-     * script's bind of it, a Run's last action in it. Where several hold it, or a task holds
-     * several tabs, the latest is where that work is now.
+     * The work that holds the tab, sorted by `workOwnerKey`. Where several hold it, or one holds
+     * several tabs, the latest `since` is where that work is now.
      */
-    usedBy: z
-      .array(z.strictObject({ taskId: ThreadIdSchema, since: IsoDateTimeSchema.optional() }))
-      .max(128),
+    usedBy: z.array(TabHolderSchema).max(128),
     createdAt: IsoDateTimeSchema,
     updatedAt: IsoDateTimeSchema,
     url: z.string().max(16384).optional(),
@@ -227,12 +261,9 @@ export const TabSchema = z
       (tab.state === "unavailable") !== (tab.unavailableReason !== undefined)
     )
       invalid("Only unavailable tabs require an unavailable code and reason.");
-    if (
-      tab.usedBy.some(
-        (holder, index) => index > 0 && holder.taskId <= tab.usedBy[index - 1]!.taskId,
-      )
-    )
-      invalid("usedBy must be unique and sorted by task ID.");
+    const holders = tab.usedBy.map((holder) => workOwnerKey(tabWorkOwner(holder)));
+    if (holders.some((key, index) => index > 0 && key <= holders[index - 1]!))
+      invalid("usedBy must be unique and sorted by owner.");
   });
 export type Tab = z.infer<typeof TabSchema>;
 export const TabViewSchema = z
@@ -244,9 +275,14 @@ export const TabViewSchema = z
       .nullable()
       .optional(),
     usedBy: z
-      .array(z.object({ taskId: ThreadIdSchema, since: IsoDateTimeSchema.optional() }))
+      .array(
+        z.union([
+          z.object({ ...tabTask, ...holdingSince }),
+          z.object({ ...tabAgent, ...holdingSince }),
+        ]),
+      )
       .max(128),
-    openedBy: z.union([z.literal("person"), z.object({ taskId: ThreadIdSchema })]),
+    openedBy: z.union([z.literal("person"), z.object(tabTask), z.object(tabAgent)]),
   })
   .superRefine((tab, ctx) => {
     const result = TabSchema.safeParse(tab);

@@ -89,6 +89,7 @@ export function createHostApiHandlers(
     | "voice.stop"
     | "machine.access.history"
     | "requests.list"
+    | "requests.read"
     | "run.attempts.list"
     | "tasks.list"
     | "asset.urls"
@@ -122,7 +123,6 @@ export function createHostApiHandlers(
   | "connections.authorizations.list"
   | "connections.attempts.list"
   | "connections.activity"
-  | "threads.activity"
   | `team.${string}`
 > {
   const door: CommandDoor = {
@@ -227,7 +227,6 @@ export function createHostApiHandlers(
     | "connections.authorizations.list"
     | "connections.attempts.list"
     | "connections.activity"
-    | "threads.activity"
     | `team.${string}`
   >;
 }

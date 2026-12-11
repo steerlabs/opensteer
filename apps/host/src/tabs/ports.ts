@@ -5,14 +5,15 @@ import type {
   DeviceId,
   Tab,
   TabGroup,
+  TabHolder,
   TabGroupId,
   TabId,
   TabLayout,
   TabTarget,
   TabUnavailableCode,
-  ThreadId,
   UserId,
   WindowId,
+  WorkOwner,
 } from "@opensteer/core";
 import type { DatabaseSchema, TabDatabase, TabRecord, TabWrite } from "@opensteer/database";
 import type {
@@ -31,14 +32,15 @@ import type {
 import type { PageAgentBinding } from "@opensteer/protocol/browser-agent";
 import type { Transaction } from "kysely";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
-import type { PooledBrowserSend } from "../agent-sessions/agent-session-service.js";
+import type { PooledBrowserSend } from "../agent-work/agent-work-service.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
 export type { PageAgentBinding } from "@opensteer/protocol/browser-agent";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
+/** A binding's work in a browser: a task's Run, or a connected agent's open work. */
 export type BrowserBindingTabActor = {
   kind: "browser-binding";
   authority: CdpAuthority;
-  threadId: ThreadId;
+  owner: WorkOwner;
   signal?: AbortSignal;
   browserSend?: PooledBrowserSend;
 };
@@ -141,7 +143,7 @@ export interface AppTabPort {
 export type NativeTabTargetState = (
   | { state: "open" | "asleep" }
   | { state: "unavailable"; unavailableCode: TabUnavailableCode; unavailableReason: string }
-) & { usedBy: Array<{ taskId: ThreadId; since?: string }> };
+) & { usedBy: TabHolder[] };
 export interface ResolvedTabWindow {
   windowId: WindowId;
   app: ComputerAppIdentity;

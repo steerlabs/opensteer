@@ -8,6 +8,7 @@ import { isPluginRequest } from "@opensteer/client/plugins";
 import { ThreadPluginAction } from "./plugins/plugin-request-action.js";
 import {
   useCompactionOffer,
+  useConnectedAgents,
   useHostSelector,
   useRequestAsker,
   useRequestPageTab,
@@ -67,8 +68,8 @@ import {
   deriveSurface,
   isQuestionRequest,
   isolatedPlainSentence,
-  sessionQuestionTitleParts,
-  threadInDirectory,
+  agentQuestionTitleParts,
+  requestAgentId,
   mutationIdempotencyKey,
   requestsWaitingOn,
   waitingRequestSource,
@@ -263,7 +264,7 @@ export function InputSurface({
           items={dock.items}
           onOpen={dock.setOpenId}
           openId={dock.openId}
-          threadId={threadId}
+          scope={threadId}
         />
       ) : null}
       {awayLine && ((docked && dock.items.length > 0) || (answering && asked)) ? (
@@ -488,8 +489,8 @@ export function RequestStack({
   onOpen,
   onUnfold,
   openId,
+  scope,
   subagentNodeId,
-  threadId,
 }: {
   /** Names the subagent that asked; its own view already is that subagent. */
   readonly asker?: boolean;
@@ -504,14 +505,18 @@ export function RequestStack({
   readonly onUnfold?: () => void;
   /** The request the reader opened, or was sent to; the first one otherwise. */
   readonly openId: string | null;
+  /**
+   * The view the stack sits in, as its drafts and follow-ups are kept: a task's id, or a connected
+   * agent's view or Home (`requestScope`).
+   */
+  readonly scope: string;
   /** This is that subagent's own view: only the follow-ups it asked for. */
   readonly subagentNodeId?: string;
-  readonly threadId: string;
 }) {
   const followUps = useDeviceGrantFollowUps({
     liveRequestIds: items.map((item) => item.surface.request.id),
     nodeId: subagentNodeId,
-    threadId,
+    scope,
   });
   const index = Math.max(
     0,
@@ -564,13 +569,12 @@ export function RequestStack({
           <div className="request-card__by">{pager}</div>
         ) : null}
         <RequestPageLink request={open.surface.request} />
-        <DeviceGrantDock value={threadId}>
+        <DeviceGrantDock value={scope}>
           <DockedRequestPanel
             composer={composer}
             disabled={disabled}
+            scope={scope}
             surface={open.surface}
-            threadId={open.source ? open.surface.request.originatingThreadId : threadId}
-            viewThreadId={threadId}
           />
         </DeviceGrantDock>
       </div>
@@ -688,9 +692,8 @@ function RequestRow({
   readonly item: DockedRequest;
   readonly onOpen: (requestId: string) => void;
 }) {
-  const { snapshot } = useShell();
   const { request } = item.surface;
-  const titleParts = connectedQuestionTitle(request, snapshot);
+  const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   const choices = request.presentation.kind === "choice" ? request.presentation.options.length : 0;
   const count = choices > 0 ? `${choices} ${choices === 1 ? "choice" : "choices"}` : null;
@@ -736,10 +739,14 @@ function inputSurfaceClass(surface: SurfaceModel | null): string {
     .join(" ");
 }
 
-function connectedQuestionTitle(request: Request, snapshot: HostSnapshot) {
-  return request.kind === "person.question" && request.originatingAgentSessionId
-    ? sessionQuestionTitleParts(request, threadInDirectory(request.originatingThreadId, snapshot))
-    : null;
+/** A connected agent's own question names the agent; the connections are read only for one. */
+function useAgentQuestionTitle(request: Request) {
+  const { hostClient } = useShell();
+  const connectionId = request.kind === "person.question" ? requestAgentId(request) : null;
+  const { connections } = useConnectedAgents(connectionId === null ? null : hostClient);
+  return connectionId === null
+    ? null
+    : agentQuestionTitleParts(request, connections?.find(({ id }) => id === connectionId) ?? null);
 }
 
 /** A request's name as the reader answers it; a sign-in names its site, whatever the wording. */
@@ -792,18 +799,16 @@ function DockedRequestPanel(props: Parameters<typeof RequestPanel>[0]) {
 function RequestPanel({
   composer,
   disabled,
+  scope,
   surface,
-  threadId,
-  viewThreadId,
 }: {
   composer: boolean;
   disabled: boolean;
+  /** The view on screen, whose composer (if any) sits below (`RequestStack`'s `scope`). */
+  scope: string;
   surface: SurfaceModel;
-  threadId: string;
-  /** The task on screen, whose composer sits below. */
-  viewThreadId: string;
 }) {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient } = useShell();
   const { request } = surface;
   const asker = useRequestAsker(hostClient, request);
   // An agent's app request reads as the title and the model's own reason; the
@@ -818,7 +823,7 @@ function RequestPanel({
           request.payload.kind === "device.access"
         ? request.payload.reason
         : request.presentation.detail;
-  const titleParts = connectedQuestionTitle(request, snapshot);
+  const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   // An access card names the app and the reason itself, and a Chrome sign-in
   // card names the site with its own icon, so the panel's own head would only
@@ -866,26 +871,18 @@ function RequestPanel({
             composer={composer}
             disabled={disabled}
             request={request}
-            threadId={viewThreadId}
+            scope={scope}
             title={title}
           />
         ) : (
-          <ActionBody disabled={disabled} surface={surface} threadId={threadId} />
+          <ActionBody disabled={disabled} surface={surface} />
         )}
       </div>
     </fieldset>
   );
 }
 
-function ActionBody({
-  disabled,
-  surface,
-  threadId,
-}: {
-  disabled: boolean;
-  surface: SurfaceModel;
-  threadId: string;
-}) {
+function ActionBody({ disabled, surface }: { disabled: boolean; surface: SurfaceModel }) {
   const { hostClient } = useShell();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const { request } = surface;
@@ -918,7 +915,7 @@ function ActionBody({
     return <ThreadPasswordSignInAction disabled={disabled} request={request} />;
   }
   if (request.kind === "integration.access") {
-    return <ThreadIntegrationAction disabled={disabled} request={request} threadId={threadId} />;
+    return <ThreadIntegrationAction disabled={disabled} request={request} />;
   }
   if (request.kind === "machine.full-disk-access") {
     return <ThreadFullDiskAccessAction disabled={disabled} request={request} />;

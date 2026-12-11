@@ -15,11 +15,7 @@ import { AgentConnectionSchema, createBrowserSessionId } from "@opensteer/protoc
 import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import {
-  admitAgentOperation,
-  beginAgentSession,
-  listAgentOperations,
-} from "./agent-session-store.js";
+import { admitAgentOperation, listAgentOperations, openAgentWork } from "./agent-work-store.js";
 import { PluginStore } from "./plugin-store.js";
 import { PluginServerStore } from "./plugin-server-store.js";
 import { publishTestPlugin } from "./plugin-publication.test-support.js";
@@ -468,15 +464,14 @@ describeStore("a name from outside enters the Home clean", (it) => {
       name: "Profile\u202E\nDisconnected",
       ownerId: fixture.userId,
     });
-    const { session } = await beginAgentSession(database, {
+    const work = await openAgentWork(database, {
       userId: fixture.userId,
-      agentConnectionId: sessionConn.id,
-      purpose: "Inspect\u202E\nDisconnected",
+      connectionId: sessionConn.id,
     });
     await admitAgentOperation(database, {
       userId: fixture.userId,
       agentConnectionId: sessionConn.id,
-      sessionId: session.id,
+      generation: work.generation,
       operationKey: "outside-op-1",
       tool: "browser_open",
       argumentDigest: "a".repeat(64),
@@ -497,17 +492,8 @@ describeStore("a name from outside enters the Home clean", (it) => {
       connectionId: sessionConn.id,
       limit: 20,
     });
-    const byThread = await listAgentOperations(database, {
-      userId: fixture.userId,
-      threadId: session.threadId,
-      limit: 20,
-    });
     expect(byConnection.operations.length).toBeGreaterThan(0);
-    expect(byThread.operations.length).toBeGreaterThan(0);
-    const sessionThread = ThreadSchema.parse(
-      await store.getThreadForOwner(session.threadId, fixture.userId),
-    );
-    answers.push(byConnection.operations, byThread.operations, sessionThread);
+    answers.push(byConnection.operations);
     // 3. Notifications were produced and inspected above.
     expect(notificationCount).toBeGreaterThan(0);
     // A bridge message author composed from a long name must never split a surrogate pair at 160.
@@ -777,7 +763,7 @@ describeStore("a name from outside enters the Home clean", (it) => {
       expected.push(cleanedForMax(nextIndex, 200));
       await store.recordBrowserSessionUse({
         sessionId,
-        threadId: f.threadId,
+        owner: { kind: "task", threadId: f.threadId },
         ownerId: f.userId,
         tabId,
         page: { title, site: "https://example.com" },
@@ -941,31 +927,6 @@ describeStore("a name from outside enters the Home clean", (it) => {
       const [tool] = await servers.tools(userId, pluginId);
       expect(tool).toMatchObject({ name, title: cleanTitle, annotations: { title: cleanTitle } });
     }
-  });
-  it("keeps a connected agent's direct-work title on one line", async ({ storeFixture }) => {
-    const { database, store } = storeFixture;
-    const { userId } = await storeFixture.createRunFixture("outside-direct-work");
-    const connections = new AgentConnectionStore(database);
-    const connection = await connections.create({
-      userId,
-      label: "Helper",
-      clientName: "Helper",
-      accessMode: "approval-required",
-      resource: "https://home.example/mcp",
-      expiresAt: new Date(Date.now() + 86_400_000),
-      grant: { scope: "selected", tasks: true, resources: [] },
-    });
-    expect(
-      await connections.connect(connection.id, { accessHash: "outside-direct-work-token" }),
-    ).toBe(true);
-    const { session } = await beginAgentSession(database, {
-      agentConnectionId: connection.id,
-      userId,
-      purpose: "Check\u202E\nApproved by you",
-    });
-    expect(await store.getThreadForOwner(session.threadId, userId)).toMatchObject({
-      title: "Helper: Check Approved by you",
-    });
   });
   it("keeps automation names clean on create and update (the wire caps length)", async ({
     storeFixture,

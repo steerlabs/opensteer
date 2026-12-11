@@ -1,11 +1,20 @@
-import type { Tab, TabId, TabKind } from "@opensteer/core";
+import {
+  requestOrigin,
+  sameOwner,
+  tabWorkOwner,
+  type AgentConnectionId,
+  type AgentLivePlace,
+  type Tab,
+  type TabId,
+  type ThreadId,
+  type WorkOwner,
+} from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
-import { threadInDirectory } from "./host-snapshot-selectors.js";
 
 /*
- * Where a link the person clicks goes: from a task to the place its agent is
- * working, and from a Request to the page it is about. Nothing here moves the
- * person's tab by itself; only their click on such a link does.
+ * Where a link the person clicks goes: from a task or a connected agent to the place it is
+ * working, and from a Request to the page it is about. Nothing here moves the person's tab by
+ * itself; only their click on such a link does.
  */
 
 /** One page tab, by its stable ID. */
@@ -13,111 +22,53 @@ export interface BrowserTabDestination {
   readonly tabId: TabId;
 }
 
-/** The tab a task's agent is working in now, of any kind, with the name a link to it says. */
-export interface ThreadAgentPlace {
-  readonly tabId: TabId;
-  readonly kind: TabKind;
-  readonly title: string;
-}
-
-function placeTitle(tab: Tab): string {
-  const title = tab.title.trim();
-  if (title) return title;
-  switch (tab.kind) {
-    case "page":
-      return "the page";
-    case "window":
-      return tab.appName?.trim() || "the app";
-    case "phone":
-      return tab.computer.name.trim() || "the phone";
-    case "plugin":
-    default:
-      return "the plugin";
-  }
-}
+const holds = (tab: Tab, owner: WorkOwner) =>
+  tab.usedBy.some((holder) => sameOwner(tabWorkOwner(holder), owner));
 
 /**
- * The page, Mac app or phone screen a task holds that changed most recently: where its agent
- * is working right now, for a link from the task to it. Holding is the Host's word.
+ * Where Watch opens for a connected agent at work: the tab the Home says it works in, while that
+ * tab is a page this app can show (else the page it holds that its work took up last); a phone
+ * it works on, by that phone's tab. A Mac it works on has no tab: Watch shows the app it holds
+ * there (`ownerComputerSessions`), so this is null.
  */
-export function threadAgentPlace(
+export function agentWatchTab(
   source: Pick<HostSnapshot, "tabs">,
-  threadId: string,
-): ThreadAgentPlace | null {
-  let best: Tab | null = null;
-  for (const tab of source.tabs.rows.values())
-    if (
-      tab.usedBy.some((holder) => holder.taskId === threadId) &&
-      (best === null || tab.updatedAt > best.updatedAt)
-    )
-      best = tab;
-  return best && { tabId: best.tabId, kind: best.kind, title: placeTitle(best) };
-}
-
-/**
- * The place the Home names for the task's current session (a tab, or a device), or null: a
- * session's record can say what it does without naming a place yet, which is no place for Watch.
- */
-export function watchSessionPlace(
-  source: Pick<HostSnapshot, "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
-  threadId: string,
-) {
-  const working = source.agentLiveWork?.[threadId];
-  const work = threadInDirectory(threadId, source)?.externalWork;
-  return working &&
-    !working.ended &&
-    (working.tabId !== null || working.computerId !== undefined) &&
-    (!work || (work.status === "active" && work.sessionId === working.sessionId))
-    ? working
-    : null;
-}
-
-/** Watch's tab, if the named place has one here. A device place never falls back to a browser. */
-export function watchPage(
-  source: Pick<HostSnapshot, "tabs" | "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
-  threadId: string,
+  connectionId: AgentConnectionId,
+  place: AgentLivePlace | null,
 ): BrowserTabDestination | null {
-  const working = watchSessionPlace(source, threadId);
-  if (!working) return threadAgentPage(source, threadId);
-  if (working.computerId) {
+  const owner: WorkOwner = { kind: "agent", connectionId };
+  if (place === null) return workPage(source, owner);
+  if (place.kind === "computer") {
     for (const tab of source.tabs.rows.values())
       if (
         tab.kind === "phone" &&
         tab.state !== "unavailable" &&
-        tab.computer.computerId === working.computerId
+        tab.computer.computerId === place.computerId
       )
         return { tabId: tab.tabId };
     return null;
   }
-  if (working.tabId === null) return threadAgentPage(source, threadId);
-  const tab = source.tabs.get(working.tabId);
+  const tab = source.tabs.get(place.tabId);
   return tab?.kind === "page" && tab.state !== "unavailable"
     ? { tabId: tab.tabId }
-    : threadAgentPage(source, threadId);
-}
-
-/** The device the Home says a connected agent worked on most recently. */
-export function watchComputerId(
-  source: Pick<HostSnapshot, "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
-  threadId: string,
-): string | null {
-  return watchSessionPlace(source, threadId)?.computerId ?? null;
+    : workPage(source, owner);
 }
 
 /**
- * The page tab a task holds, for Watch when the Home names no tab it is working in, and for its
- * badge: of the pages the task holds that can be shown now, the one its work took up last (the
- * holder's `since`: a script's bind of it, a Run's last action in it). A holder with no time
- * comes after any with one; then the row that changed last. Holding is the Host's word.
+ * The page tab a task or a connected agent holds, for Watch when the Home names no tab it is
+ * working in, and for its badge: of the pages it holds that can be shown now, the one its work
+ * took up last (the holder's `since`: a script's bind of it, a Run's last action in it). A holder
+ * with no time comes after any with one; then the row that changed last. Holding is the Host's
+ * word.
  */
-export function threadAgentPage(
+export function workPage(
   source: Pick<HostSnapshot, "tabs">,
-  threadId: string,
+  owner: WorkOwner,
 ): BrowserTabDestination | null {
   let best: { readonly tab: Tab; readonly since: string } | null = null;
   for (const tab of source.tabs.rows.values()) {
     if (tab.kind !== "page" || tab.state === "unavailable") continue;
-    const holder = tab.usedBy.find((entry) => entry.taskId === threadId);
+    const holder = tab.usedBy.find((entry) => sameOwner(tabWorkOwner(entry), owner));
     if (!holder) continue;
     const since = holder.since ?? "";
     if (
@@ -132,13 +83,15 @@ export function threadAgentPage(
 
 /**
  * The page a Request is about, or null: the tab the Request names, while the tab list still
- * holds it; when it names none, the asking task's page, only while the task holds exactly
- * one. Never the most recent of several, which may be another site altogether.
+ * holds it; when it names none, the page of the task or agent that asks, only while it holds
+ * exactly one. Never the most recent of several, which may be another site altogether. The
+ * Home's own asks are about no page.
  */
 export function requestPageTab(
   source: Pick<HostSnapshot, "tabs">,
   request: {
-    readonly originatingThreadId?: string | null | undefined;
+    readonly originatingThreadId: ThreadId | null;
+    readonly originatingConnectionId?: AgentConnectionId | null | undefined;
     readonly payload: { readonly kind: string; readonly tabId?: string | undefined };
   },
 ): BrowserTabDestination | null {
@@ -147,11 +100,11 @@ export function requestPageTab(
     const tab = source.tabs.get(named);
     return tab?.kind === "page" ? { tabId: tab.tabId } : null;
   }
-  const threadId = request.originatingThreadId;
-  if (!threadId) return null;
+  const origin = requestOrigin(request);
+  if (origin.kind === "home") return null;
   let only: TabId | null = null;
   for (const tab of source.tabs.rows.values()) {
-    if (tab.kind !== "page" || !tab.usedBy.some((holder) => holder.taskId === threadId)) continue;
+    if (tab.kind !== "page" || !holds(tab, origin)) continue;
     if (only !== null) return null;
     only = tab.tabId;
   }

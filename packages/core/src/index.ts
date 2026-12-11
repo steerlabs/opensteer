@@ -36,7 +36,8 @@ export * from "./person-show.js";
 
 export * from "./resource-access.js";
 export * from "./agent-grants.js";
-export * from "./agent-sessions.js";
+export * from "./agent-work.js";
+export * from "./work-owner.js";
 export * from "./agent-operation-endings.js";
 
 export * from "./background-models.js";

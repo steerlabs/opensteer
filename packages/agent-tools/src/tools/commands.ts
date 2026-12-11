@@ -57,8 +57,7 @@ export const opensteer_command = defineAgentTool({
       .optional(),
     reason: z.string().trim().min(1).max(500).optional(),
     withdraw: RequestIdSchema.optional(),
-    /** A connected agent: its direct-work task, and the operation a pending call returned. */
-    taskId: ThreadIdSchema.optional(),
+    taskId: ThreadIdSchema.optional().describe("Ignored. Kept so older prompts still work."),
   }),
   output: z.union([
     z.object({ status: z.literal("done"), result: z.unknown().optional() }),

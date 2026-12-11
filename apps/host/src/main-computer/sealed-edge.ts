@@ -73,7 +73,7 @@ export const routesWhileSealed: ReadonlyMap<string, WhileSealed> = new Map([
   [
     "POST /mcp",
     ownRule(
-      "connected agents' tools: a direct tool goes through AgentSessionService.run(), which refuses while the Home is held and mints no session or operation while sealed; opensteer_command through the command door",
+      "connected agents' tools: a direct tool goes through AgentWorkService.run(), which refuses while the Home is held and mints no session or operation while sealed; opensteer_command through the command door",
     ),
   ],
   ["POST /internal/v1/mcp", ownRule("the agents' tools, as POST /mcp")],

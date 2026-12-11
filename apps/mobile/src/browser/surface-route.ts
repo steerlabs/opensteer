@@ -5,7 +5,12 @@ import {
   browserTabTitle,
   type BrowserSessionSummary,
 } from "@opensteer/client/host";
-import { TabIdSchema, type BrowserPageContentPart, type TabId } from "@opensteer/core";
+import {
+  TabIdSchema,
+  type BrowserPageContentPart,
+  type TabId,
+  type WorkOwner,
+} from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 
 /**
@@ -37,7 +42,9 @@ export type TabRoute = {
 
 /** A choice made in a sheet over a tab: ask about it, or open one agent's task. */
 export type PlaceChoice =
-  { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string };
+  | { readonly kind: "ask" }
+  /** A task opens its conversation; a connected agent its own view. */
+  | { readonly kind: "agent"; readonly owner: WorkOwner };
 
 export function tabRoute(deploymentId: string, tabId: TabId, threadId?: string): TabRoute {
   return { deploymentId, tabId, ...(threadId === undefined ? {} : { threadId }) };

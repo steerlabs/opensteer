@@ -3,16 +3,14 @@ import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
 import {
   doneDays,
-  personDoneTaskList,
+  doneTaskList,
   doneTime,
   filterThreads,
   mainDoneTasks,
   sameTaskListSource,
-  sessionActingIn,
   taskAttention,
   taskList,
   taskTime,
-  threadInDirectory,
   type HostClient,
   type TaskRow,
 } from "@opensteer/client/host";
@@ -36,7 +34,6 @@ import {
 } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
-import { sessionRowOf } from "../thread/agent-session-model.js";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { refreshNow, useShowsLive } from "../ui/connection-live.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
@@ -108,7 +105,7 @@ export function TasksPane(props: {
   // leaves it in the asked-ordered list.
   const keepsDone = snapshot.quietTasksAvailable === true && doneOnly;
   const doneList = useMemo(
-    () => (keepsDone ? personDoneTaskList(snapshot) : null),
+    () => (keepsDone ? doneTaskList(snapshot) : null),
     [keepsDone, snapshot],
   );
   const doneLoaded = doneList !== null;
@@ -122,21 +119,7 @@ export function TasksPane(props: {
   const now = Date.now();
   const read = snapshot.tasks;
   const searching = query.trim() !== "";
-  const list = useMemo(
-    () => taskList(snapshot, { personTasksOnly: !searching }),
-    [searching, snapshot],
-  );
-  const sessions = useMemo(() => {
-    const rows = new Map<string, ReturnType<typeof sessionRowOf>>();
-    for (const row of [...list.working, ...list.ready, ...list.done]) {
-      if (!row.connectedAgentTask) continue;
-      const id = row.threadId;
-      const thread = threadInDirectory(id, snapshot);
-      if (thread !== null)
-        rows.set(id, sessionRowOf({ threads: [thread] }, id, sessionActingIn(snapshot, id)));
-    }
-    return rows;
-  }, [list, snapshot]);
+  const list = useMemo(() => taskList(snapshot), [snapshot]);
   const doneAlone = doneOnly && keepsDone;
   const loaded = doneAlone ? doneList !== null : read !== null;
   const doneRows = keepsDone ? (doneList?.rows ?? []) : list.done;
@@ -297,7 +280,6 @@ export function TasksPane(props: {
               onSetDone={moveTask}
               row={item.row}
               rowWidth={rowWidth}
-              session={sessions.get(item.row.threadId)}
               selected={false}
               shelf={item.shelf}
               time={item.time}
@@ -305,7 +287,7 @@ export function TasksPane(props: {
           );
       }
     },
-    [hostClient, live, moveTask, onOpenTask, origins, rowWidth, sessions, warmTask],
+    [hostClient, live, moveTask, onOpenTask, origins, rowWidth, warmTask],
   );
 
   return (

@@ -32,7 +32,9 @@ it("draws a task's Mac window by its task-session target, at the control socket'
     const session = machine.computerUse!.sessions.find(({ windows }) =>
       windows?.some((window) => window.appKey === appKey),
     )!;
-    client.enterPlace(session.runId, session.threadId, {
+    if (session.owner.kind !== "task" || session.runId === null)
+      throw new Error("Expected a task's session");
+    client.enterPlace(session.runId, session.owner.threadId, {
       place: { kind: "app", machineId: DeviceIdSchema.parse(machine.id), appKey },
       title: tab.title,
       site: null,

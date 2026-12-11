@@ -34,7 +34,7 @@ import { expect, it, vi, type TestContext } from "vitest";
 import { pluginPartsTestMigrationProvider } from "@opensteer/database/test-support/migrations";
 import { seedPersonalFixture } from "@opensteer/database/test-support/personal";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
-import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
 import { isConfirmedCommandFailure } from "../../commands/command-effect.js";
 import { SignedTokenService } from "../../identity/host-keys.js";
 import { HostProviders } from "../host-providers.js";
@@ -1396,7 +1396,7 @@ it("keeps a replacement Start stopped when the earlier generation could not be s
 
 it("keeps the HTTP starter's recorded authority when the Runner drops during reconcile", async (test) => {
   const f = await fixture(test);
-  const connectionId = `agc_${randomUUID()}`;
+  const connectionId = createId("agentConnection");
   await new AgentConnectionStore(f.database).createToken({
     userId: f.home.userId,
     label: "Server publisher",
@@ -1489,7 +1489,7 @@ it.for(["live", "reconcile"] as const)(
 it("leaves the connection's server attempt unsettled when Disconnect loses Runner contact", async (test) => {
   const f = await fixture(test);
   const connections = new AgentConnectionStore(f.database);
-  const connectionId = `agc_${randomUUID()}`;
+  const connectionId = createId("agentConnection");
   await connections.createToken({
     userId: f.home.userId,
     label: "Server publisher",

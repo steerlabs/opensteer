@@ -20,7 +20,6 @@ const PhoneSchema = z
   })
   .and(AccessSchema);
 export const ComputerAppsOutputSchema = z.object({
-  taskId: z.string().optional(),
   operationId: z.string().optional(),
   status: z.enum(["completed", "pending", "failed", "unknown"]).optional(),
   requestId: z.string().nullable().optional(),

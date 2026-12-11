@@ -24,7 +24,7 @@ import {
   type CommandIdentity,
 } from "./administration-command.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { beginAgentSession } from "./agent-session-store.js";
+import { openAgentWork } from "./agent-work-store.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { publishTestPlugin, seedRetainedPackage } from "./plugin-publication.test-support.js";
 import { admitCommand, commandSubject } from "./resource-access.js";
@@ -467,7 +467,7 @@ describeStore("one admission for Home commands", (it) => {
     }
   });
 
-  it("reaches a Request, an automation, a tab and a direct session through what they belong to", async ({
+  it("reaches a Request, an automation, a tab and an agent through what they belong to", async ({
     storeFixture,
   }) => {
     const { f, database, connect } = await setup(storeFixture);
@@ -502,25 +502,13 @@ describeStore("one admission for Home commands", (it) => {
       { ...sample("request.respond"), requestId: createId("request") },
     ] as Command[])
       expect([command.type, await admit(self, command)]).toEqual([command.type, "not_found"]);
-    // A direct session: its own it may stop; another connection's is not there.
-    const own = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: selected.id,
-    });
-    const theirs = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: other.id,
-    });
-    const stop = (session: typeof own.session) =>
-      ({
-        type: "agent.session.stop",
-        idempotencyKey: randomUUID(),
-        threadId: session.threadId,
-        agentSessionId: session.id,
-      }) as unknown as Command;
-    // Its own session is in reach, and stopping it only narrows: it runs now.
-    expect(await admit(self, stop(own.session))).toBe("now");
-    expect(await admit(self, stop(theirs.session))).toBe("not_found");
+    // Stop and Resume are the person's: no connection reaches them, its own included.
+    for (const type of ["agent.stop", "agent.resume"] as const)
+      for (const connectionId of [selected.id, other.id])
+        expect([type, await admit(self, { ...sample(type), connectionId } as Command)]).toEqual([
+          type,
+          "not_found",
+        ]);
   });
 
   it("admits a program, and refuses an expired connection, as the administration service did", async ({
@@ -600,7 +588,7 @@ describeStore("one admission for Home commands", (it) => {
     const profile = await newProfile(`Profile ${randomUUID().slice(0, 4)}`);
     const deviceId = await storeFixture.store.requireSelfDeviceId(f.runnerId);
     const tab = async (
-      openedBy: "person" | { taskId: string },
+      openedBy: "person" | { taskId: string } | { connectionId: string },
       profileId: typeof profile.id | null = profile.id,
     ) => {
       const id = createId("tab");
@@ -743,7 +731,7 @@ describeStore("one admission for Home commands", (it) => {
     );
   });
 
-  it("lets an Auto connection close a tab its own direct session opened, and asks about the person's (G2d)", async ({
+  it("lets an Auto connection close a tab its own direct work opened, and asks about the person's (G2d)", async ({
     storeFixture,
   }) => {
     const { f, database, connect } = await setup(storeFixture);
@@ -756,25 +744,19 @@ describeStore("one admission for Home commands", (it) => {
       },
       "auto",
     );
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: auto.id,
-    });
-    await database
-      .updateTable("threads")
-      .set({ accessMode: "auto" })
-      .where("id", "=", session.threadId)
-      .execute();
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: auto.id });
     const admit = async (tabIds: readonly string[]) =>
       (
         await admitCommand(database, {
           ownerUserId: f.userId,
-          subject: { kind: "binding", bindingId: `session:${session.id}` },
+          subject: { kind: "binding", bindingId: work.bindingId },
           command: { idempotencyKey: randomUUID(), type: "tab.close", tabIds } as never,
         })
       ).answer;
-    expect(await admit([await tab({ taskId: session.threadId })])).toBe("now");
+    expect(await admit([await tab({ connectionId: auto.id })])).toBe("now");
     expect(await admit([await tab("person")])).toBe("ask");
+    // Another agent's tab is not its own work.
+    expect(await admit([await tab({ connectionId: `mcn_${randomUUID()}` })])).toBe("ask");
   });
 
   it("asks a Supervised agent about tabs, browsers and setups it did not open (D3, D4)", async ({
@@ -927,7 +909,7 @@ describeStore("one admission for Home commands", (it) => {
     );
   });
 
-  it("asks a Supervised agent before it starts work above its mode, and reaches its own session's Requests (D9)", async ({
+  it("asks a Supervised agent before it starts work above its mode, and reaches its own Requests (D9)", async ({
     storeFixture,
   }) => {
     const { f, database, setMode, connect } = await setup(storeFixture);
@@ -943,18 +925,17 @@ describeStore("one admission for Home commands", (it) => {
       } as never,
     });
     expect(create.answer).toBe("ask");
-    // A direct-work connection (no Tasks switch) answers the Requests of its own session's task.
+    // A direct-work connection (no Tasks switch) answers the Requests it asked itself; another
+    // connection's are not there.
     const direct = await connect({ scope: "selected", tasks: false, resources: [] });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: direct.id,
-    });
+    const elsewhere = await connect({ scope: "selected", tasks: false, resources: [] });
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: direct.id });
     const created = await storeFixture.store.requests.create({
-      callId: `session-${randomUUID()}`,
+      callId: `direct-${randomUUID()}`,
       kind: "person.question",
       mode: "durable",
-      originatingAgentSessionId: session.id,
-      originatingThreadId: session.threadId,
+      originatingConnectionId: direct.id,
+      originatingThreadId: null,
       payload: { kind: "person.question" },
       presentation: {
         kind: "form",
@@ -963,12 +944,12 @@ describeStore("one admission for Home commands", (it) => {
       },
       requestedBy: f.userId,
       requiredActor: "requester",
-    } as never);
-    expect(
+    });
+    const respond = async (callerKey: string) =>
       (
         await admitCommand(database, {
           ownerUserId: f.userId,
-          subject: commandSubject(`session:${session.id}`),
+          subject: commandSubject(callerKey),
           command: {
             type: "request.respond",
             idempotencyKey: randomUUID(),
@@ -976,8 +957,9 @@ describeStore("one admission for Home commands", (it) => {
             response: { kind: "external", value: { decision: "declined" } },
           } as never,
         })
-      ).answer,
-    ).not.toBe("not_found");
+      ).answer;
+    expect(await respond(work.bindingId)).not.toBe("not_found");
+    expect(await respond(`connection:${elsewhere.id}`)).toBe("not_found");
   });
 
   it("holds an agent's default-mode change to what the store sees, and a plugin to the grant", async ({
@@ -1053,10 +1035,13 @@ describeStore("one admission for Home commands", (it) => {
     const { f, database, connect } = await setup(storeFixture);
     const publisher = await connect({ scope: "everything" });
     const other = await connect({ scope: "everything" });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: other.id,
-    });
+    // A task in the other connection's lineage.
+    const task = await storeFixture.createTaskForOwner(f.userId, `other-${randomUUID()}`);
+    await database
+      .updateTable("threads")
+      .set({ originConnectionId: other.id })
+      .where("id", "=", task.id)
+      .execute();
     const computerId = await storeFixture.enrollBrowserRunner(f.userId, "Server computer");
     const deviceId = await storeFixture.store.requireSelfDeviceId(computerId);
     const { pluginId } = await publishTestPlugin(database, {
@@ -1084,13 +1069,13 @@ describeStore("one admission for Home commands", (it) => {
         subject: {
           kind: "connection",
           agentConnectionId: publisher.id,
-          threadId: session.threadId,
+          threadId: task.id,
         },
         command: { type: "plugins.server.start", pluginId, idempotencyKey: randomUUID() },
       });
     await expect(start()).resolves.toMatchObject({
       answer: "now",
-      execution: { threadId: session.threadId },
+      execution: { threadId: task.id },
     });
     await database
       .updateTable("agentConnections")
@@ -1236,12 +1221,9 @@ describeStore("one admission for Home commands", (it) => {
       expect.soft((await admit(command)).answer, command.type).toBe(answer);
 
     const activate = { type: "plugins.version.activate", pluginId, version: 1, ...key() } as const;
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: publisher.id,
-    });
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: publisher.id });
     await workFor(publisher.id);
-    await expect(admit(activate, `session:${session.id}`)).resolves.toMatchObject({
+    await expect(admit(activate, work.bindingId)).resolves.toMatchObject({
       answer: "now",
     });
     await expect(admit(activate, `run:${f.run.id}`)).resolves.toMatchObject({ answer: "now" });
@@ -2471,14 +2453,10 @@ describeStore("one admission for Home commands", (it) => {
       }),
     ).toBe("now");
 
-    // The same caller acting through its active direct session still matches its recorded callerKey.
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connA.id,
-      purpose: "direct-delete-retry",
-    });
+    // The same caller acting through its open work still matches its recorded callerKey.
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: connA.id });
     expect(
-      await admit(commandSubject(`session:${session.id}`), {
+      await admit(commandSubject(work.bindingId), {
         type: "browser.profile.delete",
         profileId: profile.id,
         idempotencyKey: deleteKey,

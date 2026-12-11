@@ -22,7 +22,7 @@ import { useTaskOrigins } from "../threads/use-task-origins.js";
 import { SavedTasks } from "./saved-tasks.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import {
-  personDoneTaskList,
+  doneTaskList,
   listedRowThreadId,
   quietlyMoved,
   quietSeenScope,
@@ -36,7 +36,7 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useActiveConnectedAgentSessions, useAgentSignIns } from "@opensteer/client/react";
+import { useAgentSignIns, useConnectedAgentsNow } from "@opensteer/client/react";
 import {
   memo,
   useCallback,
@@ -210,12 +210,11 @@ function useSidebarModel(
     }
     const selectedRowId = openThreadId === null ? null : listedRowThreadId(snapshot, openThreadId);
     const list = taskList(snapshot, {
-      personTasksOnly: true,
       openThreadId: selectedRowId,
       previous: shelves.list,
     });
     const model = {
-      done: personDoneTaskList(snapshot),
+      done: doneTaskList(snapshot),
       list,
       loaded: snapshot.tasks !== null,
       quietScope: quietSeenScope(snapshot),
@@ -1171,12 +1170,11 @@ const AgentsRow = memo(function AgentsRow(props: {
   readonly hostClient: HostClient;
   readonly onPress: () => void;
 }): ReactNode {
-  const { view } = useActiveConnectedAgentSessions(props.hostClient);
+  const agents = useConnectedAgentsNow(props.hostClient);
   const signIns = useAgentSignIns(props.hostClient);
   const asking =
-    (signIns !== null && signIns.length > 0) ||
-    view.agents.some((agent) => agent.state === "needs-you");
-  const working = !asking && view.agents.some((agent) => agent.state === "working");
+    (signIns !== null && signIns.length > 0) || agents.some((agent) => agent.state === "needs-you");
+  const working = !asking && agents.some((agent) => agent.state === "working");
   return (
     <DestinationRow
       accessibilityHint={agentsHint}

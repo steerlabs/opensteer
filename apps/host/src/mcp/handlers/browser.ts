@@ -4,21 +4,22 @@ import {
   agentGrantAccess,
   refused,
   requestOperationCallsMaxLength,
+  sameOwner,
+  tabWorkOwner,
   type AgentOperationTarget,
   type BrowserProfileId,
   type DeviceId,
   type RunnerId,
   type TabId,
-  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import type { StandardCdpMode } from "@opensteer/protocol/standard-cdp";
 import {
   OperationOutcomeUnknown,
-  type AgentSessionService,
+  type AgentWorkService,
   type DirectOperationContext,
   type DirectOperationResult,
-} from "../../agent-sessions/agent-session-service.js";
+} from "../../agent-work/agent-work-service.js";
 import type { BrowserScriptService } from "../../browser-use/browser-script-service.js";
 import { BrowserCdpConnectionEnded, type BrowserService } from "../../browser/browser-service.js";
 import type { CdpAuthority } from "../../browser/standard-cdp-tickets.js";
@@ -51,7 +52,7 @@ const notShared = () =>
 
 /**
  * Keeps a connected agent's script inside the one profile its operation was reviewed for. The
- * script service reaches every profile the session's grant holds; this narrows each script to the
+ * script service reaches every profile the agent's grant holds; this narrows each script to the
  * profile the person saw, so an approval of one profile never runs in another.
  */
 export class BrowserScriptConfinement {
@@ -123,7 +124,7 @@ interface BrowserToolProfile {
 }
 
 export interface BrowserToolPorts {
-  readonly sessions: AgentSessionService | undefined;
+  readonly agentWork: AgentWorkService | undefined;
   readonly tabs: Pick<TabServicePort, "list" | "open" | "connectionTab"> &
     Pick<TabService, "bindBrowserScript">;
   readonly scripts: Pick<BrowserScriptService, "runBrowserScript">;
@@ -146,11 +147,12 @@ type BrowserTarget = {
   readonly runnerId: RunnerId;
 };
 
-function sessionActor(context: DirectOperationContext): BrowserBindingTabActor {
+/** The agent acting in its open work: what it opens there is its own. */
+function agentActor(context: DirectOperationContext): BrowserBindingTabActor {
   return {
     kind: "browser-binding",
     authority: { agentBindingId: context.bindingId, ownerId: context.ownerUserId },
-    threadId: context.taskId,
+    owner: { kind: "agent", connectionId: context.connectionId },
     signal: context.signal,
   };
 }
@@ -171,12 +173,11 @@ function scriptOutput(
   readonly isError?: true;
   readonly structuredContent: Readonly<Record<string, unknown>>;
 } {
-  const { status, taskId, operationId } = outcome;
+  const { status, operationId } = outcome;
   if ((outcome.status === "failed" || outcome.status === "unknown") && outcome.scriptError)
     return endedScriptOutput(
       {
         status: outcome.status,
-        taskId,
         operationId,
         ...(profileId ? { profileId } : {}),
         next: outcome.next,
@@ -186,7 +187,6 @@ function scriptOutput(
     );
   const receipt = {
     status,
-    taskId,
     operationId,
     ...(profileId ? { profileId } : {}),
     ...(outcome.status === "completed" ? { summary: outcome.summary } : {}),
@@ -229,7 +229,7 @@ export class BrowserToolHandlers {
 
   async browser_use({ caller, input, operationKey, hold }: ToolCall<"browser_use">) {
     const connection = requireConnection(caller);
-    const { code, tabId, profileId, taskId, reason } = input;
+    const { code, tabId, profileId, reason } = input;
     if (code.length > requestOperationCallsMaxLength)
       throw refused(
         "bad_request",
@@ -237,10 +237,9 @@ export class BrowserToolHandlers {
       );
     const target = await this.#target(connection, { tabId, profileId }, "browser_use");
     const pooled = await this.#pooledTarget(connection, target);
-    const outcome = await requireDirectWork(this.#ports.sessions).run({
+    const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
       agentConnectionId: connection.connectionId,
-      taskId: taskId as ThreadId | undefined,
       reason,
       operationKey,
       ...(hold === false ? { hold } : {}),
@@ -287,14 +286,13 @@ export class BrowserToolHandlers {
 
   async browser_connect({ caller, input, operationKey, hold }: ToolCall<"browser_connect">) {
     const connection = requireConnection(caller);
-    const { tabId, profileId, taskId, reason } = input;
+    const { tabId, profileId, reason } = input;
     const target = await this.#target(connection, { tabId, profileId }, "browser_connect");
     const pooled = await this.#pooledTarget(connection, target);
     const where = target.operation.device ? ` on ${target.operation.device.name}` : "";
-    const outcome = await requireDirectWork(this.#ports.sessions).run({
+    const outcome = await requireDirectWork(this.#ports.agentWork).run({
       ownerUserId: connection.userId,
       agentConnectionId: connection.connectionId,
-      taskId: taskId as ThreadId | undefined,
       reason,
       operationKey,
       ...(hold === false ? { hold } : {}),
@@ -305,7 +303,7 @@ export class BrowserToolHandlers {
         pooled?.generation ?? (target.generation === null ? null : String(target.generation)),
       ...(pooled ? { pooledBrowser: pooled } : {}),
       effect: "write",
-      calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop this task, or when you disconnect the agent.`,
+      calls: `Control of the agent's own pages in the browser profile "${target.operation.name}"${where} for up to ${intervalWords}, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop the agent, or when you disconnect it.`,
       execute: async (context) => {
         await context.recheck();
         await this.#checkTab(connection, target);
@@ -319,11 +317,10 @@ export class BrowserToolHandlers {
       },
       summarize: (result) => ({ tabId: result.tabId, mode: result.mode }),
     });
-    const { status, taskId: task, operationId } = outcome;
+    const { status, operationId } = outcome;
     return {
       ...(outcome.status === "completed" && outcome.result ? outcome.result : {}),
       status,
-      taskId: task,
       operationId,
       ...(outcome.status === "pending" ? { requestId: outcome.requestId } : {}),
       ...(outcome.status === "completed"
@@ -404,7 +401,7 @@ export class BrowserToolHandlers {
     target: BrowserTarget,
     recheckPooledTarget?: () => Promise<void>,
   ) {
-    const actor = sessionActor(context);
+    const actor = agentActor(context);
     const tabId =
       target.tabId ??
       (
@@ -425,7 +422,7 @@ export class BrowserToolHandlers {
     try {
       if (target.tabId) {
         const tab = await this.#ports.tabs.connectionTab(actor, tabId);
-        if (tab.openedBy === "person" || tab.openedBy?.taskId !== actor.threadId)
+        if (tab.openedBy === "person" || !sameOwner(tabWorkOwner(tab.openedBy), actor.owner))
           throw tabNotFound();
       }
       const page = await this.#ports.tabs.bindBrowserScript(actor, tabId, {

@@ -45,9 +45,9 @@ import {
   Ed25519AttachTicketVerifier,
 } from "../packages/browser-runtime-core/src/index.js";
 import {
+  AgentConnectionIdSchema,
   createId,
   TabIdSchema,
-  ThreadIdSchema,
   type AgentGrant,
   type BrowserProfileId,
   type Tab,
@@ -66,10 +66,8 @@ import {
   hostApiVersion,
   hostApiVersionHeader,
 } from "../packages/deployment-authority/src/index.js";
-import {
-  AgentConnectionIdSchema,
-  agentConnectionMcpPath,
-} from "../packages/protocol/src/agent-connections.js";
+import { agentStoppedMessage } from "../packages/database/src/resource-access.js";
+import { agentConnectionMcpPath } from "../packages/protocol/src/agent-connections.js";
 
 // The integration launcher supplies isolated PostgreSQL; skip only when it is absent.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -245,7 +243,6 @@ function failure(result: ToolResult) {
 function structured(result: ToolResult) {
   return (result.structuredContent ?? {}) as Record<string, unknown> & {
     readonly status?: string;
-    readonly taskId?: string;
   };
 }
 function within(ms: number) {
@@ -297,8 +294,8 @@ integration("a second agent on the person's computer", () => {
   const answered = new Set<string>();
   /** What each agent's work produced, in the Home's records. */
   const work = {
-    a: { tasks: new Set<string>(), tabs: new Set<string>() },
-    b: { tasks: new Set<string>(), tabs: new Set<string>() },
+    a: { tabs: new Set<string>() },
+    b: { tabs: new Set<string>() },
   };
   let browserB: Browser | undefined;
   let pageB: Page | undefined;
@@ -527,14 +524,11 @@ integration("a second agent on the person's computer", () => {
     const { request } = waiting;
     answered.add(request.id);
     if (request.presentation.kind !== "form") throw new Error("Not a form Request");
-    // The revision the person reviewed, read the way the apps read one Request before answering.
-    const reviewed = ok(
-      await home.api["thread.requests.list"]({
-        threadId: ThreadIdSchema.parse(request.originatingThreadId),
-        requestId: request.id,
-      }),
+    // The revision the person reviewed, read the way the apps read one ask with no task before
+    // answering.
+    const { revision: expectedRevision } = ok(
+      await home.api["requests.read"]({ requestId: request.id }),
     );
-    const expectedRevision = reviewed.reviewedRevisions?.[request.id];
     if (!expectedRevision) throw new Error("The Request has no revision to answer");
     const field = request.presentation.fields[0]!;
     const value = field.choices?.find(({ label }) =>
@@ -668,7 +662,8 @@ integration("a second agent on the person's computer", () => {
       ),
     );
     expect(endpoint).not.toContain(b.bearer);
-    work.b.tasks.add(String(attached.taskId));
+    // Direct work belongs to the agent, in no task.
+    expect(attached).not.toHaveProperty("taskId");
     work.b.tabs.add(String(attached.tabId));
     browserB = await chromium.connectOverCDP(
       endpoint,
@@ -700,7 +695,7 @@ integration("a second agent on the person's computer", () => {
     expect(structured(result), JSON.stringify(result)).toMatchObject({ status: "completed" });
     const printed = JSON.parse(text(result).split("\n")[0]!) as Record<string, string>;
     expect(printed).toMatchObject({ heading: "Signed in as Alice", order: alice.order });
-    work.a.tasks.add(String(structured(result).taskId));
+    expect(structured(result)).not.toHaveProperty("taskId");
     work.a.tabs.add(printed.tabId!);
     // Each profile held only its own sign-in: the site saw each agent as its own person only.
     const seenAs = (agent: string) =>
@@ -711,41 +706,39 @@ integration("a second agent on the person's computer", () => {
     expect(seenAs("b")).toEqual(new Set([bob.name]));
   }, 180_000);
 
-  it("shows each agent's work as its own task and tab, attributed to it", async () => {
-    const [taskA] = work.a.tasks;
-    const [taskB] = work.b.tasks;
-    expect(taskA).not.toBe(taskB);
+  it("attributes each agent's tab to that agent, and makes no task of either's work", async () => {
+    // Direct work is the agent's own: no task row stands in for it.
     const rows = (await shell()).tasks;
-    expect(rows.find(({ id }) => id === taskA)).toMatchObject({
-      title: "Agent A",
-      agentSessionId: expect.any(String),
-    });
-    expect(rows.find(({ id }) => id === taskB)).toMatchObject({
-      title: "Agent B",
-      agentSessionId: expect.any(String),
-    });
+    expect(
+      rows.filter(
+        ({ originConnectionId, title }) =>
+          originConnectionId === a.connectionId ||
+          originConnectionId === b.connectionId ||
+          title === a.label ||
+          title === b.label,
+      ),
+    ).toEqual([]);
     const tabs = ok(await home.api["tabs.state"]({})).tabs;
     const [tabA] = work.a.tabs;
     const [tabB] = work.b.tabs;
     expect(tabs.find(({ tabId }) => tabId === tabA)).toMatchObject({
       kind: "page",
-      openedBy: { taskId: taskA },
+      openedBy: { connectionId: a.connectionId },
       profile: { profileId: profileA.id, name: profileA.name },
     });
     expect(tabs.find(({ tabId }) => tabId === tabB)).toMatchObject({
       kind: "page",
-      openedBy: { taskId: taskB },
+      openedBy: { connectionId: b.connectionId },
       profile: { profileId: profileB.id, name: profileB.name },
     });
   });
 
-  it("keeps each agent from listing, reading, opening, attaching to or learning of the other's profile, tabs and task", async () => {
+  it("keeps each agent from listing, reading, opening, attaching to or learning of the other's profile, tabs and connection", async () => {
     const pairs = [
-      { self: a, other: work.b, otherProfile: profileB, own: profileA },
-      { self: b, other: work.a, otherProfile: profileA, own: profileB },
+      { self: a, other: work.b, otherAgent: b, otherProfile: profileB, own: profileA },
+      { self: b, other: work.a, otherAgent: a, otherProfile: profileA, own: profileB },
     ] as const;
-    for (const { self, other, otherProfile, own } of pairs) {
-      const [otherTask] = other.tasks;
+    for (const { self, other, otherAgent, otherProfile, own } of pairs) {
       const [otherTab] = other.tabs;
       // Listing: only its own.
       const shared = structured(await self.call("discover"));
@@ -772,7 +765,7 @@ integration("a second agent on the person's computer", () => {
       const tabs = await self.call("discover", { id: own.id });
       expect(tabs.isError).toBeUndefined();
       expect(text(tabs)).not.toContain(otherTab);
-      expect(JSON.stringify(shared)).not.toContain(otherTask);
+      expect(JSON.stringify(shared)).not.toContain(otherAgent.connectionId);
       // Reading, opening and attaching: refused exactly as for something that does not exist.
       const sameAsAbsent = async (
         name: string,
@@ -783,14 +776,13 @@ integration("a second agent on the person's computer", () => {
         const none = failure(await self.call(name, absent));
         expect(seen, `${self.label} ${name}: ${JSON.stringify({ seen, none })}`).toEqual(none);
       };
-      await sameAsAbsent(
-        "opensteer_task_read",
-        { taskId: otherTask },
-        { taskId: createId("thread") },
-      );
       await sameAsAbsent("discover", { id: otherTab }, { id: createId("tab") });
       await sameAsAbsent("discover", { id: otherProfile.id }, { id: createId("browserProfile") });
-      await sameAsAbsent("discover", { id: otherTask }, { id: createId("thread") });
+      await sameAsAbsent(
+        "discover",
+        { id: otherAgent.connectionId },
+        { id: createId("agentConnection") },
+      );
       await sameAsAbsent("browser_connect", { tabId: otherTab }, { tabId: createId("tab") });
       await sameAsAbsent(
         "browser_connect",
@@ -871,14 +863,16 @@ integration("a second agent on the person's computer", () => {
     const waiting = await waitForRequest(script);
     // Nothing happened while the person had not answered.
     expect(site.hits.some(({ path }) => path === approvedProbe)).toBe(false);
-    // The Request names the profile and its device in plain words, never a tool, in A's own task.
+    // The Request names the profile and its device in plain words, never a tool, and is A's own,
+    // in no task.
     const asked = personWords(waiting.request.presentation);
     expect(asked).toContain(profileA.name);
     expect(asked).toContain(deviceName);
     expect(asked).not.toMatch(/browser_use|browser_connect|_/u);
-    expect(waiting.presentation?.threadId ?? waiting.request.originatingThreadId).toBe(
-      [...work.a.tasks][0],
-    );
+    expect(waiting.request).toMatchObject({
+      originatingThreadId: null,
+      originatingConnectionId: a.connectionId,
+    });
     await decide(() => true, "allow");
     const allowed = await call;
     expect(structured(allowed)).toMatchObject({ status: "completed" });
@@ -1015,7 +1009,7 @@ integration("a second agent on the person's computer", () => {
         const page = await openPage(${JSON.stringify(tabA)});
         print({ tabId: page.tabId, heading: await page.locator("h1").innerText() });
       `,
-        { tabId: tabA, taskId: [...work.a.tasks][0] },
+        { tabId: tabA },
       );
       expect(structured(afterWatch)).toMatchObject({ status: "completed" });
       expect(JSON.parse(text(afterWatch).split("\n")[0]!)).toEqual({
@@ -1027,7 +1021,7 @@ integration("a second agent on the person's computer", () => {
       const tabB = TabIdSchema.parse([...work.b.tabs][0]);
       expect(
         ok(await home.api["tabs.state"]({})).tabs.find(({ tabId }) => tabId === tabB),
-      ).toMatchObject({ openedBy: { taskId: [...work.b.tasks][0] }, state: "open" });
+      ).toMatchObject({ openedBy: { connectionId: b.connectionId }, state: "open" });
       const sessionB = await viewPage(tabB, "b");
       step = "drive Agent B’s page after closing the viewer";
       expect(browserBDisconnected).toBe(false);
@@ -1132,7 +1126,7 @@ integration("a second agent on the person's computer", () => {
         catalogTab(popupUrl),
       ]);
       for (const tab of [createdTab, popupTab])
-        expect(tab).toMatchObject({ openedBy: { taskId: [...work.b.tasks][0] }, state: "open" });
+        expect(tab).toMatchObject({ openedBy: { connectionId: b.connectionId }, state: "open" });
       const ended = created.waitForEvent("close");
       step = "close Agent B’s new tab as the person";
       expect(await person.closeTabs([createdTab.tabId])).toMatchObject({
@@ -1194,40 +1188,43 @@ integration("a second agent on the person's computer", () => {
     }
   }, 180_000);
 
-  it("on Stop, ends A's work in flight and tells A the person stopped it, while B carries on", async () => {
-    const [taskA] = work.a.tasks;
+  it("on Stop, ends A's work in flight and refuses A until Resume, while B carries on", async () => {
     const slowStarted = site.next((hit) => hit.path === "/slow" && hit.person === alice.name);
     const inFlight = allowedScript(
       `const page = await newPage(${JSON.stringify(new URL("/account", siteOrigin).href)});
        await page.goto(${JSON.stringify(new URL("/slow", siteOrigin).href)});
        print("finished");`,
-      { taskId: taskA },
     );
     await slowStarted;
-    const row = (await shell()).tasks.find(({ id }) => id === taskA);
-    if (!row?.agentSessionId) throw new Error("A's task names no session to stop");
+    const connectionId = AgentConnectionIdSchema.parse(a.connectionId);
     expect(
       ok(
         await home.api["commands.dispatch"]({
-          type: "agent.session.stop",
+          type: "agent.stop",
           idempotencyKey: randomUUID(),
-          threadId: ThreadIdSchema.parse(taskA),
-          agentSessionId: row.agentSessionId,
+          connectionId,
         }),
       ),
-    ).toMatchObject({ ended: true });
+    ).toMatchObject({ stopped: true });
     const stopped = failure(await inFlight);
     expect(stopped.message).toBe("The person stopped this work.");
-    // A call naming the stopped task is refused, and is never run.
-    const named = failure(await a.call("discover", { id: profileA.id, taskId: taskA }));
-    expect(named.message).toMatch(/^The person stopped this work\./u);
-    // The next call that names no task is told once; the one after starts afresh.
-    const notice = failure(await a.call("discover", { id: profileA.id }));
-    expect(notice.message).toMatch(/^The person stopped this work\./u);
+    // Every call is refused, and never run, until the person resumes A: told the same each time.
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect(failure(await a.call("discover", { id: profileA.id }))).toMatchObject({
+        code: "stopped_by_person",
+        message: agentStoppedMessage,
+      });
+    expect(
+      ok(
+        await home.api["commands.dispatch"]({
+          type: "agent.resume",
+          idempotencyKey: randomUUID(),
+          connectionId,
+        }),
+      ),
+    ).toMatchObject({ resumed: true });
     const fresh = await a.call("discover", { id: profileA.id });
     expect(fresh.isError).toBeUndefined();
-    expect(structured(fresh).taskId).not.toBe(taskA);
-    work.a.tasks.add(String(structured(fresh).taskId));
     // B never noticed.
     await pageB!.reload();
     expect(await pageB!.locator("h1").innerText()).toBe("Signed in as Bob");
@@ -1241,7 +1238,6 @@ integration("a second agent on the person's computer", () => {
     await decide(direct, "allow");
     const attachedA = structured(await attachA);
     expect(attachedA).toMatchObject({ status: "completed" });
-    work.a.tasks.add(String(attachedA.taskId));
     work.a.tabs.add(String(attachedA.tabId));
     const browserA = await chromium.connectOverCDP(
       String(attachedA.endpoint),
@@ -1319,24 +1315,24 @@ integration("a second agent on the person's computer", () => {
         .filter((value) => value.length >= 16),
     ];
     const theirs = (
-      other: typeof work.a,
+      other: Agent,
+      otherWork: typeof work.a,
       profile: typeof profileA,
       person: Person,
-      label: string,
     ) => [
       profile.id,
       profile.name,
       person.order,
       `Signed in as ${person.name}`,
-      label,
-      ...other.tasks,
-      ...other.tabs,
+      other.label,
+      other.connectionId,
+      ...otherWork.tabs,
     ];
     const receivedByA = of(a);
     const receivedByB = [of(b), ...readByB].join("\n");
-    for (const value of [...secrets, ...theirs(work.b, profileB, bob, "Agent B")])
+    for (const value of [...secrets, ...theirs(b, work.b, profileB, bob)])
       expect(receivedByA.includes(value), `A received ${value}`).toBe(false);
-    for (const value of [...secrets, ...theirs(work.a, profileA, alice, "Agent A")])
+    for (const value of [...secrets, ...theirs(a, work.a, profileA, alice)])
       expect(receivedByB.includes(value), `B received ${value}`).toBe(false);
   });
 });

@@ -53,7 +53,7 @@ import type { Command } from "@opensteer/protocol/command-table";
 import { KeyedMutationQueue } from "@opensteer/shared/mutationQueue";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import type { Kysely, Transaction } from "kysely";
-import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
 import {
   DeviceAccessRefusal,
   requireRunnerDeviceAccess,

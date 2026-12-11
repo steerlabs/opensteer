@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MockHostClient } from "@opensteer/client/mock";
+import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
@@ -56,7 +56,7 @@ const harness = vi.hoisted(() => ({
   }[],
   host: null as unknown,
   /** What each connected agent's open session is doing. */
-  agents: [] as { state: "working" | "needs-you" | "active" | "quiet" }[],
+  agents: [] as { state: "working" | "needs-you" | "quiet" }[],
   /** Sign-ins waiting for the reader's answer. */
   signIns: [] as unknown[],
 }));
@@ -169,6 +169,7 @@ vi.mock("../threads/task-row.js", () => ({
       aria-label={props.row.title}
       data-plain={props.plain === true}
       data-task
+      data-thread={props.row.threadId}
       onClick={() => props.onOpen(props.row.threadId)}
     >
       {props.row.title}
@@ -201,7 +202,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
 });
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
-  useActiveConnectedAgentSessions: () => ({ view: { agents: harness.agents } }),
+  useConnectedAgentsNow: () => harness.agents,
   useAgentSignIns: () => harness.signIns,
   useTabStrip: () => ({ ordered: harness.order }),
   useTabsSyncing: () => false,
@@ -229,8 +230,19 @@ afterEach(() => {
   harness.signIns = [];
 });
 
-function hostWaiting(needsYou: number, ownerName: string | null = "Tim Jang"): MockHostClient {
-  const client = new MockHostClient({ latencyMs: 0 });
+function hostWaiting(
+  needsYou: number,
+  ownerName: string | null = "Tim Jang",
+  agentWork = false,
+): MockHostClient {
+  const client = new MockHostClient({
+    latencyMs: 0,
+    ...(agentWork ? { connections: mockConnectedAgents("seeded").connections } : {}),
+  });
+  if (agentWork) {
+    client.mockAgentWork();
+    client.mockStartedTask(mockAgentWorkAgents.working, "Summarize my notes");
+  }
   const base = client.getSnapshot();
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
@@ -274,6 +286,7 @@ function actions(): Actions {
 
 async function panel(
   options: {
+    readonly agentWork?: boolean;
     readonly deploymentId?: string | null;
     readonly destination?: "Deployment" | "Tabs" | null;
     readonly docked?: boolean;
@@ -293,7 +306,7 @@ async function panel(
       status: options.status ?? "connected",
     },
   ];
-  harness.host = hostWaiting(options.needsYou ?? 0, options.ownerName);
+  harness.host = hostWaiting(options.needsYou ?? 0, options.ownerName, options.agentWork);
   const chosen = actions();
   const container = document.createElement("div");
   document.body.append(container);
@@ -427,7 +440,7 @@ describe("the Tabs row", () => {
 
 describe("the External agents row", () => {
   it("says nothing more while every external agent is quiet", async () => {
-    harness.agents = [{ state: "quiet" }, { state: "active" }];
+    harness.agents = [{ state: "quiet" }, { state: "quiet" }];
     const { container } = await panel();
     const row = control(container, /^External agents\b/u);
     expect(row.getAttribute("aria-label")).toBe("External agents");
@@ -478,6 +491,26 @@ describe("the drawer's head and recent tasks", () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.every((row) => row.dataset["plain"] === "true")).toBe(true);
     expect(container.textContent).toContain("Recent");
+  });
+
+  it("lists no connected agent among its tasks, while a task an agent started is one", async () => {
+    const { container } = await panel({ agentWork: true });
+    const titles = [...container.querySelectorAll("[data-task]")].map(
+      (row) => row.textContent ?? "",
+    );
+    expect(titles).toContain("Summarize my notes");
+    const listed = new Set(
+      (harness.host as MockHostClient).getSnapshot().threads.map(({ id }) => id),
+    );
+    // Every row is a task's thread; none is an agent, its ask or its work.
+    expect(titles.length).toBeGreaterThan(1);
+    for (const name of ["Claude", "Grok", "Errand", "ChatGPT", "Shop helper"])
+      expect(titles.some((title) => title.includes(name))).toBe(false);
+    expect(
+      [...container.querySelectorAll<HTMLElement>("[data-task]")].every((row) =>
+        listed.has(row.dataset["thread"] ?? ""),
+      ),
+    ).toBe(true);
   });
 
   it("ends Recent with Scheduled, which opens the tasks set to run on their own", async () => {

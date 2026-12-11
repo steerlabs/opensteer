@@ -2,7 +2,7 @@
 import { act, useImperativeHandle, useLayoutEffect, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { doneTime, personDoneTaskList, taskList, type HostClient } from "@opensteer/client/host";
+import { doneTime, doneTaskList, taskList, type HostClient } from "@opensteer/client/host";
 import { MockHostClient, mockElsewherePluginId, mockPhoneLayout } from "@opensteer/client/mock";
 import { phoneScreensAppId, type PluginCallResult } from "@opensteer/protocol";
 
@@ -451,7 +451,7 @@ const taskIds = (container: HTMLElement) =>
 
 /** Everything the standard sidebar draws for this Home, in its order. */
 async function standardDrawn(container: HTMLElement, host: MockHostClient) {
-  const list = taskList(host.getSnapshot(), { personTasksOnly: true });
+  const list = taskList(host.getSnapshot());
   await vi.waitFor(() =>
     expect(taskIds(container)).toEqual(
       [...list.working, ...list.ready].map(({ threadId }) => threadId),
@@ -462,9 +462,7 @@ async function standardDrawn(container: HTMLElement, host: MockHostClient) {
 }
 
 const [firstOpen, secondOpen] = (() => {
-  const list = taskList(new MockHostClient({ latencyMs: 0 }).getSnapshot(), {
-    personTasksOnly: true,
-  });
+  const list = taskList(new MockHostClient({ latencyMs: 0 }).getSnapshot());
   return [list.working[0]!, list.working[1]!];
 })();
 
@@ -573,7 +571,7 @@ describe("the sidebar drawn from a phone interface's tree", () => {
       sidebar: () => tree([{ type: "Tasks", exclude: [firstOpen.threadId, secondOpen.threadId] }]),
     });
     const { container } = await panel(host);
-    const list = taskList(host.getSnapshot(), { personTasksOnly: true });
+    const list = taskList(host.getSnapshot());
     const open = [...list.working, ...list.ready].map(({ threadId }) => threadId);
     await vi.waitFor(() =>
       expect(taskIds(container)).toEqual(
@@ -1317,7 +1315,7 @@ describe("a tree's menus", () => {
 describe("a tree's tasks", () => {
   it("draws a Done task as the Done page does, with Reopen and its Done time", async () => {
     const host = await home();
-    const ready = taskList(host.getSnapshot(), { personTasksOnly: true }).ready[0]!;
+    const ready = taskList(host.getSnapshot()).ready[0]!;
     await act(async () => host.setTaskDone(ready.threadId, true));
     serve(host, { sidebar: () => tree({ type: "Task", thread: ready.threadId }) });
     const { container } = await panel(host);
@@ -1326,7 +1324,7 @@ describe("a tree's tasks", () => {
         container.querySelector(`[data-task="${ready.threadId}"]`)?.getAttribute("data-shelf"),
       ).toBe("done"),
     );
-    const row = personDoneTaskList(host.getSnapshot())!.rows.find(
+    const row = doneTaskList(host.getSnapshot())!.rows.find(
       (entry) => entry.threadId === ready.threadId,
     )!;
     expect(
@@ -1362,7 +1360,7 @@ describe("a tree's tasks", () => {
 
   it("says what an empty list says when Tasks excludes every open task", async () => {
     const host = await home();
-    const list = taskList(host.getSnapshot(), { personTasksOnly: true });
+    const list = taskList(host.getSnapshot());
     serve(host, {
       sidebar: () =>
         tree({
@@ -1447,7 +1445,7 @@ describe("a tree's tasks", () => {
 
   it("omits sidebar rowWidth for Task and Tasks nested inside a View so they measure their own width", async () => {
     const host = await home();
-    const open = taskList(host.getSnapshot(), { personTasksOnly: true }).ready;
+    const open = taskList(host.getSnapshot()).ready;
     const [topTask, nestedTask] = open;
     expect(topTask).toBeDefined();
     expect(nestedTask).toBeDefined();

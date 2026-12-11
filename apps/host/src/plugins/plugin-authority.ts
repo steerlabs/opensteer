@@ -37,7 +37,7 @@ import {
 } from "@opensteer/database";
 import type { Kysely, Transaction } from "kysely";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
-import type { DirectOperationContext } from "../agent-sessions/agent-session-service.js";
+import type { DirectOperationContext } from "../agent-work/agent-work-service.js";
 import {
   pluginComputerStoppedMessage,
   pluginComputerStoppedReason,
@@ -109,7 +109,7 @@ export function pluginCaller(caller: AgentCaller): PluginCaller {
     mode: caller.accessMode === "auto" || caller.accessMode === "full-access" ? "automatic" : "ask",
   };
 }
-export interface PluginSessionScope {
+export interface PluginDirectScope {
   readonly operation: DirectOperationContext;
   signal?: AbortSignal;
   readonly plugin: string;
@@ -119,7 +119,7 @@ export interface PluginSessionScope {
   readonly program?: boolean;
 }
 interface CallerScope {
-  session?: PluginSessionScope;
+  direct?: PluginDirectScope;
   context: PluginCaller;
   caller: AgentCaller;
   execution?: string;
@@ -174,29 +174,29 @@ export class PluginAuthority {
   async scoped<T>(
     caller: AgentCaller,
     work: () => Promise<T>,
-    session?: PluginSessionScope,
+    direct?: PluginDirectScope,
   ): Promise<T> {
     const subject = pluginCaller(caller);
     const context = {
       ...subject,
-      caller: `${subject.caller}:${session?.operation.operationId ?? randomUUID()}`,
+      caller: `${subject.caller}:${direct?.operation.operationId ?? randomUUID()}`,
     };
-    if (session) {
+    if (direct) {
       context.mode = "automatic";
-      session.signal = session.operation.signal;
+      direct.signal = direct.operation.signal;
     }
     const scope: CallerScope = {
       context,
       caller,
       plugins: new Set(),
       toolDepth: this.#toolDepth.getStore() ?? 0,
-      ...(session ? { session } : {}),
+      ...(direct ? { direct } : {}),
     };
     this.#callers.set(context.caller, scope);
     try {
       return await this.#scope.run(scope, work);
     } finally {
-      if (session) delete session.signal;
+      if (direct) delete direct.signal;
       if (!scope.execution) this.#callers.delete(context.caller);
     }
   }
@@ -267,7 +267,7 @@ export class PluginAuthority {
       if (pinned) return pinned.principal;
       if (row.caller === pluginOwnerId) return undefined;
       const scope = this.#callers.get(row.caller);
-      const bindingId = scope?.session?.operation.bindingId ?? scope?.caller.key;
+      const bindingId = scope?.direct?.operation.bindingId ?? scope?.caller.key;
       if (!row.admittedAccessMode || (!bindingId && !row.scheduledRunId)) throw invocationMissing();
       return {
         context: { caller: row.caller, mode: row.mode },
@@ -281,7 +281,7 @@ export class PluginAuthority {
         connectionId: row.connectionId,
         grantRevision: row.admittedGrantRevision,
         accessMode: row.admittedAccessMode,
-        write: scope?.session?.write ?? true,
+        write: scope?.direct?.write ?? true,
       };
     }
     if (source.executionId) {
@@ -388,12 +388,12 @@ export class PluginAuthority {
   caller(key: string) {
     return this.#callers.get(key)?.caller;
   }
-  session(key: string) {
-    return this.#callers.get(key)?.session;
+  direct(key: string) {
+    return this.#callers.get(key)?.direct;
   }
   async currentMode(key: string): Promise<PluginCaller["mode"]> {
     const caller = this.caller(key);
-    if (this.session(key)) return "automatic";
+    if (this.direct(key)) return "automatic";
     if (!caller || caller.kind === "connection") return "ask";
     const mode = await this.#mode(this.options.store, caller).catch(() => null);
     return mode === "auto" || mode === "full-access" ? "automatic" : "ask";
@@ -417,23 +417,23 @@ export class PluginAuthority {
    * A selected grant reaches only the plugins and accounts it names, at the access it names;
    * anything else reads as Off. Rechecked from the live connection at every authorization.
    */
-  async #grantCeiling(store: OpensteerStore, caller: AgentCaller, session?: PluginSessionScope) {
+  async #grantCeiling(store: OpensteerStore, caller: AgentCaller, direct?: PluginDirectScope) {
     const lineage = callerLineage(caller);
     if (!lineage) return null;
     const live = await store
       .admitExecution({
         ownerUserId: caller.userId,
         subject:
-          caller.kind === "connection" && !session
+          caller.kind === "connection" && !direct
             ? { kind: "connection", agentConnectionId: caller.connectionId }
-            : { kind: "binding", bindingId: session?.operation.bindingId ?? caller.key },
+            : { kind: "binding", bindingId: direct?.operation.bindingId ?? caller.key },
       })
       .catch(() => undefined);
     // A changed revision is new authority: the call is refused, never reinterpreted.
     if (
       !live?.agentConnection ||
       live.agentConnection.grantRevision !== lineage.revision ||
-      (session && !threadAccessModeAtMost(session.operation.mode, live.mode))
+      (direct && !threadAccessModeAtMost(direct.operation.mode, live.mode))
     )
       return undefined;
     const grant = live.agentConnection.grant;
@@ -561,7 +561,7 @@ export class PluginAuthority {
     });
     const deployment = async (pluginId: string) =>
       (await plugins.activeSandbox(owner, pluginId))?.deploymentId;
-    // The person's switch on each plugin; a read-only entry comes only from a grant or a session.
+    // The person's switch on each plugin; a read-only entry comes only from a grant or an agent's direct work.
     let grants: Record<string, "all" | "read-only" | "off"> = Object.fromEntries(
       settings.flatMap((s) =>
         AppIdSchema.safeParse(s.pluginId).success
@@ -627,24 +627,24 @@ export class PluginAuthority {
       !execution.has(input.operation)
     )
       return { allowed: false };
-    const session = scope?.session;
+    const direct = scope?.direct;
     const bound =
-      session?.program &&
+      direct?.program &&
       aliases.find(
-        (part) => part.alias === input.plugin && part.id === session.plugin && part.sandbox,
+        (part) => part.alias === input.plugin && part.id === direct.plugin && part.sandbox,
       );
-    const boundComponent = bound && (await deployment(bound.id)) === session.version;
+    const boundComponent = bound && (await deployment(bound.id)) === direct.version;
     if (
-      session &&
-      (session.signal?.aborted ||
+      direct &&
+      (direct.signal?.aborted ||
         management.has(input.operation) ||
-        (input.plugin && input.plugin !== session.plugin && !boundComponent) ||
-        (input.write && !session.write) ||
-        (input.version && input.version !== session.version && !boundComponent))
+        (input.plugin && input.plugin !== direct.plugin && !boundComponent) ||
+        (input.write && !direct.write) ||
+        (input.version && input.version !== direct.version && !boundComponent))
     )
       return { allowed: false };
     if (input.operation === "resourcesUpdate" && callerLineage(caller)) return { allowed: false };
-    const ceiling = await this.#grantCeiling(store, caller, session);
+    const ceiling = await this.#grantCeiling(store, caller, direct);
     if (ceiling === undefined) return { allowed: false };
     if (ceiling) {
       if (management.has(input.operation)) return { allowed: false };
@@ -674,11 +674,11 @@ export class PluginAuthority {
       }
     }
     // Integration discovery/calls already use the personal owner's task authority, including team-bound tasks.
-    if (session) {
-      if (session.write && (grants[session.plugin] ?? "all") !== "all") return { allowed: false };
+    if (direct) {
+      if (direct.write && (grants[direct.plugin] ?? "all") !== "all") return { allowed: false };
       if (input.execution && input.execution !== scope?.execution) return { allowed: false };
-      if (!session.write && (grants[session.plugin] ?? "all") === "all")
-        grants[session.plugin] = "read-only";
+      if (!direct.write && (grants[direct.plugin] ?? "all") === "all")
+        grants[direct.plugin] = "read-only";
     } else if (caller.kind !== "connection") {
       const mode = await this.#mode(store, caller).catch(() => null);
       if (!mode) return { allowed: false };
@@ -745,10 +745,10 @@ export class PluginAuthority {
       ...(readOnlyGrant.length ? { readOnlyGrant } : {}),
       ...(serverComponent ? { serverComponent } : {}),
       ...(caller.kind === "connection" ? { connected: true } : {}),
-      ...(session
+      ...(direct
         ? {
-            visible: [session.plugin],
-            ...(!boundComponent ? { pinnedVersion: session.version } : {}),
+            visible: [direct.plugin],
+            ...(!boundComponent ? { pinnedVersion: direct.version } : {}),
           }
         : ceiling
           ? { visible: ceiling.visible }

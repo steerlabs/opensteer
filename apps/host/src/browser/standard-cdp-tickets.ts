@@ -31,7 +31,8 @@ export interface StandardCdpFacts {
     readonly generation: number;
   };
   readonly accessMode?: import("@opensteer/core").ThreadAccessMode;
-  readonly threadId?: import("@opensteer/core").ThreadId | null;
+  /** The work the connection is for: its task, or the connected agent working directly. */
+  readonly owner?: import("@opensteer/core").WorkOwner | null;
 }
 
 export interface StandardCdpTicketClaims {

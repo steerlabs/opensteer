@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { CommandRequestPart, RequestId, RequestPresentation } from "@opensteer/core";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { beginAgentSession } from "./agent-session-store.js";
+import { openAgentWork } from "./agent-work-store.js";
 import {
   CommandRequestStore,
   commandAskLimits,
@@ -66,8 +66,7 @@ describeStore("command Requests in the store", (it) => {
       store.open({
         ownerUserId: f.userId,
         callId,
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         part: part(input),
         // Each ask its own card, as the Home writes them.
         presentation: { ...presentation, detail: `${presentation.detail} ${input.askKey}` },
@@ -222,10 +221,7 @@ describeStore("command Requests in the store", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const current = await database
       .selectFrom("agentConnections")
       .select("grantRevision")
@@ -234,8 +230,7 @@ describeStore("command Requests in the store", (it) => {
     const opened = await store.open({
       ownerUserId: f.userId,
       callId: randomUUID(),
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       part: part({
         askKey: "n1",
         proposerKey: `connection:${connection.id}`,
@@ -272,15 +267,11 @@ describeStore("command Requests in the store", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const opened = await store.open({
       ownerUserId: f.userId,
       callId: randomUUID(),
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       part: part({ askKey: "s1", proposerKey: `connection:${connection.id}` }),
       presentation,
     });

@@ -16,7 +16,12 @@ import type { MachineSummary } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MockHostClient, mockCardUseRequest } from "@opensteer/client/mock";
+import {
+  MockHostClient,
+  mockAgentOperationRequestId,
+  mockCardUseRequest,
+  mockConnectedAgents,
+} from "@opensteer/client/mock";
 import { createThreadMutationGate, type ThreadMutationGate } from "./thread-mutation-gate.js";
 import { addressValue, addressWords } from "../ui/address-words.js";
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
@@ -72,6 +77,8 @@ vi.mock("react-native", () => ({
     },
   },
   Keyboard: { dismiss: vi.fn() },
+  // An answered question's view sizes itself to the window.
+  useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
   Pressable: ({
     accessibilityLabel,
     children,
@@ -749,7 +756,8 @@ describe("RequestSheetContent saved-password sign-ins", () => {
     }));
     const request = {
       ...passwordSignInRequest(),
-      originatingAgentSessionId: createId("agentSession"),
+      originatingThreadId: null,
+      originatingConnectionId: createId("agentConnection"),
     };
     await render(surface(request), dispatch, { passwordRead });
     expect(text()).not.toContain("from now on");
@@ -1865,6 +1873,115 @@ describe("RequestSheetScreen opened from a link", () => {
         (each) => each.getAttribute("aria-label") ?? each.textContent,
       ),
     ).toEqual(["Close"]);
+  });
+
+  it("opens an ask no task made from the waiting list, and closes once it is answered", async () => {
+    const host = new MockHostClient({
+      latencyMs: 0,
+      connections: mockConnectedAgents("seeded").connections,
+    });
+    await host.load();
+    host.mockAgentWork();
+    const waiting = host
+      .getSnapshot()
+      .waitingRequests.find(({ request }) => request.id === mockAgentOperationRequestId)!.request;
+    expect(waiting.originatingThreadId).toBeNull();
+    const deploymentId = host.getSnapshot().deploymentId!;
+    const goBack = vi.fn();
+    vi.mocked(useMobileState).mockReturnValue({
+      selection: { deploymentId, hostClient: host },
+    } as unknown as ReturnType<typeof useMobileState>);
+    vi.mocked(useMobileClient).mockReturnValue({
+      drafts: { readPending: () => null },
+    } as unknown as ReturnType<typeof useMobileClient>);
+    vi.mocked(useNavigation).mockReturnValue({
+      dispatch: vi.fn(),
+      goBack,
+      isFocused: () => true,
+    } as never);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <RequestSheetScreen
+          route={{ params: { deploymentId, requestId: mockAgentOperationRequestId } }}
+        />,
+      ),
+    );
+    // Its form, drawn by the question card every ask has, under the sheets' one bar.
+    await act(() =>
+      vi.waitFor(
+        () => expect(container.querySelector('[data-testid="sheet-bar"]')).not.toBeNull(),
+        { timeout: 2_000 },
+      ),
+    );
+    expect(container.textContent).not.toContain("This isn't available");
+    expect(goBack).not.toHaveBeenCalled();
+    // Answered elsewhere: nothing is left to decide here.
+    await act(async () =>
+      host.dispatch({
+        idempotencyKey: "answered-elsewhere",
+        ...requestDecision(waiting),
+        response: { kind: "form", answers: { "operation-decision": ["deny"] } },
+        type: "request.respond",
+      }),
+    );
+    await act(() => vi.waitFor(() => expect(goBack).toHaveBeenCalledOnce()));
+  });
+
+  it("shows an agent's ask a link named, answered since, as it ended, and opens its agent", async () => {
+    const host = new MockHostClient({
+      latencyMs: 0,
+      connections: mockConnectedAgents("seeded").connections,
+    });
+    await host.load();
+    host.mockAgentWork();
+    const waiting = host
+      .getSnapshot()
+      .waitingRequests.find(({ request }) => request.id === mockAgentOperationRequestId)!.request;
+    const connectionId = waiting.originatingConnectionId!;
+    await host.dispatch({
+      idempotencyKey: "answered-before-the-link",
+      ...requestDecision(waiting),
+      response: { kind: "form", answers: { "operation-decision": ["deny"] } },
+      type: "request.respond",
+    });
+    const deploymentId = host.getSnapshot().deploymentId!;
+    const goBack = vi.fn();
+    const dispatch = vi.fn();
+    vi.mocked(useMobileState).mockReturnValue({
+      selection: { deploymentId, hostClient: host },
+    } as unknown as ReturnType<typeof useMobileState>);
+    vi.mocked(useMobileClient).mockReturnValue({
+      drafts: { readPending: () => null },
+    } as unknown as ReturnType<typeof useMobileClient>);
+    vi.mocked(useNavigation).mockReturnValue({ dispatch, goBack, isFocused: () => true } as never);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <RequestSheetScreen
+          route={{
+            params: { deploymentId, opened: "reference", requestId: mockAgentOperationRequestId },
+          }}
+        />,
+      ),
+    );
+    await act(() =>
+      vi.waitFor(() => expect(container.textContent).toContain("Open agent"), { timeout: 2_000 }),
+    );
+    expect(container.textContent).not.toContain("This isn't available");
+    expect(goBack).not.toHaveBeenCalled();
+    await click("Open agent");
+    expect(goBack).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: { name: "AgentView", params: { deploymentId, connectionId } },
+      type: "PUSH",
+    });
   });
 
   it("withholds the globally listed answer while the scoped Request review refreshes", async () => {

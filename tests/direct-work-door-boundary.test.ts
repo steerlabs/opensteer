@@ -10,10 +10,10 @@ const repositoryRoot = path.resolve(import.meta.dirname, "..");
 /**
  * Connected-agent tool routing boundaries:
  * - Every tool offered to a connected agent belongs to a known door: direct work
- *   (`connectionDirectTools` -> `AgentSessionService.run()`), Home commands/state
+ *   (`connectionDirectTools` -> `AgentWorkService.run()`), Home commands/state
  *   (`opensteer_commands`, `opensteer_command`, `opensteer_state` -> `dispatchCommand`),
  *   or discovery / person-agent task tools (`discover`, `opensteer_task_*`).
- * - `opensteer_command` is never a direct `AgentSessionService.run()` operation.
+ * - `opensteer_command` is never a direct `AgentWorkService.run()` operation.
  * - Connected-agent operations live in task/connection activity, never in `TranscriptItemSchema`.
  */
 
@@ -27,7 +27,7 @@ const discoveryAndTaskTools = new Set([
   "opensteer_task_interrupt",
 ]);
 
-/** Which handler file implements each `connectionDirectTools` entry via `AgentSessionService.run()`. */
+/** Which handler file implements each `connectionDirectTools` entry via `AgentWorkService.run()`. */
 const directToolHandlers: Readonly<Record<string, string>> = {
   browser_use: "apps/host/src/mcp/handlers/browser.ts",
   browser_connect: "apps/host/src/mcp/handlers/browser.ts",
@@ -35,9 +35,9 @@ const directToolHandlers: Readonly<Record<string, string>> = {
   plugin_call: "apps/host/src/mcp/handlers/plugins.ts",
   plugin_execute: "apps/host/src/mcp/handlers/plugins.ts",
   plugin_resume: "apps/host/src/mcp/handlers/plugins.ts",
-  ask_person: "apps/host/src/mcp/handlers/session-person.ts",
-  saved_login_request: "apps/host/src/mcp/handlers/session-person.ts",
-  card_request: "apps/host/src/mcp/handlers/session-person.ts",
+  ask_person: "apps/host/src/mcp/handlers/agent-person.ts",
+  saved_login_request: "apps/host/src/mcp/handlers/agent-person.ts",
+  card_request: "apps/host/src/mcp/handlers/agent-person.ts",
 };
 
 interface SyntaxNode {
@@ -90,10 +90,10 @@ function memberProperty(node: unknown): string | null {
 }
 
 /**
- * Collects tool names passed into `.run({ ... })` on an `AgentSessionService` within `source`,
+ * Collects tool names passed into `.run({ ... })` on an `AgentWorkService` within `source`,
  * including local variables assigned string literals in the same enclosing function/method.
  */
-function directToolsInvokingSessionRun(source: string): Set<string> {
+function directToolsInvokingWorkRun(source: string): Set<string> {
   const program = parseTs(source);
   const found = new Set<string>();
 
@@ -175,7 +175,7 @@ function directToolsInvokingSessionRun(source: string): Set<string> {
   return found;
 }
 
-/** Checks that `commands.ts` routes `opensteer_command` through `dispatchCommand` and never `AgentSessionService`. */
+/** Checks that `commands.ts` routes `opensteer_command` through `dispatchCommand` and never `AgentWorkService`. */
 function commandDoorViolations(source: string): string[] {
   const program = parseTs(source);
   const violations = new Set<string>();
@@ -184,12 +184,12 @@ function commandDoorViolations(source: string): string[] {
   walk(program, (node) => {
     if (node.type === "ImportDeclaration") {
       const from = isNode(node["source"]) ? String(node["source"]["value"] ?? "") : "";
-      if (from.includes("agent-session-service")) {
+      if (from.includes("agent-work-service")) {
         violations.add(`imports ${from}`);
       }
     }
-    if (node.type === "Identifier" && node["name"] === "AgentSessionService") {
-      violations.add("references AgentSessionService");
+    if (node.type === "Identifier" && node["name"] === "AgentWorkService") {
+      violations.add("references AgentWorkService");
     }
     if (
       node.type === "CallExpression" &&
@@ -226,14 +226,14 @@ describe("direct work and command door boundary", () => {
     expect([...connectionDirectTools].sort()).toEqual(Object.keys(directToolHandlers).sort());
   });
 
-  it("routes every connectionDirectTools tool through AgentSessionService.run()", () => {
+  it("routes every connectionDirectTools tool through AgentWorkService.run()", () => {
     const byFile = new Map<string, string[]>();
     for (const [tool, file] of Object.entries(directToolHandlers)) {
       byFile.set(file, [...(byFile.get(file) ?? []), tool]);
     }
     const missing: string[] = [];
     for (const [file, tools] of byFile) {
-      const invoked = directToolsInvokingSessionRun(
+      const invoked = directToolsInvokingWorkRun(
         readFileSync(path.join(repositoryRoot, file), "utf8"),
       );
       for (const tool of tools) {
@@ -243,7 +243,7 @@ describe("direct work and command door boundary", () => {
     expect(missing).toEqual([]);
 
     // `handlers/index.ts` splits connection callers of ask_person / saved_login_request / card_request
-    // to `sessionPerson()` rather than `ProductToolHandlers`.
+    // to `agentPerson()` rather than `ProductToolHandlers`.
     const indexSource = readFileSync(
       path.join(repositoryRoot, "apps/host/src/mcp/handlers/index.ts"),
       "utf8",
@@ -251,14 +251,14 @@ describe("direct work and command door boundary", () => {
     for (const tool of ["ask_person", "saved_login_request", "card_request"]) {
       expect(indexSource).toMatch(
         new RegExp(
-          `${tool}:[^\\n]*\\n\\s*c\\.caller\\.kind === "connection"\\s*\\?\\s*sessionPerson\\(\\)`,
+          `${tool}:[^\\n]*\\n\\s*c\\.caller\\.kind === "connection"\\s*\\?\\s*agentPerson\\(\\)`,
           "u",
         ),
       );
     }
   });
 
-  it("routes opensteer_command through dispatchCommand and never AgentSessionService", () => {
+  it("routes opensteer_command through dispatchCommand and never AgentWorkService", () => {
     const source = readFileSync(
       path.join(repositoryRoot, "apps/host/src/mcp/handlers/commands.ts"),
       "utf8",
@@ -271,21 +271,21 @@ describe("direct work and command door boundary", () => {
     expect(kinds.filter((kind) => /operation/iu.test(kind))).toEqual([]);
   });
 
-  it("catches direct handlers that omit AgentSessionService.run() and command handlers that touch it", () => {
+  it("catches direct handlers that omit AgentWorkService.run() and command handlers that touch it", () => {
     expect(
-      directToolsInvokingSessionRun(
+      directToolsInvokingWorkRun(
         `class Bad { async browser_use() { return await this.browser.exec(); } }`,
       ).has("browser_use"),
     ).toBe(false);
 
     expect(
       commandDoorViolations(
-        `import { AgentSessionService } from "../../agent-sessions/agent-session-service.js";
-         export function opensteer_command(s: AgentSessionService) { return s.run({}); }`,
+        `import { AgentWorkService } from "../../agent-work/agent-work-service.js";
+         export function opensteer_command(s: AgentWorkService) { return s.run({}); }`,
       ),
     ).toEqual([
-      "imports ../../agent-sessions/agent-session-service.js",
-      "references AgentSessionService",
+      "imports ../../agent-work/agent-work-service.js",
+      "references AgentWorkService",
       "missing dispatchCommand call",
     ]);
   });

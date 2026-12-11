@@ -17,7 +17,7 @@ import {
   PersonMessageOutputSchema,
   PersonShowOutputSchema,
   RequestCreationOutputSchema,
-  SessionPersonOutputSchema,
+  AgentPersonOutputSchema,
 } from "./outputs.js";
 
 export const send_to_person = defineAgentTool({
@@ -117,11 +117,11 @@ export const ask_person = defineAgentTool({
         "Markdown above the questions. The work comes first: words the person would send go in a draft fence exactly as they would go out, then at most two short sentences the decision needs. IDs, timestamps and how the work got here add nothing.",
       ),
     questions: z.array(AskPersonQuestionSchema).min(1).max(askPersonQuestionLimit),
-    taskId: ThreadIdSchema.optional(),
+    taskId: directInput.taskId,
     operationKey: OperationKeySchema.optional(),
     operationId: directInput.operationId,
   }),
-  output: z.union([RequestCreationOutputSchema, SessionPersonOutputSchema]),
+  output: z.union([RequestCreationOutputSchema, AgentPersonOutputSchema]),
   access: "write",
   callers: ["run", "program", "connection"] as const,
 });

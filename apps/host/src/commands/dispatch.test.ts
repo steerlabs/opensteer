@@ -20,7 +20,7 @@ import {
 } from "@opensteer/protocol/command-table";
 import type { AgentCaller } from "../mcp/agent-caller.js";
 import { personActor, type PersonActor } from "./actor.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { dispatchCommand, requirePresence, type AgentCommandOutcome } from "./dispatch.js";
 import type { CommandRegistry, PersonCommandHandler } from "./registry.js";
 import type { PresenceAction, PresenceCheck } from "./presence.js";

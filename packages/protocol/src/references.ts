@@ -38,7 +38,8 @@ export const AvailableReferenceSchema = z.discriminatedUnion("kind", [
     ...common,
     kind: z.literal("request"),
     id: RequestIdSchema,
-    threadId: ThreadIdSchema,
+    /** The task it was asked in; null for a connected agent's own ask or the Home's. */
+    threadId: ThreadIdSchema.nullable(),
     requestStatus: RequestStatusSchema,
   }),
   z.object({ ...common, kind: z.literal("automation"), id: TriggerIdSchema }),

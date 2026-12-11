@@ -38,7 +38,7 @@ const noDefaultFullAccessPrefixes = [
   "packages/database/src/agent-connection-",
   "packages/database/src/bridge-",
   "apps/host/src/mcp/",
-  "apps/host/src/agent-sessions/",
+  "apps/host/src/agent-work/",
   "apps/host/src/commands/",
   "apps/host/src/shell/",
   "apps/host/src/browser/",

@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createId, type AgentGrant } from "@opensteer/core";
-import { AgentConnectionStore, ChannelStore } from "@opensteer/database";
+import { AgentConnectionStore, ChannelStore, latestAgentOperations } from "@opensteer/database";
 import { createStoreFixture, testMessagingRunnerId } from "@opensteer/database/test-support/store";
 import {
   chatParityChat,
@@ -420,8 +420,14 @@ describe("the preview Home answers as the Home does", () => {
     const read = async () => {
       const dashboard = await rpc["channels.get"]({}, context);
       if (!dashboard.ok) throw new Error("Messaging could not be read");
+      // Each connection with its newest direct operation, as the Home's `connections.list` reads it.
+      const rows = await connections.list(userId, { includeRevoked: true });
+      const latest = await latestAgentOperations(database, {
+        userId,
+        connectionIds: rows.map(({ id }) => id),
+      });
       const listed = hostApi["connections.list"].success.parse({
-        connections: await connections.list(userId, { includeRevoked: true }),
+        connections: rows.map((row) => ({ ...row, latestOperation: latest.get(row.id) ?? null })),
         endedConnections: [],
       });
       return { channels: dashboard.data, connections: listed.connections };

@@ -6,6 +6,7 @@ import { useCallback } from "react";
 import { tabRoute } from "../browser/surface-route.js";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
+import { askRoute } from "../screens/open-ask.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 
 /** Maps allowlisted `window.opensteer.ui` actions from an app WebView onto native mobile screens. */
@@ -56,11 +57,15 @@ export function useAppUiActionHandler(
         const found = hostClient
           .getSnapshot()
           .waitingRequests.find((item) => item.request.id === action.requestId);
-        const threadId =
-          found?.presentation?.threadId ?? found?.request.originatingThreadId ?? null;
+        if (!found) return;
+        const threadId = found.presentation?.threadId ?? found.request.originatingThreadId;
         if (threadId) {
           navigateTo("Thread", { deploymentId, threadId });
+          return;
         }
+        // An ask no task made: a connected agent's in its view, the Home's own in its sheet.
+        const route = askRoute(deploymentId, found.request);
+        navigateTo(route.name, route.params);
         return;
       }
       if (action.action === "draft-message") {

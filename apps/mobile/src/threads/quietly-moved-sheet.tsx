@@ -1,7 +1,7 @@
 import {
   named,
   phoneSentence,
-  personDoneTaskList,
+  doneTaskList,
   quietlyMoved,
   quietSeenScope,
   sameTaskListSource,
@@ -69,7 +69,7 @@ function QuietlyMoved(props: {
   );
   const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
   const [movingAll, setMovingAll] = useState(false);
-  const rows = quietlyMoved(personDoneTaskList(snapshot), since, Date.now());
+  const rows = quietlyMoved(doneTaskList(snapshot), since, Date.now());
   const days = snapshot.quietTaskDays;
   const origins = useTaskOrigins(
     hostClient,

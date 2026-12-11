@@ -9,8 +9,8 @@ export interface DeviceGrantFollowUp {
   /** The subagent that asked, so its own view keeps the follow-up too. */
   readonly nodeId: string | null;
   readonly requestId: string;
-  /** The conversation whose dock it was pressed in. */
-  readonly threadId: string;
+  /** The view whose dock it was pressed in (`RequestStack`'s `scope`): a task's, or an agent's. */
+  readonly scope: string;
 }
 
 export const DeviceGrantFollowUpContext = createContext<{

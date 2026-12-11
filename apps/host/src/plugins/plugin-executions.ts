@@ -3,12 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   AgentOperationIdSchema,
-  AgentSessionIdSchema,
   agentOperationHoldMs,
   OpensteerError,
   requestTextMaxLength,
-  type ThreadId,
   threadAccessModeAtMost,
+  type AgentOperationId,
   type RequestId,
   type RequestPresentation,
   type RequestResponse,
@@ -27,7 +26,11 @@ import {
   type OpensteerStore,
   type DatabaseSchema,
   type PluginExecutionRecord,
+  agentWorkBinding,
   liveConnection,
+  parseAgentWorkBinding,
+  type AgentWorkBinding,
+  type RequestOriginInput,
 } from "@opensteer/database";
 import {
   commitPersonalMutation,
@@ -55,7 +58,7 @@ import {
   pluginComputerStoppedReason,
   operations,
 } from "./engine-protocol.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { EngineProcess } from "./engine-process.js";
 import type { PluginService } from "./plugin-service.js";
 import { localToolPath, pluginNamespace } from "./provider-names.js";
@@ -75,8 +78,29 @@ const hourMs = 60 * 60 * 1_000;
 const dayMs = 24 * hourMs;
 const workspaceHosts = Object.keys(workspaceMcpServers);
 
-export function pluginInputNext(executionId: string, taskId: ThreadId) {
-  return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId, taskId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
+export function pluginInputNext(executionId: string) {
+  return `Waiting for the person's input in Needs you. Call plugin_resume(${JSON.stringify({ executionId })}) to wait up to ${agentOperationHoldMs / 1_000} seconds. Avoid polling in a tight loop.`;
+}
+
+/** A connected agent's direct plugin run: its scoped caller key ends with its operation's id. */
+export function directPluginOperation(caller: string): AgentOperationId | undefined {
+  return AgentOperationIdSchema.safeParse(caller.slice(caller.lastIndexOf(":") + 1)).data;
+}
+
+/** Who a run's Request comes from: its Run, its automation, or the connected agent itself. */
+function pluginRequestOrigin(row: PluginExecutionRecord): RequestOriginInput | null {
+  if (row.originatingConnectionId)
+    return { originatingConnectionId: row.originatingConnectionId, originatingThreadId: null };
+  if (!row.threadId) return null;
+  if (row.runId) return { originatingRunId: row.runId, originatingThreadId: row.threadId };
+  if (row.occurrenceId)
+    return { originatingOccurrenceId: row.occurrenceId, originatingThreadId: row.threadId };
+  if (row.watchActivationId)
+    return {
+      originatingWatchActivationId: row.watchActivationId,
+      originatingThreadId: row.threadId,
+    };
+  return null;
 }
 
 const formResponse = z
@@ -580,7 +604,7 @@ export class PluginExecutions {
     const database = this.options.store.database;
     const unsent = await database
       .selectFrom("pluginExecutions")
-      .select(["id", "caller", "agentSessionId", "connectionId", "scheduledRunId"])
+      .select(["id", "caller", "originatingConnectionId", "scheduledRunId"])
       .where("engineUnsent", "=", true)
       .where("terminalEvidenceAt", "is", null)
       .execute();
@@ -588,42 +612,29 @@ export class PluginExecutions {
       if (this.#submissions.has(row.id) || row.scheduledRunId) continue;
       // A personal mutation: ending its operation publishes that operation's task again.
       const ended = await commitPersonalMutation(database, async (tx) => {
-        // A direct plugin's scoped caller key ends with its operation id.
-        const operationId = AgentOperationIdSchema.safeParse(
-          row.caller.slice(row.caller.lastIndexOf(":") + 1),
-        ).data;
-        // Settling a direct operation updates its session's activity time and publishes its task
-        // when this mutation commits: in the Home's lock order, session -> operation -> task ->
-        // plugin execution, so each row is taken in that order first.
-        const session =
-          row.agentSessionId && row.connectionId && operationId
-            ? await tx
-                .selectFrom("agentSessions")
-                .select(["id", "threadId"])
-                .where("id", "=", row.agentSessionId)
-                .forNoKeyUpdate()
-                .executeTakeFirst()
-            : undefined;
+        const operationId = directPluginOperation(row.caller);
+        // Settling a direct operation updates its agent's work activity time: in the Home's lock
+        // order, agent work -> operation -> plugin execution, so each row is taken in that order.
+        const connectionId = row.originatingConnectionId;
+        if (connectionId && operationId)
+          await tx
+            .selectFrom("agentWork")
+            .select("connectionId")
+            .where("connectionId", "=", connectionId)
+            .forNoKeyUpdate()
+            .executeTakeFirst();
         const operation =
-          session && row.connectionId && operationId
+          connectionId && operationId
             ? await tx
                 .selectFrom("agentOperations")
                 .select("id")
                 .where("id", "=", operationId)
-                .where("sessionId", "=", session.id)
-                .where("connectionId", "=", row.connectionId)
+                .where("connectionId", "=", connectionId)
                 .where("tool", "in", ["plugin_call", "plugin_execute"])
                 .where("state", "=", "handed-off")
                 .forNoKeyUpdate()
                 .executeTakeFirst()
             : undefined;
-        if (operation && session?.threadId)
-          await tx
-            .selectFrom("threads")
-            .select("threads.id")
-            .where("threads.id", "=", session.threadId)
-            .forNoKeyUpdate()
-            .executeTakeFirst();
         const now = new Date();
         const reason = "The plugin call never left the Home.";
         const settled = await tx
@@ -697,13 +708,13 @@ export class PluginExecutions {
         ? operations.execute.input.parse({ code: args.code, executionId: id })
         : undefined;
     const lineage = callerLineage(caller);
-    const session = this.options.authority.session(context.caller);
-    if (caller.kind === "connection" && !session)
+    const direct = this.options.authority.direct(context.caller);
+    if (caller.kind === "connection" && !direct)
       throw new OpensteerError({
         code: "forbidden",
         message: "Plugin authority ended before execution.",
       });
-    const mode = session?.operation.mode ?? caller.accessMode;
+    const mode = direct?.operation.mode ?? caller.accessMode;
     const assertConnection = async (database: OpensteerStore["database"], lock: boolean) => {
       if (!lineage) return;
       const connection = await database
@@ -733,13 +744,14 @@ export class PluginExecutions {
         await new PluginAgentStore(tx).insert({
           id,
           ownerUserId: caller.userId,
+          // A connected agent's own run has no task: it is its direct work.
           threadId:
             caller.kind === "run"
               ? caller.thread.id
               : caller.kind === "program"
                 ? caller.anchor.id
-                : session!.operation.taskId,
-          agentSessionId: session?.operation.sessionId ?? null,
+                : null,
+          originatingConnectionId: caller.kind === "connection" ? caller.connectionId : null,
           runId: caller.kind === "run" ? caller.claims.runId : null,
           occurrenceId:
             caller.kind === "program" && caller.program.kind === "trigger"
@@ -923,7 +935,7 @@ export class PluginExecutions {
         kind: kind === "plugin.approval" ? "choice" : "external",
         title: (upstream
           ? `${upstream.server}: ${upstream.tool}`
-          : row.agentSessionId
+          : row.originatingConnectionId
             ? `${name} needs your input`
             : `${name}: ${tool}`
         ).slice(0, 240),
@@ -938,9 +950,10 @@ export class PluginExecutions {
             }
           : { subject: { kind: "plugin.input", id: execution.id } }),
       } as RequestPresentation;
-      if (!row.threadId)
+      const origin = pluginRequestOrigin(row);
+      if (!origin)
         throw new OpensteerError({ code: "conflict", message: "This plugin call needs input." });
-      const previous = { ...row, threadId: row.threadId };
+      const previous = row;
       try {
         // The Request exists only if the execution is still waiting for this interaction.
         row = await commitPersonalMutation(this.options.store.database, async (transaction) => {
@@ -949,16 +962,9 @@ export class PluginExecutions {
               callId: `plugin:${execution.id}:${interaction.requestId}`,
               kind,
               mode: "durable",
-              originatingThreadId: previous.threadId,
               requestedBy: previous.ownerUserId,
               requiredActor: "owner",
-              ...(previous.agentSessionId
-                ? { originatingAgentSessionId: previous.agentSessionId }
-                : previous.runId
-                  ? { originatingRunId: previous.runId }
-                  : previous.occurrenceId
-                    ? { originatingOccurrenceId: previous.occurrenceId }
-                    : { originatingWatchActivationId: previous.watchActivationId! }),
+              ...origin,
               payload: { kind, executionId: execution.id, interactionId: interaction.requestId },
               presentation,
             },
@@ -1070,24 +1076,28 @@ export class PluginExecutions {
     });
     return this.result(row, includeData);
   }
+  /** A finished plugin operation's run, read again while the work it ran in is still open. */
   async replayOperation(
     caller: ConnectionCaller,
-    operation: AgentOperationRow & { taskId: ThreadId; sessionStatus: string },
+    operation: AgentOperationRow,
     signal?: AbortSignal,
   ) {
     const executionId = operation.resultSummary?.executionId;
     const target = agentOperationGrantTarget(operation.target);
     if (
       typeof executionId !== "string" ||
-      operation.sessionStatus === "ended" ||
       operation.grantRevision !== caller.grantRevision ||
       target.kind !== "plugin"
     )
       return;
+    // Its work closed: the binding no longer admits, and the run reads as finished elsewhere.
     const live = await this.options.store
       .admitExecution({
         ownerUserId: caller.userId,
-        subject: { kind: "binding", bindingId: `session:${operation.sessionId}` },
+        subject: {
+          kind: "binding",
+          bindingId: agentWorkBinding(operation.connectionId, operation.generation),
+        },
         allowWhileHomeHeld: true,
       })
       .catch(() => null);
@@ -1100,51 +1110,96 @@ export class PluginExecutions {
       !executionGrantAccess(grant, target)
     )
       return;
-    const row = await this.sessionExecution(caller, executionId, operation.taskId);
-    if (row.agentSessionId !== operation.sessionId) return;
+    const row = await this.agentExecution(caller, executionId);
+    // The run is this operation's own (its plugin_call), or one it resumed: started in this same
+    // work, since closing work stops every run it started.
+    const origin = directPluginOperation(row.caller);
+    if (
+      !origin ||
+      (origin !== operation.id &&
+        !(await this.options.store.database
+          .selectFrom("agentOperations")
+          .select("id")
+          .where("id", "=", origin)
+          .where("connectionId", "=", operation.connectionId)
+          .where("generation", "=", operation.generation)
+          .executeTakeFirst()))
+    )
+      return;
     const result = await this.terminalResult(caller, row, signal);
-    return result.status === "pending"
-      ? { ...result, next: pluginInputNext(row.id, operation.taskId) }
-      : result;
+    return result.status === "pending" ? { ...result, next: pluginInputNext(row.id) } : result;
   }
-  async sessionExecution(caller: ConnectionCaller, id: string, taskId: ThreadId) {
+  /** A run of the calling agent's own direct work; any other reads as absent. */
+  async agentExecution(caller: ConnectionCaller, id: string) {
     const row = await this.#owned(caller, id);
-    const agentSessionId = row.agentSessionId;
-    if (!agentSessionId || row.threadId !== taskId || row.connectionId !== caller.connectionId)
+    const connectionId = row.originatingConnectionId;
+    if (connectionId !== caller.connectionId)
       throw new OpensteerError({
         code: "not_found",
         message: "Plugin execution is unavailable to this caller.",
       });
-    return { ...row, agentSessionId };
+    return { ...row, originatingConnectionId: connectionId };
   }
-  async resumeSession(caller: ConnectionCaller, id: string, taskId: ThreadId, signal: AbortSignal) {
+  /**
+   * The agent's call resumes its own waiting run: a connection's Request has no task to continue
+   * it, so its answer reaches the run only through this call.
+   */
+  async resumeAgentExecution(caller: ConnectionCaller, id: string, signal: AbortSignal) {
     return this.#drive(id, async () => {
-      const row = await this.sessionExecution(caller, id, taskId);
+      const row = await this.agentExecution(caller, id);
       if (terminal.has(row.state)) return this.terminalResult(caller, row, signal);
-      const session = this.options.authority.session(row.caller);
-      if (!session) throw new OperationOutcomeUnknown();
-      session.signal = signal;
+      const direct = this.options.authority.direct(row.caller);
+      if (!direct) throw new OperationOutcomeUnknown();
+      direct.signal = signal;
       try {
         return await this.#resume(caller, row, signal);
       } finally {
-        delete session.signal;
+        delete direct.signal;
       }
     });
   }
-  async stopSession(bindingId: string) {
-    const session = AgentSessionIdSchema.safeParse(bindingId.slice("session:".length));
-    if (!bindingId.startsWith("session:") || !session.success) return;
-    const rows = await this.options.store.database
+  /**
+   * One generation of an agent's work closed (Stop, Disconnect, narrowing or quiet release): every
+   * plugin run it started stops. A run of the next generation is never touched: each run is matched
+   * to the generation of the operation that started it.
+   */
+  async stopForBinding(bindingId: AgentWorkBinding) {
+    const work = parseAgentWorkBinding(bindingId);
+    if (!work) return;
+    const database = this.options.store.database;
+    const rows = await database
       .selectFrom("pluginExecutions")
       .selectAll()
-      .where("agentSessionId", "=", session.data)
+      .where("originatingConnectionId", "=", work.connectionId)
+      .where("state", "in", ["running", "waiting", "answered"])
       .where("terminalEvidenceAt", "is", null)
       .execute();
-    await Promise.all(
-      rows.map(async (row) => {
-        const result = await this.#stopExecution(row);
-        if (result) await this.#record(result);
+    const started = new Map(
+      rows.flatMap((row) => {
+        const operationId = directPluginOperation(row.caller);
+        return operationId ? [[row.id, operationId] as const] : [];
       }),
+    );
+    const inWork = started.size
+      ? new Set(
+          (
+            await database
+              .selectFrom("agentOperations")
+              .select("id")
+              .where("id", "in", [...new Set(started.values())])
+              .where("connectionId", "=", work.connectionId)
+              .where("generation", "=", work.generation)
+              .execute()
+          ).map(({ id }) => id),
+        )
+      : new Set<AgentOperationId>();
+    await Promise.all(
+      rows
+        .filter((row) => inWork.has(started.get(row.id)!))
+        .map(async (row) => {
+          const result = await this.#stopExecution(row);
+          if (result) await this.#record(result);
+        }),
     );
   }
   async resume(caller: AgentCaller, id: string, signal?: AbortSignal) {

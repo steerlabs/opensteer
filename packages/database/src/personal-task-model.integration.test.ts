@@ -476,8 +476,8 @@ it("bounds Deployment-wide Needs you and rolls navigation up without changing Re
     first.entries.every(
       (entry) =>
         entry.kind === "request" &&
-        entry.originThreadId === child.id &&
-        entry.navigationThreadId === parent.id &&
+        entry.navigation.kind === "task" &&
+        entry.navigation.threadId === parent.id &&
         entry.request.originatingThreadId === child.id,
     ),
   ).toBe(true);
@@ -658,9 +658,7 @@ it("navigates a reused worker's Request to the current assigning task without ch
   const { needsYouPage } = await import("./needs-you-store.js");
   expect((await needsYouPage(f.database, { userId: f.userId })).entries).toMatchObject([
     {
-      originThreadId: child.id,
-      navigationThreadId: assigning.id,
-      title: assigning.title,
+      navigation: { kind: "task", threadId: assigning.id, title: assigning.title },
       request: {
         id: request.request.id,
         originatingThreadId: child.id,
@@ -773,7 +771,10 @@ it("shows a Request from an automation's own task, or work it handed out, on the
     Object.fromEntries(
       (await needsYouPage(f.database, { userId: f.userId })).entries
         .filter((entry) => entry.kind === "request")
-        .map((entry) => [entry.request.id, entry.navigationThreadId]),
+        .map((entry) => [
+          entry.request.id,
+          entry.navigation.kind === "task" ? entry.navigation.threadId : null,
+        ]),
     ),
   ).toEqual({ [fromMonitor]: parent.id, [fromHelper]: parent.id });
 });

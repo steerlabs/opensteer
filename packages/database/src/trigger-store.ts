@@ -842,7 +842,7 @@ export class TriggerStore {
           if (anchor)
             await lockRequestThreads(transaction, [
               anchor.anchorThreadId,
-              ...((await automationProposalThreads(transaction, input.triggerId)) as ThreadId[]),
+              ...(await automationProposalThreads(transaction, input.triggerId)),
             ]);
         }
         const trigger = await lockTriggerForMutation(transaction, input);
@@ -2704,7 +2704,7 @@ export class TriggerStore {
       await commitPersonalMutation(this.#database, async (transaction) => {
         await lockRequestThreads(
           transaction,
-          (await automationProposalThreads(transaction, triggerId)) as ThreadId[],
+          await automationProposalThreads(transaction, triggerId),
         );
         const trigger = await transaction
           .selectFrom("triggers")

@@ -1,5 +1,5 @@
 import { controlledClientSession } from "../test-support/client-connection.js";
-import { UserIdSchema } from "@opensteer/core";
+import { AgentConnectionIdSchema, UserIdSchema } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import { unwrapRpcResult } from "./host-session-client.js";
 
 function connectionFixture(): AgentConnection {
   return {
-    id: `mcn_${crypto.randomUUID()}`,
+    id: AgentConnectionIdSchema.parse(`mcn_${crypto.randomUUID()}`),
     userId: UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000001"),
     label: "My agent",
     clientName: "Example",
@@ -22,8 +22,11 @@ function connectionFixture(): AgentConnection {
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
     lastUsedAt: null,
+    stoppedAt: null,
   };
 }
+/** A connection as the roster lists it: the preview names no operation on its line. */
+const listed = (connection: AgentConnection) => ({ ...connection, latestOperation: null });
 describe("Settings connected agents", () => {
   it("forgets the owner’s list synchronously on sign-out", async () => {
     const row = connectionFixture();
@@ -31,7 +34,7 @@ describe("Settings connected agents", () => {
     const resource = new ConnectedAgentsClient(host);
     const stop = resource.start();
     try {
-      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([row]));
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([listed(row)]));
       await host.rpc["auth.signOut"]({});
       expect(resource.getSnapshot().connections).toBeNull();
     } finally {
@@ -142,7 +145,7 @@ describe("Settings connected agents", () => {
     expect(rpc).not.toHaveBeenCalled();
     const stop = resource.start();
     try {
-      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([row]));
+      await vi.waitFor(() => expect(resource.getSnapshot().connections).toEqual([listed(row)]));
       await resource.revoke(row.id);
       expect(dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ type: "connection.revoke", connectionId: row.id }),
@@ -245,7 +248,7 @@ describe("Settings connected agents", () => {
         expect(resolve, "the admitted list read never started").toBeTypeOf("function"),
       );
       await resource.revoke(row.id);
-      resolve?.({ ok: true, data: { connections: [row] } });
+      resolve?.({ ok: true, data: { connections: [listed(row)] } });
       await resource.refresh();
       expect(resource.getSnapshot().connections).toEqual([]);
       stop();
@@ -293,6 +296,7 @@ function grantedFixture(patch: Partial<AgentConnection> = {}): AgentConnection {
     state: "active",
     lastActionUncertain: false,
     revokedAt: null,
+    stoppedAt: null,
     ...patch,
   };
 }
@@ -341,7 +345,7 @@ describe("Connected agents with grants", () => {
         await loaded.promise;
         expect(list.mock.calls.map(([input]) => input)).toEqual([{}]);
         expect(resource.getSnapshot().grantsAvailable).toBe(grants);
-        expect(resource.getSnapshot().connections).toEqual(grants ? [stopped] : []);
+        expect(resource.getSnapshot().connections).toEqual(grants ? [listed(stopped)] : []);
       } finally {
         unsubscribe();
         stop();

@@ -1,5 +1,5 @@
 import { randomUUID, generateKeyPairSync } from "node:crypto";
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { OpensteerError, workOwnerKey, type UserId } from "@opensteer/core";
 import { TabStore, type DatabaseSchema } from "@opensteer/database";
 import {
   createStoreFixture,
@@ -94,7 +94,7 @@ async function refusingHome(label: string) {
       selfRunnerId: f.runnerId,
     }),
     canRead: async () => true,
-    canReadTask: async () => true,
+    readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
     authorize: async () => undefined,
     authorizeMembership: async () => undefined,
     onError: (error) => errors.push(error),

@@ -37,8 +37,6 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
-import { ExternalAgentMark } from "../screens/external-agent-mark.js";
-import type { sessionRowOf } from "../thread/agent-session-model.js";
 
 /**
  * One of the reader's tasks, from the shared task list (`taskList` in `@opensteer/client/host`)
@@ -106,7 +104,6 @@ export interface TaskRowProps {
   readonly onPressIn?: ((threadId: string) => void) | undefined;
   /** Content width of the list holding this row. */
   readonly rowWidth?: number | undefined;
-  readonly session?: ReturnType<typeof sessionRowOf> | undefined;
   readonly onOpen: (threadId: string) => void;
   readonly onSetDone: (row: TaskRow, done: boolean) => void;
   readonly row: TaskRow;
@@ -139,10 +136,8 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   const inMenu = held && width !== null;
   // Done or Reopen from a menu or a swipe answers here, in the second line's place.
   const line = useTaskDoneLine(props.hostClient, row.threadId);
-  // A connected agent's own task wears the agent's mark and says what it is using.
-  const session = props.session ?? null;
   const ask = asking ? askOf(props.ask ?? null, row) : null;
-  const said = ask ?? row.workLine ?? (session ? phoneSentence(session.lineParts) : null);
+  const said = ask ?? row.workLine;
   const subtitle = line === null ? said : line;
   const startedBy = plain || !props.origin ? null : phoneSentence(props.origin);
   const drafted = props.drafted === true;
@@ -187,15 +182,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
     >
       <View style={styles.plainLine}>
         <View style={styles.plainMark} testID="task-row-mark">
-          {session === null ? (
-            <PlainMark live={props.live} row={row} />
-          ) : (
-            <ExternalAgentMark
-              initial={session.agent.initial}
-              providerId={session.agent.providerId}
-              size={plainMarkSize}
-            />
-          )}
+          <PlainMark live={props.live} row={row} />
         </View>
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
@@ -237,15 +224,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
         pressed && (props.selected ? styles.selectedPressed : styles.pressed),
       ]}
     >
-      {session === null ? (
-        <TaskMark mark={taskMark(row)} quiet={row.quiet && !props.selected} />
-      ) : (
-        <ExternalAgentMark
-          initial={session.agent.initial}
-          providerId={session.agent.providerId}
-          size={markColumn}
-        />
-      )}
+      <TaskMark mark={taskMark(row)} quiet={row.quiet && !props.selected} />
       {subtitle === null && startedBy === null ? (
         <AppText
           maxFontSizeMultiplier={controlFontScaleLimit}
@@ -468,19 +447,7 @@ function sameTaskRowProps(left: TaskRowProps, right: TaskRowProps): boolean {
     left.shelf === right.shelf &&
     left.time === right.time &&
     left.rowWidth === right.rowWidth &&
-    sameSessionRow(left.session, right.session) &&
     (left.row === right.row || sameTaskRow(left.row, right.row))
-  );
-}
-
-function sameSessionRow(left: TaskRowProps["session"], right: TaskRowProps["session"]): boolean {
-  return (
-    left === right ||
-    (left != null &&
-      right != null &&
-      left.agent.initial === right.agent.initial &&
-      left.agent.providerId === right.agent.providerId &&
-      phoneSentence(left.lineParts) === phoneSentence(right.lineParts))
   );
 }
 
@@ -562,9 +529,7 @@ export function setTaskDone(
   const review = reviewHostAction(hostClient, { kind: "task-done", threadId, done });
   const thread = heldThread(hostClient.getSnapshot(), threadId);
   const confirm = () => {
-    const next = advance
-      ? taskAfter(taskList(hostClient.getSnapshot(), { personTasksOnly: true }), threadId)
-      : null;
+    const next = advance ? taskAfter(taskList(hostClient.getSnapshot()), threadId) : null;
     void runTaskDone(hostClient, threadId, done, review).then((outcome) => {
       if (outcome.kind !== "confirmed" || !outcome.value) return;
       AccessibilityInfo.announceForAccessibility(done ? "Marked Done" : "Reopened");
@@ -584,9 +549,6 @@ export function setTaskDone(
     );
   } else confirm();
 }
-
-/** A plain row's mark: a dot's width, small beside a title at reading size. */
-const plainMarkSize = 16;
 
 const styles = StyleSheet.create({
   bright: { color: color.text },

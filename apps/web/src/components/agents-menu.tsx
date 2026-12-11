@@ -5,30 +5,34 @@ import {
   type HostClient,
 } from "@opensteer/client/host";
 import {
-  useActiveConnectedAgentSessions,
   useAgentSignIns,
   useConnectedAgentRoster,
   useConnectedAgents,
+  useConnectedAgentsNow,
   useMinuteClock,
 } from "@opensteer/client/react";
+import { AgentConnectionIdSchema } from "@opensteer/core";
 import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Link, useNavigate } from "react-router";
-import { sessionActionLabel, useOpenSessionTask, useStopSession } from "./agent-work.js";
+import { agentActionLabel } from "./agent-work.js";
 import { ActionLine } from "./action-line.js";
 import { AgentRowContent, AgentRowState } from "./agent-row.js";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
 import { ConnectAgentHere, rosterLineShape } from "./settings/sections/external-agents.js";
+import { actionLine } from "./use-action.js";
+import { agentViewPath } from "./workspace/navigation.js";
+import { useOptionalWorkspace } from "./workspace/workspace-context.js";
 
 const settingsPath = "/settings/external-agents";
 
 /**
  * The header's door to the agents connected to this Opensteer. Its dot says, without opening it,
  * that one works (green) or that one asks something or waits to connect (amber). Open, it lists
- * every agent on one row each; a row opens that agent's session as a task opens, and Connect
- * opens right here, over the workspace.
+ * every agent on one row each; a row opens that agent's view, and Connect opens right here, over
+ * the workspace.
  */
 export function AgentsMenu({
   client,
@@ -43,11 +47,10 @@ export function AgentsMenu({
   const id = useId();
   const close = () => setOpen(false);
   const signIns = useAgentSignIns(client);
-  const { view } = useActiveConnectedAgentSessions(client);
-  const working = view.agents.filter(
-    ({ state }) => state === "working" || state === "active",
-  ).length;
-  const asking = view.agents.filter(({ state }) => state === "needs-you").length;
+  // What the Home says the agents do now: the badge needs no read of the connections list.
+  const now = useConnectedAgentsNow(client);
+  const working = now.filter(({ state }) => state === "working").length;
+  const asking = now.filter(({ state }) => state === "needs-you").length;
   const waiting = signIns?.length ?? 0;
   const said = [
     working > 0 ? `${working} working` : null,
@@ -240,9 +243,9 @@ function AgentsPanel({
 }
 
 /**
- * One agent: opening it opens its session as any task opens, landing on its question when it asks
- * one. An agent with no session to open opens its page. While it works, its Stop takes the place of
- * the dot when the row is hovered or focused.
+ * One agent: opening it opens its view, where what it asks waits at the foot. While it works or
+ * asks, its Stop takes the place of the dot when the row is hovered or focused; a stopped agent
+ * says so, and is resumed from its view.
  */
 function RosterItem({
   line,
@@ -254,30 +257,27 @@ function RosterItem({
   readonly onOpen: () => void;
 }) {
   const { hostClient } = useShell();
+  const workspace = useOptionalWorkspace();
   const navigate = useNavigate();
-  const openSession = useOpenSessionTask();
   const live = line.state === "working" || line.state === "asking";
-  const stop = useStopSession(line.threadId ?? "", live ? line.sessionId : null);
+  const agents = useConnectedAgents(live ? hostClient : null);
+  const [pressed, setPressed] = useState(false);
+  const connectionId = AgentConnectionIdSchema.safeParse(line.connectionId).data ?? null;
   const shape = rosterLineShape(line);
   const open = () => {
     onOpen();
-    if (line.threadId === null) {
-      void navigate(`${settingsPath}/${encodeURIComponent(line.connectionId)}`);
-      return;
-    }
-    const waiting =
-      line.state === "asking"
-        ? (hostClient
-            .getSnapshot()
-            .waitingRequests.find(
-              ({ request }) =>
-                request.originatingThreadId === line.threadId &&
-                (line.sessionId === null || request.originatingAgentSessionId === line.sessionId),
-            ) ?? null)
-        : null;
-    openSession(line.threadId, waiting);
+    const path = agentViewPath(line.connectionId);
+    if (workspace) workspace.nav.openConversation(path);
+    else void navigate(path);
   };
-  const canStop = live && line.threadId !== null && line.sessionId !== null;
+  const canStop = live && connectionId !== null && agents.stop !== undefined;
+  const stopping = agents.pending === line.connectionId && agents.pendingAction === "stop";
+  const stopLabel = agentActionLabel("work.stop", line.agent, line.distinction ?? undefined);
+  // What Stop came to when it did not go through, under the row it was pressed on.
+  const issue =
+    pressed && !stopping && agents.issue && !agents.readFailed
+      ? actionLine(agents.issue, null)
+      : null;
   return (
     <li
       className={canStop ? "agents-menu__item agents-menu__item--stoppable" : "agents-menu__item"}
@@ -307,17 +307,20 @@ function RosterItem({
       </button>
       {canStop ? (
         <button
-          aria-label={sessionActionLabel("work.stop", line.agent, line.distinction ?? undefined)}
+          aria-label={stopLabel}
           className="agents-menu__stop"
-          disabled={stop.running}
-          onClick={() => void stop.run()}
-          title={sessionActionLabel("work.stop", line.agent, line.distinction ?? undefined)}
+          disabled={stopping}
+          onClick={() => {
+            setPressed(true);
+            void agents.stop?.(connectionId);
+          }}
+          title={stopLabel}
           type="button"
         >
           <Icon name="stop" />
         </button>
       ) : null}
-      {stop.line ? <ActionLine line={stop.line} wrap /> : null}
+      {issue ? <ActionLine line={issue} wrap /> : null}
     </li>
   );
 }

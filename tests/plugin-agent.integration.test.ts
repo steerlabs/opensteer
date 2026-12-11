@@ -14,11 +14,9 @@ import { z } from "zod";
 import {
   createId,
   RequestIdSchema,
-  AgentSessionIdSchema,
   AgentOperationIdSchema,
   agentOperationHoldMs,
   requestOperationCallsMaxLength,
-  ThreadIdSchema,
   type AgentGrant,
   type ThreadAccessMode,
   type RequestId,
@@ -31,7 +29,6 @@ import {
   type PluginExecutionRecord,
   TriggerStore,
   AgentConnectionStore,
-  beginAgentSession,
   recordWorkflowStart,
   settleOrphanedAgentOperations,
 } from "../packages/database/src/index.js";
@@ -61,8 +58,11 @@ import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import * as engineProcess from "../apps/host/src/plugins/engine-process.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
-import { AgentSessionService } from "../apps/host/src/agent-sessions/agent-session-service.js";
-import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
+import {
+  PluginExecutions,
+  pluginInterruptedReason,
+} from "../apps/host/src/plugins/plugin-executions.js";
 import { PluginToolHandlers } from "../apps/host/src/mcp/handlers/plugins.js";
 import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
 import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
@@ -99,7 +99,7 @@ let authority: PluginAuthority;
 let service: PluginService;
 let executions: PluginExecutions;
 let handlers: PluginToolHandlers;
-let sessions: AgentSessionService;
+let agentWork: AgentWorkService;
 let mcp: OpensteerMcpService;
 let registry: Awaited<ReturnType<typeof pluginFixtureRegistry>>;
 let personal: Awaited<ReturnType<typeof seedPersonalFixture>>;
@@ -115,7 +115,7 @@ let discoveryWrites: Array<{ path: string; method: string }> = [];
 let waitingForPlugin: (() => void) | undefined;
 let hostingMacStopped = false;
 let holdWorkflowStep: ((respond: () => void) => void) | undefined;
-let sessionStop: Promise<void> | undefined;
+let workStop: Promise<void> | undefined;
 let exportWait: (() => Promise<void>) | undefined;
 let current: AgentCaller;
 let authorizationWait:
@@ -323,7 +323,7 @@ function pluginCommands() {
 function createPluginMcp(pluginService = service) {
   const commands = pluginCommands();
   const pluginHandlers = new PluginToolHandlers({
-    sessions: () => sessions,
+    agentWork: () => agentWork,
     command: (call) => commands.opensteer_command(call),
     service: pluginService,
     authority,
@@ -485,11 +485,11 @@ beforeAll(async () => {
     throw new Error("Fixture did not install: " + JSON.stringify(installed));
   plugin = installed.plugin.id;
   await recordPluginAuthor(database, personal.userId, plugin, installed.version.id, "agent");
-  sessions = new AgentSessionService({
+  agentWork = new AgentWorkService({
     store,
     holdMs: 0,
     closeBinding(bindingId) {
-      sessionStop = executions.stopSession(bindingId).catch((error: unknown) => {
+      workStop = executions.stopForBinding(bindingId).catch((error: unknown) => {
         errors.push(error);
       });
     },
@@ -502,8 +502,8 @@ afterEach(async () => {
   expect(errors.splice(0)).toEqual([]);
 });
 afterAll(async () => {
-  sessions?.stop();
-  await sessions?.drain();
+  agentWork?.shutdown();
+  await agentWork?.drain();
   homeFiles?.close();
   await mcp?.close();
   await executions?.close();
@@ -875,10 +875,11 @@ test("connected discovery reads published data without running a plugin's linked
     for (const resource of ["schedules", "workflows"] as const)
       await expectRemoved(caller, "plugin_resources", { resource, pluginId: id });
     expect(discoveryWrites).toEqual([]);
+    // Reading opened no work of the agent's.
     expect(
       await database
-        .selectFrom("agentSessions")
-        .select("id")
+        .selectFrom("agentWork")
+        .select("connectionId")
         .where("connectionId", "=", caller.connectionId)
         .execute(),
     ).toEqual([]);
@@ -937,19 +938,21 @@ test("connected plugin discovery and calls enforce the selected installation and
     call(reader, "plugin_execute", { namespace: "tools.fixture", code: "return 1;" }),
   ).rejects.toThrow();
   expect(effects).toBe(before);
-  expect(await call(reader, "plugin_call", readCall)).toMatchObject({
-    taskId: expect.any(String),
+  // Direct work belongs to the agent, in no task.
+  const read = await call(reader, "plugin_call", readCall);
+  expect(read).toMatchObject({
     operationId: expect.any(String),
     status: "completed",
     result: { execution: { value: { ok: true, value: 2 } } },
   });
+  expect(read).not.toHaveProperty("taskId");
   const writer = await connect("full-access", "read-write");
   const send = service.call;
   const submission = vi.spyOn(service, "call").mockImplementationOnce(async (input, ...args) => {
     expect(input.executionId).toEqual(expect.any(String));
     expect(await records.execution(input.executionId!)).toMatchObject({
       connectionId: writer.connectionId,
-      agentSessionId: expect.any(String),
+      originatingConnectionId: writer.connectionId,
       admittedGrantRevision: writer.grantRevision,
       admittedAccessMode: "full-access",
       state: "running",
@@ -997,7 +1000,7 @@ test("a connected plugin write is reviewed once, can be declined, and records th
         agentReason: "My reason",
       },
     });
-    await sessions.respond({
+    await agentWork.respond({
       requestId,
       expectedRevision: (await store.requests.revision(requestId))!,
       resolvedBy: personal.userId,
@@ -1027,31 +1030,53 @@ test("a connected plugin write is reviewed once, can be declined, and records th
   await reply(refused, "deny");
   await expect(invoke("plugin-deny")).rejects.toMatchObject({
     cause: { reason: "person-declined" },
-    receipt: { status: "refused", taskId: refused.taskId, operationId: refused.operationId },
+    receipt: { status: "refused", operationId: refused.operationId },
   });
   expect(effects).toBe(before + 1);
   expect(
     await database
       .selectFrom("requests")
       .select("kind")
-      .where(
-        "originatingAgentSessionId",
-        "=",
-        AgentSessionIdSchema.parse(
-          (
-            await database
-              .selectFrom("agentSessions")
-              .select("id")
-              .where("threadId", "=", ThreadIdSchema.parse(done.taskId))
-              .executeTakeFirstOrThrow()
-          ).id,
-        ),
-      )
+      .where("originatingConnectionId", "=", writer.connectionId)
       .execute(),
   ).toEqual([{ kind: "person.question" }, { kind: "person.question" }]);
 });
 
-test("a connected plugin input Request continues the reviewed execution in the same task", async () => {
+test("Home start-up settles a connected agent's own plugin run left waiting on the person, and ends its ask", async () => {
+  const reader = await connect("full-access", "read");
+  const pending = await call(reader, "plugin_call", {
+    calls: { path: "tools.fixture.input", input: { label: "Left waiting" } },
+  });
+  expect(pending).toMatchObject({ status: "pending", executionId: expect.any(String) });
+  const id = z.string().parse(pending.executionId);
+  const requestId = RequestIdSchema.parse(pending.requestId);
+  // The agent's own run, in no task, waiting on the person's answer.
+  expect(await records.execution(id)).toMatchObject({
+    state: "waiting",
+    threadId: null,
+    originatingConnectionId: reader.connectionId,
+    requestId,
+  });
+  // The Home restarts: the new process settles what the last one left unfinished.
+  const replacement = createPluginService();
+  const recovered = createPluginExecutions(replacement);
+  try {
+    await recovered.recover();
+    expect(await records.execution(id)).toMatchObject({
+      state: "interrupted",
+      reason: pluginInterruptedReason,
+    });
+    expect(await store.requests.get(requestId)).toMatchObject({
+      status: "cancelled",
+      cancellationReason: "plugin-interrupted",
+    });
+  } finally {
+    await recovered.close();
+    await replacement.close();
+  }
+});
+
+test("a connected plugin input Request continues the reviewed execution", async () => {
   const reader = await connect("full-access", "read");
   const input = { calls: { path: "tools.fixture.input", input: { label: "one" } } };
   const pending = await call(reader, "plugin_call", input);
@@ -1065,7 +1090,7 @@ test("a connected plugin input Request continues the reviewed execution in the s
     kind: "plugin.input",
     presentation: { title: expect.stringMatching(/ needs your input$/) },
   });
-  const args = { executionId: pending.executionId, taskId: pending.taskId };
+  const args = { executionId: pending.executionId };
   const next = expect.stringContaining(`Call plugin_resume(${JSON.stringify(args)})`);
   expect(pending).toMatchObject({ next });
   expect(
@@ -1349,16 +1374,13 @@ test("Disconnect settles after the same Mac reboots and keeps unverified plugin 
       { legacy: true, proof: false },
     ].map(async ({ machineId, legacy, proof }) => {
       const caller = await connect("full-access", "read-write");
-      const { session } = await beginAgentSession(database, {
-        userId: caller.userId,
-        agentConnectionId: caller.connectionId,
-      });
       const id = randomUUID();
+      // The agent's own run, in no task.
       await records.insert({
         id,
         ownerUserId: caller.userId,
-        threadId: session.threadId,
-        agentSessionId: session.id,
+        threadId: null,
+        originatingConnectionId: caller.connectionId,
         runId: null,
         occurrenceId: null,
         watchActivationId: null,
@@ -1493,7 +1515,7 @@ test("Disconnect waits for an exited plugin engine's Home callback and recovers 
     const cleanup = (owner: PluginExecutions) =>
       store.driveConnectionCleanups({
         stopper: {
-          stopDirectOperation: (attempt) => sessions.stopDirectOperation(attempt.id),
+          stopDirectOperation: (attempt) => agentWork.stopDirectOperation(attempt.id),
           async stop(attempt, cleanup) {
             if (attempt.kind === "plugin")
               return owner.stopConnectionExecution(attempt.id, cleanup.connectionId);
@@ -1505,8 +1527,8 @@ test("Disconnect waits for an exited plugin engine's Home callback and recovers 
     expect(await records.execution(row.id)).toMatchObject({ terminalEvidenceAt: null });
 
     release.resolve();
-    await sessionStop;
-    await sessions.drain();
+    await workStop;
+    await agentWork.drain();
     await executions.settled();
     await mcp.close();
     await service.close();
@@ -1557,11 +1579,11 @@ test("a lost plugin reply after a provider write settles the first call and its 
     const first = await deadline(observed, "Plugin did not return an unknown receipt");
     expect(first).toMatchObject({
       status: "unknown",
-      taskId: expect.any(String),
       operationId: expect.any(String),
       next: expect.stringMatching(/check/i),
     });
     expect(first).not.toHaveProperty("result");
+    expect(first).not.toHaveProperty("taskId");
     await deadline(restarted.promise, "Engine loss did not recover executions");
     expect(
       await database
@@ -1710,7 +1732,7 @@ test("the hosting Mac stops a plugin call in flight and refuses new agent work",
       .where("id", "=", AgentOperationIdSchema.parse(record.parse(outcome).operationId))
       .executeTakeFirstOrThrow();
     expect(settled).toEqual({ state: "unknown", resultSummary: null });
-    await sessions.drain();
+    await agentWork.drain();
     const execution = await database
       .selectFrom("pluginExecutions")
       .select(["state", "terminalEvidenceAt"])
@@ -1762,24 +1784,15 @@ test.each(["Stop", "Disconnect"] as const)(
         ]),
         "Plugin call did not reach its service",
       );
-      const row = await database
-        .selectFrom("agentSessions")
-        .selectAll()
-        .where("connectionId", "=", caller.connectionId)
-        .executeTakeFirstOrThrow();
       if (action === "Stop") {
         expect(
-          await sessions.stopSession({
-            ownerUserId: caller.userId,
-            threadId: row.threadId,
-            sessionId: row.id,
-          }),
-        ).toEqual({ ended: true });
+          await agentWork.stop({ ownerUserId: caller.userId, connectionId: caller.connectionId }),
+        ).toEqual({ stopped: true });
       } else {
         await new AgentConnectionStore(database).revoke(caller.userId, caller.connectionId);
         const cleanup = await store.driveConnectionCleanups({
           stopper: {
-            stopDirectOperation: (attempt) => sessions.stopDirectOperation(attempt.id),
+            stopDirectOperation: (attempt) => agentWork.stopDirectOperation(attempt.id),
             async stop(attempt, cleanup) {
               if (attempt.kind === "plugin") {
                 return await executions.stopConnectionExecution(attempt.id, cleanup.connectionId);
@@ -1790,16 +1803,16 @@ test.each(["Stop", "Disconnect"] as const)(
         });
         expect(cleanup.failures).toEqual([]);
       }
-      await sessionStop;
+      await workStop;
       expect(await deadline(observed, "Plugin call did not stop")).not.toMatchObject({
         status: "completed",
       });
-      await sessions.drain();
+      await agentWork.drain();
       await executions.settled();
       const execution = await database
         .selectFrom("pluginExecutions")
         .select(["state", "terminalEvidenceAt"])
-        .where("agentSessionId", "=", row.id)
+        .where("originatingConnectionId", "=", caller.connectionId)
         .executeTakeFirstOrThrow();
       expect(execution).toMatchObject({
         state: expect.stringMatching(/^(cancelled|interrupted)$/u),

@@ -157,7 +157,7 @@ function makeRunCaller(): Extract<AgentCaller, { kind: "run" }> {
 
 function makeConnectionCaller(): Extract<AgentCaller, { kind: "connection" }> {
   const userId = createId("user");
-  const connectionId = `mcn_${randomUUID()}`;
+  const connectionId = createId("agentConnection");
   const grant = { scope: "everything" as const };
   return {
     kind: "connection",

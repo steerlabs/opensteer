@@ -334,7 +334,11 @@ describe.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
           title: "Other task",
         });
         const opened = await host.runtime.browser.openAgentTab(
-          { ownerId: host.ownerId, agentBindingId: `run:${other.runId}`, threadId: other.threadId },
+          {
+            ownerId: host.ownerId,
+            agentBindingId: `run:${other.runId}`,
+            owner: { kind: "task", threadId: other.threadId },
+          },
           { identity: { kind: "guest" }, operationKey: randomUUID() },
         );
         const foreignSession = opened.sessionId;

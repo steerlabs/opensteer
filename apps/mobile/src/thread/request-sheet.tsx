@@ -2,6 +2,7 @@ import { agentAskAnswers } from "@opensteer/client/host";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { setPhoneDisplayAccess } from "@opensteer/client/integrations";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
+import type { ClientReadState } from "@opensteer/client/reads";
 import {
   browserAccessChoices,
   browserAccessGrantable,
@@ -33,10 +34,13 @@ import {
   passwordsSavedOn,
   type BrowserAccessSelection,
   type HostClient,
+  type HostSnapshot,
   type PasswordSignInAccount,
   type PasswordSignInAccountGroup,
   type RequestAsker,
   type SurfaceModel,
+  readAskWithNoTask,
+  requestScope,
   unwrapRpcResult,
 } from "@opensteer/client/host";
 import { computerAppAccessApproval, computerUseAccessLabel } from "@opensteer/client/integrations";
@@ -51,6 +55,7 @@ import {
   requestAgentProposedDetail,
   requestAgentProposedLabel,
   requestOptionDeclines,
+  requestOrigin,
   type BrowserSourceId,
   type Request,
   type RequestFormField,
@@ -148,7 +153,8 @@ export type RequestSheetScreenProps = StaticScreenProps<{
   /** Opened from a link: a settled Request is shown as it ended rather than closed. */
   readonly opened?: "reference";
   readonly requestId: string;
-  readonly threadId: string;
+  /** The task that asked; absent for an ask no task made (the Home's own, or an agent's). */
+  readonly threadId?: string;
 }>;
 
 /** The route names a Request and nothing else: what it asks is read from the Host. */
@@ -168,6 +174,27 @@ export function RequestSheetScreen(props: RequestSheetScreenProps): ReactNode {
   if (selection.deploymentId !== deploymentId || selection.hostClient === null) {
     return <Gone onClose={() => navigation.goBack()} />;
   }
+  // An ask no task made: one a link named may have ended long ago, so it is read by itself;
+  // otherwise it is read from the waiting list.
+  if (threadId === undefined && opened === "reference")
+    return (
+      <ReferencedAsk
+        deploymentId={deploymentId}
+        hostClient={selection.hostClient}
+        key={`${deploymentId}:${requestId}`}
+        requestId={requestId}
+      />
+    );
+  if (threadId === undefined)
+    return (
+      <WaitingRequestSheet
+        deploymentId={deploymentId}
+        hostClient={selection.hostClient}
+        key={`${deploymentId}:${requestId}`}
+        reason={reason === true}
+        requestId={requestId}
+      />
+    );
   if (opened === "reference")
     return (
       <ReferencedRequest
@@ -254,6 +281,51 @@ function SubscribedRequestSheet(props: {
   );
 }
 
+const selectTasksRead = (snapshot: HostSnapshot) => snapshot.tasks !== null;
+
+/**
+ * An ask no task made, as the waiting list holds it: the Home's own, or a connected agent's
+ * opened on its own. It closes once answered here or elsewhere; until the Home is read it waits.
+ */
+function WaitingRequestSheet(props: {
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly reason: boolean;
+  readonly requestId: string;
+}): ReactNode {
+  const navigation = useNavigation();
+  const { snapshot } = useHostSnapshot(props.hostClient);
+  const { requestId } = props;
+  const pending =
+    snapshot.waitingRequests.find(({ request }) => request.id === requestId)?.request ?? null;
+  const reviewing = !selectTasksRead(snapshot);
+  const close = useRef(() => undefined as void);
+  close.current = () => {
+    if (navigation.isFocused()) navigation.goBack();
+  };
+  useEffect(() => {
+    if (!reviewing && pending === null) close.current();
+  }, [reviewing, pending === null]);
+  if (pending === null || snapshot.user === null)
+    return reviewing ? (
+      <Framed onClose={() => close.current()}>
+        <View style={styles.gone}>
+          <ActivityIndicator color={color.muted} />
+        </View>
+      </Framed>
+    ) : null;
+  return (
+    <SheetForRequest
+      {...props}
+      canRespond={canRespondToRequests(snapshot)}
+      machines={snapshot.machines}
+      onClose={() => close.current()}
+      surface={deriveSurface([pending], snapshot.user)}
+      userId={snapshot.user.id}
+    />
+  );
+}
+
 /**
  * A Request a link named, which may have been settled long ago. One still
  * waiting opens as any approval does, and closes once answered; one that has
@@ -296,31 +368,98 @@ function ReferencedRequest(props: {
     return (
       <SettledRequest
         onClose={() => navigation.goBack()}
-        onOpenTask={() => {
-          navigation.goBack();
-          navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId, requestId }));
+        open={{
+          label: "Open task",
+          onPress: () => {
+            navigation.goBack();
+            navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId, requestId }));
+          },
         }}
         request={request}
       />
     );
+  return <ReferenceReadState onClose={() => navigation.goBack()} read={read} />;
+}
+
+/**
+ * An ask no task made (a connected agent's own, or the Home's) that a link named, read by itself
+ * (`readAskWithNoTask`). One still waiting opens as the waiting list's does; one that has ended
+ * shows how it ended, and an agent's opens that agent's view.
+ */
+function ReferencedAsk(props: {
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly requestId: string;
+}): ReactNode {
+  const { deploymentId, hostClient, requestId } = props;
+  const navigation = useNavigation();
+  const read = useScreenRead(hostClient, {
+    key: `request:${requestId}`,
+    label: "this request",
+    read: () => readAskWithNoTask(hostClient, requestId),
+  });
+  const request = read.data;
+  if (request?.status === "pending")
+    return (
+      <WaitingRequestSheet
+        deploymentId={deploymentId}
+        hostClient={hostClient}
+        reason={false}
+        requestId={requestId}
+      />
+    );
+  if (request) {
+    const origin = requestOrigin(request);
+    return (
+      <SettledRequest
+        onClose={() => navigation.goBack()}
+        open={
+          origin.kind === "agent"
+            ? {
+                label: "Open agent",
+                onPress: () => {
+                  navigation.goBack();
+                  navigation.dispatch(
+                    StackActions.push("AgentView", {
+                      deploymentId,
+                      connectionId: origin.connectionId,
+                    }),
+                  );
+                },
+              }
+            : null
+        }
+        request={request}
+      />
+    );
+  }
+  return <ReferenceReadState onClose={() => navigation.goBack()} read={read} />;
+}
+
+/** A linked Request's read while it has given none: failed, still reading, or gone. */
+function ReferenceReadState(props: {
+  readonly onClose: () => void;
+  readonly read: ClientReadState<unknown> & { readonly refresh: () => void };
+}): ReactNode {
+  const { read } = props;
   if (read.status === "failed") {
     const line = readLine(read, read.refresh);
     return (
-      <Framed onClose={() => navigation.goBack()}>
+      <Framed onClose={props.onClose}>
         <View style={styles.gone}>{line === null ? null : <ActionLine line={line} />}</View>
       </Framed>
     );
   }
   if (read.status !== "ready")
     return (
-      <Framed onClose={() => navigation.goBack()}>
+      <Framed onClose={props.onClose}>
         <View style={styles.gone}>
           <PlaceholderRows count={2} />
         </View>
       </Framed>
     );
   return (
-    <Framed onClose={() => navigation.goBack()}>
+    <Framed onClose={props.onClose}>
       <UnavailableState />
     </Framed>
   );
@@ -334,10 +473,13 @@ const settledWords: Record<Request["status"], string> = {
   cancelled: "Cancelled",
 };
 
-/** A Request as it ended, read only: what it asked and how it was settled. */
+/**
+ * A Request as it ended, read only: what it asked and how it was settled, and the way to where it
+ * was asked (its task, or its agent's view), if any.
+ */
 function SettledRequest(props: {
   readonly onClose: () => void;
-  readonly onOpenTask: () => void;
+  readonly open: { readonly label: string; readonly onPress: () => void } | null;
   readonly request: Request;
 }): ReactNode {
   const { request } = props;
@@ -366,9 +508,11 @@ function SettledRequest(props: {
             <AppText role="title">{requestTitleLine(request)}</AppText>
           </>
         )}
-        <AnswerRow>
-          <AnswerPill label="Open task" onPress={props.onOpenTask} tone="secondary" />
-        </AnswerRow>
+        {props.open ? (
+          <AnswerRow>
+            <AnswerPill label={props.open.label} onPress={props.open.onPress} tone="secondary" />
+          </AnswerRow>
+        ) : null}
       </View>
     </ScrollView>
   );
@@ -387,9 +531,11 @@ function SheetForRequest(props: {
 }): ReactNode {
   const { deploymentId, hostClient, surface, userId } = props;
   const navigation = useNavigation();
-  const threadId = surface?.request.originatingThreadId ?? "";
+  const asker = surface?.request.originatingThreadId ?? null;
+  // A task's answer waits on its task's own mutations; an agent's or the Home's, on its own.
+  const threadId = surface ? requestScope(requestOrigin(surface.request)) : "";
   // The page a Request is answered in, shown over its task once this sheet has closed.
-  const showTab = useShowTab(deploymentId, threadId);
+  const showTab = useShowTab(deploymentId, asker ?? undefined);
   const openPage = (tabId: TabId): void => {
     props.onClose();
     showTab(tabId);
@@ -867,6 +1013,7 @@ function RequestBody(props: {
   const { canRespond, reason, responder, surface } = props;
   const { request } = surface;
   const { session } = responder;
+  const origin = requestOrigin(request);
 
   if (surface.denied !== null) {
     return (
@@ -942,31 +1089,38 @@ function RequestBody(props: {
               : {})}
             onDecline={() => decline("unified-decline")}
             {...(props.onOpenAiAccounts ? { onOpenAiAccounts: props.onOpenAiAccounts } : {})}
-            onSwitchEngine={(harnessInstanceId) => {
-              const parsed = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
-              if (!parsed.success) return;
-              const snap = props.hostClient.getSnapshot();
-              const placement = threadPlacementOptions(snap.environments, snap.harnesses).find(
-                (entry) => entry.harnessInstanceId === parsed.data,
-              );
-              if (!placement) return;
-              void responder.attempt(
-                `engine:${harnessInstanceId}`,
-                { shareWithAi: false },
-                async () => {
-                  await props.hostClient.dispatch({
-                    type: "thread.execution.update",
-                    idempotencyKey: mutationIdempotencyKey(
-                      `request-switch:${request.id}:${parsed.data}`,
-                    ),
-                    threadId: request.originatingThreadId,
-                    harnessInstanceId: parsed.data,
-                    modelSelection: placement.modelSelection,
-                  });
-                  responder.admitted();
-                },
-              );
-            }}
+            // Only a task has an engine to switch.
+            {...(origin.kind !== "task"
+              ? {}
+              : {
+                  onSwitchEngine: (harnessInstanceId: string) => {
+                    const { threadId } = origin;
+                    const parsed = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
+                    if (!parsed.success) return;
+                    const snap = props.hostClient.getSnapshot();
+                    const placement = threadPlacementOptions(
+                      snap.environments,
+                      snap.harnesses,
+                    ).find((entry) => entry.harnessInstanceId === parsed.data);
+                    if (!placement) return;
+                    void responder.attempt(
+                      `engine:${harnessInstanceId}`,
+                      { shareWithAi: false },
+                      async () => {
+                        await props.hostClient.dispatch({
+                          type: "thread.execution.update",
+                          idempotencyKey: mutationIdempotencyKey(
+                            `request-switch:${request.id}:${parsed.data}`,
+                          ),
+                          threadId,
+                          harnessInstanceId: parsed.data,
+                          modelSelection: placement.modelSelection,
+                        });
+                        responder.admitted();
+                      },
+                    );
+                  },
+                })}
             onTurnOnSwitch={(deviceId, capability) => {
               if (!isDevicePolicyCapability(capability)) return;
               void responder.attempt(`switch:${capability}`, { shareWithAi: false }, async () => {
@@ -1062,7 +1216,7 @@ function RequestBody(props: {
         <PasswordSignInBody
           canRespond={canRespond}
           hostClient={props.hostClient}
-          oneTime={request.originatingAgentSessionId != null}
+          oneTime={origin.kind === "agent"}
           payload={request.payload}
           reason={reason}
           requestId={request.id}

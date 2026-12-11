@@ -125,21 +125,30 @@ export async function resolvePersonalReferences(
     if (requests.length)
       for (const row of await tx
         .selectFrom("requests")
-        .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+        .leftJoin("threads", "threads.id", "requests.originatingThreadId")
         .select([
           "requests.id",
           "requests.presentation",
           "requests.status",
-          "requests.originatingThreadId",
+          "requests.originatingThreadId as threadId",
         ])
         .where("requests.id", "in", requests)
-        .where("threads.createdBy", "=", input.ownerId)
+        // Asked in a task of theirs, or in none: a connected agent's own ask, or the Home's.
+        .where((eb) =>
+          eb.or([
+            eb("threads.createdBy", "=", input.ownerId),
+            eb.and([
+              eb("requests.originatingThreadId", "is", null),
+              eb("requests.requestedBy", "=", input.ownerId),
+            ]),
+          ]),
+        )
         .execute())
         found.set(row.id, {
           status: "available",
           kind: "request",
           id: row.id,
-          threadId: row.originatingThreadId,
+          threadId: row.threadId,
           requestStatus: row.status,
           title: title(
             requestTitleText(RequestPresentationSchema.parse(row.presentation)),

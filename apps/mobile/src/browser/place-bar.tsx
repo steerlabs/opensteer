@@ -1,3 +1,4 @@
+import type { WorkOwner } from "@opensteer/core";
 import { useNavigation } from "@react-navigation/native";
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
 import type { NativeMenuOption } from "../thread/composer-menu.js";
@@ -12,8 +13,11 @@ export interface PlaceBarAction {
 interface PlaceBar {
   /** Ask and who is here, rendered inside the place's capsule. */
   readonly action: PlaceBarAction | null;
-  /** Goes to an agent's task, where the person answers what it asks: the banner's Answer. */
-  readonly onAnswer: ((threadId: string) => void) | null;
+  /**
+   * Goes where the person answers what the task or connected agent in the tab asks: a task's
+   * conversation, an agent's own view. The banner's Answer.
+   */
+  readonly onAnswer: ((owner: WorkOwner) => void) | null;
   /** Opens the tab's Tabs list, from More where the bar has no room for its button. */
   readonly onShowTabs: (() => void) | null;
   /** The Tabs button, with as many tabs as the list it opens shows. */
@@ -104,6 +108,6 @@ export function useTabsInMore(width: number | null): NativeMenuOption | null {
 }
 
 /** Where the banner's Answer goes, or null outside a place. */
-export function usePlaceAnswer(): ((threadId: string) => void) | null {
+export function usePlaceAnswer(): ((owner: WorkOwner) => void) | null {
   return useContext(PlaceBarContext).onAnswer;
 }

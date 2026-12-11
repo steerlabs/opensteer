@@ -438,6 +438,35 @@ describe("RequestCard", () => {
     });
   });
 
+  it("sends a connected agent's ask to its view, and the Home's own to its sheet", async () => {
+    const grok = "mcn_00000000-0000-4000-8000-000000000001";
+    const agentAsk = approval(
+      {
+        id: "req_00000000-0000-4000-8000-000000000003",
+        originatingThreadId: null,
+        originatingConnectionId: grok,
+      },
+      { title: "Run a script in Shopping?" },
+    );
+    const homeAsk = approval(
+      { id: "req_00000000-0000-4000-8000-000000000004", originatingThreadId: null },
+      { title: "Sign in to github.com?" },
+    );
+    await render(surfaceOf(approval()), { waiting: [approval(), agentAsk, homeAsk] });
+    expect(text()).toContain("1 of 3");
+    await press("Run a script in Shopping?");
+    expect(native.navigate).toHaveBeenLastCalledWith("AgentView", {
+      deploymentId: "dep",
+      connectionId: grok,
+      requestId: agentAsk.id,
+    });
+    await press("Sign in to github.com?");
+    expect(native.navigate).toHaveBeenLastCalledWith("RequestSheet", {
+      deploymentId: "dep",
+      requestId: homeAsk.id,
+    });
+  });
+
   // A question has one place: the card names the subagent that asked and the
   // one it runs in, and opens the asker, whose own view holds it too.
   it("names the subagent that asked, beside where it stands in the queue, and opens it", async () => {

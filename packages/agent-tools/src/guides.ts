@@ -129,19 +129,17 @@ export function connectionInstructionsFor(
     ...(direct.length ? [`Do the work yourself: ${direct.join("; ")}.`] : []),
     ...(hasDirectWork
       ? [
-          "Direct work happens in a task the person can watch: omit taskId to start or continue it, or pass the returned taskId.",
-          "While the person's reply is pending, structuredContent holds taskId, operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.",
+          "The person can watch what you do and stop it at any time.",
+          "While the person's reply is pending, structuredContent holds operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.",
           ...(names.has("plugin_resume")
-            ? [
-                "For pending plugin input, use plugin_resume with the returned executionId and taskId instead.",
-              ]
+            ? ["For pending plugin input, use plugin_resume with the returned executionId instead."]
             : []),
-          "unknown means it may have happened: check the current state before acting again. stopped_by_person: stop that task and ask before starting again. declined_by_person: do not retry that action.",
+          "unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there; stop, tell them, and ask them to press Resume. declined_by_person: do not retry that action.",
         ]
       : []),
     ...(hasDirectWork && names.has("opensteer_task_create")
       ? [
-          "Tasks run by the person's agents have their own taskIds; each ID works only with its own kind of tool.",
+          "opensteer_task_* tools drive tasks run by the person's own agents; their taskId names such a task and nothing you do directly.",
         ]
       : []),
     ...(names.has("saved_login_request")

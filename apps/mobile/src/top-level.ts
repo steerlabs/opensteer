@@ -6,26 +6,44 @@ import { presentedFrom } from "./navigation-presentations.js";
 /**
  * How a Home's one stack is shaped: `[Home, root?, ...drill-ins]`.
  *
- * A root is anything the sidebar opens: a new task (`Home` itself, always mounted at the bottom
- * with its draft), a task, Tabs, Done, Search, Automations, or the Home's own page. Roots are
- * beside one another, never one deeper than another: entering one replaces whichever root stood
- * over Home (`openTopLevel`), so there is nothing behind a root to go back to. Its bar leads with the Menu, its swipe from the leading side opens the sidebar
- * where every other root is, switching between roots fades, and the sidebar marks the root in
- * front. Android's system Back from a root over Home returns to Home, the start of the app.
+ * A root is anything the sidebar opens: Home itself, always mounted at the bottom, a task, a
+ * connected agent's view, Done, Search, Automations, or the Home's own page. Roots are beside one
+ * another, never one deeper than another: entering one replaces whichever root stood over Home
+ * (`openTopLevel`), so there is nothing behind a root to go back to. Its bar leads with the Menu,
+ * its swipe from the leading side opens the sidebar where every other root is, switching between
+ * roots fades, and the sidebar marks the root in front. Android's system Back from a root over
+ * Home returns to Home, the start of the app.
+ *
+ * Home is two places, which the tab dock switches between: a new task's composer, holding its
+ * one unsent draft, and Tabs (`HomePlace`). Both are Home's own, kept by its own navigator
+ * (`shell/home-places.tsx`) once shown, so moving between them builds nothing and loses neither
+ * the draft nor where the grid was. The stack sees one Home either way; the place in front is
+ * the Home route's own state. Tabs is a root as the new task is: the other roots replace it,
+ * standing over the new task, and everything over Tabs is drilled into from it.
  *
  * Everything opened from inside a root — a task from Done or Search, a tab from the grid, a
  * subagent or a worker's task over its task, Settings, a step over Home — is a drill-in over it,
  * with the native Back and its swipe back to what it stands on, and nothing else leads its bar.
  * Sheets and modals over either leave the screen beneath them in charge.
  *
- * Whether a screen is a root is read from the stack's shape alone, never from how it got there,
- * so the Menu, the swipe, the transition, the dock and the sidebar's mark cannot disagree.
+ * Whether a screen is a root, and which place Home shows, is read from the stack's state alone,
+ * never from how it got there, so the Menu, the swipe, the transition, the dock and the
+ * sidebar's mark cannot disagree.
  */
 
 interface StackRoute {
   readonly key: string;
   readonly name: string;
   readonly params?: object | undefined;
+  /** A route's own navigator's state, as Home's places are kept; absent until it has one. */
+  readonly state?: NestedState | undefined;
+}
+
+/** As much of a nested navigator's state as this reads; partial while a reset settles. */
+interface NestedState {
+  readonly index?: number | undefined;
+  readonly routes: readonly { readonly name: string }[];
+  readonly stale?: boolean | undefined;
 }
 
 /** As much of the stack's state as this reads. */
@@ -34,7 +52,10 @@ export interface StackView {
   readonly routes: readonly StackRoute[];
 }
 
-/** A screen the sidebar, the dock, a link or Home's Send opens over the mounted Home. */
+/**
+ * A screen the sidebar, the dock, a link or Home's Send opens over the mounted Home. `Home` is
+ * Home with its new task in front, `Tabs` Home with Tabs in front.
+ */
 export interface TopLevelTarget {
   readonly name: string;
   readonly params: object;
@@ -46,19 +67,45 @@ export interface TopLevelTarget {
  * automations from its menu. Enter one as a root through `openTopLevel`, never a push.
  */
 export const rootNames: ReadonlySet<string> = new Set([
+  "AgentView",
   "Deployment",
   "DoneTasks",
   "Schedules",
-  "Tabs",
   "TaskSearch",
   "Thread",
 ]);
 
-/** Where the root in front is: Home, or the root over it; null outside a Deployment's stack. */
+/** Home's two places, in the order its navigator keeps them: the first is where Home opens. */
+export const homePlaces = ["NewTask", "Tabs"] as const;
+
+export type HomePlace = (typeof homePlaces)[number];
+
+/** The place a Home route in the stack's state shows: its navigator's route in front. */
+export function homePlace(route: StackRoute): HomePlace {
+  const places = route.state;
+  return places?.routes[places.index ?? 0]?.name === "Tabs" ? "Tabs" : "NewTask";
+}
+
+/** The target that brings Home forward with `place` in front. */
+export function placeTarget(place: HomePlace, deploymentId: string): TopLevelTarget {
+  return { name: place === "Tabs" ? "Tabs" : "Home", params: { deploymentId } };
+}
+
+/**
+ * Where the root in front is: Home, or the root over it; null outside a Deployment's stack.
+ * Tabs is a root of its own, if one Home holds: what stands over it, a task opened from a card
+ * included, is drilled into from it. The other roots stand over Home's new task.
+ */
 export function topLevelIndex(state: StackView): 0 | 1 | null {
-  if (state.routes[0]?.name !== "Home") return null;
+  const home = state.routes[0];
+  if (home?.name !== "Home") return null;
   const above = state.routes[1];
-  return above !== undefined && presentedFrom(state) !== 1 && rootNames.has(above.name) ? 1 : 0;
+  return above !== undefined &&
+    presentedFrom(state) !== 1 &&
+    homePlace(home) === "NewTask" &&
+    rootNames.has(above.name)
+    ? 1
+    : 0;
 }
 
 /** The root in front's route, or undefined outside a Deployment's stack. */

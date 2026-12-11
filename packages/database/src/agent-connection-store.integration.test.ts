@@ -8,7 +8,7 @@ import { ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { sql } from "kysely";
 import { createHash, randomUUID } from "node:crypto";
 import { createId, type AgentGrant } from "@opensteer/core";
-import { admitAgentOperation, beginAgentSession } from "./agent-session-store.js";
+import { admitAgentOperation, openAgentWork } from "./agent-work-store.js";
 import { connectionAttempts, requestExpiredCleanups } from "./connection-disconnect.js";
 import { getSelfDeviceId } from "./device-inventory-store.js";
 import { seedDevice } from "./device-approvals.test-support.js";
@@ -127,7 +127,9 @@ describeStore("connected agent authentication lifecycle", (it) => {
     const t = await signedIn(storeFixture);
     expect(await t.connections.list(t.userId)).toEqual([]);
     expect(await t.connections.list(t.userId, { includeRevoked: true })).toEqual([]);
-    await expect(liveAgentConnection(t.database, t.userId, t.connection.id)).rejects.toMatchObject({
+    await expect(
+      liveAgentConnection(t.database, t.userId, t.connection.id, { acting: false }),
+    ).rejects.toMatchObject({
       code: "forbidden",
     });
     // Its sign-in window passes: maintenance ends it with no entry for the person.
@@ -161,9 +163,9 @@ describeStore("connected agent authentication lifecycle", (it) => {
     // The access token lasts an hour; the connection does not end with it.
     t.advance(60 * 60_000 + 1);
     expect(await t.connections.authenticate(hash("a:0"))).toBeNull();
-    await expect(liveAgentConnection(t.database, t.userId, t.connection.id)).resolves.toMatchObject(
-      { agentConnectionId: t.connection.id },
-    );
+    await expect(
+      liveAgentConnection(t.database, t.userId, t.connection.id, { acting: false }),
+    ).resolves.toMatchObject({ agentConnectionId: t.connection.id });
     expect(await t.refresh("r:0", "1")).toEqual({ kind: "rotated" });
     expect(await t.connections.authenticate(hash("a:1"))).toMatchObject({ id: t.connection.id });
     // The agent lost the answer and asks again: the same successor, nothing revoked.
@@ -386,15 +388,12 @@ describeStore("changing a grant with covering resources", (it) => {
         grant: next,
       });
     // One direct operation in the profile the Mac covers, admitted at the grant as it stood.
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: created.id,
-    });
+    const work = await openAgentWork(database, { userId: f.userId, connectionId: created.id });
     const target = { kind: "browser-profile", profileId: profile } as const;
     const { operation } = await admitAgentOperation(database, {
       userId: f.userId,
       agentConnectionId: created.id,
-      sessionId: session.id,
+      generation: work.generation,
       operationKey: `op-${randomUUID()}`,
       tool: "browser_use",
       argumentDigest: "digest",
@@ -419,7 +418,6 @@ describeStore("changing a grant with covering resources", (it) => {
       update,
       row,
       attempts,
-      session,
       operation,
       id: created.id,
     };
@@ -449,23 +447,11 @@ describeStore("changing a grant with covering resources", (it) => {
   it("removing a covering resource narrows: the floor moves, its work is in the Disconnect set, and what is named stays", async ({
     storeFixture,
   }) => {
-    const {
-      f,
-      database,
-      mac,
-      otherMac,
-      profile,
-      grant,
-      update,
-      row,
-      attempts,
-      session,
-      operation,
-      id,
-    } = await fixture(storeFixture);
+    const { f, database, mac, otherMac, profile, grant, update, row, attempts, operation, id } =
+      await fixture(storeFixture);
     // Another Mac's Guest browser goes; the Mac that covers the profile stays: the floor moves
-    // and the operation admitted before it is in the set, but the session's profile is still
-    // covered, so the session itself is not stopped.
+    // and the operation admitted before it is in the set, but the work's profile is still
+    // covered, so the agent's open work is not closed.
     await update(
       grant({ kind: "device", deviceId: mac }, { kind: "guest-browser", deviceId: otherMac }),
     );
@@ -482,17 +468,17 @@ describeStore("changing a grant with covering resources", (it) => {
     expect(await attempts()).toEqual([`operation:${operation.id}`]);
 
     // The whole Mac replaced by the profile it covered, named: its apps, its Guest browser and
-    // its shell go, so it narrows; the profile is named, so the session stays out of the set.
+    // its shell go, so it narrows; the profile is named, so the open work stays out of the set.
     await update(grant({ kind: "browser-profile", profileId: profile }));
     expect((await row()).cleanupReason).toBe("narrowed");
     expect(await attempts()).toEqual([`operation:${operation.id}`]);
-    const held = (await liveAgentConnection(database, f.userId, id)).grant;
+    const held = (await liveAgentConnection(database, f.userId, id, { acting: false })).grant;
     expect(held).toEqual(grant({ kind: "browser-profile", profileId: profile }));
 
-    // And with nothing covering or naming the profile, the session working in it is stopped too.
+    // And with nothing covering or naming the profile, the open work in it is closed too.
     await update(grant({ kind: "device-apps", deviceId: mac }));
     expect((await attempts()).sort()).toEqual(
-      [`operation:${operation.id}`, `session:${session.id}`].sort(),
+      [`operation:${operation.id}`, `agent-work:${id}`].sort(),
     );
   });
 });

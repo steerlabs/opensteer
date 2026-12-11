@@ -1208,7 +1208,12 @@ function headerShown(): boolean {
 /** What a sheet over the tab hands back as it closes, as the tab's route then carries it. */
 async function choose(
   opened: Awaited<ReturnType<typeof setup>>,
-  chosen: { readonly kind: "ask" } | { readonly kind: "agent"; readonly threadId: string },
+  chosen:
+    | { readonly kind: "ask" }
+    | {
+        readonly kind: "agent";
+        readonly owner: { readonly kind: "task"; readonly threadId: string };
+      },
 ) {
   opened.route.params = { ...opened.route.params, chosen } as TestRoute;
   await opened.render();
@@ -1844,7 +1849,7 @@ describe("the page's bar", () => {
     });
     state.dispatch.mockClear();
     // The sheet closes and hands its choice back: the agent's task opens as the bar opens it.
-    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
     expect(state.setParams).toHaveBeenCalledWith({ chosen: undefined });
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
       name: "Thread",
@@ -1857,7 +1862,7 @@ describe("the page's bar", () => {
       { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
       { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
     ];
-    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();
   });
@@ -1951,7 +1956,7 @@ describe("the page's bar", () => {
       { name: "Thread", params: { threadId: "thread-agent" } },
       { name: "WorkspaceBrowser" },
     ];
-    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
     expect(state.goBack).not.toHaveBeenCalled();
     expect(state.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "PUSH" }));
   });
@@ -2732,7 +2737,7 @@ describe("a page beside its agent's thread", () => {
     await render();
     expect(second(container)).toBeNull();
     // Chosen in the tab's sheet, beside the page where two fit.
-    await choose(opened, { kind: "agent", threadId: "thread-trip" });
+    await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
     expect(second(container)).toContain("Thread thread-trip beside");
   });
 

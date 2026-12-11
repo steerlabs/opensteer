@@ -1,5 +1,6 @@
 import {
   placeAgents,
+  requestAgentId,
   requestsWaitingOn,
   samePlaceAgents,
   type HostClient,
@@ -7,16 +8,19 @@ import {
   type PlaceAgent,
   type PlaceAgents,
 } from "@opensteer/client/host";
-import { useHostSelector, usePlace, usePlaceAgents } from "@opensteer/client/react";
+import {
+  useConnectedAgents,
+  useHostSelector,
+  usePlace,
+  usePlaceAgents,
+} from "@opensteer/client/react";
 import { useCallback, useMemo } from "react";
 
 /** What one agent is doing in a tab: waiting on the person, acting in it, or only holding it. */
 export type PlaceStanding = "needs-you" | "acting" | "holding";
 
-/** One agent in a tab, with what it is doing there. */
-export interface StandingAgent extends PlaceAgent {
-  readonly standing: PlaceStanding;
-}
+/** One task or connected agent in a tab, with what it is doing there. */
+export type StandingAgent = PlaceAgent & { readonly standing: PlaceStanding };
 
 /**
  * Who is in a tab, in the order the viewer speaks for them: whoever waits on the person first,
@@ -36,7 +40,7 @@ export function rankPlaceAgents(
 ): RankedPlaceAgents {
   const agents = place.agents.map((agent): StandingAgent => ({
     ...agent,
-    standing: waiting.has(agent.threadId) ? "needs-you" : agent.acting ? "acting" : "holding",
+    standing: waiting.has(agent.key) ? "needs-you" : agent.acting ? "acting" : "holding",
   }));
   return {
     agents: [
@@ -65,11 +69,26 @@ export function standingSentence(agent: StandingAgent): string | null {
       : null;
 }
 
-/** The tasks a question waits on among `agents`, as one string so an unchanged answer redraws nothing. */
+/** Whether a question of this task's work, or of this connected agent, waits on the person. */
+export function placeAgentWaits(
+  snapshot: Pick<HostSnapshot, "waitingRequests">,
+  agent: PlaceAgent,
+): boolean {
+  switch (agent.kind) {
+    case "task":
+      return requestsWaitingOn(snapshot.waitingRequests, agent.owner.threadId).length > 0;
+    case "agent":
+      return snapshot.waitingRequests.some(
+        ({ request }) => requestAgentId(request) === agent.owner.connectionId,
+      );
+  }
+}
+
+/** Who a question waits on among `agents`, as one string so an unchanged answer redraws nothing. */
 function waitingAmong(snapshot: HostSnapshot, agents: readonly PlaceAgent[]): string {
   return agents
-    .filter(({ threadId }) => requestsWaitingOn(snapshot.waitingRequests, threadId).length > 0)
-    .map(({ threadId }) => threadId)
+    .filter((agent) => placeAgentWaits(snapshot, agent))
+    .map(({ key }) => key)
     .join("\n");
 }
 
@@ -99,14 +118,17 @@ export function useRankedPlaceAgents(
  */
 export function useNeedsYouAgent(hostClient: HostClient, tabId: string | null): PlaceAgent | null {
   const place = usePlace(hostClient, tabId);
+  // A connected agent is named from the connections list, read only when one is here.
+  const hasAgent = place?.occupants.some(({ owner }) => owner.kind === "agent") ?? false;
+  const { connections } = useConnectedAgents(hasAgent ? hostClient : null);
   const select = useCallback(
     (snapshot: HostSnapshot): PlaceAgent | null =>
       place === undefined
         ? null
-        : (placeAgents(place, snapshot).agents.find(
-            ({ threadId }) => requestsWaitingOn(snapshot.waitingRequests, threadId).length > 0,
+        : (placeAgents(place, snapshot, connections).agents.find((agent) =>
+            placeAgentWaits(snapshot, agent),
           ) ?? null),
-    [place],
+    [connections, place],
   );
   return useHostSelector(hostClient, select, samePlaceAgent);
 }

@@ -184,7 +184,7 @@ async function mountThreadAction(request: Request) {
   await act(async () => {
     root.render(
       <MemoryRouter>
-        <ThreadIntegrationAction request={request} threadId="thr_test" />
+        <ThreadIntegrationAction request={request} />
       </MemoryRouter>,
     );
   });
@@ -283,6 +283,9 @@ function requestRecord(loaded: LoadedAccessRequest, title: string) {
     id: "req_00000000-0000-4000-8000-000000000001",
     kind: "integration.access",
     mode: "live",
+    // Asked in a task, as an app's access is.
+    originatingConnectionId: null,
+    originatingThreadId: "thr_test",
     payload: loaded.request,
     reviewedRevision: "17",
     presentation: { kind: "external", title },
@@ -296,6 +299,8 @@ function computerRequestRecord() {
     id: "req_00000000-0000-4000-8000-000000000001",
     kind: "integration.access",
     mode: "live",
+    originatingConnectionId: null,
+    originatingThreadId: "thr_test",
     payload: computerRequest().request,
     reviewedRevision: "17",
     presentation: { kind: "external", title: "Connect Messages" },

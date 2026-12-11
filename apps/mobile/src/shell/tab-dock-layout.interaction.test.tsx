@@ -178,7 +178,7 @@ vi.mock("../platform/attachment-draft-files.js", () => ({
 }));
 vi.mock("../ui/notifications-context.js", () => ({
   useMobileNotifications: () => ({
-    enterThread: () => () => undefined,
+    enterView: () => () => undefined,
     intro: null,
     registration: { afterSuccessfulSend: async () => {} },
     readingLatest: () => undefined,
@@ -213,7 +213,6 @@ vi.mock("../screens/deployment-gate.js", () => ({
   useAttachedHost: () => null,
 }));
 vi.mock("../threads/task-row.js", () => ({ TaskRowView: () => null, plainTaskTextInset: 24 }));
-vi.mock("../thread/connected-agent-line.js", () => ({ ConnectedAgentLine: () => null }));
 
 const { HeldNewTaskPane } = await import("../screens/new-task.js");
 const { TabDockLayer } = await import("./tab-dock.js");
@@ -252,7 +251,12 @@ async function tasks(
   await act(async () =>
     root.render(
       <View style={{ height: phone.window.height, width: phone.window.width }}>
-        <TabDockLayer covered={false} current="Home" onSelect={() => true} placement={placement}>
+        <TabDockLayer
+          covered={false}
+          current="NewTask"
+          onSelect={() => undefined}
+          placement={placement}
+        >
           <View style={{ flex: 1, paddingTop: verticalBar ? 0 : phone.header }}>
             <HeldNewTaskPane
               avoidKeyboard

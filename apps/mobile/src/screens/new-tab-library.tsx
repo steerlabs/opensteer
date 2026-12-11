@@ -161,7 +161,9 @@ export const LibraryTile = memo(function LibraryTile(props: {
   const label = [
     where,
     item.tabs === 1 ? "open" : item.tabs > 1 ? `open in ${item.tabs} tabs` : null,
-    occupant ? (occupant.acting ? "a task is working here" : "a task is here") : null,
+    occupant
+      ? `${occupant.owner.kind === "agent" ? "an agent" : "a task"} is ${occupant.acting ? "working " : ""}here`
+      : null,
     item.result.notReady === undefined || named ? null : props.detail,
   ]
     .filter((part) => part !== null)

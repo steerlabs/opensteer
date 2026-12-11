@@ -1,4 +1,21 @@
-import type { HeldAssignment, WaitingRequest } from "@opensteer/core";
+import type { HeldAssignment, RequestOrigin, WaitingRequest } from "@opensteer/core";
+
+/**
+ * The view asks from `origin` (`requestOrigin`) are answered in, as their drafts, mutations and
+ * follow-ups are kept apart: a task's own id; a connected agent's view, which no task shares; the
+ * Home's own, on Home, which no task or agent shares. Nothing is typed into the last two, so only
+ * answers run there.
+ */
+export function requestScope(origin: RequestOrigin): string {
+  switch (origin.kind) {
+    case "task":
+      return origin.threadId;
+    case "agent":
+      return `agent:${origin.connectionId}`;
+    case "home":
+      return "home";
+  }
+}
 
 export function requestsWaitingOn<Entry extends WaitingRequest>(
   waiting: readonly Entry[],
@@ -48,7 +65,8 @@ export function threadsWaitingOnReader(waiting: readonly WaitingRequest[]): Read
   const threadIds = new Set<string>();
   for (const { assignments, presentation, request } of waiting) {
     if (presentation) threadIds.add(presentation.threadId);
-    threadIds.add(request.originatingThreadId);
+    // An agent's or the Home's ask waits on no task.
+    if (request.originatingThreadId) threadIds.add(request.originatingThreadId);
     for (const { parentThreadId } of assignments) threadIds.add(parentThreadId);
   }
   return threadIds;

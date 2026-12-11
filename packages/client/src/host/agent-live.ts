@@ -1,46 +1,42 @@
-import type { AgentLiveWork } from "@opensteer/core";
+import type { AgentLive } from "@opensteer/core";
 import type { HostSnapshot } from "./client.js";
-import { threadInDirectory } from "./host-snapshot-selectors.js";
 
-/** Whether the Home says the connected agent of `threadId`'s current session works now. */
-export function sessionActingIn(
-  snapshot: Pick<HostSnapshot, "agentLiveWork" | "threads" | "tasks" | "activeTasks">,
-  threadId: string,
-): boolean {
-  const work = threadInDirectory(threadId, snapshot)?.externalWork;
-  return (
-    work?.status === "active" &&
-    sessionActing(sessionLiveWork(snapshot.agentLiveWork, threadId, work.sessionId))
-  );
+/**
+ * What the Home said on this socket a connected agent is doing now, or null when it has said
+ * nothing: an agent with no open work, a socket not yet attached, or one that just attached
+ * (the Home tells each agent with open work again as a socket attaches).
+ */
+export function agentLiveOf(
+  snapshot: Pick<HostSnapshot, "agentLive">,
+  connectionId: string,
+): AgentLive | null {
+  return snapshot.agentLive?.[connectionId] ?? null;
 }
 
 /**
- * The one rule every surface uses to say whether a connected agent works a task now. The Home's
- * live record for the task's current session decides it; nothing else may (an open session is a
- * lease, not work). With no record the agent is not shown at work: the Home tells every session's
- * state as a socket attaches, so a missing one is a session that has run nothing in this Home's
- * life, a socket not yet attached, or an older Home that never said; none of them proves work.
- * A record without `acting` is an older Home's place notice, sent only as work moved: at work.
+ * The one rule every surface uses to say whether a connected agent works now: the Home's live
+ * record decides it; nothing else may. Without one it is not shown at work.
  */
-export function sessionLiveWork(
-  liveWork: Readonly<Record<string, AgentLiveWork>> | undefined,
-  threadId: string,
-  sessionId: string | null | undefined,
-): AgentLiveWork | null {
-  const record = liveWork?.[threadId];
-  return record && sessionId && record.sessionId === sessionId && !record.ended ? record : null;
+export function agentActing(live: AgentLive | null): boolean {
+  return live?.acting === true;
 }
 
-export function sessionActing(live: AgentLiveWork | null): boolean {
-  return live !== null && (live.acting ?? true);
+/** Whether the agent works now in one of these tabs: acting, with one of them as its place. */
+export function agentActsIn(live: AgentLive | null, tabIds: readonly string[]): boolean {
+  return agentActing(live) && live?.place?.kind === "tab" && tabIds.includes(live.place.tabId);
 }
 
-/** What the record says the session works in now, newest last: running work, or its last target. */
-export function liveTargets(live: AgentLiveWork | null) {
+/** What the record says the agent works in now, newest last: running work, or its last target. */
+export function liveTargets(live: AgentLive | null) {
   if (!live) return [];
-  const running = live.operations ?? [];
-  if (running.length) return running.map(({ target }) => target);
-  // An older Home names a device place's target only on the place itself.
-  const last = live.lastTarget ?? live.target;
-  return last ? [last] : [];
+  if (live.operations.length) return live.operations.map(({ target }) => target);
+  return live.lastTarget ? [live.lastTarget] : [];
+}
+
+/**
+ * When the agent's history or asks may have changed, as one key: a reader rereads
+ * `connections.activity` when it moves. Null while the Home has said nothing of the agent.
+ */
+export function agentActivityRevision(live: AgentLive | null): string | null {
+  return live ? `${live.epoch}:${live.activity}` : null;
 }

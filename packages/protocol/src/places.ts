@@ -1,10 +1,11 @@
-import { TabIdSchema, PersonShowTargetSchema } from "@opensteer/core";
+import { TabIdSchema, PersonShowTargetSchema, WorkOwnerViewSchema } from "@opensteer/core";
 import { z } from "zod";
 import { RunIdSchema, ThreadIdSchema, IsoDateTimeSchema } from "@opensteer/core";
 
 export { PlaceIdentitySchema, placeIdentityKey, type PlaceIdentity } from "@opensteer/core";
+/** Work in a place: the task or connected agent it is done for, holding it or acting in it. */
 export const PlaceOccupantSchema = z.object({
-  threadId: ThreadIdSchema,
+  owner: WorkOwnerViewSchema,
   holding: z.boolean(),
   acting: z.boolean(),
   lastActiveAt: IsoDateTimeSchema.max(64),

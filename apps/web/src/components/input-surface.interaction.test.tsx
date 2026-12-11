@@ -772,7 +772,7 @@ describe("answering a question", () => {
             items={[{ source: null, surface: deriveSurface([asked], null)! }]}
             onOpen={() => undefined}
             openId={asked.id}
-            threadId="thread"
+            scope="thread"
           />
         </MemoryRouter>,
       ),

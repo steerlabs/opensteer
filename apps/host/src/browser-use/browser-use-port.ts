@@ -5,7 +5,7 @@ import {
   agentOperationEndingSentence,
   refused,
   TabIdSchema,
-  type ThreadId,
+  type WorkOwner,
 } from "@opensteer/core";
 import {
   BrowserCdpCommandSchema,
@@ -13,11 +13,12 @@ import {
   browserHostMethods,
   type PageAgentBinding,
 } from "@opensteer/protocol";
+import { isAgentWorkBinding } from "@opensteer/database";
 import { z } from "zod";
 import {
   OperationOutcomeUnknown,
   type PooledBrowserSend,
-} from "../agent-sessions/agent-session-service.js";
+} from "../agent-work/agent-work-service.js";
 import { BrowserCdpConnectionEnded, type BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
 import { browserReplLimits, browserTargetSchema } from "./browser-repl-messages.js";
@@ -32,7 +33,8 @@ import {
 
 interface AdmittedPage {
   binding: PageAgentBinding;
-  threadId: ThreadId;
+  /** The work the script runs for: its task, or the connected agent working directly. */
+  owner: WorkOwner;
 }
 
 export interface BrowserUseTabAccess {
@@ -156,7 +158,7 @@ export function createBrowserUsePort({
     target.sentIn?.signal === call.signal &&
     browser.closedByPerson?.(target.relay.session.id, target.tabId, target.sentIn.at) === true;
   async function bind(
-    { binding, threadId }: AdmittedPage,
+    { binding, owner }: AdmittedPage,
     call: BrowserUseCall,
     expectedPooledWitness?: string,
   ): Promise<Target> {
@@ -189,7 +191,7 @@ export function createBrowserUsePort({
           ...authority,
           sessionId: binding.sessionId,
           scriptTabId: binding.tabId,
-          scriptThreadId: threadId,
+          scriptOwner: owner,
           ...(call.browserSend ? { browserSend: call.browserSend } : {}),
           ...(expectedPooledWitness ? { expectedPooledWitness } : {}),
         },
@@ -385,7 +387,7 @@ export function createBrowserUsePort({
       if (!parsed.success) throw refused("bad_request", "Invalid CDP command.");
       if (
         (method === "Opensteer.fillLogin" || method === "Opensteer.fillCard") &&
-        !authority.agentBindingId.startsWith("session:")
+        !isAgentWorkBinding(authority.agentBindingId)
       )
         throw refused(
           "forbidden",

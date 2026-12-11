@@ -20,12 +20,6 @@ import { TriggerStore } from "./trigger-store.js";
 import { AutomationFailureStore, recordAutomationFailure } from "./automation-failure-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import {
-  admitAgentOperation,
-  askForAgentOperation,
-  beginAgentSession,
-  endAgentSessions,
-} from "./agent-session-store.js";
 
 /**
  * Stage 1 fault matrix, database side: every way a Stop, an answer, a steer or
@@ -78,11 +72,7 @@ integration.sequential("Shared task Done", () => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${key}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
-    return { connection, session };
+    return { connection };
   }
 
   it("locks the connection before Runs when its Run marks a native task Done", async () => {
@@ -115,98 +105,6 @@ integration.sequential("Shared task Done", () => {
       },
     });
     expect(result.thread.doneAt).not.toBeNull();
-  });
-
-  it("ends a session with two pending operations under the ordered Done locks", async () => {
-    const f = await fixture("connection-pending");
-    const { connection, session } = await connected(f, "pending");
-    const { grantRevision } = await database
-      .selectFrom("agentConnections")
-      .select("grantRevision")
-      .where("id", "=", connection.id)
-      .executeTakeFirstOrThrow();
-    for (const key of ["one", "two"]) {
-      const { operation } = await admitAgentOperation(database, {
-        userId: f.userId,
-        agentConnectionId: connection.id,
-        sessionId: session.id,
-        operationKey: key,
-        tool: "browser_use",
-        argumentDigest: key,
-        target: { grant: { kind: "device" }, name: "Browser", device: null },
-        targetGeneration: null,
-        grantRevision,
-        mode: "approval-required",
-        effect: "write",
-        calls: "browser_use",
-        agentReason: null,
-      });
-      expect(
-        await askForAgentOperation(database, store.requests, {
-          operation,
-          threadId: session.threadId,
-          copy: () => ({ title: key, summary: key }),
-        }),
-      ).toMatchObject({ state: "pending" });
-    }
-    await store.setThreadDone({
-      done: true,
-      threadId: session.threadId,
-      requestedBy: f.userId,
-      idempotencyKey: "connection-pending",
-    });
-    expect(
-      await database
-        .selectFrom("agentOperations")
-        .select(["state", "ending"])
-        .where("sessionId", "=", session.id)
-        .execute(),
-    ).toEqual([
-      { state: "refused", ending: "task-done" },
-      { state: "refused", ending: "task-done" },
-    ]);
-  });
-
-  it("locks both ended tasks before cancelling the first session’s Request", async () => {
-    const f = await fixture("two-sessions");
-    const sessions = [await connected(f, "first"), await connected(f, "second")].sort((a, b) =>
-      a.session.threadId.localeCompare(b.session.threadId),
-    );
-    const [first, second] = [sessions[0]!, sessions[1]!];
-    const { grantRevision } = await database
-      .selectFrom("agentConnections")
-      .select("grantRevision")
-      .where("id", "=", first.connection.id)
-      .executeTakeFirstOrThrow();
-    const { operation } = await admitAgentOperation(database, {
-      userId: f.userId,
-      agentConnectionId: first.connection.id,
-      sessionId: first.session.id,
-      operationKey: "pending-first",
-      tool: "browser_use",
-      argumentDigest: "pending-first",
-      target: { grant: { kind: "device" }, name: "Browser", device: null },
-      targetGeneration: null,
-      grantRevision,
-      mode: "approval-required",
-      effect: "write",
-      calls: "browser_use",
-      agentReason: null,
-    });
-    const pending = await askForAgentOperation(database, store.requests, {
-      operation,
-      threadId: first.session.threadId,
-      copy: () => ({ title: "First", summary: "First" }),
-    });
-    expect(pending.state).toBe("pending");
-    const ended = await endAgentSessions(database, {
-      userId: f.userId,
-      sessionIds: [second.session.id, first.session.id],
-      reason: "done",
-    });
-    expect(ended.map(({ id }) => id).sort()).toEqual([first.session.id, second.session.id].sort());
-    expect(ended.map(({ endReason }) => endReason)).toEqual(["done", "done"]);
-    expect((await store.requests.get(pending.requestId!))?.status).toBe("cancelled");
   });
 
   it.each(["queued", "starting", "running"] as const)(

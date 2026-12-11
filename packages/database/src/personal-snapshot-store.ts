@@ -1,7 +1,6 @@
-import { AgentConnectionIdentityAtConsentSchema } from "@opensteer/control-plane-protocol";
 import type { IconName, MarkColor, TaskWork, ThreadId, UserId } from "@opensteer/core";
 import type { DurablePersonalResourceKind } from "@opensteer/protocol/resources";
-import { taskWorkIsIdle, utf8Prefix } from "@opensteer/core";
+import { AgentConnectionIdSchema, taskWorkIsIdle, utf8Prefix } from "@opensteer/core";
 import {
   PersonalDetailSnapshotSchema,
   PersonalShellSnapshotSchema,
@@ -23,12 +22,10 @@ import {
 import {
   currentTasks,
   readInitialTaskWindows,
-  taskExternalWorkSelection,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
   threadProviderRetry,
   threadRunQueued,
-  type TaskExternalWork,
 } from "./personal-task-store.js";
 
 import { readTaskWork } from "./task-work.js";
@@ -53,8 +50,8 @@ export function taskView(
   return {
     id: task.id,
     ...(work && !taskWorkIsIdle(work) ? { work } : {}),
-    ...(!task.externalWork && task.originConnectionId !== null
-      ? { originConnectionId: task.originConnectionId }
+    ...(task.originConnectionId !== null
+      ? { originConnectionId: AgentConnectionIdSchema.parse(task.originConnectionId) }
       : {}),
     title: task.title,
     icon: task.icon,
@@ -77,10 +74,6 @@ export function taskView(
     harnessInstanceId: task.harnessInstanceId,
     runQueued: task.runQueued,
     ...(task.runStartHoldReason ? { runStartHoldReason: task.runStartHoldReason } : {}),
-    ...(task.externalWork?.status === "active"
-      ? { agentSessionId: task.externalWork.sessionId }
-      : {}),
-    ...(task.externalWork ? { externalWork: externalWorkView(task.externalWork) } : {}),
     retry: task.retry ?? null,
   };
 }
@@ -144,7 +137,10 @@ export async function endedOriginForThread(
   originConnectionId: string | null,
 ): Promise<"chat" | "agent" | null> {
   if (originConnectionId === null) return null;
-  const standing = await readConnectionRowStanding(tx, viewerId, originConnectionId);
+  // The person reading about the connection: a stopped one has not ended.
+  const standing = await readConnectionRowStanding(tx, viewerId, originConnectionId, false, {
+    acting: false,
+  });
   if (standing.row || standing.waiting) return null;
   return standing.chat ? "chat" : "agent";
 }
@@ -162,7 +158,6 @@ export async function detailThreadValue(
     .selectAll("threads")
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
-    .select(taskExternalWorkSelection)
     .select(threadProviderRetry.as("retry"))
     .where("threads.id", "=", threadId)
     .where("threads.createdBy", "=", viewerId)
@@ -316,28 +311,4 @@ async function readPendingAttention(tx: Tx) {
     const last = page[49]!;
     before = { at: last.at, id: last.id };
   }
-}
-
-/** A session task's connection as clients name it: no credential, only what the Home proved. */
-export function externalWorkView(work: TaskExternalWork) {
-  const { connection } = work;
-  let redirectOrigin: string | null = null;
-  try {
-    redirectOrigin = connection.redirectUri ? new URL(connection.redirectUri).origin : null;
-  } catch {
-    redirectOrigin = null;
-  }
-  const identity = AgentConnectionIdentityAtConsentSchema.safeParse(connection.identityAtConsent);
-  return {
-    sessionId: work.sessionId,
-    status: work.status,
-    endReason: work.endReason,
-    connection: {
-      id: connection.id,
-      label: connection.label,
-      clientName: connection.clientName,
-      client: { fingerprint: connection.clientFingerprint, redirectOrigin },
-      ...(identity.success ? { identityAtConsent: identity.data } : {}),
-    },
-  };
 }

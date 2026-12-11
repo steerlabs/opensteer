@@ -293,17 +293,14 @@ describe("the connection's actual MCP listing", () => {
         expect(create).not.toHaveProperty("aiAccountId");
         expect(create).not.toHaveProperty("model");
       }
+      // Direct work belongs to no task: discover advertises no taskId (an older prompt's is
+      // accepted and ignored).
       if (names.has("discover"))
         expect(Object.keys(input("discover")?.properties ?? {}).sort()).toEqual([
           "cursor",
           "id",
           "query",
-          "taskId",
         ]);
-      if (names.has("discover")) {
-        expect(input("discover")?.required ?? []).not.toContain("taskId");
-        expect(description("discover")).toContain("taskId applies only to live reads");
-      }
       const question = input("ask_person");
       if (question) {
         expect(question.properties?.questions).toMatchObject({
@@ -322,10 +319,13 @@ describe("the connection's actual MCP listing", () => {
         expect(description("card_request")).toContain(
           "Opensteer fills the card into the page without returning it. A script in that page can read it.",
         );
-      const pluginInput = "use plugin_resume with the returned executionId and taskId instead.";
+      const pluginInput = "use plugin_resume with the returned executionId instead.";
       if (names.has("plugin_resume")) {
         expect(instructions).toContain(pluginInput);
-        expect(description("plugin_resume")).toContain("direct-work taskId");
+        expect(description("plugin_resume")).toBe(
+          "Resume plugin input with executionId. Each call waits up to 25 seconds while pending.",
+        );
+        expect(input("plugin_resume")?.properties).not.toHaveProperty("taskId");
       } else {
         expect(instructions).not.toContain("plugin_resume");
         expect(instructions).not.toContain("executionId");

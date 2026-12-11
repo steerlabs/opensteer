@@ -60,7 +60,7 @@ import {
   type ComputerUseServiceOptions,
 } from "../computer-use/computer-use-service.js";
 import type { ComputerUseGateway } from "../devices/device-service.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
 
 /** A call with no Run behind it, as a Trigger occurrence makes. */
@@ -1771,7 +1771,7 @@ describe("DeviceService computer use gateway", () => {
     const tools = vi.spyOn(f.service.devices, "listCallableTools").mockResolvedValue([]);
     try {
       const access = await f.service.devices.computerAccess(
-        { ownerUserId: who.run!.requestedBy, threadId: who.threadId },
+        { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
         who.run!,
       );
       const state = access.appEntries(access.machines[0]!)[0]!;
@@ -1806,7 +1806,7 @@ describe("DeviceService computer use gateway", () => {
     });
     try {
       const access = await f.service.devices.computerAccess(
-        { ownerUserId: who.run!.requestedBy, threadId: who.threadId },
+        { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
         who.run!,
       );
       const state = access.phone(access.phones[0]!);
@@ -1841,7 +1841,7 @@ describe("DeviceService computer use gateway", () => {
       });
       try {
         const access = await f.service.devices.computerAccess(
-          { ownerUserId: who.run!.requestedBy, threadId: who.threadId },
+          { ownerUserId: who.run!.requestedBy, threadId: who.run!.threadId },
           who.run!,
         );
         const state = phone

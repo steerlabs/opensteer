@@ -1622,8 +1622,7 @@ describeStore("automation secrets through the one door", (it) => {
           taskTitle: null,
           key: `task:${createId("thread")}` as ProposerLineageKey,
         },
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         callKey: randomUUID(),
       })) as { readonly status: string; readonly requestId: RequestId };
       expect(directOauthProposed.status).toBe("pending");
@@ -1651,8 +1650,7 @@ describeStore("automation secrets through the one door", (it) => {
           taskTitle: null,
           key: `task:${createId("thread")}` as ProposerLineageKey,
         },
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         callKey: randomUUID(),
       })) as { readonly status: string; readonly requestId: RequestId };
       expect(directServerProposed.status).toBe("pending");
@@ -2206,8 +2204,7 @@ describeStore("automation secrets through the one door", (it) => {
           taskTitle: null,
           key: `automation:${other.trigger.id}` as ProposerLineageKey,
         },
-        origin: { occurrenceId: occ.id },
-        originatingThreadId: f.threadId,
+        origin: { occurrenceId: occ.id, threadId: f.threadId },
         callKey: randomUUID(),
       })) as { readonly status: string; readonly requestId: RequestId };
       expect(ask.status).toBe("pending");

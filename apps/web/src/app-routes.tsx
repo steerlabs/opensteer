@@ -15,6 +15,7 @@ import {
   SettingsShell,
   type SettingsRouteSection,
 } from "./components/settings/settings-shell.js";
+import { AgentViewRoute } from "./components/agent-view.js";
 import { ThreadRoute } from "./components/thread-view.js";
 import { VoiceRoute } from "./components/voice-route.js";
 import { LiveRedirect } from "./components/workspace/live-redirect.js";
@@ -84,6 +85,7 @@ function WorkspaceRoutes() {
     <Routes>
       <Route index element={<HomeRoute />} />
       <Route path="tasks/:threadId" element={<ThreadRoute />} />
+      <Route path="agents/:connectionId" element={<AgentViewRoute />} />
       <Route path="voice" element={<VoiceRoute />} />
       <Route path="live" element={<LiveRedirect />} />
       <Route path="get-started" element={<SetupPage />} />

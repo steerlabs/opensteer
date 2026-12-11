@@ -27,8 +27,8 @@ import { ChannelConnectionInspectionViewSchema } from "@opensteer/channel-core";
 import {
   AgentGrantSchema,
   AgentCommandActivitySchema,
+  AgentConnectionIdSchema,
   AgentOperationViewSchema,
-  AgentSessionIdSchema,
   DeviceIdSchema,
   DeviceDriverGenerationSchema,
   TabIdSchema,
@@ -59,9 +59,9 @@ import {
 import { AutomaticModelsViewSchema } from "./automatic-models.js";
 import {
   AgentConnectionAttemptSchema,
+  AgentConnectionListingSchema,
   AgentConnectionSchema,
   BridgeSendersSchema,
-  AgentConnectionIdSchema,
   AgentConnectionConsentSchema,
   AgentConnectionPendingSignInSchema,
   AgentConnectionSignInCodeSchema,
@@ -1029,12 +1029,20 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
     connectionId: AgentConnectionIdSchema,
     type: z.literal("connection.uncertain.acknowledge"),
   }),
-  /** The person's Stop on a task a connected agent works itself, bound to the session they saw. */
+  /**
+   * Stops a connected agent: its work now ends, its pending asks close, and every call it makes is
+   * refused until the person resumes it. Stopping a stopped agent changes nothing.
+   */
   z.strictObject({
     idempotencyKey: idempotencyKeySchema,
-    threadId: ThreadIdSchema,
-    agentSessionId: AgentSessionIdSchema,
-    type: z.literal("agent.session.stop"),
+    connectionId: AgentConnectionIdSchema,
+    type: z.literal("agent.stop"),
+  }),
+  /** Lets a stopped agent work again from its next call. Resuming one not stopped changes nothing. */
+  z.strictObject({
+    idempotencyKey: idempotencyKeySchema,
+    connectionId: AgentConnectionIdSchema,
+    type: z.literal("agent.resume"),
   }),
   /** Takes a revoked or expired connection off the list. */
   z.strictObject({
@@ -1573,7 +1581,10 @@ const commandOutputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("connection.update"), connection: AgentConnectionSchema }),
   z.object({ type: z.literal("connection.remove") }),
   z.object({ type: z.literal("connection.uncertain.acknowledge") }),
-  z.object({ ended: z.boolean(), type: z.literal("agent.session.stop") }),
+  /** `stopped`: this command stopped it; false when it was already stopped. */
+  z.object({ stopped: z.boolean(), type: z.literal("agent.stop") }),
+  /** `resumed`: this command resumed it; false when it was not stopped. */
+  z.object({ resumed: z.boolean(), type: z.literal("agent.resume") }),
   z.object({
     type: z.literal("connection.authorize"),
     completionPath: z.string().startsWith("/oauth/mcp/complete?"),
@@ -1886,25 +1897,16 @@ const hostApiGroup3 = defineRpc({
     "GET",
     z.strictObject({ includeRevoked: z.boolean().optional() }),
     z.object({
-      connections: z.array(AgentConnectionSchema),
+      connections: z.array(AgentConnectionListingSchema),
       /** Present on Homes with grants. Legacy readers still see only active connections. */
-      endedConnections: z.array(AgentConnectionSchema).optional(),
+      endedConnections: z.array(AgentConnectionListingSchema).optional(),
     }),
   ),
-  /** A connected agent's direct operations, newest first, paged. */
+  /** A connected agent's direct operations, newest first, paged: its whole history. */
   "connections.activity": declaration(
     "GET",
     z.strictObject({
       connectionId: AgentConnectionIdSchema,
-      before: z.string().min(1).max(200).optional(),
-    }),
-    AgentOperationPageSchema,
-  ),
-  /** One task's direct operations, newest first, paged; empty for any other task. */
-  "threads.activity": declaration(
-    "GET",
-    z.strictObject({
-      threadId: ThreadIdSchema,
       before: z.string().min(1).max(200).optional(),
     }),
     AgentOperationPageSchema,
@@ -2179,6 +2181,19 @@ const hostApiGroup4 = defineRpc({
       reviewedRevisions: z.record(RequestIdSchema, PersonalRevisionSchema).optional(),
       /** The shell's `counts.pendingRequestsRevision` in the cut this page was read from. */
       pendingRequestsRevision: PersonalRevisionSchema,
+    }),
+  ),
+  /**
+   * One ask of the person's, by id, whatever its status: the way to an ask with no task (a
+   * connected agent's own, or the Home's), which no task's list reads.
+   */
+  "requests.read": declaration(
+    "GET",
+    z.strictObject({ requestId: RequestIdSchema }),
+    z.object({
+      request: RequestViewSchema,
+      /** The revision an answer names (`request.respond`'s `expectedRevision`), while it waits. */
+      revision: PersonalRevisionSchema.nullable(),
     }),
   ),
   "tasks.list": declaration(

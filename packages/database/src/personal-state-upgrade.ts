@@ -487,29 +487,35 @@ async function deriveRequests(tx: Tx, cursor: UpgradeCursor) {
   const last = rows.at(-1);
   if (!last) return stage(cursor, "node");
   const position = BigInt(cursor.position);
-  await tx
-    .insertInto("transcriptItems")
-    .values(
-      rows.map((row, index) => {
-        const request = requestFromRow(row);
-        const visible = request.status !== "pending";
-        return {
-          id: `request:${row.id}`,
-          threadId: row.originatingThreadId,
-          runId: row.originatingRunId,
-          attemptId: row.attemptId,
-          nodeId: row.originatingNodeId,
-          kind: "request" as const,
-          position: visible ? (position + BigInt(index + 1)).toString() : null,
-          visible,
-          isTurnStart: false,
-          createdAt: row.resolvedAt ?? row.createdAt,
-          requestId: row.id,
-          view: describeTranscriptRequest(request),
-        };
-      }),
-    )
-    .execute();
+  // A Request with no task (an agent's own ask, a Home ask) has no transcript.
+  const tasked = rows.filter(
+    (row): row is typeof row & { originatingThreadId: ThreadId } =>
+      row.originatingThreadId !== null,
+  );
+  if (tasked.length)
+    await tx
+      .insertInto("transcriptItems")
+      .values(
+        tasked.map((row, index) => {
+          const request = requestFromRow(row);
+          const visible = request.status !== "pending";
+          return {
+            id: `request:${row.id}`,
+            threadId: row.originatingThreadId,
+            runId: row.originatingRunId,
+            attemptId: row.attemptId,
+            nodeId: row.originatingNodeId,
+            kind: "request" as const,
+            position: visible ? (position + BigInt(index + 1)).toString() : null,
+            visible,
+            isTurnStart: false,
+            createdAt: row.resolvedAt ?? row.createdAt,
+            requestId: row.id,
+            view: describeTranscriptRequest(request),
+          };
+        }),
+      )
+      .execute();
   return {
     ...cursor,
     key: last.id,

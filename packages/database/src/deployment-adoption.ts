@@ -11,7 +11,7 @@ import {
 import { mainComputerPolicyFixed, type MachineAccessPolicy } from "@opensteer/protocol";
 import { TriggerSourceSchema } from "@opensteer/triggers";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { settleOrphanedAgentOperations } from "./agent-session-store.js";
+import { settleOrphanedAgentOperations } from "./agent-work-store.js";
 import { recordAutomationFailure } from "./automation-failure-store.js";
 import { recoverCommandAttempts } from "./command-attempts.js";
 import { markSteerUnknown } from "./command-store.js";
@@ -537,7 +537,7 @@ async function settleInFlightWork(
       });
     });
 
-  const operationsSettledUnknown = await step((transaction) =>
+  const { settled: operationsSettledUnknown } = await step((transaction) =>
     settleOrphanedAgentOperations(transaction, input.liveOperationIds),
   );
 

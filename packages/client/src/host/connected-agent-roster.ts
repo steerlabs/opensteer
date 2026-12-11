@@ -1,8 +1,7 @@
-import type { AgentOperationView } from "@opensteer/core";
-import type { AgentConnection } from "@opensteer/protocol";
-import { agentPlaceParts, sessionAgent, type SessionAgent } from "./agent-work.js";
+import type { AgentConnection, AgentConnectionListing } from "@opensteer/protocol";
+import { agentPlaceParts, namedAgent, type NamedAgent } from "./agent-work.js";
 import { workWords } from "./agent-work-copy.js";
-import { sessionTrace } from "./agent-work-trace.js";
+import { workTrace } from "./agent-work-trace.js";
 import { connectedAgentConnected, connectedAgentPhase } from "./connected-agent-view.js";
 import type { ConnectedAgentUpdateResult, ConnectedAgentsClient } from "./connected-agents.js";
 import type { ConnectedAgentNow } from "./connected-agents-now.js";
@@ -22,7 +21,7 @@ import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
  * among Opensteer's words; a consent or authorization screen keeps its "Says it is" framing
  * (`agentWhoNameParts`, `agentConsentHeading`). Neither changes here.
  */
-export function connectedAgentRosterName(agent: Pick<SessionAgent, "name">): {
+export function connectedAgentRosterName(agent: Pick<NamedAgent, "name">): {
   readonly text: string;
   readonly parts: readonly SentencePart[];
 } {
@@ -60,7 +59,7 @@ export function connectedAgentDistinctions(
 ): ReadonlyMap<string, string> {
   const groups = new Map<string, DistinguishedConnection[]>();
   for (const connection of connections) {
-    const key = sessionAgent(connection).name.trim().toLocaleLowerCase();
+    const key = namedAgent(connection).name.trim().toLocaleLowerCase();
     const group = groups.get(key);
     if (group) group.push(connection);
     else groups.set(key, [connection]);
@@ -89,7 +88,7 @@ export function connectedAgentDistinctions(
 }
 
 function firstWord(connection: DistinguishedConnection): string | null {
-  const name = sessionAgent(connection).name.trim().toLocaleLowerCase();
+  const name = namedAgent(connection).name.trim().toLocaleLowerCase();
   const label = connection.label.trim();
   const folded = label.toLocaleLowerCase();
   if (label && folded !== name && folded !== connection.clientName.trim().toLocaleLowerCase())
@@ -141,21 +140,15 @@ export async function renameConnectedAgent(
  * ------------------------------------------------------------------------- */
 
 /**
- * `working`: work of its runs now. `asking`: it waits on the person. `failed`: the latest step of
- * its latest session failed and nothing of it runs. `quiet`: anything else.
+ * `working`: the Home says it acts now. `asking`: it waits on the person. `stopped`: the person
+ * stopped it; it can do nothing until they resume it. `failed`: its latest step failed and
+ * nothing of it runs. `quiet`: anything else.
  */
-export type ConnectedAgentRosterState = "working" | "asking" | "failed" | "quiet";
-
-/** A connection's latest session on any task, with its operations once read (oldest first). */
-export interface ConnectedAgentLatestSession {
-  readonly threadId: string;
-  readonly sessionId: string;
-  readonly operations?: readonly AgentOperationView[] | undefined;
-}
+export type ConnectedAgentRosterState = "working" | "asking" | "stopped" | "failed" | "quiet";
 
 export interface ConnectedAgentRosterLine {
   readonly connectionId: string;
-  readonly agent: SessionAgent;
+  readonly agent: NamedAgent;
   /** Plain, never quoted (`connectedAgentRosterName`). */
   readonly name: string;
   readonly nameParts: readonly SentencePart[];
@@ -163,8 +156,8 @@ export interface ConnectedAgentRosterLine {
   readonly distinction: string | null;
   readonly state: ConnectedAgentRosterState;
   /**
-   * What it does now or asks; quiet or failed, its latest step ("Couldn’t use Helium"). Null when
-   * nothing is known.
+   * What it does now or asks; stopped, that it is; quiet or failed, its latest step ("Couldn’t
+   * use Helium"). Null when nothing is known.
    */
   readonly headline: string | null;
   readonly headlineParts: readonly SentencePart[];
@@ -175,17 +168,15 @@ export interface ConnectedAgentRosterLine {
   readonly placeParts: readonly SentencePart[];
   /** When it last worked, as far as this app knows: for a quiet time beside it (`formatTimeAgo`). */
   readonly lastUsedAt: string | null;
-  /** The task its live or latest session works: what opening the line opens. */
-  readonly threadId: string | null;
-  readonly sessionId: string | null;
   readonly connection: AgentConnection;
 }
 
 const stateOrder: Readonly<Record<ConnectedAgentRosterState, number>> = {
   asking: 0,
   working: 1,
-  failed: 2,
-  quiet: 3,
+  stopped: 2,
+  failed: 3,
+  quiet: 4,
 };
 
 const latestOf = (...times: readonly (string | null | undefined)[]): string | null =>
@@ -194,35 +185,40 @@ const latestOf = (...times: readonly (string | null | undefined)[]): string | nu
     null,
   );
 
+/** The connections a list of agents shows: connected, and not a chat's bridge. */
+export function rosterConnections<Connection extends AgentConnection>(
+  connections: readonly Connection[],
+  revoked?: ReadonlySet<string>,
+  clock = new Date(),
+): readonly Connection[] {
+  return connections.filter(
+    (connection) =>
+      !connection.bridge &&
+      connectedAgentConnected(connectedAgentPhase(connection, revoked, clock)),
+  );
+}
+
 /**
  * Each connected agent on one line, for a list of agents: the one asking first, then those at
- * work, then the one whose latest step failed, then the rest, most recently used first. A chat
- * has its own list, and a disconnected agent is not on this one.
+ * work, then those the person stopped, then the one whose latest step failed, then the rest, most
+ * recently used first. A chat has its own list, and a disconnected agent is not on this one.
+ * Opening a line opens that agent's view.
  */
 export function connectedAgentRoster(input: {
-  readonly connections: readonly AgentConnection[];
-  /** Open sessions as the Home says they stand (`connectedAgentsNow(...).agents`). */
+  /** As the Home lists them, each with its newest step (`latestOperation`). */
+  readonly connections: readonly AgentConnectionListing[];
+  /** What each agent does now, as the Home says (`connectedAgentsNow`). */
   readonly now: readonly ConnectedAgentNow[];
-  /** By connection id. */
-  readonly latest: ReadonlyMap<string, ConnectedAgentLatestSession>;
   readonly revoked?: ReadonlySet<string>;
   readonly sharedDeviceName?: string | null;
   readonly clock?: Date;
 }): readonly ConnectedAgentRosterLine[] {
   const clock = input.clock ?? new Date();
-  const listed = input.connections.filter(
-    (connection) =>
-      !connection.bridge &&
-      connectedAgentConnected(connectedAgentPhase(connection, input.revoked, clock)),
-  );
+  const listed = rosterConnections(input.connections, input.revoked, clock);
   const distinctions = connectedAgentDistinctions(listed);
   const lines = listed.map((connection): ConnectedAgentRosterLine => {
-    const agent = sessionAgent(connection, connection.verificationWithdrawnAt);
+    const agent = namedAgent(connection, connection.verificationWithdrawnAt);
     const name = connectedAgentRosterName(agent);
-    const live = input.now.find(
-      (entry) => entry.connectionId === connection.id && entry.state !== "quiet",
-    );
-    const latest = input.latest.get(connection.id);
     const base = {
       connectionId: connection.id,
       agent,
@@ -231,9 +227,11 @@ export function connectedAgentRoster(input: {
       distinction: distinctions.get(connection.id) ?? null,
       connection,
     };
+    const live = connection.stoppedAt
+      ? undefined
+      : input.now.find((entry) => entry.connectionId === connection.id && entry.state !== "quiet");
     if (live) {
       const place = live.places[0];
-      const placeParts = place ? agentPlaceParts(place, input.sharedDeviceName) : [];
       return {
         ...base,
         state: live.state === "needs-you" ? "asking" : "working",
@@ -241,33 +239,42 @@ export function connectedAgentRoster(input: {
         headlineParts: live.actionParts,
         detailParts: null,
         place: place?.name ?? null,
-        placeParts,
+        placeParts: place ? agentPlaceParts(place, input.sharedDeviceName) : [],
         lastUsedAt: latestOf(connection.lastUsedAt, live.lastActivityAt),
-        threadId: live.threadId,
-        sessionId: live.sessionId,
       };
     }
-    const trace = latest?.operations
-      ? sessionTrace(latest.operations, {
+    const trace = connection.latestOperation
+      ? workTrace([connection.latestOperation], {
           sharedDeviceName: input.sharedDeviceName ?? null,
-          now: clock,
         })
       : null;
     const step = trace?.current ?? null;
     const stretch = step
       ? trace?.stretches.find((candidate) => candidate.steps.includes(step))
       : undefined;
+    const where = {
+      place: stretch?.place.name ?? null,
+      placeParts: stretch?.place.parts ?? [],
+      lastUsedAt: latestOf(connection.lastUsedAt, step?.at),
+    };
+    if (connection.stoppedAt) {
+      const headlineParts = [workWords("work.stopped")];
+      return {
+        ...base,
+        ...where,
+        state: "stopped",
+        headline: plainSentence(headlineParts),
+        headlineParts,
+        detailParts: null,
+      };
+    }
     return {
       ...base,
+      ...where,
       state: step?.state === "failed" ? "failed" : "quiet",
       headline: step?.headline ?? null,
       headlineParts: step?.headlineParts ?? [],
       detailParts: step?.state === "failed" ? step.detailParts : null,
-      place: stretch?.place.name ?? null,
-      placeParts: stretch?.place.parts ?? [],
-      lastUsedAt: latestOf(connection.lastUsedAt, step?.at),
-      threadId: latest?.threadId ?? null,
-      sessionId: latest?.sessionId ?? null,
     };
   });
   const used = (line: ConnectedAgentRosterLine) =>

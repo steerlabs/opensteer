@@ -1,7 +1,6 @@
 import {
   AgentConnectionStore,
   admitAgentOperation,
-  beginAgentSession,
   beginBrowserPoolPark,
   bindBrowserPoolSession,
   BrowserPoolAdmissionClosed,
@@ -14,6 +13,7 @@ import {
   listBrowserPoolRetiredTargets,
   listBrowserPoolUnconfirmedClosings,
   listOpenBrowserPoolControllerCalls,
+  openAgentWork,
   readBrowserPoolSlot,
   recordBrowserPoolControllerCall,
   retireBrowserPoolTarget,
@@ -43,7 +43,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
-import { createId } from "../packages/core/src/index.js";
+import { createId, workOwnerKey } from "../packages/core/src/index.js";
 import { KeyedMutationQueue } from "../packages/shared/src/mutationQueue.js";
 import { withTimeout } from "../packages/shared/src/withTimeout.js";
 import { BrowserPoolGate } from "../apps/host/src/browser/browser-pool-gate.js";
@@ -204,15 +204,17 @@ it("keeps outstanding plugin handoffs outside D", async () => {
       .select("grantRevision")
       .where("id", "=", connection.id)
       .executeTakeFirstOrThrow();
-    const lineage = { userId: task.userId, agentConnectionId: connection.id };
-    const { session } = await beginAgentSession(database, lineage);
+    const { generation } = await openAgentWork(database, {
+      userId: task.userId,
+      connectionId: connection.id,
+    });
+    const lineage = { userId: task.userId, agentConnectionId: connection.id, generation };
     const grant = {
       kind: "plugin",
       target: { kind: "installed", pluginId: "fixture-plugin" },
     } as const;
     const { operation } = await admitAgentOperation(database, {
       ...lineage,
-      sessionId: session.id,
       operationKey: grant.kind,
       tool: grant.kind,
       argumentDigest: randomUUID(),
@@ -244,7 +246,7 @@ it("keeps outstanding plugin handoffs outside D", async () => {
       await database
         .selectFrom("agentOperations")
         .select("state")
-        .where("sessionId", "=", session.id)
+        .where("connectionId", "=", connection.id)
         .execute(),
     ).toEqual([{ state: "handed-off" }]);
   } finally {
@@ -292,8 +294,11 @@ it("lets an outstanding browser call veto D only when its profile is this comput
       .select("grantRevision")
       .where("id", "=", connection.id)
       .executeTakeFirstOrThrow();
-    const lineage = { userId: task.userId, agentConnectionId: connection.id };
-    const { session } = await beginAgentSession(database, lineage);
+    const { generation } = await openAgentWork(database, {
+      userId: task.userId,
+      connectionId: connection.id,
+    });
+    const lineage = { userId: task.userId, agentConnectionId: connection.id, generation };
     const profile = async (homeRunnerId: typeof task.runnerId | null) => {
       const id = createId("browserProfile");
       await database
@@ -313,7 +318,6 @@ it("lets an outstanding browser call veto D only when its profile is this comput
       const grant = { kind: "browser-profile", profileId } as const;
       const { operation } = await admitAgentOperation(database, {
         ...lineage,
-        sessionId: session.id,
         operationKey: profileId,
         tool: "browser_use",
         argumentDigest: randomUUID(),
@@ -2110,7 +2114,7 @@ it("keeps a page an agent opened through a park and adopts its session", async (
       agentBindingId: `run:${j.task.runId}`,
       ownerId: j.task.userId,
       environmentId: j.task.environmentId,
-      threadId: j.task.threadId,
+      owner: { kind: "task" as const, threadId: j.task.threadId },
     };
     const opened = await home.service.openAgentTab(run, {
       identity: { kind: "guest", computer: j.task.runnerId },
@@ -2241,7 +2245,7 @@ for (const mode of ["run-open", "run-bind"] as const)
           agentBindingId: `run:${j.task.runId}`,
           ownerId: j.task.userId,
           environmentId: j.task.environmentId,
-          threadId: j.task.threadId,
+          owner: { kind: "task" as const, threadId: j.task.threadId },
         };
         const tab = await j.tabs.get(j.task.userId, tabId);
         const resume = holdResume(j.controller);
@@ -3492,15 +3496,15 @@ for (const revoke of ["device-off", "grant-narrowed", "disconnect"] as const)
         expiresAt: new Date(Date.now() + 60_000),
       });
       expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
-      const { session: agentSession } = await beginAgentSession(j.database, {
+      const work = await openAgentWork(j.database, {
         userId: j.task.userId,
-        agentConnectionId: connection.id,
+        connectionId: connection.id,
       });
       const agent = {
-        agentBindingId: `session:${agentSession.id}`,
+        agentBindingId: work.bindingId,
         ownerId: j.task.userId,
         environmentId: j.task.environmentId,
-        threadId: agentSession.threadId,
+        owner: { kind: "agent" as const, connectionId: connection.id },
       };
 
       // Open the profile session as the person first so the tab exists before the agent holds it.
@@ -3742,12 +3746,12 @@ it("re-checks authority after #holdForAgent waits in the profile queue on a pers
         expiresAt: new Date(Date.now() + 60_000),
       });
       expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
-      const { session: agentSession } = await beginAgentSession(database, {
+      const work = await openAgentWork(database, {
         userId: task.userId,
-        agentConnectionId: connection.id,
+        connectionId: connection.id,
       });
       const agent = {
-        agentBindingId: `session:${agentSession.id}`,
+        agentBindingId: work.bindingId,
         ownerId: task.userId,
       };
 
@@ -4455,7 +4459,7 @@ it("enforces authority on dismissBrowserPoolUnconfirmedSession: outside grant is
     // Read-only work on the session's profile is forbidden (Rule 1): work delegated by a
     // connection in approval-required runs at its mode's ceiling. (A connection acting itself is
     // offered and may attempt a write, its mode deciding only whether the person is asked, in
-    // AgentSessionService.run(): efa32b59a.)
+    // AgentWorkService.run(): efa32b59a.)
     await expect(
       dismissBrowserPoolUnconfirmedSession(j.database, {
         ownerId: j.task.userId,
@@ -4669,7 +4673,7 @@ it("refuses to write a hold and still parks when device access is turned off dur
         {
           agentBindingId: `run:${j.task.runId}`,
           ownerId: j.task.userId,
-          threadId: j.task.threadId,
+          owner: { kind: "task" as const, threadId: j.task.threadId },
         },
       );
       await before(requestSent.promise, opening, "agent openTab request in flight");
@@ -5077,15 +5081,15 @@ it("V4, V5 & V6 (Opus N2/N5/N7): Stop during reserve wait reports task ended, CO
       expiresAt: new Date(Date.now() + 60_000),
     });
     expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
-    const { session: agentSession } = await beginAgentSession(j.database, {
+    const work = await openAgentWork(j.database, {
       userId: j.task.userId,
-      agentConnectionId: connection.id,
+      connectionId: connection.id,
     });
     const connectedRun = {
-      agentBindingId: `session:${agentSession.id}`,
+      agentBindingId: work.bindingId,
       ownerId: j.task.userId,
       environmentId: j.task.environmentId,
-      threadId: agentSession.threadId,
+      owner: { kind: "agent" as const, connectionId: connection.id },
     };
     const missingProfileId = createId("browserProfile");
 
@@ -5150,7 +5154,7 @@ it("V4, V5 & V6 (Opus N2/N5/N7): Stop during reserve wait reports task ended, CO
       agentBindingId: `run:${j.task.runId}`,
       ownerId: j.task.userId,
       environmentId: j.task.environmentId,
-      threadId: j.task.threadId,
+      owner: { kind: "task" as const, threadId: j.task.threadId },
     };
     const waitingOpen = home.service
       .openTab(
@@ -5211,7 +5215,7 @@ it("V7 (Sol Round 6): Stop during #resumeTabOpen's final device-access read bloc
       agentBindingId: `run:${j.task.runId}`,
       ownerId: j.task.userId,
       environmentId: j.task.environmentId,
-      threadId: j.task.threadId,
+      owner: { kind: "task" as const, threadId: j.task.threadId },
     };
     runBindingId = run.agentBindingId;
     requestSpy.mockImplementation(function (
@@ -5330,7 +5334,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
@@ -5666,7 +5670,7 @@ it("holds a Run's harness off a page that is ending in its session, and the page
       agentBindingId: `run:${t.j.task.runId}`,
       ownerId: t.j.task.userId,
       environmentId: t.j.task.environmentId,
-      threadId: t.j.task.threadId,
+      owner: { kind: "task" as const, threadId: t.j.task.threadId },
     };
     // A Run's own page beside the person's, in the person's session, with the Run's harness on it.
     const relay = await t.home.service.attachCdpForAgent(
@@ -5865,7 +5869,7 @@ it("waits for a closing tab's fence outside the Runner's lane: another command o
       agentBindingId: `run:${t.j.task.runId}`,
       ownerId: t.j.task.userId,
       environmentId: t.j.task.environmentId,
-      threadId: t.j.task.threadId,
+      owner: { kind: "task" as const, threadId: t.j.task.threadId },
     };
     // Another browser session on the same computer: the profile's.
     const { session: other } = await t.home.service.start({

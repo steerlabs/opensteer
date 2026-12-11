@@ -11,7 +11,7 @@ describe("new Thread access ceilings", () => {
       grant: { scope: "everything" },
       grantRevision: 1,
       key: "connection:test",
-      connectionId: "test",
+      connectionId: createId("agentConnection"),
       userId: createId("user"),
       accessMode: "auto",
     };
@@ -90,7 +90,7 @@ describe("new Thread access ceilings", () => {
         authority: expect.objectContaining({
           kind: "connection",
           accessMode: "auto",
-          connectionId: "test",
+          connectionId: actor.connectionId,
         }),
       }),
     );

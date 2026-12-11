@@ -3,6 +3,7 @@ import { createClientActionFamily, type ClientAction } from "../actions/client-a
 import { presentClientIssue, type ClientIssue } from "../feedback/client-issue.js";
 import {
   RunnerIdSchema,
+  type AgentConnectionId,
   type AgentGrant,
   type IdentityConfig,
   type ThreadAccessMode,
@@ -13,11 +14,13 @@ import {
   agentConnectionMcpPath,
   type AgentConnection,
   type AgentConnectionAttempt,
+  type AgentConnectionListing,
   type AgentConnectionConsent,
   type PersonalRemoteAccessMode,
   type PersonalRemoteAdministrationStatus,
 } from "@opensteer/protocol";
 import { accessModeOptions } from "./access-modes.js";
+import { agentActivityRevision } from "./agent-live.js";
 import { connectAgent, type ConnectAgent } from "./agent-setup.js";
 import { connectionStateEnded } from "./connected-agent-view.js";
 import type { HostClient } from "./client.js";
@@ -27,7 +30,8 @@ import { formatRelativeTime } from "./thread-list-model.js";
 import { remoteRoute, remoteRouteStallsAt } from "./remote-access.js";
 
 export interface ConnectedAgentsSnapshot {
-  readonly connections: readonly AgentConnection[] | null;
+  /** As the Home lists them, each with its newest step (`latestOperation`). */
+  readonly connections: readonly AgentConnectionListing[] | null;
   readonly error: string | null;
   readonly issue: ClientIssue | null;
   /**
@@ -44,7 +48,7 @@ export interface ConnectedAgentsSnapshot {
   readonly conflict: string | null;
   readonly grantsAvailable: boolean;
 }
-export type ConnectedAgentAction = "revoke" | "update" | "remove";
+export type ConnectedAgentAction = "revoke" | "update" | "remove" | "stop" | "resume";
 
 /** What an edit sends: the revision it was made against, and only what changed. */
 export interface ConnectedAgentUpdate {
@@ -72,7 +76,12 @@ export function connectedAgentsClient(client: HostClient): ConnectedAgentsClient
 // What it sends and reads is what the chat and connected-agent screens may (`ChatScreenHost`).
 type ConnectedAgentsHost = Pick<
   HostClient,
-  "connection" | "subscribe" | "getSnapshot" | "subscribeConnectionsChanged"
+  | "connection"
+  | "subscribe"
+  | "getSnapshot"
+  | "subscribeConnectionsChanged"
+  | "agentStop"
+  | "agentResume"
 > &
   Pick<ChatScreenHost, "dispatch" | "rpc">;
 
@@ -90,8 +99,25 @@ async function readConnectedAgents(client: Pick<ConnectedAgentsHost, "rpc">, sig
   };
 }
 
+/** Each agent's live history revision (`agentActivityRevision`), for those the Home has told of. */
+function activityRevisions(
+  snapshot: ReturnType<ConnectedAgentsHost["getSnapshot"]>,
+): ReadonlyMap<string, string> {
+  const revisions = new Map<string, string>();
+  for (const [id, live] of Object.entries(snapshot.agentLive ?? {})) {
+    const revision = agentActivityRevision(live);
+    if (revision !== null) revisions.set(id, revision);
+  }
+  return revisions;
+}
+
 export class ConnectedAgentsClient {
   readonly read: ClientRead<Awaited<ReturnType<typeof readConnectedAgents>>>;
+  /**
+   * The history revisions the list was last read at (the read may still fly): its newest steps
+   * are as new as these. A read that failed keeps what was shown; the agent's next move reads.
+   */
+  #readAt: ReadonlyMap<string, string> = new Map();
   readonly #listeners = new Set<() => void>();
   readonly #revokes: ReturnType<typeof createClientActionFamily<string, void>>;
   readonly #updates: ReturnType<
@@ -101,6 +127,8 @@ export class ConnectedAgentsClient {
     >
   >;
   readonly #removes: ReturnType<typeof createClientActionFamily<string, void>>;
+  readonly #stops: ReturnType<typeof createClientActionFamily<AgentConnectionId, void>>;
+  readonly #resumes: ReturnType<typeof createClientActionFamily<AgentConnectionId, void>>;
   #state: ConnectedAgentsSnapshot;
   #release: (() => void) | null = null;
   #starts = 0;
@@ -121,8 +149,24 @@ export class ConnectedAgentsClient {
     this.read = createClientRead(client, {
       key: "connected-agents",
       label: "external agents",
-      read: (signal) => readConnectedAgents(client, signal),
-      subscribeInvalidation: (listener) => client.subscribeConnectionsChanged(listener),
+      read: (signal) => {
+        this.#readAt = activityRevisions(client.getSnapshot());
+        return readConnectedAgents(client, signal);
+      },
+      // Read again when the Home says connections changed, and when an agent's history moved
+      // past the revision the list was read at: each one's newest step comes with the list. A
+      // revision the Home has not said again since it reattached reads nothing.
+      subscribeInvalidation: (listener) => {
+        const changed = client.subscribeConnectionsChanged(listener);
+        const moved = client.subscribe(() => {
+          for (const [id, revision] of activityRevisions(client.getSnapshot()))
+            if (this.#readAt.get(id) !== revision) return listener();
+        });
+        return () => {
+          changed();
+          moved();
+        };
+      },
     });
     this.#revokes = createClientActionFamily(client, {
       label: "disconnect this agent",
@@ -178,6 +222,31 @@ export class ConnectedAgentsClient {
           idempotencyKey: mutationIdempotencyKey("connection-remove"),
         });
       },
+    });
+    // Stop and Resume are level states on the connection: pressing either again changes nothing,
+    // and the list says which holds, so a press whose answer was lost is confirmed by reading it.
+    const stoppedNow = async (connectionId: string) =>
+      (await readConnectedAgents(client)).connections.find(({ id }) => id === connectionId)
+        ?.stoppedAt ?? null;
+    this.#stops = createClientActionFamily(client, {
+      label: "stop this agent",
+      done: "stopped",
+      happened: "this agent was stopped",
+      execute: async (connectionId) => {
+        await client.agentStop(connectionId);
+      },
+      reconcile: async (connectionId) =>
+        (await stoppedNow(connectionId)) !== null ? { kind: "confirmed", value: undefined } : null,
+    });
+    this.#resumes = createClientActionFamily(client, {
+      label: "resume this agent",
+      done: "resumed",
+      happened: "this agent was resumed",
+      execute: async (connectionId) => {
+        await client.agentResume(connectionId);
+      },
+      reconcile: async (connectionId) =>
+        (await stoppedNow(connectionId)) === null ? { kind: "confirmed", value: undefined } : null,
     });
   }
   getSnapshot = (): ConnectedAgentsSnapshot => this.#state;
@@ -273,8 +342,11 @@ export class ConnectedAgentsClient {
     if (outcome.kind !== "confirmed") return { kind: "failed" };
     const result = outcome.value;
     if (result.kind === "saved") {
+      // The saved connection, with the newest step the list last said for it.
       const connections = this.#state.connections?.map((row) =>
-        row.id === connectionId ? result.connection : row,
+        row.id === connectionId
+          ? { ...result.connection, latestOperation: row.latestOperation }
+          : row,
       );
       if (connections) this.#publish({ connections });
     } else if (result.kind === "conflict") this.#publish({ conflict: connectionId });
@@ -293,6 +365,32 @@ export class ConnectedAgentsClient {
     this.read.invalidate();
     return true;
   };
+  /**
+   * Stop: every call the agent makes is refused until Resume. Once the Home confirms, the list
+   * shows it stopped at once; the read that follows says exactly how it stands.
+   */
+  stop = (connectionId: AgentConnectionId): Promise<boolean> =>
+    this.#setStopped(this.#stops.for(connectionId), "stop", connectionId, new Date().toISOString());
+  /** Resume: the agent may work again from its next call. */
+  resume = (connectionId: AgentConnectionId): Promise<boolean> =>
+    this.#setStopped(this.#resumes.for(connectionId), "resume", connectionId, null);
+  async #setStopped(
+    action: ClientAction<AgentConnectionId, void>,
+    kind: "stop" | "resume",
+    connectionId: AgentConnectionId,
+    stoppedAt: string | null,
+  ): Promise<boolean> {
+    const outcome = await this.#run(action, kind, connectionId, connectionId);
+    if (outcome.kind !== "confirmed") return false;
+    const connections = this.#state.connections?.map((row) =>
+      row.id === connectionId && (row.stoppedAt === null) !== (stoppedAt === null)
+        ? { ...row, stoppedAt }
+        : row,
+    );
+    if (connections) this.#publish({ connections });
+    this.read.invalidate();
+    return true;
+  }
   dismiss = (): void => {
     this.#action?.dismiss();
     this.#publish({ conflict: null });

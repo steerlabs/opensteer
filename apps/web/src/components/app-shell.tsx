@@ -26,7 +26,7 @@ import {
 } from "../desktop/web-links.js";
 import { lastBrowsingChoice, openWorkspaceWebLink } from "./workspace/start-page.js";
 import { DownloadFeedback } from "./browser/browser-downloads.js";
-import { provisionalThreadTitle } from "@opensteer/core";
+import { provisionalThreadTitle, RequestIdSchema } from "@opensteer/core";
 import { useNativeBrowserOverlay } from "./native-browser-overlays.js";
 import {
   createContext,
@@ -76,7 +76,10 @@ import {
   type HostSnapshot,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
-  firstTaskAttention,
+  askTarget,
+  attentionKnown,
+  attentionTarget,
+  readAskWithNoTask,
   taskAttention,
   heldThread,
   listedRowThreadId,
@@ -116,7 +119,6 @@ import { usePlaceSuccession } from "./workspace/place-succession.js";
 import { TabCloserProvider } from "./workspace/tab-closer.js";
 import { ShortcutsHelp, useWorkspaceShortcuts } from "./workspace/shortcuts.js";
 import { useNewTab } from "./workspace/start-page.js";
-import { openSessionTask } from "./workspace/open-session-task.js";
 import {
   canonicalPlaceSearch,
   isSetupPath,
@@ -124,6 +126,7 @@ import {
   rememberPlace,
   rememberedPlace,
   rememberedNewTab,
+  agentViewPath,
   rememberedTalk,
   rememberNewTab,
   taskAt,
@@ -131,6 +134,7 @@ import {
   useSettingsOpen,
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
+import { needsYouSearchParam } from "./workspace/paths.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
 import { StandardInterfaceNotice, WebInterfaceRefresh } from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
@@ -293,10 +297,7 @@ const selectNothing = () => null;
 const selectAttentionCount = (snapshot: HostSnapshot) =>
   snapshot.needsYouCount ?? taskAttention(snapshot).length;
 
-/** Asks the shell to open the first task asking something, at its question, as the Mac menu bar does. */
-export const needsYouSearchParam = "needs-you";
-
-const selectTasksRead = (snapshot: HostSnapshot) => snapshot.tasks !== null;
+export { needsYouSearchParam };
 
 export function AppShell({
   children = <Outlet />,
@@ -384,10 +385,14 @@ export function AppShell({
   // The shell carries the sidebar's width; its seam writes the width it is held at straight here.
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
-  // A notification or the menu bar asked for the first question waiting, for this Deployment:
-  // it opens once the task list is read, so it lands on the question rather than an empty Home.
-  const [askWanted, setAskWanted] = useState<string | null>(null);
-  const tasksRead = useHostSelector(hostClient, selectTasksRead);
+  // A notification or the menu bar asked for a question waiting, for this Deployment: the one a
+  // notification names, else the first. It opens once tasks and asks are read (`attentionKnown`),
+  // so it lands on the question rather than an empty Home.
+  const [askWanted, setAskWanted] = useState<{
+    readonly deploymentId: string;
+    readonly requestId: string | null;
+  } | null>(null);
+  const attentionRead = useHostSelector(hostClient, attentionKnown);
   const [accountSignIn, setAccountSignIn] = useState<{
     readonly added: boolean;
     readonly continued: boolean;
@@ -591,9 +596,7 @@ export function AppShell({
         return open !== null && listedRowThreadId(hostClient.getSnapshot(), open) === threadId;
       };
       const next =
-        done && inView()
-          ? taskAfter(taskList(hostClient.getSnapshot(), { personTasksOnly: true }), threadId)
-          : undefined;
+        done && inView() ? taskAfter(taskList(hostClient.getSnapshot()), threadId) : undefined;
       await hostClient.setTaskDone(threadId, done);
       if (next !== undefined && inView()) openConversation(next === null ? "/" : threadPath(next));
     },
@@ -889,8 +892,10 @@ export function AppShell({
         void Promise.resolve(navigateTo("/settings/devices")).catch(reportActionError);
         return;
       }
+      // A connected agent's ask or the Home's own belongs to no task: it opens where its
+      // Request is answered, once the asks are read.
       if (target.threadId === null) {
-        setAskWanted(target.deploymentId);
+        setAskWanted({ deploymentId: target.deploymentId, requestId: target.requestId ?? null });
         return;
       }
       openConversation(
@@ -917,8 +922,11 @@ export function AppShell({
   }, [deploymentId, notificationTarget, onNotificationTargetOpened, openNotification]);
   // The Mac menu bar's count of questions waiting opens the first of them.
   useEffect(() => {
-    if (!deploymentId || !new URLSearchParams(location.search).has(needsYouSearchParam)) return;
-    setAskWanted(deploymentId);
+    const search = new URLSearchParams(location.search);
+    if (!deploymentId || !search.has(needsYouSearchParam)) return;
+    // `?needs-you=<requestId>` names the ask to open (a reference to one outside any task).
+    const asked = RequestIdSchema.safeParse(search.get(needsYouSearchParam));
+    setAskWanted({ deploymentId, requestId: asked.success ? asked.data : null });
     void Promise.resolve(navigateTo(location.pathname, { replace: true })).catch(reportActionError);
   }, [
     deploymentId,
@@ -929,23 +937,49 @@ export function AppShell({
     reportActionError,
   ]);
   useEffect(() => {
-    if (askWanted === null || askWanted !== deploymentId || !tasksRead) return;
+    if (askWanted === null || askWanted.deploymentId !== deploymentId || !attentionRead) return;
     setAskWanted(null);
-    // Answered since it was announced, nothing is left to open: Home, where new work starts.
-    const current = hostClient.getSnapshot();
-    const ask = firstTaskAttention(current);
-    // A connected agent's session asking opens in its own thread at the request, as the Agents
-    // roster opens it.
-    if (ask?.connectedAgentTask)
-      openSessionTask(
-        nav,
-        hostClient,
-        ask.threadId,
-        current.waitingRequests.find(({ request }) => request.id === ask.requestId) ?? null,
-      );
-    else if (ask) openConversation(conversationPath(ask.threadId), { focusRequest: ask.requestId });
-    else openConversation("/");
-  }, [askWanted, deploymentId, hostClient, nav, openConversation, tasksRead]);
+    const wanted = askWanted.requestId;
+    if (
+      wanted !== null &&
+      !hostClient.getSnapshot().waitingRequests.some(({ request }) => request.id === wanted)
+    ) {
+      // Answered or gone since it was named: where it was asked (the agent's view shows its
+      // asks, answered ones too), never another ask that happens to be waiting.
+      void readAskWithNoTask(hostClient, wanted)
+        .then((request) => {
+          const target = request ? askTarget(request) : null;
+          openConversation(
+            target?.kind === "agent"
+              ? agentViewPath(target.connectionId)
+              : target?.kind === "task"
+                ? conversationPath(target.threadId)
+                : "/",
+          );
+        })
+        .catch(() => openConversation("/"));
+      return;
+    }
+    // A task's ask opens that task at the Request; a connected agent's, its agent view; the
+    // Home's own, Home, where it is answered in place above the composer. Answered since it was
+    // announced, with nothing else waiting: Home, where new work starts.
+    const target = attentionTarget(hostClient.getSnapshot(), askWanted.requestId);
+    switch (target?.kind) {
+      case "task":
+        openConversation(conversationPath(target.threadId), { focusRequest: target.requestId });
+        return;
+      case "agent":
+        openConversation(agentViewPath(target.connectionId), {
+          focusRequest: target.requestId,
+        });
+        return;
+      case "home":
+        openConversation("/", { focusRequest: target.requestId });
+        return;
+      case undefined:
+        openConversation("/");
+    }
+  }, [askWanted, attentionRead, deploymentId, hostClient, openConversation]);
 
   // Away from the window, the app's icon counts the questions waiting on this
   // person, as the collapsed sidebar does. Leaving this Deployment clears it.

@@ -245,8 +245,8 @@ export class CommandRequestService {
     readonly face: number | undefined;
     readonly proposer: CommandProposer;
     readonly proposerCallerKey?: string | undefined;
+    /** Where the proposal comes from: work in a task, or a connected agent's own (in no task). */
     readonly origin: CommandRequestOrigin;
-    readonly originatingThreadId: ThreadId;
     /** The agent's own key for this call: the same call is the same Request. */
     readonly callKey: string;
     readonly reason?: string | undefined;
@@ -348,8 +348,7 @@ export class CommandRequestService {
       editor: commandEditor(command.type),
     };
     const subject = proposalSubject({
-      originatingAgentSessionId:
-        "agentSessionId" in input.origin ? input.origin.agentSessionId : null,
+      originatingConnectionId: "connectionId" in input.origin ? input.origin.connectionId : null,
       originatingRunId: "runId" in input.origin ? input.origin.runId : null,
       originatingOccurrenceId: "occurrenceId" in input.origin ? input.origin.occurrenceId : null,
       originatingWatchActivationId:
@@ -360,7 +359,6 @@ export class CommandRequestService {
       ownerUserId: input.ownerUserId,
       callId,
       origin: input.origin,
-      originatingThreadId: input.originatingThreadId,
       part,
       presentation: commandPresentation(part, words.sentence, words.asker),
       // A connection's grant is read once more as the Request is written: narrowed since the door
@@ -575,7 +573,7 @@ export class CommandRequestService {
       const connectionId = stored.command.proposer.connectionId;
       const standing = standingSubject({ ...stored, connectionId });
       const subject =
-        standing?.kind === "connection"
+        standing?.kind === "connection" && stored.originatingThreadId
           ? { ...standing, threadId: stored.originatingThreadId }
           : standing;
       // The proposer once more, where the store makes the change in a transaction it shares (a
@@ -911,8 +909,8 @@ export class CommandRequestService {
         : [];
       const subject = input.proposerCallerKey
         ? commandSubject(input.proposerCallerKey)
-        : input.origin && "agentSessionId" in input.origin && input.origin.agentSessionId
-          ? ({ kind: "binding", bindingId: `session:${input.origin.agentSessionId}` } as const)
+        : input.origin && "connectionId" in input.origin
+          ? ({ kind: "connection", agentConnectionId: input.origin.connectionId } as const)
           : input.origin && "runId" in input.origin && input.origin.runId
             ? ({ kind: "binding", bindingId: `run:${input.origin.runId}` } as const)
             : input.proposer.connectionId

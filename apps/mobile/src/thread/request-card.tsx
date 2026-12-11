@@ -1,6 +1,11 @@
 import type { HostClient, HostSnapshot, SurfaceModel } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
-import { requestAgentProposedLabel, requestTitleText, type Request } from "@opensteer/core";
+import {
+  requestAgentProposedLabel,
+  requestOrigin,
+  requestTitleText,
+  type Request,
+} from "@opensteer/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccessibilityInfo,
@@ -44,6 +49,7 @@ import {
 import { signInAvailability, signInSummaryLine } from "./request-sign-in-status.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse } from "./use-request-response.js";
+import { askRoute } from "../screens/open-ask.js";
 
 /**
  * A card that has just arrived ignores taps for this long. It appears directly
@@ -194,10 +200,11 @@ function AnswerCard(props: RequestCardProps): ReactNode {
     options: { readonly full?: boolean; readonly reason?: boolean } = {},
   ): void => {
     if (!navigationRef.isReady()) return;
+    const origin = requestOrigin(request);
     navigationRef.navigate("RequestSheet", {
       deploymentId,
       requestId: request.id,
-      threadId: request.originatingThreadId,
+      ...(origin.kind === "task" ? { threadId: origin.threadId } : {}),
       ...options,
     });
   };
@@ -473,9 +480,9 @@ function CardAnswers(props: {
 }
 
 /**
- * Everything else waiting, in a menu rather than a sentence. Each goes to the
- * Thread that asked with the Request named, which is what a notification does;
- * the composer there puts that Request on its card.
+ * Everything else waiting, in a menu rather than a sentence. Each goes to where
+ * it is answered with the Request named, which is what a notification does: a
+ * task's composer puts that Request on its card, an agent's view at its foot.
  */
 export function WaitingMenu(props: {
   readonly deploymentId: string;
@@ -488,13 +495,13 @@ export function WaitingMenu(props: {
   const options: NativeMenuOption[] = others.map(({ request }) => ({
     id: request.id,
     label: requestTitle(request),
+    // A task's ask in its task, a connected agent's in its view, the Home's own in its sheet.
     onPress: () => {
       if (!navigationRef.isReady()) return;
-      navigationRef.navigate("Thread", {
-        deploymentId: props.deploymentId,
-        requestId: request.id,
-        threadId: request.originatingThreadId,
-      });
+      const route = askRoute(props.deploymentId, request);
+      if (route.name === "Thread") navigationRef.navigate("Thread", route.params);
+      else if (route.name === "AgentView") navigationRef.navigate("AgentView", route.params);
+      else navigationRef.navigate("RequestSheet", route.params);
     },
   }));
   const count = others.length + 1;

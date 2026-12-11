@@ -5,11 +5,15 @@ import {
   type PresenceCheck,
   type PresenceWidensCheck,
 } from "../../commands/presence.js";
-import { agentOperationCursor, listAgentOperations } from "@opensteer/database";
+import {
+  agentOperationCursor,
+  latestAgentOperations,
+  listAgentOperations,
+} from "@opensteer/database";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { ConnectionCaller } from "../agent-caller.js";
-import type { AuthSessionId, UserId } from "@opensteer/core";
-import { OpensteerError } from "@opensteer/core";
+import type { AgentConnectionId, AuthSessionId, UserId } from "@opensteer/core";
+import { AgentConnectionIdSchema, OpensteerError } from "@opensteer/core";
 import {
   AgentConnectionConsentSchema,
   rpcSuccess,
@@ -446,14 +450,17 @@ export function createConnectionRpcHandlers(
   | "connections.authorizations.list"
   | "connections.attempts.list"
   | "connections.activity"
-  | "threads.activity"
 > {
-  // One page of operations, with the door's commands of the same span beside them.
-  const page = async (userId: UserId, of: CommandActivityOf, before: string | undefined) => {
+  // One page of an agent's operations, with the door's commands of the same span beside them.
+  const page = async (
+    userId: UserId,
+    connectionId: AgentConnectionId,
+    before: string | undefined,
+  ) => {
     const cursor = optionalBefore(before);
     const operations = await listAgentOperations(oauth.store.database, {
       userId,
-      ...of,
+      connectionId,
       limit: 50,
       ...cursor,
     });
@@ -462,10 +469,10 @@ export function createConnectionRpcHandlers(
     const oldest = operations.nextBefore ? operations.operations.at(-1)?.createdAt : undefined;
     const commands = await commandActivityOf({
       userId,
-      ...of,
+      connectionId,
       ...cursor,
       ...(oldest ? { since: new Date(oldest) } : {}),
-    } as { readonly userId: UserId } & CommandActivityOf & CommandActivitySpan);
+    });
     return { ...operations, commands: [...commands] };
   };
   return {
@@ -473,18 +480,21 @@ export function createConnectionRpcHandlers(
       rpcSuccess(
         await page(
           requireOwner(context).user.id,
-          { connectionId: input.connectionId },
+          AgentConnectionIdSchema.parse(input.connectionId),
           input.before,
         ),
       ),
-    "threads.activity": async (input, context) =>
-      rpcSuccess(
-        await page(requireOwner(context).user.id, { threadId: input.threadId }, input.before),
-      ),
     "connections.list": async (input, context) => {
-      const connections = (
-        await oauth.store.list(requireOwner(context).user.id, { includeRevoked: true })
-      ).map(withConnectionIdentity);
+      const userId = requireOwner(context).user.id;
+      const listed = await oauth.store.list(userId, { includeRevoked: true });
+      const latest = await latestAgentOperations(oauth.store.database, {
+        userId,
+        connectionIds: listed.map(({ id }) => id),
+      });
+      const connections = listed.map((connection) => ({
+        ...withConnectionIdentity(connection),
+        latestOperation: latest.get(connection.id) ?? null,
+      }));
       return rpcSuccess(
         input.includeRevoked
           ? { connections, endedConnections: [] }

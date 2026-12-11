@@ -2,11 +2,11 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import {
-  mockAgentWorkThreads,
+  mockAgentWorkAgents,
   mockConnectedAgents,
   mockIphoneScreenDeviceId,
+  type MockAgentWorkLiveScene,
 } from "@opensteer/client/mock";
-import { threadAgentPage } from "@opensteer/client/host";
 import {
   click,
   client,
@@ -15,28 +15,29 @@ import {
   mount,
   settle,
 } from "./workspace.interaction.test-support.js";
+import { agentHoldsNotes, computerPlace, tabPlace } from "./agent-watch.test-support.js";
 
 /*
- * Watch on a task whose agent is working in a browser tab: the person's click lands on that tab's
- * live picture, beside the task. Only their click: nothing else moves their tab.
+ * Watch on a connected agent working in a browser tab: the person's click lands on the place the
+ * Home says the agent works in (`agentLive.place`), beside the agent's view. Only their click:
+ * nothing else moves their tab. In the live scenes ChatGPT is the agent shopping in a tab.
  */
+const chatgpt = mockAgentWorkAgents.quiet;
+const agentView = `/agents/${encodeURIComponent(chatgpt)}`;
 const button = (label: string, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find(
     (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
   );
+/** The tab the address shows now, if any. */
+const shownTab = () => new URLSearchParams(history.at(-1)?.search).get("tab");
+const waitLine = () => document.querySelector('[aria-label="Watch"] .place-state')?.textContent;
 
 async function watch(
-  scene: "one" | "three" | "cloud-tab" | "two-tabs" | "late-tab" | "cold-tab",
-  name?: string,
+  scene: MockAgentWorkLiveScene,
   prepare?: (source: typeof client) => void,
   beforeClick?: () => void,
 ) {
-  // Watch from the agent's own page in Settings, where its sessions offer Watch and Stop.
-  const label = name?.slice("Watch ".length) ?? "ChatGPT";
-  const connection = mockConnectedAgents("seeded").connections.find(
-    (entry) => entry.label === label,
-  )!;
-  await mount(`/settings/external-agents/${encodeURIComponent(connection.id)}`, {
+  await mount(agentView, {
     mock: mockConnectedAgents("seeded"),
     hostClient: (source) => {
       source.mockAgentWork({ livePanel: scene });
@@ -44,8 +45,10 @@ async function watch(
       return source;
     },
   });
-  await vi.waitFor(() => expect(button(`Watch ${label}`)).toBeDefined());
-  const watching = button(`Watch ${label}`)!;
+  // Watch stands in the agent's dock only while it works somewhere.
+  const dock = () => element(".agent-view .composer-dock");
+  await vi.waitFor(() => expect(button("Watch ChatGPT", dock())).toBeDefined());
+  const watching = button("Watch ChatGPT", dock())!;
   beforeClick?.();
   await act(async () => watching.click());
 }
@@ -54,228 +57,163 @@ it.each([
   ["a browser on a Mac", "one"],
   ["the Cloud Computer's own pooled browser", "cloud-tab"],
 ] as const)(
-  "lands Watch on the live picture of the browser tab the task's agent is working in, in %s",
+  "lands Watch on the live picture of the browser tab the agent works in, in %s",
   async (_, scene) => {
     await watch(scene);
-    const page = threadAgentPage(client.getSnapshot(), mockAgentWorkThreads.shopping);
-    expect(page).not.toBeNull();
-    expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-    expect(new URLSearchParams(history.at(-1)?.search).get("tab")).toBe(page!.tabId);
+    expect(history.at(-1)?.path).toBe(agentView);
+    expect(shownTab()).toBe("mock-tab-1-0");
     await vi.waitFor(() =>
       expect(document.querySelector(".place--page, .place--launcher")).not.toBeNull(),
     );
     expect(document.querySelector(".place--launcher")).toBeNull();
-    // The task's trace stays beside the picture.
-    await vi.waitFor(() =>
-      expect(document.querySelector(".session-trace")?.textContent).toContain(
-        "Running a script on Shopping",
-      ),
-    );
+    // The agent's view, with its dock, stays beside the picture.
+    expect(document.querySelector(".agent-view .agent-dock")).not.toBeNull();
   },
 );
 
-it("opens a task whose agent holds no browser tab as before: the task, its tab list unchanged", async () => {
-  await watch("three", "Watch ChatGPT");
-  expect(threadAgentPage(client.getSnapshot(), mockAgentWorkThreads.shopping)).toBeNull();
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-  expect(new URLSearchParams(history.at(-1)?.search).has("tab")).toBe(false);
+it("lands Watch on the agent's page between its calls, while its work there stays open", async () => {
+  await watch("one", (source) => source.mockAgentLive(chatgpt, { acting: false, operations: [] }));
+  expect(element(".agent-view .agent-dock").textContent).toMatch(/ChatGPT.? is idle/u);
+  expect(history.at(-1)?.path).toBe(agentView);
+  expect(shownTab()).toBe("mock-tab-1-0");
 });
 
-for (const acting of [false, true])
-  it(`lands Watch on ${acting ? "the Mac app the agent is acting in now" : "the page"} when the task's agent holds both a browser page and a Mac app${acting ? "" : " it is not acting in"}`, async () => {
-    // The order: a Mac app it is acting in right now (the only "used last" the Home says), then
-    // its page, then a Mac app it holds, then the task alone.
-    await watch("one", undefined, (source) =>
-      source.mockComputerUseSessionTask(mockAgentWorkThreads.shopping, {
-        actingAppKeys: acting ? ["com.apple.notes"] : [],
-      }),
-    );
-    const page = threadAgentPage(client.getSnapshot(), mockAgentWorkThreads.shopping)!;
-    expect(page).not.toBeNull();
-    expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-    const search = new URLSearchParams(history.at(-1)?.search);
-    if (acting) {
-      expect(search.get("panel")).toBe("browser");
-      expect(search.has("tab")).toBe(false);
+it("offers no Watch while the agent works nowhere the Home has named", async () => {
+  await mount(agentView, {
+    mock: mockConnectedAgents("seeded"),
+    hostClient: (source) => {
+      source.mockAgentWork({ livePanel: "one" });
+      source.mockAgentLive(chatgpt, { acting: true, place: null });
+      return source;
+    },
+  });
+  await vi.waitFor(() =>
+    expect(document.querySelector(".agent-view .agent-dock__stop")).not.toBeNull(),
+  );
+  expect(document.querySelector(".agent-view .agent-dock__watch")).toBeNull();
+  expect(shownTab()).toBeNull();
+});
+
+for (const place of ["tab", "computer"] as const)
+  it(`lands Watch on ${place === "computer" ? "the Mac app the Home says it works in" : "the page the Home says it works in"} when the agent holds both a page and a Mac app`, async () => {
+    // The Home's place decides: a Mac it works on shows the app it holds there, whether or not
+    // the Mac has said yet which app it is acting in; a tab is that page.
+    await watch("one", (source) => {
+      source.mockComputerUseSession({ actingAppKeys: [] });
+      const { machine } = agentHoldsNotes(source, chatgpt);
+      if (place === "computer")
+        source.mockAgentLive(chatgpt, {
+          acting: true,
+          place: computerPlace(machine.id, machine.name, {
+            bundleId: "com.apple.Notes",
+            displayName: "Notes",
+          }),
+        });
+    });
+    expect(history.at(-1)?.path).toBe(agentView);
+    if (place === "computer") {
+      expect(shownTab()).toBeNull();
       await vi.waitFor(() => expect(document.querySelector(".place--watch")).not.toBeNull());
       expect(document.querySelector(".place--watch")?.textContent).toContain("is using Notes");
     } else {
-      expect(search.get("tab")).toBe(page.tabId);
+      expect(shownTab()).toBe("mock-tab-1-0");
       await vi.waitFor(() => expect(document.querySelector(".place")).not.toBeNull());
       expect(document.querySelector(".place--watch")).toBeNull();
     }
   });
 
-/** The tab the address shows now, if any. */
-const shownTab = () => new URLSearchParams(history.at(-1)?.search).get("tab");
-
-it("uses the Home's device place before any Mac acting flag arrives", async () => {
-  const thread = mockAgentWorkThreads.shopping;
-  await watch("two-tabs", undefined, (source) => {
-    source.mockComputerUseSessionTask(thread, { actingAppKeys: [] });
-    const mac = source
-      .getSnapshot()
-      .machines.find(({ computerUse }) =>
-        computerUse?.sessions.some(({ threadId }) => threadId === thread),
-      )!;
-    source.mockAgentWorksIn(thread, "mock-tab-0-1");
-    source.mockAgentWorksIn(thread, null, mac.id);
-  });
-  expect(shownTab()).toBeNull();
-  expect(document.querySelector(".place--watch")?.textContent).toContain("Notes");
-});
-
-it("lands Watch on the tab the task's work took up last, of the two it holds", async () => {
-  // Tester run 15, trials 2, 4, 6 and 7: an earlier tab, and the one its call works in now.
+it("lands Watch on the tab the Home says the agent works in, of the two it holds", async () => {
   await watch("two-tabs");
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
+  expect(history.at(-1)?.path).toBe(agentView);
   expect(shownTab()).toBe("mock-tab-1-0");
 });
 
-it("lands Watch on the task's tab when the row naming it reaches this client after the click", async () => {
-  // Run 15, trial 5: the click came before the row; Watch read once and stayed on the launcher.
-  await watch("late-tab");
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-  expect(shownTab()).toBeNull();
-  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-1-0"), { timeout: 4_000 });
+it("lands Watch on the tab the Home names, even one the agent holds no record of", async () => {
+  await watch("two-tabs", (source) =>
+    source.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-0-1") }),
+  );
+  expect(history.at(-1)?.path).toBe(agentView);
+  expect(shownTab()).toBe("mock-tab-0-1");
 });
 
-it("keeps a cold Watch waiting longer than five seconds and opens the page when it arrives", async () => {
+it("follows the agent from one tab to the next while the person chooses nothing else, and never after they do", async () => {
+  await watch("two-tabs");
+  expect(shownTab()).toBe("mock-tab-1-0");
+  await act(async () => client.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-2-0") }));
+  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-2-0"));
+  // The person chooses a tab themselves: from now on the agent's work moves nothing.
+  await click(element('.side-tab[data-place-key="mock-tab-0-1"] .side-tab__main'));
+  const chosen = shownTab();
+  expect(chosen).not.toBe("mock-tab-2-0");
+  await act(async () => client.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-1-0") }));
+  await settle();
+  expect(shownTab()).toBe(chosen);
+});
+
+it("falls back as with no tab named when the Home names one this client does not have, and never opens an empty pane", async () => {
+  // A tab whose row is gone: Watch lands on the page the agent holds, its work's latest.
+  await watch("two-tabs", (source) =>
+    source.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-gone") }),
+  );
+  expect(history.at(-1)?.path).toBe(agentView);
+  expect(shownTab()).toBe("mock-tab-1-0");
+  await vi.waitFor(() => expect(document.querySelector(".place")).not.toBeNull());
+});
+
+it("keeps a cold Watch waiting longer than five seconds and opens the page when the Home names it", async () => {
   try {
-    await watch("cold-tab", undefined, undefined, () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    });
+    // It works in a tab this client does not have, and holds no page: nothing to land on yet.
+    await watch(
+      "cold-tab",
+      (source) => source.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-gone") }),
+      () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      },
+    );
     expect(shownTab()).toBeNull();
-    expect
-      .soft(document.querySelector(".place-state")?.textContent)
-      .toContain("Waiting for the agent’s page");
-    const thread = mockAgentWorkThreads.shopping;
+    expect.soft(waitLine()).toContain("Waiting for the agent’s page");
     await act(async () => vi.advanceTimersByTimeAsync(6_000));
-    await act(async () => client.mockAgentWorksIn(thread, "mock-tab-0-1"));
+    await act(async () => client.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-0-1") }));
     expect(shownTab()).toBe("mock-tab-0-1");
   } finally {
     vi.useRealTimers();
   }
 });
 
-it("says when cold work ends without a page", async () => {
-  await watch("cold-tab");
-  const threadId = mockAgentWorkThreads.shopping;
-  const sessionId = client.getSnapshot().threads.find(({ id }) => id === threadId)!.externalWork!
-    .sessionId;
-  expect(document.querySelector('[aria-label="Watch"]')?.textContent).toContain(
-    "Waiting for the agent’s page",
+it("says when the agent's work ends before it reached a page", async () => {
+  await watch("cold-tab", (source) =>
+    source.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-gone") }),
   );
-  await act(async () => {
-    client.stopAgentSession(threadId, sessionId);
-  });
-  expect(document.querySelector('[aria-label="Watch"]')?.textContent).toContain(
-    "The agent’s work ended before anything was available to watch.",
-  );
+  expect(waitLine()).toContain("Waiting for the agent’s page");
+  await act(async () => client.mockAgentLive(chatgpt, null));
+  expect(waitLine()).toContain("The agent’s work ended before anything was available to watch.");
   expect(shownTab()).toBeNull();
 });
 
-it("follows a late phone screen from a computer operation", async () => {
-  const threadId = mockAgentWorkThreads.shopping;
-  await watch("cold-tab", undefined, (source) => {
-    const activity = source.rpc["threads.activity"];
-    Object.defineProperty(source.rpc, "threads.activity", {
-      configurable: true,
-      value: async (...args: Parameters<typeof activity>) => {
-        const result = await activity(...args);
-        if (!result.ok) return result;
-        return {
-          ...result,
-          data: {
-            ...result.data,
-            operations: result.data.operations.map((op) =>
-              op.tool === "browser_use" ? { ...op, tool: "computer_use" } : op,
-            ),
-          },
-        };
-      },
-    });
-  });
-  await settle();
-  expect(document.querySelector('[aria-label="Watch"]')?.textContent).toContain(
-    "Waiting for the agent’s page",
+it("says so when the person stops the agent while Watch waits", async () => {
+  await watch("cold-tab", (source) =>
+    source.mockAgentLive(chatgpt, { place: tabPlace("mock-tab-gone") }),
   );
   await act(async () => {
-    client.mockAgentWorksIn(threadId, null, mockIphoneScreenDeviceId);
+    await client.agentStop(chatgpt);
   });
+  await vi.waitFor(() =>
+    expect(waitLine()).toContain("The agent’s work ended before anything was available to watch."),
+  );
+});
+
+it("follows the agent to a phone's screen once its tab reaches this client", async () => {
+  await watch("cold-tab", (source) =>
+    source.mockAgentLive(chatgpt, {
+      place: computerPlace(mockIphoneScreenDeviceId, "iPhone"),
+    }),
+  );
+  await settle();
+  expect(waitLine()).toContain("Waiting for the agent’s page");
   expect(shownTab()).toBeNull();
   let tabId: string | undefined;
   await act(async () => {
     tabId = (await client.openTab({ kind: "phone", computerId: mockIphoneScreenDeviceId })).tabId;
   });
   expect(shownTab()).toBe(tabId);
-});
-
-it("follows the task's work to its next tab while the person chooses nothing else, and never after they do", async () => {
-  await watch("two-tabs");
-  expect(shownTab()).toBe("mock-tab-1-0");
-  await act(async () => client.mockAgentTakesTab("mock-tab-2-0", mockAgentWorkThreads.shopping));
-  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-2-0"));
-  // The person chooses a tab themselves: from now on the agent's work moves nothing.
-  await click(element('.side-tab[data-place-key="mock-tab-0-1"] .side-tab__main'));
-  const chosen = shownTab();
-  expect(chosen).not.toBe("mock-tab-2-0");
-  await act(async () => client.mockAgentTakesTab("mock-tab-1-0", mockAgentWorkThreads.shopping));
-  await settle();
-  expect(shownTab()).toBe(chosen);
-});
-
-/*
- * Watch reads one field: the tab the Home says the task's connected agent is working in now
- * (`workingIn`). Its holder records and their times are only the fallback when it names none.
- */
-it("lands Watch on the tab the Home says the agent works in, even one the task holds no record of", async () => {
-  // Run 16: a script kept its page handle and the task held no record of the tab it worked in.
-  await watch("two-tabs", undefined, (source) =>
-    source.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-0-1"),
-  );
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-  expect(shownTab()).toBe("mock-tab-0-1");
-});
-
-it("lands Watch where the agent works when the Home says so after the click", async () => {
-  await watch("late-tab");
-  expect(shownTab()).toBeNull();
-  await act(async () => client.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-0-1"));
-  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-0-1"), { timeout: 4_000 });
-});
-
-it("follows workingIn from one tab to the next while the person chooses nothing else, and never after they do", async () => {
-  await watch("two-tabs", undefined, (source) =>
-    source.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-2-0"),
-  );
-  expect(shownTab()).toBe("mock-tab-2-0");
-  // A later call works on an earlier tab: the field moves, and so does the pane.
-  await act(async () => client.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-1-0"));
-  await vi.waitFor(() => expect(shownTab()).toBe("mock-tab-1-0"));
-  await click(element('.side-tab[data-place-key="mock-tab-0-1"] .side-tab__main'));
-  const chosen = shownTab();
-  expect(chosen).not.toBe("mock-tab-1-0");
-  await act(async () => client.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-2-0"));
-  await settle();
-  expect(shownTab()).toBe(chosen);
-});
-
-it("falls back to the page the task holds once the Home says the session's work has ended", async () => {
-  await watch("two-tabs", undefined, (source) => {
-    source.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-0-1");
-    source.mockAgentWorksIn(mockAgentWorkThreads.shopping, null);
-  });
-  expect(shownTab()).toBe("mock-tab-1-0");
-});
-
-it("falls back as with no record when the Home names a tab this client does not have, and never opens an empty pane", async () => {
-  // A tab whose row is gone: Watch lands where it would with no
-  // record, and moves to the named tab if its row arrives.
-  await watch("two-tabs", undefined, (source) =>
-    source.mockAgentWorksIn(mockAgentWorkThreads.shopping, "mock-tab-gone"),
-  );
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-  expect(shownTab()).toBe("mock-tab-1-0");
-  await vi.waitFor(() => expect(document.querySelector(".place")).not.toBeNull());
 });

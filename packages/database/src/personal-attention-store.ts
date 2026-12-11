@@ -215,7 +215,7 @@ export async function refreshRequestAttention(
   const pending = source.status === "pending";
   const delta = Number(pending) - Number(previous !== null);
   if (delta) {
-    mutation.touchThread(source.originatingThreadId);
+    if (source.originatingThreadId) mutation.touchThread(source.originatingThreadId);
     mutation.count("pendingRequestCount", delta);
     mutation.count("needsYouCount", delta);
   }

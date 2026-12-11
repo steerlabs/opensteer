@@ -1,4 +1,4 @@
-import type { Tab, TabId, TabKind } from "@opensteer/core";
+import { tabWorkOwner, type Tab, type TabId, type TabKind } from "@opensteer/core";
 import type { PlaceOccupant } from "@opensteer/protocol";
 import {
   browserIdentity,
@@ -147,7 +147,7 @@ export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): Pl
     icon: iconOf(tab),
     device: { machineId: tab.computer.computerId, name: tab.computer.name },
     occupants: tab.usedBy.map((holder) => ({
-      threadId: holder.taskId,
+      owner: tabWorkOwner(holder),
       holding: true,
       acting: false,
       lastActiveAt: tab.updatedAt,

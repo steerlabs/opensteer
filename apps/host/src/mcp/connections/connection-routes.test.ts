@@ -24,14 +24,16 @@ describe("public MCP discovery boundaries", () => {
       verificationKey: keys.publicKey,
       refreshKey: Buffer.alloc(32),
     });
+    const connectionId = createId("agentConnection");
     const connection = {
-      connectionId: "mcn_test",
+      connectionId,
       userId: createId("user"),
       accessMode: "approval-required" as const,
       grant: { scope: "everything" } as const,
       grantRevision: 1,
       consentVersion: 1,
       expiresAt: Date.now() + 60_000,
+      stopped: false,
     };
     const authenticate = vi
       .spyOn(oauth.authenticator, "authenticate")
@@ -63,10 +65,10 @@ describe("public MCP discovery boundaries", () => {
       expect(response.json()).toEqual({
         ...connection,
         kind: "connection",
-        key: "connection:mcn_test",
+        key: `connection:${connectionId}`,
         // Its row, with the consent it gave, as every authenticated connection carries (B5).
         agentConnection: {
-          agentConnectionId: "mcn_test",
+          agentConnectionId: connectionId,
           grant: { scope: "everything" },
           grantRevision: 1,
           consentVersion: 1,
@@ -202,13 +204,14 @@ describe("public MCP discovery boundaries", () => {
       refreshKey: Buffer.alloc(32),
     });
     const connection = {
-      connectionId: "mcn_mcp_test",
+      connectionId: createId("agentConnection"),
       userId: createId("user"),
       accessMode: "approval-required" as const,
       grant: { scope: "everything" } as const,
       grantRevision: 1,
       consentVersion: 2,
       expiresAt: Date.now() + 60_000,
+      stopped: false,
     };
     const authenticate = vi
       .spyOn(oauth.authenticator, "authenticate")

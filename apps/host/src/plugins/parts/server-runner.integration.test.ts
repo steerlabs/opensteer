@@ -6,12 +6,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import type { AgentGrant } from "@opensteer/core";
-import {
-  beginAgentSession,
-  createDatabase,
-  PluginStore,
-  pluginListLimit,
-} from "@opensteer/database";
+import { createDatabase, PluginStore, pluginListLimit } from "@opensteer/database";
 import { ScopedHostMessageSchema } from "@opensteer/protocol/personal-sync";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
 import { sql } from "kysely";
@@ -169,10 +164,8 @@ it("moves a start server to a free port when another socket holds its own, on St
 async function publishLaunchAs(
   agent: Awaited<ReturnType<typeof connectAgent>>,
   targetDeviceId: string,
-  taskId?: string,
 ) {
   const published = await agent.call("opensteer_command", {
-    ...(taskId ? { taskId } : {}),
     command: {
       type: "plugins.publish",
       name: "Agent launch server",
@@ -293,18 +286,14 @@ it("reconciles under the starter's connection row, so a Disconnect holding it la
   expect(await attempts()).toEqual([{ id: first!.id }]);
 }, 120_000);
 
-it.for(["online", "offline", "offline with only the task transaction"] as const)(
-  "stops a task's Full-access server on narrowing with the Runner %s",
+it.for(["online", "offline"] as const)(
+  "stops an agent's Full-access server when the person narrows its connection, with the Runner %s",
   { timeout: 120_000 },
   async (runnerState, test) => {
     const { host, work, device, db } = await runnerHome(test);
     const agent = await connectAgent(host, { scope: "everything" });
     test.onTestFinished(() => agent.close());
-    const { session } = await beginAgentSession(db, {
-      userId: host.ownerId,
-      agentConnectionId: agent.id,
-    });
-    const pluginId = await publishLaunchAs(agent, device.id, session.threadId);
+    const pluginId = await publishLaunchAs(agent, device.id);
     const attempts = () =>
       db
         .selectFrom("pluginServerAttempts")
@@ -312,9 +301,10 @@ it.for(["online", "offline", "offline with only the task transaction"] as const)
         .where("resourceId", "=", pluginId)
         .execute();
     const [start] = await attempts();
+    // The agent started it in its own work: no task holds it.
     expect(start).toMatchObject({
       connectionId: agent.id,
-      threadId: session.threadId,
+      threadId: null,
       admittedAccessMode: "full-access",
       terminalEvidenceAt: null,
     });
@@ -337,23 +327,15 @@ it.for(["online", "offline", "offline with only the task transaction"] as const)
       );
       await setRunnerApps(host, device.id, true);
     }
-    if (runnerState === "offline with only the task transaction") {
-      // A Host crash after commit skips the command handler's transport cleanup.
-      await host.store.updateThreadAccessMode({
-        threadId: session.threadId,
-        requestedBy: host.ownerId,
+    expect(
+      await host.api["commands.dispatch"]({
+        type: "connection.update",
+        connectionId: agent.id,
+        expectedRevision: 1,
         accessMode: "approval-required",
-      });
-    } else {
-      expect(
-        await host.api["commands.dispatch"]({
-          type: "thread.access.update",
-          threadId: session.threadId,
-          accessMode: "approval-required",
-          idempotencyKey: randomUUID(),
-        }),
-      ).toMatchObject({ ok: true });
-    }
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ ok: true });
     const stopped = async () =>
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
@@ -363,13 +345,11 @@ it.for(["online", "offline", "offline with only the task transaction"] as const)
       await stopped();
       expect(await attempts()).toEqual([{ ...start, terminalEvidenceAt: expect.any(Date) }]);
       await offline();
-    } else if (runnerState === "offline") {
+    } else {
       expect(await host.api["plugins.get"]({ pluginId })).toMatchObject({
         ok: true,
         data: { server: { state: "offline", desiredState: "running", lastError: null } },
       });
-    } else {
-      expect(await attempts()).toEqual([start]);
     }
     const reconciled = observeReconcile(host, device.runnerId);
     await startRunner(test, host, join(work, "first"), "Plugin parts Runner");
@@ -625,20 +605,10 @@ it("does not restart, without asking, a Full-access server whose connection was 
 
 it("restarts a server the person approved for an agent below Full access after the Runner reconnects", async (test) => {
   const { host, work, device, db } = await runnerHome(test);
-  // The task, rather than the connection, puts the publish below Full access.
-  const agent = await connectAgent(host, { scope: "everything" });
+  // The connection puts the publish below Full access.
+  const agent = await connectAgent(host, { scope: "everything" }, "approval-required");
   test.onTestFinished(() => agent.close());
-  const { session } = await beginAgentSession(db, {
-    userId: host.ownerId,
-    agentConnectionId: agent.id,
-  });
-  await host.store.updateThreadAccessMode({
-    threadId: session.threadId,
-    requestedBy: host.ownerId,
-    accessMode: "approval-required",
-  });
   const asked = await agent.call("opensteer_command", {
-    taskId: session.threadId,
     command: {
       type: "plugins.publish",
       name: "Approved launch server",
@@ -682,25 +652,8 @@ it("restarts a server the person approved for an agent below Full access after t
       .where("resourceId", "=", pluginId)
       .where("terminalEvidenceAt", "is", null)
       .execute(),
-  ).toEqual([
-    { connectionId: agent.id, threadId: session.threadId, admittedAccessMode: "approval-required" },
-  ]);
+  ).toEqual([{ connectionId: agent.id, threadId: null, admittedAccessMode: "approval-required" }]);
 
-  // A later task narrowing to the original approved mode leaves that server in place.
-  await host.store.updateThreadAccessMode({
-    threadId: session.threadId,
-    requestedBy: host.ownerId,
-    accessMode: "full-access",
-  });
-  expect(
-    await host.api["commands.dispatch"]({
-      type: "thread.access.update",
-      threadId: session.threadId,
-      accessMode: "approval-required",
-      idempotencyKey: randomUUID(),
-    }),
-  ).toMatchObject({ ok: true });
-  expect(await ping()).toMatchObject({ ok: true });
   await device.close();
   await vi.waitFor(() =>
     expect(host.runtime.computerApps.mcpServerFence(device.runnerId)).toBeUndefined(),
@@ -721,11 +674,7 @@ it("restarts a server the person approved for an agent below Full access after t
           .where("terminalEvidenceAt", "is", null)
           .execute(),
       ).toEqual([
-        {
-          connectionId: agent.id,
-          threadId: session.threadId,
-          admittedAccessMode: "approval-required",
-        },
+        { connectionId: agent.id, threadId: null, admittedAccessMode: "approval-required" },
       ]);
     },
     { timeout: 30_000, interval: 500 },

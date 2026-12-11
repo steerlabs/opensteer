@@ -2,11 +2,18 @@ import {
   agentGrantAllows,
   BrowserProfileIdSchema,
   refused,
+  sameOwner,
   TabIdSchema,
   type TabId,
 } from "@opensteer/core";
-import { executionAccess, selectedGrantOf, type OpensteerStore } from "@opensteer/database";
-import type { PooledBrowserSend } from "../agent-sessions/agent-session-service.js";
+import {
+  executionAccess,
+  executionOwner,
+  isAgentWorkBinding,
+  selectedGrantOf,
+  type OpensteerStore,
+} from "@opensteer/database";
+import type { PooledBrowserSend } from "../agent-work/agent-work-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { CdpAuthority } from "../browser/standard-cdp-tickets.js";
 import type { BrowserBindingTabActor } from "../tabs/ports.js";
@@ -52,14 +59,15 @@ function tabAccess(
       subject: { kind: "binding", bindingId: authority.agentBindingId },
     });
     signal.throwIfAborted();
-    if (!execution.threadId || executionAccess(execution) !== "read-write")
+    const owner = executionOwner(execution);
+    if (!owner || executionAccess(execution) !== "read-write")
       throw refused("forbidden", "Browser scripts require read-write access for this task.");
     return {
       execution,
       actor: {
         kind: "browser-binding",
         authority,
-        threadId: execution.threadId,
+        owner,
         signal,
         ...(browserSend ? { browserSend } : {}),
       } satisfies BrowserBindingTabActor,
@@ -67,7 +75,7 @@ function tabAccess(
   };
   const bind = async (actor: BrowserBindingTabActor, tabId: string) => ({
     binding: await tabs.bindBrowserScript(actor, TabIdSchema.parse(tabId)),
-    threadId: actor.threadId,
+    owner: actor.owner,
   });
   return {
     async *pages(call) {
@@ -79,7 +87,7 @@ function tabAccess(
           row.pageBinding &&
           browser
             .tabOccupants(authority.ownerId, row.pageBinding.sessionId, row.id)
-            .some(({ threadId, holding }) => holding && threadId !== actor.threadId)
+            .some(({ owner, holding }) => holding && !sameOwner(owner, actor.owner))
         )
           continue;
         yield {
@@ -97,7 +105,7 @@ function tabAccess(
         binding: await tabs.bindBrowserScript(actor, TabIdSchema.parse(tabId), {
           savedProfileOnly: execution.agentConnection !== null,
         }),
-        threadId: actor.threadId,
+        owner: actor.owner,
       };
     },
     async open(input, key, signal, browserSend) {
@@ -261,8 +269,8 @@ export class BrowserScriptService {
         }),
       );
       binding.contexts.add(key);
-      // Only a connected agent's session says where it works; a Run's binding is never kept.
-      if (agentBindingId.startsWith("session:")) this.#bindingOf.set(key, agentBindingId);
+      // Only a connected agent's work says where it works; a Run's binding is never kept.
+      if (isAgentWorkBinding(agentBindingId)) this.#bindingOf.set(key, agentBindingId);
     }
     // No handle survives a grant change, and nothing is kept to decide later: a context that
     // last ran under another revision of its connection's grant is disposed before this call, as

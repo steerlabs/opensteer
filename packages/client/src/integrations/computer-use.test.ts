@@ -1,5 +1,6 @@
 import { DeviceIdSchema } from "@opensteer/core";
-import { RunIdSchema } from "@opensteer/core";
+import { RunIdSchema, ThreadIdSchema } from "@opensteer/core";
+import { mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { groupTranscriptEntries } from "../host/agent-activity-model.js";
 import type { ToolEntry, TranscriptEntry } from "../host/client.js";
 import type { ComputerAppSetupRequest } from "@opensteer/integration-core/computer-app-setup";
@@ -28,7 +29,7 @@ import {
   phoneUseTone,
   phoneUseView,
   takeBackComputerUseApp,
-  threadComputerSessions,
+  ownerComputerSessions,
   type ComputerUseView,
   type PhoneUseView,
 } from "./computer-use.js";
@@ -779,19 +780,48 @@ describe("an Android phone", () => {
       canWatchComputer(phone({ computerUse: report("ready", { displayStreamSupported: false }) })),
     ).toBe(false);
     expect(
-      threadComputerSessions({
+      ownerComputerSessions({
         hostConnected: true,
         machines: [held],
-        threadId: "thr_00000000-0000-4000-8000-000000000001",
+        owner: {
+          kind: "task",
+          threadId: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-000000000001"),
+        },
       }),
     ).toEqual([{ machine: held, session: displaySession() }]);
     expect(
-      threadComputerSessions({
+      ownerComputerSessions({
         hostConnected: false,
         machines: [held],
-        threadId: displaySession().threadId,
+        owner: displaySession().owner,
       }),
     ).toEqual([]);
+    // An agent's session is the agent's: a task's Watch never opens it, nor the reverse.
+    const agentSession = {
+      ...displaySession(),
+      owner: { kind: "agent" as const, connectionId: mockAgentWorkAgents.working },
+      actor: { kind: "agent" as const, connectionId: mockAgentWorkAgents.working },
+      runId: null,
+      threadTitle: null,
+    };
+    const agentHeld = { ...held, computerUse: { ...held.computerUse!, sessions: [agentSession] } };
+    expect(
+      ownerComputerSessions({
+        hostConnected: true,
+        machines: [agentHeld],
+        owner: { kind: "agent", connectionId: mockAgentWorkAgents.working },
+      }),
+    ).toEqual([{ machine: agentHeld, session: agentSession }]);
+    expect(
+      ownerComputerSessions({
+        hostConnected: true,
+        machines: [agentHeld],
+        owner: displaySession().owner,
+      }),
+    ).toEqual([]);
+    expect(ownerComputerSessions({ hostConnected: true, machines: [held], owner: null })).toEqual(
+      [],
+    );
     expect(
       canWatchComputer(machine({ computerUse: report("ready", { displayStreamSupported: true }) })),
     ).toBe(true);
@@ -991,7 +1021,8 @@ function session(apps: (typeof notes)[]): ComputerUseSessionSummary {
     openedAt: "2026-09-21T00:00:00.000Z",
     runId: "run_00000000-0000-4000-8000-000000000001",
     sessionId: "cus_00000000-0000-4000-8000-000000000001",
-    threadId: "thr_00000000-0000-4000-8000-000000000001",
+    owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+    actor: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
     threadTitle: "Plan the week",
   } as unknown as ComputerUseSessionSummary;
 }

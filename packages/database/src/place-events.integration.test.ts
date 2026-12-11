@@ -137,7 +137,7 @@ describeStore("durable Run place entries", (it) => {
       }),
     ).resolves.toMatchObject([
       {
-        threadId: f.thread.id,
+        owner: { kind: "task", threadId: f.thread.id },
       },
     ]);
     // Workers that are not sidebar tasks, without an Assignment, stay unrepresented.
@@ -165,7 +165,7 @@ describeStore("durable Run place entries", (it) => {
       agentBindingIds: [`run:${delegated.run.id}`],
       ownerIds: [f.userId],
     });
-    expect(actors[0]?.threadId).toBe(f.thread.id);
+    expect(actors[0]?.owner).toEqual({ kind: "task", threadId: f.thread.id });
     expect(
       await store.recordRunTabPlace({
         ...input,

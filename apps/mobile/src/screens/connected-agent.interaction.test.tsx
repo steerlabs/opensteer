@@ -1,17 +1,12 @@
 // @vitest-environment happy-dom
 
-import { createId, ThreadIdSchema } from "@opensteer/core";
+import { ThreadIdSchema } from "@opensteer/core";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { HostTransportError } from "@opensteer/client/connections";
 import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
-import {
-  MockHostClient,
-  mockAgentWorkThreads,
-  mockConnectedAgents,
-  mockCoveringDevices,
-} from "@opensteer/client/mock";
+import { MockHostClient, mockConnectedAgents, mockCoveringDevices } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   NativeSettingsPageProps,
@@ -58,15 +53,6 @@ vi.mock("react-native", () => ({
     alert: (title: string, body: string, buttons: readonly AlertButton[]) =>
       state.alerts.push({ title, body, buttons }),
   },
-}));
-vi.mock("../thread/agent-session.js", () => ({
-  OperationRowView: ({ row }: { row: { action: string } }) => <div>{row.action}</div>,
-  OperationRequestCard: ({ item }: { item: { view: { question: string } } }) => (
-    <div>{item.view.question}</div>
-  ),
-  SessionQuestionCard: ({ request }: { request: { presentation: { title: string } } }) => (
-    <div>{request.presentation.title}</div>
-  ),
 }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 // The rename dialog as the page hands it over: what it renames and where it saves.
@@ -192,41 +178,23 @@ async function answer(text: string) {
 const status = () => section("status")!.rows[0] as Extract<NativeSettingsRow, { kind: "status" }>;
 
 describe("one connected agent on the phone", () => {
-  it("shows Now, opens its task, and removes Now after Stop", async () => {
+  it("opens its one thread from Activity, and keeps no Now or Earlier of its own", async () => {
     const client = new MockHostClient({ ...mockConnectedAgents("seeded"), latencyMs: 0 });
     client.mockAgentWork();
-    const history = vi.fn(client.rpc["connections.activity"]);
-    Object.defineProperty(client.rpc, "connections.activity", { value: history });
     await open(claude, client);
-    expect(section("earlier")).toBeUndefined();
-    const threadId = mockAgentWorkThreads.working;
-    const sessionId = client.getSnapshot().activeTasks.find(({ thread }) => thread.id === threadId)
-      ?.thread.agentSessionId;
-    expect(sessionId).toBeTruthy();
-    expect(section("now")?.rows[0]?.label).toBe("Find flights to Lisbon");
-    expect(section("status")).toBeUndefined();
-    const buttons = [...document.querySelectorAll("button")];
-    await act(async () =>
-      buttons.find((button) => button.textContent?.includes("Find flights to Lisbon"))!.click(),
-    );
-    expect(state.navigate).toHaveBeenCalledWith("Thread", {
-      deploymentId: "deployment-a",
-      threadId,
-    });
-    const dispatch = vi.spyOn(client, "dispatch");
-    await act(async () =>
-      document.querySelector<HTMLButtonElement>('button[aria-label="Stop Claude"]')!.click(),
-    );
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "agent.session.stop",
-        threadId,
-        agentSessionId: sessionId,
-      }),
-    );
     expect(section("now")).toBeUndefined();
-    await vi.waitFor(() => expect(section("earlier")).toBeDefined());
-    expect(history).toHaveBeenCalledOnce();
+    expect(section("earlier")).toBeUndefined();
+    const thread = row("thread", "open-thread");
+    expect(thread).toMatchObject({
+      kind: "button",
+      opens: true,
+      label: agentWords("agent.activity.title"),
+    });
+    await press(thread);
+    expect(state.navigate).toHaveBeenCalledWith("AgentView", {
+      deploymentId: "deployment-a",
+      connectionId: claude,
+    });
   });
 
   it("names it plainly in the navigation title, isolated, as the person's own list does", async () => {
@@ -254,41 +222,7 @@ describe("one connected agent on the phone", () => {
     );
   });
 
-  it("shows Now activity in task order and only for the displayed session", async () => {
-    const client = new MockHostClient({ ...mockConnectedAgents("seeded"), latencyMs: 0 });
-    client.mockAgentWork();
-    const original = client.rpc["threads.activity"];
-    Object.defineProperty(client.rpc, "threads.activity", {
-      value: async (...args: Parameters<typeof original>) => {
-        const result = await original(...args);
-        if (!result.ok || args[0].threadId !== mockAgentWorkThreads.working) return result;
-        return {
-          ...result,
-          data: {
-            ...result.data,
-            operations: [
-              {
-                ...result.data.operations[0]!,
-                target: { ...result.data.operations[0]!.target, name: "Another session" },
-                id: createId("agentOperation"),
-                sessionId: createId("agentSession"),
-              },
-              ...result.data.operations,
-            ],
-          },
-        };
-      },
-    });
-    await open(claude, client);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Listed tabs in Travel"));
-    const text = document.body.textContent!;
-    expect(text.indexOf("Listed tabs in Travel")).toBeLessThan(
-      text.indexOf("Run a script on Travel"),
-    );
-    expect(text).not.toContain("Another session");
-  });
-
-  it("keeps Disconnect progress visible while there is still activity in Now", async () => {
+  it("keeps Disconnect progress visible while the agent is still at work", async () => {
     const seed = mockConnectedAgents("seeded");
     const fixture = seed.connections.find(({ id }) => id === shopHelper)!;
     const client = new MockHostClient({
@@ -302,82 +236,8 @@ describe("one connected agent on the phone", () => {
     });
     client.mockAgentWork();
     await open(claude, client);
-    expect(section("now")).toBeDefined();
     expect(section("status")?.rows[0]).toMatchObject({ label: "Stopping its work" });
     expect(status().steps?.map(({ state }) => state)).toEqual(["done", "current", "pending"]);
-  });
-
-  it("puts the waiting operation's Request in Now and opens the exact question", async () => {
-    const seed = mockConnectedAgents("seeded");
-    const client = new MockHostClient({ ...seed, latencyMs: 0 });
-    client.mockAgentWork({ livePanel: "needs-you" });
-    const threadId = mockAgentWorkThreads.waiting;
-    const request = client
-      .getSnapshot()
-      .waitingRequests.find(({ request }) => request.originatingThreadId === threadId)!.request;
-    await open(claude, client);
-    await vi.waitFor(() => expect(document.body.textContent).toContain(request.presentation.title));
-    expect(document.body.textContent).toContain("Asking");
-    const openTask = [...document.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Asking"),
-    )!;
-    await act(async () => openTask.click());
-    expect(state.navigate).toHaveBeenCalledWith("Thread", {
-      deploymentId: "deployment-a",
-      threadId,
-      requestId: request.id,
-    });
-  });
-
-  it("embeds the existing question card for a connected agent's own question", async () => {
-    const seed = mockConnectedAgents("seeded");
-    const client = new MockHostClient({ ...seed, latencyMs: 0 });
-    client.mockAgentWork({ question: true });
-    await open(claude, client);
-    await vi.waitFor(() =>
-      expect(document.body.textContent).toContain(
-        "External agent Claude asks in Find flights to Lisbon",
-      ),
-    );
-    expect(document.body.textContent).toContain("Asking");
-  });
-
-  it("groups and pages Earlier, and opens the task of a previous session", async () => {
-    const seeded = mockConnectedAgents("seeded");
-    const agent = seeded.connections.find(({ label }) => label === "ChatGPT")!;
-    const client = new MockHostClient({ ...seeded, latencyMs: 0 });
-    client.mockAgentWork({ livePanel: "one-history" });
-    const original = client.rpc["connections.activity"];
-    const all = await original({ connectionId: agent.id });
-    if (!all.ok) throw new Error("Missing history fixture");
-    const activity = vi.fn(async ({ before }: Parameters<typeof original>[0]) => ({
-      ok: true as const,
-      data: before
-        ? { ...all.data, operations: all.data.operations.slice(5), nextBefore: null }
-        : { ...all.data, operations: all.data.operations.slice(0, 5), nextBefore: "page-2" },
-    }));
-    Object.defineProperty(client.rpc, "connections.activity", { value: activity });
-    await open(agent.id, client);
-    await vi.waitFor(() => expect(section("earlier")).toBeDefined());
-    expect(
-      section("earlier")
-        ?.rows.filter((item) => item.kind === "text")
-        .map(({ label }) => label),
-    ).toEqual(["Today", "Yesterday"]);
-    expect(section("earlier")?.rows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ detail: "Opened a tab in Shopping · Done" }),
-      ]),
-    );
-    expect(activity).toHaveBeenCalledTimes(1);
-    await press(row("earlier", "more"));
-    expect(activity).toHaveBeenCalledTimes(2);
-    const past = section("earlier")!.rows.find((item) => item.kind === "button")!;
-    await press(past);
-    expect(state.navigate).toHaveBeenCalledWith(
-      "Thread",
-      expect.objectContaining({ deploymentId: "deployment-a", threadId: expect.any(String) }),
-    );
   });
 
   it.each([390, 1440])(
@@ -412,6 +272,7 @@ describe("one connected agent on the phone", () => {
     expect(section("now")).toBeUndefined();
     expect(section("status")).toBeUndefined();
     expect(state.page?.sections.map(({ key }) => key)).toEqual([
+      "thread",
       "who",
       "scope",
       "devices",

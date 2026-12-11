@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { AgentConnectionIdentityAtConsentViewSchema } from "@opensteer/control-plane-protocol";
 import {
+  AgentConnectionIdSchema,
   AgentGrantViewSchema,
   AppIdSchema,
   AgentOperationEndingSchema,
+  AgentOperationViewSchema,
   RunIdSchema,
   ThreadAccessModeSchema,
   UserIdSchema,
@@ -26,7 +28,6 @@ export type AgentConnectionResource =
   (typeof agentConnectionResource)[keyof typeof agentConnectionResource];
 export const AgentConnectionCredentialSchema = z.enum(["oauth", "token"]);
 export type AgentConnectionCredential = z.infer<typeof AgentConnectionCredentialSchema>;
-export const AgentConnectionIdSchema = z.string().regex(/^mcn_[0-9a-f-]{36}$/);
 
 /**
  * Where a connection stands. `revoked` holds from the moment authority ends;
@@ -183,6 +184,11 @@ export const AgentConnectionSchema = z.object({
     .optional(),
   revokedAt: z.iso.datetime({ offset: true }).nullable().optional(),
   /**
+   * When the person pressed Stop: every call it makes is refused until they press Resume. Null
+   * while it may work. Not a `state`: a stopped agent is still connected, with its grant.
+   */
+  stoppedAt: z.iso.datetime({ offset: true }).nullable(),
+  /**
    * Who ended a connected agent: the person, or the Home when one of its refresh tokens was used
    * twice (someone else held a copy). A cause from a newer Home reads as not said.
    */
@@ -218,6 +224,15 @@ export const AgentConnectionSchema = z.object({
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
 });
 export type AgentConnection = z.infer<typeof AgentConnectionSchema>;
+/** A connection as the person's roster lists it (`connections.list`). */
+export const AgentConnectionListingSchema = AgentConnectionSchema.extend({
+  /**
+   * Its newest direct operation, for the roster's line about it (`connections.activity` holds the
+   * rest); null when it has made none.
+   */
+  latestOperation: AgentOperationViewSchema.nullable(),
+});
+export type AgentConnectionListing = z.infer<typeof AgentConnectionListingSchema>;
 export const AgentConnectionConsentSchema = z.object({
   grantsAvailable: z.literal(true).optional(),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/),

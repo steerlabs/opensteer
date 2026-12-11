@@ -1,17 +1,20 @@
 import { expect, it, vi } from "vitest";
 import { standardCdpEndpoint } from "../apps/host/src/browser/standard-cdp-endpoint.test-support.js";
-import { AgentSessionService } from "../apps/host/src/agent-sessions/agent-session-service.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
 import { operationRow } from "../packages/client/src/host/agent-work.js";
 
 import { stateAreas } from "../packages/agent-tools/src/tools/commands.js";
-import { listAgentOperations } from "../packages/database/src/agent-session-store.js";
+import {
+  agentWorkBinding,
+  agentWorkOpen,
+  listAgentOperations,
+} from "../packages/database/src/agent-work-store.js";
 
 import { commands } from "../apps/host/src/mcp/connection-caller.test-support.js";
-import { type ThreadId } from "../packages/core/src/index.js";
-import type { AgentPlace } from "../apps/host/src/agent-sessions/agent-live-work.js";
-import { cdpLiveWorkOf } from "../apps/host/src/agent-sessions/agent-live-work.test-support.js";
+import { AgentConnectionIdSchema, type WorkOwner } from "../packages/core/src/index.js";
+import { cdpLiveWorkOf } from "../apps/host/src/agent-work/agent-live-work.test-support.js";
 import { type TabRecord } from "../packages/database/src/index.js";
 
 import { journey } from "./browser-pool-journey.test-support.js";
@@ -19,21 +22,23 @@ import { journey } from "./browser-pool-journey.test-support.js";
 import {
   afterChange,
   directWork,
+  heldBy,
   heldPersonTab,
   heldWorkingIn,
   holdBoth,
+  holdersOf,
   lines,
   narrowToProfile,
   navigated,
   pagesSite,
   personTabs,
   row,
-  sessionOf,
   setGrant,
   tabNotFound,
   tabOf,
   text,
   watchLands,
+  workOf,
 } from "./browser-pool-direct-work.test-support.js";
 
 it("disposes a connection's script context when its grant changed: the person's tab reads as non-existent, its own page opens again, and an unchanged grant keeps everything", async () => {
@@ -242,27 +247,30 @@ it("loads a tab the person closed and reopened when the agent opens it first, on
   }
 });
 
-it("tells the person where a kept page handle works, with no holder record of the tab: two tabs, a later call on the earlier one", async () => {
+it("tells the person where a kept page handle works, with its holder records filed under other work: two tabs, a later call on the earlier one", async () => {
   // Tester run 16: a script context kept its page handle across calls, and the Home named no
   // holder for the tab it worked in; Watch stayed on the launcher.
   const { site, origin } = await pagesSite();
   const j = await journey("direct-working-in-kept", { profile: true });
   try {
     const home = await j.startHome();
-    let misfiled: { bindingId: string; threadId: string } | undefined;
+    let misfiled: { bindingId: string; owner: WorkOwner } | undefined;
     const work = await directWork(j, () => home, { misfileHolders: () => misfiled });
-    // Another agent's session: the Home files this task's holder records under it.
+    // Another agent's work: the Home files this agent's holder records under it.
     const other = await work.anotherAgent();
     tabOf(await other(`return (await newPage("${origin}/theirs")).tabId;`));
-    const theirs = await sessionOf(j, other.id);
-    misfiled = { bindingId: `session:${theirs.id}`, threadId: theirs.threadId };
+    const theirs = await workOf(j, other.id);
+    misfiled = {
+      bindingId: agentWorkBinding(theirs.connectionId, theirs.generation),
+      owner: { kind: "agent", connectionId: theirs.connectionId },
+    };
     const first = tabOf(
       await work.use(`globalThis.a = await newPage("${origin}/one"); return a.tabId;`),
     );
     const second = tabOf(
       await work.use(`globalThis.b = await newPage("${origin}/two"); return b.tabId;`),
     );
-    const { threadId } = await sessionOf(j, work.agent.id);
+    const connectionId = work.agent.id;
     expect(second).not.toBe(first);
     // The later call on the earlier tab, through the handle its context kept.
     let done = false;
@@ -275,18 +283,9 @@ it("tells the person where a kept page handle works, with no holder record of th
       });
     await work.untilWorking(async () => {
       expect(done).toBe(false);
-      // The Home holds no record of the task in either tab.
-      for (const tab of [first, second]) {
-        const state = await home.service.pageTabs.state!(
-          j.task.userId,
-          await row(j, tab),
-          j.database,
-        );
-        expect(state.usedBy.some(({ taskId }) => taskId === threadId)).toBe(false);
-      }
       const last = work.workingIn.at(-1)!;
-      expect(last.notice).toMatchObject({ threadId, tabId: first });
-      expect(await watchLands(j, home, threadId, work.workingIn)).toBe(first);
+      expect(last.notice).toEqual({ connectionId, place: { kind: "tab", tabId: first } });
+      expect(await watchLands(j, home, connectionId, work.workingIn)).toBe(first);
     });
     const result = await later;
     expect(result.isError, text(result)).not.toBe(true);
@@ -326,12 +325,12 @@ it("publishes the first page from a pooled call after its delayed admission", as
     const opening = work.use(`return (await newPage("${origin}/cold")).tabId;`);
     result = opening;
     await blocked.promise;
-    const { threadId } = await sessionOf(j);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+    const { connectionId } = await workOf(j);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
     wake.resolve();
     const tab = tabOf(await opening);
     await work.untilWorking(async () =>
-      expect(await watchLands(j, home, threadId, work.workingIn)).toBe(tab),
+      expect(await watchLands(j, home, connectionId, work.workingIn)).toBe(tab),
     );
   } finally {
     wake.resolve();
@@ -349,8 +348,8 @@ it("tells the person where a script works once it opens a page, before any comma
     const work = await directWork(j, () => home);
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
     const other = tabOf(await work.use(`return (await newPage("${origin}/two")).tabId;`));
-    const { threadId } = await sessionOf(j);
-    expect(work.workingIn.at(-1)?.notice.tabId).toBe(other);
+    const connectionId = work.agent.id;
+    expect(work.workingIn.at(-1)?.notice.place).toEqual({ kind: "tab", tabId: other });
     let done = false;
     // A fresh context opens the first tab again and sends nothing on it.
     const opening = work
@@ -363,8 +362,11 @@ it("tells the person where a script works once it opens a page, before any comma
       });
     await work.untilWorking(async () => {
       expect(done).toBe(false);
-      expect(work.workingIn.at(-1)?.notice).toMatchObject({ threadId, tabId: tab });
-      expect(await watchLands(j, home, threadId, work.workingIn)).toBe(tab);
+      expect(work.workingIn.at(-1)?.notice).toEqual({
+        connectionId,
+        place: { kind: "tab", tabId: tab },
+      });
+      expect(await watchLands(j, home, connectionId, work.workingIn)).toBe(tab);
     });
     const result = await opening;
     expect(result.isError, text(result)).not.toBe(true);
@@ -391,15 +393,17 @@ it("tells only the owner, within one notice of the first command, and no read an
       .finally(() => {
         done = true;
       });
-    const { threadId, id: sessionId } = await sessionOf(j);
+    const { connectionId } = await workOf(j);
     await work.untilWorking(() => expect(work.workingIn.length).toBeGreaterThan(0));
-    const tab = work.workingIn[0]!.notice.tabId!;
+    const place = work.workingIn[0]!.notice.place;
+    if (place?.kind !== "tab") throw new Error(`Not a tab: ${JSON.stringify(place)}`);
+    const tab = place.tabId;
     // One notice for the page it opened and every command on it: the tab did not change.
     expect(work.workingIn).toEqual([
-      { ownerUserId: j.task.userId, notice: { threadId, sessionId, tabId: tab } },
+      { ownerUserId: j.task.userId, notice: { connectionId, place: { kind: "tab", tabId: tab } } },
     ]);
     // The owner's socket, attaching now, is told the same.
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([work.workingIn[0]!.notice]);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([work.workingIn[0]!.notice]);
     // While it works there: every area this connection reads, and a Selected connection with no
     // resources, name no tab of it.
     const empty = await work.connectAs({ scope: "selected", tasks: false, resources: [] });
@@ -418,7 +422,7 @@ it("tells only the owner, within one notice of the first command, and no read an
     const result = await working;
     expect(result.isError, text(result)).not.toBe(true);
     expect(tabOf(result)).toBe(tab);
-    // Its end changes nothing the owner is told: the session's one value stays its last tab.
+    // Its end changes nothing the owner is told: the agent's one value stays its last tab.
     expect(work.workingIn).toHaveLength(1);
   } finally {
     await j.close();
@@ -426,95 +430,48 @@ it("tells only the owner, within one notice of the first command, and no read an
   }
 });
 
-it("keeps each connection's workingIn to its own task, and starts over after the person's Stop and a new task", async () => {
+it("keeps each connection's workingIn to its own agent, and starts over after the person's Stop and Resume", async () => {
   const { site, origin } = await pagesSite();
   const j = await journey("direct-working-in-two", { profile: true });
   try {
     const home = await j.startHome();
     const work = await directWork(j, () => home, { endsBrowserWork: true });
     const mine = tabOf(await work.use(`return (await newPage("${origin}/mine")).tabId;`));
-    const first = await sessionOf(j, work.agent.id);
+    const first = await workOf(j, work.agent.id);
     const other = await work.anotherAgent();
     const theirs = tabOf(await other(`return (await newPage("${origin}/theirs")).tabId;`));
-    const second = await sessionOf(j, other.id);
-    expect(second.threadId).not.toBe(first.threadId);
-    expect(heldWorkingIn(work.workingIn)).toMatchObject({
-      [first.threadId]: { tabId: mine },
-      [second.threadId]: { tabId: theirs },
+    const second = await workOf(j, other.id);
+    expect(second.connectionId).not.toBe(first.connectionId);
+    expect(heldWorkingIn(work.workingIn)).toEqual({
+      [first.connectionId]: { kind: "tab", tabId: mine },
+      [second.connectionId]: { kind: "tab", tabId: theirs },
     });
-    expect(await watchLands(j, home, first.threadId, work.workingIn)).toBe(mine);
-    expect(await watchLands(j, home, second.threadId, work.workingIn)).toBe(theirs);
-    // The person stops the first agent's task: its record goes; the other's stays.
-    await work.sessions.stopSession({
-      ownerUserId: j.task.userId,
-      threadId: first.threadId as ThreadId,
-      sessionId: first.id,
-    });
+    expect(await watchLands(j, home, first.connectionId, work.workingIn)).toBe(mine);
+    expect(await watchLands(j, home, second.connectionId, work.workingIn)).toBe(theirs);
+    // The person stops the first agent: its record goes; the other's stays.
+    expect(
+      await work.agentWork.stop({ ownerUserId: j.task.userId, connectionId: work.agent.id }),
+    ).toEqual({ stopped: true });
     await work.untilWorking(() =>
-      expect(work.workingIn.at(-1)?.notice).toMatchObject({
-        threadId: first.threadId,
-        sessionId: first.id,
-        tabId: null,
+      expect(work.workingIn.at(-1)?.notice).toEqual({
+        connectionId: first.connectionId,
+        place: null,
       }),
     );
-    expect(heldWorkingIn(work.workingIn)).not.toHaveProperty(first.threadId);
-    expect(heldWorkingIn(work.workingIn)).toHaveProperty(second.threadId);
-    // Its next call hears of the Stop; the one after is a new task, in its own tab, and nothing
-    // carries over.
-    expect(text(await work.use(`return 1;`))).toContain("stopped_by_person");
+    expect(heldWorkingIn(work.workingIn)).not.toHaveProperty(first.connectionId);
+    expect(heldWorkingIn(work.workingIn)).toHaveProperty(second.connectionId);
+    // Every call is refused until the person resumes it; then its work starts afresh, in its own
+    // tab, and nothing carries over.
+    for (let attempt = 0; attempt < 2; attempt++)
+      expect(text(await work.use(`return 1;`))).toContain("stopped_by_person");
+    expect(
+      await work.agentWork.resume({ ownerUserId: j.task.userId, connectionId: work.agent.id }),
+    ).toEqual({ resumed: true });
     const next = tabOf(await work.use(`return (await newPage("${origin}/next")).tabId;`));
-    const third = await sessionOf(j, work.agent.id);
-    expect(third.threadId).not.toBe(first.threadId);
-    expect(heldWorkingIn(work.workingIn)[third.threadId]).toMatchObject({
-      sessionId: third.id,
-      tabId: next,
-    });
-    expect(await watchLands(j, home, third.threadId, work.workingIn)).toBe(next);
-  } finally {
-    await j.close();
-    site.close();
-  }
-});
-
-it("clears the tab badge and Watch before publishing a connected agent's task as Done", async () => {
-  const { site, origin } = await pagesSite();
-  const j = await journey("direct-working-in-done", { profile: true });
-  try {
-    const home = await j.startHome();
-    const work = await directWork(j, () => home, { endsBrowserWork: true });
-    const tabId = tabOf(await work.use(`return (await newPage("${origin}/done")).tabId;`));
-    const { id, threadId } = await sessionOf(j, work.agent.id);
-    expect(await watchLands(j, home, threadId, work.workingIn)).toBe(tabId);
-    const holder = async () =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy;
-    expect(await holder()).toContainEqual(expect.objectContaining({ taskId: threadId }));
-    const published = Promise.withResolvers<{
-      watch: readonly AgentPlace[];
-      holders: Awaited<ReturnType<typeof holder>>;
-    }>();
-    const removeHooks = j.fixture.observePersonalReactions({
-      notice: (notice) => {
-        if (!notice.doneAgentSessions) return;
-        work.sessions.taskDone(notice.doneAgentSessions);
-        const watch = work.sessions.liveWork.places(j.task.userId);
-        void holder().then((holders) => published.resolve({ watch, holders }), published.reject);
-      },
-      reaction: () => undefined,
-    });
-    try {
-      const result = await j.store.setThreadDone({
-        threadId: threadId as ThreadId,
-        requestedBy: j.task.userId,
-        idempotencyKey: "done-connected-task",
-        done: true,
-      });
-      expect(result.thread.doneAt).not.toBeNull();
-      expect(await published.promise).toEqual({ watch: [], holders: [] });
-      expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId: id, tabId: null });
-      expect(await watchLands(j, home, threadId, work.workingIn)).toBeNull();
-    } finally {
-      removeHooks();
-    }
+    const third = await workOf(j, work.agent.id);
+    expect(third.generation).toBe(first.generation + 1);
+    expect(heldWorkingIn(work.workingIn)[first.connectionId]).toEqual({ kind: "tab", tabId: next });
+    expect(await watchLands(j, home, first.connectionId, work.workingIn)).toBe(next);
   } finally {
     await j.close();
     site.close();
@@ -530,11 +487,14 @@ it("names no tab for a whole-context browser_connect client: neither at its atta
   try {
     const home = await j.startHome();
     const work = await directWork(j, () => home);
-    endpoint = await standardCdpEndpoint(() => home.service, cdpLiveWorkOf(work.sessions));
+    endpoint = await standardCdpEndpoint(() => home.service, cdpLiveWorkOf(work.agentWork));
     const first = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
     const second = tabOf(await work.use(`return (await newPage("${origin}/two")).tabId;`));
-    const { threadId } = await sessionOf(j);
-    expect(work.workingIn.at(-1)?.notice).toMatchObject({ threadId, tabId: second });
+    const { connectionId } = await workOf(j);
+    expect(work.workingIn.at(-1)?.notice).toEqual({
+      connectionId,
+      place: { kind: "tab", tabId: second },
+    });
     const told = work.workingIn.length;
     const issued = await work.connectTab(first);
     expect(issued.isError, text(issued)).not.toBe(true);
@@ -549,10 +509,10 @@ it("names no tab for a whole-context browser_connect client: neither at its atta
       })) as { result: { sessionId: string } };
       await cdp.send("Runtime.evaluate", { expression: "1" }, attached.result.sessionId);
     }
-    // Nothing new was said: the session's value is still the tab its script worked in last.
+    // Nothing new was said: the agent's value is still the tab its script worked in last.
     expect(work.workingIn).toHaveLength(told);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-      expect.objectContaining({ threadId, tabId: second }),
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+      { connectionId, place: { kind: "tab", tabId: second } },
     ]);
   } finally {
     await endpoint?.close();
@@ -569,20 +529,20 @@ it("clears where an agent works when the person closes that tab, and tells the o
     const home = await j.startHome();
     const work = await directWork(j, () => home);
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-    const { threadId, id: sessionId } = await sessionOf(j);
+    const { connectionId } = await workOf(j);
     const saved = await row(j, tab);
     const readHold = async () =>
-      (await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy;
-    expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-      { threadId, sessionId, tabId: tab },
+      holdersOf((await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy);
+    expect(await readHold()).toEqual([{ connectionId, since: expect.any(String) }]);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+      { connectionId, place: { kind: "tab", tabId: tab } },
     ]);
     await personTabs(j, home, (ownerId, tabId) =>
-      work.sessions.liveWork.forgetTab(ownerId, tabId),
+      work.agentWork.liveWork.forgetTab(ownerId, tabId),
     ).close({ kind: "person", ownerId: j.task.userId }, [tab as TabRecord["id"]], "person-close");
     expect(await readHold()).toEqual([]);
-    expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+    expect(work.workingIn.at(-1)?.notice).toEqual({ connectionId, place: null });
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();
@@ -591,7 +551,7 @@ it("clears where an agent works when the person closes that tab, and tells the o
 
 it("resets old script attachments and releases only inaccessible tabs on narrowing", async () => {
   // The narrow looks, findings 6 and 1: Everything narrowed to the same browser profile after a
-  // profile-scoped script used a person's tab and a page of its own. The session stays (its
+  // profile-scoped script used a person's tab and a page of its own. The work stays (its
   // profile is still lent); what its next call would throw away on the grant revision change is
   // thrown away at once.
   const { site, origin } = await pagesSite();
@@ -606,7 +566,7 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
     if (!own?.pageBinding) throw new Error("The saved profile has no durable tab.");
     expect(own.openedBy).toBe("person");
     await j.draft();
-    // Each script page attachment the session opens, and whether it was closed since.
+    // Each script page attachment the agent's work opens, and whether it was closed since.
     const attachments: { closed: boolean }[] = [];
     const attach = home.service.attachCdpForAgent.bind(home.service);
     vi.spyOn(home.service, "attachCdpForAgent").mockImplementation(async (...args) => {
@@ -630,17 +590,18 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
         `globalThis.person = await openPage(${JSON.stringify(own.id)}); globalThis.mine = await newPage("${origin}/mine"); await person.title(); return mine.tabId;`,
       ),
     );
-    const { threadId, id: sessionId } = await sessionOf(j);
+    const { connectionId, generation } = await workOf(j);
     const holds = async (tabId: string) =>
-      (
-        await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)
-      ).usedBy.some(({ taskId }) => taskId === threadId);
+      holdersOf(
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy,
+      ).some(heldBy(connectionId));
     expect([await holds(own.id), await holds(mine)]).toEqual([true, true]);
-    expect(work.sessions.liveWork.places(j.task.userId)).toHaveLength(1);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toHaveLength(1);
     expect(attachments.length).toBeGreaterThan(0);
     expect(attachments.every(({ closed }) => !closed)).toBe(true);
     const connection = commands(j.fixture, j.task.userId, {
-      afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+      afterStop: (id, reason) =>
+        work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), reason === "disconnect"),
     });
     await connection.update(work.agent.id, {
       grant: {
@@ -650,20 +611,12 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
       },
     });
     await j.store.driveConnectionCleanups();
-    // The session lives on under the profile it still holds.
-    expect(
-      (
-        await j.database
-          .selectFrom("agentSessions")
-          .select("status")
-          .where("id", "=", sessionId as never)
-          .executeTakeFirstOrThrow()
-      ).status,
-    ).toBe("active");
+    // The agent's work lives on under the profile it still holds.
+    expect(await agentWorkOpen(j.database, { connectionId, generation })).toBe(true);
     // The agent keeps its page's hold. No old script attachment still sends.
     expect([await holds(own.id), await holds(mine)]).toEqual([false, true]);
-    expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+    expect(work.workingIn.at(-1)?.notice).toEqual({ connectionId, place: null });
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
     expect(attachments.map(({ closed }) => closed)).toEqual(attachments.map(() => true));
     // Its next command can still bind its own page, while the person's reads as absent.
     const refused = await work.use(`await openPage(${JSON.stringify(own.id)}); return 1;`);
@@ -673,8 +626,8 @@ it("resets old script attachments and releases only inaccessible tabs on narrowi
     );
     expect(again.isError, text(again)).not.toBe(true);
     expect([await holds(own.id), await holds(mine)]).toEqual([false, true]);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-      { threadId, sessionId, tabId: mine },
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+      { connectionId, place: { kind: "tab", tabId: mine } },
     ]);
   } finally {
     await j.close();
@@ -705,8 +658,8 @@ it("records no hold for a bind that a narrowing ended while it ran", async () =>
       return record(...args);
     });
     const stopped = Promise.withResolvers<void>();
-    const stop = work.sessions.stopDirectOperation.bind(work.sessions);
-    vi.spyOn(work.sessions, "stopDirectOperation").mockImplementation(async (...args) => {
+    const stop = work.agentWork.stopDirectOperation.bind(work.agentWork);
+    vi.spyOn(work.agentWork, "stopDirectOperation").mockImplementation(async (...args) => {
       await stop(...args);
       stopped.resolve();
     });
@@ -715,9 +668,10 @@ it("records no hold for a bind that a narrowing ended while it ran", async () =>
       `const page = await openPage(${JSON.stringify(own.id)}); await page.title(); return 1;`,
     );
     await reached.promise;
-    const { threadId } = await sessionOf(j);
+    const { connectionId } = await workOf(j);
     const connection = commands(j.fixture, j.task.userId, {
-      afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+      afterStop: (id, reason) =>
+        work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), reason === "disconnect"),
     });
     await connection.update(work.agent.id, {
       grant: {
@@ -733,9 +687,10 @@ it("records no hold for a bind that a narrowing ended while it ran", async () =>
     await cleaning;
     await binding.catch(() => undefined);
     expect(
-      (
-        await home.service.pageTabs.state!(j.task.userId, await row(j, own.id), j.database)
-      ).usedBy.some(({ taskId }) => taskId === threadId),
+      holdersOf(
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, own.id), j.database))
+          .usedBy,
+      ).some(heldBy(connectionId)),
     ).toBe(false);
   } finally {
     release.resolve();
@@ -766,14 +721,17 @@ it.each([false, true])(
         `await (await openPage(${JSON.stringify(person.id)})).title();`,
       );
       expect(result.isError, text(result)).not.toBe(true);
-      const { threadId, id: sessionId } = await sessionOf(j);
+      const { connectionId, generation } = await workOf(j);
       const holders = async (tabId: string) =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy;
+        holdersOf(
+          (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database))
+            .usedBy,
+        );
       const keptHolders = await holders(kept);
-      expect(keptHolders).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-      expect(await holders(person.id)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-      const watched = [{ threadId, sessionId, tabId: person.id }];
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual(watched);
+      expect(keptHolders).toEqual([{ connectionId, since: expect.any(String) }]);
+      expect(await holders(person.id)).toEqual([{ connectionId, since: expect.any(String) }]);
+      const watched = [{ connectionId, place: { kind: "tab", tabId: person.id } }];
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual(watched);
 
       // The update commits before the cleanup callback. Run a call with the new grant on the
       // same task before invoking that cleanup, without taking up a different place in Watch.
@@ -781,25 +739,26 @@ it.each([false, true])(
       const answer = await work.use('return "new grant";');
       expect(answer.isError, text(answer)).not.toBe(true);
       expect(text(answer)).toContain("new grant");
-      expect(await sessionOf(j)).toMatchObject({ id: sessionId, threadId });
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual(watched);
+      expect(await workOf(j)).toEqual({ connectionId, generation });
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual(watched);
       if (retry) {
         vi.spyOn(home.service, "pruneBindingTabs").mockRejectedValueOnce(
           new Error("The authority read failed."),
         );
-        await expect(work.sessions.closeConnection(work.agent.id, false)).rejects.toThrow(
+        await expect(work.agentWork.closeConnection(work.agent.id, false)).rejects.toThrow(
           "The authority read failed.",
         );
       }
       const cleanup = await j.store.driveConnectionCleanups({
-        onCleanup: ({ connectionId }) => work.sessions.closeConnection(connectionId, false),
+        onCleanup: ({ connectionId: id }) =>
+          work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), false),
       });
       expect(cleanup.failures).toEqual([]);
       expect(cleanup.settled).toContain(work.agent.id);
-      expect(await sessionOf(j)).toMatchObject({ id: sessionId, threadId });
+      expect(await workOf(j)).toEqual({ connectionId, generation });
       expect.soft(await holders(person.id)).toEqual([]);
       expect.soft(await holders(kept)).toEqual(keptHolders);
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
     } finally {
       await j.close();
       site.close();
@@ -836,10 +795,10 @@ it("keeps a later call's tab and Watch until it settles across two narrowings", 
         },
       }),
     );
-    const { threadId, id: sessionId } = await sessionOf(j, work.agent.id);
-    const run = work.sessions.run.bind(work.sessions);
+    const { connectionId } = await workOf(j, work.agent.id);
+    const run = work.agentWork.run.bind(work.agentWork);
     const start = async (index: 0 | 1, tab: string) => {
-      vi.spyOn(work.sessions, "run").mockImplementationOnce((operation) =>
+      vi.spyOn(work.agentWork, "run").mockImplementationOnce((operation) =>
         run({
           ...operation,
           execute: async (context) => {
@@ -872,31 +831,35 @@ it("keeps a later call's tab and Watch until it settles across two narrowings", 
       }
     });
 
-    // Exercise the Home's cleanup callbacks separately from ending the durable session.
+    // Exercise the Home's cleanup callbacks separately from ending the durable work.
     await start(0, tabA);
     await setGrant(j, work.agent.id, {
       scope: "selected",
       tasks: false,
       resources: [{ kind: "browser-profile", profileId: profileB.id }],
     });
-    await work.sessions.closeConnection(work.agent.id, false);
+    await work.agentWork.closeConnection(work.agent.id, false);
     await start(1, tabB);
     await setGrant(j, work.agent.id, { scope: "selected", tasks: false, resources: [] });
-    await work.sessions.closeConnection(work.agent.id, false);
+    await work.agentWork.closeConnection(work.agent.id, false);
     release[0].resolve();
     await running[0];
     await firstPrune.promise;
 
     const holders = async (tab: string) =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
-    expect.soft(await holders(tabB)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+      holdersOf(
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy,
+      );
+    expect.soft(await holders(tabB)).toEqual([{ connectionId, since: expect.any(String) }]);
     expect
-      .soft(work.sessions.liveWork.places(j.task.userId))
-      .toEqual([{ threadId, sessionId, tabId: tabB }]);
+      .soft(work.agentWork.liveWork.places(j.task.userId))
+      .toEqual([{ connectionId, place: { kind: "tab", tabId: tabB } }]);
 
     release[1].resolve();
     await running[1];
-    await work.untilWorking(() => expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]));
+    await work.untilWorking(() =>
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]),
+    );
     expect(await holders(tabA)).toEqual([]);
     expect(await holders(tabB)).toEqual([]);
   } finally {
@@ -921,12 +884,14 @@ it.each([false, true])(
         grant: { scope: "everything" },
       });
       const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-      const { threadId, id: sessionId } = await sessionOf(j);
+      const { connectionId } = await workOf(j);
       const holders = async () =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
-      expect(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-      const run = work.sessions.run.bind(work.sessions);
-      vi.spyOn(work.sessions, "run").mockImplementationOnce((operation) =>
+        holdersOf(
+          (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy,
+        );
+      expect(await holders()).toEqual([{ connectionId, since: expect.any(String) }]);
+      const run = work.agentWork.run.bind(work.agentWork);
+      vi.spyOn(work.agentWork, "run").mockImplementationOnce((operation) =>
         run({
           ...operation,
           execute: async (context) => {
@@ -943,7 +908,11 @@ it.each([false, true])(
       );
       await reached.promise;
       const connection = commands(j.fixture, j.task.userId, {
-        afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+        afterStop: (id, reason) =>
+          work.agentWork.closeConnection(
+            AgentConnectionIdSchema.parse(id),
+            reason === "disconnect",
+          ),
       });
       await connection.update(work.agent.id, {
         grant: {
@@ -953,26 +922,30 @@ it.each([false, true])(
         },
       });
       // The abort has cut off sends, but its executor still owns the old presentation until it ends.
-      expect.soft(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-      expect.soft(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: tab });
+      expect.soft(await holders()).toEqual([{ connectionId, since: expect.any(String) }]);
+      expect
+        .soft(work.workingIn.at(-1)?.notice)
+        .toEqual({ connectionId, place: { kind: "tab", tabId: tab } });
       const openAgain = () => work.use(`return (await newPage("${origin}/next")).tabId;`);
       const nextTab = newCall ? tabOf(await openAgain()) : null;
       release.resolve();
       await running;
-      await work.sessions.drain();
-      expect(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+      await work.agentWork.drain();
+      expect(await holders()).toEqual([{ connectionId, since: expect.any(String) }]);
       if (nextTab) {
-        expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-          { threadId, sessionId, tabId: nextTab },
+        expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+          { connectionId, place: { kind: "tab", tabId: nextTab } },
         ]);
         expect(
-          (await home.service.pageTabs.state!(j.task.userId, await row(j, nextTab), j.database))
-            .usedBy,
-        ).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+          holdersOf(
+            (await home.service.pageTabs.state!(j.task.userId, await row(j, nextTab), j.database))
+              .usedBy,
+          ),
+        ).toEqual([{ connectionId, since: expect.any(String) }]);
         return;
       }
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-        { threadId, sessionId, tabId: tab },
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+        { connectionId, place: { kind: "tab", tabId: tab } },
       ]);
       expect(
         (
@@ -982,7 +955,7 @@ it.each([false, true])(
           )
         ).isError,
       ).not.toBe(true);
-      expect(await holders()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+      expect(await holders()).toEqual([{ connectionId, since: expect.any(String) }]);
     } finally {
       release.resolve();
       await running?.catch(() => undefined);
@@ -1023,14 +996,16 @@ it.each(["idle", "interrupted"] as const)(
       });
       const held = await work.use(`return await (await openPage(${JSON.stringify(tab)})).title();`);
       expect(held.isError, text(held)).not.toBe(true);
-      const { threadId } = await sessionOf(j);
+      const { connectionId } = await workOf(j);
       const readTab = async () =>
-        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy;
+        holdersOf(
+          (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy,
+        );
       let shown = await readTab();
-      expect(shown).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+      expect(shown).toEqual([{ connectionId, since: expect.any(String) }]);
       if (phase === "interrupted") {
-        const run = work.sessions.run.bind(work.sessions);
-        vi.spyOn(work.sessions, "run").mockImplementationOnce((operation) =>
+        const run = work.agentWork.run.bind(work.agentWork);
+        vi.spyOn(work.agentWork, "run").mockImplementationOnce((operation) =>
           run({
             ...operation,
             execute: async (context) => {
@@ -1054,7 +1029,11 @@ it.each(["idle", "interrupted"] as const)(
         },
       };
       await commands(j.fixture, j.task.userId, {
-        afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+        afterStop: (id, reason) =>
+          work.agentWork.closeConnection(
+            AgentConnectionIdSchema.parse(id),
+            reason === "disconnect",
+          ),
       }).update(work.agent.id, {
         grant: {
           scope: "selected",
@@ -1063,7 +1042,7 @@ it.each(["idle", "interrupted"] as const)(
         },
       });
       if (running) {
-        expect(shown).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+        expect(shown).toEqual([{ connectionId, since: expect.any(String) }]);
         release.resolve();
         await running;
       }
@@ -1091,7 +1070,7 @@ it.each(["idle", "interrupted"] as const)(
 
 it("records profile deletion as the reason a handed-off browser call is uncertain", async () => {
   const { site, origin } = await pagesSite();
-  let sessions: AgentSessionService | undefined;
+  let sessions: AgentWorkService | undefined;
   const j = await journey("direct-receipt-profile-deleted", {
     profile: true,
     onProfileArchived: (id) => sessions?.profileDeleted(id),
@@ -1102,10 +1081,10 @@ it("records profile deletion as the reason a handed-off browser call is uncertai
   try {
     const home = await j.startHome();
     const work = await directWork(j, () => home);
-    sessions = work.sessions;
+    sessions = work.agentWork;
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-    const run = work.sessions.run.bind(work.sessions);
-    vi.spyOn(work.sessions, "run").mockImplementationOnce((operation) =>
+    const run = work.agentWork.run.bind(work.agentWork);
+    vi.spyOn(work.agentWork, "run").mockImplementationOnce((operation) =>
       run({
         ...operation,
         execute: async (context) => {
@@ -1168,20 +1147,20 @@ it("clears where an agent works and its holds when its browser session ends, as 
     const home = await j.startHome();
     const work = await directWork(j, () => home);
     forget = (ownerId, tabIds) => {
-      for (const tabId of tabIds) work.sessions.liveWork.forgetTab(ownerId as never, tabId);
+      for (const tabId of tabIds) work.agentWork.liveWork.forgetTab(ownerId as never, tabId);
     };
     const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-    const { threadId, id: sessionId } = await sessionOf(j);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-      { threadId, sessionId, tabId: tab },
+    const { connectionId } = await workOf(j);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+      { connectionId, place: { kind: "tab", tabId: tab } },
     ]);
     // A deleted profile stops each of its browser sessions (deleteProfile -> stop); in this pooled
     // fixture the deletion then waits on the computer, so the same stop is driven here.
     await home.service.stop(j.task.userId, (await row(j, tab)).pageBinding!.sessionId);
     // Let go of with the session's end, which republishes the tabs' rows.
     await j.untilTabs(() => expect(told.some(({ tabIds }) => tabIds.includes(tab))).toBe(true));
-    expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+    expect(work.workingIn.at(-1)?.notice).toEqual({ connectionId, place: null });
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();
@@ -1189,7 +1168,7 @@ it("clears where an agent works and its holds when its browser session ends, as 
 });
 
 it.each([
-  ["the person's Stop of its task", "session"],
+  ["the person's Stop of the agent", "agent"],
   ["a stop of the operation alone, as the Disconnect worker sends it", "operation"],
 ] as const)(
   "ends browser_connect with the stop's receipt and no endpoint when %s comes between the ticket and the reply",
@@ -1211,24 +1190,20 @@ it.each([
         },
       });
       const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-      const { threadId, id: sessionId } = await sessionOf(j);
+      const { connectionId, generation } = await workOf(j);
       pause = true;
       const connecting = work.connectTab(tab);
       await ticketed.promise;
-      if (stop === "session")
-        await work.sessions.stopSession({
-          ownerUserId: j.task.userId,
-          threadId: threadId as ThreadId,
-          sessionId,
-        });
+      if (stop === "agent") await work.agentWork.stop({ ownerUserId: j.task.userId, connectionId });
       else {
         const { id } = await j.database
           .selectFrom("agentOperations")
           .select("id")
-          .where("sessionId", "=", sessionId as never)
+          .where("connectionId", "=", connectionId)
+          .where("generation", "=", generation)
           .where("tool", "=", "browser_connect")
           .executeTakeFirstOrThrow();
-        await work.sessions.stopDirectOperation(id, "stopped");
+        await work.agentWork.stopDirectOperation(id, "stopped");
       }
       release.resolve();
       const reply = await connecting;
@@ -1246,9 +1221,9 @@ it.each([
   ["Disconnect", "revoke"],
   ["narrowed grant", "narrow"],
 ] as const)(
-  "ends a connected agent's holds on its tabs with its session's end by a %s, after its calls finished",
+  "ends a connected agent's holds on its tabs with its work's end by a %s, after its calls finished",
   async (_, end) => {
-    // Measured on a Cloud Computer: a disconnected connection's task stayed its tabs' holder
+    // Measured on a Cloud Computer: a disconnected connection's work stayed its tabs' holder
     // until the person closed them; a Stop removed it.
     const { site, origin } = await pagesSite();
     const j = await journey(`direct-holder-ends-${end}`, { profile: true });
@@ -1256,17 +1231,21 @@ it.each([
       const home = await j.startHome();
       const work = await directWork(j, () => home, { endsBrowserWork: true });
       const tab = tabOf(await work.use(`return (await newPage("${origin}/one")).tabId;`));
-      const { threadId, id: sessionId } = await sessionOf(j);
+      const { connectionId, generation } = await workOf(j);
       const holds = async () =>
-        (
-          await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)
-        ).usedBy.some(({ taskId }) => taskId === threadId);
+        holdersOf(
+          (await home.service.pageTabs.state!(j.task.userId, await row(j, tab), j.database)).usedBy,
+        ).some(heldBy(connectionId));
       expect(await holds()).toBe(true);
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-        { threadId, sessionId, tabId: tab },
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+        { connectionId, place: { kind: "tab", tabId: tab } },
       ]);
       const connection = commands(j.fixture, j.task.userId, {
-        afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+        afterStop: (id, reason) =>
+          work.agentWork.closeConnection(
+            AgentConnectionIdSchema.parse(id),
+            reason === "disconnect",
+          ),
       });
       if (end === "revoke") await connection.revoke(work.agent.id);
       else {
@@ -1286,25 +1265,20 @@ it.each([
           arguments: { profileId: other.id, code: 'return "new grant";', reason: "Continue work" },
         });
         expect(result.isError, text(result)).not.toBe(true);
-        expect(await sessionOf(j)).toMatchObject({ id: sessionId, threadId });
-        // With a withdrawn operation target, the Disconnect set ends this session outright.
+        expect(await workOf(j)).toEqual({ connectionId, generation });
+        // With a withdrawn operation target, the Disconnect set ends this work outright.
         const cleanup = await j.store.driveConnectionCleanups({
-          onCleanup: ({ connectionId }) => work.sessions.closeConnection(connectionId, false),
+          onCleanup: ({ connectionId: id }) =>
+            work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), false),
         });
         expect(cleanup.failures).toEqual([]);
         expect(cleanup.settled).toContain(work.agent.id);
-        expect(
-          await j.database
-            .selectFrom("agentSessions")
-            .select("status")
-            .where("id", "=", sessionId)
-            .executeTakeFirst(),
-        ).toEqual({ status: "ended" });
+        expect(await agentWorkOpen(j.database, { connectionId, generation })).toBe(false);
       }
       await j.store.driveConnectionCleanups();
       await j.untilTabs(async () => expect(await holds()).toBe(false));
-      expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
-      expect(work.workingIn.at(-1)?.notice).toEqual({ threadId, sessionId, tabId: null });
+      expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
+      expect(work.workingIn.at(-1)?.notice).toEqual({ connectionId, place: null });
     } finally {
       await j.close();
       site.close();
@@ -1312,8 +1286,8 @@ it.each([
   },
 );
 
-it("names the task as the holder of the tab it works in while the person's viewers watch it: one before the call, a second during it", async () => {
-  // The owner's setup, run 16: the Mac app and a web app both had the task's tab open. The
+it("names the agent as the holder of the tab it works in while the person's viewers watch it: one before the call, a second during it", async () => {
+  // The owner's setup, run 16: the Mac app and a web app both had the agent's tab open. The
   // holder must be found by the tab itself, whatever session its page is bound to now.
   /** Taken while sampling is on: at each command of the script, and at each tabs publish. */
   const samples: Promise<boolean>[] = [];
@@ -1344,11 +1318,12 @@ it("names the task as the holder of the tab it works in while the person's viewe
       .finally(() => {
         done = true;
       });
-    const { threadId } = await sessionOf(j);
+    const { connectionId } = await workOf(j);
     const holds = async () =>
-      (
-        await home.service.pageTabs.state!(j.task.userId, await row(j, tab.id), j.database)
-      ).usedBy.some(({ taskId }) => taskId === threadId);
+      holdersOf(
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tab.id), j.database))
+          .usedBy,
+      ).some(heldBy(connectionId));
     await j.untilTabs(async () => expect(await holds()).toBe(true));
     // A second viewer of the same tab, while the call works in it.
     const second = j.viewer(home, (await row(j, tab.id)).pageBinding!.sessionId, "control");
@@ -1362,7 +1337,7 @@ it("names the task as the holder of the tab it works in while the person's viewe
     sample = undefined;
     expect(result.isError, text(result)).not.toBe(true);
     const seen = await Promise.all(samples);
-    // Whether the person's viewing moved the tab's page to another session, it named the task.
+    // Whether the person's viewing moved the tab's page to another session, it named the agent.
     const now = (await row(j, tab.id)).pageBinding?.sessionId;
     console.info(`holder viewers: bound ${bound} -> ${now}; held ${seen.join(",")}`);
     // Its last command at least, and others before it while both viewers watched.

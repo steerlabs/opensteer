@@ -26,11 +26,12 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * answer it, and the person still chooses Allow or Deny.
  *
  * `needs-you` names no task, only a Deployment with questions waiting: it opens
- * that Deployment's Tasks, where whatever asks comes first.
+ * over that Deployment's Home and, once the Home is read, goes to whatever waits first (a task's
+ * ask in its task, a connected agent's in its view, the Home's own in its sheet).
  */
 export type ApplicationLinkOutcome =
   | { readonly kind: "devices"; readonly deploymentId: string }
-  | { readonly kind: "needs-you"; readonly deploymentId: string }
+  | { readonly kind: "needs-you"; readonly deploymentId: string; readonly requestId?: string }
   | { readonly kind: "ignore" }
   | {
       readonly deploymentId: string;
@@ -71,7 +72,12 @@ export function resolveApplicationLink(
   const needsYou = parseMobileNeedsYouDeepLink(url);
   if (needsYou)
     return knownDeploymentIds.includes(needsYou.deploymentId)
-      ? { kind: "needs-you", deploymentId: needsYou.deploymentId }
+      ? {
+          kind: "needs-you",
+          deploymentId: needsYou.deploymentId,
+          // The ask the notification was about, so the person lands on that one.
+          ...(needsYou.requestId === undefined ? {} : { requestId: needsYou.requestId }),
+        }
       : {
           kind: "unknown-deployment",
           detail:

@@ -22,7 +22,6 @@ import {
   connectionInstructionsFor,
   connectionDirectTools,
   connectionTaskCreateInput,
-  connectionTaskKind,
   connectionToolDescription,
   connectionToolSchema,
   pluginResumeConnectionOutput,
@@ -42,6 +41,7 @@ import {
   agentOperationEndingWords,
   agentWithheldNext,
   type AgentAccessChange,
+  type AgentConnectionId,
   type AgentGrant,
   type AgentOperationTarget,
   type Thread,
@@ -53,8 +53,10 @@ import {
 import {
   admitExecution,
   agentOperationGrantTarget,
+  agentWorkOpen,
   connectionAfterChange,
   findAgentOperation,
+  AgentStopped,
   liveAgentConnection,
   grantedDeviceApprovals,
   readLiveAgentConnectionRow,
@@ -73,7 +75,7 @@ import {
   storedUnknownWords,
   unknownOperationNext,
   withAgentOperationReceipt,
-} from "../agent-sessions/agent-session-service.js";
+} from "../agent-work/agent-work-service.js";
 import { advertisedToolInputSchema } from "../agents/agent-tools-plan.js";
 import { retiredTool } from "@opensteer/protocol";
 import { safeMessage } from "@opensteer/shared/safeMessage";
@@ -197,11 +199,11 @@ interface McpCall {
 }
 
 /**
- * The one rule for a call answered after its session's authority ended or changed: its answer is
- * its receipt, never its content. The receipt is the operation's true status, its taskId and
- * operationId when it has them, and the Home's own words for why the content is not there; no
- * script output, result body, diagnostics or target names. A call with no operation (a read, a
- * wait, discover) gets the Home's words alone.
+ * The one rule for a call answered after its authority ended or changed: its answer is its
+ * receipt, never its content. The receipt is the operation's true status, its operationId when it
+ * has one, and the Home's own words for why the content is not there; no script output, result
+ * body, diagnostics or target names. A call with no operation (a read, a wait, discover) gets the
+ * Home's words alone.
  */
 async function receiptAfterAccessChange(
   result: Awaited<ReturnType<OpensteerMcpService["callToolResult"]>>,
@@ -220,16 +222,15 @@ async function receiptAfterAccessChange(
   }
   const words = agentAccessChangeWords[change];
   const receipt = result.structuredContent as Record<string, unknown> | undefined;
-  const taskId = ThreadIdSchema.safeParse(receipt?.taskId).data;
   const operationId = AgentOperationIdSchema.safeParse(receipt?.operationId).data;
   const status = receipt?.status;
-  if (commandEffect || !taskId || !operationId)
+  if (commandEffect || !operationId)
     return agentToolFailureResult({
       code: "access_changed",
       message: words.message,
       next: words.next,
     });
-  const identity = { taskId, operationId };
+  const identity = { operationId };
   // The Home's own ending sentences, kept where the work said one of them; nothing else of it.
   const error = z
     .object({ code: z.string(), message: z.string(), next: z.string().nullable() })
@@ -358,7 +359,7 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
+    readonly savedLogins?: Pick<SavedLoginService, "replayAgentCredential">;
     /** A failure the caller was told only that something went wrong. */
     readonly onToolError?: (error: unknown, tool: string) => void;
   };
@@ -375,7 +376,7 @@ export class OpensteerMcpService {
       readonly requests: Pick<OpensteerStore["requests"], "get">;
       readonly database?: OpensteerStore["database"];
     };
-    readonly savedLogins?: Pick<SavedLoginService, "replaySessionCredential">;
+    readonly savedLogins?: Pick<SavedLoginService, "replayAgentCredential">;
     readonly onToolError?: (error: unknown, tool: string) => void;
   }) {
     this.options = options;
@@ -1053,7 +1054,7 @@ export class OpensteerMcpService {
     );
   }
 
-  pluginCaller(userId: UserId, connectionId: string) {
+  pluginCaller(userId: UserId, connectionId: AgentConnectionId) {
     if (!this.options.callers.plugin) throw unknownTool();
     return this.options.callers.plugin(userId, connectionId);
   }
@@ -1168,17 +1169,15 @@ export class OpensteerMcpService {
       if (typeof result === "string") return { content: [{ type: "text" as const, text: result }] };
       if (tool?.output === ComputerUseOutputSchema) {
         const script = ComputerUseOutputSchema.parse(result);
-        const { status, taskId, operationId, next, ending } = script.structuredContent ?? {};
+        const { status, operationId, next, ending } = script.structuredContent ?? {};
         if (
           currentCaller.kind !== "connection" ||
           typeof status !== "string" ||
-          typeof taskId !== "string" ||
           typeof operationId !== "string"
         )
           return script;
         const receipt = {
           status,
-          taskId,
           operationId,
           ...(typeof next === "string" ? { next } : {}),
           ...(typeof ending === "string" ? { ending } : {}),
@@ -1298,6 +1297,15 @@ export class OpensteerMcpService {
     pluginHome = false,
   ): Promise<Record<string, unknown> | string> {
     let caller = identity.caller ?? (await authenticate());
+    // Stop holds for every call a connected agent makes, a repeat of a finished one included,
+    // before anything of the call is read: from the read that signed this call in (`stopped`), or
+    // else from its standing read again as the agent acting itself. Either refuses until the
+    // person resumes it (`AgentStopped`).
+    if (caller.kind === "connection" && this.options.store.database) {
+      if (caller.stopped === undefined)
+        caller = await connectionAsItStands(this.options.store.database, caller);
+      else if (caller.stopped) throw new AgentStopped();
+    }
     const found = toolNamed(name, caller);
     if (!found) throw await this.#unknownToolFor(caller, name);
     const tool = found;
@@ -1341,27 +1349,23 @@ export class OpensteerMcpService {
       if (row && !(await this.#reachable(caller, row)))
         throw new OpensteerError({ code: "not_found", message: "Operation is unavailable." });
       if (row) {
-        const taskId =
-          "taskId" in input ? ThreadIdSchema.optional().parse(input.taskId) : undefined;
-        assertOperationArguments(row, operationArgumentDigest(name, input), taskId);
+        assertOperationArguments(row, operationArgumentDigest(name, input));
         key = row.operationKey;
         identity.keyed?.(key);
         resume = row;
         if (row.state === "refused")
-          throw new AgentOperationFailure(agentOperationRefusal(row.decision, row.ending), {
-            taskId: row.taskId,
+          throw new AgentOperationFailure(agentOperationRefusal(row.decision, row.ending, true), {
             operationId: row.id,
             status: "refused",
             ...(row.ending ? { ending: row.ending } : {}),
           });
         const base = {
-          taskId: row.taskId,
           operationId: row.id,
           ...(row.ending ? { ending: row.ending } : {}),
         };
         if (row.state === "unknown" || row.state === "failed" || row.state === "completed") {
           const connection = caller;
-          await withAgentOperationReceipt(database, row, row.taskId, () =>
+          await withAgentOperationReceipt(database, row, () =>
             this.assertToolOffered(connection, name),
           );
           const status = row.state;
@@ -1397,7 +1401,7 @@ export class OpensteerMcpService {
           const plugin =
             status === "completed" &&
             (name === "plugin_call" || name === "plugin_execute" || name === "plugin_resume")
-              ? await withAgentOperationReceipt(database, row, row.taskId, async () =>
+              ? await withAgentOperationReceipt(database, row, async () =>
                   this.options.pluginExecutions?.replayOperation?.(
                     connection,
                     row,
@@ -1405,18 +1409,18 @@ export class OpensteerMcpService {
                   ),
                 )
               : undefined;
+          // A filled credential is handed again only while the work it was filled for is open.
           const credential =
             status === "completed" &&
             (name === "saved_login_request" || name === "card_request") &&
-            row.sessionStatus === "active"
-              ? await withAgentOperationReceipt(database, row, row.taskId, async () =>
-                  this.options.savedLogins?.replaySessionCredential(row.id),
+            (await agentWorkOpen(database, row))
+              ? await withAgentOperationReceipt(database, row, async () =>
+                  this.options.savedLogins?.replayAgentCredential(row.id),
                 )
               : undefined;
           const receipt = {
             ...plugin,
             ...credential,
-            taskId: base.taskId,
             ...(name === "plugin_resume" && plugin?.status === "pending"
               ? {}
               : { operationId: base.operationId }),
@@ -1453,10 +1457,7 @@ export class OpensteerMcpService {
     }
     const check = async () => {
       identity.signal?.throwIfAborted();
-      if (caller.kind === "connection") {
-        await checkOffering();
-        await this.#assertConnectionTaskKind(caller, name, input);
-      }
+      if (caller.kind === "connection") await checkOffering();
       const access = "readsOnly" in tool && tool.readsOnly?.(input as never) ? "read" : tool.access;
       const queue =
         caller.kind === "connection" &&
@@ -1543,9 +1544,7 @@ export class OpensteerMcpService {
       await check();
       return invoke();
     };
-    return resume && database
-      ? withAgentOperationReceipt(database, resume, resume.taskId, perform)
-      : perform();
+    return resume && database ? withAgentOperationReceipt(database, resume, perform) : perform();
   }
 
   /** Refuses a tool this caller's current authority does not offer. */
@@ -1560,7 +1559,6 @@ export class OpensteerMcpService {
     const tool = found;
     if (caller.kind === "connection") await this.assertToolOffered(caller, name);
     const input = parseToolInput(tool, caller, value);
-    if (caller.kind === "connection") await this.#assertConnectionTaskKind(caller, name, input);
     const access = "readsOnly" in tool && tool.readsOnly?.(input as never) ? "read" : tool.access;
     const queue =
       caller.kind === "connection" &&
@@ -1633,45 +1631,6 @@ export class OpensteerMcpService {
     // are refused by (B5). A connection with no row read reads as consenting to none.
     const direct = consentAllowsDirectWork(caller.agentConnection?.consentVersion ?? 0);
     return offered.filter(({ name }) => direct || !connectionDirectTools.has(name));
-  }
-  async #assertConnectionTaskKind(
-    caller: Extract<AgentCaller, { kind: "connection" }>,
-    tool: string,
-    input: object,
-  ): Promise<void> {
-    const kind = connectionTaskKind(tool);
-    const database = this.options.store.database;
-    if (!database || !kind || !("taskId" in input) || typeof input.taskId !== "string") return;
-    const id = ThreadIdSchema.parse(input.taskId);
-    const task = await database
-      .selectFrom("threads")
-      .select(["worker", "originConnectionId"])
-      .where("id", "=", id)
-      .where("createdBy", "=", caller.userId)
-      .where("removedAt", "is", null)
-      .$if(caller.grant.scope === "selected", (query) =>
-        query.where("originConnectionId", "=", caller.connectionId),
-      )
-      .executeTakeFirst();
-    if (
-      kind === "direct" &&
-      task?.originConnectionId === caller.connectionId &&
-      task.worker !== "external"
-    )
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "That taskId belongs to a task run by one of the person's agents. Pass a direct-work taskId returned by a direct tool, or omit taskId to start or continue direct work.",
-      });
-    if (kind === "person-agent" && task?.worker === "external") {
-      if (task.originConnectionId !== caller.connectionId)
-        throw new OpensteerError({ code: "forbidden", message: "Task is unavailable" });
-      throw new OpensteerError({
-        code: "conflict",
-        message:
-          "That taskId is for work you do directly. Pass a taskId for work run by one of the person's agents, such as one returned by opensteer_task_create.",
-      });
-    }
   }
   /**
    * The tasks a call names, read as its caller reads them. For a change (`write`), a task the
@@ -1775,7 +1734,14 @@ export class OpensteerMcpService {
     if (session.connectionId && database) {
       // A connected agent's session stands by its connection, never by the access token it
       // opened with: that token expires within the hour and the agent refreshes it.
-      const live = await readLiveAgentConnectionRow(database, session.owner, session.connectionId);
+      // A stopped agent's session stays open: it is refused call by call until the person resumes it.
+      const live = await readLiveAgentConnectionRow(
+        database,
+        session.owner,
+        session.connectionId,
+        false,
+        { acting: false },
+      );
       if (!live) return null;
       const standing = `${live.id}:${live.grantRevision}:${live.accessMode}`;
       if (session.kind === "connection") return standing;
@@ -1959,13 +1925,16 @@ function unavailableTool(caller: AgentCaller, name: string): OpensteerError {
 
 /**
  * A connected agent's caller as its connection stands now, from the one statement of its standing
- * (`liveAgentConnection`), keyed by its connection: refused once it is revoked, expired or ended.
+ * (`liveAgentConnection`), keyed by its connection: refused once it is revoked, expired or ended,
+ * and while the person has it stopped.
  */
 async function connectionAsItStands(
   database: NonNullable<OpensteerStore["database"]>,
   caller: Extract<AgentCaller, { kind: "connection" }>,
-): Promise<AgentCaller> {
-  const live = await liveAgentConnection(database, caller.userId, caller.connectionId);
+): Promise<Extract<AgentCaller, { kind: "connection" }>> {
+  const live = await liveAgentConnection(database, caller.userId, caller.connectionId, {
+    acting: true,
+  });
   return {
     ...caller,
     accessMode: live.accessMode,
@@ -1977,6 +1946,8 @@ async function connectionAsItStands(
       grantRevision: live.grantRevision,
       consentVersion: live.consentVersion,
       accessMode: live.accessMode,
+      // What kind of principal it is decides what it is offered (a plugin's own Home reads).
+      ...(live.principalKind ? { principalKind: live.principalKind } : {}),
       bridgeSenders: live.bridgeSenders ?? null,
     },
   };

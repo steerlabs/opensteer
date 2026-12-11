@@ -47,7 +47,12 @@ import { tabRoute } from "../browser/surface-route.js";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking, Platform, StyleSheet, View } from "react-native";
 import { ComputerSetupApprovals } from "../computers/computer-app-approval.js";
-import { ComputerUseBlock, ComputerUseSessionRow } from "../computers/computer-use-block.js";
+import {
+  ComputerUseBlock,
+  ComputerUseSessionRow,
+  computerSessionOwnerTitle,
+  useComputerSessionOwners,
+} from "../computers/computer-use-block.js";
 import {
   selectHomeDeploymentId,
   selectHomeExposure,
@@ -382,6 +387,7 @@ function DevicePage(props: {
   const phone =
     apps.data === null ? null : phoneUseView({ ...apps.data, hostConnected: canRespond, machine });
   const sessions = view?.sessions ?? (phone?.session ? [phone.session] : []);
+  const sessionOwners = useComputerSessionOwners(props.hostClient, sessions);
   const removal = deviceRemoval(machine, { noun: thisPhoneNoun, profiles, thisDevice });
   const temporaryDetail = deviceTemporaryDetail(machine);
   const temporary = temporaryDetail ? deviceWords("devices.temporary.badge") : null;
@@ -862,13 +868,13 @@ function DevicePage(props: {
             rows: sessions.map((session): NativeSettingsRow => ({
               key: session.sessionId,
               kind: "content",
-              label: `${computerUseSessionTitle(session)}, ${session.threadTitle ?? "Untitled thread"}`,
+              label: `${computerUseSessionTitle(session)}, ${computerSessionOwnerTitle(session, sessionOwners)}`,
               content: (
                 <ComputerUseSessionRow
                   canRespond={canRespond}
                   hostClient={props.hostClient}
                   machineName={machine.name}
-                  onOpenThread={tasks.openThread}
+                  onOpenOwner={tasks.openOwner}
                   session={session}
                 />
               ),

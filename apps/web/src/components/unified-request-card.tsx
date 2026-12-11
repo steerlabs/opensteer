@@ -101,6 +101,9 @@ export function UnifiedRequestAction({
 
   async function switchEngine(harnessInstanceId: string, label: string) {
     if (busyKey || disabled) return;
+    // Only a task runs on an engine; an ask with no task has none to switch.
+    const threadId = request.originatingThreadId;
+    if (threadId === null) return;
     const parsedId = HarnessInstanceIdSchema.safeParse(harnessInstanceId);
     const placement = parsedId.success
       ? placements.find((entry) => entry.harnessInstanceId === parsedId.data)
@@ -119,7 +122,7 @@ export function UnifiedRequestAction({
         hostClient.dispatch({
           type: "thread.execution.update",
           idempotencyKey: mutationIdempotencyKey(`request-switch:${request.id}:${parsedId.data}`),
-          threadId: request.originatingThreadId,
+          threadId,
           harnessInstanceId: parsedId.data,
           modelSelection: placement.modelSelection,
         }),

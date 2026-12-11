@@ -10,8 +10,9 @@ import {
   computerAppSetupRequested,
   connectCard,
   effectiveIntegrationAccess,
-  integrationRequestStillPending,
   loadAccessRequest,
+  readRequestNow,
+  requestStillPending,
   type ReviewedAccessRequest,
   resolveIntegrationAccess,
   setPhoneUseAccess,
@@ -41,7 +42,6 @@ export function ThreadIntegrationAction({
 }: {
   readonly disabled?: boolean;
   readonly request: RequestView;
-  readonly threadId: string;
 }) {
   const { hostClient, snapshot } = useShell();
   const [updatedAccess, setLoaded] = useState<ReviewedAccessRequest | null>(null);
@@ -81,11 +81,7 @@ export function ThreadIntegrationAction({
       execute: (operation: () => Promise<void>) => operation(),
       reconcile: async () => {
         refresh();
-        return (await integrationRequestStillPending(
-          hostClient,
-          request.originatingThreadId,
-          request.id,
-        ))
+        return (await requestStillPending(hostClient, request))
           ? null
           : { kind: "confirmed", value: undefined };
       },
@@ -187,7 +183,7 @@ export function ThreadIntegrationAction({
         response: { kind: "choice", optionId: "installed" },
         type: "request.respond",
       });
-      const updated = await hostClient.readRequest(request.originatingThreadId, request.id);
+      const updated = await readRequestNow(hostClient, request);
       if (updated?.status !== "pending" || updated.payload.kind !== "integration.access")
         throw new Error("This request is no longer available.");
       const [dashboard, platform] = await Promise.all([
@@ -343,7 +339,7 @@ export function ThreadIntegrationAction({
         ...decision(),
         selectedAccount: plan.selectedAccount,
       });
-      if (await integrationRequestStillPending(hostClient, request.originatingThreadId, request.id))
+      if (await requestStillPending(hostClient, request))
         throw new Refusal("This request is still waiting. Try again.");
       if (plan.selectedAccount) setConnected(plan.selectedAccount);
       else setRequestSettled(true);

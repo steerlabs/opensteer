@@ -5,7 +5,7 @@ import type {
   IntegrationAccess,
   IntegrationDefinitionSummaryView,
 } from "@opensteer/integration-core";
-import { isPhoneDisplayDefinitionId } from "@opensteer/core";
+import { isPhoneDisplayDefinitionId, sameOwner, type WorkOwner } from "@opensteer/core";
 import {
   computerTargetId,
   deviceReasonLabel,
@@ -866,21 +866,21 @@ export interface WatchableComputerSession {
 }
 
 /**
- * A Thread's computer use that can be watched now, newest first. The Host ends
- * a Run's sessions when the Run ends, so a session naming this Thread is its
- * work in progress, whichever of its Runs holds it.
+ * A task's or a connected agent's computer use that can be watched now, newest first: a session
+ * naming this owner is its work in progress (the Host ends a Run's sessions when the Run ends).
  */
-export function threadComputerSessions(input: {
+export function ownerComputerSessions(input: {
   readonly hostConnected: boolean;
   readonly machines: readonly MachineSummary[];
-  readonly threadId: string | null;
+  readonly owner: WorkOwner | null;
 }): WatchableComputerSession[] {
-  if (!input.hostConnected || input.threadId === null) return [];
+  const { owner } = input;
+  if (!input.hostConnected || owner === null) return [];
   return input.machines
     .filter(canWatchComputer)
     .flatMap((machine) =>
       (machine.computerUse?.sessions ?? [])
-        .filter((session) => session.threadId === input.threadId)
+        .filter((session) => sameOwner(session.owner, owner))
         .map((session) => ({ machine, session })),
     )
     .sort((left, right) => right.session.openedAt.localeCompare(left.session.openedAt));

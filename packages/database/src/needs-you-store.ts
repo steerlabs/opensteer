@@ -50,7 +50,8 @@ export function needsYouPage(
       ? await transaction.selectFrom("requests").selectAll().where("id", "in", requestIds).execute()
       : [];
     const selected = rows;
-    const navigation = selected.length
+    const tasked = selected.filter((row) => row.originatingThreadId !== null);
+    const navigation = tasked.length
       ? await sql<{
           requestId: RequestId;
           purpose: TaskPurpose;
@@ -65,7 +66,7 @@ export function needsYouPage(
       from requests request join threads origin on origin.id = request.originating_thread_id
       left join runs origin_run on origin_run.id = request.originating_run_id
       left join delegations held on held.id = origin_run.assignment_id
-      where request.id in (${sql.join(selected.map((row) => row.id))})
+      where request.id in (${sql.join(tasked.map((row) => row.id))})
       union all
       select navigation.request_id, parent.id, parent.title, parent.purpose,
         coalesce(ancestor.parent_thread_id, parent.parent_thread_id), ancestor.parent_assignment_id,
@@ -77,16 +78,27 @@ export function needsYouPage(
       from navigation order by request_id, depth desc`.execute(transaction)
       : { rows: [] };
     const byRequest = new Map(navigation.rows.map((row) => [row.requestId, row]));
-    const requests = selected.map((row) => {
+    const requests = selected.map((row): NeedsYouEntry => {
+      const request = PendingRequestViewSchema.parse(requestFromRow(row));
+      if (row.originatingConnectionId)
+        return {
+          kind: "request",
+          request,
+          navigation: { kind: "agent", connectionId: row.originatingConnectionId },
+        };
+      if (row.originatingThreadId === null)
+        return { kind: "request", request, navigation: { kind: "home" } };
       const target = byRequest.get(row.id);
       if (!target) throw new Error("Request lost its originating task");
       return {
-        kind: "request" as const,
-        request: PendingRequestViewSchema.parse(requestFromRow(row)),
-        originThreadId: row.originatingThreadId,
-        navigationThreadId: target.id,
-        title: target.title,
-        purpose: target.purpose,
+        kind: "request",
+        request,
+        navigation: {
+          kind: "task",
+          threadId: target.id,
+          purpose: target.purpose,
+          title: target.title,
+        },
       };
     });
     const byId = new Map<string, NeedsYouEntry>(

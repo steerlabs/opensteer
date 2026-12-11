@@ -5,11 +5,11 @@ exports[`snapshots the personal guide and model-facing inventory 1`] = `
   "connection": "Opensteer gives you what the person shared from their own devices, and nothing else.
 discover lists what is shared, with the IDs the tools below take.
 Do the work yourself: browser_use for one script or browser_connect for a CDP endpoint (Playwright or Puppeteer); computer_use for a device script; plugin_call for a plugin.
-Direct work happens in a task the person can watch: omit taskId to start or continue it, or pass the returned taskId.
-While the person's reply is pending, structuredContent holds taskId, operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.
-For pending plugin input, use plugin_resume with the returned executionId and taskId instead.
-unknown means it may have happened: check the current state before acting again. stopped_by_person: stop that task and ask before starting again. declined_by_person: do not retry that action.
-Tasks run by the person's agents have their own taskIds; each ID works only with its own kind of tool.
+The person can watch what you do and stop it at any time.
+While the person's reply is pending, structuredContent holds operationId and status. Repeating the same call with the returned operationId waits up to 25 seconds for the answer; give the person time between calls.
+For pending plugin input, use plugin_resume with the returned executionId instead.
+unknown means it may have happened: check the current state before acting again. stopped_by_person: the person stopped you in Opensteer. Every call is refused until they press Resume there; stop, tell them, and ask them to press Resume. declined_by_person: do not retry that action.
+opensteer_task_* tools drive tasks run by the person's own agents; their taskId names such a task and nothing you do directly.
 Page logins and cards come from saved_login_request and card_request; Opensteer fills them into the page without returning them.
 ask_person is for help or a decision, never for secrets.
 opensteer_commands lists what you can change in Opensteer itself.
@@ -140,6 +140,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -551,7 +552,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -809,7 +810,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           ],
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -861,7 +862,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "array",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1087,7 +1088,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1188,7 +1189,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1237,7 +1238,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1302,6 +1303,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1395,6 +1397,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1871,7 +1874,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1923,7 +1926,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -1942,7 +1945,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task or program that started it. Connected agents include the originating taskId. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "description": "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1970,7 +1973,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
-          "description": "Connected agents only.",
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3829,6 +3832,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "array",
         },
         "taskId": {
+          "description": "Ignored. Kept so older prompts still work.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },

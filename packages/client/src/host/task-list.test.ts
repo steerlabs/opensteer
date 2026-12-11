@@ -11,13 +11,20 @@ import {
   type WaitingRequest,
 } from "@opensteer/core";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { mockAgentOperationRequestId, mockAgentWorkThreads } from "../mock/mock-agent-work.js";
+import { mockAgentOperationRequestId, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
-import { mainDoneTasks, type HostSnapshot, type TaskEntry } from "./client.js";
 import {
+  mainDoneTasks,
+  type HostSnapshot,
+  type TaskEntry,
+  type WaitingRequestView,
+} from "./client.js";
+import {
+  askTarget,
   attentionCount,
+  attentionKnown,
+  attentionTarget,
   doneTaskList,
-  firstTaskAttention,
   heldThread,
   listedRowThreadId,
   sameTaskRow,
@@ -840,42 +847,129 @@ describe("taskWaitingReason", () => {
   });
 });
 
-describe("firstTaskAttention", () => {
+describe("where the person answers what waits on them", () => {
   async function home() {
     const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
     await client.load();
+    const before = client.getSnapshot();
     client.mockAgentWork();
-    return client.getSnapshot();
+    const snapshot = client.getSnapshot();
+    client.dispose();
+    return { before, snapshot };
   }
+  const agentAsk = ({ request }: WaitingRequestView) =>
+    request.originatingConnectionId === mockAgentWorkAgents.waiting;
+  const taskAsk = ({ request }: WaitingRequestView) => request.originatingThreadId !== null;
 
   it("names the person's own task first, in the order Tasks lists them", async () => {
-    const snapshot = await home();
-    const asks = new Set(taskAttention(snapshot).map(({ threadId }) => threadId));
-    expect(asks.has(mockAgentWorkThreads.waiting)).toBe(true);
-    const listed = taskList(snapshot).working.find(
-      (row) => !row.connectedAgentTask && asks.has(row.threadId),
-    )!;
-    expect(firstTaskAttention(snapshot)).toMatchObject({
+    const { snapshot } = await home();
+    expect(snapshot.waitingRequests.some(agentAsk)).toBe(true);
+    const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
+    const listed = taskList(snapshot).working.find((row) => asks.has(row.threadId))!;
+    expect(attentionTarget(snapshot)).toEqual({
+      kind: "task",
       threadId: listed.threadId,
-      connectedAgentTask: false,
+      requestId: asks.get(listed.threadId)!.requestId,
     });
   });
 
-  it("names a connected agent's session when it is the only one asking, as the count does", async () => {
-    const all = await home();
+  it("opens a connected agent's view when only an agent asks, as the count does", async () => {
+    const { snapshot: all } = await home();
     const snapshot: HostSnapshot = {
       ...all,
-      waitingRequests: all.waitingRequests.filter(
-        ({ request }) => request.originatingThreadId === mockAgentWorkThreads.waiting,
-      ),
+      waitingRequests: all.waitingRequests.filter(agentAsk),
     };
-    expect(taskAttention(snapshot)).toHaveLength(1);
-    expect(firstTaskAttention(snapshot)).toEqual({
-      threadId: mockAgentWorkThreads.waiting,
+    expect(attentionCount(snapshot.waitingRequests)).toBe(1);
+    // An agent's ask is never a task's: Tasks has nothing waiting.
+    expect(taskAttention(snapshot)).toEqual([]);
+    expect(attentionTarget(snapshot)).toEqual({
+      kind: "agent",
+      connectionId: mockAgentWorkAgents.waiting,
       requestId: mockAgentOperationRequestId,
-      title: expect.any(String),
-      connectedAgentTask: true,
     });
-    expect(firstTaskAttention({ ...snapshot, waitingRequests: [] })).toBeNull();
+    expect(attentionTarget({ ...snapshot, waitingRequests: [] })).toBeNull();
+  });
+
+  it("opens Needs you for the Home's own ask, after any agent's", async () => {
+    const { snapshot: all } = await home();
+    const asked = all.waitingRequests.find(agentAsk)!;
+    const homes: WaitingRequestView = {
+      ...asked,
+      request: {
+        ...asked.request,
+        id: "req_home" as never,
+        originatingConnectionId: null,
+        agentOperation: undefined,
+      },
+    };
+    expect(attentionTarget({ ...all, waitingRequests: [homes] })).toEqual({
+      kind: "home",
+      requestId: "req_home",
+    });
+    expect(attentionTarget({ ...all, waitingRequests: [homes, asked] })).toMatchObject({
+      kind: "agent",
+    });
+  });
+
+  it("goes where a notification's ask is while it waits, else to the first", async () => {
+    const { snapshot } = await home();
+    expect(attentionTarget(snapshot, mockAgentOperationRequestId)).toEqual({
+      kind: "agent",
+      connectionId: mockAgentWorkAgents.waiting,
+      requestId: mockAgentOperationRequestId,
+    });
+    const task = snapshot.waitingRequests.find(taskAsk)!;
+    expect(attentionTarget(snapshot, task.request.id)).toMatchObject({
+      kind: "task",
+      requestId: task.request.id,
+    });
+    // Answered elsewhere already: the first that still waits.
+    expect(attentionTarget(snapshot, "req_answered")).toEqual(attentionTarget(snapshot));
+    // The agent's ask a notification named was answered on another device: not its view, which
+    // asks nothing now, but the first ask still waiting, a task's; with none left, nowhere.
+    const answered = {
+      ...snapshot,
+      waitingRequests: snapshot.waitingRequests.filter((entry) => !agentAsk(entry)),
+    };
+    expect(attentionTarget(answered, mockAgentOperationRequestId)).toMatchObject({ kind: "task" });
+    expect(
+      attentionTarget({ ...snapshot, waitingRequests: [] }, mockAgentOperationRequestId),
+    ).toBeNull();
+  });
+
+  it("answers each ask where who asked it is: its task, its agent's view, or Home", async () => {
+    const { snapshot } = await home();
+    const agent = snapshot.waitingRequests.find(agentAsk)!.request;
+    const task = snapshot.waitingRequests.find(taskAsk)!.request;
+    expect(askTarget(agent)).toEqual({
+      kind: "agent",
+      connectionId: mockAgentWorkAgents.waiting,
+      requestId: agent.id,
+    });
+    expect(askTarget(task)).toEqual({
+      kind: "task",
+      threadId: task.originatingThreadId,
+      requestId: task.id,
+    });
+    const own = { ...agent, originatingConnectionId: null, originatingThreadId: null };
+    expect(askTarget(own)).toEqual({ kind: "home", requestId: agent.id });
+  });
+
+  it("knows where to go only once both tasks and the asks the Home states now are read", async () => {
+    const { snapshot } = await home();
+    expect(attentionKnown(snapshot)).toBe(true);
+    // Tasks arrive with the shell, before the asks are read: not yet.
+    expect(attentionKnown({ ...snapshot, waitingRequestsCurrent: false })).toBe(false);
+    expect(attentionKnown({ ...snapshot, tasks: null })).toBe(false);
+  });
+
+  it("never lists a connected agent's work in Tasks or Done", async () => {
+    const { before, snapshot } = await home();
+    const rows = (source: HostSnapshot) => {
+      const { working, ready, done } = taskList(source);
+      return [...working, ...ready, ...done].map(({ threadId }) => threadId);
+    };
+    expect(rows(snapshot)).toEqual(rows(before));
+    expect(snapshot.threads.map(({ id }) => id)).toEqual(before.threads.map(({ id }) => id));
   });
 });

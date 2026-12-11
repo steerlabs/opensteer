@@ -1,4 +1,4 @@
-import { parseMobileThreadDeepLink } from "@opensteer/core";
+import { parseMobileNeedsYouDeepLink, parseMobileThreadDeepLink } from "@opensteer/core";
 import { z } from "zod";
 
 /**
@@ -25,17 +25,69 @@ export function notificationThread(payload: NotificationData) {
   return deepLink === null ? null : parseMobileThreadDeepLink(deepLink);
 }
 
-/** The Thread the person is looking at right now, or none. */
-export interface VisibleThread {
-  readonly deploymentId: string;
-  readonly threadId: string;
+/** What the person is looking at right now: a task, or a connected agent's view. */
+export type VisibleView =
+  | { readonly kind: "task"; readonly deploymentId: string; readonly threadId: string }
+  | {
+      readonly kind: "agent";
+      readonly deploymentId: string;
+      readonly connectionId: string;
+      /**
+       * Which agent asked a Request, as the phone holds it now (null when it holds no such ask):
+       * an agent's alert comes with Needs you's link, which names its Request and not who asked.
+       */
+      readonly askedBy: (requestId: string) => string | null;
+    };
+
+export function sameView(left: VisibleView, right: VisibleView): boolean {
+  switch (left.kind) {
+    case "task":
+      return (
+        right.kind === "task" &&
+        left.deploymentId === right.deploymentId &&
+        left.threadId === right.threadId
+      );
+    case "agent":
+      return (
+        right.kind === "agent" &&
+        left.deploymentId === right.deploymentId &&
+        left.connectionId === right.connectionId
+      );
+  }
+}
+
+/**
+ * Whether a notification is news of `view`. A task's names the task in its link. A connected
+ * agent's ask comes with Needs you's link naming its Request, which the view says is its own or
+ * not (`askedBy`); an ask the phone does not hold yet is news of no view.
+ */
+export function notificationAbout(payload: NotificationData, view: VisibleView): boolean {
+  switch (view.kind) {
+    case "task": {
+      const destination = notificationThread(payload);
+      return (
+        destination !== null &&
+        destination.deploymentId === view.deploymentId &&
+        destination.threadId === view.threadId
+      );
+    }
+    case "agent": {
+      const deepLink = notificationDeepLink(payload);
+      const needsYou = deepLink === null ? null : parseMobileNeedsYouDeepLink(deepLink);
+      return (
+        needsYou?.requestId !== undefined &&
+        needsYou.deploymentId === view.deploymentId &&
+        view.askedBy(needsYou.requestId) === view.connectionId
+      );
+    }
+  }
 }
 
 /**
  * Whether an incoming notification is worth interrupting with.
  *
  * Telling somebody about the thing they are watching arrive is noise, so it is
- * delivered silently and left in the list. That takes both facts: the Thread is
+ * delivered silently and left in the list. That takes both facts: the view is
  * on screen *and* the screen is showing its latest activity — somebody reading
  * back through older messages did not see this one. Anything the destination
  * cannot be read from is presented, because suppressing a notification this app
@@ -43,15 +95,10 @@ export interface VisibleThread {
  */
 export function shouldPresentNotification(
   payload: NotificationData,
-  visible: VisibleThread | null,
+  visible: VisibleView | null,
   atLatest: boolean,
 ): boolean {
-  if (visible === null || !atLatest) return true;
-  const destination = notificationThread(payload);
-  if (destination === null) return true;
-  return !(
-    destination.deploymentId === visible.deploymentId && destination.threadId === visible.threadId
-  );
+  return visible === null || !atLatest || !notificationAbout(payload, visible);
 }
 
 /** A notification the system is currently showing, as this app reads it. */
@@ -61,26 +108,18 @@ export interface PresentedNotification {
 }
 
 /**
- * Clears what the system is still showing for one Thread.
+ * Clears what the system is still showing for one view.
  *
- * Opening a Thread answers every alert about it, and leaving them on the lock
+ * Opening a view answers every alert about it, and leaving them on the lock
  * screen would ask the person to dismiss the same news twice. Only this
- * Thread's are cleared: another Thread's alert is still unread work.
+ * view's are cleared: another's alert is still unread work.
  */
-export async function dismissThreadNotifications(input: {
+export async function dismissViewNotifications(input: {
   readonly dismiss: (identifier: string) => Promise<void>;
   readonly presented: () => Promise<readonly PresentedNotification[]>;
-  readonly visible: VisibleThread;
+  readonly visible: VisibleView;
 }): Promise<void> {
-  for (const notification of await input.presented()) {
-    const destination = notificationThread(notification.payload);
-    if (destination === null) continue;
-    if (
-      destination.deploymentId !== input.visible.deploymentId ||
-      destination.threadId !== input.visible.threadId
-    ) {
-      continue;
-    }
-    await input.dismiss(notification.identifier);
-  }
+  for (const notification of await input.presented())
+    if (notificationAbout(notification.payload, input.visible))
+      await input.dismiss(notification.identifier);
 }

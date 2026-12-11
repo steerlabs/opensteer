@@ -1,6 +1,5 @@
 import type { AgentOperationTarget, AgentOperationView } from "@opensteer/core";
 import {
-  formatDuration,
   type ActivityIcon,
   type ActivityStepHead,
   type ActivityTone,
@@ -13,17 +12,16 @@ import {
   operationToolKey,
 } from "./agent-work.js";
 import { workSentence, workWords, type AgentWorkCopyId } from "./agent-work-copy.js";
-import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
+import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /**
- * A connected agent's session read as a trace, the way a task's own work reads: where it worked,
+ * A connected agent's work read as a trace, the way a task's own work reads: where it worked,
  * then each step in plain words, how it went, and why one failed. The agent's own thinking and
  * words between calls never reach the Home, so a step is always an operation the Home ran, refused
  * or asked about; nothing here is invented to fill the gaps between them.
  *
  * Web and phone draw it with the rows they draw a task's trace with: each step carries the same
- * `ActivityStepHead` a native step does, and the summary the same fields as a folded stretch of
- * work (`WorkTraceGroup`), so a step's head and a stretch's header are drawn by the same code.
+ * `ActivityStepHead` a native step does, so a step's head is drawn by the same code.
  */
 
 /**
@@ -31,13 +29,13 @@ import { joinSentenceParts, named, plainSentence, type SentencePart } from "./se
  * nothing was sent (the person said no, stopped it, or its access or tab changed first).
  * `unknown`: it may have happened; the Home lost sight of it before it heard back.
  */
-export type SessionStepState = "done" | "active" | "failed" | "refused" | "asking" | "unknown";
+export type WorkStepState = "done" | "active" | "failed" | "refused" | "asking" | "unknown";
 
-export interface SessionTraceStep {
+export interface WorkTraceStep {
   /** The first operation's id, stable while later identical ones join the step. */
   readonly id: string;
   readonly operationIds: readonly string[];
-  readonly state: SessionStepState;
+  readonly state: WorkStepState;
   /** How many identical operations in a row this step stands for. */
   readonly count: number;
   /** "Used Helium", "Couldn’t run a script on Personal": the place's name is a name part. */
@@ -60,7 +58,7 @@ export interface SessionTraceStep {
 }
 
 /** Where a stretch of steps happened: a browser profile, a Mac app or phone, a plugin, a device. */
-export interface SessionTracePlace {
+export interface WorkTracePlace {
   readonly key: string;
   readonly kind: AgentOperationTarget["grant"]["kind"];
   /** "Helium", "Personal": the name the Home (or the person's approval) gave it. */
@@ -74,42 +72,17 @@ export interface SessionTracePlace {
   readonly target: AgentOperationTarget;
 }
 
-export interface SessionTraceStretch {
+export interface WorkTraceStretch {
   /** Its first step's id: stable as steps are appended. */
   readonly key: string;
-  readonly place: SessionTracePlace;
-  readonly steps: readonly SessionTraceStep[];
+  readonly place: WorkTracePlace;
+  readonly steps: readonly WorkTraceStep[];
 }
 
-/** The session's work at a glance, for the line a folded trace shows. */
-export interface SessionTraceSummary {
-  /** "Worked for 28s", or "Worked" when it was too short to time. */
-  readonly settledLabel: string;
-  /** While a step runs or asks, what it is doing: the running step's headline. */
-  readonly liveLabel: string;
-  readonly live: boolean;
-  readonly duration: string | null;
-  /** Its places' names, at most three, in the order it first worked in them. */
-  readonly places: readonly string[];
-  /** "Calendar & Helium", "Calendar, Helium +2"; null when it worked nowhere named. */
-  readonly placesLabel: string | null;
-  readonly placesParts: readonly SentencePart[];
-  /** How many operations it ran, identical ones counted each time. */
-  readonly stepCount: number;
-  readonly stepsLabel: string;
-  /** "Worked for 28s · Calendar & Helium · 3 steps" as parts, each place a name part. */
-  readonly labelParts: readonly SentencePart[];
-  readonly errors: number;
-  readonly icon: ActivityIcon;
-  readonly tone: ActivityTone;
-}
-
-export interface SessionTrace {
-  readonly stretches: readonly SessionTraceStretch[];
-  /** Null before its first step. */
-  readonly summary: SessionTraceSummary | null;
+export interface WorkTrace {
+  readonly stretches: readonly WorkTraceStretch[];
   /** The step running or asking now, else the latest one; null before its first step. */
-  readonly current: SessionTraceStep | null;
+  readonly current: WorkTraceStep | null;
 }
 
 const placeIcons: Readonly<Record<AgentOperationTarget["grant"]["kind"], ActivityIcon>> = {
@@ -119,7 +92,7 @@ const placeIcons: Readonly<Record<AgentOperationTarget["grant"]["kind"], Activit
   device: "list",
 };
 
-const stepTones: Readonly<Record<SessionStepState, ActivityTone>> = {
+const stepTones: Readonly<Record<WorkStepState, ActivityTone>> = {
   done: "done",
   active: "running",
   asking: "running",
@@ -131,9 +104,9 @@ const stepTones: Readonly<Record<SessionStepState, ActivityTone>> = {
 };
 
 /** How an operation stands, from what the Home recorded of it. */
-export function sessionStepState(
+export function workStepState(
   operation: Pick<AgentOperationView, "outcome" | "state">,
-): SessionStepState {
+): WorkStepState {
   switch (operation.outcome) {
     case "completed":
       return "done";
@@ -148,7 +121,7 @@ export function sessionStepState(
   }
 }
 
-const headlineForms: Readonly<Record<SessionStepState, string>> = {
+const headlineForms: Readonly<Record<WorkStepState, string>> = {
   done: "op.",
   active: "op.now.",
   failed: "op.failed.",
@@ -162,7 +135,7 @@ const headlineForms: Readonly<Record<SessionStepState, string>> = {
 export function sessionStepHeadlineParts(
   operation: Pick<AgentOperationView, "tool" | "target" | "outcome" | "state">,
 ): readonly SentencePart[] {
-  const key = `${headlineForms[sessionStepState(operation)]}${operationToolKey(operation.tool)}`;
+  const key = `${headlineForms[workStepState(operation)]}${operationToolKey(operation.tool)}`;
   return workSentence(key as AgentWorkCopyId, { target: named(operation.target.name) });
 }
 
@@ -172,7 +145,7 @@ export function sessionStepHeadlineParts(
  */
 function stepDetailParts(operation: AgentOperationView): readonly SentencePart[] | null {
   const failure = operation.failure;
-  switch (sessionStepState(operation)) {
+  switch (workStepState(operation)) {
     case "failed":
       return failure ? [failure.from === "work" ? named(failure.words) : failure.words] : null;
     case "unknown":
@@ -194,7 +167,7 @@ function stepDetailParts(operation: AgentOperationView): readonly SentencePart[]
 }
 
 function stepFrom(operation: AgentOperationView): PlacedStep {
-  const state = sessionStepState(operation);
+  const state = workStepState(operation);
   const headlineParts = sessionStepHeadlineParts(operation);
   const detailParts = stepDetailParts(operation);
   const explanation = state === "unknown" ? operationDetail(operation) : null;
@@ -215,7 +188,7 @@ function stepFrom(operation: AgentOperationView): PlacedStep {
 }
 
 /** A step while the trace is built: it keeps its target, to name its icon. */
-type PlacedStep = SessionTraceStep & { readonly target: AgentOperationTarget };
+type PlacedStep = WorkTraceStep & { readonly target: AgentOperationTarget };
 type StepDraft = Omit<PlacedStep, "head">;
 
 function withHead(draft: StepDraft): PlacedStep {
@@ -260,18 +233,18 @@ function placeOf(target: AgentOperationTarget, sharedDeviceName?: string | null)
 }
 
 /**
- * A session's operations, oldest first, as its trace: consecutive steps in one place form a
+ * An agent's operations, oldest first, as its trace: consecutive steps in one place form a
  * stretch under that place, and consecutive identical steps that ended become one step with a
  * count, so a run of the same call reads once. Pass the targets as the person is shown them
  * (`shownOperations`), so a Mac app goes by the name they approved.
  */
-export function sessionTrace(
+export function workTrace(
   operations: readonly AgentOperationView[],
-  options: { readonly sharedDeviceName?: string | null; readonly now?: Date } = {},
-): SessionTrace {
+  options: { readonly sharedDeviceName?: string | null } = {},
+): WorkTrace {
   const stretches: {
     key: string;
-    place: Omit<SessionTracePlace, "tabId">;
+    place: Omit<WorkTracePlace, "tabId">;
     tabId: string | null;
     steps: PlacedStep[];
   }[] = [];
@@ -294,7 +267,7 @@ export function sessionTrace(
       });
     else stretch.steps.push(step);
   }
-  const shown: SessionTraceStretch[] = stretches.map((stretch) => ({
+  const shown: WorkTraceStretch[] = stretches.map((stretch) => ({
     key: stretch.key,
     place: { ...stretch.place, tabId: stretch.tabId },
     steps: stretch.steps.map(({ target: _target, ...step }) => step),
@@ -304,110 +277,11 @@ export function sessionTrace(
     steps.findLast((step) => step.state === "active" || step.state === "asking") ??
     steps.at(-1) ??
     null;
-  return {
-    stretches: shown,
-    summary: steps.length ? traceSummary(shown, operations, current, options.now) : null,
-    current,
-  };
-}
-
-function traceSummary(
-  stretches: readonly SessionTraceStretch[],
-  operations: readonly AgentOperationView[],
-  current: SessionTraceStep | null,
-  now = new Date(),
-): SessionTraceSummary {
-  const steps = stretches.flatMap((stretch) => stretch.steps);
-  const live = steps.some((step) => step.state === "active" || step.state === "asking");
-  const elapsed = workedMilliseconds(operations, now);
-  const duration = elapsed !== null && elapsed >= 1_000 ? formatDuration(elapsed) : null;
-  const settledLabel = duration
-    ? workWords("trace.workedFor", { duration })
-    : workWords("trace.worked");
-  const places = [...new Set(stretches.map((stretch) => stretch.place.name))];
-  const placesParts = placeNamesParts(places);
-  const stepCount = operations.length;
-  const stepsLabel =
-    stepCount === 1 ? workWords("trace.step") : workWords("trace.steps", { count: stepCount });
-  const errors = steps.reduce((sum, step) => sum + step.head.errors, 0);
-  return {
-    settledLabel,
-    liveLabel:
-      live && current ? current.headline : live ? workWords("trace.working") : settledLabel,
-    live,
-    duration,
-    places: places.slice(0, 3),
-    placesLabel: placesParts.length ? plainSentence(placesParts, { quoteNames: false }) : null,
-    placesParts,
-    stepCount,
-    stepsLabel,
-    labelParts: joinSentenceParts([[settledLabel], placesParts, [stepsLabel]]),
-    errors,
-    icon: stretches.at(-1)?.place.icon ?? "sparkles",
-    // A failed step is information the agent read and carried on from, as in a native trace:
-    // the stretch reads as failed only when every step did.
-    tone: live
-      ? "running"
-      : errors > 0 && errors >= stepCount
-        ? "error"
-        : steps.some((step) => step.head.tone === "stopped")
-          ? "stopped"
-          : "done",
-  };
-}
-
-/** Two names joined with "&", more as the first two and a count, as a folded native stretch. */
-function placeNamesParts(names: readonly string[]): readonly SentencePart[] {
-  const [first, second] = names;
-  if (first === undefined) return [];
-  if (second === undefined) return [named(first)];
-  if (names.length === 2) return [named(first), " & ", named(second)];
-  return [
-    named(first),
-    ", ",
-    named(second),
-    ` ${workWords("trace.more", { count: names.length - 2 })}`,
-  ];
-}
-
-/**
- * From its first operation to its last one's end, less what it waited on the person for, as a
- * native turn counts its work: an Allow is the person's time, not the agent's. A step still
- * running counts up to now.
- */
-function workedMilliseconds(operations: readonly AgentOperationView[], now: Date): number | null {
-  const started = Math.min(...operations.map((operation) => Date.parse(operation.createdAt)));
-  const ended = Math.max(
-    ...operations.map((operation) =>
-      operation.outcome === null ? now.getTime() : Date.parse(operationTime(operation)),
-    ),
-  );
-  if (!Number.isFinite(started) || !Number.isFinite(ended) || ended < started) return null;
-  const waits = operations
-    .flatMap((operation) => {
-      if (operation.requestId === null) return [];
-      const from = Date.parse(operation.createdAt);
-      const to =
-        operation.state === "pending"
-          ? now.getTime()
-          : Date.parse(operation.handedOffAt ?? operation.completedAt ?? operation.createdAt);
-      return Number.isFinite(from) && Number.isFinite(to) && to > from ? [[from, to] as const] : [];
-    })
-    .sort(([left], [right]) => left - right);
-  let waited = 0;
-  let counted = started;
-  for (const [from, to] of waits) {
-    const begin = Math.max(from, counted);
-    const end = Math.min(to, ended);
-    if (end <= begin) continue;
-    waited += end - begin;
-    counted = end;
-  }
-  return ended - started - waited;
+  return { stretches: shown, current };
 }
 
 /** A running clock for a step under way: "0:28", "1:27", "1:02:03". */
-export function sessionClock(since: string, now = new Date()): string | null {
+export function workClock(since: string, now = new Date()): string | null {
   const start = Date.parse(since);
   if (!Number.isFinite(start)) return null;
   const seconds = Math.max(0, Math.floor((now.getTime() - start) / 1_000));

@@ -17,7 +17,6 @@ import {
   AgentConnectionStore,
   TabStore,
   TriggerStore,
-  beginAgentSession,
   readAgentThreadRecent,
 } from "@opensteer/database";
 import pg from "pg";
@@ -38,7 +37,7 @@ import type { TabActor } from "../tabs/ports.js";
 import {
   authorizeTabActor,
   canReadTab,
-  readableTabTasks,
+  readableTabWork,
   tabComputer,
   tabReadAuthority,
 } from "../tabs/tab-authority.js";
@@ -175,16 +174,10 @@ describeStore("a selected connection reads only its own lineage", (it) => {
 
     const ownTask = await call("opensteer_task_read", { taskId: own });
     expect(ownTask.isError, JSON.stringify(ownTask.content)).not.toBe(true);
-    const foreignDirect = await beginAgentSession(storeFixture.database, {
-      userId: f.userId,
-      agentConnectionId: second.id,
-    });
     const missingTask = await call("opensteer_task_read", { taskId: createId("thread") });
-    for (const taskId of [foreign, foreignDirect.session.threadId]) {
-      const hiddenTask = await call("opensteer_task_read", { taskId });
-      expect(errorText(hiddenTask)).toBe(errorText(missingTask));
-      expect(hiddenTask.structuredContent).toEqual(missingTask.structuredContent);
-    }
+    const hiddenTask = await call("opensteer_task_read", { taskId: foreign });
+    expect(errorText(hiddenTask)).toBe(errorText(missingTask));
+    expect(hiddenTask.structuredContent).toEqual(missingTask.structuredContent);
 
     const request = async (threadId: ThreadId, runId: RunId, callId: string) =>
       storeFixture.store.requests.create({
@@ -545,8 +538,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
         throw new Error("Unexpected row read");
       },
       readAuthority: tabReadAuthority,
-      canReadTask: async (actor, id, db) => (await readableTabTasks(actor, [id], db)).has(id),
-      readableTasks: readableTabTasks,
+      readableWork: readableTabWork,
       authorize: unused,
       authorizeMembership: unused,
       onError: (error) => {
@@ -593,9 +585,12 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       // The person still sees who uses it.
       expect(
         (
-          await readableTabTasks(
+          await readableTabWork(
             { kind: "person", ownerId: f.userId },
-            [own, f.threadId],
+            [
+              { kind: "task", threadId: own },
+              { kind: "task", threadId: f.threadId },
+            ],
             storeFixture.database,
           )
         ).size,
@@ -727,8 +722,7 @@ describeStore("a selected connection reads only its own lineage", (it) => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async (actor, id, db) => (await readableTabTasks(actor, [id], db)).has(id),
-      readableTasks: readableTabTasks,
+      readableWork: readableTabWork,
       authorize: unused,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
@@ -1798,7 +1792,6 @@ describeStore("a selected connection reads only its own lineage", (it) => {
     const scopedThreadB = await storeFixture.store.getThreadForOwner(
       taskB,
       f.userId,
-      undefined,
       undefined,
       authorityA,
     );

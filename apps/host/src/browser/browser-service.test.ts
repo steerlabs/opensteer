@@ -3,7 +3,7 @@ import { mediaRouter } from "../media/media-service.js";
 import sharp from "sharp";
 import { BrowserPoolGate } from "./browser-pool-gate.js";
 import type { BrowserPoolCoordinator } from "./browser-pool-coordinator.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { RunnerIdSchema, type DeviceId } from "@opensteer/core";
 import { DeviceIdSchema } from "@opensteer/core";
 import { DeviceAccessRefusal } from "../administration/device-access.js";
@@ -41,11 +41,15 @@ import {
   type RequestId,
   type RunId,
   type RunnerId,
+  type AgentConnectionId,
   type ThreadId,
   type UserId,
+  type WorkOwner,
+  sameOwner,
+  workOwnerKey,
 } from "@opensteer/core";
 import type { BrowserHistoryStore, TabStore, TabRecord, TabWrite } from "@opensteer/database";
-import { databaseOperation } from "@opensteer/database";
+import { agentWorkBinding, databaseOperation, parseAgentWorkBinding } from "@opensteer/database";
 import {
   BrowserAttachTicketClaimsSchema,
   BrowserClientMessageSchema,
@@ -3559,7 +3563,7 @@ describe("BrowserService", () => {
         agentBindingId: authority.agentBindingId,
         ownerId,
         runId,
-        threadId,
+        owner: { kind: "task" as const, threadId },
         generation: 1,
         lineageThreadIds: [threadId],
       },
@@ -3738,6 +3742,7 @@ describe("BrowserService", () => {
     const actor = f.audience[0]!;
     const native = {
       ...actor,
+      threadId: actor.owner.threadId,
       tabId: BrowserSurfaceIdSchema.parse("native-tab"),
       title: "Notes",
       at: Date.now(),
@@ -4152,7 +4157,7 @@ describe("BrowserService", () => {
             agentBindingId: authority.agentBindingId,
             ownerId,
             runId,
-            threadId,
+            owner: { kind: "task" as const, threadId },
             generation: 1,
             lineageThreadIds: [threadId],
           },
@@ -4233,8 +4238,12 @@ describe("BrowserService", () => {
     await waitFor(() => usage.length > 0);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(announced).toEqual([]);
-    expect(usage).toEqual([{ joined: false, threadId: "thr_run:revisit" }]);
-    expect(repository.uses.get(`${opened.session.id}|thr_run:revisit|run:revisit|page-1`)).toEqual({
+    expect(usage).toEqual([
+      { joined: false, owner: { kind: "task", threadId: "thr_run:revisit" } },
+    ]);
+    expect(
+      repository.uses.get(`${opened.session.id}|task:thr_run:revisit|run:revisit|page-1`),
+    ).toEqual({
       site: "about:blank",
       title: "Example",
     });
@@ -6122,16 +6131,16 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
   /** Durable uses by session, conversation or binding, and page; the value is the page last seen. */
   readonly uses = new Map<string, BrowserUsePage | null>();
 
-  /** Each session's conversations, most recently joined first. */
-  readonly #members = new Map<BrowserSessionId, ThreadId[]>();
+  /** Each session's tasks and agents, most recently joined first. */
+  readonly #members = new Map<BrowserSessionId, WorkOwner[]>();
 
   async recordBrowserSessionUse(input: {
     readonly sessionId: BrowserSessionId;
-    readonly threadId: ThreadId;
+    readonly owner: WorkOwner;
     readonly tabId?: string | null;
     readonly page?: BrowserUsePage | null;
   }): Promise<readonly BrowserUsageCredit[]> {
-    return this.#credit(input.sessionId, input.threadId, "person", input.tabId ?? null, input.page);
+    return this.#credit(input.sessionId, input.owner, "person", input.tabId ?? null, input.page);
   }
 
   async recordRunTabPlace(): Promise<boolean> {
@@ -6144,9 +6153,13 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     readonly tabId: string | null;
     readonly page: BrowserUsePage | null;
   }): Promise<readonly BrowserUsageCredit[]> {
-    // This repository's conversations are named after the binding that used them.
-    const threadId = `thr_${input.agentBindingId}` as ThreadId;
-    return this.#credit(input.sessionId, threadId, input.agentBindingId, input.tabId, input.page);
+    // An agent's own work is its connection's; this repository names a Run's task after its
+    // binding.
+    const work = parseAgentWorkBinding(input.agentBindingId);
+    const owner: WorkOwner = work
+      ? { kind: "agent", connectionId: work.connectionId }
+      : { kind: "task", threadId: `thr_${input.agentBindingId}` as ThreadId };
+    return this.#credit(input.sessionId, owner, input.agentBindingId, input.tabId, input.page);
   }
 
   async listBrowserSessionThreads(input: {
@@ -6155,25 +6168,32 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
     return new Map(
       input.sessionIds.flatMap((sessionId) => {
         const members = this.#members.get(sessionId);
-        return members ? [[sessionId, [...members]] as const] : [];
+        return members
+          ? [
+              [
+                sessionId,
+                members.flatMap((member) => (member.kind === "task" ? [member.threadId] : [])),
+              ] as const,
+            ]
+          : [];
       }),
     );
   }
 
   #credit(
     sessionId: BrowserSessionId,
-    threadId: ThreadId,
+    owner: WorkOwner,
     usedBy: string,
     tabId: string | null,
     page: BrowserUsePage | null | undefined,
   ): readonly BrowserUsageCredit[] {
     const members = this.#members.get(sessionId) ?? [];
-    const joined = !members.includes(threadId);
-    if (joined) this.#members.set(sessionId, [threadId, ...members]);
-    const key = `${sessionId}|${threadId}|${usedBy}|${tabId ?? ""}`;
+    const joined = !members.some((member) => sameOwner(member, owner));
+    if (joined) this.#members.set(sessionId, [owner, ...members]);
+    const key = `${sessionId}|${workOwnerKey(owner)}|${usedBy}|${tabId ?? ""}`;
     const created = !this.uses.has(key);
     this.uses.set(key, page ?? this.uses.get(key) ?? null);
-    return joined || created ? [{ joined, threadId }] : [];
+    return joined || created ? [{ joined, owner }] : [];
   }
   readonly #requestCallIds = new Map<string, RequestId>();
   readonly #requests = new Map<RequestId, Request>();
@@ -6329,13 +6349,16 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
   }
 
   #requestEvent(request: Request): AgentEvent {
+    // This repository keeps only the Requests of Runs, each asked in its task.
+    const threadId = request.originatingThreadId;
+    if (!threadId) throw new Error("A Run's Request is asked in its task.");
     const envelope = {
       createdAt: request.createdAt,
       environmentId: createId("environment"),
       eventId: createId("event"),
       runId: request.originatingRunId,
       sequence: SequenceSchema.parse("1"),
-      threadId: request.originatingThreadId,
+      threadId,
     };
     if (request.status === "pending") {
       return {
@@ -8850,7 +8873,7 @@ it("retains the requesting tab's pin after its actor ends and keeps unknown Host
         agentBindingId: `run:${runId}`,
         ownerId,
         runId,
-        threadId,
+        owner: { kind: "task" as const, threadId },
         generation: 1,
         lineageThreadIds: [threadId],
       },
@@ -8921,7 +8944,7 @@ it("tells the runtime which tabs a live agent works in, so they are slept last, 
         agentBindingId: `run:${runId}`,
         ownerId,
         runId,
-        threadId,
+        owner: { kind: "task" as const, threadId },
         generation: 1,
         lineageThreadIds: [threadId],
       },
@@ -9745,6 +9768,21 @@ it.each(["register", "inventory", "revoke", "offline", "expire", "close"] as con
   },
 );
 
+/** The connected agent a selected grant belongs to, and its open work's binding. */
+const selectedConnectionId = createId("agentConnection");
+const selectedWork = agentWorkBinding(selectedConnectionId, 1);
+const selectedAgent = { kind: "agent", connectionId: selectedConnectionId } as const;
+/** Under an `everything` grant each binding is its own connection's: its own work's, or a Run's. */
+const everythingConnections = new Map<string, AgentConnectionId>();
+function bindingConnection(binding: string): AgentConnectionId {
+  const work = parseAgentWorkBinding(binding);
+  if (work) return work.connectionId;
+  let connectionId = everythingConnections.get(binding);
+  if (!connectionId)
+    everythingConnections.set(binding, (connectionId = createId("agentConnection")));
+  return connectionId;
+}
+
 /** A connected agent's selected grant, as the Home resolves it for any binding of its lineage. */
 class SelectedGrantRepository extends MemoryBrowserRepository {
   granted: readonly BrowserProfileId[] = [];
@@ -9764,7 +9802,7 @@ class SelectedGrantRepository extends MemoryBrowserRepository {
           actor: "agent" as const,
           mode: this.mode,
           agentConnection: {
-            agentConnectionId: `mcn_${input?.agentBindingId ?? "none"}`,
+            agentConnectionId: bindingConnection(input?.agentBindingId ?? "none"),
             grantRevision: 1,
             consentVersion: 2,
             accessMode: "full-access" as const,
@@ -9779,7 +9817,7 @@ class SelectedGrantRepository extends MemoryBrowserRepository {
         actor: "agent" as const,
         mode: this.mode,
         agentConnection: {
-          agentConnectionId: "mcn_selected",
+          agentConnectionId: selectedConnectionId,
           grantRevision: 2,
           consentVersion: 2,
           accessMode: "full-access" as const,
@@ -9822,7 +9860,7 @@ describe("a connected agent's selected grant admits the exact profile before any
 
   it("refuses direct browser connections to a runtime without page lineage", async () => {
     const { ownerId, kept, service } = await setup();
-    const authority = { ownerId, agentBindingId: "session:selected", threadId: createId("thread") };
+    const authority = { ownerId, agentBindingId: selectedWork, owner: selectedAgent };
     const opened = await service.openAgentSession({ ...authority, profileId: kept.id });
     await expect(
       service.issueStandardCdpTicket({
@@ -9837,8 +9875,7 @@ describe("a connected agent's selected grant admits the exact profile before any
 
   it("answers like a missing target when the direct browser admission loses its profile", async () => {
     const { ownerId, kept, withdrawn, service, repository } = await setup();
-    const threadId = createId("thread");
-    const authority = { ownerId, agentBindingId: "session:selected", threadId };
+    const authority = { ownerId, agentBindingId: selectedWork, owner: selectedAgent };
     const opened = await service.openAgentSession({ ...authority, profileId: kept.id });
     repository.granted = [withdrawn.id];
     const missingSession = createBrowserSessionId();
@@ -9846,9 +9883,9 @@ describe("a connected agent's selected grant admits the exact profile before any
       callers: {
         authenticate: async () => ({
           kind: "connection",
-          key: "connection:selected",
+          key: `connection:${selectedConnectionId}`,
           userId: ownerId,
-          connectionId: "selected",
+          connectionId: selectedConnectionId,
           accessMode: "full-access",
           grant: {
             scope: "selected",
@@ -9909,7 +9946,11 @@ describe("a connected agent's selected grant admits the exact profile before any
           identity:
             which === "guest" ? { kind: "guest" } : { kind: "profile", profileId: withdrawn.id },
         },
-        { ownerId, agentBindingId: "run:selected-open", threadId: createId("thread") },
+        {
+          ownerId,
+          agentBindingId: "run:selected-open",
+          owner: { kind: "task" as const, threadId: createId("thread") },
+        },
       ),
     ).rejects.toMatchObject(
       which === "withdrawn"
@@ -10053,7 +10094,11 @@ describe("a connected agent's selected grant admits the exact profile before any
         repository.granted = [withdrawn.id];
         return created;
       });
-      const agent = { ownerId, agentBindingId: "run:selected-start", threadId: createId("thread") };
+      const agent = {
+        ownerId,
+        agentBindingId: "run:selected-start",
+        owner: { kind: "task" as const, threadId: createId("thread") },
+      };
       await expect(
         path === "openAgentSession"
           ? service.openAgentSession({ ...agent, profileId: kept.id })
@@ -10093,7 +10138,11 @@ describe("a connected agent's selected grant admits the exact profile before any
             idempotencyKey: `guest-${lineage}`,
             identity: { kind: "guest" },
           },
-          { ownerId, agentBindingId: `run:guest-${lineage}`, threadId: createId("thread") },
+          {
+            ownerId,
+            agentBindingId: `run:guest-${lineage}`,
+            owner: { kind: "task" as const, threadId: createId("thread") },
+          },
         ),
       ).rejects.toMatchObject({ code: "forbidden" });
     }
@@ -10102,7 +10151,11 @@ describe("a connected agent's selected grant admits the exact profile before any
       service.openTab(
         ownerId,
         { type: "browser.tab.open", idempotencyKey: "guest-selected", identity: { kind: "guest" } },
-        { ownerId, agentBindingId: "run:guest-selected", threadId: createId("thread") },
+        {
+          ownerId,
+          agentBindingId: "run:guest-selected",
+          owner: { kind: "task" as const, threadId: createId("thread") },
+        },
       ),
     ).rejects.toMatchObject({ code: "forbidden" });
     expect(create).not.toHaveBeenCalled();
@@ -10414,7 +10467,7 @@ describe("work under a connection's authority never uses the clipboard or change
       return command.connection;
     };
     expect(await send("run:lineage", true)).toBe(true);
-    expect(await send("session:direct", true)).toBe(true);
+    expect(await send(selectedWork, true)).toBe(true);
     // The person's own work, and any runtime that does not say it holds them, are sent nothing new.
     expect(await send("run:own", true)).toBeUndefined();
     expect(await send("run:lineage", false)).toBeUndefined();
@@ -10429,7 +10482,7 @@ describe("work under a connection's authority never uses the clipboard or change
     const requireAgentAccess = vi.fn(async () => undefined);
     const service = freshService({ keys, runtime, repository, requireAgentAccess });
     cleanups.push(async () => service.close());
-    const authority = { agentBindingId: "session:direct", ownerId };
+    const authority = { agentBindingId: selectedWork, ownerId };
     const profile = await repository.createBrowserProfile({ ownerId, name: "Saved" });
     const opened = await service.openAgentSession({ ...authority, profileId: profile.id });
     const cdp = await service.attachCdpForAgent(
@@ -10514,7 +10567,7 @@ describe("work under a connection's authority never uses the clipboard or change
       ));
   });
 
-  it.each(["session", "run"] as const)(
+  it.each(["agent", "run"] as const)(
     "refuses a second CDP command when grant, device switch, or profile changes between commands (%s binding)",
     async (bindingKind) => {
       const startSession = async (
@@ -10530,7 +10583,7 @@ describe("work under a connection's authority never uses the clipboard or change
         const service = freshService({ keys, runtime, repository, requireAgentAccess });
         cleanups.push(async () => service.close());
         const authority = {
-          agentBindingId: bindingKind === "session" ? "session:selected" : `run:${createId("run")}`,
+          agentBindingId: bindingKind === "agent" ? selectedWork : `run:${createId("run")}`,
           ownerId,
         };
         const opened = await service.openAgentSession({ ...authority, profileId: profile.id });
@@ -10551,7 +10604,7 @@ describe("work under a connection's authority never uses the clipboard or change
         const before = runtime.receivedCommands().length;
         repository.granted = [other.id];
         await expect(cdp.dispatch({ method: "Browser.getVersion" })).rejects.toMatchObject(
-          bindingKind === "session"
+          bindingKind === "agent"
             ? { code: "not_found", message: "Tab not found." }
             : { code: "forbidden" },
         );
@@ -10638,7 +10691,7 @@ describe("work under a connection's authority never uses the clipboard or change
       },
     });
     cleanups.push(async () => service.close());
-    const authority = { agentBindingId: "session:selected", ownerId, threadId: createId("thread") };
+    const authority = { agentBindingId: selectedWork, ownerId, owner: selectedAgent };
     const opened = await service.openAgentSession({ ...authority, profileId: hidden.id });
     repository.granted = [kept.id];
     offline = true;
@@ -10758,7 +10811,7 @@ describe("work under a connection's authority never uses the clipboard or change
       {
         ownerId,
         agentBindingId: `run:${createId("run")}`,
-        threadId: createId("thread"),
+        owner: { kind: "task" as const, threadId: createId("thread") },
       },
       {
         identity: { kind: "profile", profile: keptTwo.id },
@@ -10867,7 +10920,7 @@ describe("work under a connection's authority never uses the clipboard or change
         agentBindingId: runBinding.agentBindingId,
         ownerId,
         runId,
-        threadId,
+        owner: { kind: "task" as const, threadId },
         generation: 1,
         lineageThreadIds: [threadId],
       },
@@ -12903,8 +12956,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     });
     const agent = {
       ownerId: setup.ownerId,
-      agentBindingId: "session:selected",
-      threadId: createId("thread"),
+      agentBindingId: selectedWork,
+      owner: selectedAgent,
     };
 
     // Narrowed grant before entry: profile outside grant gets not_found with 0 reservations and 0 relay dials.
@@ -12983,8 +13036,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     });
     const agent = {
       ownerId: setup.ownerId,
-      agentBindingId: "session:selected",
-      threadId: createId("thread"),
+      agentBindingId: selectedWork,
+      owner: selectedAgent,
     };
     await expect(
       setup.service.openTab(
@@ -13089,8 +13142,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
       cleanups.push(() => service.close());
       const agent = {
         ownerId,
-        agentBindingId: "session:selected",
-        threadId: createId("thread"),
+        agentBindingId: selectedWork,
+        owner: selectedAgent,
       };
 
       // Switch off BEFORE pending-admission wait: immediate refusal, zero waitForTarget or reserve calls.
@@ -13423,8 +13476,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
       cleanups.push(() => service.close());
       const agent = {
         ownerId,
-        agentBindingId: "session:selected",
-        threadId: createId("thread"),
+        agentBindingId: selectedWork,
+        owner: selectedAgent,
       };
 
       const opening = service.openTab(
@@ -13551,8 +13604,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     await expect(
       service.pageTabs.bindBrowserScript!(
         {
-          authority: { ownerId, agentBindingId: "session:selected" },
-          threadId: createId("thread"),
+          authority: { ownerId, agentBindingId: selectedWork },
+          owner: selectedAgent,
         } as never,
         existingRow as never,
       ),
@@ -13571,8 +13624,8 @@ describe("pooled identity open authority precheck and outage refusal words (pool
     await expect(
       service.pageTabs.bindBrowserScript!(
         {
-          authority: { ownerId, agentBindingId: "session:selected" },
-          threadId: createId("thread"),
+          authority: { ownerId, agentBindingId: selectedWork },
+          owner: selectedAgent,
         } as never,
         existingRow as never,
       ),

@@ -24,7 +24,6 @@ import { isOfflineSettlement } from "./personal-transaction.js";
 import { refreshLatestRunCompletion, unreadTaskSql } from "./personal-attention-store.js";
 import { refreshAssignmentWorkerSummaries } from "./assignment-store.js";
 import {
-  taskExternalWorkSelection,
   taskPageThreadSelections,
   taskPageThreadsFromRows,
   threadProviderRetry,
@@ -80,7 +79,6 @@ export async function publishThreadSummaryValues(
     .selectAll("threads")
     .select(taskPageThreadSelections())
     .select(threadRunQueued.as("runQueued"))
-    .select(taskExternalWorkSelection)
     .select(threadProviderRetry.as("retry"))
     .where("threads.id", "in", [...work.keys()])
     .orderBy("threads.id")
@@ -257,15 +255,6 @@ export async function projectThreadState(
         (join) => join.onTrue(),
       )
       .select([
-        sql<string | null>`(
-          select case when exists (
-            select 1 from requests
-            where requests.originating_agent_session_id = agent_sessions.id
-              and requests.status = 'pending'
-          ) then 'waiting' else 'active' end
-          from agent_sessions
-          where agent_sessions.thread_id = threads.id and agent_sessions.status = 'active'
-        )`.as("agentSession"),
         "threads.status",
         "threads.inputQueuePaused",
         "threads.failureCode",
@@ -297,7 +286,6 @@ export async function projectThreadState(
             earliestActiveRunStatus: active?.status ?? null,
             inputQueuePaused: thread.inputQueuePaused,
             lastRunFailed: failed,
-            agentSession: row.agentSession as "active" | "waiting" | null,
           });
     const failure = last?.failure;
     const failureCode = failed && failure ? failure.code : null;

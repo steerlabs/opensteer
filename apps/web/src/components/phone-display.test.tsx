@@ -1795,8 +1795,10 @@ it.each([
   }
   const { machine, sessionId } = phone();
   const session = machine.computerUse!.sessions[0]!;
+  if (session.owner.kind !== "task" || session.runId === null)
+    throw new Error("Expected a task's session");
   const runId = session.runId,
-    threadId = session.threadId;
+    threadId = session.owner.threadId;
   client.enterPlace(runId, threadId, {
     place: { kind: "phone", machineId: DeviceIdSchema.parse(machine.id), display: "main" },
     title: "Phone",

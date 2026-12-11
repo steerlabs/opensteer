@@ -1,5 +1,5 @@
 import { OpensteerError } from "@opensteer/core";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   runCommandEffect,
   type CommandAttempts,
@@ -171,23 +171,19 @@ export interface AgentCommandDoor extends CommandDoor {
 }
 
 /**
- * The subject an agent is admitted as: a connection as its live direct session when it has one
- * (the task it names, or its active session), so that task is its own work (G2d); anyone else as
- * its credential says.
+ * The subject an agent is admitted as: a connection as its open direct work when it has some, so
+ * that work is its own (G2d); anyone else as its credential says.
  */
-function admittedSubject(database: Kysely<DatabaseSchema>, caller: AgentCaller, taskId?: string) {
+function admittedSubject(database: Kysely<DatabaseSchema>, caller: AgentCaller) {
   return caller.kind === "connection"
-    ? connectionAdmissionSubject(database, caller.connectionId, taskId)
+    ? connectionAdmissionSubject(database, caller.connectionId)
     : Promise.resolve(commandSubject(caller.key));
 }
 
 /** What the caller holds, from the one admission's own read of it. */
-export function agentCommandScope(
-  database: Kysely<DatabaseSchema>,
-  taskId?: string,
-): AgentCommandDoor["scope"] {
+export function agentCommandScope(database: Kysely<DatabaseSchema>): AgentCommandDoor["scope"] {
   return async (caller) =>
-    commandCallerHolder(database, caller.userId, await admittedSubject(database, caller, taskId));
+    commandCallerHolder(database, caller.userId, await admittedSubject(database, caller));
 }
 
 /**
@@ -237,10 +233,7 @@ export function agentPluginBindingWidens(
 }
 
 /** `admitCommand` for an agent the Home authenticated, from its live execution. */
-export function agentCommandAdmission(
-  database: Kysely<DatabaseSchema>,
-  taskId?: string,
-): AgentCommandDoor["admit"] {
+export function agentCommandAdmission(database: Kysely<DatabaseSchema>): AgentCommandDoor["admit"] {
   return async (caller, command, holder) => {
     await assertHomeMayStartWork(database);
     return admitCommand(database, {
@@ -257,7 +250,7 @@ export function agentCommandAdmission(
                 revision: caller.chat.revision,
               },
             }
-          : await admittedSubject(database, caller, taskId),
+          : await admittedSubject(database, caller),
       command,
       ...(holder?.execution ? { execution: holder.execution } : {}),
     });

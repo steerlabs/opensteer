@@ -1,12 +1,9 @@
-import type { AgentOperationTarget, AgentOperationView } from "@opensteer/core";
+import type { AgentLive, AgentOperationTarget, AgentOperationView } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import { sessionSlotFromHome, sessionTaskView } from "./agent-work.js";
-import {
-  sessionClock,
-  sessionStepState,
-  sessionTrace,
-  type SessionTraceStep,
-} from "./agent-work-trace.js";
+import { mockAgentLiveEpoch, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
+import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
+import { agentDock, agentHistory } from "./agent-view.js";
+import { workClock, workStepState, workTrace, type WorkTraceStep } from "./agent-work-trace.js";
 import { plainSentence } from "./sentence-parts.js";
 
 const studio = { id: "rnr_00000000-0000-4000-8000-0000000000c1", name: "Studio Mac" };
@@ -49,8 +46,6 @@ function operation(
   counter += 1;
   return {
     id: `aop_${counter}`,
-    sessionId: "ags_1",
-    taskId: "thr_1",
     tool: "computer_use",
     target,
     mode: "auto",
@@ -66,41 +61,31 @@ function operation(
   } as AgentOperationView;
 }
 
-describe("a connected agent's session as a trace", () => {
-  it("reads like a native trace: a place, then each step in plain words, and how long it worked", () => {
-    const trace = sessionTrace(
-      [operation(calendar, 0, 6), operation(helium, 8, 20), operation(helium, 21, null)],
-      { now: new Date(second(28)) },
-    );
+describe("a connected agent's work as a trace", () => {
+  it("reads like a native trace: a place, then each step in plain words", () => {
+    const trace = workTrace([
+      operation(calendar, 0, 6),
+      operation(helium, 8, 20),
+      operation(helium, 21, null),
+    ]);
     expect(
       trace.stretches.map(({ place }) => plainSentence(place.parts, { quoteNames: false })),
     ).toEqual(["Calendar · Studio Mac", "Helium · Studio Mac"]);
     // Where every place is on the one shared device, the device goes unsaid.
     expect(
-      sessionTrace([operation(helium, 0, 1)], { sharedDeviceName: "Studio Mac" }).stretches[0]!
-        .place.parts,
+      workTrace([operation(helium, 0, 1)], { sharedDeviceName: "Studio Mac" }).stretches[0]!.place
+        .parts,
     ).toEqual([{ name: "Helium" }]);
     expect(trace.stretches[1]!.steps.map(({ headline, state }) => [headline, state])).toEqual([
       ["Used Helium", "done"],
       ["Using Helium", "active"],
     ]);
-    expect(trace.summary).toMatchObject({
-      settledLabel: "Worked for 28s",
-      liveLabel: "Using Helium",
-      live: true,
-      placesLabel: "Calendar & Helium",
-      stepsLabel: "3 steps",
-      tone: "running",
-    });
-    expect(plainSentence(trace.summary!.labelParts, { quoteNames: false })).toBe(
-      "Worked for 28s · Calendar & Helium · 3 steps",
-    );
     expect(trace.current?.headline).toBe("Using Helium");
     expect(trace.current?.head).toMatchObject({ label: "Using Helium", tone: "running" });
   });
 
   it("never repeats the same line: identical steps that ended collapse with a count", () => {
-    const trace = sessionTrace([
+    const trace = workTrace([
       operation(personal, 0, 1, { tool: "browser_use" }),
       operation(personal, 2, 3, { tool: "browser_use" }),
       operation(personal, 4, 5, { tool: "browser_use" }),
@@ -114,8 +99,7 @@ describe("a connected agent's session as a trace", () => {
     expect(steps[0]!.head.detail).toBe("3 times");
     expect(steps[0]!.operationIds).toHaveLength(3);
     expect(steps[0]!.id).toBe(trace.stretches[0]!.key);
-    expect(trace.summary?.stepsLabel).toBe("4 steps");
-    expect(trace.summary?.live).toBe(false);
+    expect(trace.current?.state).toBe("done");
   });
 
   it("says why a step failed, the work's own words isolated as text from outside", () => {
@@ -124,7 +108,7 @@ describe("a connected agent's session as a trace", () => {
       outcome: "failed",
       failure: { from: "work", words: "Couldn’t click “Export PDF”" },
     });
-    const [step] = sessionTrace([failed]).stretches[0]!.steps;
+    const [step] = workTrace([failed]).stretches[0]!.steps;
     expect(step).toMatchObject({
       state: "failed",
       headline: "Couldn’t use Helium",
@@ -138,12 +122,12 @@ describe("a connected agent's session as a trace", () => {
       outcome: "failed",
       failure: { from: "home", words: "The plugin call never left the Home." },
     });
-    expect(sessionTrace([home]).current?.detailParts).toEqual([
+    expect(workTrace([home]).current?.detailParts).toEqual([
       "The plugin call never left the Home.",
     ]);
     // An older Home sends no reason: the headline alone says it.
     expect(
-      sessionTrace([operation(helium, 0, 2, { state: "failed", outcome: "failed" })]).current,
+      workTrace([operation(helium, 0, 2, { state: "failed", outcome: "failed" })]).current,
     ).toMatchObject({ headline: "Couldn’t use Helium", detail: null });
   });
 
@@ -163,8 +147,8 @@ describe("a connected agent's session as a trace", () => {
     });
     const lost = operation(helium, 0, 1, { state: "unknown", outcome: "unknown" });
     const [a, r, c, u] = [asking, refused, closed, lost].map(
-      (one) => sessionTrace([one]).current!,
-    ) as [SessionTraceStep, SessionTraceStep, SessionTraceStep, SessionTraceStep];
+      (one) => workTrace([one]).current!,
+    ) as [WorkTraceStep, WorkTraceStep, WorkTraceStep, WorkTraceStep];
     expect([a, r, c, u].map(({ state }) => state)).toEqual([
       "asking",
       "refused",
@@ -178,16 +162,8 @@ describe("a connected agent's session as a trace", () => {
     expect(u.explanation).toContain("can’t say whether this happened");
   });
 
-  it("counts no time the agent waited on the person's Allow", () => {
-    const asked = operation(helium, 0, 40, {
-      requestId: "req_1" as never,
-      handedOffAt: second(30),
-    });
-    expect(sessionTrace([asked]).summary?.settledLabel).toBe("Worked for 10s");
-  });
-
   it("names the tab a browser stretch worked in, where the Home recorded it", () => {
-    const trace = sessionTrace([
+    const trace = workTrace([
       operation(personal, 0, 1, { tool: "browser_connect", tabId: "tab_7" as never }),
       operation(personal, 2, 3, { tool: "browser_use" }),
     ]);
@@ -195,81 +171,64 @@ describe("a connected agent's session as a trace", () => {
   });
 
   it("is empty before its first step", () => {
-    expect(sessionTrace([])).toEqual({ stretches: [], summary: null, current: null });
+    expect(workTrace([])).toEqual({ stretches: [], current: null });
   });
 });
 
 describe("a step's state", () => {
   it("follows the outcome, and an unsettled step runs unless it asks", () => {
-    expect(sessionStepState({ outcome: null, state: "pending" })).toBe("asking");
-    expect(sessionStepState({ outcome: null, state: "approved" })).toBe("active");
-    expect(sessionStepState({ outcome: "refused", state: "refused" })).toBe("refused");
+    expect(workStepState({ outcome: null, state: "pending" })).toBe("asking");
+    expect(workStepState({ outcome: null, state: "approved" })).toBe("active");
+    expect(workStepState({ outcome: "refused", state: "refused" })).toBe("refused");
   });
 });
 
-describe("the session's thin bar", () => {
-  const work = {
-    sessionId: "ags_1",
-    status: "active" as const,
-    endReason: null,
-    connection: { id: "mcn_1", label: "Personal", clientName: "ChatGPT" },
-  };
-  const view = (
-    operations: readonly AgentOperationView[],
-    status: "running" | "waiting" | "idle",
-    acting: boolean,
-    slotPatch: Partial<typeof work> = {},
-  ) =>
-    sessionTaskView({
-      thread: { status, agentSessionId: "ags_1" },
-      // `threads.activity` lists newest first.
-      slot: sessionSlotFromHome({ ...work, ...slotPatch } as never, [...operations].reverse()),
-      acting,
-      now: new Date(second(30)),
-    })!;
-
-  it("says what runs now, from when it began, for a running clock", () => {
-    const status = view(
-      [operation(helium, 0, 5), operation(helium, 6, null)],
-      "running",
-      true,
-    ).status;
-    expect(status).toMatchObject({ tone: "working", text: "Using Helium", since: second(6) });
-    expect(sessionClock(status.since!, new Date(second(34)))).toBe("0:28");
-    expect(sessionClock(second(0), new Date(Date.UTC(2026, 11, 9, 11, 2, 3)))).toBe("1:02:03");
+describe("the dock's line beside the trace", () => {
+  const connection = mockConnectedAgents("seeded").connections.find(
+    ({ id }) => id === mockAgentWorkAgents.quiet,
+  )!;
+  const dock = (operations: readonly AgentOperationView[], live: AgentLive | null) =>
+    agentDock({
+      connection,
+      phase: "active",
+      live,
+      asks: [],
+      latest: agentHistory({
+        // `connections.activity` lists newest first.
+        page: { operations: [...operations].reverse(), commands: [], nextBefore: null },
+        loadingMore: false,
+        failed: false,
+      }).latest,
+    });
+  const live = (operations: AgentLive["operations"]): AgentLive => ({
+    connectionId: connection.id,
+    activity: 1,
+    epoch: mockAgentLiveEpoch,
+    acting: true,
+    operations,
+    connections: 0,
+    place: null,
   });
 
-  it("asks, says the latest step once quiet, and a failed one as what it could not do", () => {
-    expect(
-      view([operation(helium, 0, null, { state: "pending" })], "waiting", false).status,
-    ).toMatchObject({ tone: "asking", text: "Waiting for you", since: second(0) });
-    expect(view([operation(helium, 0, 5)], "idle", false).status).toMatchObject({
+  it("says what runs now, from when it began, for a running clock", () => {
+    const running = operation(helium, 6, null);
+    const status = dock(
+      [operation(helium, 0, 5), running],
+      live([{ id: running.id, tool: running.tool, target: helium, since: second(6) }]),
+    ).status;
+    expect(status).toMatchObject({ tone: "working", text: "Using Helium", since: second(6) });
+    expect(workClock(status.since!, new Date(second(34)))).toBe("0:28");
+    expect(workClock(second(0), new Date(Date.UTC(2026, 11, 9, 11, 2, 3)))).toBe("1:02:03");
+  });
+
+  it("says the latest step once quiet, and a failed one as what it could not do", () => {
+    expect(dock([operation(helium, 0, 5)], null).status).toMatchObject({
       tone: "quiet",
       text: "Used Helium",
       at: second(5),
     });
     expect(
-      view([operation(helium, 0, 5, { state: "failed", outcome: "failed" })], "idle", false).status,
+      dock([operation(helium, 0, 5, { state: "failed", outcome: "failed" })], null).status,
     ).toMatchObject({ tone: "failed", text: "Couldn’t use Helium" });
-  });
-
-  it("says how it ended, and keeps the long note apart for a hint", () => {
-    const stopped = view([operation(helium, 0, 5)], "idle", false, {
-      status: "ended" as never,
-      endReason: "stopped" as never,
-    });
-    expect(stopped.status).toMatchObject({ tone: "ended", text: "Stopped by you", at: second(5) });
-    expect(stopped.noComposer).toContain("works this task itself");
-    expect(stopped.trace?.summary?.settledLabel).toBe("Worked for 5s");
-  });
-
-  it("has no trace until the operations are read, and the same status line as before", () => {
-    const unread = sessionTaskView({
-      thread: { status: "running", agentSessionId: "ags_1" },
-      slot: sessionSlotFromHome(work as never),
-      acting: true,
-    })!;
-    expect(unread.trace).toBeNull();
-    expect(unread.status).toMatchObject({ tone: "working", text: unread.statusLine, since: null });
   });
 });

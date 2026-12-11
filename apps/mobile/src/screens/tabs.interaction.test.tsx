@@ -30,7 +30,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - an unavailable tab hides why;
  * - the page's tab sheet replaces the page with anything but the chosen tab, or
  *   narrows to another conversation's tabs than the one the tab was opened from;
- * - the Tabs root offers a Done with nowhere to go, or keeps no room for the
+ * - the Tabs root offers a Done with nowhere to go, goes untitled beside the
+ *   vertical bar where Home's bar has no row, or keeps no room for the
  *   tab dock, or the sheet loses its Done or takes the dock's room.
  */
 
@@ -46,6 +47,8 @@ const harness = vi.hoisted(() => ({
   dockScroll: null as null | (() => void),
   /** Whether Search tabs last asked the dock to step aside. */
   dockYield: false,
+  /** iPhone Duo's vertical bar, beside which Home has no row. */
+  verticalBar: false,
   state: { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] } as {
     index: number;
     routes: { key: string; name: string }[];
@@ -156,7 +159,8 @@ vi.mock("../ui/screen.js", () => ({
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
 }));
-vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0 }) }));
+vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ bottom: 0, top: 24 }) }));
+vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
 vi.mock("../ui/mobile-client-context.js", () => ({
   useMobileState: () => ({ selection: { deploymentId, hostClient: harness.client } }),
 }));
@@ -194,7 +198,7 @@ vi.mock("@react-navigation/native", () => ({
   }),
 }));
 
-const { TabsScreen } = await import("./tabs.js");
+const { TabsPlace } = await import("./tabs.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
@@ -210,6 +214,7 @@ afterEach(() => {
   harness.dockRoom = [];
   harness.dockYield = false;
   harness.dockScroll = null;
+  harness.verticalBar = false;
   harness.state = { index: 0, routes: [{ key: "page", name: "WorkspaceBrowser" }] };
   document.body.replaceChildren();
 });
@@ -247,7 +252,7 @@ async function mount(screen: "tabs" | "sheet" = "tabs", threadId: string | null 
   await act(async () =>
     root.render(
       screen === "tabs" ? (
-        <TabsScreen route={{ params: { deploymentId } } as never} />
+        <TabsPlace deploymentId={deploymentId} />
       ) : (
         <BrowserTabsScreen
           route={
@@ -548,6 +553,14 @@ describe("the Tabs root", () => {
     expect(harness.dockScroll).toEqual(expect.any(Function));
   });
 
+  it("names itself over the grid beside the vertical bar, where Home's bar has no row to", async () => {
+    const titled = (container: HTMLElement) =>
+      [...container.querySelectorAll("span")].filter((span) => span.textContent === "Tabs").length;
+    const withRow = titled((await mount()).container);
+    harness.verticalBar = true;
+    expect(titled((await mount()).container)).toBe(withRow + 1);
+  });
+
   it("asks the dock to step aside while Search tabs is in use, with or without a keyboard", async () => {
     const { container } = await mount();
     const search = container.querySelector<HTMLInputElement>('input[aria-label="Search tabs"]')!;
@@ -787,7 +800,10 @@ describe("the tab sheet over a tab", () => {
       {
         payload: {
           params: {
-            chosen: { kind: "agent", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            chosen: {
+              kind: "agent",
+              owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            },
           },
         },
         source: "page",
@@ -802,7 +818,9 @@ describe("the tab sheet over a tab", () => {
     const used = [...host.getSnapshot().tabs.rows.values()].filter(
       (tab) =>
         tab.title === "Your reading list" ||
-        tab.usedBy.some(({ taskId }) => taskId === "thr_00000000-0000-4000-8000-000000000001"),
+        tab.usedBy.some(
+          (use) => "taskId" in use && use.taskId === "thr_00000000-0000-4000-8000-000000000001",
+        ),
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(container.textContent).toContain(`${used.length} tabs`);

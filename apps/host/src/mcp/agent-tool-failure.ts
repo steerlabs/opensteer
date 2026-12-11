@@ -3,7 +3,7 @@ import type { AgentToolAccess, AgentToolFailure } from "@opensteer/agent-tools";
 import { ToolBlockedError, OpensteerError } from "@opensteer/core";
 import { formatIssues } from "@opensteer/shared/validationIssues";
 import { z } from "zod";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { BrowserCdpConnectionEnded } from "../browser/browser-service.js";
 import { ComputerMcpSessionError } from "../computer-apps/computer-app-hub.js";
 import { ComputerUseError } from "../computer-use/computer-use-service.js";

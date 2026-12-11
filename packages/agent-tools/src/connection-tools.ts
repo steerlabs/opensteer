@@ -16,10 +16,10 @@ const descriptions = {
     'Request a login for tabId and site in a shared profile. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillLogin", {loginRef, field}) with field username, password or code. A script controlling the page can read filled values; never read them back, print or store them.',
   card_request:
     'Request a card for tabId and site. In browser_use: const page = await openPage(tabId); focus the field, then await page.cdp("Opensteer.fillCard", {cardRef, field}) with field number, expiry, expiry-month, expiry-year, cvc, name or billing-postal-code. Opensteer fills the card into the page without returning it. A script in that page can read it. Never read it back or store it. Filling is not purchase approval; get that from the person.',
-  plugin_call: `Call one plugin's {path,input} from discover (at most ${callsLimit} JSON characters). Pending input: plugin_resume(executionId, taskId). Pending approval: repeat with operationId.`,
-  plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume(executionId, taskId). Pending approval: repeat with operationId.`,
+  plugin_call: `Call one plugin's {path,input} from discover (at most ${callsLimit} JSON characters). Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
+  plugin_execute: `Run JavaScript in one namespace from discover, up to ${callsLimit} characters. Pending input: plugin_resume(executionId). Pending approval: repeat with operationId.`,
   plugin_resume:
-    "Resume plugin input with executionId and its direct-work taskId. Each call waits up to 25 seconds while pending.",
+    "Resume plugin input with executionId. Each call waits up to 25 seconds while pending.",
   opensteer_task_create:
     "Start a task for the person's agent with their default account and model. Its taskId works with opensteer_task_wait and opensteer_task_read.",
   opensteer_task_read:
@@ -74,15 +74,6 @@ export function connectionTaskKind(name: string) {
 }
 
 export function connectionToolDescription(tool: AgentTool, grant: AgentGrant): string {
-  const description = describeConnectionTool(tool, grant);
-  return connectionTaskKind(tool.name) === "direct" &&
-    tool.name !== "plugin_resume" &&
-    tool.name !== "discover"
-    ? description + " Uses a direct-work taskId."
-    : description;
-}
-
-function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "opensteer_state")
     return connectionStateDescription(connectionStateAreas(grant), grant.scope === "everything");
   const { apps, phones } = connectionComputerKinds(grant);
@@ -94,8 +85,6 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
     )
   )
     return descriptions.plugin_call + " Only read tools run.";
-  if (tool.name === "discover")
-    return tool.description + " A taskId applies only to live reads and names direct work.";
   if (tool.name === "computer_use")
     return [
       `Run JavaScript against one target from discover, up to ${callsLimit} characters. Pass computerId.`,
@@ -113,7 +102,7 @@ function describeConnectionTool(tool: AgentTool, grant: AgentGrant): string {
   if (tool.name === "browser_connect")
     return [
       "Use the returned connect line with stock Playwright (chromium.connectOverCDP(endpoint)) or Puppeteer; context.newCDPSession(page) works. Attach within a minute; renew with the returned tabId.",
-      "A profile connection controls your task's own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
+      "A profile connection controls your own pages, with every cookie and signed-in site in the profile, for up to 10 minutes; without tabId it opens a blank tab.",
     ].join(" ");
   return descriptions[tool.name as keyof typeof descriptions] ?? tool.description;
 }
@@ -170,9 +159,6 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
         .required({ namespace: true })
         .safeExtend({ code: z.string().min(1).max(requestOperationCallsMaxLength) });
       break;
-    case "plugin_resume":
-      input = tool.input.required({ taskId: true });
-      break;
     case "opensteer_task_create":
       input = connectionTaskCreateInput;
       break;
@@ -183,7 +169,11 @@ export function connectionToolInput(tool: AgentTool, grant: AgentGrant): z.ZodOb
 }
 
 export function connectionToolSchema(tool: AgentTool, grant: AgentGrant) {
-  const input = connectionToolInput(tool, grant);
+  let input = connectionToolInput(tool, grant);
+  // Direct work belongs to no task: a taskId an older prompt sends is accepted and ignored, never
+  // offered.
+  if (connectionTaskKind(tool.name) === "direct" && "taskId" in input.shape)
+    input = input.omit({ taskId: true });
   const advertised =
     "operationId" in input.shape ? input.safeExtend({ operationId: z.string().optional() }) : input;
   return z.toJSONSchema(advertised, {

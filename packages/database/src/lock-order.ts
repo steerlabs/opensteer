@@ -116,10 +116,10 @@ export const databaseLockOrder = [
   "agent_connections",
   // A connection's tokens change only under its row.
   "agent_connection_tokens",
-  // A session and its operations are admitted under their connection, before any Run.
-  "agent_sessions",
+  // An agent's direct work and its operations are admitted under their connection, before any Run.
+  "agent_work",
   "agent_operations",
-  "agent_session_device_holds",
+  "agent_device_holds",
   "runs",
   "agent_control_requests",
   "trigger_control_requests",

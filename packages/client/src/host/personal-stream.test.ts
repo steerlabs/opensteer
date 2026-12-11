@@ -2,7 +2,6 @@ import { createId, idleTaskWork, SequenceSchema, TabSchema } from "@opensteer/co
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import {
   personalChangesFrameMaxBytes,
-  type PersonalTaskExternalWork,
   type ScopedClientMessage,
 } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceRevisions } from "@opensteer/protocol/resources";
@@ -3729,7 +3728,6 @@ function taskPageResponse(
     status?: "idle" | "running";
     doneReason?: "quiet";
     runQueued?: boolean;
-    externalWork?: PersonalTaskExternalWork;
   }[],
   window: { nextBefore: string | null; totalItems?: number },
 ) {
@@ -3755,7 +3753,6 @@ function taskPageResponse(
         lastReply: null,
         failure: null,
         ...(row.runQueued === undefined ? {} : { runQueued: row.runQueued }),
-        ...(row.externalWork ? { externalWork: row.externalWork } : {}),
       })),
       window: {
         nextBefore: window.nextBefore,
@@ -3772,17 +3769,11 @@ const minutesBefore = (minutes: number) =>
   new Date(Date.parse(time) - minutes * 60_000).toISOString();
 
 describe("task lists from the shell and its pages", () => {
-  it("keeps a direct session's own task out of the person's open and Done lists after paging", async () => {
+  it("adds earlier and Done pages to the person's open and Done lists, each task once", async () => {
     const openId = createId("thread");
     const doneId = createId("thread");
     const ordinaryId = createId("thread");
-    const ownerDoneId = createId("thread");
-    const externalWork: PersonalTaskExternalWork = {
-      sessionId: createId("agentSession"),
-      status: "ended",
-      endReason: "idle",
-      connection: { id: "mcn_fixture", label: "Fixture", clientName: "Fixture" },
-    };
+    const earlierDoneId = createId("thread");
     const recent = Array.from({ length: 25 }, (_, index) => ({
       ...task,
       id: createId("thread"),
@@ -3811,12 +3802,12 @@ describe("task lists from the shell and its pages", () => {
               id: done ? doneId : openId,
               askedAt: minutesBefore(25),
               doneAt: done ? time : null,
-              externalWork,
             },
             {
-              id: done ? ownerDoneId : ordinaryId,
+              id: done ? earlierDoneId : ordinaryId,
               askedAt: minutesBefore(26),
-              doneAt: done ? time : null,
+              // Done a minute before the other, so Done reads it second.
+              doneAt: done ? minutesBefore(1) : null,
             },
           ],
           { nextBefore: null, totalItems: 2 },
@@ -3837,16 +3828,15 @@ describe("task lists from the shell and its pages", () => {
       expect(snapshot.doneTasks[mainDoneTasks]?.entries.map(({ thread }) => thread.id)).toContain(
         doneId,
       );
-      const person = taskList(snapshot, { personTasksOnly: true });
-      expect(person.ready.map(({ threadId }) => threadId)).toEqual([
+      expect(taskList(snapshot).ready.map(({ threadId }) => threadId)).toEqual([
         ...recent.map(({ id }) => id),
+        openId,
         ordinaryId,
       ]);
-      const doneRows = doneTaskList(snapshot)?.rows;
-      expect(doneRows?.find(({ threadId }) => threadId === doneId)?.connectedAgentTask).toBe(true);
-      expect(
-        doneRows?.filter((row) => !row.connectedAgentTask).map(({ threadId }) => threadId),
-      ).toEqual([ownerDoneId]);
+      expect(doneTaskList(snapshot)?.rows.map(({ threadId }) => threadId)).toEqual([
+        doneId,
+        earlierDoneId,
+      ]);
     } finally {
       client.dispose();
     }

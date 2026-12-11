@@ -391,7 +391,6 @@ export class AppBridgeService {
                     .select("id")
                     .where("createdBy", "=", input.userId)
                     .where("originConnectionId", "=", active.connectionId)
-                    .where("worker", "=", "native")
                     .where(
                       "id",
                       "in",

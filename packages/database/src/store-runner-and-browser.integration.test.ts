@@ -2979,7 +2979,7 @@ describeStore("PostgreSQL store", (it) => {
       tabId: null,
     };
     const credited = await store.recordAgentBrowserUse(use);
-    expect(credited.map(({ threadId }) => threadId).sort()).toEqual(
+    expect(credited.map(({ owner }) => owner.kind === "task" && owner.threadId).sort()).toEqual(
       [fixture.thread.id, delegated.thread.id].sort(),
     );
     // Both conversations start using the session here, so the catalog names both.
@@ -3017,7 +3017,7 @@ describeStore("PostgreSQL store", (it) => {
       await store.recordBrowserSessionUse({
         ownerId: fixture.userId,
         sessionId,
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       }),
     ).toEqual(
       catalogThreads.get(sessionId)?.[0] === fixture.thread.id
@@ -3026,7 +3026,7 @@ describeStore("PostgreSQL store", (it) => {
             {
               joined: true,
               catalogSessionIds: [sessionId],
-              threadId: fixture.thread.id,
+              owner: { kind: "task", threadId: fixture.thread.id },
             },
           ],
     );
@@ -3053,13 +3053,13 @@ describeStore("PostgreSQL store", (it) => {
         await store.recordBrowserSessionUse({
           ownerId: fixture.userId,
           sessionId,
-          threadId: thread.id,
+          owner: { kind: "task", threadId: thread.id },
         }),
       ).toEqual([
         {
           joined: true,
           catalogSessionIds: [sessionId],
-          threadId: thread.id,
+          owner: { kind: "task", threadId: thread.id },
         },
       ]);
     }
@@ -3075,13 +3075,13 @@ describeStore("PostgreSQL store", (it) => {
       await store.recordBrowserSessionUse({
         ownerId: fixture.userId,
         sessionId,
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       }),
     ).toEqual([
       {
         joined: true,
         catalogSessionIds: [sessionId],
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       },
     ]);
     const revisitedThreads = await store.listBrowserSessionThreads({
@@ -3094,7 +3094,7 @@ describeStore("PostgreSQL store", (it) => {
       await store.recordBrowserSessionUse({
         ownerId: fixture.userId,
         sessionId,
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       }),
     ).toEqual([]);
     expect(
@@ -3108,7 +3108,7 @@ describeStore("PostgreSQL store", (it) => {
       store.recordBrowserSessionUse({
         ownerId: stranger,
         sessionId,
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       }),
     ).rejects.toMatchObject({
       code: "not_found",
@@ -3156,7 +3156,7 @@ describeStore("PostgreSQL store", (it) => {
               catalogSessionIds: [sessionId],
             }
           : {}),
-        threadId: fixture.thread.id,
+        owner: { kind: "task", threadId: fixture.thread.id },
       },
     ];
     // Each page the Run reaches for the first time is news to its conversation;
@@ -3256,7 +3256,7 @@ describeStore("PostgreSQL store", (it) => {
       },
       sessionId,
       tabId: "person-tab",
-      threadId: fixture.thread.id,
+      owner: { kind: "task" as const, threadId: fixture.thread.id },
     };
     expect(await store.recordBrowserSessionUse(included)).toEqual(credit(false));
     expect(await store.recordBrowserSessionUse(included)).toEqual([]);

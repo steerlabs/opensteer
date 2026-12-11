@@ -8,7 +8,7 @@ import { BrowserAttachTicketSigner } from "../apps/host/src/browser/browser-tick
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
 import { operationRow } from "../packages/client/src/host/agent-work.js";
 
-import { listAgentOperations } from "../packages/database/src/agent-session-store.js";
+import { listAgentOperations } from "../packages/database/src/agent-work-store.js";
 
 import { OpensteerError } from "../packages/core/src/index.js";
 
@@ -17,17 +17,17 @@ import { before, holdResume, journey } from "./browser-pool-journey.test-support
 
 import {
   directWork,
-  liveTask,
+  holdersOf,
+  type Journey,
   pagesSite,
   parkedAfterWork,
   parkedEffects,
   personTabs,
   row,
-  sessionOf,
   tabClosedSentence,
   tabOf,
   text,
-  type Journey,
+  workOf,
 } from "./browser-pool-direct-work.test-support.js";
 
 it("records refused a tab-targeted call the Home refused after its hand-off, before any command", async () => {
@@ -58,19 +58,10 @@ it("records refused a tab-targeted call the Home refused after its hand-off, bef
   }
 });
 
-it("honours a Stop of the agent's task that arrives while the browser is parked, without a wake", async () => {
+it("honours the person's Stop of the agent that arrives while the browser is parked, without a wake", async () => {
   const p = await parkedAfterWork("parked-stop");
   try {
-    const operation = await p.j.database
-      .selectFrom("agentOperations")
-      .select("sessionId")
-      .orderBy("createdAt", "desc")
-      .executeTakeFirstOrThrow();
-    await p.work.sessions.stopSession({
-      ownerUserId: p.j.task.userId,
-      sessionId: operation.sessionId,
-      threadId: p.taskId,
-    });
+    await p.work.agentWork.stop({ ownerUserId: p.j.task.userId, connectionId: p.work.agent.id });
     const after = await p.work.use(p.read);
     expect(after.isError).toBe(true);
     expect(text(after)).toContain("stopped");
@@ -1088,9 +1079,7 @@ it("never says the person closed a tab they closed and reopened before the call,
   }
 });
 
-/** The direct-work task the connection's live agent session runs now. */
-
-it("lists, opens and closes, in a later direct-work task of the same connection, a tab its earlier task left before its session ended idle", async () => {
+it("lists, opens and closes, in a later generation of the same agent's work, a tab its earlier work left before it ended idle", async () => {
   const site = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end("<!doctype html><title>Kept</title><p>kept</p>");
@@ -1103,19 +1092,19 @@ it("lists, opens and closes, in a later direct-work task of the same connection,
     const home = await j.startHome();
     await home.service.start({ ownerId: j.task.userId, profileId: j.profile!.id });
     const work = await directWork(j, () => home, { realAuthority: true });
-    // The earlier task opens a page and keeps it open.
+    // The earlier work opens a page and keeps it open.
     const kept = await work.use(
       `globalThis.kept = await newPage(${JSON.stringify(`${origin}/kept`)}); return kept.tabId;`,
     );
     expect(kept.isError, text(kept)).not.toBe(true);
     const tabId = /(?:tab|surface)_[A-Za-z0-9-]+/u.exec(text(kept))?.[0];
     if (!tabId) throw new Error(`The script returned no tab: ${text(kept)}`);
-    const earlier = await liveTask(j);
-    // The agent goes quiet: its agent session ends idle; its next call runs in a new task.
-    await work.sessions.endIdle(Date.now() + 60 * 60_000);
+    const earlier = await workOf(j, work.agent.id);
+    // The agent goes quiet: its work ends idle; its next call opens the next generation.
+    await work.agentWork.endIdle(Date.now() + 60 * 60_000);
     const listed = await work.use("return (await pages()).map((page) => page.tabId);");
     expect(listed.isError, text(listed)).not.toBe(true);
-    expect(await liveTask(j)).not.toBe(earlier);
+    expect((await workOf(j, work.agent.id)).generation).toBe(earlier.generation + 1);
     expect(text(listed)).toContain(tabId);
     const closed = await work.use(
       `const page = await openPage(${JSON.stringify(tabId)}); print(await page.title()); await page.close(); await sleep(500); return (await pages()).map((page) => page.tabId);`,
@@ -1129,7 +1118,7 @@ it("lists, opens and closes, in a later direct-work task of the same connection,
   }
 });
 
-it("still reads a connection's tabs as non-existent to another connection, after its session ends", async () => {
+it("still reads a connection's tabs as non-existent to another connection, after its work ends", async () => {
   const site = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end("<!doctype html><title>Mine</title><p>mine</p>");
@@ -1147,9 +1136,9 @@ it("still reads a connection's tabs as non-existent to another connection, after
     );
     const tabId = /(?:tab|surface)_[A-Za-z0-9-]+/u.exec(text(mine))?.[0];
     if (!tabId) throw new Error(`The script returned no tab: ${text(mine)}`);
-    // This connection's session ends idle: its tabs become no one else's. Another connection, its
+    // This connection's work ends idle: its tabs become no one else's. Another connection, its
     // grant selected on the same profile, still reads them as tabs that do not exist.
-    await work.sessions.endIdle(Date.now() + 60 * 60_000);
+    await work.agentWork.endIdle(Date.now() + 60 * 60_000);
     const other = await work.anotherAgent();
     const listed = await other("return (await pages()).map((page) => page.tabId);");
     expect(listed.isError, text(listed)).not.toBe(true);
@@ -1217,7 +1206,7 @@ it("releases the badge and Watch when a script closes its page", async () => {
     const home = await j.startHome();
     const work = await directWork(j, () => home, { realAuthority: true });
     forget = (ownerId, tabIds) => {
-      for (const tabId of tabIds) work.sessions.liveWork.forgetTab(ownerId, tabId);
+      for (const tabId of tabIds) work.agentWork.liveWork.forgetTab(ownerId, tabId);
     };
     const tab = tabOf(
       await work.use(
@@ -1225,12 +1214,12 @@ it("releases the badge and Watch when a script closes its page", async () => {
       ),
     );
     const saved = await row(j, tab);
-    const { threadId, id: sessionId } = await sessionOf(j);
+    const connectionId = work.agent.id;
     const readHold = async () =>
-      (await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy;
-    expect(await readHold()).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([
-      { threadId, sessionId, tabId: tab },
+      holdersOf((await home.service.pageTabs.state!(j.task.userId, saved, j.database)).usedBy);
+    expect(await readHold()).toEqual([{ connectionId, since: expect.any(String) }]);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([
+      { connectionId, place: { kind: "tab", tabId: tab } },
     ]);
 
     const closed = await work.use("await pageToClose.close();");
@@ -1238,7 +1227,7 @@ it("releases the badge and Watch when a script closes its page", async () => {
     await home.service.flushPendingTabDescriptors();
     expect((await j.tabs.get(j.task.userId, saved.id, true))?.closedAt).toBeInstanceOf(Date);
     expect.soft(await readHold()).toEqual([]);
-    expect(work.sessions.liveWork.places(j.task.userId)).toEqual([]);
+    expect(work.agentWork.liveWork.places(j.task.userId)).toEqual([]);
   } finally {
     await j.close();
     site.close();

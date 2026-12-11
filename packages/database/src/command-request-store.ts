@@ -16,7 +16,7 @@ import {
   type ThreadId,
   type TriggerOccurrenceId,
   type TriggerWatchActivationId,
-  type AgentSessionId,
+  type AgentConnectionId,
   type UserId,
 } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
@@ -32,17 +32,34 @@ import { readRequestSettlementProvenance, requestSettlementActor } from "./reque
 import {
   enqueueContinuation,
   lockActiveDurableRequestAuthority,
+  type RequestOriginInput,
   type RequestStore,
 } from "./request-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 
-/** Where a proposed command came from: exactly one execution the Home issued. */
+/**
+ * Where a proposed command came from: exactly one execution the Home issued. Work in a task asks
+ * there; a connected agent's own proposal is its connection's and is in no task.
+ */
 export type CommandRequestOrigin =
-  | { readonly runId: RunId }
-  | { readonly occurrenceId: TriggerOccurrenceId }
-  | { readonly watchActivationId: TriggerWatchActivationId }
-  | { readonly agentSessionId: AgentSessionId };
+  | { readonly runId: RunId; readonly threadId: ThreadId }
+  | { readonly occurrenceId: TriggerOccurrenceId; readonly threadId: ThreadId }
+  | { readonly watchActivationId: TriggerWatchActivationId; readonly threadId: ThreadId }
+  | { readonly connectionId: AgentConnectionId };
+
+function commandRequestOrigin(origin: CommandRequestOrigin): RequestOriginInput {
+  if ("connectionId" in origin)
+    return { originatingConnectionId: origin.connectionId, originatingThreadId: null };
+  if ("runId" in origin)
+    return { originatingRunId: origin.runId, originatingThreadId: origin.threadId };
+  if ("occurrenceId" in origin)
+    return { originatingOccurrenceId: origin.occurrenceId, originatingThreadId: origin.threadId };
+  return {
+    originatingWatchActivationId: origin.watchActivationId,
+    originatingThreadId: origin.threadId,
+  };
+}
 
 export type CommandRequestOpened =
   | { readonly status: "pending"; readonly request: Request; readonly replayed: boolean }
@@ -255,7 +272,6 @@ interface OpenInput {
   readonly ownerUserId: UserId;
   readonly callId: string;
   readonly origin: CommandRequestOrigin;
-  readonly originatingThreadId: ThreadId;
   readonly part: CommandRequestPart;
   readonly presentation: RequestPresentation;
   /** The proposer's admission once more, first in the transaction that writes the Request. */
@@ -338,8 +354,7 @@ export class CommandRequestStore {
           .executeTakeFirst();
         if (!done) continue;
         const request = requestFromRow(done);
-        if (!request.originatingAgentSessionId)
-          await enqueueContinuation(transaction, request, now);
+        if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
         await refreshRequestState(transaction, request.id);
         settled.push(request.id);
       }
@@ -426,7 +441,7 @@ export class CommandRequestStore {
         .returningAll()
         .executeTakeFirstOrThrow();
       const request = requestFromRow(closed);
-      if (!request.originatingAgentSessionId) await enqueueContinuation(transaction, request, now);
+      if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
       await refreshRequestState(transaction, requestId);
     });
   }
@@ -444,26 +459,17 @@ export class CommandRequestStore {
         now: this.#now(),
       });
       if (answered) return answered;
-      const origin = input.origin;
       const created = await this.#requests.create(
         {
           callId: input.callId,
           kind: "person.question",
           mode: "durable",
           requiredActor: "owner",
-          originatingThreadId: input.originatingThreadId,
           requestedBy: owner,
-          originatingRunId: "runId" in origin ? origin.runId : null,
-          originatingOccurrenceId: "occurrenceId" in origin ? origin.occurrenceId : null,
-          ...("watchActivationId" in origin
-            ? { originatingWatchActivationId: origin.watchActivationId }
-            : {}),
-          ...("agentSessionId" in origin
-            ? { originatingAgentSessionId: origin.agentSessionId }
-            : {}),
+          ...commandRequestOrigin(input.origin),
           payload: { kind: "person.question" },
           presentation: input.presentation,
-        } as never,
+        },
         transaction,
       );
       // A question with the very same card in this task is returned as that one: never adopt
@@ -554,7 +560,7 @@ export class CommandRequestStore {
         .returningAll()
         .executeTakeFirstOrThrow();
       const request = requestFromRow(withdrawn);
-      if (!request.originatingAgentSessionId) await enqueueContinuation(transaction, request, now);
+      if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
       await refreshRequestState(transaction, request.id);
       return { status: "withdrawn" as const, requestId: request.id };
     });
@@ -588,7 +594,7 @@ export class CommandRequestStore {
         .executeTakeFirst();
       if (!row) return;
       const request = requestFromRow(row);
-      if (!request.originatingAgentSessionId)
+      if (!request.originatingConnectionId)
         await enqueueContinuation(transaction, request, this.#now());
       await refreshRequestState(transaction, request.id);
     });
@@ -627,7 +633,7 @@ export class CommandRequestStore {
         .executeTakeFirstOrThrow();
       const request = requestFromRow(resolved);
       // A Run or a program wakes with the answer; a connected agent reads it through its tool.
-      if (!request.originatingAgentSessionId) await enqueueContinuation(transaction, request, now);
+      if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
       await requestSettlementActor(transaction, input.resolvedBy, input.settlementSessionId);
       return { request: await refreshRequestState(transaction, request.id) };
     });
@@ -730,8 +736,7 @@ export class CommandRequestStore {
           .returningAll()
           .executeTakeFirstOrThrow();
         const request = requestFromRow(closed);
-        if (!request.originatingAgentSessionId)
-          await enqueueContinuation(transaction, request, now);
+        if (!request.originatingConnectionId) await enqueueContinuation(transaction, request, now);
         await refreshRequestState(transaction, request.id);
         return { closed: true as const };
       }
@@ -810,7 +815,7 @@ export class CommandRequestStore {
         .where("id", "=", requestId)
         .execute();
       const request = await refreshRequestState(transaction, requestId);
-      if (!request.originatingAgentSessionId)
+      if (!request.originatingConnectionId)
         await enqueueContinuation(transaction, request, this.#now());
       return request;
     });

@@ -161,7 +161,7 @@ export function mockIphoneScreenDevice(
 export const mockIphoneScreenSession = ComputerUseSessionSummarySchema.parse({
   sessionId: "cus_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
   runId: "run_00000000-0000-4000-8000-000000000001",
-  threadId: "thr_00000000-0000-4000-8000-000000000001",
+  owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
   threadTitle: "Build the new architecture",
   display: true,
   apps: [],

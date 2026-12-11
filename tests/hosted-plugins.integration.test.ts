@@ -38,7 +38,7 @@ import { extractAppArchive } from "../packages/shared/src/appArchive.js";
 import { sql, type Kysely } from "kysely";
 import { afterAll, beforeAll, expect, vi } from "vitest";
 import type { AdministrationService } from "../apps/host/src/administration/administration-service.js";
-import { OperationOutcomeUnknown } from "../apps/host/src/agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../apps/host/src/agent-work/agent-work-service.js";
 import { HostedAppsClient } from "../apps/host/src/plugins/hosted-apps-client.js";
 import { PagesPart } from "../apps/host/src/plugins/parts/pages-part.js";
 import { collectAppSources } from "../apps/host/src/plugins/parts/server-source.js";
