@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  everyProfile,
   inlineAutocomplete,
   parseNavigationInput,
   startPageResults,
@@ -33,6 +34,11 @@ import { useAppCover } from "../apps/own-apps.js";
 import { IconGlyph } from "../icon-glyph.js";
 
 const requestClocks = new WeakMap<HostClient, { at: number }>();
+
+/** A page as one profile's history keeps it: the same address in another profile is another. */
+function historyPage(profileId: string | undefined, url: string): string {
+  return `${profileId ?? ""}\n${url}`;
+}
 export function omniboxChoosable(row: StartPageResult): boolean {
   return !row.notReady || computerNotReadyStatus(row.notReady).tone === "attention";
 }
@@ -43,6 +49,11 @@ export function useOmnibox(options: {
   readonly choice: BrowserIdentityChoice;
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly initialValue?: string;
+  /**
+   * Whose history the rows come from: the chosen profile's by default, as a tab's own address
+   * finds what was visited in it; New tab reads every profile (`everyProfile`).
+   */
+  readonly history?: "chosen" | typeof everyProfile;
   readonly historyActive?: boolean;
   readonly pageValue?: string;
   readonly loading?: boolean;
@@ -83,6 +94,7 @@ export function useOmnibox(options: {
   const submitted = useRef<{ url: string | undefined; loading: boolean } | null>(null);
   const pageValue = options.pageValue ?? "";
   const profileId = choice.kind === "profile" ? choice.profileId : null;
+  const historyScope = options.history === everyProfile ? everyProfile : profileId;
   // Completions and rows came from one identity's history; another identity
   // keeps only what the person typed.
   const identityKey = JSON.stringify([viewer, profileId]);
@@ -95,18 +107,19 @@ export function useOmnibox(options: {
   }
   const historyActive = options.historyActive === true || focused;
   useEffect(() => {
-    if (historyActive) void hostClient.browserHistory.load(profileId);
-  }, [hostClient, profileId, historyActive, viewer]);
-  const history = hostClient.browserHistory.entries(profileId);
-  const historyUrls = new Set(history.map((entry) => entry.url));
-  const retained = (row: StartPageResult) => !row.historyUrl || historyUrls.has(row.historyUrl);
+    if (historyActive) void hostClient.browserHistory.load(historyScope);
+  }, [hostClient, historyScope, historyActive, viewer]);
+  const history = hostClient.browserHistory.entries(historyScope);
+  const historyPages = new Set(history.map((entry) => historyPage(entry.profileId, entry.url)));
+  const retained = (row: StartPageResult) =>
+    !row.historyUrl || historyPages.has(historyPage(row.historyProfileId, row.historyUrl));
   // Freeze ordering, but never retain history that another device removed.
   if (frozen?.some((row) => !retained(row))) {
     const remaining = frozen.filter(retained);
     setFrozen(remaining.length ? remaining : null);
   }
   if (highlight && !retained(highlight)) setHighlight(null);
-  if (completion && completionUrl.current && !historyUrls.has(completionUrl.current))
+  if (completion && completionUrl.current && !historyPages.has(completionUrl.current))
     setCompletion(null);
   const rows =
     frozen ??
@@ -120,15 +133,15 @@ export function useOmnibox(options: {
     });
   const active = highlight ?? rows[0] ?? null;
   const visible = focused && open && rows.length > 0;
+  // Each history row's icon, by row: the same address keeps its own icon in each profile.
   const historyIcons = new Map(
     (visible ? rows : []).flatMap((row) =>
       row.historyUrl
         ? [
             [
-              row.historyUrl,
+              row.key,
               hostClient.browserHistory.icon(
-                profileId,
-                hostClient.browserHistory.iconRef(profileId, row.historyUrl),
+                hostClient.browserHistory.iconRef(row.historyProfileId ?? null, row.historyUrl),
               ),
             ] as const,
           ]
@@ -212,7 +225,9 @@ export function useOmnibox(options: {
   function choose(row: StartPageResult) {
     if (
       row.historyUrl &&
-      !hostClient.browserHistory.entries(profileId).some((entry) => entry.url === row.historyUrl)
+      !hostClient.browserHistory
+        .entries(historyScope)
+        .some((entry) => entry.profileId === row.historyProfileId && entry.url === row.historyUrl)
     )
       return;
     // An offline computer's row says why it can't open; choosing it changes nothing.
@@ -233,12 +248,12 @@ export function useOmnibox(options: {
     options.onChoose(row);
   }
   function remove(row: StartPageResult) {
-    const historyUrl = row.historyUrl;
-    if (!historyUrl) return;
+    const { historyUrl, historyProfileId } = row;
+    if (!historyUrl || !historyProfileId) return;
     void act(
       hostClient,
       { label: "remove this", done: "removed", happened: "it was removed" },
-      () => hostClient.browserHistory.remove(profileId, historyUrl),
+      () => hostClient.browserHistory.remove(historyProfileId, historyUrl),
     ).catch((error: unknown) => toastFailure(toast)(error));
     setHighlight(null);
     setFrozen(null);
@@ -269,8 +284,11 @@ export function useOmnibox(options: {
         input.selectionEnd === text.length;
       setText(text);
       const completed = eligible ? inlineAutocomplete(text, history) : null;
-      completionUrl.current = completed
-        ? (history.find((entry) => inlineAutocomplete(text, [entry]) === completed)?.url ?? null)
+      const completedEntry = completed
+        ? history.find((entry) => inlineAutocomplete(text, [entry]) === completed)
+        : undefined;
+      completionUrl.current = completedEntry
+        ? historyPage(completedEntry.profileId, completedEntry.url)
         : null;
       setCompletion(completed);
       if (completed) selection.current = { start: text.length, end: completed.length };
@@ -505,7 +523,7 @@ export function OmniboxResults({
             ) : row.place ? (
               <PlaceMark hostClient={hostClient} icon={row.place.icon} />
             ) : (
-              <SiteMark favicon={controller.historyIcons.get(row.historyUrl ?? "") ?? null} />
+              <SiteMark favicon={controller.historyIcons.get(row.key) ?? null} />
             )}
           </span>
           <span className="start-result__text">

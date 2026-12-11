@@ -559,7 +559,8 @@ describeStore("MCP administration", (it) => {
           url: "https://example.test/history",
           typed: true,
         });
-      const history = () => f.store.browserHistory.list(profile.id, run.userId);
+      const history = () =>
+        f.store.browserHistory.list({ profileId: profile.id, ownerId: run.userId });
       await retryAfterPersonChange(
         agent,
         "browser_profile_remove",

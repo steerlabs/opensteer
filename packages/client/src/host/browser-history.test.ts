@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BrowserProfileId } from "@opensteer/core";
 import type { BrowserHistory, BrowserHistoryIcons } from "@opensteer/protocol";
-import { BrowserHistoryClient } from "./browser-history.js";
+import { BrowserHistoryClient, everyProfile } from "./browser-history.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 
 const scope = { deploymentId: "deployment", userId: "person" };
-const entry = (url = "https://example.com/path") => ({
+const profile = (id: string) => id as BrowserProfileId;
+const entry = (url = "https://example.com/path", profileId = "profile") => ({
+  profileId: profile(profileId),
   url,
   title: "Example",
   typedCount: 1,
@@ -22,8 +25,8 @@ function deferred<T>() {
 }
 function setup(value: BrowserHistory = { entries: [entry()], icons: [] }) {
   const ports = {
-    get: vi.fn(async (_profileId: string) => value),
-    icons: vi.fn(async (_profileId: string, iconRefs: string[]): Promise<BrowserHistoryIcons> => ({
+    get: vi.fn(async (_profileId: string | undefined) => value),
+    icons: vi.fn(async (iconRefs: string[]): Promise<BrowserHistoryIcons> => ({
       icons: iconRefs.map((iconRef) => ({ iconRef, favicon: `data:image/png;base64,${iconRef}` })),
     })),
     remove: vi.fn(async (_profileId: string, _url: string): Promise<void> => undefined),
@@ -40,34 +43,34 @@ describe("Host browsing history cache", () => {
     const iconRef = "a".repeat(64);
     const { history, ports } = setup({
       entries: [entry()],
-      icons: [{ origin: "https://example.com", iconRef }],
+      icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
     });
     await history.load("profile");
-    expect(history.icon("profile", null)).toBeNull();
-    expect(history.icon("profile", "unretained")).toBeNull();
+    expect(history.icon(null)).toBeNull();
+    expect(history.icon("unretained")).toBeNull();
     expect(ports.icons).not.toHaveBeenCalled();
     const raster = deferred<BrowserHistoryIcons>();
     ports.icons.mockReturnValueOnce(raster.promise);
-    expect(history.icon("profile", iconRef)).toBeNull();
+    expect(history.icon(iconRef)).toBeNull();
     await Promise.resolve();
-    expect(history.icon("profile", iconRef)).toBeNull();
+    expect(history.icon(iconRef)).toBeNull();
     raster.resolve({ icons: [{ iconRef, favicon: "data:ready" }] });
-    await vi.waitFor(() => expect(history.icon("profile", iconRef)).toBe("data:ready"));
+    await vi.waitFor(() => expect(history.icon(iconRef)).toBe("data:ready"));
     for (const failed of [false, true]) {
       history.setScope({ ...scope, userId: String(failed) });
       await history.load("profile");
       if (failed) ports.icons.mockRejectedValueOnce(new Error("offline"));
       else ports.icons.mockResolvedValueOnce({ icons: [] });
-      expect(history.icon("profile", iconRef)).toBeNull();
-      await vi.waitFor(() => expect(history.icon("profile", iconRef)).toBeNull());
+      expect(history.icon(iconRef)).toBeNull();
+      await vi.waitFor(() => expect(history.icon(iconRef)).toBeNull());
       const calls = ports.icons.mock.calls.length;
-      expect(history.icon("profile", iconRef)).toBeNull();
+      expect(history.icon(iconRef)).toBeNull();
       await Promise.resolve();
       expect(ports.icons).toHaveBeenCalledTimes(calls);
       await history.load("profile");
-      expect(history.icon("profile", iconRef)).toBeNull();
+      expect(history.icon(iconRef)).toBeNull();
       await vi.waitFor(() =>
-        expect(history.icon("profile", iconRef)).toBe(`data:image/png;base64,${iconRef}`),
+        expect(history.icon(iconRef)).toBe(`data:image/png;base64,${iconRef}`),
       );
     }
     history.dispose();
@@ -206,7 +209,7 @@ describe("Host browsing history cache", () => {
       "two",
     ]);
     expect(history.entries(null)).toEqual([]);
-    expect(history.icon(null, "ref")).toBeNull();
+    expect(history.icon("ref")).toBeNull();
     await history.clear(null);
     await history.remove(null, entry().url);
     expect(ports.clear).not.toHaveBeenCalled();
@@ -215,35 +218,35 @@ describe("Host browsing history cache", () => {
   });
   it("fetches only requested icons in parallel microtask batches of at most 24 and caches immutable refs across profiles", async () => {
     const icons = Array.from({ length: 50 }, (_, i) => ({
+      profileId: profile("profile"),
       origin: `https://site${i}.example`,
       iconRef: String(i).padStart(64, "0"),
     }));
     const { history, ports } = setup({ entries: [], icons });
     const gate = deferred<void>();
-    ports.icons.mockImplementation(async (_profileId, refs) => {
+    ports.icons.mockImplementation(async (refs) => {
       await gate.promise;
       return { icons: refs.map((iconRef) => ({ iconRef, favicon: `data:${iconRef}` })) };
     });
     await history.load("one");
     expect(ports.icons).not.toHaveBeenCalled();
     for (const { iconRef } of icons) {
-      history.icon("one", iconRef);
-      history.icon("one", iconRef);
+      history.icon(iconRef);
+      history.icon(iconRef);
     }
     await Promise.resolve();
-    expect(ports.icons.mock.calls.map(([, refs]) => refs.length)).toEqual([24, 24, 2]);
+    expect(ports.icons.mock.calls.map(([refs]) => refs.length)).toEqual([24, 24, 2]);
     gate.resolve();
-    await vi.waitFor(() =>
-      expect(history.icon("one", icons[0]!.iconRef)).toContain(icons[0]!.iconRef),
-    );
+    await vi.waitFor(() => expect(history.icon(icons[0]!.iconRef)).toContain(icons[0]!.iconRef));
     await history.load("two");
-    expect(history.icon("two", icons[0]!.iconRef)).toContain(icons[0]!.iconRef);
+    expect(history.icon(icons[0]!.iconRef)).toContain(icons[0]!.iconRef);
     await Promise.resolve();
     expect(ports.icons).toHaveBeenCalledTimes(3);
     history.dispose();
   });
   it("dedupes in-flight refs across profiles while new batches start independently", async () => {
     const icons = ["a", "b"].map((letter) => ({
+      profileId: profile("profile"),
       origin: `https://${letter}.example`,
       iconRef: letter.repeat(64),
     }));
@@ -251,21 +254,16 @@ describe("Host browsing history cache", () => {
     await Promise.all([history.load("one"), history.load("two")]);
     const gate = deferred<BrowserHistoryIcons>();
     ports.icons.mockReturnValueOnce(gate.promise);
-    history.icon("one", icons[0]!.iconRef);
+    history.icon(icons[0]!.iconRef);
     await Promise.resolve();
-    history.icon("two", icons[0]!.iconRef);
-    history.icon("one", icons[1]!.iconRef);
+    history.icon(icons[0]!.iconRef);
+    history.icon(icons[1]!.iconRef);
     await Promise.resolve();
-    expect(ports.icons.mock.calls).toEqual([
-      ["one", [icons[0]!.iconRef]],
-      ["one", [icons[1]!.iconRef]],
-    ]);
-    await vi.waitFor(() =>
-      expect(history.icon("one", icons[1]!.iconRef)).toContain(icons[1]!.iconRef),
-    );
+    expect(ports.icons.mock.calls).toEqual([[[icons[0]!.iconRef]], [[icons[1]!.iconRef]]]);
+    await vi.waitFor(() => expect(history.icon(icons[1]!.iconRef)).toContain(icons[1]!.iconRef));
     gate.resolve({ icons: [{ iconRef: icons[0]!.iconRef, favicon: "data:first" }] });
     await gate.promise;
-    expect(history.icon("two", icons[0]!.iconRef)).toBe("data:first");
+    expect(history.icon(icons[0]!.iconRef)).toBe("data:first");
     history.dispose();
   });
   it("dedupes icon refs while a read revalidates, and does not loop on missing or failed icons", async () => {
@@ -273,25 +271,25 @@ describe("Host browsing history cache", () => {
     const iconRef = "a".repeat(64);
     const { history, ports } = setup({
       entries: [entry()],
-      icons: [{ origin: "https://example.com", iconRef }],
+      icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
     });
     await history.load("one");
     const gate = deferred<BrowserHistoryIcons>();
     ports.icons.mockReturnValueOnce(gate.promise);
-    history.icon("one", iconRef);
+    history.icon(iconRef);
     await vi.advanceTimersByTimeAsync(0);
     await history.load("one");
-    history.icon("one", iconRef);
+    history.icon(iconRef);
     gate.resolve({ icons: [] });
     await vi.runAllTimersAsync();
-    history.icon("one", iconRef);
+    history.icon(iconRef);
     await vi.runAllTimersAsync();
     expect(ports.icons).toHaveBeenCalledOnce();
     await history.load("one");
     ports.icons.mockRejectedValueOnce(new Error("offline"));
-    history.icon("one", iconRef);
+    history.icon(iconRef);
     await vi.runAllTimersAsync();
-    history.icon("one", iconRef);
+    history.icon(iconRef);
     await vi.runAllTimersAsync();
     expect(ports.icons).toHaveBeenCalledTimes(2);
     history.dispose();
@@ -331,7 +329,7 @@ describe("Host browsing history cache", () => {
       const iconRef = "a".repeat(64);
       const { history, ports } = setup({
         entries: [entry()],
-        icons: [{ origin: "https://example.com", iconRef }],
+        icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
       });
       await history.load("profile");
       ports.get.mockRejectedValueOnce(new Error("offline"));
@@ -340,7 +338,7 @@ describe("Host browsing history cache", () => {
       const authoritative = entry("https://example.com/new");
       ports.get.mockResolvedValueOnce({
         entries: [authoritative],
-        icons: [{ origin: "https://example.com", iconRef }],
+        icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
       });
       ports[operation].mockRejectedValueOnce(new Error("offline"));
       const mutation =
@@ -404,10 +402,10 @@ describe("Host browsing history cache", () => {
       const iconRef = "b".repeat(64);
       const { history, ports } = setup({
         entries: [entry()],
-        icons: [{ origin: "https://example.com", iconRef }],
+        icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
       });
       await history.load("profile");
-      history.icon("profile", iconRef);
+      history.icon(iconRef);
       await vi.runAllTimersAsync();
       const gate = deferred<BrowserHistory>();
       ports.get.mockReturnValueOnce(gate.promise);
@@ -417,10 +415,10 @@ describe("Host browsing history cache", () => {
       gate.resolve({ entries: [entry()], icons: [] });
       await read;
       expect(history.entries("profile")).toEqual([]);
-      expect(history.icon("profile", iconRef)).toBeNull();
+      expect(history.icon(iconRef)).toBeNull();
       if (next) {
         await history.load("profile");
-        expect(history.icon("profile", iconRef)).toBeNull();
+        expect(history.icon(iconRef)).toBeNull();
         await vi.runAllTimersAsync();
         expect(ports.icons).toHaveBeenCalledTimes(2);
       } else {
@@ -448,6 +446,7 @@ describe("Host browsing history cache", () => {
   });
   it("cancels queued icons and ignores old icon replies even after returning to the same scope", async () => {
     const icons = ["a", "b"].map((letter) => ({
+      profileId: profile("profile"),
       origin: `https://${letter}.example`,
       iconRef: letter.repeat(64),
     }));
@@ -455,24 +454,20 @@ describe("Host browsing history cache", () => {
     await history.load("profile");
     const gate = deferred<BrowserHistoryIcons>();
     ports.icons.mockReturnValueOnce(gate.promise);
-    history.icon("profile", icons[0]!.iconRef);
+    history.icon(icons[0]!.iconRef);
     await Promise.resolve();
-    history.icon("profile", icons[1]!.iconRef);
+    history.icon(icons[1]!.iconRef);
     history.setScope(null);
     history.setScope(scope);
     await history.load("profile");
     expect(ports.icons).toHaveBeenCalledOnce();
-    expect(history.icon("profile", icons[0]!.iconRef)).toBeNull();
+    expect(history.icon(icons[0]!.iconRef)).toBeNull();
     await vi.waitFor(() =>
-      expect(history.icon("profile", icons[0]!.iconRef)).toBe(
-        `data:image/png;base64,${icons[0]!.iconRef}`,
-      ),
+      expect(history.icon(icons[0]!.iconRef)).toBe(`data:image/png;base64,${icons[0]!.iconRef}`),
     );
     gate.resolve({ icons: [{ iconRef: icons[0]!.iconRef, favicon: "data:stale" }] });
     await gate.promise;
-    expect(history.icon("profile", icons[0]!.iconRef)).toBe(
-      `data:image/png;base64,${icons[0]!.iconRef}`,
-    );
+    expect(history.icon(icons[0]!.iconRef)).toBe(`data:image/png;base64,${icons[0]!.iconRef}`);
     expect(ports.icons).toHaveBeenCalledTimes(2);
     history.dispose();
   });
@@ -506,14 +501,14 @@ it("keeps a queued icon while another URL from its origin is removed", async () 
   const iconRef = "f".repeat(64);
   const { history, ports } = setup({
     entries: [entry(), entry("https://example.com/other")],
-    icons: [{ origin: "https://example.com", iconRef }],
+    icons: [{ profileId: profile("profile"), origin: "https://example.com", iconRef }],
   });
   await history.load("profile");
-  history.icon("profile", iconRef);
+  history.icon(iconRef);
   await history.remove("profile", entry().url);
   await vi.runAllTimersAsync();
-  expect(ports.icons).toHaveBeenCalledExactlyOnceWith("profile", [iconRef]);
-  expect(history.icon("profile", iconRef)).toBe(`data:image/png;base64,${iconRef}`);
+  expect(ports.icons).toHaveBeenCalledExactlyOnceWith([iconRef]);
+  expect(history.icon(iconRef)).toBe(`data:image/png;base64,${iconRef}`);
   history.dispose();
 });
 
@@ -523,6 +518,7 @@ it.each(["raster", "missing", "failed"])(
     vi.useFakeTimers();
     const icons = (offset: number) =>
       Array.from({ length: 300 }, (_, i) => ({
+        profileId: profile("profile"),
         origin: `https://site${i + offset}.example`,
         iconRef: String(i + offset).padStart(64, "0"),
       }));
@@ -531,14 +527,14 @@ it.each(["raster", "missing", "failed"])(
     if (kind === "missing") ports.icons.mockResolvedValue({ icons: [] });
     if (kind === "failed") ports.icons.mockRejectedValue(new Error("offline"));
     await history.load("first");
-    for (const { iconRef } of firstIcons) history.icon("first", iconRef);
+    for (const { iconRef } of firstIcons) history.icon(iconRef);
     await vi.runAllTimersAsync();
     ports.get.mockResolvedValueOnce({ entries: [], icons: icons(300) });
     await history.load("second");
-    for (const { iconRef } of icons(300)) history.icon("second", iconRef);
+    for (const { iconRef } of icons(300)) history.icon(iconRef);
     await vi.runAllTimersAsync();
     const before = ports.icons.mock.calls.length;
-    expect(history.icon("first", firstIcons[0]!.iconRef)).toBeNull();
+    expect(history.icon(firstIcons[0]!.iconRef)).toBeNull();
     await vi.runAllTimersAsync();
     expect(ports.icons).toHaveBeenCalledTimes(before + 1);
     history.dispose();
@@ -560,4 +556,148 @@ it("starts a fresh read on reconnect even when the previous connection's read is
   expect(ports.get).toHaveBeenCalledTimes(2);
   expect(history.entries("profile")[0]?.url).toBe("https://new.example/");
   history.dispose();
+});
+
+describe("the person's history across every profile", () => {
+  const work = (url: string) => entry(url, "work");
+  const home = (url: string) => entry(url, "home");
+  const shared = "https://shared.example/";
+  const across = (): BrowserHistory => ({
+    entries: [work(shared), home(shared), home("https://home.example/")],
+    icons: [
+      { profileId: profile("work"), origin: "https://shared.example", iconRef: "w".repeat(64) },
+      { profileId: profile("home"), origin: "https://shared.example", iconRef: "h".repeat(64) },
+    ],
+  });
+
+  it("reads every profile in one request and finds each profile's own icon", async () => {
+    const { history, ports } = setup(across());
+    await history.load(everyProfile);
+    expect(ports.get).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(history.loaded(everyProfile)).toBe(true);
+    expect(history.entries(everyProfile).map((page) => page.profileId)).toEqual([
+      "work",
+      "home",
+      "home",
+    ]);
+    expect(history.iconRef("work", shared)).toBe("w".repeat(64));
+    expect(history.iconRef("home", shared)).toBe("h".repeat(64));
+    expect(history.iconRef("other", shared)).toBeNull();
+    expect(history.iconRef(null, shared)).toBeNull();
+    // A profile's own view is another read: nothing of it is held yet.
+    expect(history.entries("work")).toEqual([]);
+    history.dispose();
+  });
+
+  it("rereads the view across profiles when any one profile changes", async () => {
+    const { history, ports } = setup(across());
+    const unsubscribe = history.subscribe(vi.fn());
+    await Promise.all([history.load(everyProfile), history.load("work")]);
+    ports.get.mockClear();
+    history.changed("home");
+    await vi.waitFor(() => expect(ports.get).toHaveBeenCalledOnce());
+    expect(ports.get).toHaveBeenCalledWith(undefined);
+    history.changed("work");
+    await vi.waitFor(() => expect(ports.get).toHaveBeenCalledTimes(3));
+    // Its own view, then the view across profiles.
+    expect(ports.get.mock.calls.slice(1).map(([scope]) => scope)).toEqual(["work", undefined]);
+    unsubscribe();
+    history.dispose();
+  });
+
+  it("forgets one profile's page in every view at once, leaving another profile's same address", async () => {
+    const { history, ports } = setup(across());
+    await history.load(everyProfile);
+    ports.get.mockResolvedValueOnce({ entries: [work(shared)], icons: [across().icons[0]!] });
+    await history.load("work");
+    const gate = deferred<void>();
+    ports.remove.mockReturnValueOnce(gate.promise);
+    const removed = history.remove("work", shared);
+    expect(history.entries("work")).toEqual([]);
+    expect(history.entries(everyProfile)).toEqual([home(shared), home("https://home.example/")]);
+    expect(history.iconRef("work", shared)).toBeNull();
+    expect(history.iconRef("home", shared)).toBe("h".repeat(64));
+    // A read started meanwhile waits for the Host to have forgotten it.
+    ports.get.mockClear();
+    const read = history.load(everyProfile);
+    await Promise.resolve();
+    expect(ports.get).not.toHaveBeenCalled();
+    gate.resolve();
+    await removed;
+    await read;
+    expect(ports.remove).toHaveBeenCalledExactlyOnceWith("work", shared);
+    expect(ports.get).toHaveBeenCalledExactlyOnceWith(undefined);
+    history.dispose();
+  });
+
+  it("clears one profile from the view across profiles and keeps the rest", async () => {
+    const { history, ports } = setup(across());
+    await history.load(everyProfile);
+    await history.clear("home");
+    expect(ports.clear).toHaveBeenCalledExactlyOnceWith("home");
+    expect(history.entries(everyProfile)).toEqual([work(shared)]);
+    expect(history.iconRef("home", shared)).toBeNull();
+    expect(history.iconRef("work", shared)).toBe("w".repeat(64));
+    history.dispose();
+  });
+
+  it("rereads every view a failed forget touched", async () => {
+    const { history, ports } = setup(across());
+    await history.load(everyProfile);
+    await history.load("home");
+    ports.clear.mockRejectedValueOnce(new Error("offline"));
+    ports.get.mockClear();
+    await expect(history.clear("home")).rejects.toThrow("offline");
+    await vi.waitFor(() => expect(ports.get).toHaveBeenCalledTimes(2));
+    expect(ports.get.mock.calls.map(([scope]) => scope)).toEqual(["home", undefined]);
+    expect(history.entries(everyProfile)).toEqual(across().entries);
+    history.dispose();
+  });
+
+  it("takes a deleted profile's pages out of the view across profiles and rereads it", async () => {
+    const { history, ports } = setup(across());
+    const unsubscribe = history.subscribe(vi.fn());
+    await history.load(everyProfile);
+    ports.get.mockClear();
+    ports.get.mockResolvedValueOnce({ entries: [home(shared)], icons: [] });
+    history.drop("work");
+    expect(history.entries(everyProfile).some((page) => page.profileId === "work")).toBe(false);
+    await vi.waitFor(() => expect(ports.get).toHaveBeenCalledExactlyOnceWith(undefined));
+    await vi.waitFor(() => expect(history.entries(everyProfile)).toEqual([home(shared)]));
+    unsubscribe();
+    history.dispose();
+  });
+
+  it("serves an icon once for every profile that keeps the same bytes", async () => {
+    const iconRef = "s".repeat(64);
+    const { history, ports } = setup({
+      entries: [work(shared), home(shared)],
+      icons: [
+        { profileId: profile("work"), origin: "https://shared.example", iconRef },
+        { profileId: profile("home"), origin: "https://shared.example", iconRef },
+      ],
+    });
+    await history.load(everyProfile);
+    expect(history.icon(history.iconRef("work", shared))).toBeNull();
+    expect(history.icon(history.iconRef("home", shared))).toBeNull();
+    await vi.waitFor(() => expect(history.icon(iconRef)).toBe(`data:image/png;base64,${iconRef}`));
+    expect(ports.icons).toHaveBeenCalledExactlyOnceWith([iconRef]);
+    history.dispose();
+  });
+
+  it("reads an older Home's profile history, which names no profile, as that profile's", async () => {
+    const iconRef = "o".repeat(64);
+    const older = {
+      entries: [{ ...entry(shared), profileId: undefined }],
+      icons: [{ origin: "https://shared.example", iconRef }],
+    };
+    const { history } = setup(older);
+    await history.load("work");
+    expect(history.entries("work")).toEqual([work(shared)]);
+    expect(history.iconRef("work", shared)).toBe(iconRef);
+    // Across profiles nothing is implied: a row that names none is left out.
+    await history.load(everyProfile);
+    expect(history.entries(everyProfile)).toEqual([]);
+    history.dispose();
+  });
 });

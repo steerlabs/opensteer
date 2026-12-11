@@ -954,9 +954,11 @@ export class HttpHostClient {
     this.browserPreferences = new BrowserPreferences(options.browserPreferencesStorage);
     this.browserHistory = new BrowserHistoryClient({
       get: async (profileId) =>
-        unwrapRpcResult(await this.rpc["browser.history.get"]({ profileId })),
-      icons: async (profileId, iconRefs) =>
-        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ profileId, iconRefs })),
+        unwrapRpcResult(
+          await this.rpc["browser.history.get"](profileId === undefined ? {} : { profileId }),
+        ),
+      icons: async (iconRefs) =>
+        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ iconRefs })),
       remove: async (profileId, url) => {
         await this.dispatch({
           type: "browser.history.remove",

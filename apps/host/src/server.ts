@@ -1971,9 +1971,7 @@ export async function createHostServer(
         await dependencies.browser.readContextCandidate(requireRpcSession(context).user.id, input),
       ),
     "browser.history.get": async (input, context) =>
-      rpcSuccess(
-        await dependencies.browser.readHistory(requireRpcSession(context).user.id, input.profileId),
-      ),
+      rpcSuccess(await dependencies.browser.readHistory(requireRpcSession(context).user.id, input)),
     "browser.history.icons.get": async (input, context) =>
       rpcSuccess(
         await dependencies.browser.readHistoryIcons(requireRpcSession(context).user.id, input),

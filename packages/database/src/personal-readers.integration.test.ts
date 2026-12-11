@@ -170,14 +170,14 @@ describeStore("Personal readers", (it) => {
       .execute(async (tx) => {
         await sql`set transaction read only`.execute(tx);
         const history = new BrowserHistoryStore(tx);
-        const page = await history.list(profile.id, f.userId);
+        const page = await history.list({ profileId: profile.id, ownerId: f.userId });
         expect(page.entries).toMatchObject([{ url: "https://example.com/" }]);
         expect(
-          await history.icons(
-            profile.id,
-            f.userId,
-            page.icons.map(({ iconRef }) => iconRef),
-          ),
+          await history.icons({
+            profileId: profile.id,
+            ownerId: f.userId,
+            iconRefs: page.icons.map(({ iconRef }) => iconRef),
+          }),
         ).toEqual({ icons: [{ iconRef: page.icons[0]!.iconRef, favicon }] });
       });
   });

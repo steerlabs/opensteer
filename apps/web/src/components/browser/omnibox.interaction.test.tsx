@@ -170,7 +170,7 @@ it("revalidates on focus and profile changes, dedupes start-page focus, and fetc
   await act(async () => input.focus());
   await vi.waitFor(() => expect(icons).toHaveBeenCalledOnce());
   expect(get).toHaveBeenCalledOnce();
-  expect(icons.mock.calls[0]![1]).toHaveLength(7);
+  expect(icons.mock.calls[0]![0]).toHaveLength(7);
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
       input,

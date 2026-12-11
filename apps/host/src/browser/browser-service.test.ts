@@ -920,7 +920,7 @@ describe("BrowserService", () => {
           },
         );
         previous.mockRestore();
-        await service.readHistory(ownerId, profile.id);
+        await service.readHistory(ownerId, { profileId: profile.id });
       };
       await snapshot("agent", true);
       expect(retainIcon).toHaveBeenCalledTimes(1); // No retained history exists yet.
@@ -987,7 +987,7 @@ describe("BrowserService", () => {
           timeout: 1_000,
         },
       );
-      await service.readHistory(ownerId, profile.id);
+      await service.readHistory(ownerId, { profileId: profile.id });
       expect(retainIcon).toHaveBeenCalledTimes(retained);
       attachment.close();
     },
@@ -1053,7 +1053,7 @@ describe("BrowserService", () => {
           },
         );
         previous.mockRestore();
-        await service.readHistory(ownerId, profile.id);
+        await service.readHistory(ownerId, { profileId: profile.id });
       };
       if (mode !== "unannounced") await snapshot("Current");
       const event = {
@@ -1178,7 +1178,7 @@ describe("BrowserService", () => {
         });
       runtime.sendServer({ type: "cdp.result", requestId: navigate.requestId, result: {} });
       await opening;
-      await service.readHistory(ownerId, profile.id);
+      await service.readHistory(ownerId, { profileId: profile.id });
       if (path === "agent-start") expect(recordVisit).not.toHaveBeenCalled();
       else
         await vi.waitFor(
@@ -1266,7 +1266,7 @@ describe("BrowserService", () => {
         },
       );
       previous.mockRestore();
-      await service.readHistory(ownerId, profile.id);
+      await service.readHistory(ownerId, { profileId: profile.id });
       expect(peer.textFrames.at(-1)).not.toContain("navigationId");
     };
     const go = (url = "https://history.example/", typed = false, attachment = first) =>
@@ -1538,7 +1538,7 @@ describe("BrowserService", () => {
           },
         );
         previous.mockRestore();
-        await service.readHistory(ownerId, profile.id);
+        await service.readHistory(ownerId, { profileId: profile.id });
       };
       await snapshot("agent", "https://agent.example/");
       expect(recordVisit).not.toHaveBeenCalled();
@@ -1609,7 +1609,7 @@ describe("BrowserService", () => {
         },
       );
       previous.mockRestore();
-      await service.readHistory(ownerId, profile.id);
+      await service.readHistory(ownerId, { profileId: profile.id });
       expect(recordVisit).toHaveBeenCalledTimes(attributed ? 1 : 0);
       runtime.sendServer({
         type: "cdp.result",
@@ -1692,7 +1692,7 @@ describe("BrowserService", () => {
         },
       );
       previous.mockRestore();
-      await service.readHistory(ownerId, profile.id);
+      await service.readHistory(ownerId, { profileId: profile.id });
       expect(recordVisit).not.toHaveBeenCalled();
       attachment.close();
     },
@@ -1760,7 +1760,7 @@ describe("BrowserService", () => {
       reason: "browser-tab-open-failed",
     });
     expect(runtime.receivedCommands()).toHaveLength(count);
-    await service.readHistory(ownerId, profile.id);
+    await service.readHistory(ownerId, { profileId: profile.id });
     expect(recordVisit).not.toHaveBeenCalled();
     await attachment.handle(
       Buffer.from(

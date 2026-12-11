@@ -8,6 +8,7 @@ import type { PersonalTabLineage } from "../host/client.js";
 import type { MockBrowserCatalog } from "./mock-browser-source.js";
 import type { BrowserViewerSurface } from "@opensteer/protocol/browser-tabs";
 import {
+  BrowserProfileIdSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
   RunIdSchema,
@@ -1556,7 +1557,7 @@ export class MockPlaceWorld {
       outcome: ended ? "session-closed" : "tab-closed",
     });
   }
-  #requireHistoryOwner(profileId: string): void {
+  #requireHistoryOwner(profileId?: string): void {
     const snapshot = this.#snapshot();
     if (snapshot.session !== "authenticated" || !snapshot.user)
       throw new HostClientRequestError({
@@ -1566,7 +1567,8 @@ export class MockPlaceWorld {
       });
     if (
       snapshot.user.id !== this.#historyOwner ||
-      !snapshot.browserProfiles.some((profile) => profile.id === profileId)
+      (profileId !== undefined &&
+        !snapshot.browserProfiles.some((profile) => profile.id === profileId))
     )
       throw new HostClientRequestError({
         code: "not_found",
@@ -1574,8 +1576,8 @@ export class MockPlaceWorld {
         message: "Profile not found.",
       });
   }
-  history(profileId: string): BrowserHistory {
-    this.#requireHistoryOwner(profileId);
+  /** As the Host keeps it: one profile's history, retention and bound applied. */
+  #profileHistory(profileId: string): BrowserHistory {
     const value = this.#history.get(profileId) ?? { entries: [], icons: [] };
     const cutoff = this.#now().getTime() - browserHistoryRetentionMs;
     const entries = value.entries
@@ -1584,9 +1586,33 @@ export class MockPlaceWorld {
     const origins = new Set(entries.map((entry) => new URL(entry.url).origin));
     const bounded = { entries, icons: value.icons.filter((icon) => origins.has(icon.origin)) };
     this.#history.set(profileId, bounded);
-    return structuredClone(bounded);
+    return bounded;
   }
-  historyIcons(profileId: string, refs: readonly string[]) {
+  /** As the Host serves it: one profile's history, or every profile the viewer owns. */
+  history(profileId?: string): BrowserHistory {
+    this.#requireHistoryOwner(profileId);
+    if (profileId !== undefined) return structuredClone(this.#profileHistory(profileId));
+    const held = this.#snapshot().browserProfiles.map(({ id }) => this.#profileHistory(id));
+    const entries = held
+      .flatMap((value) => value.entries)
+      .sort(
+        (a, b) =>
+          b.lastVisitAt.localeCompare(a.lastVisitAt) ||
+          (a.profileId ?? "").localeCompare(b.profileId ?? "") ||
+          a.url.localeCompare(b.url),
+      )
+      .slice(0, browserHistoryMaxEntries);
+    const sites = new Set(
+      entries.map((entry) => `${entry.profileId}\n${new URL(entry.url).origin}`),
+    );
+    return structuredClone({
+      entries,
+      icons: held
+        .flatMap((value) => value.icons)
+        .filter((icon) => sites.has(`${icon.profileId}\n${icon.origin}`)),
+    });
+  }
+  historyIcons(refs: readonly string[], profileId?: string) {
     const retained = new Set(this.history(profileId).icons.map((icon) => icon.iconRef));
     return {
       icons: [...new Set(refs)].flatMap((iconRef) =>
@@ -1619,6 +1645,7 @@ export class MockPlaceWorld {
         ...value,
         entries: [
           {
+            profileId: BrowserProfileIdSchema.parse(profileId),
             url: tab.url,
             title: tab.title.slice(0, 200),
             typedCount: Math.min(
@@ -1648,7 +1675,11 @@ export class MockPlaceWorld {
           continue;
         value.icons = [
           ...value.icons.filter((icon) => icon.origin !== tab.site),
-          { origin: tab.site, iconRef: historyIconRef },
+          {
+            profileId: BrowserProfileIdSchema.parse(session.profileId),
+            origin: tab.site,
+            iconRef: historyIconRef,
+          },
         ];
         this.#historyChanged(session.profileId);
       }

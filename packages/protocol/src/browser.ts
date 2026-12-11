@@ -1397,8 +1397,13 @@ export const BrowserHistoryUrlSchema = z
   }, "Only HTTP and HTTPS addresses without credentials enter browsing history.");
 export const browserHistoryMaxEntries = 300;
 export const browserHistoryRetentionMs = 90 * 86_400_000;
-/** A page a person loaded in one browser profile, at the address it committed. */
+/** A page a person loaded in one of their browser profiles, at the address it committed. */
 export const BrowserHistoryEntrySchema = z.object({
+  /**
+   * The profile it was loaded in, which opening it again uses. Absent from older Homes, which
+   * read one profile at a time: the profile asked for.
+   */
+  profileId: BrowserProfileIdSchema.optional(),
   url: BrowserHistoryUrlSchema,
   title: z.string().max(200),
   typedCount: z.number().int().nonnegative().safe(),
@@ -1406,21 +1411,42 @@ export const BrowserHistoryEntrySchema = z.object({
   lastVisitAt: z.iso.datetime(),
 });
 export type BrowserHistoryEntry = z.infer<typeof BrowserHistoryEntrySchema>;
-export const BrowserHistoryInputSchema = z.strictObject({ profileId: BrowserProfileIdSchema });
-/** A profile's history, newest first, and the retained icon of each site in it. */
+/**
+ * One profile's history, or without `profileId` the person's across every profile they own. Guest
+ * keeps none, so it is never one of them. An older Home requires `profileId`.
+ */
+export const BrowserHistoryInputSchema = z.strictObject({
+  profileId: BrowserProfileIdSchema.optional(),
+});
+export type BrowserHistoryInput = z.infer<typeof BrowserHistoryInputSchema>;
+/**
+ * The newest pages, newest first, at most `browserHistoryMaxEntries` whichever profiles they come
+ * from, and the retained icon of each profile's site among them.
+ */
 export const BrowserHistorySchema = z.object({
   entries: z.array(BrowserHistoryEntrySchema).max(browserHistoryMaxEntries),
   icons: z
-    .array(z.object({ origin: BrowserHistoryUrlSchema, iconRef: BrowserTabIconRefSchema }))
+    .array(
+      z.object({
+        /** The profile that keeps it; absent from older Homes, as on a page. */
+        profileId: BrowserProfileIdSchema.optional(),
+        origin: BrowserHistoryUrlSchema,
+        iconRef: BrowserTabIconRefSchema,
+      }),
+    )
     .max(browserHistoryMaxEntries),
 });
 export type BrowserHistory = z.infer<typeof BrowserHistorySchema>;
 export const browserHistoryIconsMaxRefs = 24;
+/**
+ * Icons by ref, from any profile the person owns. A ref names the icon's bytes, so it is the same
+ * in every profile that keeps the icon; `profileId` narrows the answer to one profile.
+ */
 export const BrowserHistoryIconsInputSchema = z.strictObject({
-  profileId: BrowserProfileIdSchema,
+  profileId: BrowserProfileIdSchema.optional(),
   iconRefs: z.array(BrowserTabIconRefSchema).min(1).max(browserHistoryIconsMaxRefs),
 });
-/** The asked icons the profile's history still retains; a ref it no longer holds is absent. */
+/** The asked icons the person's history still retains; a ref it no longer holds is absent. */
 export const BrowserHistoryIconsSchema = z.object({
   icons: z
     .array(z.object({ iconRef: BrowserTabIconRefSchema, favicon: BrowserFaviconSchema }))

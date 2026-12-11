@@ -1,4 +1,5 @@
 import {
+  everyProfile,
   newTabProfiles,
   newTabTarget,
   normalizeNavigationInput,
@@ -9,6 +10,7 @@ import {
   startPageLibrary,
   startPagePinLimitReason,
   startPageRecentRows,
+  startPageProfile,
   startPageResults,
   type BrowserIdentityChoice,
   type HostClient,
@@ -126,6 +128,8 @@ const selectDeploymentId = (snapshot: HostSnapshot) => snapshot.deploymentId;
 const selectUserId = (snapshot: HostSnapshot) => snapshot.user?.id ?? null;
 const selectMachinesLoaded = (snapshot: HostSnapshot) =>
   snapshot.loadedResources.includes("machine");
+const selectProfilesLoaded = (snapshot: HostSnapshot) =>
+  snapshot.loadedResources.includes("browser-profile");
 const selectProfiles = (snapshot: HostSnapshot) => snapshot.browserProfiles;
 const selectHomes = (snapshot: HostSnapshot) => snapshot.browserProfileHomes;
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
@@ -157,6 +161,7 @@ function OpenApp(props: {
   const currentDeploymentId = useHostSelector(hostClient, selectDeploymentId);
   const userId = useHostSelector(hostClient, selectUserId);
   const machinesLoaded = useHostSelector(hostClient, selectMachinesLoaded);
+  const profilesLoaded = useHostSelector(hostClient, selectProfilesLoaded);
   const connected = connection === "connected";
   const scopeDeploymentId = currentDeploymentId === deploymentId ? deploymentId : null;
   const scoped = connected && scopeDeploymentId !== null && userId !== null;
@@ -177,6 +182,7 @@ function OpenApp(props: {
     userId,
   });
   const removedDevicesFresh = scoped && machinesLoaded;
+  const profilesFresh = scoped && profilesLoaded;
   const removedDevices = useHostSelector(hostClient, selectRemoved);
   const places = usePlaceList(hostClient);
   const [windows, setWindows] = useState<Windows>(new Map());
@@ -212,7 +218,6 @@ function OpenApp(props: {
     },
     [hostClient],
   );
-  const profileId = choice.kind === "profile" ? choice.profileId : null;
 
   // Regrouped as the computers change; a streamed reply leaves them, and this, alone.
   const snapshot = useMemo(
@@ -247,7 +252,8 @@ function OpenApp(props: {
   const selected =
     profiles.find((profile) => sameIdentity(profile.identity, choice)) ?? profiles[0] ?? null;
 
-  // The profile's history: read while this sheet is open, and redrawn as it arrives.
+  // The person's history across every profile, whichever one typing opens with: read while this
+  // page is open, and redrawn as it arrives.
   const history = hostClient.browserHistory;
   const revision = useSyncExternalStore(
     history.subscribe,
@@ -255,14 +261,14 @@ function OpenApp(props: {
     history.getRevision,
   );
   useEffect(() => {
-    if (browsing) void history.load(profileId);
-  }, [browsing, history, profileId]);
+    if (browsing) void history.load(everyProfile);
+  }, [browsing, history]);
   const library = useMemo(
     () =>
       startPageLibrary({
         choice,
         // Without a browser to open them in, sites are left out of the shelves.
-        history: browsing ? history.entries(profileId) : [],
+        history: browsing ? history.entries(everyProfile) : [],
         index,
         localMachineId: hereId,
         machines,
@@ -273,6 +279,7 @@ function OpenApp(props: {
           plugins: pluginsFresh,
           approvedApps: approvedAppsFresh,
           removedDevices: removedDevicesFresh,
+          profiles: profilesFresh,
         },
         removedDevices,
       }),
@@ -289,7 +296,7 @@ function OpenApp(props: {
       places,
       plugins,
       pluginsFresh,
-      profileId,
+      profilesFresh,
       removedDevices,
       removedDevicesFresh,
       revision,
@@ -307,13 +314,13 @@ function OpenApp(props: {
       typing
         ? startPageResults(index, {
             choice,
-            history: history.entries(profileId),
+            history: history.entries(everyProfile),
             includeApps: true,
             query,
           })
         : [],
     // Each history change may bring new matches.
-    [choice, history, index, profileId, query, revision, typing],
+    [choice, history, index, query, revision, typing],
   );
 
   // Each ready Mac app's windows, asked only when approved apps or computer readiness change
@@ -455,22 +462,25 @@ function OpenApp(props: {
   // One thing opens at a time, whichever tile or row started it.
   const openingKey = opener.running ? (opening?.key ?? null) : null;
 
-  /** A site or a search, with the chosen profile, where a new tab of that profile opens. */
+  /**
+   * A site or a search, where a new tab of `identity` opens: a site from Recent or history in the
+   * profile it was visited in, anything typed with the chosen profile, which is kept for next time.
+   */
   const openUrl = useCallback(
-    (url: string, key: string) => {
-      if (selected === null || !selected.available) return;
+    (identity: BrowserIdentityChoice, url: string, key: string) => {
+      if (!browsing || !startPageProfile(index, identity).available) return;
       hostClient.browserPreferences.lastBrowsingChoice = choice;
-      const input = newTabTarget({ browserProfileHomes, machines }, choice, hereId);
+      const input = newTabTarget({ browserProfileHomes, machines }, identity, hereId);
       void openTarget(pageOpenTarget(input, url, machines), key, "The new tab", false);
     },
-    [browserProfileHomes, choice, hereId, hostClient, machines, openTarget, selected],
+    [browserProfileHomes, browsing, choice, hereId, hostClient, index, machines, openTarget],
   );
   const submit = useCallback(() => {
     if (openingKey !== null || !typing) return;
     // What is typed opens as a site where it reads as an address, else as a search.
     const url = normalizeNavigationInput(query);
-    if (url !== null) openUrl(url, "address");
-  }, [openUrl, openingKey, query, typing]);
+    if (url !== null) openUrl(choice, url, "address");
+  }, [choice, openUrl, openingKey, query, typing]);
   const choose = useCallback(
     (result: StartPageResult) => {
       if (!result.available || result.notReady !== undefined || openingKey !== null) return;
@@ -478,8 +488,8 @@ function OpenApp(props: {
       if (action.kind === "switch-to-place") show(action.placeKey as TabId);
       else if (action.kind === "open-tab")
         void openTarget(action.target, result.key, result.title, result.kind === "phone");
-      else if (action.kind === "open-url") openUrl(action.url, result.key);
-      else openUrl(webSearchUrl(action.query), result.key);
+      else if (action.kind === "open-url") openUrl(action.target.identity, action.url, result.key);
+      else openUrl(action.target.identity, webSearchUrl(action.query), result.key);
     },
     [openTarget, openUrl, openingKey, show],
   );
@@ -575,7 +585,6 @@ function OpenApp(props: {
         onOpen={openItem}
         pending={openingKey === item.result.key}
         metrics={metrics}
-        profileId={profileId}
         reachable={
           notReady === undefined
             ? item.result.available
