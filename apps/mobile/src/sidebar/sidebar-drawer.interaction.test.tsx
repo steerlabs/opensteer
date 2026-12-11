@@ -422,13 +422,28 @@ describe("the sidebar drawer asked to open and close", () => {
     expect(listAt()).toBe(0);
   });
 
-  it("leaves a drawer a finger holds to the finger", () => {
+  it("leaves a drawer a finger holds to the finger when asked to open", () => {
     const drawer = mount();
     pull(250);
-    act(() => drawer.ref.current!.close());
     act(() => drawer.ref.current!.open());
     expect(harness.running.size).toBe(0);
     expect(listAt()).toBeCloseTo(250 - drawerTravel(390));
+  });
+
+  it("takes the drawer from a finger when closed, so letting go past half way opens nothing", () => {
+    // The shell closes it as what lies under it changes mid-drag, the sidebar docking beside it:
+    // a release that opened it then would leave an empty drawer over the screen.
+    const drawer = mount();
+    pull(300);
+    act(() => drawer.ref.current!.close());
+    expect(harness.running.size).toBe(1);
+    // The finger moves on and lets go well past half way, quickly toward open.
+    act(() => harness.pan!.onUpdate({ translationX: 16 + 350 }));
+    act(() => harness.pan!.onDeactivate({ canceled: false, velocityX: 2000 }));
+    act(() => harness.pan!.onFinalize({ canceled: false }));
+    drawer.finish();
+    expect(drawer.shown()).toBe(false);
+    expect(listAt()).toBeCloseTo(-drawerTravel(390));
   });
 
   it("where no glass is held, covers the screen first and unfolds the frame after it is made", () => {
