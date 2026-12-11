@@ -192,7 +192,11 @@ export const keyboard = {
 };
 /** Motion is the end state at once: entering and leaving views are plain views. */
 export const reanimated = {
-  default: { View: ({ children }: Children) => <div>{children}</div> },
+  default: {
+    View: ({ children, testID }: Children & { readonly testID?: string }) => (
+      <div data-testid={testID}>{children}</div>
+    ),
+  },
   useReducedMotion: () => false,
 };
 export const motion = { appear: {}, enter: {}, exit: {}, move: undefined };

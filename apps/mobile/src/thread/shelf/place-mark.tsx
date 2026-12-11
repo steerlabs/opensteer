@@ -1,10 +1,11 @@
 import type { HostClient, PlaceIcon } from "@opensteer/client/host";
 import { useTabIcon } from "@opensteer/client/react";
 import { memo, useState, type ReactNode } from "react";
-import { Image, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { opensteerAppGlyph } from "../../browser/agent-surface.js";
 import { AppMark, MacAppIcon } from "../../computers/app-mark.js";
 import { color } from "../../theme.js";
+import { FaviconImage } from "../../ui/favicon-image.js";
 import { Symbol } from "../../ui/symbol.js";
 
 /**
@@ -52,13 +53,10 @@ function SiteIcon(props: {
       style={[styles.glyph, { height: props.size, width: props.size }]}
     >
       {ready ? null : <Glyph icon={{ kind: "site", ref: null, url: null }} size={props.size} />}
-      <Image
-        accessibilityIgnoresInvertColors
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
+      <FaviconImage
+        favicon={favicon}
         onError={() => setFailed(favicon)}
         onLoad={() => setLoaded(favicon)}
-        source={{ uri: favicon }}
         style={[
           styles.favicon,
           styles.faviconOverlay,

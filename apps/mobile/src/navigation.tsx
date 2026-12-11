@@ -291,7 +291,17 @@ const RootStack = createNativeStackNavigator({
     // from anywhere else it lands over Tabs. The native Back (and swipe, and
     // Android's back) returns, and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
-    WorkspaceBrowser: { screen: WorkspaceBrowserScreen, options: { title: "Tabs" } },
+    // A tab chosen in New tab takes New tab's place, fading in where it stood, as a phone
+    // browser's new tab becomes the page typed into it; one opened from Tabs is pushed.
+    WorkspaceBrowser: {
+      screen: WorkspaceBrowserScreen,
+      options: ({ route }) => ({
+        title: "Tabs",
+        ...(isRecord(route.params) && route.params["arrival"] === "new-tab"
+          ? { animation: "fade" as const, animationDuration: 220 }
+          : {}),
+      }),
+    },
     // The one tab grid, from the Tabs button in a tab's bar, with that tab
     // marked. A grid needs the room, so it opens full height, as a phone
     // browser's tab overview does, its bar floating at its foot.
@@ -306,13 +316,11 @@ const RootStack = createNativeStackNavigator({
       screen: PlaceAgentsScreen,
       options: sheet("PlaceAgents", "In this tab", "fit"),
     },
-    // New tab, from `+` in Tabs or the tab sheet: one field for sites, searches,
-    // open tabs and the person's own Mac apps and Agent Phones, at the foot of a
-    // full-height sheet so the keyboard has room. It opens over the screen it came from.
-    OpenApp: {
-      screen: OpenAppScreen,
-      options: sheet("OpenApp", "New tab", "full"),
-    },
+    // New tab, from `+` in Tabs or a tab's Tabs: a page of its own, as a phone browser's new
+    // tab is, drawn over the screen it came from with the same bar a tab has at its foot (Back,
+    // then the field where the address is). What is chosen takes its place; Back, or the swipe,
+    // leaves it having opened nothing.
+    OpenApp: { screen: OpenAppScreen, options: { headerShown: false, title: "New tab" } },
     // The model picker starts compact and can expand for a long catalog. On iOS
     // its bar is the sheet's own navigation bar (`withSheetChrome`), so on
     // iPhone Duo UIKit stands its Close and Back in the vertical bar beside the

@@ -349,29 +349,48 @@ async function pressEnter(target: Element) {
   await settle();
 }
 
-/**
- * A New tab tile whose name starts with `label`, from whichever shelf holds it:
- * the shelf on show first, then each tab in turn, as a person would look.
- */
-async function startTile(label: string): Promise<HTMLButtonElement> {
-  return until(`New tab never showed ${label}`, async () => {
-    const find = () =>
-      document.querySelector<HTMLButtonElement>(`.start-tile[aria-label^='${label}']`);
-    if (find()) return find()!;
-    for (const tab of document.querySelectorAll<HTMLButtonElement>(".start-library__tab")) {
-      await click(tab);
-      if (find()) return find()!;
-    }
-    throw new Error(`No ${label} tile`);
-  });
-}
-
-/** Shows one of New tab's shelves by its tab. */
-async function showShelf(name: "Recent" | "Apps" | "Computers" | "Phones") {
-  const tab = [...document.querySelectorAll<HTMLButtonElement>(".start-library__tab")].find(
+/** New tab's section under the name `name`: Pinned, Recent, or Apps and devices. */
+function startShelf(name: string): HTMLElement {
+  const heading = [...document.querySelectorAll<HTMLElement>(".start-shelf__heading")].find(
     (candidate) => candidate.textContent === name,
   );
-  if (tab) await click(tab);
+  if (!heading) throw new Error(`New tab has no ${name} section`);
+  return heading.closest<HTMLElement>("section")!;
+}
+
+/** New tab's places in order, each as a screen reader hears it: its name, then how many or why. */
+function startPlaces(): string[] {
+  return [...document.querySelectorAll<HTMLElement>(".start-place")].map((tab) =>
+    tab.getAttribute("aria-label")!,
+  );
+}
+
+/** Chooses New tab's place named `name` (Your apps, a computer, Phones) and gives what it holds. */
+async function startPlace(name: string): Promise<HTMLElement> {
+  const tab = await until(`New tab never listed ${name}`, () => {
+    const found = [...document.querySelectorAll<HTMLButtonElement>(".start-place")].find((each) =>
+      each.getAttribute("aria-label")!.startsWith(`${name}, `),
+    );
+    if (!found) throw new Error(`No ${name} among ${startPlaces().join(" | ")}`);
+    return found;
+  });
+  if (tab.getAttribute("aria-selected") !== "true") await click(tab);
+  const panel = document.getElementById(tab.getAttribute("aria-controls")!);
+  if (!panel) throw new Error(`${name} shows nothing`);
+  return panel;
+}
+
+/**
+ * A New tab tile whose name starts with `label`: in the place named `place` once it is chosen, or
+ * else anywhere on the page (Pinned, Recent, the place already chosen).
+ */
+async function startTile(label: string, place?: string): Promise<HTMLButtonElement> {
+  const scope = place === undefined ? document : await startPlace(place);
+  return until(`New tab never showed ${label}`, () => {
+    const found = scope.querySelector<HTMLButtonElement>(`.start-tile[aria-label^='${label}']`);
+    if (!found) throw new Error(`No ${label} tile`);
+    return found;
+  });
 }
 
 function firstTaskId() {
@@ -405,8 +424,10 @@ export {
   write,
   typeInto,
   pressEnter,
+  startShelf,
+  startPlaces,
+  startPlace,
   startTile,
-  showShelf,
   firstTaskId,
 };
 

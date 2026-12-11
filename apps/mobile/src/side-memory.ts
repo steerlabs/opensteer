@@ -9,7 +9,13 @@ type SideRoute = {
   readonly params?: object | undefined;
 };
 
-const landingParams = new Set(["messageId", "requestId", "replyId", "pendingBrowserTab"]);
+const landingParams = new Set([
+  "messageId",
+  "requestId",
+  "replyId",
+  "pendingBrowserTab",
+  "arrival",
+]);
 
 function remember(route: SideRoute): SideRoute {
   const params = isRecord(route.params)

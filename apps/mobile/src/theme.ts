@@ -24,6 +24,8 @@ export const color = {
   surfaceCode: "#0d0d0d",
   text: "#f5f4f2",
   textSoft: "#cecbc7",
+  /** Behind a site icon drawn only in dark marks, which would vanish into these surfaces. */
+  faviconBacking: "#e9e7e4",
   muted: "#8e8a86",
   mutedDim: "#898581",
 
@@ -73,6 +75,8 @@ export const color = {
   redLine: "rgba(231, 126, 118, 0.34)",
   amberWash: "rgba(223, 179, 107, 0.07)",
   amberLine: "rgba(223, 179, 107, 0.32)",
+  /** A step up from the wash: an amber mark's own plate on it, or the wash under a finger. */
+  amberFill: "rgba(223, 179, 107, 0.14)",
   /** People only: a channel agents can't be woken in, read or search. */
   blueWash: "rgba(132, 181, 224, 0.09)",
   blueLine: "rgba(132, 181, 224, 0.32)",

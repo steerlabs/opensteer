@@ -3028,66 +3028,32 @@
   overscroll-behavior: contain;
 }
 
-/* One column, and one measure for everything in it. Words start on one edge
-   (`--start-edge` in from the column's own, where the field's words start
-   too) and so do the pictures: a row of tiles runs from that edge to the same
-   edge on the far side, eight across, so the grid, its headings and the field
-   above them share their two sides. A narrower pane takes a picture off the
-   row rather than squeezing the room each name has. */
+/* One column: the field at its full measure, the profile it browses with
+   under it, then every section of the library one under the next. A row of
+   tiles spans the field exactly, and the field's glass, the profile line, each
+   section's name and the first column of pictures all start on one edge. */
 .start-page__column {
-  --start-column: min(712px, calc(100cqi - 48px));
-  --start-edge: var(--space-12);
-  --start-icon: 32px;
-  --start-across: 8;
-  --start-cell: calc(var(--start-icon) + 2 * var(--start-edge));
-  --start-gap: calc(
-    (var(--start-column) - var(--start-across) * var(--start-cell)) / (var(--start-across) - 1)
-  );
+  /* A tile is a fixed box; a row holds up to eight, fewer as the pane narrows. */
+  --start-tile: 86px;
+  --start-tile-gap: var(--space-6);
+  --start-icon: 44px;
+  --start-icon-radius: 11px;
+  --start-edge: calc((var(--start-tile) - var(--start-icon)) / 2);
 
-  width: var(--start-column);
+  width: min(calc(8 * var(--start-tile) + 7 * var(--start-tile-gap)), calc(100cqi - 32px));
   margin: 0 auto;
-  padding: clamp(24px, 8vh, 96px) 0 72px;
+  padding: clamp(28px, 12vh, 112px) 0 72px;
 }
 
-@container (max-width: 700px) {
-  .start-page__column {
-    --start-across: 7;
-  }
-}
-
-@container (max-width: 610px) {
-  .start-page__column {
-    --start-across: 6;
-  }
-}
-
-@container (max-width: 520px) {
-  .start-page__column {
-    --start-across: 5;
-  }
-}
-
-@container (max-width: 440px) {
-  .start-page__column {
-    --start-across: 4;
-  }
-}
-
-@container (max-width: 360px) {
-  .start-page__column {
-    --start-across: 3;
-  }
-}
-
-/* One field for websites and apps; it accepts addresses too. */
+/* One field for websites, apps and devices; it accepts addresses too. */
 .start-page__field {
   display: flex;
   align-items: center;
   gap: var(--space-10);
-  height: 52px;
-  padding: 0 var(--space-8) 0 var(--space-18);
+  height: 48px;
+  padding: 0 var(--space-6) 0 var(--start-edge);
   border: 1px solid var(--rim-control);
-  border-radius: 14px;
+  border-radius: var(--radius-md);
   background: var(--sheen) var(--fill-plate);
   color: var(--muted);
   transition:
@@ -3103,8 +3069,8 @@
 
 .start-page__glass {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
 }
 
 .start-page__spinner {
@@ -3148,13 +3114,14 @@
   height: 13px;
 }
 
-/* Browse with: the identity a new page opens as, said before it opens. */
+/* Who a page opens as: one quiet line under the field, its words on the
+   field's own edge. */
 .start-page__with {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4) var(--space-4);
-  margin-top: var(--space-12);
+  gap: var(--space-4) var(--space-6);
+  margin-top: var(--space-10);
   padding-left: var(--start-edge);
   color: var(--muted-dim);
   font-size: var(--text-md);
@@ -3173,6 +3140,7 @@
   font-size: var(--text-md);
   font-weight: var(--weight-strong);
   outline: none;
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
 .start-page__pill:focus-visible {
@@ -3240,92 +3208,38 @@
 
 .start-page__quiet {
   margin-top: var(--space-32);
-  padding-left: var(--start-edge);
   color: var(--muted);
   font-size: var(--text-md);
+  text-align: center;
 }
 
 /* ---- New tab's tiles: a site, an app, a Mac app or a phone, one grammar ---- */
 
-/* Pinned, then the library: each a quiet heading or a row of short tabs over
-   a grid of equal tiles. */
-/* The same room above each shelf, and the same room between a shelf's
-   heading (or tabs) and its pictures. */
+/* Pinned, Recent, Apps, each computer, Phones: one under the next, each
+   under its quiet name on the shared edge. */
 .start-shelf {
-  margin-top: var(--space-40);
-}
-
-.start-shelf + .start-shelf {
-  margin-top: var(--space-32);
+  margin-top: var(--space-28);
 }
 
 .start-shelf__heading {
-  display: flex;
-  align-items: center;
-  height: 28px;
-  margin: 0 0 var(--space-12);
+  margin: 0;
   padding-left: var(--start-edge);
   color: var(--muted);
   font-size: var(--text-md);
-  font-weight: var(--weight-strong);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
 }
 
-.start-library__tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin-bottom: var(--space-12);
-}
-
-.start-library__tab {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 var(--start-edge);
-  border-radius: var(--radius-sm);
-  color: var(--muted);
-  font-size: var(--text-md);
-  font-weight: var(--weight-strong);
-  white-space: nowrap;
-  outline: none;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.start-library__tab:hover {
-  color: var(--text-soft);
-}
-
-.start-library__tab.is-on {
-  color: var(--text);
-  background-color: var(--fill-plate-hover);
-}
-
-.start-library__tab:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--ember-line);
-}
-
-/* A shelf's tiles arrive by fading in, never by moving. */
-.start-library__panel {
-  animation: start-library-in var(--duration-fast) var(--ease-out);
-}
-
-@keyframes start-library-in {
-  from {
-    opacity: 0;
-  }
-}
-
-/* A cell is its picture and the edge's room either side of it, so the first
-   picture stands on the words' edge and the last on the far one; the room
-   between cells is what the column has left, shared evenly. A name is centred
-   under its picture and may reach into that room, never as far as the next. */
+/* Columns of equal tiles across the field's whole measure: a full row spans
+   it exactly, and a shorter row fills from the left in the same columns. A
+   narrower pane holds fewer columns, spread to the same two edges, rather
+   than squeezing any. */
 .start-grid {
   display: grid;
-  grid-template-columns: repeat(var(--start-across), var(--start-cell));
-  gap: var(--space-8) var(--start-gap);
-  margin: 0;
+  grid-template-columns: repeat(auto-fill, var(--start-tile));
+  justify-content: space-between;
+  gap: var(--space-2) var(--start-tile-gap);
+  margin: var(--space-2) 0 0;
   padding: 0;
   list-style: none;
 }
@@ -3335,12 +3249,12 @@
   min-width: 0;
 }
 
-/* Picture, the name, and — where kinds mix — where it lives, each on its own
-   row so every name in a grid shares one baseline. */
+/* The whole tile is the button: its picture, its name on one line, and —
+   where kinds mix — where it lives. It fills its row and starts at the top,
+   so every name in a row shares a baseline. A name too long for the tile ends
+   in an ellipsis; the tooltip and the button's label say it whole. */
 .start-tile {
   display: grid;
-  /* One track the cell's own width: a name wider than it reaches evenly to
-     both sides and never moves its picture off the grid. */
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--start-icon) auto;
   align-content: start;
@@ -3348,20 +3262,24 @@
   width: 100%;
   height: 100%;
   min-width: 0;
-  padding: var(--space-8) 0;
+  padding: var(--space-10) var(--space-4) var(--space-8);
+  border-radius: var(--radius-md);
   color: var(--text-soft);
   text-align: center;
   outline: none;
-  transition: color var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-.start-grid[data-lines="2"] .start-tile {
-  grid-template-rows: var(--start-icon) auto 16px;
+.start-tile:hover {
+  color: var(--text);
+  background-color: var(--fill-quiet);
 }
 
-.start-tile:hover,
 .start-tile:focus-visible {
   color: var(--text);
+  box-shadow: inset 0 0 0 2px var(--ember-line);
 }
 
 .start-tile__icon {
@@ -3370,25 +3288,27 @@
   place-items: center;
   width: var(--start-icon);
   height: var(--start-icon);
-  border-radius: 9px;
-  transition:
-    transform var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
-}
-
-.start-tile:focus-visible .start-tile__icon {
-  box-shadow:
-    0 0 0 4px var(--ground),
-    0 0 0 6px var(--ember-line);
-}
-
-.start-tile:hover .start-tile__icon {
-  transform: translateY(-2px);
+  transition: transform var(--duration-fast) var(--ease-out);
 }
 
 .start-tile:active .start-tile__icon {
   transform: scale(0.96);
   transition-duration: 0ms;
+}
+
+/* What won't open now stays in view, still and quiet: no light under the pointer, no press. */
+.start-tile.is-unavailable {
+  color: var(--muted);
+  cursor: default;
+}
+
+.start-tile.is-unavailable:hover {
+  color: var(--muted);
+  background-color: transparent;
+}
+
+.start-tile.is-unavailable:active .start-tile__icon {
+  transform: none;
 }
 
 .start-tile.is-unavailable .start-tile__icon > :first-child {
@@ -3397,26 +3317,22 @@
 
 .start-tile__name,
 .start-tile__where {
-  width: max-content;
-  max-width: calc(var(--start-cell) + var(--start-gap) - var(--space-8));
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .start-tile__name {
-  margin-top: var(--space-8);
+  margin-top: var(--space-6);
   font-size: var(--text-md);
-  line-height: 17px;
-  letter-spacing: -0.01em;
-  overflow-wrap: break-word;
-  text-wrap: balance;
+  line-height: 16px;
 }
 
 .start-tile__where {
-  overflow: hidden;
   color: var(--muted-dim);
   font-size: var(--text-xs);
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 15px;
 }
 
 /* A plate under a site's icon and the quiet tiles: the picture's own size. */
@@ -3426,7 +3342,7 @@
   width: var(--start-icon);
   height: var(--start-icon);
   border: 1px solid var(--rim-plate);
-  border-radius: 8px;
+  border-radius: var(--start-icon-radius);
   background: var(--sheen) var(--fill-plate);
   box-shadow: var(--edge-plate);
   color: var(--muted);
@@ -3438,41 +3354,16 @@
 }
 
 .start-tile__site .site-mark {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
   background: none;
   box-shadow: none;
 }
 
 .start-tile__site .site-mark svg {
-  width: 14px;
-  height: 14px;
-}
-
-.start-tile--quiet .start-tile__plate {
-  border-style: dashed;
-  border-color: var(--line-strong);
-  background: none;
-  box-shadow: none;
-}
-
-.start-tile--quiet .start-tile__plate svg {
-  width: 14px;
-  height: 14px;
-  fill: var(--muted);
-}
-
-.start-tile--quiet .start-tile__plate .icon {
-  fill: none;
-}
-
-.start-tile--quiet .start-tile__name {
-  color: var(--muted);
-}
-
-.start-tile--quiet:hover .start-tile__name {
-  color: var(--text-soft);
+  width: 16px;
+  height: 16px;
 }
 
 .start-tile__app {
@@ -3497,7 +3388,7 @@
   border-radius: 0;
   background: none;
   box-shadow: none;
-  font-size: 14px;
+  font-size: 17px;
   translate: -50% -50%;
 }
 
@@ -3513,19 +3404,19 @@
 }
 
 .start-tile__app .intg-icon--monogram {
-  border-radius: 8px;
+  border-radius: var(--start-icon-radius);
   background: var(--surface-raised);
 }
 
 .start-tile__phone {
-  width: 21px;
-  height: 32px;
+  width: 28px;
+  height: 44px;
 }
 
 /* One of the person's own apps: its cover's colours and glyph, as the Apps
    page draws it, at an app icon's size. */
 .start-tile__own-app {
-  border-radius: 8px;
+  border-radius: var(--start-icon-radius);
   background:
     radial-gradient(120% 90% at 18% 8%, rgb(255 255 255 / 14%), transparent 60%),
     linear-gradient(150deg, var(--app-cover-from), var(--app-cover-to));
@@ -3534,16 +3425,16 @@
 }
 
 .start-tile__own-app > svg {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
 }
 
 /* What is happening there now sits on the picture's corners: the task
    working in it above, how many tabs it is open in below. */
 .start-tile__task {
   position: absolute;
-  top: -7px;
-  right: -8px;
+  top: -5px;
+  right: -6px;
   display: grid;
   place-items: center;
   border-radius: 6px;
@@ -3552,8 +3443,8 @@
 
 .start-tile__count {
   position: absolute;
-  right: -8px;
-  bottom: -6px;
+  right: -6px;
+  bottom: -5px;
   display: grid;
   place-items: center;
   min-width: 16px;
@@ -3570,17 +3461,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Pin, at the picture's leading corner while it is pointed at or focused; what
-   is happening there keeps the trailing corners. */
+/* Pin, in the tile's leading corner while it is pointed at or focused; what
+   is happening there keeps the picture's trailing corners. */
 .start-tile__pin {
   position: absolute;
-  top: calc(-1 * var(--space-2));
-  left: calc(-1 * var(--space-6));
+  top: var(--space-6);
+  left: var(--space-6);
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
   background: var(--surface-raised);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--text-soft);
@@ -3618,74 +3509,344 @@
   opacity: 0.55;
 }
 
-/* Computers: each one's name over its apps; one that can't show them is its
-   name and why, on one line. */
-.start-computer + .start-computer {
-  margin-top: var(--space-24);
+/* Apps and devices: the places the rest live, listed beside what the chosen
+   one holds. The section is laid on Recent's own columns: the list takes the
+   first two, the chosen place the rest, so its apps stand exactly under
+   Recent's at any width. Each place's glyph starts on the section's edge. */
+.start-places {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--start-tile));
+  justify-content: space-between;
+  align-items: start;
+  column-gap: var(--start-tile-gap);
+  margin-top: var(--space-8);
 }
 
-.start-computer--away + .start-computer--away {
-  margin-top: 0;
-}
-
-.start-computer__name {
-  display: block;
-  margin: 0;
-  padding: var(--space-4) var(--start-edge) var(--space-4);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  font-weight: var(--weight-strong);
-}
-
-.start-computer--away {
+.start-places__list {
+  position: relative;
   display: flex;
-  align-items: baseline;
-  gap: var(--space-10);
-  width: 100%;
-  min-height: 36px;
-  padding: var(--space-6) 0;
-  border-radius: var(--radius-md);
-  text-align: left;
+  grid-column: 1 / span 2;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
-.start-computer--away .start-computer__name {
-  padding-block: 0;
-  padding-inline-end: 0;
-  color: var(--muted);
-}
-
-.start-computer__status {
-  display: inline-flex;
+.start-place {
+  display: flex;
   align-items: center;
-  gap: var(--space-6);
-  color: var(--muted);
-  font-size: var(--text-md);
+  gap: var(--space-10);
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--space-10) 0 var(--start-edge);
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-/* Asking its owner: the one mark here that says something. */
-.start-computer__asking {
-  width: 6px;
-  height: 6px;
+.start-place__glyph {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.start-place__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-place__count {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.start-place:hover {
+  background-color: var(--fill-quiet);
+  color: var(--text);
+}
+
+.start-place[aria-selected="true"] {
+  background-color: var(--fill-plate-hover);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.start-place:hover .start-place__glyph,
+.start-place[aria-selected="true"] .start-place__glyph {
+  color: var(--text-soft);
+}
+
+.start-place:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ember-line);
+}
+
+/* A computer that can't show its apps now: its name quiet, and a dot in place
+   of the count — hollow while it is away, amber while it waits on its
+   owner. The panel says why. */
+.start-place.is-away:not([aria-selected="true"]) {
+  color: var(--muted);
+}
+
+.start-place__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: var(--space-2);
   border-radius: var(--radius-full);
+}
+
+.start-place__dot--away {
+  box-shadow: inset 0 0 0 1.5px var(--muted-dim);
+}
+
+.start-place__dot--attention {
   background: var(--amber);
   box-shadow: var(--ring-amber);
 }
 
-button.start-computer--away {
+/* The chosen place: its name and size on the first row's line, the one way
+   on from it at the far end, then its apps in the same tiles as Recent. */
+.start-places__panel {
+  grid-column: 3 / -1;
+  min-width: 0;
+  animation: start-places-in var(--duration-med) var(--ease-out);
+}
+
+@keyframes start-places-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.start-places__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+  height: 32px;
+  padding-left: var(--start-edge);
+}
+
+.start-places__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-places__meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--muted-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.start-places__action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-6);
+  height: 26px;
+  margin-left: auto;
+  padding: 0 var(--space-8);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   outline: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
 }
 
-button.start-computer--away:hover {
+.start-places__action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.start-places__action:hover {
   background-color: var(--fill-quiet);
-}
-
-button.start-computer--away:hover .start-computer__name,
-button.start-computer--away:hover .start-computer__status {
   color: var(--text-soft);
 }
 
-button.start-computer--away:focus-visible {
+.start-places__action:focus-visible {
   box-shadow: inset 0 0 0 2px var(--ember-line);
+}
+
+/* Why the chosen computer can't show its apps, over the apps it last lent:
+   its sign on the tiles' own edge, its state, and what to do or what it means
+   for its apps. One that waits on its owner is amber and is itself the way to
+   the computer's page; one that is only away is quiet, and nothing to press. */
+.start-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  width: 100%;
+  min-width: 0;
+  margin: var(--space-4) 0 var(--space-12);
+  /* Its sign over the tiles' icons below, inside its own border. */
+  padding: var(--space-10) var(--space-14) var(--space-10) calc(var(--start-edge) - 1px);
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--radius-md);
+  background: var(--fill-quiet);
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  text-align: left;
+}
+
+.start-notice--attention {
+  border-color: var(--amber-line);
+  background: var(--amber-wash);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.start-notice--attention:hover {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.start-notice--attention:focus-visible {
+  border-radius: var(--radius-md);
+}
+
+.start-notice__sign {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: var(--fill-plate);
+  color: var(--muted);
+}
+
+.start-notice__sign--attention {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  color: var(--amber-text);
+}
+
+.start-notice__sign .icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Under way, not waiting on anyone: a quiet wheel, never the ember. */
+.start-notice__sign .spinner {
+  border-color: var(--line-hover);
+  border-top-color: var(--muted);
+}
+
+.start-notice__words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.start-notice__title {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-medium);
+}
+
+.start-notice__detail {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.start-notice--attention .start-notice__detail {
+  color: var(--text-soft);
+}
+
+.start-notice__go {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--amber-text);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.start-notice--attention:hover .start-notice__go {
+  transform: translateX(2px);
+}
+
+/* Too narrow for the list beside the apps (fewer than four tiles would be
+   left): the places lie along one line over them, as chips, the line
+   scrolling sideways and fading at its far end. */
+@container (width < 580px) {
+  .start-places {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-10);
+  }
+
+  .start-places__list {
+    flex-direction: row;
+    gap: var(--space-6);
+    padding: 2px var(--space-24) 2px var(--start-edge);
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-padding-inline: var(--start-edge) var(--space-24);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--space-24)), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--space-24)), transparent);
+  }
+
+  .start-places__list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .start-place {
+    flex: none;
+    gap: var(--space-8);
+    height: 30px;
+    padding: 0 var(--space-12) 0 var(--space-10);
+    border-radius: var(--radius-full);
+    box-shadow: inset 0 0 0 1px var(--rim-plate);
+  }
+
+  .start-place__name {
+    flex: none;
+  }
+
+  /* The chosen chip keeps its width, so its neighbours never shift. */
+  .start-place[aria-selected="true"] {
+    font-weight: inherit;
+    box-shadow: inset 0 0 0 1px var(--rim-selected);
+  }
+
+  .start-place:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ember-line);
+  }
+
+  /* The chosen chip just above names the place: the panel says how many and the way on. */
+  .start-places__title {
+    display: none;
+  }
+
+  .start-places__head:not(:has(.start-places__meta, .start-places__action)) {
+    display: none;
+  }
 }
 
 .popover--surface.start-tile-menu {
@@ -3695,15 +3856,19 @@ button.start-computer--away:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .start-library__panel {
-    animation: none;
-  }
-
+  .start-tile,
   .start-tile__icon,
-  .start-tile:hover .start-tile__icon,
-  .start-tile:active .start-tile__icon {
+  .start-tile:active .start-tile__icon,
+  .start-place,
+  .start-places__action,
+  .start-notice,
+  .start-notice__go {
     transform: none;
     transition: none;
+  }
+
+  .start-places__panel {
+    animation: none;
   }
 }
 

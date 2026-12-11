@@ -1,7 +1,9 @@
 import type { PluginsInstalledFilter, PluginSummaryView } from "@opensteer/protocol";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { HostClient } from "../host/client.js";
-import { canPin } from "../host/start-page-library.js";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { HostClient, HostSnapshot } from "../host/client.js";
+import { canPin, chosenStartPagePlace, type StartPagePlace } from "../host/start-page-library.js";
+import { viewerScopeOf } from "../host/viewer-scope.js";
+import { useHostSelector } from "./use-host-snapshot.js";
 import { usePluginsList } from "./use-tabs.js";
 
 const noPlugins: readonly PluginSummaryView[] = [];
@@ -86,4 +88,39 @@ export function useStartPagePins(hostClient: HostClient): {
   );
   const pinnable = useCallback((key: string) => canPin(pinned, key), [pinned]);
   return { pinned, canPin: pinnable, toggle, forget };
+}
+
+const selectViewer = (snapshot: HostSnapshot): string | null => {
+  const scope = viewerScopeOf(snapshot);
+  return scope ? JSON.stringify([scope.deploymentId, scope.userId]) : null;
+};
+
+/**
+ * The place this New tab shows the apps of, and the one way to choose another. It opens on the
+ * place the person last chose while that is still listed (`chosenStartPagePlace`), and a choice is
+ * kept for the next New tab (`BrowserPreferences.lastStartPagePlace`). Each New tab keeps its own
+ * choice once open, so one chosen in another New tab never moves it; another person's starts from
+ * theirs.
+ */
+export function useStartPagePlace(
+  hostClient: HostClient,
+  places: readonly StartPagePlace[],
+): {
+  readonly place: StartPagePlace | null;
+  readonly choose: (key: string) => void;
+} {
+  const preferences = hostClient.browserPreferences;
+  const viewer = useHostSelector(hostClient, selectViewer);
+  const [held, setHeld] = useState(() => ({ viewer, key: preferences.lastStartPagePlace }));
+  // Preferences take the new person before the snapshot names them, so this reads theirs.
+  if (held.viewer !== viewer) setHeld({ viewer, key: preferences.lastStartPagePlace });
+  const choose = useCallback(
+    (key: string) => {
+      setHeld({ viewer, key });
+      preferences.lastStartPagePlace = key;
+    },
+    [preferences, viewer],
+  );
+  const place = useMemo(() => chosenStartPagePlace(places, held.key), [held.key, places]);
+  return { place, choose };
 }

@@ -152,6 +152,39 @@ test("keeps New tab pins, in order, across a restart for the same person", () =>
   expect(again.pinnedItems).toEqual(["plugin:trip"]);
 });
 
+test("keeps the New tab place last chosen across a restart, for that person only", () => {
+  let bytes = "";
+  const file = {
+    get exists() {
+      return bytes !== "";
+    },
+    get size() {
+      return bytes.length;
+    },
+    textSync() {
+      if (bytes === "") throw new Error("ENOENT: no such file or directory");
+      return bytes;
+    },
+    create: vi.fn(),
+    writeSync(value: string) {
+      bytes = value;
+    },
+  };
+  const before = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  before.setScope({ deploymentId: "dep", userId: "user" });
+  before.lastStartPagePlace = "computer:mac-mini";
+  const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  after.setScope({ deploymentId: "dep", userId: "user" });
+  expect(after.lastStartPagePlace).toBe("computer:mac-mini");
+  after.setScope({ deploymentId: "dep", userId: "someone-else" });
+  expect(after.lastStartPagePlace).toBeNull();
+  after.setScope({ deploymentId: "dep", userId: "user" });
+  after.lastStartPagePlace = null;
+  const again = new BrowserPreferences(createBrowsingChoiceStorage(file));
+  again.setScope({ deploymentId: "dep", userId: "user" });
+  expect(again.lastStartPagePlace).toBeNull();
+});
+
 test("ignores keys that are neither a browsing choice nor a pin", () => {
   let bytes = JSON.stringify({ "opensteer.other.v1:x": "y" });
   const file = {

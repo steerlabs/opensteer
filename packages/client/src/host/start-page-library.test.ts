@@ -1,20 +1,29 @@
 import { describe, expect, it } from "vitest";
+import type { Tab } from "@opensteer/core";
 import type { BrowserHistoryEntry, PluginSummaryView } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { BrowserPreferences } from "./browser-preferences.js";
-import { placeList } from "./places.js";
+import { placeList, placeOf } from "./places.js";
 import { unwrapRpcResult } from "./host-session-client.js";
 import {
   canPin,
+  chosenStartPagePlace,
+  computerPlaceKey,
+  ownAppsPlaceKey,
+  phonesPlaceKey,
   siteItemKey,
   siteItemOrigin,
   startPageLibrary,
   startPagePinLimit,
+  startPagePlaceCount,
+  startPagePlaceNotice,
   startPageRecentLimit,
-  startPageShelves,
   togglePinnedItem,
+  type StartPageLibrary,
   type StartPageLibraryInput,
+  type StartPagePlace,
 } from "./start-page-library.js";
+import { computerNotReadyStatus, type ComputerNotReady } from "../integrations/computer-reasons.js";
 import {
   approvedAppItemKey,
   pluginItemKey,
@@ -54,29 +63,35 @@ async function world() {
   return { client, approvedApps, plugins, mini, input };
 }
 
+/** Everything the library's places hold, every place's in turn. */
+const everyPlaced = (library: StartPageLibrary) => library.places.flatMap((place) => place.items);
+const placeOfKey = (library: StartPageLibrary, key: string) =>
+  library.places.find((place) => place.key === key);
+
 describe("New tab's library", () => {
-  it("draws sites, the person's apps, Mac apps and phones as one kind of item, each saying where it lives", async () => {
+  it("draws sites, the person's apps, Mac apps and phones as one kind of item, each saying where it lives when that is not here", async () => {
     const { client, plugins, input } = await world();
     try {
       const library = startPageLibrary(input());
-      expect(library.apps.map((item) => [item.kind, item.name, item.provenance])).toEqual(
-        plugins.map((plugin) => ["opensteer-app", plugin.name, "Opensteer app"]),
+      const own = placeOfKey(library, ownAppsPlaceKey)!;
+      expect(own.items.map((item) => [item.kind, item.name, item.provenance])).toEqual(
+        plugins.map((plugin) => ["opensteer-app", plugin.name, null]),
       );
-      expect(library.apps[0]?.result.action).toEqual({
+      expect(own.items[0]?.result.action).toEqual({
         kind: "open-tab",
         target: { kind: "plugin", pluginId: plugins[0]!.id },
       });
-      expect(library.computers.map((computer) => [computer.name, computer.readiness])).toEqual([
-        ["Mac mini", null],
-        ["Studio Mac", null],
-        // Computers that lend apps but have none approved yet, after every ready one.
-        ["Alex's MacBook Pro", "accessibility-required"],
-        ["Studio iMac", "offline"],
-      ]);
-      const notes = library.computers[0]!.items.find((item) => item.name === "Notes")!;
+      const mini = placeOfKey(library, library.places[1]!.key)!;
+      const notes = mini.items.find((item) => item.name === "Notes")!;
       expect(notes).toMatchObject({ kind: "app", provenance: "Mac mini" });
       expect(notes.result.action).toMatchObject({ kind: "open-tab", target: { kind: "window" } });
-      expect(library.phones.map((item) => [item.kind, item.name, item.provenance])).toEqual([
+      expect(
+        placeOfKey(library, phonesPlaceKey)!.items.map((item) => [
+          item.kind,
+          item.name,
+          item.provenance,
+        ]),
+      ).toEqual([
         ["phone", "Pixel 7", "Phone"],
         ["phone", "Work iPhone", "Phone"],
       ]);
@@ -99,34 +114,58 @@ describe("New tab's library", () => {
     }
   });
 
-  it("orders Recent by what is really known: a site's last visit, an app's open tabs, never an app that isn't open", async () => {
+  it("orders Recent by the person's own use: a site's last visit, an app's newest tab they opened", async () => {
     const { client, input } = await world();
     try {
-      const places = placeList(client.getSnapshot());
-      const library = startPageLibrary(
-        input({
-          history: [
-            visit("https://news.example/one", "2026-10-19T11:00:00.000Z"),
-            visit("https://news.example/two", "2026-10-19T10:00:00.000Z"),
-            visit("https://old.example/", "2000-01-01T00:00:00.000Z"),
-          ],
-        }),
+      const snapshot = client.getSnapshot();
+      const listed = placeList(snapshot);
+      const task = listed.find((place) => place.tab.openedBy !== "person")!.tab.openedBy;
+      // Every app, window and phone tab, opened by `openedBy` at `createdAt` and, as a tab with
+      // a task in it is, changed just now: a new title, a fresh picture, a page bound again.
+      const opened = (openedBy: Tab["openedBy"], createdAt: string) =>
+        listed.map((place) =>
+          place.kind === "page"
+            ? place
+            : placeOf(
+                { ...place.tab, openedBy, createdAt, updatedAt: now().toISOString() },
+                snapshot.browserProfiles,
+              ),
+        );
+      const history = [
+        visit("https://news.example/one", "2026-10-19T11:00:00.000Z"),
+        visit("https://news.example/two", "2026-10-19T10:00:00.000Z"),
+        visit("https://old.example/", "2000-01-01T00:00:00.000Z"),
+      ];
+      const news = siteItemKey("https://news.example");
+      const old = siteItemKey("https://old.example");
+
+      // What the person opened this morning sits between the site they visited an hour ago and
+      // the one they visited long ago, at the time they opened it.
+      const theirs = startPageLibrary(
+        input({ history, places: opened("person", "2026-10-19T09:00:00.000Z") }),
       );
-      const keys = library.recent.map((item) => item.key);
+      const keys = theirs.recent.map((item) => item.key);
       // One tile a site, however many of its pages were visited.
-      expect(keys.filter((key) => key === siteItemKey("https://news.example"))).toHaveLength(1);
-      expect(keys.indexOf(siteItemKey("https://news.example"))).toBeLessThan(
-        keys.indexOf(siteItemKey("https://old.example")),
-      );
-      for (const item of library.recent.filter((item) => item.kind !== "site")) {
+      expect(keys.filter((key) => key === news)).toHaveLength(1);
+      const apps = theirs.recent.filter((item) => item.kind !== "site");
+      expect(apps.length).toBeGreaterThan(0);
+      for (const item of apps) {
         expect(item.tabs).toBeGreaterThan(0);
-        expect(item.usedAt).not.toBeNull();
+        expect(item.usedAt).toBe("2026-10-19T09:00:00.000Z");
+        expect(keys.indexOf(item.key)).toBeGreaterThan(keys.indexOf(news));
+        expect(keys.indexOf(item.key)).toBeLessThan(keys.indexOf(old));
       }
-      const openApps = places.filter((place) => place.kind === "window" || place.kind === "phone");
-      expect(library.recent.some((item) => item.kind !== "site")).toBe(openApps.length > 0);
-      const closed = library.computers
-        .flatMap((computer) => computer.items)
-        .filter((item) => item.tabs === 0);
+
+      // Tabs only tasks opened are the tasks' work, however lately they changed or a task
+      // worked in them: they never push out the sites the person visited.
+      const tasks = startPageLibrary(
+        input({ history, places: opened(task, "2026-10-19T11:59:00.000Z") }),
+      );
+      expect(tasks.recent.map((item) => item.key)).toEqual([news, old]);
+      for (const item of everyPlaced(tasks)) expect(item.usedAt).toBeNull();
+
+      // An app that isn't open has no known use, so it is found only in its place.
+      const closed = everyPlaced(theirs).filter((item) => item.tabs === 0);
       expect(closed.length).toBeGreaterThan(0);
       for (const item of closed) expect(keys).not.toContain(item.key);
       const many = startPageLibrary(
@@ -145,12 +184,7 @@ describe("New tab's library", () => {
   it("counts an item's open tabs and the tasks in them", async () => {
     const { client, input } = await world();
     try {
-      const library = startPageLibrary(input());
-      const everything = [
-        ...library.apps,
-        ...library.computers.flatMap((computer) => computer.items),
-        ...library.phones,
-      ];
+      const everything = everyPlaced(startPageLibrary(input()));
       const places = placeList(client.getSnapshot());
       for (const item of everything) {
         const held = places.filter((place) =>
@@ -283,37 +317,134 @@ describe("New tab's library", () => {
     }
   });
 
-  it("shows a computer that lends apps but has none yet, and an away one by why", async () => {
+  it("lists the places in order: the person's apps, each ready computer, the phones, then each away computer", async () => {
     const { client, input, mini } = await world();
     try {
-      const empty = startPageLibrary(
-        input({ index: startPageIndex({ snapshot: client.getSnapshot() }) }),
-      );
-      expect(empty.computers.find((computer) => computer.machineId === mini.id)).toMatchObject({
-        name: "Mac mini",
-        items: [],
-        readiness: null,
+      const library = startPageLibrary(input());
+      expect(
+        library.places.map((place) => [place.kind, place.name, place.readiness, place.glyph]),
+      ).toEqual([
+        ["own-apps", "Your apps", null, "own-apps"],
+        // The one at hand first, then by name.
+        ["computer", "Mac mini", null, "compact"],
+        ["computer", "Studio Mac", null, "compact"],
+        ["phones", "Phones", null, "phone"],
+        // Computers that lend apps but can't show them now, after everything that can.
+        ["computer", "Alex's MacBook Pro", "accessibility-required", "laptop"],
+        ["computer", "Studio iMac", "offline", "desktop"],
+      ]);
+      expect(library.places[1]).toMatchObject({
+        key: computerPlaceKey(mini.id),
+        machineId: mini.id,
+        local: true,
       });
-      const studio = client
-        .getSnapshot()
-        .machines.find((machine) => machine.name === "Studio Mac")!;
-      client.setMachineStatus(studio.id, "offline");
-      const away = startPageLibrary(input());
-      expect(away.computers.at(-1)).toMatchObject({ name: "Studio Mac", readiness: "offline" });
+      for (const place of library.places.filter((each) => each.kind === "computer"))
+        for (const item of place.items) expect(item.provenance).toBe(place.name);
+      expect(startPagePlaceCount(library.places[0]!)).toMatch(/^\d+ apps?$/u);
+      expect(startPagePlaceCount(placeOfKey(library, phonesPlaceKey)!)).toBe("2 phones");
     } finally {
       client.dispose();
     }
   });
 
-  it("draws a tab only for a shelf with something on it", async () => {
+  it("keeps a computer that lends apps but has none yet as a place, and moves one gone away to the end", async () => {
+    const { client, input, mini } = await world();
+    try {
+      const empty = startPageLibrary(
+        input({ index: startPageIndex({ snapshot: client.getSnapshot() }) }),
+      );
+      const bare = placeOfKey(empty, computerPlaceKey(mini.id))!;
+      expect(bare).toMatchObject({ name: "Mac mini", items: [], readiness: null });
+      expect(startPagePlaceCount(bare)).toBe("No apps yet");
+      const studio = client
+        .getSnapshot()
+        .machines.find((machine) => machine.name === "Studio Mac")!;
+      client.setMachineStatus(studio.id, "offline");
+      const away = startPageLibrary(input());
+      // Its apps stay with it, to be seen while it is away.
+      expect(away.places.at(-1)).toMatchObject({ name: "Studio Mac", readiness: "offline" });
+      expect(away.places.at(-1)!.items.length).toBeGreaterThan(0);
+      expect(startPagePlaceNotice(bare)).toBeNull();
+      expect(startPagePlaceNotice(away.places.at(-1)!)).toEqual({
+        tone: "away",
+        sign: "offline",
+        title: "Offline",
+        detail: "You can open its apps once it’s back online.",
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("says why a computer can't show its apps in a title and a sentence that never repeats it", () => {
+    const place = (readiness: ComputerNotReady): StartPagePlace => ({
+      key: computerPlaceKey("m1"),
+      kind: "computer",
+      name: "Alex's MacBook Pro",
+      glyph: "laptop",
+      machineId: "m1",
+      local: false,
+      readiness,
+      items: [],
+    });
+    expect(startPagePlaceNotice(place("accessibility-required"))).toEqual({
+      tone: "attention",
+      sign: "permission",
+      title: "Needs permission",
+      detail: "Allow Accessibility on Alex's MacBook Pro to see its apps.",
+    });
+    expect(startPagePlaceNotice(place("needs-update"))).toMatchObject({
+      tone: "attention",
+      sign: "update",
+      detail: "Update Opensteer on Alex's MacBook Pro to see its apps.",
+    });
+    expect(startPagePlaceNotice(place("connecting"))).toMatchObject({
+      tone: "away",
+      sign: "waiting",
+      title: "Connecting…",
+    });
+    expect(startPagePlaceNotice(place("updating"))).toMatchObject({
+      tone: "away",
+      sign: "waiting",
+    });
+    const every: readonly ComputerNotReady[] = [
+      "not-connected",
+      "driver-offline",
+      "driver-asleep",
+      "driver-stopped",
+      "locked",
+      "protected",
+      "setup-required",
+      "access-off",
+      "approval-required",
+      "runtime-failed",
+      "needs-update",
+      "updating",
+      "update-pending",
+      "offline",
+      "connecting",
+      "unsupported",
+      "screen-recording-required",
+      "accessibility-required",
+      "permission-required",
+      "native-unavailable",
+      "paused",
+    ];
+    for (const reason of every) {
+      const notice = startPagePlaceNotice(place(reason))!;
+      // The title is the place's own status in the list; the sentence adds to it.
+      expect(notice.title).toBe(computerNotReadyStatus(reason).label);
+      expect(notice.tone).toBe(computerNotReadyStatus(reason).tone);
+      expect(notice.detail).toMatch(/[.…]$/u);
+      expect(notice.detail.toLowerCase()).not.toContain(
+        notice.title.toLowerCase().replace("…", ""),
+      );
+    }
+  });
+
+  it("lists a place only where there is something on it, but always every computer", async () => {
     const { client, input } = await world();
     try {
-      expect(startPageShelves(startPageLibrary(input()))).toEqual([
-        "recent",
-        "apps",
-        "computers",
-        "phones",
-      ]);
       const bare = startPageLibrary(
         input({
           index: startPageIndex({ snapshot: client.getSnapshot() }),
@@ -321,7 +452,37 @@ describe("New tab's library", () => {
           plugins: [],
         }),
       );
-      expect(startPageShelves(bare)).toEqual(["computers"]);
+      expect(bare.places.map((place) => place.kind)).toEqual([
+        "computer",
+        "computer",
+        "computer",
+        "computer",
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("opens on the place last chosen while it is listed, else the first with something to open", async () => {
+    const { client, input, mini } = await world();
+    try {
+      const { places } = startPageLibrary(input());
+      expect(chosenStartPagePlace(places, computerPlaceKey(mini.id))?.name).toBe("Mac mini");
+      expect(chosenStartPagePlace(places, "computer:removed")?.key).toBe(ownAppsPlaceKey);
+      expect(chosenStartPagePlace(places, null)?.key).toBe(ownAppsPlaceKey);
+      // An away computer the person chose stays chosen: it says why it shows nothing.
+      const away = places.at(-1)!;
+      expect(chosenStartPagePlace(places, away.key)).toBe(away);
+      // Nothing to open anywhere yet: the first place still is where to start.
+      const bare = startPageLibrary(
+        input({
+          index: startPageIndex({ snapshot: client.getSnapshot() }),
+          places: [],
+          plugins: [],
+        }),
+      ).places;
+      expect(chosenStartPagePlace(bare, null)).toBe(bare[0]);
+      expect(chosenStartPagePlace([], "anything")).toBeNull();
     } finally {
       client.dispose();
     }

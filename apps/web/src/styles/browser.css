@@ -704,6 +704,20 @@
   }
 }
 
+/* Every surface here is dark (tokens.css), so an icon drawn in dark marks alone, as many are for
+   a light tab strip, stands on a light backing, its marks inset clear of the backing's edge. */
+.site-mark[data-ink="dark"]:has(.site-mark__image.is-ready) {
+  background: var(--favicon-backing);
+  box-shadow: none;
+}
+
+.site-mark[data-ink="dark"] .site-mark__image {
+  inset: 12.5%;
+  width: 75%;
+  height: 75%;
+  border-radius: 1px;
+}
+
 /* An app without its own icon reads like a site's mark beside it, not a framed tile. */
 
 /* ---- One page or app ---- */

@@ -20,20 +20,39 @@ import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.j
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
 import { OpenAppScreen } from "./open-app.js";
 
+vi.mock("expo-haptics", () => ({
+  NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },
+  notificationAsync: vi.fn(async () => undefined),
+  selectionAsync: vi.fn(async () => undefined),
+}));
+
+/** The stack New tab stands on: over Tabs, unless a test puts it over a tab. */
+const overTabs = [
+  { key: "tabs", name: "Tabs" },
+  { key: "new-tab", name: "OpenApp" },
+] as const;
 const state = vi.hoisted(() => ({
   host: null as MockHostClient | null,
   focused: true,
   goBack: vi.fn(),
   dispatch: vi.fn(),
+  setOptions: vi.fn(),
+  routes: [] as readonly { readonly key: string; readonly name: string }[],
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({
     isFocused: () => state.focused,
     goBack: state.goBack,
     dispatch: state.dispatch,
+    getState: () => ({ index: state.routes.length - 1, routes: state.routes }),
+    setOptions: state.setOptions,
   }),
+  CommonActions: {
+    setParams: (params: object) => ({ type: "SET_PARAMS", payload: { params } }),
+  },
   StackActions: {
     push: (name: string, params: object) => ({ type: "PUSH", payload: { name, params } }),
+    replace: (name: string, params: object) => ({ type: "REPLACE", payload: { name, params } }),
   },
 }));
 vi.mock("../ui/mobile-client-context.js", () => ({
@@ -47,7 +66,6 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
-vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js"));
 vi.mock("../computers/app-mark.js", () => ({ AppMark: () => null, MacAppIcon: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
@@ -233,6 +251,7 @@ afterEach(async () => {
   state.host?.dispose();
   vi.clearAllMocks();
   state.focused = true;
+  state.routes = overTabs;
 });
 async function setup(options: { readonly guest?: boolean; readonly host?: MockHostClient } = {}) {
   const host = options.host ?? new MockHostClient({ latencyMs: 0 });
@@ -284,14 +303,48 @@ function button(label: string) {
 async function press(label: string) {
   await act(async () => button(label).click());
 }
+/** New tab's Recent section. */
+function section(name: "recent"): Element {
+  const found = container.querySelector(`[data-testid="new-tab-section:${name}"]`);
+  expect(found, `No ${name} section: ${sections().join(" | ")}`).not.toBeNull();
+  return found!;
+}
+/** The places, in order, each as a screen reader hears its chip: its name, then its count or why. */
+function places(): string[] {
+  return [...container.querySelectorAll('[data-testid^="new-tab-place:"]')].map((chip) =>
+    chip.getAttribute("aria-label")!,
+  );
+}
+/** The chosen place's chip, as a screen reader hears it. */
+function chosenPlace(): string | null | undefined {
+  return container
+    .querySelector('[data-testid^="new-tab-place:"][aria-selected="true"]')
+    ?.getAttribute("aria-label");
+}
+/** What the chosen place holds. */
+function panel(): Element {
+  const found = container.querySelector('[data-testid="new-tab-place-panel"]');
+  expect(found, `No place chosen: ${places().join(" | ")}`).not.toBeNull();
+  return found!;
+}
+/** Chooses the place named `name` and gives what it holds. */
+async function shown(name: string): Promise<Element> {
+  const chip = [
+    ...container.querySelectorAll<HTMLButtonElement>('[data-testid^="new-tab-place:"]'),
+  ].find((each) => each.getAttribute("aria-label")!.startsWith(`${name}, `));
+  expect(chip, `No place ${name}: ${places().join(" | ")}`).toBeDefined();
+  await act(async () => chip!.click());
+  return panel();
+}
 /** The tiles drawn, by their names as a screen reader hears them, in order. */
-function tiles(): string[] {
-  return [...container.querySelectorAll('[data-testid^="new-tab-tile:"]')].map((tile) =>
+function tiles(within: ParentNode = container): string[] {
+  return [...within.querySelectorAll('[data-testid^="new-tab-tile:"]')].map((tile) =>
     tile.getAttribute("aria-label")!,
   );
 }
-function tile(name: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll<HTMLButtonElement>('[data-testid^="new-tab-tile:"]')]
+/** The first tile named `name`, in `within` or anywhere on the page. */
+function tile(name: string, within: ParentNode = container): HTMLButtonElement {
+  const found = [...within.querySelectorAll<HTMLButtonElement>('[data-testid^="new-tab-tile:"]')]
     .filter((each) => {
       const label = each.getAttribute("aria-label")!;
       return label === name || label.startsWith(`${name},`) || label.startsWith(`${name} on `);
@@ -309,16 +362,10 @@ async function fromMenu(name: string, action: string) {
   expect(choice, `No ${action} for ${name}`).toBeDefined();
   await act(async () => choice!.click());
 }
-function shelves(): string[] {
-  return [...container.querySelectorAll('[data-role="tab"]')].map((tab) =>
-    tab.getAttribute("aria-label")!,
-  );
-}
-function selectedShelf(): string | null {
-  return (
-    container
-      .querySelector('[data-role="tab"][aria-selected="true"]')
-      ?.getAttribute("aria-label") ?? null
+/** The sections' names, in the order they are drawn: Pinned first where there are pins. */
+function sections(): string[] {
+  return [...container.querySelectorAll('[data-testid="new-tab-heading"]')].map(
+    (heading) => heading.textContent!,
   );
 }
 async function type(text: string) {
@@ -359,84 +406,94 @@ async function listed(host: MockHostClient): Promise<readonly PluginSummaryView[
   if (!result.ok) throw new Error(result.error.message);
   return result.data.plugins ?? [];
 }
-const appsLoaded = () => shelves().includes("Apps");
+const appsLoaded = () => places().some((place) => place.startsWith("Your apps, "));
 
-it("is titled New tab, and Close closes it, opening nothing", async () => {
+it("is a page with a tab's bar, whose Back leaves it having opened nothing", async () => {
   const w = await setup();
   await w.render();
-  expect(container.querySelector("h1")?.textContent).toBe("New tab");
-  await press("Close");
+  // No sheet's bar: Back and the field stand in the bar a tab has.
+  expect(container.querySelector("h1")).toBeNull();
+  const bar = container.querySelector('[data-testid="new-tab-bar"]')!;
+  expect(bar.contains(button("Back"))).toBe(true);
+  expect(
+    bar.contains(container.querySelector('input[aria-label="Search websites, apps and devices"]')),
+  ).toBe(true);
+  await press("Back");
   expect(state.goBack).toHaveBeenCalledOnce();
   expect(state.dispatch).not.toHaveBeenCalled();
   expect(w.open).not.toHaveBeenCalled();
 });
 
-it("opens on Recent, with a tab for each shelf that has something, and what lives where on each tile", async () => {
+it("shows Recent, then every place with how many it holds, and what lives where on each tile", async () => {
   const w = await setup();
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  expect(shelves()).toEqual(["Recent", "Apps", "Computers", "Phones"]);
-  expect(selectedShelf()).toBe("Recent");
-  // Recent mixes kinds, so each tile says where it lives; the open ones say so.
-  expect(tiles()).toEqual([
+  expect(sections()).toEqual(["Recent", "Apps and devices"]);
+  // The person's own apps, each ready computer (the one at hand first), the phones, then each
+  // computer that can't show its apps now, saying why.
+  expect(places()).toEqual([
+    "Your apps, 5 apps",
+    "Mac mini, 2 apps",
+    "Studio Mac, 1 app",
+    "Phones, 2 phones",
+    "Alex's MacBook Pro, Needs permission",
+    "Studio iMac, Offline",
+  ]);
+  // Recent mixes kinds: a phone says it is one, the person's own apps live here and say nothing
+  // more; the open ones say so.
+  expect(tiles(section("recent"))).toEqual([
     "Ferry tracker, open",
     "Inventory sync, open",
     "Pixel 7, open, a task is here",
   ]);
-  expect(tile("Pixel 7").textContent).toContain("Phone");
-  expect(tile("Ferry tracker").textContent).toContain("Opensteer app");
-  // Nothing pinned: no shelf and no placeholder for it.
+  expect(tile("Pixel 7", section("recent")).textContent).toContain("Phone");
+  expect(tile("Ferry tracker", section("recent")).textContent).toBe("Ferry tracker");
+  // Nothing pinned: no section and no placeholder for it.
   expect(container.querySelector('[data-testid="new-tab-pinned"]')).toBeNull();
   expect(container.textContent).not.toContain("Pinned");
 });
 
-it("shows each shelf's own tiles, and Apps ends with All apps, which opens the Apps screen", async () => {
+it("opens on the person's own apps, shows each place's own tiles when chosen, and All apps opens the Apps screen", async () => {
   const w = await setup();
   const plugins = await listed(w.host);
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
-  expect(selectedShelf()).toBe("Apps");
-  expect(tiles()).toEqual(
+  expect(chosenPlace()).toBe(`Your apps, ${plugins.length} apps`);
+  expect(tiles(panel())).toEqual(
     plugins.map(
       (plugin) =>
         `${plugin.name}${["Ferry tracker", "Inventory sync"].includes(plugin.name) ? ", open" : ""}`,
     ),
   );
-  // A shelf of one kind says nothing more under each name.
-  expect(tile("Trip budget").textContent).toBe("Trip budget");
-  await press("Phones");
-  expect(tiles()).toEqual(["Pixel 7, open, a task is here", "Work iPhone"]);
-  await press("Apps");
+  // A place holds one kind: nothing more is said under each name.
+  expect(tile("Trip budget", panel()).textContent).toBe("Trip budget");
+  expect(tiles(await shown("Phones"))).toEqual(["Pixel 7, open, a task is here", "Work iPhone"]);
+  expect(chosenPlace()).toBe("Phones, 2 phones");
+  // Only the person's own apps lead on to All apps.
+  expect(panel().querySelector('[aria-label="All apps"]')).toBeNull();
+  await shown("Your apps");
   await press("All apps");
-  expect(state.goBack.mock.invocationCallOrder[0]).toBeLessThan(
-    state.dispatch.mock.invocationCallOrder[0]!,
-  );
+  // Over New tab, so Back returns to it.
+  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
     [{ type: "PUSH", payload: { name: "Apps", params: { deploymentId: "deployment" } } }],
   ]);
 });
 
-it("groups the Computers shelf under each computer's name, with Add app opening that computer", async () => {
+it("shows a computer's apps and how many once chosen, Add app opening that computer, and opens on it next time", async () => {
   const w = await setup();
   await w.render();
-  await press("Computers");
-  const macMini = container.querySelector(`[data-testid="new-tab-computer:${w.app.machineId}"]`)!;
-  expect(macMini.querySelector("h1, [data-role='header']")?.textContent).toBe("Mac mini");
-  expect(
-    [...macMini.querySelectorAll('[data-testid^="new-tab-tile:"]')].map((each) =>
-      each.getAttribute("aria-label"),
-    ),
-  ).toEqual(["Calendar on Mac mini", "Notes on Mac mini"]);
-  // A computer that can't show its apps is one line: its name and why, in the web's words.
-  expect(container.textContent).toContain("Alex's MacBook Pro");
-  expect(container.textContent).toContain("Needs permission");
+  await waitFor(appsLoaded, "the apps loaded");
+  const macMini = await shown("Mac mini");
+  // Its chip names it; the panel says how many, not the name again.
+  expect(macMini.textContent).toMatch(/^2 apps/u);
+  expect(tiles(macMini)).toEqual(["Calendar on Mac mini", "Notes on Mac mini"]);
+  // Kept for the next new tab, on this phone, for this person.
+  expect(w.host.browserPreferences.lastStartPagePlace).toBe(`computer:${w.app.machineId}`);
   await act(async () =>
     macMini.querySelector<HTMLButtonElement>('[aria-label="Add an app on Mac mini"]')!.click(),
   );
-  expect(state.goBack.mock.invocationCallOrder[0]).toBeLessThan(
-    state.dispatch.mock.invocationCallOrder[0]!,
-  );
+  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
     [
       {
@@ -448,9 +505,48 @@ it("groups the Computers shelf under each computer's name, with Add app opening 
       },
     ],
   ]);
+  // The next new tab opens on it.
+  await act(async () => root!.unmount());
+  root = createRoot(container);
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded again");
+  expect(chosenPlace()).toBe("Mac mini, 2 apps");
 });
 
-it("leaves out a shelf with nothing in it, and draws no tabs for a lone shelf", async () => {
+it("says why a computer can't show its apps in one notice, which is itself the way to its settings when its owner can fix it", async () => {
+  const w = await setup();
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  const alex = w.snapshot.machines.find((machine) => machine.name === "Alex's MacBook Pro")!;
+  const asking = await shown("Alex's MacBook Pro");
+  // One control, heard as its state and what to do; no Add app while it can't show its apps.
+  const notice = button(
+    "Needs permission. Allow Accessibility on Alex's MacBook Pro to see its apps.",
+  );
+  expect(asking.contains(notice)).toBe(true);
+  expect(notice.getAttribute("data-testid")).toBe("new-tab-place-notice");
+  expect(asking.querySelector('[data-testid="new-tab-place-action"]')).toBeNull();
+  await act(async () => notice.click());
+  expect(state.goBack).not.toHaveBeenCalled();
+  expect(state.dispatch.mock.calls).toEqual([
+    [
+      {
+        type: "PUSH",
+        payload: {
+          name: "SettingsDeviceDetail",
+          params: { deploymentId: "deployment", machineId: alex.id },
+        },
+      },
+    ],
+  ]);
+  // Away, there is nothing for its owner to do here: it says what that means, and offers nothing.
+  const away = await shown("Studio iMac");
+  expect(away.textContent).toContain("OfflineYou can open its apps once it’s back online.");
+  expect(away.querySelector('[data-testid="new-tab-place-action"]')).toBeNull();
+  expect(away.querySelector("button[data-testid='new-tab-place-notice']")).toBeNull();
+});
+
+it("leaves out a place with nothing in it", async () => {
   const w = await setup();
   ownApps(w.host, () => []);
   // No tabs open, nothing visited, and only the Mac mini's apps.
@@ -461,8 +557,9 @@ it("leaves out a shelf with nothing in it, and draws no tabs for a lone shelf", 
   ) as HostSnapshot["machines"];
   await w.render();
   await act(async () => {});
-  expect(shelves()).toEqual([]);
-  // The sheet opens on that computer's apps, with its name and Add app, nothing empty above it.
+  expect(sections()).toEqual(["Apps and devices"]);
+  expect(places()).toEqual(["Mac mini, 2 apps"]);
+  // New tab opens on that computer's apps, with its name and Add app, nothing empty above it.
   expect(tiles()).toEqual(["Calendar on Mac mini", "Notes on Mac mini"]);
   expect(button("Add an app on Mac mini")).toBeDefined();
   expect(container.textContent).not.toContain("Recent");
@@ -477,17 +574,17 @@ it("says what to do when there is nothing at all to show", async () => {
   await w.host.closeTabs([...w.host.getSnapshot().tabs.rows.keys()]);
   await w.render();
   await act(async () => {});
-  expect(shelves()).toEqual([]);
+  expect(sections()).toEqual([]);
   expect(tiles()).toEqual([]);
   expect(container.textContent).toContain("Type a website or a search below.");
 });
 
-it("opens a tile's tab, closing the sheet before showing that tab", async () => {
+it("opens a tile's tab in New tab's place", async () => {
   const w = await setup();
   w.windows.mockResolvedValue([windowInfo(chosenWindow, "Shopping")]);
   await w.render();
-  await press("Computers");
-  await act(async () => tile("Notes").click());
+  await waitFor(appsLoaded, "the apps loaded");
+  await act(async () => tile("Notes", await shown("Mac mini")).click());
   // The one window the Mac named, by its handle.
   expect(w.open).toHaveBeenCalledWith({
     computerId: w.app.machineId,
@@ -495,16 +592,14 @@ it("opens a tile's tab, closing the sheet before showing that tab", async () => 
     windowId: chosenWindow,
   });
   const tab = await openedTab(w.open);
-  expect(state.goBack.mock.invocationCallOrder[0]).toBeLessThan(
-    state.dispatch.mock.invocationCallOrder[0]!,
-  );
+  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
     [
       {
-        type: "PUSH",
+        type: "REPLACE",
         payload: {
           name: "WorkspaceBrowser",
-          params: { deploymentId: "deployment", tabId: tab.tabId },
+          params: { arrival: "new-tab", deploymentId: "deployment", tabId: tab.tabId },
         },
       },
     ],
@@ -515,8 +610,8 @@ it("opens through the app's bundle when its windows are unknown", async () => {
   const w = await setup();
   w.windows.mockRejectedValue(new Error("computer-view-unsupported"));
   await w.render();
-  await press("Computers");
-  await act(async () => tile("Notes").click());
+  await waitFor(appsLoaded, "the apps loaded");
+  await act(async () => tile("Notes", await shown("Mac mini")).click());
   expect(w.open).toHaveBeenCalledWith({
     bundleId: "com.apple.Notes",
     computerId: w.app.machineId,
@@ -532,8 +627,8 @@ it("offers a Mac app's several windows in its long-press menu and opens exactly 
     windowInfo(chosenWindow, "Chosen"),
   ]);
   await w.render();
-  await waitFor(() => tiles().length > 0, "the tiles drew");
-  await press("Computers");
+  await waitFor(appsLoaded, "the apps loaded");
+  await shown("Mac mini");
   await fromMenu("Notes", "Chosen");
   expect(w.open.mock.calls).toEqual([
     [{ computerId: w.app.machineId, kind: "window", windowId: chosenWindow }],
@@ -544,24 +639,23 @@ it("pins and unpins from a tile's menu, keeps the pins, and leaves pinned things
   const w = await setup();
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
   await fromMenu("Trip budget", "Pin");
   const pinned = container.querySelector('[data-testid="new-tab-pinned"]')!;
   expect(pinned.textContent).toContain("Pinned");
-  // Pinned mixes kinds, so it says where each lives.
-  expect(pinned.textContent).toContain("Trip budgetOpensteer app");
+  // The person's own app lives here: it says nothing more under its name.
+  expect(tile("Trip budget", pinned).textContent).toBe("Trip budget");
   const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
   expect(w.host.browserPreferences.pinnedItems).toEqual([pluginItemKey(trip.id)]);
-  // Pinning something recent takes it out of Recent.
-  await press("Recent");
+  // Pinning something recent takes it out of Recent; a phone among the pins says it is one.
   await fromMenu("Pixel 7", "Pin");
   expect(
     [...pinned.querySelectorAll('[data-testid^="new-tab-tile:"]')].map((each) =>
       each.getAttribute("aria-label"),
     ),
   ).toEqual(["Trip budget", "Pixel 7, open, a task is here"]);
-  expect(tiles().filter((label) => label.startsWith("Pixel 7"))).toHaveLength(1);
-  // Unpinned from the pinned shelf itself, the last one leaves it.
+  expect(tile("Pixel 7", pinned).textContent).toContain("Phone");
+  expect(tiles(section("recent")).filter((label) => label.startsWith("Pixel 7"))).toEqual([]);
+  // Unpinned from Pinned itself, the last one leaves it.
   await act(async () => {
     const unpin = [...pinned.querySelectorAll<HTMLButtonElement>('[data-menu-action="pin"]')].find(
       (each) => each.textContent === "Unpin",
@@ -583,7 +677,6 @@ it("says why Pin does nothing once the pins are full, and Unpin still frees a pl
   w.host.browserPreferences.pinnedItems = full;
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
   await fromMenu("Inventory sync", "Pin");
   expect(w.host.browserPreferences.pinnedItems).toEqual(full);
   expect(container.querySelector('[data-role="action-line"]')?.textContent).toBe(
@@ -645,17 +738,17 @@ it("keeps cached apps visible on reopen without forgetting a new pin until a fre
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
 
-  // Close the sheet (unmount) while another window installs and pins Weather board.
+  // Leave New tab (unmount) while another window installs and pins Weather board.
   await act(async () => root!.unmount());
   root = createRoot(container);
   w.host.browserPreferences.pinnedItems = [addedKey];
   const pendingFresh = Promise.withResolvers<Awaited<ReturnType<typeof originalRpc>>>();
   pluginsReply = () => pendingFresh.promise;
 
-  // Reopen the sheet: cached apps draw immediately, and the new pin stays while the fresh read runs.
+  // Reopen New tab: cached apps draw immediately, and the new pin stays while the fresh read runs.
   await w.render();
   await act(async () => {});
-  expect(shelves()).toContain("Apps");
+  expect(appsLoaded()).toBe(true);
   expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey]);
 
   // Once the fresh read brings Weather board, the kept pin draws in Pinned.
@@ -684,7 +777,7 @@ it("keeps cached apps visible on reopen without forgetting a new pin until a fre
   pluginsReply = () => Promise.reject(new Error("Host unavailable"));
   await w.render();
   await act(async () => {});
-  expect(shelves()).toContain("Apps");
+  expect(appsLoaded()).toBe(true);
   expect(w.host.browserPreferences.pinnedItems).toEqual([addedKey, goneKey]);
 
   // Reopen with a fresh successful read lacking the removed app: now it is forgotten.
@@ -727,7 +820,6 @@ it("keeps a pin through the phone's own storage, so it is there after a restart"
   preferences.setScope({ deploymentId: "deployment", userId: "user" });
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
   await fromMenu("Trip budget", "Pin");
   const after = new BrowserPreferences(createBrowsingChoiceStorage(file));
   after.setScope({ deploymentId: "deployment", userId: "user" });
@@ -735,9 +827,16 @@ it("keeps a pin through the phone's own storage, so it is there after a restart"
   expect(after.pinnedItems).toHaveLength(1);
 });
 
-it.each(["offline", "unavailable", "permission-required"])(
-  "folds a %s Mac into one quiet line, and still finds its apps by name",
-  async (readiness) => {
+it.each([
+  ["offline", "OfflineYou can open its apps once it’s back online."],
+  ["unavailable", "UnavailableOpensteer on Mac mini can’t open apps right now."],
+  [
+    "permission-required",
+    "Needs permissionAllow what Opensteer asks for on Mac mini to see its apps.",
+  ],
+])(
+  "moves a %s Mac after every place that can show its apps, says why once chosen, and still finds its apps by name",
+  async (readiness, says) => {
     const w = await setup();
     w.snapshot.machines = w.snapshot.machines.map((m) =>
       m.id !== w.app.machineId
@@ -750,9 +849,19 @@ it.each(["offline", "unavailable", "permission-required"])(
           },
     ) as HostSnapshot["machines"];
     await w.render();
-    await press("Computers");
-    expect(tiles().filter((label) => /^(Notes|Calendar)/u.test(label))).toEqual([]);
-    expect(container.textContent).toMatch(/Mac mini(Offline|Unavailable|Needs permission)/u);
+    await waitFor(appsLoaded, "the apps loaded");
+    const order = places();
+    const mini = order.findIndex((place) => place.startsWith("Mac mini, "));
+    expect(order[mini]).toMatch(/^Mac mini, (Offline|Unavailable|Needs permission)$/u);
+    expect(mini).toBeGreaterThan(order.findIndex((place) => place.startsWith("Phones, ")));
+    // Chosen, it says why, and its apps stay drawn, so the person sees what is there.
+    const away = await shown("Mac mini");
+    expect(away.querySelector('[data-testid="new-tab-place-notice"]')!.textContent).toBe(says);
+    expect(tiles(away).map((label) => label.split(",")[0])).toEqual([
+      "Calendar on Mac mini",
+      "Notes on Mac mini",
+    ]);
+    expect(away.querySelector('[aria-label="Add an app on Mac mini"]')).toBeNull();
     await type("notes");
     const row = [...container.querySelectorAll("button")].find((each) =>
       each.getAttribute("aria-label")?.startsWith("Notes,"),
@@ -776,8 +885,8 @@ it.each(["computer-view-limit", "locked-screen"])(
       }),
     );
     await w.render();
-    await press("Computers");
-    await act(async () => tile("Notes").click());
+    await waitFor(appsLoaded, "the apps loaded");
+    await act(async () => tile("Notes", await shown("Mac mini")).click());
     expect(container.textContent).toContain(
       computerReasonWords(reason, {
         machine: w.snapshot.machines.find((m) => m.id === w.app.machineId)!.name,
@@ -859,14 +968,14 @@ it("finds an open tab to switch to, a Mac app and an Opensteer app, as typed", a
   expect(row.getAttribute("aria-label")).toContain("Switch to tab");
   await act(async () => row.click());
   expect(w.open).not.toHaveBeenCalled();
-  expect(state.goBack).toHaveBeenCalledOnce();
+  expect(state.goBack).not.toHaveBeenCalled();
   expect(state.dispatch.mock.calls).toEqual([
     [
       {
-        type: "PUSH",
+        type: "REPLACE",
         payload: {
           name: "WorkspaceBrowser",
-          params: { deploymentId: "deployment", tabId: coffee.tabId },
+          params: { arrival: "new-tab", deploymentId: "deployment", tabId: coffee.tabId },
         },
       },
     ],
@@ -886,17 +995,46 @@ it("finds an open tab to switch to, a Mac app and an Opensteer app, as typed", a
   expect(w.open.mock.calls.at(-1)).toEqual([{ kind: "plugin", pluginId: trip.id }]);
 });
 
-it("opens an Opensteer app's tile as its tab, closing the sheet first", async () => {
+it("opens an Opensteer app's tile as its tab, in New tab's place", async () => {
   const w = await setup();
   const trip = (await listed(w.host)).find((plugin) => plugin.name === "Trip budget")!;
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
   await act(async () => tile("Trip budget").click());
   await waitFor(() => state.dispatch.mock.calls.length === 1, "the tab was shown");
   expect(w.open.mock.calls).toEqual([[{ kind: "plugin", pluginId: trip.id }]]);
-  expect(state.goBack.mock.invocationCallOrder[0]).toBeLessThan(
-    state.dispatch.mock.invocationCallOrder[0]!,
+  expect(state.dispatch.mock.calls[0]![0]).toMatchObject({
+    type: "REPLACE",
+    payload: { name: "WorkspaceBrowser", params: { arrival: "new-tab" } },
+  });
+  expect(state.goBack).not.toHaveBeenCalled();
+});
+
+it("over a tab, shows what is chosen in that tab's own screen and fades away, never stacking a tab on a tab", async () => {
+  state.routes = [
+    { key: "tabs", name: "Tabs" },
+    { key: "tab-a", name: "WorkspaceBrowser" },
+    { key: "new-tab", name: "OpenApp" },
+  ];
+  const w = await setup();
+  await w.render();
+  await waitFor(appsLoaded, "the apps loaded");
+  await act(async () => tile("Trip budget").click());
+  await waitFor(() => state.goBack.mock.calls.length === 1, "New tab went");
+  const tab = await openedTab(w.open);
+  expect(state.setOptions).toHaveBeenCalledWith({ animation: "fade" });
+  expect(state.dispatch.mock.calls).toEqual([
+    [
+      {
+        type: "SET_PARAMS",
+        payload: { params: { editAddress: false, popup: false, tabId: tab.tabId } },
+        source: "tab-a",
+      },
+    ],
+  ]);
+  // The tab is shown before New tab goes, so the screen under it never shows the old one.
+  expect(state.dispatch.mock.invocationCallOrder[0]).toBeLessThan(
+    state.goBack.mock.invocationCallOrder[0]!,
   );
 });
 
@@ -905,7 +1043,6 @@ it("says at the foot when an open fails, and opens nothing else meanwhile", asyn
   w.open.mockRejectedValueOnce(new Error("Port in use"));
   await w.render();
   await waitFor(appsLoaded, "the apps loaded");
-  await press("Apps");
   await act(async () => tile("Trip budget").click());
   await waitFor(
     () => container.querySelector('[data-role="action-line"]') !== null,
@@ -974,7 +1111,7 @@ it("retries the approved list", async () => {
   await press("Try again");
   expect(w.list).toHaveBeenCalledTimes(2);
   await act(async () => {});
-  expect(shelves()).not.toContain("Phones");
+  expect(places().some((place) => place.startsWith("Phones, "))).toBe(false);
 });
 
 it.each(["unmount", "blur"])(
@@ -988,8 +1125,8 @@ it.each(["unmount", "blur"])(
       return w.openTab(target);
     });
     await w.render();
-    await press("Computers");
-    await act(async () => tile("Notes").click());
+    await waitFor(appsLoaded, "the apps loaded");
+    await act(async () => tile("Notes", await shown("Mac mini")).click());
     if (leave === "unmount") {
       await act(async () => root!.unmount());
       root = null;
