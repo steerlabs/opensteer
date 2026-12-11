@@ -1026,7 +1026,7 @@ describe("the v7 web review's findings", () => {
     vi.spyOn(client.browserHistory.ports, "icons").mockReturnValueOnce(raster.promise);
     await click(element(".side-section--tabs .side-new__main"));
     const mark = await until("New tab never showed the typed site", () =>
-      element('.start-tile[title="example.com"] .site-mark'),
+      element(`.start-tile[data-item-key="site:${profileId}:https://example.com"] .site-mark`),
     );
     vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(32);
     expect(mark.querySelector("svg")).not.toBeNull();
@@ -1035,9 +1035,9 @@ describe("the v7 web review's findings", () => {
     const ref = client.browserHistory.iconRef(profileId, "https://example.com")!;
     await act(async () => raster.resolve(await readIcons(profileId, [ref])));
     expect(
-      element<HTMLImageElement>('.start-tile[title="example.com"] .site-mark img').getAttribute(
-        "src",
-      ),
+      element<HTMLImageElement>(
+        `.start-tile[data-item-key="site:${profileId}:https://example.com"] .site-mark img`,
+      ).getAttribute("src"),
     ).toMatch(/^data:image\/png;base64,/u);
   });
 
@@ -1055,6 +1055,7 @@ describe("the v7 web review's findings", () => {
       });
       await client.browserHistory.load(personal.profileId);
     });
+    const site = `site:${personal.profileId}:https://example.com`;
     if (!document.querySelector(".start-page"))
       await click(element(".side-section--tabs .side-new__main"));
     const field = element<HTMLInputElement>(".start-page__input");
@@ -1075,7 +1076,7 @@ describe("the v7 web review's findings", () => {
     await click(row);
     expect(document.activeElement).toBe(field);
     const tile = await until("New tab never listed the visited site", () =>
-      element<HTMLButtonElement>(".start-tile[data-item-key='site:https://example.com']"),
+      element<HTMLButtonElement>(`.start-tile[data-item-key='${site}']`),
     );
     await act(async () => {
       tile.focus();
@@ -1092,9 +1093,7 @@ describe("the v7 web review's findings", () => {
     await until(
       "Clearing never removed the site from Recent and kept the keyboard in search",
       () => {
-        expect(
-          document.querySelector(".start-tile[data-item-key='site:https://example.com']"),
-        ).toBeNull();
+        expect(document.querySelector(`.start-tile[data-item-key='${site}']`)).toBeNull();
         expect(document.activeElement).toBe(field);
       },
     );

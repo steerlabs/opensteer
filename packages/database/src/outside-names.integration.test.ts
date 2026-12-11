@@ -750,12 +750,15 @@ describeStore("a name from outside enters the Home clean", (it) => {
         title,
         typed: false,
       });
-      const history = await store.browserHistory.list(profile.id, f.userId);
+      const history = await store.browserHistory.list({ profileId: profile.id, ownerId: f.userId });
       actual.push(history.entries.find((visit) => visit.url === url)?.title);
       expected.push(cleanedForMax(index, 200));
       const nextIndex = (index + 1) % forged.length;
       await store.browserHistory.retitle({ profileId: profile.id, url, title: forged[nextIndex]! });
-      const retitled = await store.browserHistory.list(profile.id, f.userId);
+      const retitled = await store.browserHistory.list({
+        profileId: profile.id,
+        ownerId: f.userId,
+      });
       actual.push(retitled.entries.find((visit) => visit.url === url)?.title);
       expected.push(cleanedForMax(nextIndex, 200));
       await store.recordBrowserSessionUse({

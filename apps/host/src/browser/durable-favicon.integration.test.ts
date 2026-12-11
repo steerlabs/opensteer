@@ -432,6 +432,7 @@ integration("Durable tab icons", () => {
     });
     await changed();
     expect((await read()).icons).toContainEqual({
+      profileId,
       origin: "https://committed.example",
       iconRef: expect.any(String),
     });
@@ -503,6 +504,18 @@ integration("Durable tab icons", () => {
         { headers: host.ownerHeaders },
       ),
     ).toEqual({ icons: [{ iconRef, favicon: iconA }] });
+    // Read across every profile the person owns, each page names its profile.
+    const everything = await testRpcData(
+      host.origin,
+      "browser.history.get",
+      {},
+      { headers: host.ownerHeaders },
+    );
+    expect(everything.entries.length).toBeGreaterThan(0);
+    expect(everything.entries.every((entry) => entry.profileId !== undefined)).toBe(true);
+    expect(everything.entries).toContainEqual(
+      expect.objectContaining({ profileId, url: "https://www.second.example/" }),
+    );
 
     for (const method of ["browser.history.get", "browser.history.icons.get"] as const) {
       const response =
@@ -516,6 +529,11 @@ integration("Durable tab icons", () => {
             );
       expect(response.status).toBe(401);
     }
+    // Nor may they read across every profile.
+    expect(
+      (await testRpcRequest(host.origin, "browser.history.get", {}, { headers: stranger.headers }))
+        .status,
+    ).toBe(401);
     for (const command of [
       {
         type: "browser.history.remove" as const,
@@ -582,6 +600,7 @@ integration("Durable tab icons", () => {
     ]);
     await changed();
     expect((await read()).icons).toContainEqual({
+      profileId,
       origin: "https://pending-clear.example",
       iconRef: expect.any(String),
     });
@@ -666,7 +685,9 @@ integration("Durable tab icons", () => {
     ).toEqual([]);
     await host.runtime.browser.deleteProfile({ ownerId: host.ownerId, profileId });
     await host.runtime.browser.deleteProfile({ ownerId: host.ownerId, profileId });
-    await expect(host.runtime.browser.readHistory(host.ownerId, profileId)).rejects.toMatchObject({
+    await expect(
+      host.runtime.browser.readHistory(host.ownerId, { profileId: profileId }),
+    ).rejects.toMatchObject({
       code: "not_found",
     });
     // A history mutation is a delivery barrier: neither deletion emits a history notice.

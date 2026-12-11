@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { BrowserProfileIdSchema } from "@opensteer/core";
+import type { BrowserHistoryPage } from "./browser-history.js";
 import {
   computerNotReadyStatus,
   ownerViewComputerReadiness,
@@ -14,8 +16,25 @@ import {
   profileTint,
   profileBadgesVisible,
   profileAwayWords,
+  startPageResultProfile,
 } from "./start-page-model.js";
 const now = () => new Date("2026-10-19T12:00:00.000Z");
+// The mock world's profiles: Personal and Work on the main Mac, Travel on a Mac that is asleep.
+const personal = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000001");
+const work = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000002");
+const travel = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000005");
+const page = (
+  profileId: BrowserHistoryPage["profileId"],
+  url: string,
+  typedCount = 0,
+): BrowserHistoryPage => ({
+  profileId,
+  url,
+  title: "",
+  typedCount,
+  visitCount: 1,
+  lastVisitAt: now().toISOString(),
+});
 describe("start page projection", () => {
   it("joins authorized profile and computer metadata and invalidates when metadata changes", () => {
     const client = new MockHostClient({ latencyMs: 0, now });
@@ -216,6 +235,7 @@ describe("start page projection", () => {
         choice: { kind: "guest" },
         history: [
           {
+            profileId: personal,
             url: "https://keynote.example/",
             title: "",
             typedCount: 0,
@@ -226,7 +246,8 @@ describe("start page projection", () => {
       });
       expect(keynote.map((row) => [row.kind, row.title, row.label, row.available])).toEqual([
         ["search", "keynote", "Search the web · Guest", true],
-        ["recent", "keynote.example", "Go to site · Guest", true],
+        // A page opens in the profile it was visited in, whatever typing opens with.
+        ["recent", "keynote.example", "Go to site · Personal", true],
         ["app", "Keynote", "Offline", false],
       ]);
       expect(keynote[2]).toMatchObject({
@@ -354,6 +375,7 @@ describe("start page projection", () => {
       const index = startPageIndex({ snapshot: client.getSnapshot() });
       const history = [
         {
+          profileId: personal,
           url: "https://www.notion.so/",
           title: "",
           typedCount: 0,
@@ -433,5 +455,99 @@ describe("start page projection", () => {
     expect(detectStartPageInput("javascript:alert(1)").kind).toBe("invalid");
     expect(detectStartPageInput("https://me:secret@example.com").kind).toBe("invalid");
     expect(detectStartPageInput(" ")).toEqual({ kind: "empty" });
+  });
+
+  it("opens each page from history in the profile it was visited in, apart from what is typed", async () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      await client.load();
+      const index = startPageIndex({ snapshot: client.getSnapshot() });
+      const unlisted = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000f");
+      const history = [
+        page(work, "https://mail.example/", 1),
+        page(personal, "https://mail.example/", 1),
+        page(travel, "https://mail.example/inbox"),
+        page(unlisted, "https://mail.example/secret"),
+      ];
+      const rows = startPageResults(index, {
+        query: "mail.example",
+        choice: { kind: "guest" },
+        history,
+      });
+      expect(
+        rows.map((row) => [
+          row.kind,
+          row.title,
+          row.label,
+          row.available,
+          row.action.kind === "open-url" ? row.action.target.identity : null,
+        ]),
+      ).toEqual([
+        // What is typed opens with the chosen profile, here Guest.
+        ["address", "mail.example", "Go to site · Guest", true, { kind: "guest" }],
+        // The same address in two profiles is two rows: each signs in as someone else.
+        ["recent", "mail.example", "Go to site · Work", true, { kind: "profile", profileId: work }],
+        [
+          "recent",
+          "mail.example",
+          "Go to site · Personal",
+          true,
+          { kind: "profile", profileId: personal },
+        ],
+        // A profile whose computer is away says so: its page can't open now.
+        [
+          "recent",
+          "mail.example/inbox",
+          "Go to site · Travel",
+          false,
+          { kind: "profile", profileId: travel },
+        ],
+      ]);
+      // A profile not listed now is left out; each row remembers whose history keeps it.
+      expect(rows.some((row) => row.historyProfileId === unlisted)).toBe(false);
+      expect(rows[1]).toMatchObject({
+        historyUrl: "https://mail.example/",
+        historyProfileId: work,
+      });
+      // Only the chosen profile's own page is the typed row's: Guest keeps none.
+      expect(rows[0]!.historyUrl).toBeUndefined();
+      const chosen = startPageResults(index, {
+        query: "mail.example",
+        choice: { kind: "profile", profileId: personal },
+        history,
+      });
+      expect(chosen[0]).toMatchObject({
+        kind: "address",
+        historyUrl: "https://mail.example/",
+        historyProfileId: personal,
+      });
+      // Typed with Personal, its own page is the same row; Work's stays apart.
+      expect(chosen.filter((row) => row.title === "mail.example").map((row) => row.label)).toEqual([
+        "Go to site · Personal",
+        "Go to site · Work",
+      ]);
+      // Whose profile each row opens with, for its refusals: a page its own, a search the chosen.
+      expect(startPageResultProfile(index, rows[1]!, { kind: "guest" }).presentation.name).toBe(
+        "Work",
+      );
+      expect(startPageResultProfile(index, rows[0]!, { kind: "guest" }).presentation.name).toBe(
+        "Guest",
+      );
+      expect(
+        startPageResultProfile(
+          index,
+          {
+            action: {
+              kind: "open-url",
+              target: { identity: { kind: "profile", profileId: unlisted } },
+              url: "https://x.example/",
+            },
+          },
+          { kind: "guest" },
+        ),
+      ).toMatchObject({ available: false, presentation: { name: "Profile unavailable" } });
+    } finally {
+      client.dispose();
+    }
   });
 });

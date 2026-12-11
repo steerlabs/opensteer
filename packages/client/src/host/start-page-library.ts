@@ -1,6 +1,5 @@
 import type {
   ApprovedComputerApp,
-  BrowserHistoryEntry,
   MachineSummary,
   PlaceOccupant,
   PluginSummaryView,
@@ -13,6 +12,8 @@ import {
   newOwnerViewReadiness,
   type ComputerNotReady,
 } from "../integrations/computer-reasons.js";
+import { BrowserProfileIdSchema } from "@opensteer/core";
+import type { BrowserHistoryPage } from "./browser-history.js";
 import type { PlaceItem } from "./places.js";
 import {
   approvedAppItemKey,
@@ -20,6 +21,7 @@ import {
   opensteerAppProvenance,
   pluginItemKey,
   sameIdentity,
+  startPageProfile,
   type BrowserIdentityChoice,
   type StartPageIndex,
   type StartPageResult,
@@ -34,8 +36,11 @@ export type StartPageItemKind = "site" | "opensteer-app" | "app" | "phone";
 
 /** What a tile draws as its icon, from the source each kind already has. */
 export type StartPageItemArt =
-  /** The site's favicon, read from the selected profile's history by origin. */
-  | { readonly kind: "site"; readonly origin: string }
+  /**
+   * The site's favicon, as the profile it opens in keeps it; a pin from before sites named their
+   * profile (`profileId` null) has none to show.
+   */
+  | { readonly kind: "site"; readonly origin: string; readonly profileId: string | null }
   /** The app's cover: its glyph and the colour of the task that made it. */
   | { readonly kind: "opensteer-app"; readonly plugin: PluginSummaryView }
   /** The Mac app's own icon, or the phone's picture. */
@@ -48,9 +53,9 @@ export interface StartPageItem {
   /** Its whole name; never shortened here. */
   readonly name: string;
   /**
-   * Where it lives, said under its name wherever kinds mix: the computer's name,
-   * or "Phone". Null for a site, which lives on the web, and for the person's own
-   * Opensteer app, which lives here and wears its own cover.
+   * Where it lives, said under its name wherever kinds mix: the computer's name, "Phone", or the
+   * profile a site opens in once the person has more than one. Null for the person's own Opensteer
+   * app, which lives here and wears its own cover, and for a site while there is one profile.
    */
   readonly provenance: string | null;
   readonly art: StartPageItemArt;
@@ -109,6 +114,7 @@ export interface StartPageLibrary {
   /**
    * The last things the person used across every kind, newest first, leaving out what is
    * pinned. Only the person's own use counts: never a task's work, never a tab's own updates.
+   * A site is here once for each profile they visited it in, and opens in that profile.
    */
   readonly recent: readonly StartPageItem[];
   /**
@@ -251,18 +257,28 @@ export const startPageRecentLimit = 16;
 /** The word a phone wears under its name. */
 export const phoneProvenance = "Phone";
 
-export function siteItemKey(origin: string): string {
-  return `site:${origin}`;
+/**
+ * A site's key: the site in the profile it opens in. Without a profile it is a pin from before
+ * sites named theirs, which opens with the profile chosen for typing.
+ */
+export function siteItemKey(origin: string, profileId: string | null = null): string {
+  return profileId === null ? `site:${origin}` : `site:${profileId}:${origin}`;
 }
 
-/** An item key's site origin, or null for every other kind and anything malformed. */
-export function siteItemOrigin(key: string): string | null {
+/** A site item key's origin and profile, or null for every other kind and anything malformed. */
+export function siteItemOf(
+  key: string,
+): { readonly origin: string; readonly profileId: string | null } | null {
   if (!key.startsWith("site:")) return null;
+  const rest = key.slice("site:".length);
+  const colon = rest.indexOf(":");
+  const named = colon > 0 && BrowserProfileIdSchema.safeParse(rest.slice(0, colon)).success;
+  const profileId = named ? rest.slice(0, colon) : null;
   try {
-    const url = new URL(key.slice("site:".length));
+    const url = new URL(named ? rest.slice(colon + 1) : rest);
     return (url.protocol === "https:" || url.protocol === "http:") &&
-      siteItemKey(url.origin) === key
-      ? url.origin
+      siteItemKey(url.origin, profileId) === key
+      ? { origin: url.origin, profileId }
       : null;
   } catch {
     return null;
@@ -307,6 +323,8 @@ export interface StartPageLibraryFresh {
   readonly approvedApps: boolean;
   /** The removed-devices list comes from a live read for the current person and Opensteer. */
   readonly removedDevices: boolean;
+  /** The person's browser profiles come from a live read for them and this Opensteer. */
+  readonly profiles?: boolean;
 }
 
 export interface StartPageLibraryInput {
@@ -316,9 +334,9 @@ export interface StartPageLibraryInput {
   readonly places: readonly PlaceItem[];
   /** The person's own Opensteer apps: plugins with a page. */
   readonly plugins: readonly PluginSummaryView[];
-  /** The selected profile's history, newest first. */
-  readonly history: readonly BrowserHistoryEntry[];
-  /** The profile sites open with. */
+  /** The person's history across every profile they own, newest first (`everyProfile`). */
+  readonly history: readonly BrowserHistoryPage[];
+  /** The profile what is typed opens with, and a pin from before sites named their profile. */
   readonly choice: BrowserIdentityChoice;
   readonly pinned?: readonly string[];
   readonly localMachineId?: string | null;
@@ -334,9 +352,9 @@ export interface StartPageLibraryInput {
 /**
  * Every list New tab draws, from what the client already holds. Recent is the
  * person's own use, one measure for every kind (`personUse`): a site's last
- * visit in the selected profile's history, anything else's newest tab the
- * person opened. An app that is not open, or that only tasks opened, has no
- * known use by the person, so it is found in its place, not in Recent.
+ * visit in any of their profiles, anything else's newest tab the person opened.
+ * An app that is not open, or that only tasks opened, has no known use by the
+ * person, so it is found in its place, not in Recent.
  */
 export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary {
   const { index, choice } = input;
@@ -347,25 +365,41 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
   const pinnedSet = new Set(pinnedKeys);
   const open = placesByItem(input.places);
 
-  const site = (origin: string, usedAt: string | null): StartPageItem => {
+  // The profiles the person has now. A chosen profile that has gone is in the index only so opening
+  // it is refused; it is not one of theirs.
+  const profiles = new Map(
+    index.profiles.flatMap((profile) =>
+      profile.presentation.kind === "profile" && profile.presentation.available
+        ? [[profile.presentation.profileId, profile] as const]
+        : [],
+    ),
+  );
+  // A site says which profile it opens in once there is more than one it could be.
+  const namesProfiles = profiles.size > 1;
+  const site = (origin: string, profileId: string | null, usedAt: string | null): StartPageItem => {
     const name = siteItemName(origin);
-    const held = open.sites.get(origin) ?? none;
+    const key = siteItemKey(origin, profileId);
+    const identity: BrowserIdentityChoice =
+      profileId === null ? choice : { kind: "profile", profileId };
+    const named = profileId === null ? null : startPageProfile(index, identity);
+    const profile = named ?? selected;
+    const held = open.sites.get(siteKey(identity, origin)) ?? none;
     return {
-      key: siteItemKey(origin),
+      key,
       kind: "site",
       name,
-      provenance: null,
-      art: { kind: "site", origin },
+      provenance: namesProfiles && named ? named.presentation.name : null,
+      art: { kind: "site", origin, profileId },
       ...live(held),
       usedAt,
       result: {
-        key: siteItemKey(origin),
+        key,
         kind: "recent",
         title: name,
         detail: null,
-        label: `Go to site · ${selected?.presentation.name ?? "Guest"}`,
-        available: selected?.available ?? false,
-        action: { kind: "open-url", target: { identity: choice }, url: `${origin}/` },
+        label: `Go to site · ${profile?.presentation.name ?? "Guest"}`,
+        available: profile?.available ?? false,
+        action: { kind: "open-url", target: { identity }, url: `${origin}/` },
       },
     };
   };
@@ -446,13 +480,24 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
   );
 
   const pinned = pinnedKeys.flatMap((key) => {
-    const origin = siteItemOrigin(key);
-    const item = origin ? site(origin, null) : (own.get(key) ?? lent.get(key) ?? null);
+    const pinnedSite = siteItemOf(key);
+    const item = pinnedSite
+      ? site(pinnedSite.origin, pinnedSite.profileId, null)
+      : (own.get(key) ?? lent.get(key) ?? null);
     return item ? [item] : [];
   });
 
   const gone = pinnedKeys.filter((key) => {
-    if (key.startsWith("site:")) return siteItemOrigin(key) === null;
+    if (key.startsWith("site:")) {
+      const pinnedSite = siteItemOf(key);
+      // A site in a profile the person no longer has could never open again.
+      return (
+        pinnedSite === null ||
+        (pinnedSite.profileId !== null &&
+          input.fresh?.profiles === true &&
+          !profiles.has(pinnedSite.profileId))
+      );
+    }
     if (key.startsWith("plugin:")) return input.fresh?.plugins === true && !own.has(key);
     const lentOn = /^(app|phone):([^:]+):/u.exec(key);
     if (!lentOn || lent.has(key)) return false;
@@ -471,11 +516,20 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
     );
   });
 
+  // A pin from before sites named their profile opens with the chosen one: a site visited there is
+  // that pin, not another to list.
+  const chosen = choice.kind === "profile" ? choice.profileId : null;
+  const legacySiteKey = (item: StartPageItem) =>
+    item.art.kind === "site" && item.art.profileId === chosen ? siteItemKey(item.art.origin) : "";
+
   const recent = [
-    ...visitedSites(input.history).map(({ origin, lastVisitAt }) => site(origin, lastVisitAt)),
+    // Only a profile listed now: one read before the list could only say it is unavailable.
+    ...visitedSites(input.history)
+      .filter(({ profileId }) => profiles.has(profileId))
+      .map(({ origin, profileId, lastVisitAt }) => site(origin, profileId, lastVisitAt)),
     ...[...own.values(), ...lent.values()].filter((item) => item.usedAt !== null),
   ]
-    .filter((item) => !pinnedSet.has(item.key))
+    .filter((item) => !pinnedSet.has(item.key) && !pinnedSet.has(legacySiteKey(item)))
     .map((item, order) => ({ item, order, at: Date.parse(item.usedAt ?? "") || 0 }))
     .sort((a, b) => b.at - a.at || a.order - b.order)
     .slice(0, startPageRecentLimit)
@@ -568,7 +622,7 @@ const none: readonly PlaceItem[] = [];
 
 /** Every listed tab under what it is open as, so finding an item's tabs is one lookup. */
 interface PlacesByItem {
-  /** Page tabs, by their site's origin. */
+  /** Page tabs, by the profile they browse with and their site's origin (`siteKey`). */
   readonly sites: ReadonlyMap<string, readonly PlaceItem[]>;
   /** The tabs of the person's own apps, by plugin. */
   readonly plugins: ReadonlyMap<string, readonly PlaceItem[]>;
@@ -606,7 +660,17 @@ function placesByItem(places: readonly PlaceItem[]): PlacesByItem {
     if (tab.pluginId) add(plugins, tab.pluginId, place);
     if (place.kind === "page") {
       const origin = originOf(tab.url);
-      if (origin) add(sites, origin, place);
+      if (origin)
+        add(
+          sites,
+          siteKey(
+            place.identity?.kind === "profile"
+              ? { kind: "profile", profileId: place.identity.profileId }
+              : { kind: "guest" },
+            origin,
+          ),
+          place,
+        );
     } else if (place.kind === "window" && tab.bundleId)
       add(windows, windowKey(place.device.machineId, tab.bundleId), place);
     else if (place.kind === "phone") add(phones, place.device.machineId, place);
@@ -616,29 +680,40 @@ function placesByItem(places: readonly PlaceItem[]): PlacesByItem {
   return grouped;
 }
 
+/** A site as browsed with one identity: its open tabs are counted apart from another profile's. */
+function siteKey(identity: BrowserIdentityChoice, origin: string): string {
+  return `${identity.kind === "profile" ? identity.profileId : "guest"}\0${origin}`;
+}
+
 /** A Mac app's windows on one computer; a bundle identifier is matched without case. */
 function windowKey(machineId: string, bundleId: string): string {
   return `${machineId}\0${bundleId.toLowerCase()}`;
 }
 
-/** Kept per read: the history client returns the same entries until the history changes. */
-const visitedSitesCache = new WeakMap<
-  readonly BrowserHistoryEntry[],
-  readonly { readonly origin: string; readonly lastVisitAt: string }[]
->();
+interface VisitedSite {
+  readonly origin: string;
+  readonly profileId: string;
+  readonly lastVisitAt: string;
+}
 
-/** Each site in the history once, at its newest visit, newest first (as history is ordered). */
-function visitedSites(
-  history: readonly BrowserHistoryEntry[],
-): readonly { readonly origin: string; readonly lastVisitAt: string }[] {
+/** Kept per read: the history client returns the same entries until the history changes. */
+const visitedSitesCache = new WeakMap<readonly BrowserHistoryPage[], readonly VisitedSite[]>();
+
+/**
+ * Each site once for each profile it was visited in, at its newest visit there, newest first (as
+ * history is ordered).
+ */
+function visitedSites(history: readonly BrowserHistoryPage[]): readonly VisitedSite[] {
   const held = visitedSitesCache.get(history);
   if (held) return held;
   const seen = new Set<string>();
   const sites = history.flatMap((entry) => {
     const origin = originOf(entry.url);
-    if (!origin || seen.has(origin)) return [];
-    seen.add(origin);
-    return [{ origin, lastVisitAt: entry.lastVisitAt }];
+    if (!origin) return [];
+    const key = siteKey({ kind: "profile", profileId: entry.profileId }, origin);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ origin, profileId: entry.profileId, lastVisitAt: entry.lastVisitAt }];
   });
   visitedSitesCache.set(history, sites);
   return sites;

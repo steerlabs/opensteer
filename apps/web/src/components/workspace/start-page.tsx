@@ -17,6 +17,7 @@ import { useNavigate } from "react-router";
 import { z } from "zod";
 import { DeviceIdSchema } from "@opensteer/core";
 import {
+  everyProfile,
   newTabTarget,
   pageOpenTarget,
   profileAwayWords,
@@ -27,6 +28,7 @@ import {
   startPageLibrary,
   startPagePinLimitReason,
   startPageRecentRows,
+  startPageResultProfile,
   placeList,
   threadMark,
   webSearchUrl,
@@ -354,6 +356,8 @@ export const StartPage = memo(function StartPage({
   const approvedAppsFresh = connected && matchingApprovedApps?.fresh === true;
   const removedDevicesFresh =
     connected && scopeKey !== null && snapshot.loadedResources.includes("machine");
+  const profilesFresh =
+    connected && scopeKey !== null && snapshot.loadedResources.includes("browser-profile");
 
   const index = useMemo(
     () =>
@@ -377,6 +381,7 @@ export const StartPage = memo(function StartPage({
     choice,
     inputRef,
     initialValue: link?.address ?? "",
+    history: everyProfile,
     historyActive: true,
     includeApps: true,
     onChoose: (result) => void run(result),
@@ -385,7 +390,6 @@ export const StartPage = memo(function StartPage({
     onEmptyDown: () => stageRef.current?.querySelector<HTMLElement>("[data-start-tile]")?.focus(),
   });
   const { raw: query, setText: setQuery, rows: results } = omnibox;
-  const profileId = choice.kind === "profile" ? choice.profileId : null;
   const library = useMemo(
     () =>
       startPageLibrary({
@@ -393,7 +397,7 @@ export const StartPage = memo(function StartPage({
         machines: snapshot.machines,
         places,
         plugins,
-        history: hostClient.browserHistory.entries(profileId),
+        history: hostClient.browserHistory.entries(everyProfile),
         choice,
         pinned: pins.pinned,
         localMachineId,
@@ -401,6 +405,7 @@ export const StartPage = memo(function StartPage({
           plugins: pluginsFresh,
           approvedApps: approvedAppsFresh,
           removedDevices: removedDevicesFresh,
+          profiles: profilesFresh,
         },
         removedDevices: snapshot.removedDevices ?? noRemovedDevices,
       }),
@@ -415,7 +420,7 @@ export const StartPage = memo(function StartPage({
       places,
       plugins,
       pluginsFresh,
-      profileId,
+      profilesFresh,
       removedDevicesFresh,
       snapshot.machines,
       snapshot.removedDevices,
@@ -458,7 +463,10 @@ export const StartPage = memo(function StartPage({
     const reason = failure.kind === "rejection" ? failure.reason : undefined;
     const issue = clientIssue(error, { operation: "action", label: "open this" });
     const words = issue ? presentClientIssue(issue).title : "";
-    const name = selected.presentation.name;
+    // A site names the profile it opens in; choosing another profile helps only what is typed.
+    const profile = startPageResultProfile(index, result, choice);
+    const name = profile.presentation.name;
+    const pick = sameIdentity(profile.identity, choice);
     const poolWords = browserPoolRefusalWords(reason);
     if (poolWords) setRefusal({ kind: "message", text: poolWords });
     else if (reason === "browser-placement-ambiguous")
@@ -470,20 +478,24 @@ export const StartPage = memo(function StartPage({
     else if (reason === "browser-profile-home-unavailable")
       setRefusal({
         kind: "message",
-        text: profileAwayWords(selected) ?? words,
-        pick: true,
+        text: profileAwayWords(profile) ?? words,
+        pick,
       });
     else if (reason === "browser-placement-unavailable")
       setRefusal({
         kind: "message",
-        text: `${name}’s computer isn’t available right now. Choose another profile, or try again when it’s back.`,
-        pick: true,
+        text: pick
+          ? `${name}’s computer isn’t available right now. Choose another profile, or try again when it’s back.`
+          : `${name}’s computer isn’t available right now. Try again when it’s back.`,
+        pick,
       });
     else if (reason === "browser-profile-unavailable")
       setRefusal({
         kind: "message",
-        text: `${name} isn’t available anymore. Choose another profile.`,
-        pick: true,
+        text: pick
+          ? `${name} isn’t available anymore. Choose another profile.`
+          : `${name} isn’t available anymore.`,
+        pick,
       });
     else if (reason?.startsWith("computer-view"))
       setRefusal({
@@ -517,7 +529,10 @@ export const StartPage = memo(function StartPage({
       return;
     }
     if (!result.available) {
-      setRefusal({ kind: "message", text: unavailableWords(result, selected, snapshot) });
+      setRefusal({
+        kind: "message",
+        text: unavailableWords(result, startPageResultProfile(index, result, choice), snapshot),
+      });
       return;
     }
     if (action.kind === "switch-to-place") {
@@ -605,7 +620,6 @@ export const StartPage = memo(function StartPage({
       pending={pending === item.result.key}
       pinnable={pins.canPin(item.key)}
       pinned={pins.pinned.includes(item.key)}
-      profileId={profileId}
       rescue={toField}
       snapshot={snapshot}
     />
@@ -818,7 +832,13 @@ export const StartPage = memo(function StartPage({
                 done: "cleared",
                 happened: "recent sites were cleared",
               },
-              () => hostClient.browserHistory.clear(profileId),
+              () => {
+                // A site's history is its profile's: the one the tile opens in.
+                const { identity } = startPageResultProfile(index, menu.item.result, choice);
+                return hostClient.browserHistory.clear(
+                  identity.kind === "profile" ? identity.profileId : null,
+                );
+              },
             ).catch((error: unknown) => {
               if (mounted.current) setRefusal({ kind: "message", text: failureWords(error) ?? "" });
             });
@@ -836,7 +856,7 @@ export const StartPage = memo(function StartPage({
           }}
           pinnable={pins.canPin(menu.item.key)}
           pinned={pins.pinned.includes(menu.item.key)}
-          profileName={selected.presentation.name}
+          profileName={startPageResultProfile(index, menu.item.result, choice).presentation.name}
           windowsAvailable={snapshot.ownerViewWindowsAvailable === true}
         />
       ) : null}
@@ -844,6 +864,7 @@ export const StartPage = memo(function StartPage({
   );
 });
 
+/** Why `result` can't open now, naming `selected`: the profile it opens with. */
 function unavailableWords(
   result: StartPageResult,
   selected: StartPageProfileChoice,
@@ -947,7 +968,6 @@ function StartTile({
   pending,
   pinnable,
   pinned,
-  profileId,
   rescue,
   snapshot,
 }: {
@@ -962,7 +982,6 @@ function StartTile({
   /** False once the pins are full: Pin stays in its place and says why it does nothing. */
   readonly pinnable: boolean;
   readonly pinned: boolean;
-  readonly profileId: string | null;
   readonly rescue: { readonly current: () => HTMLElement | null };
   readonly snapshot: HostSnapshot;
 }) {
@@ -1010,7 +1029,7 @@ function StartTile({
               <span className="spinner" />
             </span>
           ) : (
-            <TileArt hostClient={hostClient} item={item} profileId={profileId} />
+            <TileArt hostClient={hostClient} item={item} />
           )}
           {occupant?.owner.kind === "agent" ? (
             <span className="start-tile__task">
@@ -1049,11 +1068,9 @@ function StartTile({
 function TileArt({
   hostClient,
   item,
-  profileId,
 }: {
   readonly hostClient: HostClient;
   readonly item: StartPageItem;
-  readonly profileId: string | null;
 }) {
   const { art } = item;
   switch (art.kind) {
@@ -1062,8 +1079,7 @@ function TileArt({
         <span className="start-tile__plate start-tile__site">
           <SiteMark
             favicon={hostClient.browserHistory.icon(
-              profileId,
-              hostClient.browserHistory.iconRef(profileId, art.origin),
+              hostClient.browserHistory.iconRef(art.profileId, art.origin),
             )}
           />
         </span>

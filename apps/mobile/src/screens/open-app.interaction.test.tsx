@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   approvedAppItemKey,
   BrowserPreferences,
+  everyProfile,
   HostClientRequestError,
   pluginItemKey,
   siteItemKey,
@@ -1078,27 +1079,36 @@ it("opens with Guest when asked to from holding +, whatever was last chosen", as
   expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
 });
 
-it("shows the chosen profile's recent sites among Recent, each opening its site", async () => {
+it("shows the sites of every profile among Recent, each naming and opening in its own profile", async () => {
+  // Browsing with Guest, which keeps no history, still shows where the person has been.
   const w = await setup();
   const personal = w.snapshot.browserProfiles.find((profile) => profile.name === "Personal")!;
-  w.host.browserPreferences.lastBrowsingChoice = { kind: "profile", profileId: personal.id };
-  // What the Host's history holds for Personal: one site visited twice, and another.
+  const work = w.snapshot.browserProfiles.find((profile) => profile.name === "Work")!;
+  // What the Host's history holds across the person's profiles: one site visited twice in
+  // Personal, the same site once in Work, and another in Work.
   const now = new Date().toISOString();
-  vi.spyOn(w.host.browserHistory, "entries").mockImplementation((profileId) =>
-    profileId === personal.id
+  vi.spyOn(w.host.browserHistory, "entries").mockImplementation((scope) =>
+    scope === everyProfile
       ? ([
-          { url: "https://www.example.org/a", lastVisitAt: now },
-          { url: "https://www.example.org/b", lastVisitAt: now },
-          { url: "https://news.example.com/", lastVisitAt: now },
+          { profileId: personal.id, url: "https://www.example.org/a", lastVisitAt: now },
+          { profileId: personal.id, url: "https://www.example.org/b", lastVisitAt: now },
+          { profileId: work.id, url: "https://www.example.org/c", lastVisitAt: now },
+          { profileId: work.id, url: "https://news.example.com/", lastVisitAt: now },
         ] as unknown as ReturnType<typeof w.host.browserHistory.entries>)
       : [],
   );
   await w.render();
+  expect(container.querySelector('[aria-label="Browse with Guest"]')).not.toBeNull();
   expect(tiles().filter((label) => label.includes("example."))).toEqual([
-    "example.org",
-    "news.example.com",
+    "example.org, Personal",
+    "example.org, Work",
+    "news.example.com, Work",
   ]);
-  await act(async () => tile("example.org").click());
+  await act(async () => tile("example.org, Work").click());
+  expect(w.open.mock.calls.at(-1)).toEqual([
+    { kind: "page", profileId: work.id, url: "https://www.example.org/" },
+  ]);
+  await act(async () => tile("example.org, Personal").click());
   expect(w.open.mock.calls.at(-1)).toEqual([
     { kind: "page", profileId: personal.id, url: "https://www.example.org/" },
   ]);

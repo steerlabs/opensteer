@@ -1,7 +1,8 @@
 import { workOwnerKey } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
-import type { Tab } from "@opensteer/core";
-import type { BrowserHistoryEntry, PluginSummaryView } from "@opensteer/protocol";
+import { BrowserProfileIdSchema, type Tab } from "@opensteer/core";
+import type { PluginSummaryView } from "@opensteer/protocol";
+import type { BrowserHistoryPage } from "./browser-history.js";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { BrowserPreferences } from "./browser-preferences.js";
 import { placeList, placeOf } from "./places.js";
@@ -13,7 +14,7 @@ import {
   ownAppsPlaceKey,
   phonesPlaceKey,
   siteItemKey,
-  siteItemOrigin,
+  siteItemOf,
   startPageLibrary,
   startPagePinLimit,
   startPagePlaceCount,
@@ -28,12 +29,22 @@ import { computerNotReadyStatus, type ComputerNotReady } from "../integrations/c
 import {
   approvedAppItemKey,
   pluginItemKey,
+  sameIdentity,
   startPageIndex,
   startPageResults,
 } from "./start-page-model.js";
 
 const now = () => new Date("2026-10-19T12:00:00.000Z");
-const visit = (url: string, lastVisitAt: string): BrowserHistoryEntry => ({
+// The mock world's profiles: Personal and Work on the main Mac, Travel on a Mac that is asleep.
+const personal = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000001");
+const work = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000002");
+const travel = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-000000000005");
+const visit = (
+  url: string,
+  lastVisitAt: string,
+  profileId: BrowserHistoryPage["profileId"] = personal,
+): BrowserHistoryPage => ({
+  profileId,
   url,
   title: "",
   typedCount: 0,
@@ -99,15 +110,17 @@ describe("New tab's library", () => {
       const site = startPageLibrary(
         input({ history: [visit("https://www.example.com/a?b", now().toISOString())] }),
       ).recent.find((item) => item.kind === "site")!;
+      // Typing opens with Guest here; the site opens in the profile it was visited in, and says
+      // which, as the person has more than one.
       expect(site).toMatchObject({
-        key: "site:https://www.example.com",
+        key: `site:${personal}:https://www.example.com`,
         name: "example.com",
-        provenance: null,
-        art: { kind: "site", origin: "https://www.example.com" },
+        provenance: "Personal",
+        art: { kind: "site", origin: "https://www.example.com", profileId: personal },
       });
       expect(site.result.action).toEqual({
         kind: "open-url",
-        target: { identity: { kind: "guest" } },
+        target: { identity: { kind: "profile", profileId: personal } },
         url: "https://www.example.com/",
       });
     } finally {
@@ -137,8 +150,8 @@ describe("New tab's library", () => {
         visit("https://news.example/two", "2026-10-19T10:00:00.000Z"),
         visit("https://old.example/", "2000-01-01T00:00:00.000Z"),
       ];
-      const news = siteItemKey("https://news.example");
-      const old = siteItemKey("https://old.example");
+      const news = siteItemKey("https://news.example", personal);
+      const old = siteItemKey("https://old.example", personal);
 
       // What the person opened this morning sits between the site they visited an hour ago and
       // the one they visited long ago, at the time they opened it.
@@ -213,7 +226,7 @@ describe("New tab's library", () => {
   it("keeps pins in the person's order, leaves them out of Recent, and skips what isn't known yet", async () => {
     const { client, input, plugins } = await world();
     try {
-      const site = siteItemKey("https://pinned.example");
+      const site = siteItemKey("https://pinned.example", personal);
       const app = pluginItemKey(plugins[0]!.id);
       const library = startPageLibrary(
         input({
@@ -225,9 +238,208 @@ describe("New tab's library", () => {
       expect(library.recent.map((item) => item.key)).not.toContain(site);
       expect(togglePinnedItem([app], site)).toEqual([app, site]);
       expect(togglePinnedItem([app, site], app)).toEqual([site]);
-      expect(siteItemOrigin("site:https://pinned.example")).toBe("https://pinned.example");
-      expect(siteItemOrigin("site:javascript:alert(1)")).toBeNull();
-      expect(siteItemOrigin("site:https://pinned.example/path")).toBeNull();
+      expect(siteItemOf(site)).toEqual({ origin: "https://pinned.example", profileId: personal });
+      // A pin from before sites named their profile still opens, with the chosen profile.
+      expect(siteItemOf("site:https://pinned.example")).toEqual({
+        origin: "https://pinned.example",
+        profileId: null,
+      });
+      expect(siteItemOf("site:javascript:alert(1)")).toBeNull();
+      expect(siteItemOf("site:https://pinned.example/path")).toBeNull();
+      expect(siteItemOf(`site:${personal}:https://pinned.example/path`)).toBeNull();
+      expect(siteItemOf("site:bpr_nope:https://pinned.example")).toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("shows each profile's visits in Recent, each opening in its own profile whatever typing uses", async () => {
+    const { client, input } = await world();
+    try {
+      const unlisted = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000f");
+      const history = [
+        visit("https://mail.example/inbox", "2026-10-19T11:00:00.000Z", work),
+        visit("https://mail.example/", "2026-10-19T10:00:00.000Z", personal),
+        visit("https://mail.example/old", "2026-10-19T09:30:00.000Z", work),
+        visit("https://trip.example/", "2026-10-19T09:00:00.000Z", travel),
+        visit("https://hidden.example/", "2026-10-19T08:00:00.000Z", unlisted),
+      ];
+      const sites = (choice: StartPageLibraryInput["choice"]) =>
+        startPageLibrary(input({ history, choice }))
+          .recent.filter((item) => item.kind === "site")
+          .map((item) => [
+            item.key,
+            item.provenance,
+            item.result.available,
+            item.result.action.kind === "open-url" ? item.result.action.target.identity : null,
+          ]);
+      const expected = [
+        [
+          siteItemKey("https://mail.example", work),
+          "Work",
+          true,
+          { kind: "profile", profileId: work },
+        ],
+        [
+          siteItemKey("https://mail.example", personal),
+          "Personal",
+          true,
+          { kind: "profile", profileId: personal },
+        ],
+        // Its computer is asleep: the tile is there, and can't open until it wakes.
+        [
+          siteItemKey("https://trip.example", travel),
+          "Travel",
+          false,
+          { kind: "profile", profileId: travel },
+        ],
+      ];
+      // Guest keeps no history and changes nothing here; nor does any other choice.
+      expect(sites({ kind: "guest" })).toEqual(expected);
+      expect(sites({ kind: "profile", profileId: personal })).toEqual(expected);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("names no profile under a site while the person has only one", async () => {
+    const { client, approvedApps, plugins, mini, input } = await world();
+    try {
+      const snapshot = client.getSnapshot();
+      const one = { ...snapshot, browserProfiles: snapshot.browserProfiles.slice(0, 1) };
+      const index = startPageIndex({
+        snapshot: one,
+        approvedApps,
+        plugins,
+        localMachineId: mini.id,
+      });
+      const [site] = startPageLibrary(
+        input({ index, history: [visit("https://news.example/", now().toISOString())] }),
+      ).recent;
+      expect(site).toMatchObject({ kind: "site", provenance: null });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("counts a site's open tabs in its own profile only", async () => {
+    const { client, input } = await world();
+    try {
+      const pages = placeList(client.getSnapshot()).filter(
+        (place) => place.kind === "page" && place.identity?.kind === "profile",
+      );
+      const opened = pages[0]!;
+      const origin = new URL(opened.tab.url!).origin;
+      const inProfile = (profileId: string) =>
+        pages.filter(
+          (place) =>
+            place.identity?.kind === "profile" &&
+            place.identity.profileId === profileId &&
+            new URL(place.tab.url!).origin === origin,
+        ).length;
+      const own = opened.identity?.kind === "profile" ? opened.identity.profileId : "";
+      const other = own === personal ? work : personal;
+      const recent = startPageLibrary(
+        input({
+          history: [
+            visit(`${origin}/`, now().toISOString(), BrowserProfileIdSchema.parse(own)),
+            visit(`${origin}/`, now().toISOString(), other),
+          ],
+        }),
+      ).recent;
+      const tabs = (profileId: string) =>
+        recent.find((item) => item.key === siteItemKey(origin, profileId))!.tabs;
+      expect(tabs(own)).toBe(inProfile(own));
+      expect(tabs(own)).toBeGreaterThan(0);
+      expect(tabs(other)).toBe(inProfile(other));
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("opens an old pin with the chosen profile, and lets a pin in a deleted profile go once that is known", async () => {
+    const { client, input } = await world();
+    try {
+      const legacy = siteItemKey("https://legacy.example");
+      const deleted = siteItemKey(
+        "https://deleted.example",
+        BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000e"),
+      );
+      const choice = { kind: "profile", profileId: work } as const;
+      const library = (profiles: boolean) =>
+        startPageLibrary(
+          input({
+            choice,
+            pinned: [legacy, deleted],
+            fresh: { plugins: false, approvedApps: false, removedDevices: false, profiles },
+          }),
+        );
+      const [old, gone] = library(false).pinned;
+      expect(old!.result.action).toEqual({
+        kind: "open-url",
+        target: { identity: choice },
+        url: "https://legacy.example/",
+      });
+      expect(old!.provenance).toBeNull();
+      // Until the profiles are read for this opening, a pin is never called gone.
+      expect(gone!.result.available).toBe(false);
+      expect(library(false).gone).toEqual([]);
+      expect(library(true).gone).toEqual([deleted]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("lists an old pin's site in Recent only from a profile other than the chosen one", async () => {
+    const { client, input } = await world();
+    try {
+      const legacy = siteItemKey("https://legacy.example");
+      const at = now().toISOString();
+      const recent = (choice: StartPageLibraryInput["choice"]) =>
+        startPageLibrary(
+          input({
+            choice,
+            pinned: [legacy],
+            history: [
+              visit("https://legacy.example/a", at, work),
+              visit("https://legacy.example/b", at, personal),
+            ],
+          }),
+        ).recent.flatMap((item) => (item.kind === "site" ? [item.key] : []));
+      // With Work chosen the old pin is Work's visit, so only Personal's is listed.
+      expect(recent({ kind: "profile", profileId: work })).toEqual([
+        siteItemKey("https://legacy.example", personal),
+      ]);
+      // With Guest chosen the pin is no profile's, and both visits are their own.
+      expect(recent({ kind: "guest" })).toEqual([
+        siteItemKey("https://legacy.example", work),
+        siteItemKey("https://legacy.example", personal),
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("lets a pin in a deleted profile go even while that profile is still the one chosen", async () => {
+    const { client, input } = await world();
+    try {
+      const deletedId = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000e");
+      const deleted = siteItemKey("https://deleted.example", deletedId);
+      const choice = { kind: "profile", profileId: deletedId } as const;
+      const base = input();
+      const index = startPageIndex({ snapshot: client.getSnapshot(), choice });
+      // The index keeps the gone choice so opening with it is refused, not swapped.
+      expect(index.profiles.some((profile) => sameIdentity(profile.identity, choice))).toBe(true);
+      const library = startPageLibrary({
+        ...base,
+        index,
+        choice,
+        pinned: [deleted],
+        history: [visit("https://deleted.example/", now().toISOString(), deletedId)],
+        fresh: { plugins: false, approvedApps: false, removedDevices: false, profiles: true },
+      });
+      expect(library.gone).toEqual([deleted]);
+      expect(library.recent.map((item) => item.key)).not.toContain(deleted);
     } finally {
       client.dispose();
     }

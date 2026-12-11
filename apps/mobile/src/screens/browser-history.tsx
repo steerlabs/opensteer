@@ -233,7 +233,7 @@ function HistoryRow({
   const address = `${host}${url.pathname === "/" ? "" : url.pathname}${url.search}${url.hash}`;
   const title = entry.title.trim() || host;
   const history = hostClient.browserHistory;
-  const icon = history.icon(profileId, history.iconRef(profileId, entry.url));
+  const icon = history.icon(history.iconRef(profileId, entry.url));
   return (
     <View style={styles.row}>
       {icon ? (

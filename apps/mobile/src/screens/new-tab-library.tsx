@@ -144,21 +144,27 @@ export const LibraryTile = memo(function LibraryTile(props: {
   readonly metrics: TileMetrics;
   readonly onOpen: (item: StartPageItem) => void;
   readonly pending: boolean;
-  readonly profileId: string | null;
   /** Whether the tile can do anything when tapped: open, or show its computer's steps. */
   readonly reachable: boolean;
 }): ReactNode {
   const { item } = props;
   const menuRef = useRef<MenuComponentRef>(null);
   const occupant = item.occupants[0] ?? null;
-  const where = item.kind === "app" ? `${item.name} on ${item.provenance}` : item.name;
+  // A site names the profile it opens in, so the same site in two profiles is told apart by ear.
+  const named = item.kind === "site" && item.provenance !== null;
+  const where =
+    item.kind === "app"
+      ? `${item.name} on ${item.provenance}`
+      : named
+        ? `${item.name}, ${item.provenance}`
+        : item.name;
   const label = [
     where,
     item.tabs === 1 ? "open" : item.tabs > 1 ? `open in ${item.tabs} tabs` : null,
     occupant
       ? `${occupant.owner.kind === "agent" ? "an agent" : "a task"} is ${occupant.acting ? "working " : ""}here`
       : null,
-    item.result.notReady === undefined ? null : props.detail,
+    item.result.notReady === undefined || named ? null : props.detail,
   ]
     .filter((part) => part !== null)
     .join(", ");
@@ -190,7 +196,7 @@ export const LibraryTile = memo(function LibraryTile(props: {
             style={[!props.reachable && styles.unreachable, pressed && styles.pressed]}
             testID="new-tab-tile-icon"
           >
-            <TileArt hostClient={props.hostClient} item={item} profileId={props.profileId} />
+            <TileArt hostClient={props.hostClient} item={item} />
             {props.pending ? (
               <View style={styles.busy}>
                 <ActivityIndicator color={color.text} />
@@ -285,15 +291,15 @@ function TileWords(props: {
 function TileArt(props: {
   readonly hostClient: HostClient;
   readonly item: StartPageItem;
-  readonly profileId: string | null;
 }): ReactNode {
   const { art } = props.item;
   const history = props.hostClient.browserHistory;
   switch (art.kind) {
     case "site":
+      // The icon the profile it opens in keeps for it.
       return (
         <SiteArt
-          favicon={history.icon(props.profileId, history.iconRef(props.profileId, art.origin))}
+          favicon={history.icon(history.iconRef(art.profileId, art.origin))}
           name={props.item.name}
         />
       );

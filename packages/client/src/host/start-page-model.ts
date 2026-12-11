@@ -13,7 +13,7 @@ import {
 } from "../integrations/computer-reasons.js";
 import { deviceElsewhere, type DeviceElsewhere } from "../computers/computers.js";
 import type { HostSnapshot } from "./client.js";
-import type { BrowserHistoryEntry } from "@opensteer/protocol";
+import type { BrowserHistoryPage } from "./browser-history.js";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
 import type { TabLayout, TabTarget } from "@opensteer/core";
 import { matchSearch, rankSearch, searchQuery, searchText, type SearchField } from "./search.js";
@@ -95,7 +95,10 @@ export interface StartPageResult {
   readonly kind: "address" | "tab" | "app" | "phone" | "recent" | "search";
   readonly title: string;
   readonly fillText?: string;
+  /** The page in history a row opens, which removing the row forgets. */
   readonly historyUrl?: string;
+  /** The profile whose history keeps `historyUrl`. */
+  readonly historyProfileId?: string;
   /** Muted words after the title: the app's computer, or a recent site's nothing. */
   readonly detail: string | null;
   readonly label: string;
@@ -136,6 +139,41 @@ export interface StartPageProfileChoice {
   readonly available: boolean;
 }
 
+/**
+ * The profile `identity` names among New tab's, or, for one the person no longer has, that profile
+ * as never openable: a site pinned in it still says which it was.
+ */
+export function startPageProfile(
+  index: Pick<StartPageIndex, "profiles">,
+  identity: BrowserIdentityChoice,
+): StartPageProfileChoice {
+  return (
+    index.profiles.find((profile) => sameIdentity(profile.identity, identity)) ?? {
+      identity,
+      presentation: browserIdentity(identity.kind === "profile" ? identity.profileId : null, []),
+      device: null,
+      away: null,
+      available: false,
+    }
+  );
+}
+
+/**
+ * The profile a result opens with: a page its own, and what is typed the chosen one (`choice`).
+ * Anything that opens no page opens with no profile, so it is the chosen one too.
+ */
+export function startPageResultProfile(
+  index: Pick<StartPageIndex, "profiles">,
+  result: Pick<StartPageResult, "action">,
+  choice: BrowserIdentityChoice,
+): StartPageProfileChoice {
+  const { action } = result;
+  return startPageProfile(
+    index,
+    action.kind === "open-url" || action.kind === "search-web" ? action.target.identity : choice,
+  );
+}
+
 /** Why a profile can't open now, naming where it lives: "Work is on Mac mini, which is offline." */
 export function profileAwayWords(profile: StartPageProfileChoice): string | null {
   return profile.away === null
@@ -155,7 +193,7 @@ export interface StartPageModelInput {
   readonly lastChoice?: BrowserIdentityChoice | null;
   readonly localMachineId?: string | null;
   readonly approvedApps?: readonly ApprovedComputerApp[];
-  readonly history?: readonly BrowserHistoryEntry[];
+  readonly history?: readonly BrowserHistoryPage[];
 }
 /** Includes the default action. */
 export const startPageResultLimit = 8;
@@ -361,7 +399,7 @@ function tabGroupNames(layout: TabLayout): ReadonlyMap<string, string> {
 /** A completion is drawn only from URLs the person explicitly typed, never untyped visits. */
 export function inlineAutocomplete(
   query: string,
-  history: readonly BrowserHistoryEntry[],
+  history: readonly BrowserHistoryPage[],
 ): string | null {
   if (!query || query.trim() !== query || /\s/u.test(query)) return null;
   const lower = query.toLocaleLowerCase();
@@ -382,7 +420,7 @@ export function startPageResults(
   input: {
     readonly query: string;
     readonly choice: BrowserIdentityChoice;
-    readonly history?: readonly BrowserHistoryEntry[];
+    readonly history?: readonly BrowserHistoryPage[];
     readonly suggestions?: readonly string[];
     readonly completion?: string | null;
     readonly includeApps?: boolean;
@@ -395,8 +433,16 @@ export function startPageResults(
     index.profiles.find((profile) => sameIdentity(profile.identity, input.choice)) ??
     index.profiles.at(-1)!;
   const name = selected.presentation.name;
+  // A page opens in the profile it was visited in, so each says its own; one from a profile not
+  // listed now is left out, as Recent leaves it.
+  const visitedIn = new Map(
+    index.profiles.flatMap((profile) =>
+      profile.identity.kind === "profile" ? [[profile.identity.profileId, profile] as const] : [],
+    ),
+  );
+  const history = (input.history ?? []).filter((entry) => visitedIn.has(entry.profileId));
   const text = input.completion ?? input.query;
-  const completedEntry = input.history?.find(
+  const completedEntry = history.find(
     (entry) =>
       entry.typedCount > 0 &&
       displayAddress(entry.url).toLocaleLowerCase() === text.toLocaleLowerCase(),
@@ -405,9 +451,12 @@ export function startPageResults(
     ? { kind: "url" as const, url: completedEntry.url }
     : detectStartPageInput(text);
   if (detected.kind === "invalid" || detected.kind === "empty") return [];
-  const defaultHistory =
-    completedEntry ??
-    input.history?.find((entry) => detected.kind === "url" && entry.url === detected.url);
+  // What is typed opens with the chosen profile, so only that profile's page is the same page.
+  const chosenProfileId = input.choice.kind === "profile" ? input.choice.profileId : null;
+  const defaultHistory = history.find(
+    (entry) =>
+      entry.profileId === chosenProfileId && detected.kind === "url" && entry.url === detected.url,
+  );
   const results: StartPageResult[] = [];
   if (detected.kind === "url" || detected.kind === "search")
     results.push({
@@ -415,7 +464,9 @@ export function startPageResults(
       kind: detected.kind === "url" ? "address" : "search",
       title: text,
       fillText: text,
-      ...(defaultHistory ? { historyUrl: defaultHistory.url } : {}),
+      ...(defaultHistory
+        ? { historyUrl: defaultHistory.url, historyProfileId: defaultHistory.profileId }
+        : {}),
       detail: null,
       label: `${detected.kind === "url" ? "Go to site" : "Search the web"} · ${name}`,
       available: selected.available,
@@ -435,7 +486,6 @@ export function startPageResults(
       available: selected.available,
       action: { kind: "search-web", target, query: suggestion },
     });
-  const history = input.history ?? [];
   for (const entry of rankSearch(history, (entry) =>
     matchSearch(
       [
@@ -446,18 +496,21 @@ export function startPageResults(
       ],
       words,
     ),
-  ).map((match) => match.item))
+  ).map((match) => match.item)) {
+    const profile = visitedIn.get(entry.profileId)!;
     results.push({
-      key: `history:${entry.url}`,
+      key: `history:${entry.profileId}:${entry.url}`,
       kind: "recent",
       title: displayAddress(entry.url),
       fillText: displayAddress(entry.url),
       detail: entry.title || null,
       historyUrl: entry.url,
-      label: `Go to site · ${name}`,
-      available: selected.available,
-      action: { kind: "open-url", target, url: entry.url },
+      historyProfileId: entry.profileId,
+      label: `Go to site · ${profile.presentation.name}`,
+      available: profile.available,
+      action: { kind: "open-url", target: { identity: profile.identity }, url: entry.url },
     });
+  }
   const shownKeys = new Set<string>();
   for (const {
     item: { place, fillText },
@@ -524,15 +577,16 @@ export function startPageResults(
         ...(readiness ? { notReady: readiness } : {}),
       });
     }
+  // The same address opened with another profile is another row: it signs in as someone else.
   const seen = new Set<string>();
   return [...results, ...notReady]
     .filter((row) => {
       const action = row.action;
       const key =
         action.kind === "open-url"
-          ? `url:${action.url}`
+          ? `url:${identityKey(action.target.identity)}:${action.url}`
           : action.kind === "search-web"
-            ? `url:${webSearchUrl(action.query)}`
+            ? `url:${identityKey(action.target.identity)}:${webSearchUrl(action.query)}`
             : row.key;
       if (seen.has(key)) return false;
       seen.add(key);
@@ -563,6 +617,10 @@ export function approvedAppTarget(app: ApprovedComputerApp): TabTarget {
       ? { kind: "phone", computerId: app.machineId }
       : { kind: "window", computerId: app.machineId, bundleId: app.target.app.bundleId }
   ) as TabTarget;
+}
+
+function identityKey(identity: BrowserIdentityChoice): string {
+  return identity.kind === "profile" ? identity.profileId : "guest";
 }
 
 export function sameIdentity(a: BrowserIdentityChoice, b: BrowserIdentityChoice): boolean {

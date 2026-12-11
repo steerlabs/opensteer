@@ -49,6 +49,11 @@ export async function lockBrowserHistory(
     .execute(databaseOperationOptions());
 }
 
+/** One profile's site, as a set key. */
+function siteKey(profileId: string, origin: string): string {
+  return `${profileId}\n${origin}`;
+}
+
 export class BrowserHistoryStore {
   readonly #database: Kysely<DatabaseSchema>;
 
@@ -264,35 +269,63 @@ export class BrowserHistoryStore {
     });
   }
 
-  async list(profileId: BrowserProfileId, ownerId: UserId): Promise<BrowserHistory> {
+  /**
+   * The person's newest pages: one profile's, or with no `profileId` every live profile they own,
+   * each page naming its profile. Asking for a profile that is not theirs is refused.
+   */
+  async list(input: { ownerId: UserId; profileId?: BrowserProfileId }): Promise<BrowserHistory> {
+    const { ownerId, profileId } = input;
     return withPersonalReadTransaction(this.#database, async (tx) => {
-      if (!(await this.#profile(tx, profileId, ownerId, false)))
+      if (profileId !== undefined && !(await this.#profile(tx, profileId, ownerId, false)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
-      const rows = await tx
+      let query = tx
         .selectFrom("browserHistoryEntries")
-        .selectAll()
-        .where("profileId", "=", profileId)
-        .where("lastVisitAt", ">", new Date(Date.now() - browserHistoryRetentionMs))
-        .orderBy("lastVisitAt", "desc")
-        .orderBy("url")
+        .innerJoin("browserProfiles", "browserProfiles.id", "browserHistoryEntries.profileId")
+        .select([
+          "browserHistoryEntries.profileId",
+          "browserHistoryEntries.url",
+          "browserHistoryEntries.origin",
+          "browserHistoryEntries.title",
+          "browserHistoryEntries.typedCount",
+          "browserHistoryEntries.visitCount",
+          "browserHistoryEntries.lastVisitAt",
+        ])
+        .where("browserProfiles.ownerId", "=", ownerId)
+        .where("browserProfiles.archivedAt", "is", null)
+        .where(
+          "browserHistoryEntries.lastVisitAt",
+          ">",
+          new Date(Date.now() - browserHistoryRetentionMs),
+        );
+      if (profileId !== undefined)
+        query = query.where("browserHistoryEntries.profileId", "=", profileId);
+      const rows = await query
+        .orderBy("browserHistoryEntries.lastVisitAt", "desc")
+        .orderBy("browserHistoryEntries.profileId")
+        .orderBy("browserHistoryEntries.url")
         .limit(browserHistoryMaxEntries)
         .execute(databaseOperationOptions());
-      const origins = [...new Set(rows.map(({ origin }) => origin))];
-      const icons = origins.length
-        ? await tx
-            .selectFrom("browserHistoryIcons")
-            .select(["origin", "iconRef"])
-            .where("profileId", "=", profileId)
-            .where("origin", "in", origins)
-            .execute(databaseOperationOptions())
+      const sites = new Set(rows.map((row) => siteKey(row.profileId, row.origin)));
+      const icons = sites.size
+        ? (
+            await tx
+              .selectFrom("browserHistoryIcons")
+              .select(["profileId", "origin", "iconRef"])
+              .where("profileId", "in", [...new Set(rows.map((row) => row.profileId))])
+              .where("origin", "in", [...new Set(rows.map((row) => row.origin))])
+              .orderBy("profileId")
+              .orderBy("origin")
+              .execute(databaseOperationOptions())
+          ).filter((icon) => sites.has(siteKey(icon.profileId, icon.origin)))
         : [];
       return {
-        entries: rows.map(({ url, title, typedCount, visitCount, lastVisitAt }) => ({
-          url,
-          title,
-          typedCount,
-          visitCount,
-          lastVisitAt: lastVisitAt.toISOString(),
+        entries: rows.map((row) => ({
+          profileId: row.profileId,
+          url: row.url,
+          title: row.title,
+          typedCount: row.typedCount,
+          visitCount: row.visitCount,
+          lastVisitAt: row.lastVisitAt.toISOString(),
         })),
         icons,
       };

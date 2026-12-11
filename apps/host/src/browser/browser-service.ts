@@ -3209,9 +3209,17 @@ export class BrowserService {
     }
   }
 
-  async readHistory(ownerId: UserId, profileId: BrowserProfileId) {
+  /**
+   * One profile's history, or without `profileId` every profile the person owns. A profile's read
+   * waits behind that profile's own writes; the read across profiles is one consistent snapshot of
+   * what is committed, so it waits behind none.
+   */
+  async readHistory(ownerId: UserId, input: { profileId?: BrowserProfileId | undefined }) {
     if (!this.#history) throw new Error("Browser history store unavailable");
-    return this.#historyOperation(profileId, () => this.#history!.list(profileId, ownerId));
+    const history = this.#history;
+    const { profileId } = input;
+    if (profileId === undefined) return history.list({ ownerId });
+    return this.#historyOperation(profileId, () => history.list({ ownerId, profileId }));
   }
 
   async readHistoryIcons(
@@ -3219,9 +3227,9 @@ export class BrowserService {
     input: { profileId: BrowserProfileId; iconRefs: readonly string[] },
   ) {
     if (!this.#history) throw new Error("Browser history store unavailable");
-    return this.#historyOperation(input.profileId, () =>
-      this.#history!.icons(input.profileId, ownerId, input.iconRefs),
-    );
+    const history = this.#history;
+    const { profileId, iconRefs } = input;
+    return this.#historyOperation(profileId, () => history.icons(profileId, ownerId, iconRefs));
   }
 
   async forgetHistory(

@@ -42,7 +42,7 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
       extra: { typed?: boolean; now?: Date; favicon?: string; title?: string } = {},
     ) =>
       history.recordVisit({ profileId, ownerId, url, title: "Original", typed: false, ...extra });
-    const list = () => history.list(profileId, ownerId);
+    const list = () => history.list({ profileId, ownerId });
     const url = "https://www.amazon.com/";
     expect(await history.retainIcon({ profileId, origin: "https://www.amazon.com", favicon })).toBe(
       false,
@@ -108,8 +108,10 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
     });
     expect(await list()).toEqual({ entries: [], icons: [] });
     expect(await history.icons(profileId, ownerId, [iconRef])).toEqual({ icons: [] });
-    expect((await history.list(other.id, ownerId)).entries).toHaveLength(1);
-    await expect(history.list(other.id, stranger)).rejects.toMatchObject({ code: "not_found" });
+    expect((await history.list({ profileId: other.id, ownerId })).entries).toHaveLength(1);
+    await expect(history.list({ profileId: other.id, ownerId: stranger })).rejects.toMatchObject({
+      code: "not_found",
+    });
     await expect(history.icons(other.id, stranger, [iconRef])).rejects.toMatchObject({
       code: "not_found",
     });
@@ -259,6 +261,112 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
         .execute(),
     ).toEqual([]);
     await expect(list()).rejects.toMatchObject({ code: "not_found" });
-    expect((await history.list(other.id, ownerId)).entries).toHaveLength(1);
+    expect((await history.list({ profileId: other.id, ownerId })).entries).toHaveLength(1);
+  },
+);
+
+it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
+  "reads the person's history across every live profile they own, each page naming its profile",
+  async () => {
+    const clone = await cloneTestDatabase("host");
+    const { database } = await ownTestDatabaseProducer(clone.url, async () => {
+      const database = createDatabase({ connectionString: clone.url, maxConnections: 3 });
+      return { database, close: () => database.destroy() };
+    });
+    const store = new OpensteerStore(database);
+    const { userId: ownerId, runnerId } = await personalFixtureOwner(database, clone.url);
+    const stranger = await store.createUser("History stranger");
+    await database
+      .updateTable("runners")
+      .set({ allowedModules: sql`'["agents","browser"]'::jsonb` })
+      .where("id", "=", runnerId)
+      .execute();
+    const profile = (name: string) =>
+      store.createBrowserProfile({ ownerId, name, idempotencyKey: randomUUID() });
+    const personal = await profile("Personal");
+    const work = await profile("Work");
+    const archived = await profile("Archived");
+    // Someone else's profile: made here, then handed to them.
+    const theirs = await profile("Theirs");
+    await database
+      .updateTable("browserProfiles")
+      .set({ ownerId: stranger })
+      .where("id", "=", theirs.id)
+      .execute();
+    const history = store.browserHistory;
+    const now = Date.now();
+    const visit = (
+      profileId: typeof personal.id,
+      owner: typeof ownerId,
+      url: string,
+      at: number,
+      icon?: string,
+    ) =>
+      history.recordVisit({
+        profileId,
+        ownerId: owner,
+        url,
+        title: url,
+        typed: false,
+        now: new Date(at),
+        ...(icon === undefined ? {} : { favicon: icon }),
+      });
+    const other =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    await visit(personal.id, ownerId, "https://shared.test/", now - 3_000, favicon);
+    await visit(work.id, ownerId, "https://shared.test/", now - 2_000, favicon);
+    await visit(work.id, ownerId, "https://work.test/", now - 1_000);
+    await visit(archived.id, ownerId, "https://archived.test/", now, other);
+    await visit(theirs.id, stranger, "https://theirs.test/", now, other);
+    await database
+      .updateTable("browserProfiles")
+      .set({ archivedAt: new Date(now) })
+      .where("id", "=", archived.id)
+      .execute();
+
+    const everything = await history.list({ ownerId });
+    expect(everything.entries.map(({ profileId, url }) => [profileId, url])).toEqual([
+      [work.id, "https://work.test/"],
+      [work.id, "https://shared.test/"],
+      [personal.id, "https://shared.test/"],
+    ]);
+    // The same icon kept by two profiles is one ref, listed for each profile's site.
+    expect(everything.icons).toHaveLength(2);
+    expect(new Set(everything.icons.map((icon) => icon.profileId))).toEqual(
+      new Set([personal.id, work.id]),
+    );
+    const iconRef = everything.icons[0]!.iconRef;
+    expect(everything.icons.every((icon) => icon.iconRef === iconRef)).toBe(true);
+    // One profile's read still names its profile and keeps to it.
+    expect((await history.list({ ownerId, profileId: work.id })).entries).toMatchObject([
+      { profileId: work.id, url: "https://work.test/" },
+      { profileId: work.id, url: "https://shared.test/" },
+    ]);
+    await expect(history.list({ ownerId, profileId: archived.id })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(history.list({ ownerId: stranger, profileId: work.id })).rejects.toMatchObject({
+      code: "not_found",
+    });
+
+    // An icon is read in a profile that keeps it, and the same ref reads in each that does.
+    expect(await history.icons(personal.id, ownerId, [iconRef])).toEqual({
+      icons: [{ iconRef, favicon }],
+    });
+    expect(await history.icons(work.id, ownerId, [iconRef])).toEqual({
+      icons: [{ iconRef, favicon }],
+    });
+    // Once one profile forgets the site, the other still keeps its icon.
+    await history.clear({ ownerId, profileId: personal.id, idempotencyKey: randomUUID() });
+    expect(await history.icons(personal.id, ownerId, [iconRef])).toEqual({ icons: [] });
+    expect(await history.icons(work.id, ownerId, [iconRef])).toEqual({
+      icons: [{ iconRef, favicon }],
+    });
+    expect((await history.list({ ownerId })).entries.map(({ profileId }) => profileId)).toEqual([
+      work.id,
+      work.id,
+    ]);
+    await history.clear({ ownerId, profileId: work.id, idempotencyKey: randomUUID() });
+    expect(await history.list({ ownerId })).toEqual({ entries: [], icons: [] });
   },
 );
