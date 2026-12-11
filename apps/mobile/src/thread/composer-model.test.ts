@@ -53,6 +53,17 @@ describe("composerView", () => {
     });
   });
 
+  it("offers Resume in the empty bar's circle while a Stop holds messages", () => {
+    const held = { ...idle, resumable: true, voice: true };
+    expect(composerView(held).action).toBe("resume");
+    // Anything written is a message, which sends the held ones on as well.
+    expect(composerView({ ...held, text: "do this instead" }).action).toBe("send");
+    expect(composerView({ ...held, attachments: 1 }).action).toBe("send");
+    expect(composerView({ ...held, quote: true }).action).toBe("voice");
+    expect(composerView({ ...held, running: true }).action).toBe("stop");
+    expect(composerView({ ...held, readOnly: true }).action).toBeNull();
+  });
+
   it("keeps Send in the slot when a run is answered by typing", () => {
     const view = composerView({ ...idle, running: true, text: "stop after this" });
     expect(view.action).toBe("send");

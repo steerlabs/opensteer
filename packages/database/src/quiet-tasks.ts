@@ -7,13 +7,14 @@ import { sidebarTaskSql } from "./sidebar-task.js";
 /**
  * A task the Host may move to Done for its creator: finished, read, holding
  * no work and asking nothing, untouched for as many days as its creator chose.
+ * A Stop's hold counts only for the messages it holds, which are work.
  * Touched means the Host last changed it (a reply, a rename, a reopen) or its
  * creator last acknowledged newer work.
  * Reads `thread`, its creator as `person` and their visit as `visit`.
  */
 function quietTask(now: Date): RawBuilder<boolean> {
   return sql<boolean>`${sidebarTaskSql("thread")} and thread.done_at is null
-    and thread.status = 'idle' and not thread.input_queue_paused
+    and thread.status = 'idle'
     and person.disabled_at is null and settings.quiet_task_days > 0
     and greatest(thread.updated_at, visit.updated_at)
       <= ${now}::timestamptz - make_interval(days => settings.quiet_task_days)

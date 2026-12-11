@@ -977,6 +977,22 @@ integration.sequential("Shared task Done", () => {
     });
     expect(await quiet()).toEqual([]);
   });
+  it("lets a task a Stop left holding nothing go quiet like any other", async () => {
+    const f = await fixture("quiet-stopped");
+    const quiet = async () =>
+      (await store.listQuietTasks({ now, limit: 100 })).filter(
+        ({ threadId }) => threadId === f.thread.id,
+      );
+    await database
+      .updateTable("threads")
+      .set({ inputQueuePaused: true, inputQueuePausedBy: f.userId })
+      .where("id", "=", f.thread.id)
+      .execute();
+    await touched(f, 4);
+    expect(await quiet()).toEqual([expect.objectContaining({ threadId: f.thread.id })]);
+    const moved = await moveQuietly(f, (await quiet())[0]!.updatedAt);
+    expect(moved.thread).toMatchObject({ doneReason: "quiet", inputQueuePaused: false });
+  });
   it("leaves a task whose last message's delivery is unknown where it is", async () => {
     const f = await fixture("quiet-unknown");
     await running(f, "quiet-unknown");

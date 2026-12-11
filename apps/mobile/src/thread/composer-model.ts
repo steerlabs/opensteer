@@ -12,7 +12,7 @@
  * over an empty thread.
  */
 
-export type ComposerAction = "send" | "stop" | "voice";
+export type ComposerAction = "send" | "stop" | "resume" | "voice";
 
 export type ComposerShape = "capsule" | "rounded";
 
@@ -49,6 +49,11 @@ export interface ComposerState {
   readonly quote?: boolean;
   /** An archived Thread: its transcript stays, its composer does not. */
   readonly readOnly: boolean;
+  /**
+   * A Stop holds messages, which Resume sends on. Writing a message sends
+   * them on too, so Resume only takes the empty bar's circle.
+   */
+  readonly resumable?: boolean;
   readonly running: boolean;
   readonly sending: boolean;
   readonly text: string;
@@ -109,5 +114,6 @@ export function composerView(state: ComposerState): ComposerView {
 function stateAction(state: ComposerState, hasContent: boolean): ComposerAction {
   if (hasContent) return "send";
   if (state.running) return "stop";
+  if (state.resumable === true && state.quote !== true) return "resume";
   return state.voice ? "voice" : "send";
 }

@@ -61,9 +61,9 @@ describe("threadStartsRunForMessage", () => {
         thread,
       }),
     ).toBe(true);
-    expect(
-      threadStartsRunForMessage({ runQueue: [], thread: { ...thread, inputQueuePaused: true } }),
-    ).toBe(false);
+    // A Stop's hold does not keep the person's own message from starting the next Run.
+    const held = { ...thread, inputQueuePaused: true };
+    expect(threadStartsRunForMessage({ runQueue: [], thread: held })).toBe(true);
     expect(
       threadStartsRunForMessage({ runQueue: [], thread: { ...thread, status: "running" } }),
     ).toBe(false);

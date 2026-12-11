@@ -463,8 +463,10 @@ describeStore("PostgreSQL store", (it) => {
         },
         threadId: fixture.thread.id,
       });
-      expect(later.run).toBeNull();
-      await expect(read()).resolves.toMatchObject({ status: "idle", inputQueuePaused: true });
+      // The person writing again is the go-ahead: their message starts the next Run.
+      expect(later.run?.seedInputId).toBe(later.message.id);
+      await expect(read()).resolves.toMatchObject({ status: "running", inputQueuePaused: false });
+      // Resume then has nothing to release, and answers with the state as it is.
       const resumed = await store.resumeThreadInputQueue({
         idempotencyKey: "status-events-resume",
         requestedBy: fixture.userId,
@@ -626,7 +628,7 @@ describeStore("PostgreSQL store", (it) => {
         "running",
       );
     });
-    it("ends a stopped unbound Run for good, so resuming runs only later work", async ({
+    it("ends a stopped unbound Run for good, so the next message runs only later work", async ({
       storeFixture,
     }) => {
       const { createRunFixture, enqueueHumanTrigger, store, database } = storeFixture;
@@ -666,7 +668,7 @@ describeStore("PostgreSQL store", (it) => {
       expect(
         await store.retryCommand(turn.command.id, new Error("Not dispatched")),
       ).toBeUndefined();
-      // Sent while paused, the next message waits without a Run until resume.
+      // Sent after the Stop, the person's message starts the next Run itself: no Resume.
       const later = await store.enqueueThreadInput({
         content: [
           {
@@ -682,16 +684,11 @@ describeStore("PostgreSQL store", (it) => {
         },
         threadId: fixture.thread.id,
       });
-      expect(later.disposition).toBe("pending");
-      expect((await store.getThreadForOwner(fixture.thread.id, fixture.userId))?.status).toBe(
-        "idle",
-      );
-      const resumed = await store.resumeThreadInputQueue({
-        idempotencyKey: "status-resume",
-        requestedBy: fixture.userId,
-        threadId: fixture.thread.id,
+      expect(later.disposition).toBe("run-queued");
+      expect(await store.getThreadForOwner(fixture.thread.id, fixture.userId)).toMatchObject({
+        status: "running",
+        inputQueuePaused: false,
       });
-      expect(resumed.thread.status).toBe("running");
       expect(
         await database
           .selectFrom("runs")

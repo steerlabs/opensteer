@@ -245,7 +245,7 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Pause a task's queue and stop its current Run and outstanding delegated work. Voice stops only its current Run. Omit taskId for this task. Use opensteer_task_resume to release the queue.",
+    "Stop a task's current Run and delegated work and hold its queue until the person writes. Voice stops only its current Run. Omit taskId for this task. opensteer_task_resume releases it.",
   input: z.strictObject({ taskId: ThreadIdSchema.optional() }),
   output: ThreadInterruptOutputSchema,
   access: "write",
@@ -394,7 +394,7 @@ export const opensteer_task_resume = defineAgentTool({
   name: "opensteer_task_resume",
   title: "Resume a task",
   description:
-    "Release a task's paused queue (omit taskId for this task). A person's pause stays unless they ask to resume.",
+    "Release a task's held queue (omit taskId for this task). A person's Stop holds until they write or ask.",
   input: z.strictObject({ taskId: ThreadIdSchema.optional() }),
   targetFields: ["taskId"],
   output: ThreadQueueOutputSchema,

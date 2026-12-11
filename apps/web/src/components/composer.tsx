@@ -158,6 +158,11 @@ interface ComposerProps {
     | { readonly replyCleared: boolean }
   >;
   onStop?: (() => Promise<void>) | undefined;
+  /**
+   * Sends on what a Stop held. Offered in Send's place, and by Enter, while
+   * nothing runs and nothing is written: writing a message releases it too.
+   */
+  onResume?: (() => Promise<void>) | undefined;
   placeholder: string;
   /**
    * Whom the message goes to, for the field to name — "Ask Opensteer…",
@@ -221,6 +226,7 @@ export function Composer({
   onReloadDraft,
   summarizeFirst = false,
   onStop,
+  onResume,
   placeholder,
   recipient = null,
   restore = null,
@@ -272,6 +278,7 @@ export function Composer({
   const [submitting, setSubmitting] = useState(false);
   const [requestingStop, setRequestingStop] = useState(false);
   const stopping = requestingStop || runStopping;
+  const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(saved?.refusal ?? null);
   const [staleDraft, setStaleDraft] = useState(false);
   const [draftUnsaved, setDraftUnsaved] = useState(false);
@@ -675,6 +682,26 @@ export function Composer({
     }
   }, [onStop, stopping, disabled, readOnly]);
 
+  const resumable =
+    onResume !== undefined &&
+    !disabled &&
+    !readOnly &&
+    sendBlocked === null &&
+    !running &&
+    !settingsRequired &&
+    !hasContent &&
+    quote === null &&
+    !submitting;
+  const resume = useCallback(async () => {
+    if (!onResume || resuming || disabled || readOnly) return;
+    setResuming(true);
+    try {
+      await onResume();
+    } finally {
+      if (mounted.current) setResuming(false);
+    }
+  }, [onResume, resuming, disabled, readOnly]);
+
   const allPlaces = context?.places ?? noPlaces;
   const picker = useReferencePicker({
     editor: editorRef,
@@ -709,7 +736,9 @@ export function Composer({
     )
       return true;
     if (event.key === "Enter" && !event.shiftKey) {
-      void finishAndSend();
+      if (resumable && !dictating && editorRef.current?.readSnapshot().text.trim() === "")
+        void resume();
+      else void finishAndSend();
       return true;
     }
     if (event.key === "Escape" && dictating) {
@@ -809,7 +838,8 @@ export function Composer({
   // either control.
   // Until an AI is chosen, choosing one is the composer's primary action; the
   // draft can still be written meanwhile.
-  const showSend = !settingsRequired && (!showStop || hasContent);
+  const showResume = resumable && !showStop;
+  const showSend = !settingsRequired && !showResume && (!showStop || hasContent);
   const blockedBy =
     sendBlocked ??
     (staged.items.some((item) => item.status === "failed")
@@ -960,6 +990,18 @@ export function Composer({
           onStop={() => void stop()}
           returnFocusTo={fieldRef}
         />
+      ) : null}
+      {showResume ? (
+        <button
+          aria-label="Resume"
+          className="composer__send composer__resume"
+          disabled={resuming || disabled || readOnly}
+          onClick={() => void resume()}
+          title="Resume: send what waited when you stopped"
+          type="button"
+        >
+          <Icon name="play" />
+        </button>
       ) : null}
       {showSend ? (
         <button

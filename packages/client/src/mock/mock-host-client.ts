@@ -3330,6 +3330,7 @@ async function executeMockCommand(
         ...(command.freshContext !== undefined ? { freshContext: command.freshContext } : {}),
         threadId: command.threadId,
         ...(command.quotedMessageId ? { quotedMessageId: command.quotedMessageId } : {}),
+        ...(command.idempotencyKey ? { clientSendKey: command.idempotencyKey } : {}),
       });
       for (const page of pages) client.includeBrowserPage(page, command.threadId);
       return rpcSuccess(
@@ -9804,8 +9805,8 @@ class MockHostState {
 
   /**
    * Finalization on the Host admits the oldest queued input of an idle,
-   * unpaused Thread as its next Run; stop leaves the queue paused so nothing
-   * starts until the person resumes it.
+   * unpaused Thread as its next Run; stop holds the queue so nothing starts
+   * until the person writes again or resumes it.
    */
   private admitNextInput(threadId: string): void {
     const thread = this.snapshot.threads.find((candidate) => candidate.id === threadId);
@@ -13699,7 +13700,12 @@ class MockHostState {
    * from the moment it is sent; the queue view is what hides it meanwhile.
    */
   async sendMessage(
-    input: SendMessageInput & { quotedMessageId?: string; freshContext?: boolean },
+    input: SendMessageInput & {
+      quotedMessageId?: string;
+      freshContext?: boolean;
+      /** The sender's key, which the Host shows the sender on their message so its local copy meets it. */
+      clientSendKey?: string;
+    },
   ): Promise<{ readonly input: ThreadInput; readonly message: Message; readonly run: Run | null }> {
     const body = input.body.trim();
     if (!body && !input.content?.some((part) => part.type !== "text"))
@@ -13788,6 +13794,7 @@ class MockHostState {
       messageKind: "input",
       policy: "queue",
       ...(quote ? { quote } : {}),
+      ...(input.clientSendKey ? { clientSendKey: input.clientSendKey } : {}),
       runId: null,
     };
     const message: Message = MessageSchema.parse({
@@ -13851,15 +13858,24 @@ class MockHostState {
       );
       return { input: joined.input, message: joined.message, run: joinedRun };
     }
+    // As the Host does, a person writing again is the go-ahead for what a Stop held:
+    // the held messages go first, then this one.
+    const released = thread.inputQueuePaused;
     const busy =
-      thread.inputQueuePaused || this.snapshot.runQueue.some((run) => run.threadId === thread.id);
+      this.snapshot.runQueue.some((run) => run.threadId === thread.id) ||
+      (released && (this.threadInputQueues.get(thread.id)?.length ?? 0) > 0);
     if (busy) {
       this.threadInputQueues.set(thread.id, [
         ...(this.threadInputQueues.get(thread.id) ?? []),
         pending,
       ]);
     }
-    const updated: ThreadSummary = { ...thread, askedAt: timestamp, updatedAt: timestamp };
+    const updated: ThreadSummary = {
+      ...thread,
+      askedAt: timestamp,
+      inputQueuePaused: false,
+      updatedAt: timestamp,
+    };
     this.update(
       this.withInputQueue(
         {
@@ -13873,7 +13889,10 @@ class MockHostState {
         thread.id,
       ),
     );
-    if (busy) return { input: threadInput, message, run: null };
+    if (busy) {
+      if (released) this.admitNextInput(thread.id);
+      return { input: threadInput, message, run: null };
+    }
 
     const started = this.startRunFromInput(updated, pending);
     await started.execution;
@@ -14526,9 +14545,9 @@ class MockHostState {
             ? { ...entry, delivery: stopped }
             : entry,
     );
-    // An explicit stop of work pauses the queue on the Host, so queued work
+    // An explicit stop of work holds the queue on the Host, so queued work
     // does not start behind the person's back; nothing is admitted until they
-    // resume.
+    // write again or resume.
     this.update(
       this.withInputQueue(
         {

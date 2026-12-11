@@ -362,8 +362,6 @@ function Fixture() {
                     inputs={waitingInputs(mockInputQueue(queue, "0", () => false))}
                     onError={noOp}
                     paused={queue.paused}
-                    resumable
-                    threadId={queue.threadId}
                     viewerUserId={author.userId}
                   />
                 ) : null

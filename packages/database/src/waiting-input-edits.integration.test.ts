@@ -153,14 +153,27 @@ describeStore("waiting input edits", (it) => {
   it("blocks the queue at a held head and resumes it on execution-clock expiry", async ({
     storeFixture: f,
   }) => {
+    // Two messages wait behind a Run, the head held open for editing; then the Run is
+    // stopped and the queue resumed, with only the lease left between them and a Run.
     const task = await f.createRunFixture("Lease barrier");
     const clock = new ManualClock(Date.now());
     const store = new OpensteerStore(f.database, { executionClock: clock });
-    await f.database
-      .updateTable("threads")
-      .set({ inputQueuePaused: true })
-      .where("id", "=", task.threadId)
-      .execute();
+    const turn = await f.enqueueHumanTrigger(
+      {
+        content: [{ type: "text", text: "First" }],
+        idempotencyKey: "lease-barrier-first",
+        requestedBy: task.userId,
+        threadId: task.threadId,
+      },
+      store,
+    );
+    const liveRuns = () =>
+      f.database
+        .selectFrom("runs")
+        .select("seedInputId")
+        .where("threadId", "=", task.threadId)
+        .where("status", "not in", ["interrupted", "completed", "failed"])
+        .execute();
     const send = (key: string) =>
       store.enqueueThreadInput({
         threadId: task.threadId,
@@ -180,26 +193,21 @@ describeStore("waiting input edits", (it) => {
       deviceLabel: "Phone",
     };
     await store.takeThreadInputLease({ ...identity, leaseId: "head-lease", takeOver: false });
+    await store.enqueueRunnerControl({
+      idempotencyKey: "stop-lease-barrier",
+      requestedBy: task.userId,
+      runId: turn.run.id,
+      threadId: task.threadId,
+      type: "run.interrupt",
+    });
     await store.resumeThreadInputQueue({
       threadId: task.threadId,
       requestedBy: task.userId,
       idempotencyKey: "resume-held",
     });
-    expect(
-      await f.database
-        .selectFrom("runs")
-        .select("id")
-        .where("threadId", "=", task.threadId)
-        .execute(),
-    ).toEqual([]);
+    expect(await liveRuns()).toEqual([]);
     await store.recoverThreadWorkQueues();
-    expect(
-      await f.database
-        .selectFrom("runs")
-        .select("id")
-        .where("threadId", "=", task.threadId)
-        .execute(),
-    ).toEqual([]);
+    expect(await liveRuns()).toEqual([]);
     await expect(
       store.takeThreadInputLease({
         ...identity,
@@ -217,13 +225,7 @@ describeStore("waiting input edits", (it) => {
         .where("messageId", "=", head.message.id)
         .executeTakeFirstOrThrow(),
     ).toEqual({ editLeaseId: null });
-    expect(
-      await f.database
-        .selectFrom("runs")
-        .select("seedInputId")
-        .where("threadId", "=", task.threadId)
-        .execute(),
-    ).toEqual([{ seedInputId: head.message.id }]);
+    expect(await liveRuns()).toEqual([{ seedInputId: head.message.id }]);
     expect(
       (
         await store.getThreadInputQueue({ threadId: task.threadId, requestedBy: task.userId })

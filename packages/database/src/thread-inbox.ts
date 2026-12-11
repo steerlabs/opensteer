@@ -2854,6 +2854,23 @@ export async function enqueueThreadInputInTransaction(
     };
     await publishThreadSummary(transaction, thread.id);
   }
+  // Stop holds what was waiting so nothing starts behind the person's back; the person
+  // writing again is the go-ahead. What was held goes first, then this message, as if
+  // they had pressed Resume and sent it.
+  if (
+    thread.inputQueuePaused &&
+    request.source.kind === "human" &&
+    policy !== "report" &&
+    executionValid
+  ) {
+    await transaction
+      .updateTable("threads")
+      .set({ inputQueuePaused: false, inputQueuePausedBy: null })
+      .where("id", "=", thread.id)
+      .execute();
+    thread = { ...thread, inputQueuePaused: false, inputQueuePausedBy: null };
+    await publishRunQueue(transaction, thread.id);
+  }
   if (facts.memoryPass) {
     if (policy !== "queue" || !request.memoryPass)
       throw new OpensteerError({

@@ -45,9 +45,13 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
   readonly local: readonly MessageEntry[];
   readonly transcript: readonly TranscriptEntry[];
   readonly onOpenThread: React.ComponentProps<typeof Message>["onOpenThread"];
+  /** A Stop (or a retired engine) holds what waits, until the person goes on. */
   readonly paused: boolean;
-  /** The Host runs this task's queue again on Resume: not while it is archived. */
-  readonly resumable: boolean;
+  /**
+   * The reader can go on from here: writing again or the composer's Resume
+   * sends what is held, and the list says so. Its rows say Held either way.
+   */
+  readonly resumable?: boolean;
   readonly threadId: string;
   readonly viewerUserId: string | null;
 }): ReactNode {
@@ -67,7 +71,7 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
   localKeys.current = new Set(
     rows.flatMap((row) => (row.input === null || localKeys.current.has(row.key) ? [row.key] : [])),
   );
-  if (!props.paused && rows.length === 0 && !orphan) return null;
+  if (rows.length === 0 && !orphan) return null;
 
   const act = async (id: string, run: () => Promise<void>, fallback: string): Promise<void> => {
     if (busy.current || !props.canRespond) return;
@@ -136,37 +140,12 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
     ) : null;
   return (
     <View accessibilityLabel="Queued messages" style={styles.section}>
-      {props.paused ? (
-        <View style={styles.controls}>
+      {props.paused && props.resumable && rows.length > 0 ? (
+        <View accessibilityRole="text" style={styles.controls}>
           <View style={styles.pausedDot} />
-          {busyId === "resume" ? (
-            <ActivityIndicator size="small" color={color.muted} />
-          ) : (
-            <AppText role="caption" tone="muted">
-              Paused
-            </AppText>
-          )}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{
-              disabled: blocked || !props.resumable,
-              busy: busyId === "resume",
-            }}
-            disabled={blocked || !props.resumable}
-            hitSlop={8}
-            style={styles.action}
-            onPress={() =>
-              void act(
-                "resume",
-                () => hostClient.resumeThreadInputQueue(threadId),
-                "The queue could not be resumed.",
-              )
-            }
-          >
-            <AppText role="secondaryMedium" tone="ember">
-              Resume
-            </AppText>
-          </Pressable>
+          <AppText role="caption" tone="muted">
+            Held. Send a message or tap Resume to go on.
+          </AppText>
         </View>
       ) : null}
       {shown.map(({ input: item, entry, key }) => {
@@ -197,7 +176,12 @@ export const WaitingInputs = memo(function WaitingInputs(props: {
                     {busyId === item.messageId ? (
                       <ActivityIndicator size="small" color={color.muted} />
                     ) : (
-                      <WaitingStatus count={items.length} index={index} item={item} />
+                      <WaitingStatus
+                        count={items.length}
+                        held={props.paused}
+                        index={index}
+                        item={item}
+                      />
                     )}
                     {item.edit === null ? null : <EditedMark messageId={item.messageId} />}
                     {item.lease.kind === "other" ? (
@@ -312,6 +296,8 @@ const ignoreAction = () => {};
 /** Where the item stands: next, queued, or held on another device. */
 function WaitingStatus(props: {
   readonly count: number;
+  /** Waiting behind a Stop rather than its turn. */
+  readonly held: boolean;
   readonly index: number;
   readonly item: WaitingInput;
 }): ReactNode {
@@ -326,13 +312,13 @@ function WaitingStatus(props: {
     // The message and its files stay reachable on their own; this says which
     // waiting message they were.
     <AppText
-      accessibilityLabel={`Queued message ${props.index + 1} of ${props.count}${
-        item.next ? ", up next" : ""
-      }`}
+      accessibilityLabel={`${props.held ? "Held" : "Queued"} message ${props.index + 1} of ${
+        props.count
+      }${item.next ? ", up next" : ""}`}
       role="caption"
       tone="muted"
     >
-      {item.next ? "Up next" : "Queued"}
+      {props.held ? "Held" : item.next ? "Up next" : "Queued"}
     </AppText>
   );
 }

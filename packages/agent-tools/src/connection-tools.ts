@@ -27,7 +27,7 @@ const descriptions = {
   opensteer_task_send:
     "Send to a task run by the person's agent: report leaves context, queue requests a turn and waits if paused, steer speaks to its current turn. freshContext applies only to queue. Accepted does not mean read.",
   opensteer_task_interrupt:
-    "Stop the current turn of a task run by the person's agent and pause its queue. Only the person can resume it.",
+    "Stop the current turn of a task run by the person's agent and hold its queue. Only the person can resume it.",
   opensteer_task_wait:
     "Wait for a task run by the person's agent to settle or ask a question; a child taskId from discover gets its delegated result. A timeout leaves work running. If hasMore, wait again after the last message.",
   ask_person:
