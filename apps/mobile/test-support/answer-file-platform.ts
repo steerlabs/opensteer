@@ -29,3 +29,4 @@ export const composerMenu = {
     return props.children ?? null;
   },
 };
+export const removeAnswerDraftFiles = vi.fn();

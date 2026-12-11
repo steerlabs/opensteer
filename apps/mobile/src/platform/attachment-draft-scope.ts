@@ -23,4 +23,16 @@ export type FirstMessageAttachmentDraftScope =
       readonly userId: string;
     };
 
-export type LocalAttachmentDraftScope = AttachmentDraftScope | FirstMessageAttachmentDraftScope;
+/**
+ * Local files attached to the answer of one agent's question. They are kept apart
+ * from the task's message draft, and only while this app holds the answer open.
+ */
+export interface AnswerAttachmentDraftScope {
+  readonly kind: "answer";
+  readonly deploymentId: string;
+  readonly requestId: string;
+  readonly userId: string;
+}
+
+export type LocalAttachmentDraftScope =
+  AttachmentDraftScope | FirstMessageAttachmentDraftScope | AnswerAttachmentDraftScope;

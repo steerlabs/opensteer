@@ -7,8 +7,9 @@ import {
   type RequestView,
 } from "@opensteer/client/host";
 import type { ArtifactContentPart, RequestFormField } from "@opensteer/core";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useShell } from "./app-shell.js";
+import { useQuestionSession, useQuestionSessionKey } from "./question-session.js";
 import {
   useStagedAttachments,
   type StagedAttachment,
@@ -33,6 +34,8 @@ export interface AnswerFiles {
   release(): void;
   /** The question was set aside: its uploads stop and the Host forgets them. */
   discard(): void;
+  /** Uploads again any file unsent past its reservation; true while the answer must wait. */
+  refresh(): boolean;
 }
 
 const noItems: readonly StagedAttachment[] = [];
@@ -41,8 +44,13 @@ function formFields(request: RequestView): readonly RequestFormField[] {
   return request.presentation.kind === "form" ? request.presentation.fields : [];
 }
 
+/**
+ * The files attached to a question's answers in this window. Once the question
+ * is no longer open, whoever closed it, they are set aside.
+ */
 export function useAnswerFiles(request: RequestView): AnswerFiles {
   const { hostClient, snapshot } = useShell();
+  const session = useQuestionSession(useQuestionSessionKey(request));
   const fields = formFields(request);
   const takesFiles = fields.some(questionTakesFiles);
   const deploymentId = snapshot.deploymentId;
@@ -57,6 +65,12 @@ export function useAnswerFiles(request: RequestView): AnswerFiles {
         }
       : null,
   );
+  // An answer on its way keeps its files until the Host has taken it.
+  const open = request.status === "pending" || session.sending;
+  useEffect(() => {
+    if (!open) for (const item of staged.items) staged.remove(item.localId);
+    else staged.renew();
+  }, [open, staged]);
   return useMemo(() => {
     const { items } = staged;
     const bySlot = new Map<string, StagedAttachment[]>();
@@ -82,6 +96,7 @@ export function useAnswerFiles(request: RequestView): AnswerFiles {
         for (const item of items) staged.remove(item.localId);
       },
       of: (fieldId) => bySlot.get(fieldId) ?? noItems,
+      refresh: staged.renew,
       release: () => staged.release(items.map((item) => item.localId)),
       settled: items.every((item) => item.status === "ready"),
       staged,

@@ -64,11 +64,18 @@ export interface StagedAttachments {
   /** Hands a message's attachments back, checked against the Host before they can be sent again. */
   restore(parts: readonly ArtifactContentPart[]): void;
   retry(localId: string): void;
+  /**
+   * Uploads again any finished file the Host would no longer take, unsent past
+   * its reservation; true while one is going up again, so what carries it waits.
+   */
+  renew(): boolean;
 }
 
 /** What a staged file needs that the page never draws. */
 interface StagedRecord {
   attachmentId: string | null;
+  /** When the Host stops holding the finished upload for a send; null until it has it. */
+  expiresAt: number | null;
   controller: AbortController | null;
   /** The ready revision a dropped connection failed it under; it goes again once that changes. */
   interruptedAt: number | null;
@@ -93,6 +100,8 @@ interface State {
 const noItems: readonly StagedAttachment[] = [];
 const noState: State = { items: noItems, notice: null };
 const fallbackMediaType = "application/octet-stream";
+/** A finished upload this close to its expiry goes up again before it is sent. */
+const expiryMarginMs = 10 * 60_000;
 const addAgain = "This file has to be added again.";
 
 /**
@@ -140,6 +149,7 @@ class StagedFiles {
     this.#records.set(localId, {
       attachmentId: part?.artifactId ?? null,
       controller: null,
+      expiresAt: null,
       interruptedAt: null,
       mediaType: file.mediaType,
       name: file.name,
@@ -368,6 +378,7 @@ class StagedFiles {
         (attachment) => {
           if (controller.signal.aborted) return;
           record.controller = null;
+          record.expiresAt = Date.parse(attachment.expiresAt);
           record.part = artifactPart(attachment);
           this.#patch(localId, { part: record.part, status: "ready" });
         },
@@ -408,6 +419,7 @@ class StagedFiles {
           return;
         }
         record.controller = null;
+        record.expiresAt = Date.parse(attachment.expiresAt);
         record.previewUrl = previewUrl;
         record.part = artifactPart(attachment);
         this.#patch(localId, { part: record.part, previewUrl, status: "ready" });
@@ -458,6 +470,7 @@ class StagedFiles {
         const record: StagedRecord = {
           attachmentId: null,
           controller: null,
+          expiresAt: null,
           interruptedAt: null,
           mediaType: mediaType.success ? mediaType.data : fallbackMediaType,
           name: name.data,
@@ -549,6 +562,35 @@ class StagedFiles {
 
   readonly dismissNotice = (): void => this.#set({ ...this.#state, notice: null });
 
+  readonly renew = (): boolean => {
+    const stale = Date.now() + expiryMarginMs;
+    let renewing = false;
+    for (const item of this.#state.items) {
+      const record = this.#records.get(item.localId);
+      if (!record) continue;
+      if (item.status !== "ready" && item.status !== "failed") renewing = true;
+      if (item.status !== "ready" || record.expiresAt === null || record.expiresAt > stale)
+        continue;
+      renewing = true;
+      record.expiresAt = null;
+      record.part = null;
+      if (!record.source) {
+        this.#patch(item.localId, {
+          error: addAgain,
+          part: null,
+          retryable: false,
+          status: "failed",
+        });
+        continue;
+      }
+      // The old reservation is the Host's to expire; a new one takes the same bytes.
+      record.attachmentId = null;
+      record.reservationKey = mutationIdempotencyKey("attachment");
+      this.#upload(item.localId);
+    }
+    return renewing;
+  };
+
   /** Another try: up again with its bytes, or back to the Host for a saved file with none here. */
   readonly retry = (localId: string): void => {
     if (this.#records.get(localId)?.source) this.#upload(localId);
@@ -600,6 +642,7 @@ const ignoredFiles: StagedAttachments = {
   release: () => undefined,
   releaseSent: () => undefined,
   remove: () => undefined,
+  renew: () => false,
   restore: () => undefined,
   retry: () => undefined,
 };
@@ -627,6 +670,7 @@ export function useStagedAttachments(target: AttachmentTarget | null): StagedAtt
             release: session.release,
             releaseSent: session.releaseSent,
             remove: session.remove,
+            renew: session.renew,
             restore: session.restore,
             retry: session.retry,
           }

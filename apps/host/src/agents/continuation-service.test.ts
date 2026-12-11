@@ -526,6 +526,24 @@ describe("continuationMessage", () => {
     service.service.notify();
     await service.service.close();
     expect(service.enqueueThreadInput.mock.calls[0]![0].content.slice(1)).toEqual([passport]);
+    // Two answers' files may not fit one message together: each goes in its own,
+    // and the answer without files goes with the first.
+    const visa = { ...passport, artifactId: createId("attachment"), name: "visa.jpg" };
+    const second = RequestSchema.parse({
+      ...withFiles,
+      createdAt: "2026-08-22T12:05:00.000Z",
+      id: createId("request"),
+      response: { kind: "form", answers: {}, attachments: { question_2: [visa] } },
+    });
+    const split = makeService([answered, withFiles, second]);
+    split.service.notify();
+    await split.service.close();
+    const sent = split.enqueueThreadInput.mock.calls.map(([input]) => input);
+    expect(sent.map((input) => input.content.slice(1))).toEqual([[passport], [visa]]);
+    expect(sent[0].content[0].text).toContain('Answer: "Wait until Friday"');
+    expect(sent[1].content[0].text).toContain("visa.jpg (image/jpeg)");
+    expect(sent[0].idempotencyKey).not.toBe(sent[1].idempotencyKey);
+    expect(split.recordContinuationAttempt).toHaveBeenCalledTimes(3);
     const dismissed = RequestSchema.parse({
       ...question,
       ...settled,

@@ -5,7 +5,7 @@ import {
   attachmentMessageMaxCount,
   type ArtifactContentPart,
 } from "@opensteer/core";
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PastedImages } from "../../modules/composer-editor/index.js";
 import {
   discardPastedImage,
@@ -13,8 +13,9 @@ import {
   openChatDraftFile,
   pickChatFile,
   pickChatPhoto,
+  removeAnswerDraftFiles,
   removeChatDraftFile,
-  type LocalAttachmentDraftScope,
+  type AnswerAttachmentDraftScope,
   type PickedAttachmentSource,
 } from "../platform/attachment-draft-files.js";
 import { failureWords } from "../ui/client-feedback.js";
@@ -53,13 +54,23 @@ export interface AnswerFiles {
   release(): void;
   /** The question was set aside: its uploads stop and the Host forgets them. */
   discard(): void;
+  /**
+   * Uploads again any finished file the Host would no longer take, unsent past its
+   * reservation; true while one of them is going up again, so the answer waits.
+   */
+  refresh(): boolean;
 }
 
 interface FileRecord {
   attachmentId: string | null;
   controller: AbortController | null;
-  readonly reservationKey: string;
+  reservationKey: string;
+  /** When the Host stops holding the finished upload for an answer; null until it has it. */
+  expiresAt: number | null;
 }
+
+/** A finished upload this close to its expiry goes up again before the answer is sent. */
+const expiryMarginMs = 10 * 60_000;
 
 interface TrayState {
   readonly items: readonly AnswerFile[];
@@ -76,12 +87,12 @@ const noState: TrayState = { items: [], notice: null };
  */
 class AnswerFileTray {
   readonly #client: HostClient;
-  readonly #scope: LocalAttachmentDraftScope & { readonly deploymentId: string };
+  readonly #scope: AnswerAttachmentDraftScope;
   readonly #records = new Map<string, FileRecord>();
   readonly #listeners = new Set<() => void>();
   #state: TrayState = noState;
 
-  constructor(client: HostClient, scope: LocalAttachmentDraftScope) {
+  constructor(client: HostClient, scope: AnswerAttachmentDraftScope) {
     this.#client = client;
     this.#scope = scope;
   }
@@ -92,6 +103,10 @@ class AnswerFileTray {
 
   get busy(): boolean {
     return this.#state.items.length > 0;
+  }
+
+  get requestId(): string {
+    return this.#scope.requestId;
   }
 
   readonly snapshot = (): TrayState => this.#state;
@@ -134,6 +149,7 @@ class AnswerFileTray {
     this.#records.set(key, {
       attachmentId: null,
       controller: null,
+      expiresAt: null,
       reservationKey: mutationIdempotencyKey("attachment:answer"),
     });
     this.#set({
@@ -228,6 +244,7 @@ class AnswerFileTray {
         });
         if (controller.signal.aborted) return;
         record.attachmentId = attachment.id;
+        record.expiresAt = Date.parse(attachment.expiresAt);
         this.#patch(key, {
           part: {
             artifactId: attachment.id,
@@ -258,6 +275,26 @@ class AnswerFileTray {
 
   readonly retry = (key: string): void => {
     this.#upload(key);
+  };
+
+  readonly refresh = (): boolean => {
+    const stale = Date.now() + expiryMarginMs;
+    let refreshing = false;
+    for (const item of this.#state.items) {
+      const record = this.#records.get(item.key);
+      if (!record) continue;
+      if (item.status === "uploading") refreshing = true;
+      if (item.status !== "ready" || record.expiresAt === null || record.expiresAt > stale)
+        continue;
+      // The old reservation is the Host's to expire; this phone still has the bytes.
+      record.attachmentId = null;
+      record.expiresAt = null;
+      record.reservationKey = mutationIdempotencyKey("attachment:answer");
+      this.#patch(item.key, { part: null });
+      this.#upload(item.key);
+      refreshing = true;
+    }
+    return refreshing;
   };
 
   readonly remove = (key: string): void => {
@@ -300,15 +337,27 @@ class AnswerFileTray {
 /** Oldest idle tray out first, as Request sessions are kept. */
 const trayLimit = 32;
 const trays = new Map<string, AnswerFileTray>();
+/** People whose answer copies left from an earlier launch were cleared in this one. */
+const swept = new Set<string>();
 
 function answerFileTray(
   key: string,
   client: HostClient,
-  scope: LocalAttachmentDraftScope,
+  scope: AnswerAttachmentDraftScope,
 ): AnswerFileTray {
   const existing = trays.get(key);
   if (existing !== undefined && existing.client === client) return existing;
   existing?.discard();
+  const person = JSON.stringify([scope.deploymentId, scope.userId]);
+  if (!swept.has(person)) {
+    swept.add(person);
+    // No tray outlives the app, so copies no tray holds belong to answers already closed.
+    try {
+      removeAnswerDraftFiles(scope, new Set([...trays.values()].map((tray) => tray.requestId)));
+    } catch {
+      // Tried again next launch.
+    }
+  }
   const created = new AnswerFileTray(client, scope);
   trays.set(key, created);
   if (trays.size > trayLimit) {
@@ -330,6 +379,7 @@ const noTray: AnswerFiles = {
   parts: new Map(),
   paste: async () => undefined,
   pick: async () => undefined,
+  refresh: () => false,
   release: () => undefined,
   remove: () => undefined,
   retry: () => undefined,
@@ -340,21 +390,24 @@ const noSnapshot = () => noState;
 
 /**
  * The files attached to a Request's answers on this phone, shared by every
- * surface answering it. Null until the client knows who and where it is.
+ * surface answering it. Once the question is no longer open, whoever closed it,
+ * they are set aside. Empty until the client knows who and where it is.
  */
 export function useAnswerFiles(input: {
   readonly hostClient: HostClient;
   readonly requestId: string;
-  readonly threadId: string;
+  /** The question is still waiting on an answer. */
+  readonly open: boolean;
 }): AnswerFiles {
-  const { hostClient, requestId, threadId } = input;
+  const { hostClient, open, requestId } = input;
   const { deploymentId, user } = hostClient.getSnapshot();
   const userId = user?.id ?? null;
   const tray =
     deploymentId !== null && userId !== null
       ? answerFileTray(JSON.stringify([deploymentId, userId, requestId]), hostClient, {
           deploymentId,
-          threadId,
+          kind: "answer",
+          requestId,
           userId,
         })
       : null;
@@ -362,6 +415,12 @@ export function useAnswerFiles(input: {
     tray?.subscribe ?? noSubscription,
     tray?.snapshot ?? noSnapshot,
   );
+  useEffect(() => {
+    if (tray === null) return;
+    // Answered on another device, dismissed or withdrawn: nothing will send these.
+    if (!open) tray.discard();
+    else tray.refresh();
+  }, [tray, open]);
   return useMemo(() => {
     if (tray === null) return noTray;
     const parts = new Map<string, ArtifactContentPart[]>();
@@ -377,6 +436,7 @@ export function useAnswerFiles(input: {
       parts,
       paste: tray.paste,
       pick: tray.pick,
+      refresh: tray.refresh,
       release: tray.release,
       remove: tray.remove,
       retry: tray.retry,

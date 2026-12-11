@@ -161,13 +161,15 @@ export function advanceQuestion(
   sessionKey: string | null,
   drafts: QuestionDrafts,
   index: number,
-  files: Pick<AnswerFiles, "attach" | "release" | "settled">,
+  files: Pick<AnswerFiles, "attach" | "refresh" | "release" | "settled">,
 ): void {
   if (request.presentation.kind !== "form") return;
   const step = answerStep(request, drafts, index, files);
   if (step.kind === "next") updateQuestionSession(sessionKey, { drafts, index: step.index });
   else if (step.kind === "send") {
     updateQuestionSession(sessionKey, { drafts });
+    // A file left unsent past its reservation goes up again first; the answer waits for it.
+    if (files.refresh()) return;
     // The Host holds the files now: they are forgotten here, and nothing is discarded.
     void respond(hostClient, request, sessionKey, step.response, files.release);
   } else updateQuestionSession(sessionKey, { drafts });

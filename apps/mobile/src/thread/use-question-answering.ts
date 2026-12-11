@@ -69,7 +69,8 @@ export function useQuestionAnswering(input: {
   const files = useAnswerFiles({
     hostClient: input.hostClient,
     requestId: request.id,
-    threadId: request.originatingThreadId,
+    // An answer on its way keeps its files until the Host has taken it.
+    open: request.status === "pending" || session.responding,
   });
   // Words and choices live in the session; files in the tray. An answer is both.
   const questions = useMemo(() => {
@@ -107,6 +108,8 @@ export function useQuestionAnswering(input: {
   const follow = (next: QuestionStep, busyId: string): void => {
     if (next.kind === "next") updateRequestSession(session, { questionIndex: next.index });
     else if (next.kind === "send") {
+      // A file left unsent past its reservation goes up again first; the answer waits for it.
+      if (files.refresh()) return;
       // The Host holds the files now: this phone's copies go, and nothing is discarded.
       void responder.submit(next.response, busyId, files.release);
     }
