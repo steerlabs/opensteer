@@ -2,12 +2,13 @@ import { commandRequestView, threadMark, assignmentTitle } from "@opensteer/clie
 import { useHostSelector } from "@opensteer/client/react";
 import {
   isQuestionRequest,
+  requestScope,
   waitingRequestPresentationSource,
   waitingRequestSource,
   type HostClient,
   type SurfaceModel,
 } from "@opensteer/client/host";
-import type { AuthenticatedUser, WaitingRequest } from "@opensteer/core";
+import { requestOrigin, type AuthenticatedUser, type WaitingRequest } from "@opensteer/core";
 import { useMemo, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated from "react-native-reanimated";
@@ -103,10 +104,10 @@ export function QuestionCard(props: {
   readonly title?: string | undefined;
   readonly userId: string;
 }): ReactNode {
-  const threadId = props.surface.request.originatingThreadId;
+  // A task's answer waits on its task's own mutations; an agent's or the Home's, on its own.
   const { gate } = useThreadMutation({
     deploymentId: props.deploymentId,
-    threadId,
+    threadId: requestScope(requestOrigin(props.surface.request)),
     userId: props.userId,
   });
   const shared = {

@@ -54,22 +54,8 @@ export async function readHome(
         task.status === "waiting" ||
         taskWorkView({ work: task.work ?? idleTaskWork }).tone === "working",
     )
-    .map((task) => {
-      const connection = task.externalWork?.connection;
-      return {
-        threadId: task.id,
-        title: task.title,
-        ...(connection
-          ? {
-              agent: {
-                clientName: connection.clientName,
-                redirect: connection.client?.redirectOrigin ?? null,
-                identityAtConsent: connection.identityAtConsent ?? null,
-              },
-            }
-          : {}),
-      };
-    });
+    // A connected agent works as itself, never as a task: every task here is the Home's own.
+    .map((task) => ({ threadId: task.id, title: task.title }));
   return {
     deploymentId: input.deploymentId,
     machine: runnerId ? (machines.machines.find((row) => isThisMac(row, runnerId)) ?? null) : null,

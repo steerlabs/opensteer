@@ -97,7 +97,7 @@ describe("Nothing saved on the Mac", () => {
   const forAgent = (request: RequestView): RequestView => ({
     ...request,
     reviewedRevision: "12",
-    originatingAgentSessionId: createId("agentSession"),
+    originatingConnectionId: createId("agentConnection"),
   });
   const buttons = (page: HTMLElement) =>
     [...page.querySelectorAll("button")].map((found) => found.textContent?.trim());
@@ -205,7 +205,7 @@ describe("Passwords approval through the Host", () => {
     const h = await mount(undefined, {
       ...mockPasswordSignInRequest(),
       reviewedRevision: "12",
-      originatingAgentSessionId: createId("agentSession"),
+      originatingConnectionId: createId("agentConnection"),
     });
     expect(h.page.textContent).not.toContain("from now on");
     expect(

@@ -1,4 +1,5 @@
 import {
+  AgentConnectionIdSchema,
   chatGrantShape,
   BrowserProfileIdSchema,
   DeviceIdSchema,
@@ -122,6 +123,13 @@ const verifiedAgentPay: MockIdentity = verifiedOrigin(
   "https://agentpay.example",
 );
 
+/** The id of the preview's nth connected agent, as `mockConnectedAgents` names it. */
+export function mockConnectionId(n: number) {
+  return AgentConnectionIdSchema.parse(
+    `mcn_00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  );
+}
+
 function agent(input: {
   readonly n: number;
   /** What the Home said about who asked; none for an older Home. */
@@ -138,7 +146,7 @@ function agent(input: {
 }): AgentConnection {
   const now = input.now.getTime();
   return {
-    id: `mcn_00000000-0000-4000-8000-${String(input.n).padStart(12, "0")}`,
+    id: mockConnectionId(input.n),
     userId: mockUserId,
     label: input.label,
     clientName: input.clientName ?? input.label,
@@ -154,6 +162,7 @@ function agent(input: {
       input.state === "stopping" || input.state === "stopped"
         ? new Date(now - 40 * 60_000).toISOString()
         : null,
+    stoppedAt: null,
     createdAt: new Date(now - 17 * day).toISOString(),
     lastUsedAt:
       input.lastUsedMinutes === undefined
@@ -287,7 +296,7 @@ function mockChats(now: Date): readonly AgentConnection[] {
       lastUsedMinutes: 25,
       now,
     }),
-    id: `mcn_00000000-0000-4000-8000-0000000000c${input.n}`,
+    id: AgentConnectionIdSchema.parse(`mcn_00000000-0000-4000-8000-0000000000c${input.n}`),
     clientName: input.provider,
     client: { fingerprint: null, redirectOrigin: null },
     expiresAt: null,

@@ -1,5 +1,6 @@
 import {
   OpensteerError,
+  type AgentConnectionId,
   type AgentGrant,
   type ThreadAccessMode,
   type UserId,
@@ -15,7 +16,7 @@ export function credentialHash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 export interface AuthenticatedConnection {
-  readonly connectionId: string;
+  readonly connectionId: AgentConnectionId;
   readonly userId: UserId;
   readonly accessMode: ThreadAccessMode;
   readonly grant: AgentGrant;
@@ -27,6 +28,11 @@ export interface AuthenticatedConnection {
   readonly clientName?: string;
   readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
   readonly verifiedProviderId?: string | null;
+  /**
+   * The person's Stop, as this same read of its row found it: it may still connect and list its
+   * tools, and every call it makes is refused until they resume it.
+   */
+  readonly stopped: boolean;
 }
 
 /** No session cache: an MCP session ID never substitutes for a live bearer check. */
@@ -76,6 +82,7 @@ export class ConnectionAuthenticator {
       grantRevision,
       consentVersion,
       expiresAt: Date.parse(connection.expiresAt),
+      stopped: connection.stoppedAt !== null,
       ...(connection.label ? { label: connection.label } : {}),
       ...(connection.clientName ? { clientName: connection.clientName } : {}),
       ...(verificationStatus ? { verificationStatus } : {}),

@@ -35,7 +35,7 @@ import { dataAppName } from "../devices/access-requests.js";
 import type { DeviceService } from "../devices/device-service.js";
 import { callerLineage, type AgentCaller } from "../mcp/agent-caller.js";
 import type { ToolCaller } from "../agents/tool-caller.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { normalizeToolError } from "@opensteer/agent-tools";
 import { agentToolFailure, internalToolFailureCode } from "../mcp/agent-tool-failure.js";
 import {
@@ -86,7 +86,7 @@ export interface HostProvidersOptions {
   readonly serverStore: PluginServerStore;
   readonly plugins: PluginStore;
   readonly authority: Pick<PluginAuthority, "caller" | "authorize"> &
-    Partial<Pick<PluginAuthority, "session">>;
+    Partial<Pick<PluginAuthority, "direct">>;
 }
 export class HostProviders {
   readonly #options: HostProvidersOptions;
@@ -101,7 +101,7 @@ export class HostProviders {
       this.#list(
         caller,
         undefined,
-        this.#options.authority.session?.(context.caller)?.operation.bindingId,
+        this.#options.authority.direct?.(context.caller)?.operation.bindingId,
       ),
       this.#serverProviders(caller),
     ]);
@@ -131,7 +131,7 @@ export class HostProviders {
         await this.#list(
           caller,
           plugin,
-          this.#options.authority.session?.(context.caller)?.operation.bindingId,
+          this.#options.authority.direct?.(context.caller)?.operation.bindingId,
         )
       ).providers[0]?.name ?? "Local tool"
     );
@@ -159,18 +159,18 @@ export class HostProviders {
     elicit: PluginElicit,
   ): Promise<HostToolResult> {
     const caller = this.#options.authority.caller(input.caller);
-    const session = this.#options.authority.session?.(input.caller);
-    if (!caller || (caller.kind === "connection" && !session))
+    const direct = this.#options.authority.direct?.(input.caller);
+    if (!caller || (caller.kind === "connection" && !direct))
       throw failure("Local tools are called only from a task or its programs.");
     if (input.plugin.startsWith("app_server_"))
       return this.#callServer(input, caller, signal, elicit);
     // Each call a program makes is its own listing: what is lent is read again, never kept from
     // the program's earlier calls (lentNow).
-    if (session?.program || caller.kind === "program") forgetLent(caller);
+    if (direct?.program || caller.kind === "program") forgetLent(caller);
     const { providers, callables } = await this.#list(
       caller,
       input.plugin,
-      session?.operation.bindingId,
+      direct?.operation.bindingId,
     );
     const [provider] = providers;
     if (!provider) throw failure("This local tool was removed or changed; search again.");
@@ -210,20 +210,14 @@ export class HostProviders {
     };
     const toolCaller: ToolCaller = {
       run: caller.kind === "run" ? caller.claims : null,
-      threadId:
-        caller.kind === "run"
-          ? caller.thread.id
-          : caller.kind === "program"
-            ? caller.anchor.id
-            : session!.operation.taskId,
-      agentBindingId: session?.operation.bindingId ?? caller.key,
+      agentBindingId: direct?.operation.bindingId ?? caller.key,
       elicit,
       authorize: async () => {
         signal.throwIfAborted();
         const liveCaller = this.#options.authority.caller(input.caller);
         if (!liveCaller)
           throw failure("Local tool caller is no longer active; the call was not sent.");
-        const live = await this.#list(liveCaller, input.plugin, session?.operation.bindingId);
+        const live = await this.#list(liveCaller, input.plugin, direct?.operation.bindingId);
         const [current] = live.providers;
         if (
           !current ||
@@ -394,7 +388,7 @@ export class HostProviders {
     if (!server) throw missing();
     if (!input.input || typeof input.input !== "object" || Array.isArray(input.input))
       throw failure(`${input.tool} takes an object of arguments.`);
-    const session = this.#options.authority.session?.(input.caller);
+    const direct = this.#options.authority.direct?.(input.caller);
     const authorize: NonNullable<ToolCaller["authorizeAtHandoff"]> = async (tx) => {
       const permission = await this.#options.authority.authorize(
         {
@@ -425,7 +419,7 @@ export class HostProviders {
         authorize,
         signal,
         caller: { run: caller.kind === "run" ? caller.claims : null, elicit },
-        subject: { kind: "binding", bindingId: session?.operation.bindingId ?? caller.key },
+        subject: { kind: "binding", bindingId: direct?.operation.bindingId ?? caller.key },
         effect: tool.readOnly ? "read" : "write",
       });
       return hostToolResult(result, entry.provider.name, input.tool);

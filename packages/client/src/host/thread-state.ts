@@ -8,8 +8,6 @@ const contextFields = [
   "returnHint",
   "endedOrigin",
   "retry",
-  "agentSessionId",
-  "externalWork",
   "revision",
   "originConnectionId",
   "runQueued",

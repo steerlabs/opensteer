@@ -1,42 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentOperationIdSchema,
-  type AgentLiveWork,
+  type AgentLive,
   type AgentOperationTarget,
+  type ThreadId,
 } from "@opensteer/core";
-import { mockAgentWork, mockAgentWorkThreads } from "../mock/mock-agent-work.js";
+import { mockAgentLiveEpoch, mockAgentWork, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
-import type { ThreadSummary, WaitingRequestView } from "./client.js";
+import type { WaitingRequestView } from "./client.js";
 import {
-  connectedAgentNowRow,
   connectedAgentsNow,
   distinctAgentPlaces,
+  sameConnectedAgentsNow,
 } from "./connected-agents-now.js";
-import { plainSentence } from "./sentence-parts.js";
 
 const now = new Date("2026-11-20T12:00:00.000Z");
 const { connections } = mockConnectedAgents("seeded", now);
+// Claude asks about Travel; Grok works.
 const seed = mockAgentWork({
   now,
   userId: "usr_0192f4a1-0000-4000-8000-000000000001",
-  template: {
-    id: "thr_00000000-0000-4000-8000-000000000001",
-    title: "Task",
-    status: "idle",
-  } as ThreadSummary,
   connections,
   livePanel: "needs-you",
 });
-const task = (key: keyof typeof mockAgentWorkThreads) =>
-  seed.threads.find(({ id }) => id === mockAgentWorkThreads[key])!;
-const chatgpt = task("shopping");
-const claude = task("waiting");
-const grok = task("working");
-const secondWaiting = { ...grok, status: "waiting" as const };
-const claudeWorking = { ...claude, status: "running" as const };
-const waiting = seed.requests[claude.id]![0]!;
-if (waiting.status !== "pending") throw new Error("The fixture must be waiting.");
-const request: WaitingRequestView = { request: waiting, assignments: [], subagent: null };
+const grok = mockAgentWorkAgents.waiting;
+const claude = mockAgentWorkAgents.working;
+const chatgpt = mockAgentWorkAgents.quiet;
+const ask = seed.requests.find((request) => request.originatingConnectionId === claude)!;
+if (ask.status !== "pending") throw new Error("The fixture must be waiting.");
+const request: WaitingRequestView = { request: ask, assignments: [], subagent: null };
 
 const studio = { id: "rnr_00000000-0000-4000-8000-0000000000c1", name: "Studio Mac" };
 const place = (name: string, profileId = name.toLowerCase()): AgentOperationTarget =>
@@ -44,22 +36,20 @@ const place = (name: string, profileId = name.toLowerCase()): AgentOperationTarg
 const shopping = place("Shopping");
 const at = "2026-11-20T11:59:50.000Z";
 
-/** What the Home says the task's session is doing now: at work, in Shopping, unless told. */
-function live(
-  thread: ThreadSummary,
-  patch: Partial<Omit<AgentLiveWork, "threadId">> = {},
-): AgentLiveWork {
+/** What the Home says the agent is doing now: at work, last in Shopping, unless told. */
+function live(connectionId: string, patch: Partial<AgentLive> = {}): AgentLive {
   return {
-    threadId: thread.id,
-    sessionId: thread.externalWork!.sessionId,
-    tabId: null,
+    connectionId,
+    activity: 1,
+    epoch: mockAgentLiveEpoch,
     acting: true,
     operations: [],
     connections: 0,
     lastActivityAt: at,
+    place: null,
     lastTarget: shopping,
     ...patch,
-  } as AgentLiveWork;
+  } as AgentLive;
 }
 const running = (target: AgentOperationTarget, tool = "browser_use", n = 1) => ({
   id: AgentOperationIdSchema.parse(`aop_00000000-0000-4000-8000-00000000020${n}`),
@@ -67,81 +57,50 @@ const running = (target: AgentOperationTarget, tool = "browser_use", n = 1) => (
   target,
   since: at,
 });
-const byTask = (...records: AgentLiveWork[]) =>
-  Object.fromEntries(records.map((record) => [record.threadId, record]));
-const working = (...tasks: ThreadSummary[]) => byTask(...tasks.map((thread) => live(thread)));
-const view = (
-  tasks: readonly ThreadSummary[],
-  waitingRequests: readonly WaitingRequestView[] = [],
-  liveWork = working(...tasks),
-) => connectedAgentsNow({ tasks, waitingRequests, liveWork });
+const byAgent = (...records: AgentLive[]) =>
+  Object.fromEntries(records.map((record) => [record.connectionId, record]));
+const view = (agentLive: Record<string, AgentLive>, waitingRequests: WaitingRequestView[] = []) =>
+  connectedAgentsNow({ agentLive, waitingRequests });
 
-describe("connected agents working now", () => {
-  it.each([
-    [[chatgpt], ["working"]],
-    [
-      [chatgpt, claudeWorking, grok],
-      ["working", "working", "working"],
-    ],
-    [
-      [chatgpt, grok, claude],
-      ["needs-you", "working", "working"],
-    ],
-    [
-      [claude, secondWaiting, chatgpt],
-      ["needs-you", "needs-you", "working"],
-    ],
-    [[], []],
-  ] as const)("lists sessions waiting on the person first, for %#", (tasks, states) => {
-    expect(view(tasks).agents.map(({ state }) => state)).toEqual(states);
-  });
-
-  it("never calls an open session working once the Home says nothing of it runs", () => {
-    // The agent finished: its session stays open for its next call, and nothing runs.
-    const result = view([chatgpt], [], byTask(live(chatgpt, { acting: false })));
-    expect(result.agents).toMatchObject([
-      {
-        state: "quiet",
-        places: [{ name: "Shopping" }],
-        action: null,
-        lastActivityAt: at,
-      },
+describe("connected agents now", () => {
+  it("lists the agent asking first, then those at work, then the quiet ones, each once", () => {
+    const result = view(byAgent(live(chatgpt, { acting: false }), live(grok), live(claude)), [
+      request,
     ]);
-    const row = connectedAgentNowRow(result.agents[0]!);
-    expect(row.quiet).toBe(true);
-    expect(row.placeLines).toEqual([]);
-    expect(row.status).toMatch(/^Last in Shopping · Last active \d/u);
+    expect(result.map(({ connectionId, state }) => [connectionId, state])).toEqual([
+      [claude, "needs-you"],
+      [grok, "working"],
+      [chatgpt, "quiet"],
+    ]);
+    expect(view({})).toEqual([]);
   });
 
-  it("reads an older Home's place-only record as at work, as that Home always showed it", () => {
-    const older = {
-      threadId: chatgpt.id,
-      sessionId: chatgpt.externalWork!.sessionId,
-      tabId: "tab_a",
-    } as AgentLiveWork;
-    const result = view([chatgpt], [], byTask(older));
-    expect(result.agents[0]).toMatchObject({ state: "working", places: [], action: null });
+  it("never calls an agent working once the Home says nothing of it runs", () => {
+    // The agent finished: its work stays open for its next call, and nothing runs.
+    expect(view(byAgent(live(grok, { acting: false })))).toMatchObject([
+      { state: "quiet", places: [{ name: "Shopping" }], action: null, lastActivityAt: at },
+    ]);
   });
 
-  it("is quiet when this Home has not seen the session work since it started", () => {
+  it("is quiet with no place when the Home has not seen it work since it started", () => {
     // A restarted Home forgets live work, and nothing from before a restart can still act.
-    const result = view([chatgpt], [], {});
-    expect(result.agents).toMatchObject([{ state: "quiet", places: [], lastActivityAt: null }]);
-    expect(plainSentence(connectedAgentNowRow(result.agents[0]!).detailParts)).toBe("");
+    expect(
+      view(
+        byAgent(live(grok, { acting: false, lastTarget: undefined, lastActivityAt: undefined })),
+      ),
+    ).toMatchObject([{ state: "quiet", places: [], lastActivityAt: null }]);
   });
 
-  it("says what it is doing now from its newest running operation", () => {
+  it("says what it is doing now from its newest running operation, and every place it works", () => {
     const helium = place("Helium");
     const result = view(
-      [chatgpt],
-      [],
-      byTask(
-        live(chatgpt, {
+      byAgent(
+        live(grok, {
           operations: [running(shopping, "tab_open", 1), running(helium, "browser_use", 2)],
         }),
       ),
     );
-    expect(result.agents[0]).toMatchObject({
+    expect(result[0]).toMatchObject({
       state: "working",
       places: [{ name: "Shopping" }, { name: "Helium" }],
       action: "Running a script on Helium",
@@ -149,101 +108,85 @@ describe("connected agents working now", () => {
   });
 
   it("says it controls the browser its held connection reaches, whatever ran last elsewhere", () => {
-    const safari = place("Safari");
     const result = view(
-      [chatgpt],
-      [],
-      byTask(
-        live(chatgpt, {
+      byAgent(
+        live(grok, {
           connections: 1,
           operations: [running(shopping, "browser_connect")],
-          lastTarget: safari,
+          lastTarget: place("Safari"),
         }),
       ),
     );
-    expect(result.agents[0]?.action).toBe("Controlling Shopping");
-    expect(result.agents[0]?.places).toEqual([shopping]);
-  });
-
-  it("claims no action for a held connection whose browser the Home could not name", () => {
-    const result = view([chatgpt], [], byTask(live(chatgpt, { connections: 1 })));
-    expect(result.agents[0]).toMatchObject({
-      state: "working",
-      action: null,
-      places: [{ name: "Shopping" }],
-    });
-  });
-
-  it("names an older Home's device place by the target it carries", () => {
-    const notes = place("Notes");
-    const older = {
-      threadId: chatgpt.id,
-      sessionId: chatgpt.externalWork!.sessionId,
-      tabId: null,
-      computerId: "rnr_00000000-0000-4000-8000-0000000000c1",
-      target: notes,
-    } as AgentLiveWork;
-    const result = view([chatgpt], [], byTask(older));
-    expect(result.agents[0]).toMatchObject({ state: "working", places: [notes] });
+    expect(result[0]?.action).toBe("Controlling Shopping");
+    expect(result[0]?.places).toEqual([shopping]);
   });
 
   it("names where it works between quick calls, without guessing an action", () => {
-    const result = view([chatgpt]);
-    expect(result.agents[0]).toMatchObject({
-      state: "working",
-      action: null,
-      places: [{ name: "Shopping" }],
-    });
+    expect(view(byAgent(live(grok, { connections: 1 })))).toMatchObject([
+      { state: "working", action: null, places: [{ name: "Shopping" }] },
+    ]);
   });
 
-  it("leads with the waiting Request, even if the task still says running", () => {
-    const result = view([chatgpt, claudeWorking], [request]);
-    expect(result.agents[0]).toMatchObject({
-      state: "needs-you",
-      places: [{ name: "Travel", device: { name: "Studio Mac" } }],
-      action: "Run a script in Travel?",
-      waiting: request,
-    });
+  it("leads with its oldest ask, even while the Home says it acts", () => {
+    const later: WaitingRequestView = {
+      ...request,
+      request: { ...ask, id: "req_later" as never, createdAt: "2026-11-20T11:59:59.000Z" },
+    };
+    const result = view(byAgent(live(claude)), [later, request]);
+    expect(result).toMatchObject([
+      {
+        state: "needs-you",
+        places: [{ name: "Travel", device: { name: "Studio Mac" } }],
+        action: "Run a script in Travel?",
+        waiting: request,
+      },
+    ]);
+  });
+
+  it("lists an agent that asks with no live record, and never a task's ask", () => {
+    const taskAsk: WaitingRequestView = {
+      ...request,
+      request: {
+        ...ask,
+        id: "req_task" as never,
+        originatingConnectionId: null,
+        originatingThreadId: "thr_00000000-0000-4000-8000-000000000001" as ThreadId,
+      },
+    };
+    expect(view({}, [request, taskAsk])).toMatchObject([
+      { connectionId: claude, state: "needs-you", lastActivityAt: null },
+    ]);
   });
 
   it("names a place even when the operation has no device", () => {
     const target = { ...shopping, device: null };
-    const result = view([chatgpt], [], byTask(live(chatgpt, { operations: [running(target)] })));
-    expect(result.agents[0]?.places).toEqual([target]);
+    expect(view(byAgent(live(grok, { operations: [running(target)] })))[0]?.places).toEqual([
+      target,
+    ]);
   });
 
   it("keeps other live work when one place's browser profile was deleted", () => {
     const travel = place("Travel");
     const result = connectedAgentsNow({
-      tasks: [chatgpt],
-      waitingRequests: [],
-      liveWork: byTask(
-        live(chatgpt, {
+      agentLive: byAgent(
+        live(grok, {
           operations: [running(shopping, "browser_use", 1), running(travel, "browser_use", 2)],
         }),
       ),
-      profileIds: new Set(["travel"]),
-    });
-    expect(result.agents[0]?.places).toEqual([travel]);
-    expect(connectedAgentNowRow(result.agents[0]!).primaryAction).toBe("work.watch");
-  });
-
-  it("offers no Watch when every place it works in was deleted", () => {
-    const result = connectedAgentsNow({
-      tasks: [chatgpt],
       waitingRequests: [],
-      liveWork: byTask(live(chatgpt, { operations: [running(shopping)] })),
       profileIds: new Set(["travel"]),
     });
-    expect(result.agents[0]).toMatchObject({ places: [], watchUnavailable: true, action: null });
-    expect(connectedAgentNowRow(result.agents[0]!).primaryAction).toBeNull();
+    expect(result[0]?.places).toEqual([travel]);
+    expect(result[0]?.watchUnavailable).toBeUndefined();
   });
 
-  it("reads only its own session's record, and never an ended one", () => {
-    const stale = live(chatgpt, { sessionId: "ags_00000000-0000-4000-8000-0000000000ff" as never });
-    expect(view([chatgpt], [], byTask(stale)).agents[0]?.state).toBe("quiet");
-    const ended = live(chatgpt, { ended: true });
-    expect(view([chatgpt], [], byTask(ended)).agents[0]?.state).toBe("quiet");
+  it("offers nothing to watch when every place it works in was deleted", () => {
+    const result = connectedAgentsNow({
+      agentLive: byAgent(live(grok, { operations: [running(shopping)] })),
+      waitingRequests: [],
+      profileIds: new Set(["travel"]),
+    });
+    expect(result[0]).toMatchObject({ places: [], watchUnavailable: true, action: null });
   });
 
   it("uses the resource and device IDs regardless of grant property order", () => {
@@ -259,60 +202,22 @@ describe("connected agents working now", () => {
     expect(distinctAgentPlaces([first, same, withoutDevice])).toEqual([same, withoutDevice]);
   });
 
-  it("ignores idle, ended, stopped and disconnected sessions", () => {
-    const busy = { status: "running" as const };
-    const ended = {
-      ...chatgpt,
-      externalWork: {
-        ...chatgpt.externalWork!,
-        status: "ended" as const,
-        endReason: "idle" as const,
-      },
-    };
+  it("answers the same while nothing an agent shows moves", () => {
+    const records = byAgent(live(grok));
+    const first = view(records, [request]);
+    expect(sameConnectedAgentsNow(first, view({ ...records }, [request]))).toBe(true);
+    // A new activity count alone changes nothing drawn.
     expect(
-      view([
-        { ...chatgpt, status: "idle" },
-        ended,
-        { ...task("stopped"), ...busy },
-        { ...task("ended"), ...busy },
-      ]),
-    ).toEqual({ agents: [] });
-  });
-
-  it("keeps self-declared names distinct and needs no place to show the line", () => {
-    const result = view([grok], [], byTask(live(grok, { lastTarget: undefined })));
-    expect(result.agents[0]).toMatchObject({ state: "working", places: [] });
-    expect(connectedAgentNowRow(result.agents[0]!).nameParts).toEqual([
-      expect.objectContaining({ name: "Grok" }),
-    ]);
-    expect(connectedAgentNowRow(result.agents[0]!).status).toBe("Working");
-  });
-});
-
-describe("one agent's several sessions", () => {
-  const anotherSession = {
-    ...grok,
-    externalWork: { ...grok.externalWork!, connection: chatgpt.externalWork!.connection },
-  };
-
-  it("lists each of one agent's working sessions with its own place", () => {
-    const result = view(
-      [chatgpt, anotherSession],
-      [],
-      byTask(live(chatgpt), live(anotherSession, { lastTarget: place("Work") })),
-    );
-    expect(result.agents.map(({ places }) => places.map(({ name }) => name))).toEqual([
-      ["Shopping"],
-      ["Work"],
-    ]);
-  });
-
-  it("lists a quiet session last", () => {
-    const result = view(
-      [chatgpt, claudeWorking],
-      [],
-      byTask(live(chatgpt), live(claudeWorking, { acting: false })),
-    );
-    expect(result.agents.map(({ state }) => state)).toEqual(["working", "quiet"]);
+      sameConnectedAgentsNow(first, view(byAgent(live(grok, { activity: 9 })), [request])),
+    ).toBe(true);
+    expect(
+      sameConnectedAgentsNow(first, view(byAgent(live(grok, { acting: false })), [request])),
+    ).toBe(false);
+    expect(
+      sameConnectedAgentsNow(
+        first,
+        view(byAgent(live(grok, { lastTarget: place("Work") })), [request]),
+      ),
+    ).toBe(false);
   });
 });

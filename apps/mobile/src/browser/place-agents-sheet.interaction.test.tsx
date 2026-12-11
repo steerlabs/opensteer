@@ -2,6 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkOwner } from "@opensteer/core";
+import {
+  standingConnectedAgent,
+  standingTask as standing,
+} from "../../test-support/place-agent-fixtures.js";
 import type { RankedPlaceAgents, StandingAgent } from "./place-agents.js";
 
 /*
@@ -49,8 +54,8 @@ vi.mock("../ui/sheet-bar.js", () => import("../../test-support/sheet-bar-mock.js
 vi.mock("./place-agents.js", () => ({ useRankedPlaceAgents: () => state.ranked }));
 // Each row's own Stop and words are the row's to test; here a row is its press.
 vi.mock("./place-agent-row.js", () => ({
-  PlaceAgentRow: (props: { agent: StandingAgent; onOpen: (threadId: string) => void }) => (
-    <button onClick={() => props.onOpen(props.agent.threadId)}>
+  PlaceAgentRow: (props: { agent: StandingAgent; onOpen: (owner: WorkOwner) => void }) => (
+    <button onClick={() => props.onOpen(props.agent.owner)}>
       {`${props.agent.title} · ${props.agent.standing}`}
     </button>
   ),
@@ -66,19 +71,6 @@ afterEach(() => {
   state.dispatch.mockReset();
   state.goBack.mockReset();
   state.ranked = { agents: [], unnamedActing: false };
-});
-
-const standing = (
-  threadId: string,
-  title: string,
-  value: StandingAgent["standing"],
-): StandingAgent => ({
-  acting: value === "acting",
-  lastActiveAt: "2026-10-13T00:00:00.000Z",
-  mark: null,
-  standing: value,
-  threadId,
-  title,
 });
 
 function render(): HTMLElement {
@@ -131,7 +123,27 @@ describe("the In this tab sheet", () => {
     const container = render();
     press(container, "Tokyo trip · acting");
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
-      payload: { params: { chosen: { kind: "agent", threadId: "thread-trip" } } },
+      payload: {
+        params: { chosen: { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } } },
+      },
+      source: "tab",
+      type: "SET_PARAMS",
+    });
+    expect(state.goBack).toHaveBeenCalledOnce();
+  });
+
+  it("closes, and hands the tab under it the connected agent whose view to open", () => {
+    const grok = "mcn_00000000-0000-4000-8000-000000000001";
+    state.ranked = {
+      agents: [standingConnectedAgent(grok, "Grok", "needs-you")],
+      unnamedActing: false,
+    };
+    const container = render();
+    press(container, "Grok · needs-you");
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({
+      payload: {
+        params: { chosen: { kind: "agent", owner: { kind: "agent", connectionId: grok } } },
+      },
       source: "tab",
       type: "SET_PARAMS",
     });

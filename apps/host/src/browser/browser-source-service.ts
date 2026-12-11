@@ -66,7 +66,7 @@ import {
   type PersonalHostAccessRouteEnvelope,
 } from "@opensteer/deployment-authority";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   admitSignIn,
   admitWithin,

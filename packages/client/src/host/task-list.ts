@@ -1,11 +1,12 @@
-import { sessionActing, sessionLiveWork } from "./agent-live.js";
-import { isConnectedAgentTask } from "./agent-work.js";
 import { assignmentTitle, workerAssignment } from "./assignment-presentation.js";
 import {
   requestTitleText,
   runTerminationUnprovenCode,
   type IconName,
+  requestOrigin,
+  type AgentConnectionId,
   type MarkColor,
+  type Request,
   type WaitingRequest,
 } from "@opensteer/core";
 import {
@@ -25,15 +26,13 @@ import { providerRetryLabel } from "./provider-retry.js";
 import { taskWorkView, type TaskWorkView } from "./task-work-view.js";
 
 /**
- * What a task is doing, in the order a reader has to care. `idle`: a connected agent's session
- * is open but the Home says nothing of it runs (`sessionActing`); still under way, not working.
+ * What a task is doing, in the order a reader has to care. `idle`: its Run is still active but
+ * nothing of it works (an unawaited command); still under way, not working.
  */
 export type TaskTone = "needs-you" | "working" | "waiting" | "idle" | "failed" | "finished";
 
 export interface TaskRow {
   readonly threadId: string;
-  /** This row can be searched and opened, but belongs to a connected agent's own work. */
-  readonly connectedAgentTask?: true;
   readonly originConnectionId?: string;
   readonly title: string;
   readonly icon: IconName | null;
@@ -101,7 +100,6 @@ const taskListSourceKeys = [
   "environments",
   "harnesses",
   "runQueue",
-  "agentLiveWork",
 ] as const satisfies readonly (keyof HostSnapshot)[];
 
 export type TaskListSource = Pick<HostSnapshot, (typeof taskListSourceKeys)[number]>;
@@ -118,8 +116,6 @@ export function sameTaskListSource(previous: TaskListSource, next: TaskListSourc
 export interface TaskListOptions {
   /** The task this screen shows. */
   readonly openThreadId?: string | null | undefined;
-  /** The web Tasks list's navigation skips connected agents' own tasks. */
-  readonly personTasksOnly?: boolean;
   /**
    * The list this screen last drew. An unread Done task waits in Ready, and
    * reading it would move it to Done under the reader who just opened it, so
@@ -267,7 +263,6 @@ function arrange(
     const held = previousRows?.get(next.threadId);
     const row = held && sameTaskRow(held, next) ? held : next;
     nextRows.set(row.threadId, row);
-    if (options.personTasksOnly && row.connectedAgentTask) continue;
     if (row.done)
       (row.unread || (holdOpen && row.threadId === openThreadId) ? ready : done).push(row);
     else if (row.stopped) ready.push(row);
@@ -296,22 +291,31 @@ function newestAsked(left: TaskRow, right: TaskRow): number {
   );
 }
 
-function attributedRequests(
-  snapshot: TaskListSource,
-  entries: readonly TaskEntry[],
-): ReadonlyMap<string, WaitingRequest[]> {
-  const listed = new Set(
+function listedTasks(entries: readonly TaskEntry[]): ReadonlySet<string> {
+  return new Set(
     entries
       .filter(({ thread }) => thread.listed && thread.purpose === "task")
       .map(({ thread }) => thread.id),
   );
+}
+
+/** The tasks a Request may be listed under, nearest first: its own, then each it rolls up to. */
+function requestTaskCandidates(waiting: WaitingRequest): readonly string[] {
+  return [
+    ...(waiting.request.originatingThreadId ? [waiting.request.originatingThreadId] : []),
+    ...(waiting.presentation ? [waiting.presentation.threadId] : []),
+    ...waiting.assignments.map(({ parentThreadId }) => parentThreadId),
+  ];
+}
+
+function attributedRequests(
+  snapshot: TaskListSource,
+  entries: readonly TaskEntry[],
+): ReadonlyMap<string, WaitingRequest[]> {
+  const listed = listedTasks(entries);
   const byThread = new Map<string, WaitingRequest[]>();
   for (const waiting of snapshot.waitingRequests) {
-    const threadId = [
-      waiting.request.originatingThreadId,
-      ...(waiting.presentation ? [waiting.presentation.threadId] : []),
-      ...waiting.assignments.map(({ parentThreadId }) => parentThreadId),
-    ].find((candidate) => listed.has(candidate));
+    const threadId = requestTaskCandidates(waiting).find((candidate) => listed.has(candidate));
     if (threadId === undefined) continue;
     byThread.set(threadId, [...(byThread.get(threadId) ?? []), waiting]);
   }
@@ -325,23 +329,9 @@ function rowOf(
 ): TaskRow {
   const { thread } = entry;
   const held = snapshot.threads.find(({ id }) => id === thread.id) ?? thread;
-  const connectedAgentTask = isConnectedAgentTask(held) || isConnectedAgentTask(thread);
-  const originConnectionId = connectedAgentTask
-    ? undefined
-    : (thread.originConnectionId ?? held.originConnectionId);
-  // A connected agent's open session is a lease: its task works only while the Home says so.
-  const session = held.externalWork ?? thread.externalWork;
+  const originConnectionId = thread.originConnectionId ?? held.originConnectionId;
   const work = taskWorkView(thread);
-  const tone =
-    thread.pendingRequests > 0 || asks.length > 0
-      ? "needs-you"
-      : !work.outstanding &&
-          connectedAgentTask &&
-          thread.status === "running" &&
-          session?.status === "active" &&
-          !sessionActing(sessionLiveWork(snapshot.agentLiveWork, thread.id, session.sessionId))
-        ? "idle"
-        : taskTone(thread, work);
+  const tone = thread.pendingRequests > 0 || asks.length > 0 ? "needs-you" : taskTone(thread, work);
   const failureCode = entry.failureCode ?? thread.failureCode ?? null;
   const done = thread.doneAt !== null;
   const stopped = tone === "finished" || tone === "failed";
@@ -352,7 +342,6 @@ function rowOf(
   const surface = tone === "working" ? workingSurface(snapshot, thread.id) : null;
   return {
     threadId: thread.id,
-    ...(connectedAgentTask ? { connectedAgentTask: true } : {}),
     ...(originConnectionId ? { originConnectionId } : {}),
     title: held.title,
     icon: held.icon,
@@ -494,7 +483,6 @@ function stateWord(tone: TaskTone, failureCode?: string | null): string | null {
 export function sameTaskRow(left: TaskRow, right: TaskRow): boolean {
   return (
     left.threadId === right.threadId &&
-    left.connectedAgentTask === right.connectedAgentTask &&
     left.originConnectionId === right.originConnectionId &&
     left.title === right.title &&
     left.icon === right.icon &&
@@ -548,31 +536,81 @@ export function taskAttention(snapshot: TaskListSource): readonly TaskAttention[
       : [];
   });
 }
-/** The first thing asking the person, and whether a connected agent's session is the one asking. */
-export interface FirstTaskAttention extends TaskAttention {
-  /** A connected agent's session asks: it opens in that session's own thread, at the request. */
-  readonly connectedAgentTask: boolean;
+/**
+ * Where the person goes to answer what waits on them. A task's ask opens that task at the
+ * Request; a connected agent's opens its agent view; the Home's own, which belongs to no task,
+ * opens Needs you, where it is answered in place.
+ */
+export type AttentionTarget =
+  | { readonly kind: "task"; readonly threadId: string; readonly requestId: string }
+  | {
+      readonly kind: "agent";
+      readonly connectionId: AgentConnectionId;
+      readonly requestId: string;
+    }
+  | { readonly kind: "home"; readonly requestId: string };
+
+/** Where one ask is answered, by who asked it (`requestOrigin`). */
+export function askTarget(
+  request: Pick<Request, "id" | "originatingThreadId" | "originatingConnectionId">,
+): AttentionTarget {
+  const origin = requestOrigin(request);
+  switch (origin.kind) {
+    case "task":
+      return { kind: "task", threadId: origin.threadId, requestId: request.id };
+    case "agent":
+      return { kind: "agent", connectionId: origin.connectionId, requestId: request.id };
+    case "home":
+      return { kind: "home", requestId: request.id };
+  }
 }
 
 /**
- * The first of `taskAttention`, in the order Tasks lists them: the person's own tasks first, then a
- * connected agent's session that asks. Drawn from the same asks the count is, so whenever the count
- * says something is waiting, this names it.
+ * Whether `attentionTarget` can say where to go: tasks are read, and the asks held are the list
+ * the Home states now. Until then nothing can say what waits first, or that nothing does.
  */
-export function firstTaskAttention(snapshot: TaskListSource): FirstTaskAttention | null {
-  const asks = taskAttention(snapshot);
-  const first = asks[0];
-  if (!first) return null;
-  const byThread = new Map(asks.map((ask) => [ask.threadId, ask]));
-  const { working, ready, done } = taskList(snapshot);
-  let session: FirstTaskAttention | null = null;
-  for (const row of [...working, ...ready, ...done]) {
-    const ask = byThread.get(row.threadId);
-    if (!ask) continue;
-    if (!row.connectedAgentTask) return { ...ask, connectedAgentTask: false };
-    session ??= { ...ask, connectedAgentTask: true };
+export function attentionKnown(
+  snapshot: Pick<HostSnapshot, "tasks" | "waitingRequestsCurrent">,
+): boolean {
+  return snapshot.tasks !== null && snapshot.waitingRequestsCurrent;
+}
+
+/**
+ * Where to answer `requestId` while it still waits (a notification names it), else the first ask
+ * in the order Tasks lists them, else a connected agent's, else the Home's. Drawn from the same
+ * asks the count is, so whenever the count says something is waiting, this names where.
+ */
+export function attentionTarget(
+  snapshot: TaskListSource,
+  requestId?: string | null,
+): AttentionTarget | null {
+  const named = requestId
+    ? snapshot.waitingRequests.find(({ request }) => request.id === requestId)
+    : undefined;
+  if (named) {
+    const target = askTarget(named.request);
+    if (target.kind !== "task") return target;
+    // A subagent's ask opens the task Tasks lists that holds it.
+    const listed = listedTasks(
+      mergeTaskEntries(snapshot.tasks?.entries ?? [], snapshot.activeTasks),
+    );
+    const threadId =
+      requestTaskCandidates(named).find((candidate) => listed.has(candidate)) ?? target.threadId;
+    return { ...target, threadId };
   }
-  return session ?? { ...first, connectedAgentTask: false };
+  const asks = new Map(taskAttention(snapshot).map((ask) => [ask.threadId, ask]));
+  const { working, ready, done } = taskList(snapshot);
+  for (const row of [...working, ...ready, ...done]) {
+    const ask = asks.get(row.threadId);
+    if (ask) return { kind: "task", threadId: ask.threadId, requestId: ask.requestId };
+  }
+  let home: AttentionTarget | null = null;
+  for (const { request } of snapshot.waitingRequests) {
+    const target = askTarget(request);
+    if (target.kind === "agent") return target;
+    if (target.kind === "home") home ??= target;
+  }
+  return home;
 }
 
 export type TaskWaitingReasonKind =
@@ -686,15 +724,6 @@ export function doneTaskList(snapshot: TaskListSource, deploymentId?: string): D
         right.threadId.localeCompare(left.threadId),
     );
   return { rows, total: list.window.totalItems, hasMore: list.window.hasMore };
-}
-
-/** The Home counts the person's Done window. Hide any session row still held from a frame. */
-export function personDoneTaskList(
-  snapshot: TaskListSource,
-  deploymentId?: string,
-): DoneTaskList | null {
-  const list = doneTaskList(snapshot, deploymentId);
-  return list && { ...list, rows: list.rows.filter((row) => !row.connectedAgentTask) };
 }
 
 export interface DoneDay {

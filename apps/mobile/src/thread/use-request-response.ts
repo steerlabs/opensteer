@@ -8,12 +8,12 @@ import {
   type PasswordSignInAccount,
   type SurfaceModel,
 } from "@opensteer/client/host";
+import { requestStillPending } from "@opensteer/client/integrations";
 import { requestOptionDeclines, type RequestResponse } from "@opensteer/core";
 import type { BrowserSignInDecision } from "@opensteer/protocol/browser-sources";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef } from "react";
 import { AccessibilityInfo } from "react-native";
-import { integrationRequestStillPending } from "@opensteer/client/integrations";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { actionLine, notDone, useScreenAction } from "../ui/client-feedback.js";
@@ -111,7 +111,7 @@ export function useRequestResponse(input: {
   // card goes by itself; while it waits it was not taken, and trying again
   // reuses its key.
   const check = (): void => {
-    void integrationRequestStillPending(hostClient, request.originatingThreadId, request.id).then(
+    void requestStillPending(hostClient, request).then(
       (pending) => {
         const again = last.current;
         const untaken = notDone(answerSpec.done);

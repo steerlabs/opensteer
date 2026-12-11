@@ -7,6 +7,7 @@ import { actingOccupants } from "../host/place-activity.js";
 import { placeAgents, samePlaceAgents, type PlaceAgents } from "../host/place-agents.js";
 import { runPlaceDestination, runPlaceSessionId } from "../host/run-place.js";
 import { hostSnapshotStore } from "../host/host-snapshot-store.js";
+import { useConnectedAgents } from "./use-connected-agents.js";
 import { useHostSelector } from "./use-host-snapshot.js";
 
 const noPlaces: readonly PlaceItem[] = [];
@@ -81,13 +82,15 @@ export function usePlaceActivity(hostClient: HostClient, placeKey: string) {
 }
 const nobody: PlaceAgents = { agents: [], unnamedActing: false };
 /**
- * The agents using one tab that the reader can open, each working while the
- * Host reports its Run acting in that very tab, working first. Redraws only
- * when who is there, or who works, changes.
+ * The tasks and connected agents using one tab that the reader can open, each working while the
+ * Host reports it acting in that very tab, working first. Redraws only when who is there, or who
+ * works, changes. A connected agent here is named from the connections list, read only then.
  */
 export function usePlaceAgents(hostClient: HostClient, placeKey: string | null): PlaceAgents {
   const place = usePlace(hostClient, placeKey);
   const activity = usePlaceActivity(hostClient, placeKey ?? "");
+  const hasAgent = place?.occupants.some(({ owner }) => owner.kind === "agent") ?? false;
+  const { connections } = useConnectedAgents(hasAgent ? hostClient : null);
   const select = useCallback(
     (snapshot: HostSnapshot) =>
       place
@@ -97,9 +100,10 @@ export function usePlaceAgents(hostClient: HostClient, placeKey: string | null):
               occupants: actingOccupants(place.occupants, activity),
             },
             snapshot,
+            connections,
           )
         : nobody,
-    [activity, place],
+    [activity, connections, place],
   );
   return useHostSelector(hostClient, select, samePlaceAgents);
 }

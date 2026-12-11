@@ -1,49 +1,28 @@
-import {
-  agentGrantPluginTargetKey,
-  idleTaskWork,
-  requestTitleText,
-  ThreadIdSchema,
-} from "@opensteer/core";
+import { agentGrantPluginTargetKey, requestOrigin, requestTitleText } from "@opensteer/core";
 import type {
   AgentCommandActivity,
+  AgentConnectionId,
   AgentOperationTarget,
   AgentOperationView,
-  AgentSessionEndReason,
   Request,
-  ThreadStatus,
   ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
-import type { PersonalTaskExternalWork } from "@opensteer/protocol/personal-sync";
 import { agentWho, type AgentWho } from "./agent-identity.js";
 import { workSentence, workWords } from "./agent-work-copy.js";
-import { sessionTrace, type SessionTrace, type SessionTraceStep } from "./agent-work-trace.js";
 import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
-import { threadInDirectory } from "./host-snapshot-selectors.js";
-import { unwrapRpcResult } from "./host-session-client.js";
-import type { HostClient, ThreadSummary } from "./client.js";
-import { taskWorkView } from "./task-work-view.js";
 
-/** The connection a session belongs to, as a task row would carry it. */
-export type SessionConnection = Pick<AgentConnection, "id" | "label" | "clientName"> &
-  Partial<
+/** A connected agent as `connections.list` names it: enough to say who it is. */
+export type NamedConnection = Pick<AgentConnection, "label" | "clientName"> & {
+  readonly id: string;
+} & Partial<
     Pick<AgentConnection, "client" | "identity" | "identityAtConsent" | "verificationWithdrawnAt">
   >;
-
-/** A connected agent's session on one task, kept after it ends so the task stays its own. */
-export interface AgentSessionSlot {
-  readonly sessionId: string;
-  readonly connection: SessionConnection;
-  readonly status: "active" | "ended";
-  readonly endReason: AgentSessionEndReason | null;
-  /** Its operations, oldest first, as the task's activity shows them; absent until read. */
-  readonly operations?: readonly AgentOperationView[] | undefined;
-}
 
 /** The parts of a direct operation's Request the Home now joins into one block of text. */
 export interface AgentOperationRequestSlot {
   readonly operationId: string;
-  readonly connection: SessionConnection;
+  readonly connection: NamedConnection;
   /** The Home's own words: what, where and who. */
   readonly summary: string;
   /** The exact script or calls. */
@@ -55,66 +34,10 @@ export interface AgentOperationRequestSlot {
   readonly expired?: boolean;
 }
 
-/**
- * A task's session as the Home reports it on the task row, with the operations
- * `threads.activity` returned (newest first there; oldest first here).
- */
-export function sessionSlotFromHome(
-  work: PersonalTaskExternalWork | null | undefined,
-  operations?: readonly AgentOperationView[] | undefined,
-): AgentSessionSlot | null {
-  if (!work) return null;
-  return {
-    sessionId: work.sessionId,
-    connection: work.connection,
-    status: work.status,
-    endReason: work.endReason,
-    ...(operations ? { operations: [...operations].reverse() } : {}),
-  };
-}
-
-export function agentSessionSlot(
-  snapshot: Parameters<typeof threadInDirectory>[1],
-  threadId: string,
-  operations?: readonly AgentOperationView[] | undefined,
-): AgentSessionSlot | null {
-  return sessionSlotFromHome(threadInDirectory(threadId, snapshot)?.externalWork, operations);
-}
-
-/**
- * When a connected agent's task reads its operations again: each time the Home publishes the task,
- * which it does whenever one of them starts or ends (its revision moves while its status and times
- * stay), and when the task or its session changes state. Null for a task no connected agent works.
- * Every client reads a task's activity on this one key, so none waits on a later change to see an
- * operation end.
- */
-export function taskActivityKey(
-  thread:
-    Pick<ThreadSummary, "revision" | "updatedAt" | "status" | "externalWork"> | null | undefined,
-): string | null {
-  return thread?.externalWork
-    ? `${thread.revision ?? ""}|${thread.updatedAt}|${thread.status}|${thread.externalWork.status}`
-    : null;
-}
-
-/** A connected agent's task's operations, newest first, as `threads.activity` lists them. */
-export async function readTaskActivity(
-  client: { readonly rpc: Pick<HostClient["rpc"], "threads.activity"> },
-  threadId: string,
-  signal?: AbortSignal,
-): Promise<readonly AgentOperationView[]> {
-  return unwrapRpcResult(
-    await client.rpc["threads.activity"](
-      { threadId: ThreadIdSchema.parse(threadId) },
-      signal ? { signal } : undefined,
-    ),
-  ).operations;
-}
-
 /** A direct operation's Request in its parts, as the Home sends them on the Request. */
 export function operationRequestSlot(
   request: Pick<RequestLike, "agentOperation">,
-  connection: SessionConnection | null | undefined,
+  connection: NamedConnection | null | undefined,
 ): AgentOperationRequestSlot | null {
   const operation = request.agentOperation;
   if (!operation) return null;
@@ -133,35 +56,35 @@ export function operationRequestSlot(
  * The agent, as a task or a tab names it.
  * ------------------------------------------------------------------------- */
 
-export interface SessionAgent {
+export interface NamedAgent {
   readonly name: string;
   readonly initial: string;
   readonly providerId: string | null;
   readonly who: AgentWho | null;
 }
 
-const unknownAgent: SessionAgent = {
+const unknownAgent: NamedAgent = {
   name: workWords("work.someAgent"),
   initial: "A",
   providerId: null,
   who: null,
 };
 
-export function sessionAgent(
-  connection: Omit<SessionConnection, "id">,
+export function namedAgent(
+  connection: Omit<NamedConnection, "id">,
   withdrawnAt?: string | null,
   redirect?: string,
-): SessionAgent & { readonly who: AgentWho };
-export function sessionAgent(
-  connection: Omit<SessionConnection, "id"> | null | undefined,
+): NamedAgent & { readonly who: AgentWho };
+export function namedAgent(
+  connection: Omit<NamedConnection, "id"> | null | undefined,
   withdrawnAt?: string | null,
   redirect?: string,
-): SessionAgent;
-export function sessionAgent(
-  connection: Omit<SessionConnection, "id"> | null | undefined,
+): NamedAgent;
+export function namedAgent(
+  connection: Omit<NamedConnection, "id"> | null | undefined,
   withdrawnAt?: string | null | undefined,
   redirect?: string,
-): SessionAgent {
+): NamedAgent {
   if (!connection) return unknownAgent;
   const who = agentWho({
     clientName: connection.clientName,
@@ -181,18 +104,18 @@ export function sessionAgent(
   };
 }
 
-export function sessionAgentPart(agent: Pick<SessionAgent, "name" | "who">): SentencePart {
+export function agentNamePart(agent: Pick<NamedAgent, "name" | "who">): SentencePart {
   return agent.who !== null && agent.name !== unknownAgent.name ? { name: agent.name } : agent.name;
 }
 
 /** Verified names can stand in the product's words. Self-declared names keep their boundary. */
-export function connectedAgentNamePart(agent: Pick<SessionAgent, "name" | "who">): SentencePart {
-  return agent.who?.verified ? agent.name : sessionAgentPart(agent);
+export function connectedAgentNamePart(agent: Pick<NamedAgent, "name" | "who">): SentencePart {
+  return agent.who?.verified ? agent.name : agentNamePart(agent);
 }
 
-export function sessionActionParts(
-  key: "work.stop" | "work.watch" | "work.review",
-  agent: SessionAgent,
+export function agentActionParts(
+  key: "work.stop" | "work.resume" | "work.watch",
+  agent: NamedAgent,
   distinction?: string,
 ): readonly SentencePart[] {
   return joinSentenceParts(
@@ -231,17 +154,8 @@ function placeResourceKey(grant: AgentOperationTarget["grant"]): string {
   }
 }
 
-export function tabNeedsYouParts(
-  connection: SessionConnection | null | undefined,
-  withdrawnAt?: string | null | undefined,
-): readonly SentencePart[] {
-  return workSentence("tab.needsYou", {
-    agent: sessionAgentPart(sessionAgent(connection, withdrawnAt)),
-  });
-}
-
 /* ------------------------------------------------------------------------- *
- * One operation, as the task's activity reads it.
+ * One operation, as the agent's history reads it.
  * ------------------------------------------------------------------------- */
 
 export type OperationTone = "ok" | "bad" | "warn" | "muted" | "busy";
@@ -283,16 +197,13 @@ export function operationToolKey(tool: string): string {
   return knownTools.has(tool) ? tool : "other";
 }
 
-export function operationActionParts(operation: AgentOperationView): readonly SentencePart[] {
+/** What the operation did, or would do while it has not run, in the copy's words. */
+function operationActionParts(operation: AgentOperationView): readonly SentencePart[] {
   const target = named(operation.target.name);
   const tool = operationToolKey(operation.tool);
   // Past tense only for what ran; a waiting, running, refused or uncertain one may not have.
   const ran = operation.outcome === "completed" || operation.outcome === "failed";
   return workSentence(`op.${ran ? "" : "base."}${tool}` as "op.tab_open", { target });
-}
-
-export function operationAction(operation: AgentOperationView): string {
-  return plainSentence(operationActionParts(operation), { quoteNames: false });
 }
 
 export function operationRow(operation: AgentOperationView): OperationRow {
@@ -449,286 +360,16 @@ export function activityRows(page: {
 }
 
 /* ------------------------------------------------------------------------- *
- * A task a connected agent works itself.
- * ------------------------------------------------------------------------- */
-
-export type SessionTaskState = "working" | "waiting" | "idle" | "stopped" | "ended";
-
-export interface SessionTaskView {
-  readonly agent: SessionAgent;
-  readonly state: SessionTaskState;
-  /** Where the composer would be: the agent's state, never a box to type in. */
-  readonly statusLine: string;
-  readonly statusLineParts: readonly SentencePart[];
-  readonly noComposer: string;
-  readonly noComposerParts: readonly SentencePart[];
-  /** "External agent · https://grok.com", or for an app on this computer. */
-  readonly header: string;
-  /** Ends this session, bound to the session the person saw; null once it has ended. */
-  readonly stop: {
-    readonly sessionId: string;
-    readonly label: string;
-    readonly labelParts: readonly SentencePart[];
-    readonly detail: string;
-    readonly detailParts: readonly SentencePart[];
-  } | null;
-  readonly activity:
-    | { readonly kind: "unavailable" }
-    | { readonly kind: "ready"; readonly rows: readonly OperationRow[] };
-  /** Its operations as a trace (`sessionTrace`); null until they are read. */
-  readonly trace: SessionTrace | null;
-  /**
-   * The one line a thin bar under the trace says: what it is doing now, or how it stands since it
-   * stopped. `noComposer` is the longer note, for an accessibility hint only.
-   */
-  readonly status: SessionStatus;
-}
-
-/**
- * Where a session stands, in the bar's one line. `working`: a step runs (or the Home says it
- * works). `asking`: it waits on the person. `failed`: its latest step failed and nothing runs.
- * `quiet`: open, nothing running. `ended`: stopped by the person or ended.
- */
-export type SessionStatusTone = "working" | "asking" | "failed" | "quiet" | "ended";
-
-export interface SessionStatus {
-  readonly tone: SessionStatusTone;
-  readonly text: string;
-  readonly parts: readonly SentencePart[];
-  /** While it works or asks, when the step under way began: for a running clock (`sessionClock`). */
-  readonly since: string | null;
-  /** Otherwise, when its latest step ended: for a time beside the line (`formatTimeAgo`). */
-  readonly at: string | null;
-}
-
-type SessionTaskIdentity = {
-  readonly agentSessionId?: string | null | undefined;
-  readonly externalWork?: Pick<AgentSessionSlot, "sessionId"> | null | undefined;
-};
-
-function sessionTaskId(thread: SessionTaskIdentity): string | null {
-  return thread.externalWork?.sessionId ?? thread.agentSessionId ?? null;
-}
-
-/** This task belongs to the connected agent's own session, even after it has ended. */
-export function isConnectedAgentTask(thread: SessionTaskIdentity): boolean {
-  return sessionTaskId(thread) !== null;
-}
-
-/**
- * The task view for a connected agent's own task, or null for any other task. A task is
- * the agent's while the Home names its session (`agentSessionId`), or while the preview's
- * slot keeps it after the session ended.
- */
-export function sessionTaskView(input: {
-  readonly thread: {
-    readonly status: ThreadStatus;
-    readonly work?: ThreadSummary["work"] | undefined;
-    readonly agentSessionId?: string | null | undefined;
-  };
-  readonly slot: AgentSessionSlot | null | undefined;
-  /**
-   * Whether the Home says the session works now (`sessionActing`). An open session is a lease,
-   * not work: without this it is idle, never working.
-   */
-  readonly acting: boolean;
-  readonly withdrawnAt?: string | null | undefined;
-  /** The device a place goes unnamed on, where every place is on it. */
-  readonly sharedDeviceName?: string | null | undefined;
-  readonly now?: Date | undefined;
-}): SessionTaskView | null {
-  const { thread, slot } = input;
-  const sessionId = sessionTaskId({ ...thread, externalWork: slot });
-  if (sessionId === null) return null;
-  const agent = sessionAgent(slot?.connection, input.withdrawnAt);
-  const agentName = sessionAgentPart(agent);
-  const ended = slot?.status === "ended";
-  const endReason = slot?.endReason ?? "idle";
-  const work = taskWorkView({ work: thread.work ?? idleTaskWork });
-  const state: SessionTaskState = ended
-    ? slot.endReason === "stopped"
-      ? "stopped"
-      : "ended"
-    : thread.status === "waiting"
-      ? "waiting"
-      : work.tone === "working" || (thread.status === "running" && input.acting)
-        ? "working"
-        : "idle";
-  const statusLineParts: readonly SentencePart[] =
-    work.line !== null && state !== "waiting"
-      ? [work.line]
-      : state === "working"
-        ? workSentence("work.working", { agent: agentName })
-        : state === "waiting"
-          ? workSentence("work.waiting", { agent: agentName })
-          : state === "idle"
-            ? workSentence("work.idle", { agent: agentName })
-            : endReason === "stopped"
-              ? [workWords("work.stopped")]
-              : workSentence(`work.ended.${endReason}`, { agent: agentName });
-  const trace = slot?.operations
-    ? sessionTrace(slot.operations, {
-        sharedDeviceName: input.sharedDeviceName ?? null,
-        ...(input.now ? { now: input.now } : {}),
-      })
-    : null;
-  const status = sessionStatus(state, statusLineParts, trace?.current ?? null);
-  const noComposerParts = workSentence("work.noComposer", { agent: agentName });
-  // Stop is a control on the person's own agent: it names the agent as the Agents list's Stop
-  // does (`sessionActionParts`), plain once verified, quoted only while it is self-declared.
-  const controlName = connectedAgentNamePart(agent);
-  const stopLabelParts = workSentence("work.stop", { agent: controlName });
-  const stopDetailParts = workSentence("work.stopDetail", { agent: controlName });
-  const who = agent.who;
-  return {
-    agent,
-    state,
-    statusLine: plainSentence(statusLineParts),
-    statusLineParts,
-    noComposer: plainSentence(noComposerParts),
-    noComposerParts,
-    header:
-      who === null || who.local
-        ? workWords("work.headerLocal")
-        : workWords("work.header", { origin: who.detail }),
-    stop:
-      state === "stopped" || state === "ended"
-        ? null
-        : {
-            sessionId,
-            label: plainSentence(stopLabelParts),
-            labelParts: stopLabelParts,
-            detail: plainSentence(stopDetailParts),
-            detailParts: stopDetailParts,
-          },
-    activity: slot?.operations
-      ? { kind: "ready", rows: slot.operations.map(operationRow) }
-      : { kind: "unavailable" },
-    trace,
-    status,
-  };
-}
-
-/**
- * The bar's line: the step under way while one runs or asks, the latest step once quiet (a
- * failed one says it could not), and the ending once it ended. Where no step says it, the task's
- * own status line does.
- */
-function sessionStatus(
-  state: SessionTaskState,
-  fallback: readonly SentencePart[],
-  current: SessionTraceStep | null,
-): SessionStatus {
-  // A step names a place as its own trace row does, unquoted; the agent in a sentence is quoted.
-  const status = (
-    tone: SessionStatusTone,
-    parts: readonly SentencePart[],
-    times: { readonly since?: string; readonly at?: string } = {},
-  ): SessionStatus => ({
-    tone,
-    parts,
-    text: plainSentence(parts, parts === fallback ? {} : { quoteNames: false }),
-    since: times.since ?? null,
-    at: times.at ?? null,
-  });
-  const live = current?.state === "active" || current?.state === "asking";
-  switch (state) {
-    case "working":
-      return current?.state === "active"
-        ? status("working", current.headlineParts, { since: current.startedAt })
-        : status("working", fallback);
-    case "waiting":
-      return status(
-        "asking",
-        [workWords("op.state.pending")],
-        current?.state === "asking" ? { since: current.startedAt } : {},
-      );
-    case "idle":
-      if (!current || live) return status("quiet", fallback);
-      return status(current.state === "failed" ? "failed" : "quiet", current.headlineParts, {
-        at: current.at,
-      });
-    case "stopped":
-    case "ended":
-      return status("ended", fallback, current && !live ? { at: current.at } : {});
-  }
-}
-
-/** A session task's row in Tasks: the agent's mark, and what it is using now. */
-export function sessionTaskRow(input: {
-  readonly thread: {
-    readonly status: ThreadStatus;
-    readonly work?: ThreadSummary["work"] | undefined;
-    readonly agentSessionId?: string | null | undefined;
-  };
-  readonly slot: AgentSessionSlot | null | undefined;
-  /** Whether the Home says the session works now (`sessionActing`). */
-  readonly acting: boolean;
-}): {
-  readonly agent: SessionAgent;
-  readonly line: string;
-  readonly lineParts: readonly SentencePart[];
-  readonly working: boolean;
-} | null {
-  const view = sessionTaskView(input);
-  if (!view) return null;
-  const latest = input.slot?.operations?.at(-1);
-  const lineParts = latest
-    ? workSentence(
-        "work.subtitle",
-        { agent: sessionAgentPart(view.agent) },
-        { what: latest.target.name },
-      )
-    : view.statusLineParts;
-  return {
-    agent: view.agent,
-    line: plainSentence(lineParts),
-    lineParts,
-    working: view.state === "working",
-  };
-}
-
-/* ------------------------------------------------------------------------- *
- * A tab an agent is using.
- * ------------------------------------------------------------------------- */
-
-/** The connected agent using a tab and the action that stops its session. */
-export function tabAgentLine(input: {
-  readonly occupant: { readonly threadId: string; readonly title: string } | null;
-  readonly slot: AgentSessionSlot | null | undefined;
-  readonly withdrawnAt?: string | null | undefined;
-}): {
-  readonly line: string;
-  readonly lineParts: readonly SentencePart[];
-  readonly stop: { readonly sessionId: string } | null;
-} | null {
-  const { occupant, slot } = input;
-  if (!occupant || !slot) return null;
-  const agentName = sessionAgentPart(sessionAgent(slot.connection, input.withdrawnAt));
-  const task = occupant.title.trim();
-  if (slot.status === "ended") {
-    if (slot.endReason !== "stopped") return null;
-    const stopped = workWords("tab.stopped");
-    return { line: stopped, lineParts: [stopped], stop: null };
-  }
-  const lineParts = task
-    ? workSentence("tab.using", { agent: agentName, task: { name: task } })
-    : workSentence("tab.usingNoTask", { agent: agentName });
-  return { line: plainSentence(lineParts), lineParts, stop: { sessionId: slot.sessionId } };
-}
-
-/* ------------------------------------------------------------------------- *
- * The Request a direct operation opens.
+ * What a connected agent asks: the Request a direct operation opens, and its own questions.
  * ------------------------------------------------------------------------- */
 
 /** The Home's two answers for a direct operation, by the values it offers. */
 export const operationAnswerValues = { allow: "allow", deny: "deny" } as const;
 
 /** What this reads of a Request: a whole Request or a pending view of one both fit. */
-type RequestLike = {
+type RequestLike = Pick<Request, "originatingThreadId" | "originatingConnectionId"> & {
   readonly id: string;
   readonly status: Request["status"];
-  readonly originatingAgentSessionId?: string | null | undefined;
   readonly agentOperation?: Request["agentOperation"] | undefined;
   readonly presentation:
     | {
@@ -748,63 +389,35 @@ type RequestLike = {
     | undefined;
 };
 
-/** The field a direct operation's Request asks on, or null for any other Request. */
+/** The connected agent a Request came from (`requestOrigin`), or null for a task's or the Home's. */
+export function requestAgentId(
+  request: Pick<Request, "originatingThreadId" | "originatingConnectionId">,
+): AgentConnectionId | null {
+  const origin = requestOrigin(request);
+  return origin.kind === "agent" ? origin.connectionId : null;
+}
+
 /**
  * The field a direct operation's approval is answered on, or null for any other Request. Only
  * the Home says a Request is an approval, by naming that field in its operation parts: a
- * question whose answers happen to read allow and deny is still a question. Every Home that
- * opens these Requests names the field; no released Home opens them at all.
+ * question whose answers happen to read allow and deny is still a question.
  */
 export function operationDecisionField(request: RequestLike): string | null {
-  if (!request.originatingAgentSessionId || request.presentation.kind !== "form") return null;
+  if (requestAgentId(request) === null || request.presentation.kind !== "form") return null;
   const named = request.agentOperation?.decisionFieldId;
   if (!named) return null;
   return request.presentation.fields.some(({ id }) => id === named) ? named : null;
 }
 
-/**
- * What a connected agent asked the person itself (`ask_person`), apart from a direct
- * operation's Allow once or Don't allow: the open ones, oldest first. They are answered with
- * the choices the Request itself carries, on every client, like any other question.
- */
-export function sessionQuestions<
-  R extends RequestLike & { readonly createdAt: string; readonly kind: string },
->(requests: readonly R[]): readonly R[] {
-  return (
-    requests
-      .filter(
-        (request) =>
-          request.status === "pending" &&
-          Boolean(request.originatingAgentSessionId) &&
-          request.kind === "person.question" &&
-          request.presentation.kind === "form" &&
-          operationDecisionField(request) === null,
-      )
-      // Filtered first, so sorting in place sorts a copy: Hermes has no `toSorted`.
-      .sort(
-        (left, right) =>
-          left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id),
-      )
-  );
-}
-
-/** A connected agent's question names the agent and task as separate sentence parts. */
-export function sessionQuestionTitleParts(
-  request: Pick<Request, "kind" | "originatingAgentSessionId">,
-  thread: Pick<ThreadSummary, "title" | "externalWork"> | null,
+/** A connected agent's question names the agent as a part of its own; null for any other. */
+export function agentQuestionTitleParts(
+  request: Pick<Request, "kind" | "originatingThreadId" | "originatingConnectionId">,
+  connection: NamedConnection | null,
 ): readonly SentencePart[] | null {
-  if (request.kind !== "person.question" || !request.originatingAgentSessionId) return null;
-  const work = thread?.externalWork;
-  const agent = sessionAgent(
-    work?.sessionId === request.originatingAgentSessionId ? work.connection : null,
-  );
-  if (!thread) return [workWords("ask.sessionTitleWithoutTask")];
-  if (agent.name === unknownAgent.name)
-    return workSentence("ask.sessionTitleUnnamed", { task: named(thread.title) });
-  return workSentence("ask.sessionTitle", {
-    agent: connectedAgentNamePart(agent),
-    task: named(thread.title),
-  });
+  if (request.kind !== "person.question" || requestAgentId(request) === null) return null;
+  const agent = namedAgent(connection);
+  if (agent.name === unknownAgent.name) return [workWords("ask.agentTitleUnnamed")];
+  return workSentence("ask.agentTitle", { agent: connectedAgentNamePart(agent) });
 }
 
 /**
@@ -813,61 +426,45 @@ export function sessionQuestionTitleParts(
  * given, and a chat's grant is set where it listens). Null for any other request, and while the
  * connection is not among those listed.
  */
-export function sessionQuestionShare(
-  request: Pick<Request, "kind" | "originatingAgentSessionId">,
-  thread: Pick<ThreadSummary, "externalWork"> | null,
-  connections: readonly Pick<AgentConnection, "id" | "grant" | "bridge" | "revokedAt">[] | null,
+export function agentQuestionShare(
+  request: Pick<Request, "kind" | "originatingThreadId" | "originatingConnectionId">,
+  connections: readonly AgentConnection[] | null,
 ): { readonly connectionId: string; readonly labelParts: readonly SentencePart[] } | null {
-  if (request.kind !== "person.question" || !request.originatingAgentSessionId) return null;
-  const work = thread?.externalWork;
-  if (!work || work.sessionId !== request.originatingAgentSessionId) return null;
-  const connection = connections?.find(({ id }) => id === work.connection.id);
+  const connectionId = requestAgentId(request);
+  if (request.kind !== "person.question" || connectionId === null) return null;
+  const connection = connections?.find(({ id }) => id === connectionId);
   if (!connection || connection.bridge || connection.revokedAt) return null;
   if ((connection.grant?.scope ?? "selected") !== "selected") return null;
   return {
     connectionId: connection.id,
     labelParts: workSentence("ask.share", {
-      agent: connectedAgentNamePart(sessionAgent(work.connection)),
+      agent: connectedAgentNamePart(namedAgent(connection)),
     }),
   };
 }
 
-/** The same asking row whether the agent asked a question or needs approval. */
-export function needsYouAgentRequest(
-  request: Pick<Request, "kind" | "originatingThreadId" | "presentation"> & RequestLike,
-  session: AgentSessionSlot | null,
-) {
-  const matching = session?.sessionId === request.originatingAgentSessionId ? session : null;
-  const operation = operationRequestView({ request, session: matching });
-  if (!operation && !matching) return null;
-  const agent = operation?.agent ?? sessionAgent(matching?.connection);
+/**
+ * What a connected agent asks, in one line: an operation's question in the Home's words, else its
+ * own question's only prompt, else the Request's title.
+ */
+export function agentRequestQuestion(
+  request: Pick<Request, "kind" | "presentation" | "agentOperation">,
+): string {
   const presentation = request.presentation;
+  if (request.agentOperation) return presentation.title;
   const prompt =
     request.kind === "person.question" &&
     presentation.kind === "form" &&
     presentation.fields.length === 1
       ? presentation.fields[0]?.prompt.trim()
       : null;
-  const question = operation?.question ?? (prompt || requestTitleText(presentation));
-  return {
-    agent,
-    question,
-    listTitleParts: workSentence(
-      agent.who?.verified ? "ask.listTitle" : "ask.title",
-      { agent: connectedAgentNamePart(agent) },
-      { question },
-    ),
-    stop:
-      matching?.status === "active"
-        ? { threadId: request.originatingThreadId, sessionId: matching.sessionId }
-        : null,
-  };
+  return prompt || requestTitleText(presentation);
 }
 
 export type OperationRequestState = "pending" | "allowed" | "denied" | "expired" | "withdrawn";
 
 export interface OperationRequestView {
-  readonly agent: SessionAgent;
+  readonly agent: NamedAgent;
   /** The Home's question, never the agent's words. */
   readonly question: string;
   /** "“{agent}”: {question}", for a row that names the agent and its ask. */
@@ -901,16 +498,18 @@ export interface OperationRequestView {
 
 export function operationRequestView(input: {
   readonly request: RequestLike;
-  /** The task’s session, to name the connected agent. */
-  readonly session?: AgentSessionSlot | null | undefined;
-  readonly withdrawnAt?: string | null | undefined;
+  /** The agent that asked, as `connections.list` holds it, to name it and say why an ask closed. */
+  readonly connection?:
+    | (NamedConnection & Partial<Pick<AgentConnection, "stoppedAt" | "revokedAt">>)
+    | null
+    | undefined;
 }): OperationRequestView | null {
-  const { request } = input;
-  const slot = operationRequestSlot(request, input.session?.connection ?? null);
+  const { request, connection } = input;
+  const slot = operationRequestSlot(request, connection ?? null);
   const fieldId = operationDecisionField(request);
   if (fieldId === null || request.presentation.kind !== "form") return null;
-  const agent = sessionAgent(slot?.connection ?? input.session?.connection, input.withdrawnAt);
-  const agentName = sessionAgentPart(agent);
+  const agent = namedAgent(slot?.connection ?? connection);
+  const agentName = agentNamePart(agent);
   const question = request.presentation.title;
   const answered =
     request.response?.kind === "form" ? request.response.answers[fieldId]?.[0] : undefined;
@@ -938,7 +537,11 @@ export function operationRequestView(input: {
         : state === "expired"
           ? workSentence("ask.expired", { agent: agentName })
           : state === "withdrawn"
-            ? withdrawnLineParts(agentName, input.session?.endReason ?? null, slot?.target.name)
+            ? connection?.revokedAt
+              ? workSentence("ask.withdrawn.revoked", { agent: agentName })
+              : connection?.stoppedAt
+                ? workSentence("ask.withdrawn.stopped", { agent: agentName })
+                : [workWords("ask.withdrawn")]
             : null;
   const afterParts = workSentence("ask.after", { agent: agentName });
   return {
@@ -974,16 +577,4 @@ export function operationRequestView(input: {
     after: plainSentence(afterParts),
     afterParts,
   };
-}
-
-function withdrawnLineParts(
-  agent: SentencePart,
-  reason: AgentSessionEndReason | null,
-  target: string | undefined,
-): readonly SentencePart[] {
-  if (reason === "stopped") return workSentence("ask.withdrawn.stopped", { agent });
-  if (reason === "revoked") return workSentence("ask.withdrawn.revoked", { agent });
-  if (reason === "narrowed" && target)
-    return workSentence("ask.withdrawn.narrowed", { agent }, { target });
-  return [workWords("ask.withdrawn")];
 }

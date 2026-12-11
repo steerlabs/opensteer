@@ -1,6 +1,19 @@
 import { Popover } from "../popover.js";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { threadInDirectory, threadMark, type PlaceOccupant } from "@opensteer/client/host";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  agentActsIn,
+  agentLiveOf,
+  namedAgent,
+  threadInDirectory,
+  threadMark,
+  type HostSnapshot,
+  type PlaceOccupant,
+  type NamedAgent,
+} from "@opensteer/client/host";
+import { useConnectedAgents, useHostSelector } from "@opensteer/client/react";
+import { workOwnerKey, type AgentConnectionId, type WorkOwner } from "@opensteer/core";
+import { useOptionalShell, useShell } from "../app-shell.js";
+import { AgentMark } from "../settings/agent-mark.js";
 import {
   TaskMark,
   TaskBadge,
@@ -10,6 +23,11 @@ import {
   type TaskMarkSize,
 } from "./task-mark.js";
 import type { TaskDirectory } from "./task-directory.js";
+
+/** The tasks among a place's occupants, by id: what `useOccupantDirectory` watches. */
+export function occupantThreadIds(occupants: readonly PlaceOccupant[]): readonly string[] {
+  return occupants.flatMap(({ owner }) => (owner.kind === "task" ? [owner.threadId] : []));
+}
 
 /**
  * The directory as marks for these tasks read it: the same object until one of
@@ -39,12 +57,15 @@ function sameOccupantTask(left: TaskDirectory, right: TaskDirectory, threadId: s
   );
 }
 
+const noPlaces: readonly string[] = [];
+
 /** Marks on a place: who holds or acts there, newest first, at most three and "+N". */
 const shownMarks = 3;
 
 /**
- * The tasks in a place, each its own button: pressing one shows that place
- * and that task's conversation together. Chat wears its orb.
+ * The tasks and connected agents in a place, each its own button: pressing one shows that place
+ * and that task's conversation, or that agent's view, together. Chat wears its orb; an agent, its
+ * mark.
  */
 export const OccupantMarks = memo(function OccupantMarks({
   className,
@@ -53,15 +74,21 @@ export const OccupantMarks = memo(function OccupantMarks({
   onOpen,
   occupants,
   placeTitle,
+  places = noPlaces,
   size,
 }: {
   readonly className?: string;
   readonly directory: TaskDirectory;
   /** Where focus goes if a focused mark disappears with its task. */
   readonly fallbackFocus: () => HTMLElement | null;
-  readonly onOpen: (threadId: string) => void;
+  readonly onOpen: (owner: WorkOwner) => void;
   readonly occupants: readonly PlaceOccupant[];
   readonly placeTitle: string;
+  /**
+   * The tabs these marks stand for: a connected agent whose live record says it acts in one of
+   * them acts here, as the place's bar says it (`placeAgents`).
+   */
+  readonly places?: readonly string[];
   readonly size: TaskMarkSize;
 }) {
   const listed = occupants;
@@ -70,18 +97,30 @@ export const OccupantMarks = memo(function OccupantMarks({
   const more = listed.slice(shownMarks);
   return (
     <span className={["occupant-marks", className ?? ""].filter(Boolean).join(" ")}>
-      {shown.map((occupant) => (
-        <OccupantMark
-          acting={occupant.acting}
-          directory={directory}
-          fallbackFocus={fallbackFocus}
-          key={occupant.threadId}
-          onOpen={onOpen}
-          placeTitle={placeTitle}
-          size={size}
-          threadId={occupant.threadId}
-        />
-      ))}
+      {shown.map(({ acting, owner }) =>
+        owner.kind === "agent" ? (
+          <AgentOccupantMark
+            acting={acting}
+            connectionId={owner.connectionId}
+            fallbackFocus={fallbackFocus}
+            key={workOwnerKey(owner)}
+            onOpen={onOpen}
+            placeTitle={placeTitle}
+            places={places}
+          />
+        ) : (
+          <OccupantMark
+            acting={acting}
+            directory={directory}
+            fallbackFocus={fallbackFocus}
+            key={workOwnerKey(owner)}
+            onOpen={() => onOpen(owner)}
+            placeTitle={placeTitle}
+            size={size}
+            threadId={owner.threadId}
+          />
+        ),
+      )}
       {more.length > 0 ? (
         <OccupantOverflow
           directory={directory}
@@ -106,9 +145,10 @@ function OccupantOverflow({
   readonly fallbackFocus: () => HTMLElement | null;
   readonly occupants: readonly PlaceOccupant[];
   readonly placeTitle: string;
-  readonly onOpen: (threadId: string) => void;
+  readonly onOpen: (owner: WorkOwner) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const agentName = useAgentNames(occupants.some(({ owner }) => owner.kind === "agent"));
   const ref = useRef<HTMLButtonElement | null>(null);
   const fallback = useRef(fallbackFocus);
   fallback.current = fallbackFocus;
@@ -128,23 +168,45 @@ function OccupantOverflow({
       </button>
       {anchor ? (
         <Popover anchor={anchor} label={`Tasks at ${placeTitle}`} onClose={() => setAnchor(null)}>
-          {occupants.map((occupant) => {
-            const name = threadInDirectory(occupant.threadId, directory.snapshot)?.title ?? "Task";
-            const state = directory.rows.get(occupant.threadId)?.tone ?? "working";
+          {occupants.map(({ acting, owner }) => {
+            if (owner.kind === "agent") {
+              const agent = agentName(owner.connectionId);
+              return (
+                <button
+                  key={workOwnerKey(owner)}
+                  className="picker__row"
+                  role="menuitem"
+                  data-connection-id={owner.connectionId}
+                  type="button"
+                  aria-label={`Open ${agent.name} at ${placeTitle}${acting ? ` — ${taskStateWords("working")}` : ""}`}
+                  onClick={() => {
+                    setAnchor(null);
+                    onOpen(owner);
+                  }}
+                >
+                  <AgentMark identity={agent} />
+                  <span className="picker__label">{agent.name}</span>
+                  {acting ? <TaskState state="working" /> : null}
+                </button>
+              );
+            }
+            const { threadId } = owner;
+            const name = threadInDirectory(threadId, directory.snapshot)?.title ?? "Task";
+            const state = directory.rows.get(threadId)?.tone ?? "working";
             return (
               <button
-                key={occupant.threadId}
+                key={workOwnerKey(owner)}
                 className="picker__row"
                 role="menuitem"
-                data-thread-id={occupant.threadId}
+                data-thread-id={threadId}
                 type="button"
                 aria-label={`Open ${name} at ${placeTitle} — ${taskStateWords(state)}`}
                 onClick={() => {
                   setAnchor(null);
-                  onOpen(occupant.threadId);
+                  onOpen(owner);
                 }}
               >
-                <TaskMark size={16} mark={threadMark(occupant.threadId, directory.snapshot)} />
+                <TaskMark size={16} mark={threadMark(threadId, directory.snapshot)} />
                 <span className="picker__label">{name}</span>
                 <TaskState state={state} />
               </button>
@@ -173,15 +235,7 @@ function OccupantMark({
   readonly size: TaskMarkSize;
   readonly threadId: string;
 }) {
-  const [lingering, setLingering] = useState(acting);
-  useEffect(() => {
-    if (acting) {
-      setLingering(true);
-      return;
-    }
-    const timer = window.setTimeout(() => setLingering(false), 2_000);
-    return () => window.clearTimeout(timer);
-  }, [acting]);
+  const lingering = useLingering(acting);
   const row = directory.rows.get(threadId);
   const name = threadInDirectory(threadId, directory.snapshot)?.title ?? "Task";
   const state = row?.tone ?? "working";
@@ -205,6 +259,94 @@ function OccupantMark({
         <TaskMark size={size} mark={mark} />
         {acting || lingering ? <WorkingRing mark={mark} settling={!acting} /> : null}
         <TaskBadge state={state} />
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Connected agents by name, from the connections list, read only while a mark names one. Before
+ * it is read, an agent is "An external agent", as a place's bar says it.
+ */
+function useAgentNames(reading: boolean): (connectionId: string) => NamedAgent {
+  const shell = useOptionalShell();
+  const { connections } = useConnectedAgents(reading ? (shell?.hostClient ?? null) : null);
+  return (connectionId) => namedAgent(connections?.find(({ id }) => id === connectionId) ?? null);
+}
+
+/**
+ * Whether a connected agent acts in one of these tabs now: the Home's word on the tab, or its live
+ * record, which says the agent acts and names one of them as its place.
+ */
+function useActsHere(connectionId: string, places: readonly string[], said: boolean): boolean {
+  const { hostClient } = useShell();
+  const placesKey = places.join("\n");
+  const select = useCallback(
+    (snapshot: HostSnapshot) => {
+      return agentActsIn(agentLiveOf(snapshot, connectionId), placesKey.split("\n"));
+    },
+    [connectionId, placesKey],
+  );
+  return useHostSelector(hostClient, select) || said;
+}
+
+/** The ring an occupant wears while it acts, kept a moment after it stops so it settles. */
+function useLingering(acting: boolean): boolean {
+  const [lingering, setLingering] = useState(acting);
+  useEffect(() => {
+    if (acting) {
+      setLingering(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setLingering(false), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [acting]);
+  return lingering;
+}
+
+/** A connected agent's mark alone, by its connection: what a start tile wears while it is there. */
+export function AgentOccupantGlyph({ connectionId }: { readonly connectionId: string }) {
+  const agent = useAgentNames(true)(connectionId);
+  return <AgentMark identity={agent} />;
+}
+
+/** A connected agent in a place: its mark, ringed while it acts; pressing it opens its view. */
+function AgentOccupantMark({
+  acting: held,
+  connectionId,
+  fallbackFocus,
+  onOpen,
+  placeTitle,
+  places,
+}: {
+  readonly acting: boolean;
+  readonly connectionId: AgentConnectionId;
+  readonly fallbackFocus: () => HTMLElement | null;
+  readonly onOpen: (owner: WorkOwner) => void;
+  readonly placeTitle: string;
+  readonly places: readonly string[];
+}) {
+  const acting = useActsHere(connectionId, places, held);
+  const lingering = useLingering(acting);
+  const agent = useAgentNames(true)(connectionId);
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const fallbackRef = useRef(fallbackFocus);
+  fallbackRef.current = fallbackFocus;
+  useFocusRescue(ref, fallbackRef);
+  const words = acting ? taskStateWords("working") : null;
+  return (
+    <button
+      aria-label={`Open ${agent.name} at ${placeTitle}${words ? ` — ${words}` : ""}`}
+      className="occupant-mark occupant-mark--agent"
+      data-connection-id={connectionId}
+      onClick={() => onOpen({ kind: "agent", connectionId })}
+      ref={ref}
+      title={agent.name}
+      type="button"
+    >
+      <span className="occupant-mark__mark">
+        <AgentMark identity={agent} />
+        {acting || lingering ? <WorkingRing settling={!acting} /> : null}
       </span>
     </button>
   );

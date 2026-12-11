@@ -1,6 +1,6 @@
 import { createId } from "@opensteer/core";
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { computerCallable } from "../devices/device-service.test-support.js";
 import { expect, it, vi } from "vitest";
 import { HostProviders, type HostProvidersOptions } from "./host-providers.js";

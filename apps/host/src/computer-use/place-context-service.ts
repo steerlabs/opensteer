@@ -2,6 +2,7 @@ import { computerConnectionDeviceId } from "./device-drivers.js";
 import {
   OpensteerError,
   isPhoneDisplayDefinitionId,
+  sameOwner,
   type ContentPart,
   type PlaceContentPart,
   type Thread,
@@ -90,7 +91,12 @@ export class PlaceContextService {
           input.busyThreadId === undefined ? input.threadId : input.busyThreadId;
         const held = this.#dependencies.computerUse
           .sessionsForRunner(machine.runnerId)
-          .some((session) => session.display && session.threadId !== allowedThread);
+          .some(
+            (session) =>
+              session.display &&
+              (allowedThread === null ||
+                !sameOwner(session.owner, { kind: "task", threadId: allowedThread })),
+          );
         if (held)
           throw new OpensteerError({
             code: "conflict",

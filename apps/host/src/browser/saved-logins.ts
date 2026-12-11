@@ -16,7 +16,7 @@ import type {
 } from "@opensteer/protocol";
 import type { PersonalHostAccessRouteEnvelope } from "@opensteer/deployment-authority";
 import type { BrowserService, BrowserSignInTarget } from "./browser-service.js";
-import type { PasswordSignInService, SessionSignInScope } from "./password-sign-in-service.js";
+import type { PasswordSignInService, AgentSignInScope } from "./password-sign-in-service.js";
 import {
   PasswordsOffers,
   passwordsOfferKey,
@@ -50,7 +50,7 @@ type Passwords = Pick<
   PasswordSignInService,
   "join" | "probe" | "probeCard" | "replayResult" | "request" | "requestCard"
 > &
-  Partial<Pick<PasswordSignInService, "requestForSession" | "replaySessionResult">>;
+  Partial<Pick<PasswordSignInService, "requestForAgent" | "replayAgentResult">>;
 
 /**
  * Agents' way into Opensteer Passwords: saved logins and cards, each released
@@ -114,21 +114,20 @@ export class SavedLoginService {
     });
   }
 
-  async useSessionCredential(input: {
+  async useAgentCredential(input: {
     readonly credential: "login" | "card";
-    readonly scope: SessionSignInScope;
+    readonly scope: AgentSignInScope;
     readonly target: BrowserSignInTarget;
     readonly reason: string;
     readonly site: string;
     readonly ownerId: UserId;
-    readonly taskId: ThreadId;
   }) {
     const site = parseSignInSite(input.site);
     const target = input.target;
     if (await this.#refusesSite(site)) return unavailable(site, "not-allowed");
     const vaultRunnerId = browserVault(target, input.credential);
     if (!vaultRunnerId) return unavailable(site, "no-passwords-in-this-browser");
-    if (!this.#passwords.requestForSession) return unavailable(site, "unsupported");
+    if (!this.#passwords.requestForAgent) return unavailable(site, "unsupported");
     if (!(await input.scope.authorized(input.scope.tabGeneration)))
       return unavailable(site, "stopped");
     // The person is asked whether or not this Mac has a login or card for the site, so a
@@ -143,25 +142,24 @@ export class SavedLoginService {
       if (available !== "has-login" && available !== "no-login")
         return unavailable(site, availabilityReason(available));
     }
-    return this.#passwords.requestForSession({
+    return this.#passwords.requestForAgent({
       ...(input.credential === "card" ? { credential: "card" as const } : {}),
       vaultRunnerId,
       site,
       ownerId: input.ownerId,
       reason: input.reason,
       deploymentId: target.deploymentId,
-      threadId: input.taskId,
       callId: input.scope.operationId,
       scope: input.scope.operationId,
       direct: input.scope,
       sessionId: target.sessionId,
       surfaceId: target.tabId,
-      admitStart: () => this.#admit(input.scope.sessionId, target.sessionId, site),
+      admitStart: () => this.#admit(input.scope.connectionId, target.sessionId, site),
     });
   }
 
-  replaySessionCredential(operationId: string) {
-    return this.#passwords.replaySessionResult?.(operationId);
+  replayAgentCredential(operationId: string) {
+    return this.#passwords.replayAgentResult?.(operationId);
   }
 
   async useSavedLogin(unscoped: SavedLoginInput): Promise<SavedLoginResult> {

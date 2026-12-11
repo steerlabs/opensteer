@@ -12,9 +12,10 @@ import type { AgentConnectionPendingSignIn } from "@opensteer/protocol";
 /**
  * One agent as every list of agents on the phone draws it: who it is, the quiet word that tells
  * it from a same-named one, where it works while it works, and, only when there is something to
- * say, one more line: the step under way, what it asks (amber), or why its last step failed. At
- * the trailing edge a green dot while it works (amber while it asks), else when it was last used.
- * No state is a word of its own: the dot, the ring and the line say it.
+ * say, one more line: the step under way, what it asks (amber), that the person stopped it, or
+ * why its last step failed. At the trailing edge a green dot while it works (amber while it
+ * asks), a ring while it is stopped, else when it was last used. No state is a word of its own:
+ * the dot, the ring and the line say it.
  */
 export interface AgentRowModel {
   readonly key: string;
@@ -28,6 +29,8 @@ export interface AgentRowModel {
   readonly line: { readonly text: string; readonly tone: "soft" | "amber" | "muted" } | null;
   readonly trailing:
     | { readonly kind: "dot"; readonly tone: "green" | "amber" }
+    /** Stopped by the person: every call refused until they resume it. */
+    | { readonly kind: "ring" }
     | { readonly kind: "time"; readonly text: string }
     | { readonly kind: "action"; readonly text: string }
     | null;
@@ -82,7 +85,9 @@ export function rosterAgentRow(
         ? [`${spokenWho}, asking${spokenWhere}`, plainHeadline]
         : line.state === "failed"
           ? [spokenWho, plainHeadline, plainReason, spokenUsed]
-          : [spokenWho, spokenUsed];
+          : line.state === "stopped"
+            ? [spokenWho, plainHeadline, spokenUsed]
+            : [spokenWho, spokenUsed];
   return {
     key: line.connectionId,
     mark: { initial: line.agent.initial, providerId: line.agent.providerId },
@@ -102,9 +107,11 @@ export function rosterAgentRow(
         ? { kind: "dot", tone: "green" }
         : line.state === "asking"
           ? { kind: "dot", tone: "amber" }
-          : used
-            ? { kind: "time", text: used }
-            : null,
+          : line.state === "stopped"
+            ? { kind: "ring" }
+            : used
+              ? { kind: "time", text: used }
+              : null,
     active: live,
     accessibilityLabel: spoken.filter(Boolean).join(". "),
     accessibilityHint: options.opens === "work" ? "Opens its work" : "Opens its page",

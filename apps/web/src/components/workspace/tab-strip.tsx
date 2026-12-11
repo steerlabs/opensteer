@@ -16,7 +16,7 @@ import {
   type TabStripEntry,
 } from "@opensteer/client/host";
 import { usePlace, usePlaceActivity, useTabStrip } from "@opensteer/client/react";
-import type { TabGroup, TabId } from "@opensteer/core";
+import type { TabGroup, TabId, WorkOwner } from "@opensteer/core";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { Icon } from "../icon.js";
 import { Popover } from "../popover.js";
@@ -28,8 +28,13 @@ import {
   useListedBrowserPresentations,
   type BrowserPresentation,
 } from "./identity.js";
-import { destinationPlaceKey } from "./navigation.js";
-import { OccupantMarks, useFocusRescue, useOccupantDirectory } from "./occupant-marks.js";
+import { destinationPlaceKey, ownerPath } from "./navigation.js";
+import {
+  OccupantMarks,
+  occupantThreadIds,
+  useFocusRescue,
+  useOccupantDirectory,
+} from "./occupant-marks.js";
 import { PlaceMark } from "./place-mark.js";
 import { useNewTab } from "./start-page.js";
 import { useTabCloser } from "./tab-closer.js";
@@ -142,13 +147,13 @@ export function TabStrip({
     }
     return { groups, colors };
   }, [strip]);
-  const { showPlace, showPlaceWithConversation, threadPath } = nav;
+  const { showPlace, showPlaceWithConversation } = nav;
   const open = useCallback(
-    (destination: PlaceItem["destination"], threadId?: string) =>
-      threadId === undefined
+    (destination: PlaceItem["destination"], owner?: WorkOwner) =>
+      owner === undefined
         ? showPlace(destination)
-        : showPlaceWithConversation(destination, threadPath(threadId)),
-    [showPlace, showPlaceWithConversation, threadPath],
+        : showPlaceWithConversation(destination, ownerPath(owner)),
+    [showPlace, showPlaceWithConversation],
   );
   const editGroup = useCallback(
     (groupId: string | null) => setEditingGroup(groupId ? { groupId } : null),
@@ -369,7 +374,7 @@ const StripTab = memo(function StripTab({
   readonly hostClient: HostClient;
   readonly onEditGroup: (groupId: string | null) => void;
   /** Shows the tab, with a task's conversation beside it when one is named. */
-  readonly onOpen: (destination: PlaceItem["destination"], threadId?: string) => void;
+  readonly onOpen: (destination: PlaceItem["destination"], owner?: WorkOwner) => void;
   readonly placeKey: TabId;
   readonly presentation: BrowserPresentation | null;
   /** Two or more identities are in use: site icons wear profile badges. */
@@ -389,8 +394,9 @@ const StripTab = memo(function StripTab({
     () => (place ? actingOccupants(place.occupants, activity) : []),
     [place, activity],
   );
-  const occupantIds = useMemo(() => occupants.map(({ threadId }) => threadId), [occupants]);
+  const occupantIds = useMemo(() => occupantThreadIds(occupants), [occupants]);
   const marksDirectory = useOccupantDirectory(directory, occupantIds);
+  const marksPlaces = useMemo(() => [placeKey], [placeKey]);
   const requestClose = useTabCloser();
   const [menuAt, setMenuAt] = useState<{ readonly x: number; readonly y: number } | null>(null);
   const mainRef = useRef<HTMLButtonElement | null>(null);
@@ -456,9 +462,10 @@ const StripTab = memo(function StripTab({
         className="tab-strip__marks"
         directory={marksDirectory}
         fallbackFocus={() => mainRef.current}
-        onOpen={(threadId) => onOpen(place.destination, threadId)}
+        onOpen={(owner) => onOpen(place.destination, owner)}
         occupants={occupants}
         placeTitle={place.title}
+        places={marksPlaces}
         size={16}
       />
       <button

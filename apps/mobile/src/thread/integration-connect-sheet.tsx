@@ -18,7 +18,6 @@ import {
   collapsedAccountRows,
   computerConnectionState,
   connectCard,
-  integrationRequestStillPending,
   loadAccessRequest,
   type ReviewedAccessRequest,
   setPhoneUseAccess,
@@ -28,6 +27,8 @@ import {
   type ConnectCard,
   type IntegrationAccess,
   type LoadedAccessRequest,
+  readRequestNow,
+  requestStillPending,
 } from "@opensteer/client/integrations";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
@@ -118,11 +119,7 @@ export function IntegrationConnectCard(props: {
     execute: (operation: () => Promise<string | null>) => operation(),
     reconcile: async () => {
       refresh();
-      return (await integrationRequestStillPending(
-        props.hostClient,
-        props.request.originatingThreadId,
-        props.request.id,
-      ))
+      return (await requestStillPending(props.hostClient, props.request))
         ? null
         : { kind: "confirmed", value: null };
     },
@@ -259,13 +256,7 @@ export function IntegrationConnectCard(props: {
       throw new ConnectStop("That computer is no longer available. Choose it again.");
     if (computerAccessUpgrade(nextPlan, effectiveAccess))
       throw new ConnectStop("Allow changes on this computer before allowing this request.");
-    if (
-      await integrationRequestStillPending(
-        props.hostClient,
-        props.request.originatingThreadId,
-        props.request.id,
-      )
-    ) {
+    if (await requestStillPending(props.hostClient, props.request)) {
       if (generation !== operationGeneration.current) return;
       await resolveIntegrationAccess(props.hostClient, {
         access: effectiveAccess,
@@ -276,13 +267,7 @@ export function IntegrationConnectCard(props: {
       });
     }
     if (generation !== operationGeneration.current) return;
-    if (
-      await integrationRequestStillPending(
-        props.hostClient,
-        props.request.originatingThreadId,
-        props.request.id,
-      )
-    )
+    if (await requestStillPending(props.hostClient, props.request))
       throw new ConnectStop("This request is still waiting. Try again.");
     if (generation !== operationGeneration.current) return;
     setLoaded(next);
@@ -305,10 +290,7 @@ export function IntegrationConnectCard(props: {
         response: { kind: "choice", optionId: "installed" },
         type: "request.respond",
       });
-      const updated = await props.hostClient.readRequest(
-        props.request.originatingThreadId,
-        props.request.id,
-      );
+      const updated = await readRequestNow(props.hostClient, props.request);
       if (updated?.status !== "pending" || updated.payload.kind !== "integration.access")
         throw new ConnectStop("This request is no longer available.");
       const [dashboard, platform] = await Promise.all([

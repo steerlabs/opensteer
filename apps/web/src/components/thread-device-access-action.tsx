@@ -36,7 +36,8 @@ export function deviceAccessRequestTitle(payload: {
  * whose Request is no longer on it, narrowed to one subagent in its own view.
  */
 export function useDeviceGrantFollowUps(scope: {
-  readonly threadId: string;
+  /** The view the follow-ups were pressed in (`RequestStack`'s `scope`). */
+  readonly scope: string;
   readonly nodeId?: string | undefined;
   readonly liveRequestIds?: readonly string[];
 }): ReactNode {
@@ -45,7 +46,7 @@ export function useDeviceGrantFollowUps(scope: {
   const shown = (store?.followUps ?? []).filter(
     (entry) =>
       entry.deploymentId === deploymentId &&
-      entry.threadId === scope.threadId &&
+      entry.scope === scope.scope &&
       (scope.nodeId === undefined || entry.nodeId === scope.nodeId) &&
       !scope.liveRequestIds?.includes(entry.requestId),
   );
@@ -119,7 +120,8 @@ export function ThreadDeviceAccessAction({
 }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const followUps = useContext(DeviceGrantFollowUpContext);
-  const dockThreadId = useContext(DeviceGrantDock);
+  // The view whose dock this is; a Request shown outside one follows into its own task.
+  const scope = useContext(DeviceGrantDock) ?? request.originatingThreadId;
   const hereId = useHereId();
   const [pending, setPending] = useState<"on" | "decline" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -140,10 +142,10 @@ export function ThreadDeviceAccessAction({
       execute: async () => {
         // Retained before the write: fulfilling resolves this Request and unmounts it.
         followUp =
-          onThisMac && desktopBridge !== null
+          onThisMac && desktopBridge !== null && scope !== null
             ? missingMacosGrant(await readMacosGrants(desktopBridge), access)
             : false;
-        if (followUp)
+        if (followUp && scope !== null)
           followUps?.retain({
             access,
             deploymentId: snapshot.deploymentId,
@@ -151,7 +153,7 @@ export function ThreadDeviceAccessAction({
             machineName,
             nodeId: request.originatingNodeId ?? null,
             requestId: request.id,
-            threadId: dockThreadId ?? request.originatingThreadId,
+            scope,
           });
         await answerDeviceAccessRequest(hostClient, request, "fulfilled");
       },

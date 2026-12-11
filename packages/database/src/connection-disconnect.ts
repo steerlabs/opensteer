@@ -6,8 +6,8 @@ import {
   CommandIdSchema,
   ThreadAccessModeSchema,
   type AgentOperationId,
+  type AgentConnectionId,
   type AgentOperationTarget,
-  type AgentSessionId,
   type BrowserSessionId,
   type CommandId,
   type EnvironmentId,
@@ -30,7 +30,6 @@ import { senderUnlinkedFailure } from "./bridge-admission.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { publishThreadSummary } from "./thread-status.js";
-import { publishOperationTasks } from "./agent-session-store.js";
 import type { DatabaseSchema } from "./schema.js";
 import {
   chatEndReason,
@@ -71,6 +70,10 @@ export interface ConnectionAttempt<Kind extends string = string, Id extends stri
   readonly terminalEvidenceAt: Date | null;
   readonly contactLostAt: Date | null;
 }
+/** A connected agent's work names the generation it closes. */
+export type AgentWorkAttempt = ConnectionAttempt<"agent-work", AgentConnectionId> & {
+  readonly generation: number;
+};
 export type LineageAttempt =
   | ConnectionAttempt<"run", RunId>
   | (ConnectionAttempt<"run-attempt"> & { readonly runId: RunId })
@@ -80,7 +83,8 @@ export type LineageAttempt =
   | ConnectionAttempt<"request", RequestId>
   | ConnectionAttempt<"steer", CommandId>
   | ConnectionAttempt<"trigger", TriggerId>
-  | ConnectionAttempt<"session", AgentSessionId>
+  /** The agent's own open work at its generation, or a device hold that outlived it. */
+  | AgentWorkAttempt
   | ConnectionAttempt<"computer-use">
   | ConnectionAttempt<"operation", AgentOperationId>
   | (ConnectionAttempt<"standard-cdp"> & {
@@ -116,8 +120,8 @@ export interface ConnectionAttemptStopper {
     attempt: ConnectionAttempt<"operation", AgentOperationId>,
     cleanup: ConnectionCleanup,
   ): Promise<void>;
-  stopAgentSession?(
-    attempt: ConnectionAttempt<"session", AgentSessionId>,
+  stopAgentWork?(
+    attempt: AgentWorkAttempt,
     cleanup: ConnectionCleanup,
     settle: () => Promise<void>,
   ): Promise<void>;
@@ -155,7 +159,7 @@ export async function connectionAttempts(
       readonly coverage: unknown;
       readonly parentGrant: unknown;
       readonly parentCoverage: unknown;
-      readonly sessionTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
+      readonly workTargets: readonly { target: AgentOperationTarget; effect: string }[] | null;
       readonly shellFence: RunnerAuxiliaryFrameFence | null;
     }
   >`
@@ -277,22 +281,20 @@ export async function connectionAttempts(
         and ${belowFloor("r.admitted_grant_revision", "r.admitted_access_mode")}
       union all
       select 'request', q.id, null, q.originating_thread_id, null, null, null, false, null, null, null
-      from requests q join threads t on t.id = q.originating_thread_id
+      from requests q left join threads t on t.id = q.originating_thread_id
       left join lineage_runs r on r.id = q.originating_run_id
       left join lineage_occurrences o on o.id = q.originating_occurrence_id
       left join lineage_watches w on w.id = q.originating_watch_activation_id
-      left join agent_sessions s on s.id = q.originating_agent_session_id
       left join agent_operations op on op.request_id = q.id
       cross join floor f
       -- A command ask is in the set when the connection is gone (it stands for none), never by a
       -- narrowing's revision floor: the one standing check decides that, in its own step of the
       -- cleanup (closeLostConnectionProposals, as the grant edit does).
       where q.status = 'pending' and (f.disconnected or q.command is null) and (
-        r.id is not null or o.id is not null or w.id is not null or s.connection_id = f.id
+        r.id is not null or o.id is not null or w.id is not null
+        or q.originating_connection_id = f.id
         or (f.disconnected and t.origin_connection_id = f.id)
-        or (q.originating_run_id is null and q.originating_occurrence_id is null
-          and q.originating_watch_activation_id is null and q.originating_agent_session_id is null
-          and t.origin_connection_id = f.id)
+        or (q.originating_home_key is not null and t.origin_connection_id = f.id)
       ) and (f.disconnected or
         coalesce(r.admitted_grant_revision, o.admitted_grant_revision, w.admitted_grant_revision,
           op.grant_revision, (q.command->'proposer'->>'grantRevision')::integer)
@@ -308,11 +310,11 @@ export async function connectionAttempts(
       left join lineage_runs r on r.id = p.run_id
       left join lineage_occurrences o on o.id = p.occurrence_id
       left join lineage_watches w on w.id = p.watch_activation_id
-      left join agent_sessions s on s.id = p.agent_session_id
       cross join floor f
       where (p.terminal_evidence_at is null or p.contact_lost_at is not null)
         and (p.connection_id = f.id or (p.connection_id is null
-          and (r.id is not null or o.id is not null or w.id is not null or s.connection_id = f.id)))
+          and (r.id is not null or o.id is not null or w.id is not null
+            or p.originating_connection_id = f.id)))
         and (${belowFloor("p.admitted_grant_revision", "p.admitted_access_mode")} or
           (p.admitted_grant_revision is null and f.cleanup_minimum_grant_revision is not null) or
           (p.connection_id is null and
@@ -340,7 +342,7 @@ export async function connectionAttempts(
       union all
       -- A command with an effect outside the database, acting now in this Home's process: its
       -- settled state is its evidence; one that may have acted is unknown, contact lost (G4). A
-      -- narrowed grant waits on it as a Disconnect does, as it does on sessions (K4).
+      -- narrowed grant waits on it as a Disconnect does, as it does on open work (K4).
       -- A phone alert of the connection's (A5, F1) is the same kind of row, told apart by its type.
       select case when a.type = 'notification.publish' then 'notification' else 'command' end,
         a.id, null, null, null, null, null, a.state = 'running',
@@ -365,50 +367,51 @@ export async function connectionAttempts(
       where (a.terminal_evidence_at is null or a.contact_lost_at is not null)
         and ${belowFloor("a.admitted_grant_revision", "a.admitted_access_mode")}
       union all
-      -- A device hold can survive both its last operation and a Stop on the task.
-      select 'session', s.id, null, s.thread_id, null, null, null, exists (
+      -- The agent's open work; a device hold can survive both its last operation and its close.
+      select 'agent-work', w.connection_id, w.generation, null, null, null, null, exists (
         select 1 from agent_operations o
-        where o.session_id = s.id and o.tool = 'computer_use' and o.handed_off_at is not null
+        where o.connection_id = w.connection_id and o.generation = w.generation
+          and o.tool = 'computer_use' and o.handed_off_at is not null
       ), null, null, null
-      from agent_sessions s join floor f on f.id = s.connection_id
-      where (s.status = 'active' and (f.disconnected or f.cleanup_reason = 'narrowed'))
+      from agent_work w join floor f on f.id = w.connection_id
+      where (w.active_at is not null and (f.disconnected or f.cleanup_reason = 'narrowed'))
         or (f.disconnected and exists (
-          select 1 from agent_session_device_holds h
-          where h.session_id = s.id and h.unconfirmed_at is null
+          select 1 from agent_device_holds h
+          where h.connection_id = w.connection_id and h.unconfirmed_at is null
         ))
       union all
-      select 'computer-use', h.id, null, s.thread_id, null, null, null, true,
+      select 'computer-use', h.id, null, null, null, null, null, true,
         h.unconfirmed_at, h.unconfirmed_at, null
-      from agent_session_device_holds h join agent_sessions s on s.id = h.session_id
-      join floor f on f.id = s.connection_id
+      from agent_device_holds h join floor f on f.id = h.connection_id
       where f.disconnected and h.unconfirmed_at is not null
       union all
-      select 'operation', o.id, o.grant_revision, s.thread_id, null, null, null,
+      select 'operation', o.id, o.grant_revision, null, null, null, null,
         o.handed_off_at is not null, o.terminal_evidence_at, o.contact_lost_at, null
       from agent_operations o join floor f on f.id = o.connection_id
-      join agent_sessions s on s.id = o.session_id
       -- Its executor runs in this process: it ends when the executor returns or the process
       -- that handed it off is gone; a lost one stays only as evidence of contact loss.
       where (o.terminal_evidence_at is null or o.contact_lost_at is not null)
         and ${belowFloor("o.grant_revision", "o.mode")}
     )
     select attempts.*, floor.disconnected, cdp_attempts.witness->'recovery' as recovery,
-      case when kind = 'session' and not floor.disconnected then floor.grant end as grant,
-      case when kind = 'session' and not floor.disconnected
+      case when kind = 'agent-work' and not floor.disconnected then floor.grant end as grant,
+      case when kind = 'agent-work' and not floor.disconnected
         then ${grantCoverage(sql`floor."grant"`, sql`floor.user_id`)} end as coverage,
-      case when kind = 'session' and not floor.disconnected then floor.parent_grant end as parent_grant,
-      case when kind = 'session' and not floor.disconnected and floor.parent_grant is not null
+      case when kind = 'agent-work' and not floor.disconnected then floor.parent_grant end as parent_grant,
+      case when kind = 'agent-work' and not floor.disconnected and floor.parent_grant is not null
         then ${grantCoverage(sql`floor.parent_grant`, sql`floor.user_id`)} end as parent_coverage,
-      case when kind = 'session' and not floor.disconnected then (
+      -- What its open work did: its generation's operations (agent_operations_connection).
+      case when kind = 'agent-work' and not floor.disconnected then (
         select jsonb_agg(distinct jsonb_build_object('target', o.target, 'effect', o.effect))
-        from agent_operations o where o.session_id = attempts.id and o.state <> 'refused'
-      ) end as session_targets,
+        from agent_operations o where o.connection_id = attempts.id
+          and o.generation = attempts.generation and o.state <> 'refused'
+      ) end as work_targets,
       case when kind = 'shell' then (
         select m.target_fence from machine_access_sessions m where m.id = attempts.id
       ) end as shell_fence
     from attempts cross join floor
     left join cdp_attempts on attempts.kind = 'standard-cdp' and cdp_attempts.id = attempts.id
-    order by case when kind = 'session' then 0 else 1 end, kind, attempts.id
+    order by case when kind = 'agent-work' then 0 else 1 end, kind, attempts.id
   `.execute(database);
   return rows.flatMap(
     ({
@@ -417,7 +420,7 @@ export async function connectionAttempts(
       coverage,
       parentGrant,
       parentCoverage,
-      sessionTargets,
+      workTargets,
       recovery,
       shellFence,
       ...attempt
@@ -425,7 +428,7 @@ export async function connectionAttempts(
       if (attempt.kind === "standard-cdp" && recovery)
         return [{ ...attempt, standardCdpRecovery: recovery }];
       if (attempt.kind === "shell") return [{ ...attempt, targetFence: shellFence ?? null }];
-      if (attempt.kind !== "session" || disconnected) return [attempt];
+      if (attempt.kind !== "agent-work" || disconnected) return [attempt];
       // As the Home holds it now: a profile a device still covers was not withdrawn.
       const held = grantAsHeld(AgentGrantSchema.parse(grant), coverage);
       const currentGrant = parentGrant
@@ -434,7 +437,7 @@ export async function connectionAttempts(
             grantAsHeld(AgentGrantSchema.parse(parentGrant), parentCoverage),
           )
         : held;
-      const withdrawn = sessionTargets?.some(({ target: operationTarget, effect }) => {
+      const withdrawn = workTargets?.some(({ target: operationTarget, effect }) => {
         const target = agentOperationGrantTarget(operationTarget);
         if (target.kind === "device") return false;
         const access = executionGrantAccess(currentGrant, target);
@@ -980,7 +983,7 @@ export async function latestConnectionUncertainty(
   const deviceHold =
     latest.kind === "computer-use"
       ? await database
-          .selectFrom("agentSessionDeviceHolds")
+          .selectFrom("agentDeviceHolds")
           .select("deviceName")
           .where("id", "=", latest.id)
           .executeTakeFirst()
@@ -1045,27 +1048,21 @@ export async function settleLineageRequests(
       .forNoKeyUpdate()
       .execute();
     if (linked.length)
-      await publishOperationTasks(
-        tx,
-        (
-          await tx
-            .updateTable("agentOperations")
-            .set({
-              state: "refused",
-              outcome: "refused",
-              completedAt: now,
-              terminalEvidenceAt: now,
-              updatedAt: now,
-            })
-            .where(
-              "id",
-              "in",
-              linked.map(({ id }) => id),
-            )
-            .returning("sessionId")
-            .execute()
-        ).map(({ sessionId }) => sessionId),
-      );
+      await tx
+        .updateTable("agentOperations")
+        .set({
+          state: "refused",
+          outcome: "refused",
+          completedAt: now,
+          terminalEvidenceAt: now,
+          updatedAt: now,
+        })
+        .where(
+          "id",
+          "in",
+          linked.map(({ id }) => id),
+        )
+        .execute();
     // A command ask closed by its connection's lost reach says nothing to that lineage (rule 5).
     const commandAsks = new Set(
       (

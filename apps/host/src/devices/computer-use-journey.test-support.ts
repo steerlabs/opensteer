@@ -21,6 +21,7 @@ import {
   type UserId,
   type ComputerFolder,
   type DeploymentId,
+  workOwnerKey,
 } from "@opensteer/core";
 import {
   createDeviceServices,
@@ -1189,7 +1190,7 @@ export async function createWorld(
   });
   computerUse = new ComputerUseService({
     deploymentId: owner.deploymentId,
-    agentSessionDatabase: database,
+    agentWorkDatabase: database,
     hub,
     ...(options.passwords
       ? {
@@ -1228,8 +1229,9 @@ export async function createWorld(
     ...(options.onPlaceActivity
       ? {
           onPlaceActivity: options.onPlaceActivity,
-          resolveActor: (runId: RunId, ownerId: UserId) =>
-            store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }),
+          resolveActor: async (runId: RunId, ownerId: UserId) =>
+            (await store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }))?.owner ??
+            null,
         }
       : {}),
     ...(options.actingWindowMs ? { actingWindowMs: options.actingWindowMs } : {}),
@@ -1306,7 +1308,7 @@ export async function createWorld(
       connected: hub.attached(await store.requireDeviceSelfRunnerId(computerId)),
     }),
     canRead: canReadTab,
-    canReadTask: async () => true,
+    readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
     authorize: (actor, _target, db) => authorizeTabActor(actor, db),
     authorizeMembership: authorizeTabActor,
     onError: (error) => {

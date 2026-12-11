@@ -1,4 +1,4 @@
-import { RunnerIdSchema } from "@opensteer/core";
+import { RunnerIdSchema, workOwnerKey } from "@opensteer/core";
 import { DeviceIdSchema } from "@opensteer/core";
 import {
   createId,
@@ -107,7 +107,12 @@ function fixture(rows: TabRecord[]) {
     },
     computer: async () => ({ name: "Computer", connected: true, removed: false }),
     canRead: async () => true,
-    canReadTask: async (_actor, id) => id !== hiddenTask,
+    readableWork: async (_actor, owners) =>
+      new Set(
+        owners
+          .filter((owner) => owner.kind !== "task" || owner.threadId !== hiddenTask)
+          .map(workOwnerKey),
+      ),
     authorize: async () => {},
     authorizeMembership: async () => {},
     onError: (error) => {
@@ -286,7 +291,7 @@ it("shares one owner read and refreshes only the changed binding for two devices
   const reads = vi.spyOn(f.options.store, "snapshot"),
     windows = vi.spyOn(f.native, "windowState"),
     computers = vi.spyOn(f.options, "computer"),
-    tasks = vi.spyOn(f.options, "canReadTask");
+    work = vi.spyOn(f.options, "readableWork");
   await Promise.all([f.service.project(actor), f.service.project(actor)]);
   expect(reads).toHaveBeenCalledTimes(1);
   expect(windows).toHaveBeenCalledTimes(80);
@@ -296,7 +301,7 @@ it("shares one owner read and refreshes only the changed binding for two devices
   reads.mockClear();
   windows.mockClear();
   computers.mockClear();
-  tasks.mockClear();
+  work.mockClear();
   rows[0]!.title = "Changed";
   f.service.changed(ownerId, [rows[0]!.id]);
   const projections = await Promise.all([f.service.project(actor), f.service.project(actor)]);
@@ -305,8 +310,9 @@ it("shares one owner read and refreshes only the changed binding for two devices
     databaseSnapshots: reads.mock.calls.length,
     nativeRPCs: windows.mock.calls.length,
     computerReads: computers.mock.calls.length,
-    taskReads: tasks.mock.calls.length,
-  }).toEqual({ databaseSnapshots: 0, nativeRPCs: 1, computerReads: 1, taskReads: 2 });
+    // Both tasks using the tab, read in one batch.
+    workReads: work.mock.calls.length,
+  }).toEqual({ databaseSnapshots: 0, nativeRPCs: 1, computerReads: 1, workReads: 1 });
   f.service.dispose();
 });
 

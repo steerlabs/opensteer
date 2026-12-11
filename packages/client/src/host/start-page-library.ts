@@ -6,6 +6,7 @@ import type {
   PluginSummaryView,
 } from "@opensteer/protocol";
 import { computerGlyph, deviceLendsApps } from "../computers/computers.js";
+import { workOwnerKey } from "@opensteer/core";
 import { newOwnerViewReadiness, type ComputerNotReady } from "../integrations/computer-reasons.js";
 import type { PlaceItem } from "./places.js";
 import {
@@ -410,14 +411,15 @@ export function startPageShelves(library: StartPageLibrary): readonly StartPageS
 }
 
 function live(held: readonly PlaceItem[]): Pick<StartPageItem, "tabs" | "occupants"> {
-  const byTask = new Map<string, PlaceOccupant>();
+  const byOwner = new Map<string, PlaceOccupant>();
   for (const occupant of held.flatMap((place) => place.occupants)) {
-    const known = byTask.get(occupant.threadId);
-    if (!known || (occupant.acting && !known.acting)) byTask.set(occupant.threadId, occupant);
+    const key = workOwnerKey(occupant.owner);
+    const known = byOwner.get(key);
+    if (!known || (occupant.acting && !known.acting)) byOwner.set(key, occupant);
   }
   return {
     tabs: held.length,
-    occupants: [...byTask.values()].sort(
+    occupants: [...byOwner.values()].sort(
       (a, b) => Number(b.acting) - Number(a.acting) || b.lastActiveAt.localeCompare(a.lastActiveAt),
     ),
   };

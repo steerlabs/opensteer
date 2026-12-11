@@ -138,7 +138,7 @@ describe("opensteer_plugin_catalog", () => {
 
 it("names discover, never a lookup it lacks, when a connection omits the namespace", async () => {
   const handlers = new PluginToolHandlers({
-    sessions: () => ({}),
+    agentWork: () => ({}),
     authority: {
       admit: () => ({ caller: "agent:test", mode: "automatic" }),
       scoped: (_caller: unknown, work: () => unknown) => work(),
@@ -218,7 +218,7 @@ describe("plugin_call's reason for a tool that is there but cannot run", () => {
           }),
       },
       localProviders: { providers: async () => [listed] },
-      sessions: () => ({}),
+      agentWork: () => ({}),
       authority: {
         admit: () => ({ caller: "connection", mode: "automatic" }),
         scoped: (_caller: unknown, work: () => unknown) => work(),
@@ -296,7 +296,7 @@ describe("connected plugin shape errors before grant lookup", () => {
     const handlers = new PluginToolHandlers({
       service: { list, resolveTools },
       localProviders: { providers },
-      sessions: () => ({}),
+      agentWork: () => ({}),
       authority: {
         admit: () => ({ caller: "connection", mode: "automatic" }),
         scoped: (_caller: unknown, work: () => unknown) => work(),
@@ -348,7 +348,7 @@ describe("connected plugin shape errors before grant lookup", () => {
     const handlers = new PluginToolHandlers({
       service: { list: async () => [], resolveTools },
       localProviders: { providers: async () => [] },
-      sessions: () => ({}),
+      agentWork: () => ({}),
       authority: {
         admit: () => ({ caller: "connection", mode: "automatic" }),
         scoped: (_caller: unknown, work: () => unknown) => work(),
@@ -385,7 +385,7 @@ describe("connected plugin shape errors before grant lookup", () => {
     const handlers = new PluginToolHandlers({
       service: { list: async () => [], resolveTools },
       localProviders: { providers: async () => [] },
-      sessions: () => ({}),
+      agentWork: () => ({}),
       authority: {
         admit: () => ({ caller: "connection", mode: "automatic" }),
         scoped: (_caller: unknown, work: () => unknown) => work(),

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { OperationOutcomeUnknown } from "../apps/host/src/agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../apps/host/src/agent-work/agent-work-service.js";
 import { agentToolFailure } from "../apps/host/src/mcp/agent-tool-failure.js";
 import { PluginServiceError } from "../apps/host/src/plugins/plugin-service.js";
 import { installOpensteerCli } from "../apps/runner/src/agent/opensteer-cli.js";

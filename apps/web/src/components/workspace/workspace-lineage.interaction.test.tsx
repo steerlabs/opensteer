@@ -22,7 +22,9 @@ function withHelper(
   const listed = base.threads.filter(({ listed, purpose }) => purpose === "task" && listed);
   // A task that needs the reader: the sidebar always lists those.
   const asking = new Set<string>(
-    base.waitingRequests.map(({ request }) => request.originatingThreadId),
+    base.waitingRequests.flatMap(({ request }) =>
+      request.originatingThreadId ? [request.originatingThreadId] : [],
+    ),
   );
   const task = listed.find(({ id }) => asking.has(id)) ?? listed[0]!;
   const helper = listed.find(({ id }) => id !== task.id && !workers.has(id))!;

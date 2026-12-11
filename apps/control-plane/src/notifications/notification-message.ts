@@ -99,7 +99,7 @@ export function notificationMessage(input: {
         input.kind === "device-connected"
           ? buildMobileDevicesDeepLink(deploymentId)
           : threadId === null
-            ? buildMobileNeedsYouDeepLink(deploymentId)
+            ? buildMobileNeedsYouDeepLink(deploymentId, requestId)
             : buildMobileThreadDeepLink({ deploymentId, messageId, requestId, threadId }),
       deploymentId,
       ...(input.preview

@@ -14,6 +14,8 @@ import {
   type RequestExternalAction,
   type RequestId,
   type RunnerId,
+  type ThreadId,
+  requestOrigin,
 } from "@opensteer/core";
 import type { DatabaseSchema, OpensteerStore } from "@opensteer/database";
 import type { RunnerRegistry } from "@opensteer/orchestration";
@@ -192,15 +194,17 @@ export class DeviceAskReconciler {
     if (pending.length === 0) return;
     const homeName = await this.#options.homeName();
     for (const request of pending) {
-      // Never send a connected-agent or connection-lineage Request out over host.device.ask (Rule 3).
-      if (await this.#isInConnectionLineage(request)) continue;
+      // Never send a connected-agent or connection-lineage Request out over host.device.ask
+      // (Rule 3). The panel names the task that asks: an ask in no task is answered in Opensteer.
+      const threadId = request.originatingThreadId;
+      if (!threadId || (await this.#isInConnectionLineage(request, threadId))) continue;
       const settlement = deriveRequestSettlement(request);
       const panelNeeds = actionableOnDevicePanelNeeds(settlement.needs);
       if (panelNeeds.length === 0) continue;
       const detail = request.presentation.detail?.slice(0, maxDeviceAskDetailChars);
       const sent = this.#options.runners.sendDeviceAsk(runnerId, {
         requestId: request.id,
-        threadId: request.originatingThreadId,
+        threadId,
         homeName,
         title: request.presentation.title,
         ...(detail ? { detail } : {}),
@@ -211,7 +215,8 @@ export class DeviceAskReconciler {
   }
 
   async pushDeviceAsk(deviceId: DeviceId, request: Request): Promise<void> {
-    if (await this.#isInConnectionLineage(request)) return;
+    const threadId = request.originatingThreadId;
+    if (!threadId || (await this.#isInConnectionLineage(request, threadId))) return;
     const runnerId = await this.#options.store.getDeviceSelfRunnerId(deviceId);
     if (!runnerId || !this.#options.runners.isRunnerConnected(runnerId)) return;
     const settlement = deriveRequestSettlement(request);
@@ -221,7 +226,7 @@ export class DeviceAskReconciler {
     const detail = request.presentation.detail?.slice(0, maxDeviceAskDetailChars);
     const sent = this.#options.runners.sendDeviceAsk(runnerId, {
       requestId: request.id,
-      threadId: request.originatingThreadId,
+      threadId,
       homeName,
       title: request.presentation.title,
       ...(detail ? { detail } : {}),
@@ -235,12 +240,12 @@ export class DeviceAskReconciler {
    * connected agent or from any Run, Trigger Occurrence, Watch Activation, or Thread
    * inside a connected agent's lineage.
    */
-  async #isInConnectionLineage(request: Request): Promise<boolean> {
-    if (request.originatingAgentSessionId != null) return true;
+  async #isInConnectionLineage(request: Request, threadId: ThreadId): Promise<boolean> {
+    if (requestOrigin(request).kind === "agent") return true;
     const thread = await this.#options.database
       .selectFrom("threads")
       .select("originConnectionId")
-      .where("id", "=", request.originatingThreadId)
+      .where("id", "=", threadId)
       .executeTakeFirst();
     if (!thread || thread.originConnectionId != null) return true;
     if (request.originatingRunId) {

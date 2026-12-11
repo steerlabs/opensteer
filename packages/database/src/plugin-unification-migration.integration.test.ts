@@ -28,6 +28,7 @@ import {
   phoneLayoutsMigrationName,
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
+  agentEntityMigrationName,
 } from "./migrations.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import { PluginStore } from "./plugin-store.js";
@@ -45,6 +46,8 @@ import { templateDatabasePool } from "./test-database-admin.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
 const appId = () => AppIdSchema.parse(`app_${randomUUID()}`);
+/** An agent session's id, from before 0200_agent_entity_contract ended sessions. */
+const legacySessionId = () => `ags_${randomUUID()}`;
 const sha = "a".repeat(64);
 const otherSha = "b".repeat(64);
 const archivedAt = new Date("2026-10-02T00:00:00Z");
@@ -555,20 +558,11 @@ it("preserves app, engine and runner estates and their backend identities across
   expect(registryUpgrade.results).toEqual([
     { migrationName: pluginRegistryMigrationName, direction: "Up", status: "Success" },
   ]);
-  const sessionId = createId("agentSession");
-  await database
-    .insertInto("agentSessions")
-    .values({
-      id: sessionId,
-      userId: home.userId,
-      threadId: home.threadId,
-      connectionId,
-      status: "active",
-      endedAt: null,
-      endReason: null,
-      stopNoticeDeliveredAt: null,
-    })
-    .execute();
+  const sessionId = legacySessionId();
+  await sql`insert into agent_sessions (id, connection_id, user_id, thread_id, status)
+    values (${sessionId}, ${connectionId}, ${home.userId}, ${home.threadId}, 'active')`.execute(
+    database,
+  );
   const target = {
     grant: {
       kind: "plugin" as const,
@@ -578,32 +572,12 @@ it("preserves app, engine and runner estates and their backend identities across
     device: null,
   };
   const operationId = createId("agentOperation");
-  await database
-    .insertInto("agentOperations")
-    .values({
-      id: operationId,
-      userId: home.userId,
-      connectionId,
-      sessionId,
-      operationKey: "legacy-tool-call",
-      tool: "plugin_call",
-      argumentDigest: sha,
-      target: sql`${JSON.stringify(target)}::jsonb`,
-      targetGeneration: "4",
-      grantRevision: 4,
-      mode: "approval-required",
-      effect: "read",
-      calls: "Read notes",
-      agentReason: null,
-      state: "admitted",
-      decision: null,
-      requestId: null,
-      handedOffAt: null,
-      completedAt: null,
-      outcome: null,
-      resultSummary: null,
-    })
-    .execute();
+  await sql`insert into agent_operations
+    (id, session_id, connection_id, user_id, operation_key, tool, argument_digest, target,
+     target_generation, grant_revision, mode, effect, state, calls)
+    values (${operationId}, ${sessionId}, ${connectionId}, ${home.userId}, 'legacy-tool-call',
+      'plugin_call', ${sha}, ${JSON.stringify(target)}::jsonb, '4', 4, 'approval-required',
+      'read', 'admitted', 'Read notes')`.execute(database);
   await database
     .updateTable("agentConnections")
     .set({ revokedAt: publishedAt })
@@ -1527,6 +1501,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
     { kind: "plugin", pluginId: id },
@@ -1675,7 +1650,7 @@ it("flattens a Stage 4 composite's Runner version, placement and catalogue onto 
       { kind: "plugin", access: "read", target: { kind: "local-server", serverId: runner.id } },
     ],
   })}::jsonb where id = ${connectionId}`.execute(database);
-  const sessionId = createId("agentSession");
+  const sessionId = legacySessionId();
   const operationId = createId("agentOperation");
   const target = {
     grant: { kind: "plugin", target: { kind: "installed", pluginId: backing } },
@@ -1796,7 +1771,7 @@ it.each(["operation", "request copy"] as const)(
   "rejects an unmapped server selector in the %s",
   async (kind) => {
     const { pluginId, connectionId } = await finalCutoverFixture();
-    const sessionId = createId("agentSession");
+    const sessionId = legacySessionId();
     const operationId = createId("agentOperation");
     const target = {
       grant: { kind: "plugin", target: { kind: "installed", pluginId } },
@@ -2000,6 +1975,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database

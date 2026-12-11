@@ -2220,14 +2220,17 @@ describeStore("shaped agent task tools", (it) => {
       }),
       operationKey: randomUUID(),
     });
+    const connectionId = createId("agentConnection");
     const connection: AgentCaller = {
       kind: "connection",
       grant: { scope: "everything" },
       grantRevision: 1,
-      key: "connection:test",
-      connectionId: "test",
+      key: `connection:${connectionId}`,
+      connectionId,
       userId: f.userId,
       accessMode: "full-access",
+      // As the authenticator signs it in: not stopped by the person.
+      stopped: false,
     };
     await expect(
       s.product.opensteer_task_configure({
@@ -3253,8 +3256,8 @@ describeStore("person tools from delegated work", (it) => {
     );
     // It reaches the person under the task they find in their list.
     expect(entry).toMatchObject({
-      originThreadId: inside.threadId,
-      navigationThreadId: f.thread.id,
+      request: { originatingThreadId: inside.threadId },
+      navigation: { kind: "task", threadId: f.thread.id },
     });
   });
 

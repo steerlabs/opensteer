@@ -250,7 +250,7 @@ const retireForReplacement = (p: Awaited<ReturnType<typeof parkedAfterWork>>) =>
 const latestOperation = (p: Awaited<ReturnType<typeof parkedAfterWork>>) =>
   p.j.database
     .selectFrom("agentOperations")
-    .select(["state", "sessionId", "handedOffAt"])
+    .select(["state", "handedOffAt"])
     .orderBy("createdAt", "desc")
     .executeTakeFirstOrThrow();
 
@@ -288,11 +288,7 @@ it("ends a call waiting through a replaced host's gap at once with the person's 
     // It follows: no next target yet, so it waits, nothing handed off.
     expect(await latestOperation(p)).toMatchObject({ handedOffAt: null });
     expect(settled).toBe(false);
-    await p.work.sessions.stopSession({
-      ownerUserId: p.j.task.userId,
-      sessionId: (await latestOperation(p)).sessionId,
-      threadId: p.taskId,
-    });
+    await p.work.agentWork.stop({ ownerUserId: p.j.task.userId, connectionId: p.work.agent.id });
     const result = await call;
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("stopped");

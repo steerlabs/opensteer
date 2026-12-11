@@ -58,10 +58,10 @@ describe("display streams are opened only by a person's own session (P7, rule 3)
     ]);
   });
 
-  it("forbids every connected-agent, session, engine and agent-tool path from reaching attachViewer or iphone.display.*", () => {
+  it("forbids every connected-agent, agent work, engine and agent-tool path from reaching attachViewer or iphone.display.*", () => {
     const agentDirs = [
       path.join(repoRoot, "apps/host/src/mcp"),
-      path.join(repoRoot, "apps/host/src/agent-sessions"),
+      path.join(repoRoot, "apps/host/src/agent-work"),
       path.join(repoRoot, "apps/host/src/agents"),
       path.join(repoRoot, "packages/agent-tools/src"),
     ];

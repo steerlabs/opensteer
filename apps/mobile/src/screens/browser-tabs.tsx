@@ -1,5 +1,5 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
-import type { TabId } from "@opensteer/core";
+import type { TabId, WorkOwner } from "@opensteer/core";
 import {
   CommonActions,
   StackActions,
@@ -10,6 +10,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
+import { enterTopLevel } from "../top-level.js";
 import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -86,19 +87,19 @@ function BrowserTabs(props: {
   );
   // An agent's task opens as the tab under this sheet opens it, once the sheet has closed.
   const openAgent = useCallback(
-    (agentThreadId: string) => {
+    (owner: WorkOwner) => {
       const state = navigation.getState();
       const page = state?.routes[state.index - 1];
-      const chosen: PlaceChoice = { kind: "agent", threadId: agentThreadId };
+      const chosen: PlaceChoice = { kind: "agent", owner };
       if (page !== undefined)
         navigation.dispatch({ ...CommonActions.setParams({ chosen }), source: page.key });
       navigation.goBack();
     },
     [navigation],
   );
+  // Tabs is a root: entering it from here goes back to it, or switches to it, as the dock does.
   const allTabs = useCallback(() => {
-    navigation.goBack();
-    navigation.dispatch(StackActions.push("Tabs", { deploymentId }));
+    if (!enterTopLevel(navigation, { name: "Tabs", params: { deploymentId } })) navigation.goBack();
   }, [deploymentId, navigation]);
   // The new-tab page opens over the tab, as the sheet closes, never over the sheet.
   const newTab = useCallback(

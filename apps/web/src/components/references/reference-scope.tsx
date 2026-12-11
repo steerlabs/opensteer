@@ -20,6 +20,7 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { deviceRoute } from "../devices/device-routes.js";
 import { useAreaNavigate } from "../workspace/area-link.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
+import { needsYouSearchParam } from "../app-shell.js";
 import { FileViewer } from "./file-viewer.js";
 
 /** Whose words a chip sits in, and how it opens what it names: the Home's tasks, Runs and files. */
@@ -89,6 +90,11 @@ export function useOpenPersonalDestination(
             query: { runId: destination.runId },
           });
         case "request":
+          // An ask outside any task (a connected agent's own, or the Home's) opens in Needs you.
+          if (!destination.threadId)
+            return void navigate(
+              `/?${needsYouSearchParam}=${encodeURIComponent(destination.requestId)}`,
+            );
           return conversation(destination.threadId, {
             query: { requestId: destination.requestId },
           });

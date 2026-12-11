@@ -13,7 +13,6 @@ export const ownerCoreTypes = [
   "thread.icon.set",
   "thread.access.update",
   "node.stop",
-  "agent.session.stop",
   "harness.create",
   "harness.update",
   "harness.delete",

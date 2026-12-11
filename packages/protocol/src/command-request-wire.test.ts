@@ -82,10 +82,7 @@ describe("a command Request on the wire", () => {
         {
           kind: "request",
           request: view,
-          originThreadId: threadId,
-          navigationThreadId: threadId,
-          purpose: "task",
-          title: "Tidy up",
+          navigation: { kind: "task", threadId, purpose: "task", title: "Tidy up" },
         },
       ],
       window: { byteCount: 1, hasMore: false, itemCount: 1, totalItems: 1, nextBefore: null },

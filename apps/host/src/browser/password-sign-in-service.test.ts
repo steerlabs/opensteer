@@ -20,6 +20,7 @@ import {
   type CardAuthorizationOutcome,
   type PasswordSignInAuthorityEvent,
 } from "@opensteer/protocol";
+import { agentWorkBinding } from "@opensteer/database";
 import { RequestHold } from "../mcp/request-hold.js";
 import type { RunCaller } from "../mcp/agent-caller.js";
 import { ContinuationService } from "../agents/continuation-service.js";
@@ -248,8 +249,8 @@ function harness() {
         return { request, replayed: false };
       },
     ),
-    openSessionPasswordSignIn: vi.fn<
-      NonNullable<PasswordSignInServiceOptions["requests"]["openSessionPasswordSignIn"]>
+    openAgentPasswordSignIn: vi.fn<
+      NonNullable<PasswordSignInServiceOptions["requests"]["openAgentPasswordSignIn"]>
     >(async (input) => {
       request = { ...input, id: createId("request"), status: "pending" } as unknown as Request;
       return { request, replayed: false };
@@ -494,14 +495,14 @@ describe("connected agent login leases", () => {
       vi.useFakeTimers();
       const h = harness();
       const { runId: _runId, ...call } = h.call;
-      const sessionId = createId("agentSession");
+      const connectionId = createId("agentConnection");
       const operationId = createId("agentOperation");
-      const bindingId = `session:${sessionId}` as const;
+      const bindingId = agentWorkBinding(connectionId, 1);
       const profileId = createId("browserProfile");
       const tabId = createId("tab");
       const browserSessionId = h.target.sessionId;
       const authorized = vi.fn(async () => true);
-      const result = h.service.requestForSession({
+      const result = h.service.requestForAgent({
         ...call,
         callId: operationId,
         scope: operationId,
@@ -510,7 +511,8 @@ describe("connected agent login leases", () => {
         surfaceId: tabId,
         admitStart: () => true,
         direct: {
-          sessionId,
+          connectionId,
+          generation: 1,
           operationId,
           bindingId,
           grantRevision: 3,
@@ -521,9 +523,11 @@ describe("connected agent login leases", () => {
         },
       });
       await vi.advanceTimersByTimeAsync(1);
-      expect(h.requests.openSessionPasswordSignIn).toHaveBeenCalledWith(
+      expect(h.requests.openAgentPasswordSignIn).toHaveBeenCalledWith(
         expect.objectContaining({
-          originatingAgentSessionId: sessionId,
+          originatingConnectionId: connectionId,
+          originatingThreadId: null,
+          generation: 1,
           operationId,
           grantRevision: 3,
         }),
@@ -574,9 +578,11 @@ describe("connected agent login leases", () => {
         vaultRunnerId: h.target.computer.runnerId,
       };
       expect(h.service.validateLease(fill)).toBe(false);
-      await expect(h.service.validateSessionLease(fill)).resolves.toBe(true);
+      await expect(h.service.validateAgentLease(fill)).resolves.toBe(true);
       for (const other of [
-        { bindingId: `session:${createId("agentSession")}` },
+        // The agent's next generation of work, and another agent, never fill this lease.
+        { bindingId: agentWorkBinding(connectionId, 2) },
+        { bindingId: agentWorkBinding(createId("agentConnection"), 1) },
         { sessionId: createBrowserSessionId() },
         { profileId: createId("browserProfile") },
         { tabId: createId("tab") },
@@ -584,10 +590,10 @@ describe("connected agent login leases", () => {
         { vaultRunnerId: createId("runner") },
         { vaultRunnerId: null },
       ])
-        await expect(h.service.validateSessionLease({ ...fill, ...other })).resolves.toBe(false);
+        await expect(h.service.validateAgentLease({ ...fill, ...other })).resolves.toBe(false);
       authorized.mockResolvedValue(false);
-      await expect(h.service.validateSessionLease(fill)).resolves.toBe(false);
-      await expect(h.service.replaySessionResult(operationId)).resolves.toBeUndefined();
+      await expect(h.service.validateAgentLease(fill)).resolves.toBe(false);
+      await expect(h.service.replayAgentResult(operationId)).resolves.toBeUndefined();
     },
   );
 });
@@ -602,10 +608,10 @@ describe("a connected agent's fill on a released Runner", () => {
       "Update Opensteer on Test Mac to fill a saved login for a connected agent.",
     );
     const { runId: _runId, ...call } = h.call;
-    const sessionId = createId("agentSession");
+    const connectionId = createId("agentConnection");
     const operationId = createId("agentOperation");
     await expect(
-      h.service.requestForSession({
+      h.service.requestForAgent({
         ...call,
         callId: operationId,
         scope: operationId,
@@ -614,9 +620,10 @@ describe("a connected agent's fill on a released Runner", () => {
         surfaceId: createId("tab"),
         admitStart: () => true,
         direct: {
-          sessionId,
+          connectionId,
+          generation: 1,
           operationId,
-          bindingId: `session:${sessionId}`,
+          bindingId: agentWorkBinding(connectionId, 1),
           grantRevision: 3,
           profileId: createId("browserProfile"),
           tabGeneration: 1,
@@ -632,7 +639,7 @@ describe("a connected agent's fill on a released Runner", () => {
       h.target.computer.runnerId,
       "fill a saved login for a connected agent",
     );
-    expect(h.requests.openSessionPasswordSignIn).not.toHaveBeenCalled();
+    expect(h.requests.openAgentPasswordSignIn).not.toHaveBeenCalled();
     expect(h.hub.sendPasswordSignIn).not.toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ type: "login.authorize" }),

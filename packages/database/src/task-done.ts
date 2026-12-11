@@ -2,9 +2,8 @@ import { commitPersonalMutation, wakeExecutionCommands } from "./personal-mutati
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { requirePersonalOwner } from "./personal-settings-store.js";
 import {
-  lockThreadCaller,
   lockLineageConnection,
-  threadCallerLineageId,
+  lockThreadCaller,
   assertThreadCaller,
   callerAuthoritySource,
   type ThreadCallerAuthority,
@@ -19,8 +18,6 @@ import {
   type UserId,
 } from "@opensteer/core";
 import { type Kysely, type Transaction } from "kysely";
-import { jsonArrayFrom } from "kysely/helpers/postgres";
-import { endAgentSessionRows } from "./agent-session-store.js";
 import { TransactionScopeChanged } from "./connection.js";
 import type { DatabaseSchema, ThreadRow } from "./schema.js";
 import {
@@ -203,7 +200,7 @@ export async function setThreadDone(
 ) {
   return commitPersonalMutation(
     database,
-    async (transaction, mutation) => {
+    async (transaction) => {
       await lockCommandIdempotency(transaction, input.requestedBy, input.idempotencyKey);
       const payload = {
         threadId: input.threadId,
@@ -231,67 +228,19 @@ export async function setThreadDone(
       )
         throw idempotencyConflict(input.idempotencyKey);
       const scope = await discoverDoneScope(transaction, input);
-      const selfDone =
-        input.actorRunId &&
-        scope.runs.some((run) => run.id === input.actorRunId && run.threadId === input.threadId);
       const observed = await transaction
         .selectFrom("threads")
         .select("threads.id")
-        .$if(!existing && input.done && !selfDone, (query) =>
-          query.select((eb) =>
-            jsonArrayFrom(
-              eb
-                .selectFrom("agentSessions")
-                .select("agentSessions.id")
-                .where("agentSessions.threadId", "in", scope.threadIds)
-                .where("agentSessions.userId", "=", input.requestedBy)
-                .where("agentSessions.status", "=", "active")
-                .$if(scope.threadIds.length === 1, (sessions) =>
-                  sessions.where("threads.worker", "=", "external"),
-                )
-                .orderBy("agentSessions.id"),
-            ).as("activeSessions"),
-          ),
-        )
         .where("threads.id", "=", input.threadId)
         .executeTakeFirst();
-      const sessions = observed?.activeSessions;
-      const checkedQuietAt = sessions?.length && input.quiet ? new Date() : undefined;
-      const quietWithSessions = checkedQuietAt
-        ? !input.actorRunId && (await threadIsQuiet(transaction, input.threadId, checkedQuietAt))
-        : undefined;
       if (input.admission && !input.authority)
         await lockLineageConnection(
           transaction,
           await bindingAgentConnectionId(transaction, `run:${input.admission.runId}`),
         );
-      // Whoever acts below. A caller this Done's own effect would unseat is admitted first.
-      let actor: SetThreadDoneInput = input;
-      if (sessions?.length && quietWithSessions !== false) {
-        if (input.authority) {
-          await lockLineageConnection(
-            transaction,
-            await threadCallerLineageId(transaction, input.authority),
-          );
-          // Admission before effect: the door admits the caller again here, while the session
-          // it may be acting in is still live, and the checks below read it as admitted. Done
-          // ends that session; admitted after, the caller would refuse its own act.
-          const { admit, ...admitted } = input.authority;
-          if (admit) {
-            await admit(transaction);
-            actor = { ...input, authority: admitted };
-          }
-        }
-        const ended = await endAgentSessionRows(
-          transaction,
-          sessions.map(({ id }) => id),
-          "done",
-        );
-        mutation.sessionsEndedByDone(ended.map(({ id }) => id));
-      }
       await lockThreadCaller(
         transaction,
-        actor.authority,
+        input.authority,
         scope.runs.map((run) => run.id),
       );
       const lockedRunIds = [
@@ -332,7 +281,7 @@ export async function setThreadDone(
             .forNoKeyUpdate()
             .execute()
         : [];
-      await admitThreadWrite(transaction, actor);
+      await admitThreadWrite(transaction, input);
       if (!observed)
         throw new OpensteerError({
           code: "not_found",
@@ -346,7 +295,7 @@ export async function setThreadDone(
         .forNoKeyUpdate()
         .execute();
       const thread = threads.find(({ id }) => id === input.threadId)!;
-      await requireThreadWriteAuthority(transaction, thread, actor, input.done ? "done" : "reopen");
+      await requireThreadWriteAuthority(transaction, thread, input, input.done ? "done" : "reopen");
       const triggers = scope.triggers.length
         ? await transaction
             .selectFrom("triggers")
@@ -387,11 +336,7 @@ export async function setThreadDone(
       const now = new Date();
       const stillQuiet =
         !input.quiet ||
-        (input.done &&
-          !input.actorRunId &&
-          (await threadIsQuiet(transaction, thread.id, checkedQuietAt ?? now)));
-      if (quietWithSessions !== undefined && quietWithSessions !== stillQuiet)
-        throw new TransactionScopeChanged("Task changed while being marked Done");
+        (input.done && !input.actorRunId && (await threadIsQuiet(transaction, thread.id, now)));
       const authoritySource = jsonValue(
         input.quiet
           ? {

@@ -3,20 +3,19 @@ import { boundedReplFailure, type ReplFailure } from "../../computer-use/compute
 import type { ReplResult } from "../../computer-use/computer-repl/computer-repl-service.js";
 import {
   OperationOutcomeUnknown,
-  type AgentSessionService,
+  type AgentWorkService,
   type DirectOperationResult,
-} from "../../agent-sessions/agent-session-service.js";
+} from "../../agent-work/agent-work-service.js";
 
 /**
- * What a connected agent's direct tool returns: the tool's own result beside the task the work
- * belongs to, the operation's receipt and, when the person has to decide first, what to do next.
+ * What a connected agent's direct tool returns: the tool's own result beside the operation's
+ * receipt and, when the person has to decide first, what to do next. Direct work has no task.
  */
 export function directResult<Result extends object>(outcome: DirectOperationResult<Result>) {
-  const { status, taskId, operationId } = outcome;
+  const { status, operationId } = outcome;
   return {
     ...(outcome.status === "completed" && outcome.result ? outcome.result : {}),
     status,
-    taskId,
     operationId,
     ...(outcome.replayed ? { replayed: outcome.replayed } : {}),
     ...(outcome.status === "completed" ? { summary: outcome.summary } : {}),
@@ -55,7 +54,6 @@ export function endedScriptOutput(
   receipt: {
     status: "failed" | "unknown";
     next: string;
-    taskId: string;
     operationId: string;
     profileId?: string;
   },
@@ -74,12 +72,12 @@ export function endedScriptOutput(
   };
 }
 
-/** The session pipeline, or a refusal on a Home that was started without it. */
-export function requireDirectWork(sessions: AgentSessionService | undefined): AgentSessionService {
-  if (!sessions)
+/** The direct-work pipeline, or a refusal on a Home that was started without it. */
+export function requireDirectWork(work: AgentWorkService | undefined): AgentWorkService {
+  if (!work)
     throw new OpensteerError({
       code: "conflict",
       message: "This Opensteer doesn’t run direct work for connected agents.",
     });
-  return sessions;
+  return work;
 }

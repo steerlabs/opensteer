@@ -252,15 +252,13 @@ export function agentCommandDoor(input: {
   readonly database: Kysely<DatabaseSchema>;
   readonly registry: CommandRegistry;
   readonly propose?: AgentCommandDoor["propose"];
-  /** A connection's direct-session task it named: what it does there is its own work. */
-  readonly taskId?: string;
   readonly secretDigestKey: Buffer;
   readonly counted?: AgentCommandDoor["counted"];
 }): AgentCommandDoor {
   return {
     registry: input.registry,
-    admit: agentCommandAdmission(input.database, input.taskId),
-    scope: agentCommandScope(input.database, input.taskId),
+    admit: agentCommandAdmission(input.database),
+    scope: agentCommandScope(input.database),
     attempts: commandAttempts(input.database),
     readmit: agentCommandReadmission(),
     pluginBindingWidens: agentPluginBindingWidens(input.database),

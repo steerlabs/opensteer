@@ -2,8 +2,8 @@ import { z } from "zod";
 import type { DeviceId } from "./devices.js";
 
 const idPrefixes = {
+  agentConnection: "mcn",
   agentOperation: "aop",
-  agentSession: "ags",
   teamNotice: "tnt",
   teamBlob: "tbl",
   teamAgentRequest: "tar",
@@ -114,13 +114,14 @@ export type TeamBlobId = Brand<string, "TeamBlobId">;
 
 export type TeamNoticeId = Brand<string, "TeamNoticeId">;
 
-export type AgentSessionId = Brand<string, "AgentSessionId">;
+/** A connected agent: an MCP client the person approved, or a chat or plugin's own connection. */
+export type AgentConnectionId = Brand<string, "AgentConnectionId">;
 
 export type AgentOperationId = Brand<string, "AgentOperationId">;
 
 export interface IdByKind {
+  readonly agentConnection: AgentConnectionId;
   readonly agentOperation: AgentOperationId;
-  readonly agentSession: AgentSessionId;
   readonly teamNotice: TeamNoticeId;
   readonly teamBlob: TeamBlobId;
   readonly teamAgentRequest: TeamAgentRequestId;
@@ -196,7 +197,7 @@ export function clientLoginId(value: string): ClientLoginId {
   return ClientLoginIdSchema.parse(value);
 }
 export const BrowserProfileIdSchema = idSchema("browserProfile");
-export const AgentSessionIdSchema = idSchema("agentSession");
+export const AgentConnectionIdSchema = idSchema("agentConnection");
 export const AgentOperationIdSchema = idSchema("agentOperation");
 export const BrowserTabGroupIdSchema = idSchema("browserTabGroup");
 export const BrowserSourceIdSchema = idSchema("browserSource");

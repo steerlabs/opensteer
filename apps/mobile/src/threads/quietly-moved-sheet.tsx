@@ -1,7 +1,7 @@
 import {
   named,
   phoneSentence,
-  personDoneTaskList,
+  doneTaskList,
   quietlyMoved,
   quietSeenScope,
   sameTaskListSource,
@@ -24,7 +24,7 @@ import {
   View,
 } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
-import { openTopLevel } from "../top-level.js";
+import { enterTopLevel } from "../top-level.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText, Notice, PrimaryButton } from "../ui/primitives.js";
@@ -69,7 +69,7 @@ function QuietlyMoved(props: {
   );
   const [moving, setMoving] = useState<ReadonlySet<string>>(new Set());
   const [movingAll, setMovingAll] = useState(false);
-  const rows = quietlyMoved(personDoneTaskList(snapshot), since, Date.now());
+  const rows = quietlyMoved(doneTaskList(snapshot), since, Date.now());
   const days = snapshot.quietTaskDays;
   const origins = useTaskOrigins(
     hostClient,
@@ -123,16 +123,12 @@ function QuietlyMoved(props: {
       if (moved) void Haptics.selectionAsync();
     });
   };
-  // Reached from the sidebar, so a task chosen here opens over Home as one chosen there does.
+  // Reached from the sidebar, so a task chosen here is entered as a root, as one chosen there is,
+  // and the sheet goes with whatever stood over Home.
   const openTask = useCallback(
     (threadId: string) => {
-      const state = navigation.getState();
-      const action =
-        state === undefined
-          ? null
-          : openTopLevel(state, { name: "Thread", params: { deploymentId, threadId } });
-      if (action === null) navigation.goBack();
-      else navigation.dispatch(action);
+      if (!enterTopLevel(navigation, { name: "Thread", params: { deploymentId, threadId } }))
+        navigation.goBack();
     },
     [deploymentId, navigation],
   );

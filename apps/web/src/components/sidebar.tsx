@@ -1,7 +1,7 @@
 import { TaskOriginLine } from "./agent-work.js";
 import { runAction, toastOutcome } from "./use-action.js";
 import { placeByKey } from "@opensteer/client/host";
-import type { TabGroupColor, TabId } from "@opensteer/core";
+import type { TabGroupColor, TabId, WorkOwner } from "@opensteer/core";
 import { DesktopUpdateButton } from "./desktop-update-button.js";
 import { sameTaskRow, taskMark } from "@opensteer/client/host";
 import { TaskIconEditor } from "./task-icon-editor.js";
@@ -89,23 +89,29 @@ import {
   useListedBrowserPresentations,
   type BrowserPresentation,
 } from "./workspace/identity.js";
-import { OccupantMarks, useFocusRescue, useOccupantDirectory } from "./workspace/occupant-marks.js";
+import {
+  OccupantMarks,
+  occupantThreadIds,
+  useFocusRescue,
+  useOccupantDirectory,
+} from "./workspace/occupant-marks.js";
 import { PlaceMark } from "./workspace/place-mark.js";
 import type { DeviceElsewhere } from "@opensteer/client/computers";
 import { DeviceLabel } from "./computers/device-label.js";
 import { useHereId } from "./computers/here.js";
-import {
-  personDoneTaskList,
-  useTaskDirectory,
-  type TaskDirectory,
-} from "./workspace/task-directory.js";
+import { doneTaskList, useTaskDirectory, type TaskDirectory } from "./workspace/task-directory.js";
 import {
   useHighlightMatch,
   useWorkspace,
   type Highlight,
   type WorkspaceState,
 } from "./workspace/workspace-context.js";
-import { destinationPlaceKey, taskAt, type WorkspaceNavigation } from "./workspace/navigation.js";
+import {
+  destinationPlaceKey,
+  ownerPath,
+  taskAt,
+  type WorkspaceNavigation,
+} from "./workspace/navigation.js";
 import { revealInList, useScrollEdges } from "./workspace/scroll-edges.js";
 import { useTabCloseLine, useTabCloser } from "./workspace/tab-closer.js";
 import { RowSubtitle } from "./action-line.js";
@@ -313,8 +319,8 @@ export function Sidebar({
   useEffect(() => {
     if (quietTasks) void hostClient.loadDoneTasks().catch(() => undefined);
   }, [hostClient, quietTasks, userId]);
-  const doneList = useMemo(() => personDoneTaskList(directory.snapshot), [directory.snapshot]);
-  const doneRows = doneList?.rows ?? list.done.filter((row) => !row.connectedAgentTask);
+  const doneList = useMemo(() => doneTaskList(directory.snapshot), [directory.snapshot]);
+  const doneRows = doneList?.rows ?? list.done;
   const doneCount = doneList ? doneList.total : doneRows.length;
   const [quietSeen, markQuietSeen] = useQuietSeen(quietSeenScope(directory.snapshot));
   const moved = useMemo(() => quietlyMoved(doneList, quietSeen, Date.now()), [doneList, quietSeen]);
@@ -328,7 +334,7 @@ export function Sidebar({
   // Opening a Done task brings its shelf into view, once the shelf is there to
   // show; the open task moving to Done later leaves the list where it was.
   const openRow = openRowThreadId === null ? undefined : directory.rows.get(openRowThreadId);
-  const openListed = openInDone || (openRow !== undefined && !openRow.connectedAgentTask);
+  const openListed = openInDone || openRow !== undefined;
   const opening = useRef<{ readonly threadId: string | null; placed: boolean }>({
     threadId: null,
     placed: false,
@@ -344,7 +350,7 @@ export function Sidebar({
     opening.current.placed = true;
   }, [collapsed, doneActive, openInDone, openListed, openRowThreadId]);
 
-  // Search keeps the full directory, including a connected agent's own task.
+  // Search keeps the full directory.
   const allTasks = useMemo(() => [...list.working, ...list.ready, ...list.done], [list]);
   const wantsOrigins =
     allTasks.some(({ originConnectionId }) => originConnectionId !== undefined) ||
@@ -429,12 +435,9 @@ export function Sidebar({
     [onCloseMobile],
   );
   const openMark = useCallback(
-    (place: PlaceItem, threadId: string) => {
+    (place: PlaceItem, owner: WorkOwner) => {
       onCloseMobile();
-      navRef.current.showPlaceWithConversation(
-        place.destination,
-        navRef.current.threadPath(threadId),
-      );
+      navRef.current.showPlaceWithConversation(place.destination, ownerPath(owner));
     },
     [onCloseMobile],
   );
@@ -509,7 +512,7 @@ export function Sidebar({
 
   const classes = ["sidebar"];
   if (mobileOpen) classes.push("sidebar--open");
-  const rows = [...list.working, ...list.ready].filter((row) => !row.connectedAgentTask);
+  const rows = [...list.working, ...list.ready];
   const days = doneView ? doneDays(doneRows, Date.now()) : [];
   const doneMore = doneList?.hasMore ?? list.hasMore;
   const doneLine = doneCount > 0 || doneList?.hasMore === true || moved.length > 0;
@@ -1334,10 +1337,7 @@ const TabRowItem = memo(function TabRowItem({
   const last = useRef(live);
   if (live) last.current = live;
   const place = live ?? (props.sort?.held() ? last.current : undefined);
-  const occupantIds = useMemo(
-    () => place?.occupants.map((occupant) => occupant.threadId) ?? [],
-    [place?.occupants],
-  );
+  const occupantIds = useMemo(() => (place ? occupantThreadIds(place.occupants) : []), [place]);
   const directory = useOccupantDirectory(props.directory, occupantIds);
   if (!place) return null;
   const device = place.kind === "phone" ? null : (elsewhere.get(place.device.machineId) ?? null);
@@ -1387,15 +1387,13 @@ const TabRow = memo(function TabRow({
   readonly hostClient: HostClient;
   readonly index: number;
   readonly onOpen: (place: PlaceItem) => void;
-  readonly onOpenMark: (place: PlaceItem, threadId: string) => void;
+  readonly onOpenMark: (place: PlaceItem, owner: WorkOwner) => void;
   readonly place: PlaceItem;
   /** Who the tab browses as, in words, for its name and tooltip. */
   readonly presentation: BrowserPresentation | null;
 }) {
-  const occupantIds = useMemo<readonly string[]>(
-    () => place.occupants.map((occupant) => occupant.threadId),
-    [place.occupants],
-  );
+  const occupantIds = useMemo(() => occupantThreadIds(place.occupants), [place.occupants]);
+  const markPlaces = useMemo(() => [place.key], [place.key]);
   const placeKey = place.key;
   const matches = useCallback(
     (value: Highlight) =>
@@ -1544,9 +1542,10 @@ const TabRow = memo(function TabRow({
         className="side-tab__marks"
         directory={directory}
         fallbackFocus={() => (mainRef.current?.isConnected ? mainRef.current : neighbourRow(index))}
-        onOpen={(threadId) => onOpenMark(place, threadId)}
+        onOpen={(owner) => onOpenMark(place, owner)}
         occupants={occupants}
         placeTitle={place.title}
+        places={markPlaces}
         size={16}
       />
       <CloseTabButton fallback={fallbackRef} place={place} />

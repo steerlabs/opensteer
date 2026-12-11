@@ -20,13 +20,15 @@ import type { AgentCaller, RunCaller } from "./agent-caller.js";
 import type { AgentToolHandlers } from "./handlers/types.js";
 import { RequestHold } from "./request-hold.js";
 import { OpensteerMcpService } from "./opensteer-mcp-service.js";
-import { operationArgumentDigest } from "../agent-sessions/agent-session-service.js";
+import { operationArgumentDigest } from "../agent-work/agent-work-service.js";
 import { ProductToolHandlers } from "./handlers/product.js";
 import { connectionCredentialPrefix } from "./connections/connection-authenticator.js";
 import { mcpLegacyResourcePath, mcpResourcePath } from "./connections/connection-oauth.js";
 import { registerConnectionRoutes } from "./connections/connection-routes.js";
 
 const servers: Server[] = [];
+/** The fixture's connected agent. */
+const agentConnectionId = createId("agentConnection");
 afterEach(async () => {
   for (const server of servers.splice(0)) {
     server.closeAllConnections();
@@ -83,13 +85,13 @@ function fixture() {
         kind: "connection",
         grant: { scope: "everything" },
         grantRevision: 1,
-        key: "connection:mcn_test",
-        connectionId: "mcn_test",
+        key: `connection:${agentConnectionId}`,
+        connectionId: agentConnectionId,
         userId,
         accessMode: thread.accessMode,
         // As the authenticator gives every connection: its row, with the consent it gave.
         agentConnection: {
-          agentConnectionId: "mcn_test",
+          agentConnectionId,
           grant: { scope: "everything" },
           grantRevision: 1,
           consentVersion: 2,
@@ -835,8 +837,21 @@ describe("Opensteer MCP spine", () => {
     query.execute = vi.fn(async () => []);
     return { state, read, database: { selectFrom: vi.fn(() => query) } };
   }
+  /**
+   * A database where the fixture's connection stands live, as every call it makes reads first,
+   * and every other statement is `query`.
+   */
+  function standingThen(f: ReturnType<typeof fixture>, query: object) {
+    const standing = standingDatabase();
+    standing.state.standing = liveStanding(f.callers.get("connection")!.accessMode, 1);
+    return {
+      selectFrom: vi.fn((table: string) =>
+        table === "agentConnections" ? standing.database.selectFrom() : query,
+      ),
+    } as never;
+  }
   const liveStanding = (accessMode: unknown, grantRevision: number) => ({
-    id: "mcn_test",
+    id: agentConnectionId,
     label: "Agent",
     grant: { scope: "everything" },
     grantRevision,
@@ -899,7 +914,7 @@ describe("Opensteer MCP spine", () => {
       // Frames that follow no change to a connection's row re-check nothing: what an agent is
       // doing, its own task create, Requests, notices, and what a device holds.
       for (const type of [
-        "host.agent-working-in",
+        "host.agent-live",
         "host.tasks-changed",
         "host.requests-changed",
         "host.notification",
@@ -1195,7 +1210,6 @@ describe("Opensteer MCP spine", () => {
     const f = await httpFixture();
     const receipt = {
       status,
-      taskId: f.thread.id,
       operationId: createId("agentOperation"),
       ...(status === "pending"
         ? { next: "After approval, use the same arguments.\nInclude operationId." }
@@ -1266,16 +1280,17 @@ describe("Opensteer MCP spine", () => {
       accessMode: "full-access",
     };
     const narrowGrant = { scope: "selected", tasks: true, resources: [] } as const;
+    const narrowConnectionId = createId("agentConnection");
     const narrowConnection: AgentCaller = {
       kind: "connection",
       grant: narrowGrant,
       grantRevision: 1,
-      key: "connection:mcn_narrow",
-      connectionId: "mcn_narrow",
+      key: `connection:${narrowConnectionId}`,
+      connectionId: narrowConnectionId,
       userId: wholeHomeRun.userId,
       accessMode: "full-access",
       agentConnection: {
-        agentConnectionId: "mcn_narrow",
+        agentConnectionId: narrowConnectionId,
         grant: narrowGrant,
         grantRevision: 1,
         consentVersion: 2,
@@ -1287,7 +1302,7 @@ describe("Opensteer MCP spine", () => {
       ...wholeHomeRun,
       key: `run:${createId("run")}`,
       agentConnection: {
-        agentConnectionId: "mcn_narrow",
+        agentConnectionId: narrowConnectionId,
         grant: narrowGrant,
         grantRevision: 1,
         consentVersion: 2,
@@ -1528,14 +1543,13 @@ describe("Opensteer MCP spine", () => {
       executeTakeFirst: vi.fn(async () => ({
         id: operationId,
         argumentDigest,
-        taskId: f.thread.id,
         state: "completed",
         resultSummary: { count: 3 },
       })),
     };
     const service = new OpensteerMcpService({
       ...f.options,
-      store: { ...f.options.store, database: { selectFrom: vi.fn(() => query) } as never },
+      store: { ...f.options.store, database: standingThen(f, query) },
     });
     try {
       const args = { computerId, operationId };
@@ -1563,10 +1577,10 @@ describe("Opensteer MCP spine", () => {
     }
   });
 
-  it("keeps both plugin input IDs when waiting or replaying plugin_resume", async () => {
+  it("keeps the plugin execution ID when waiting or replaying plugin_resume", async () => {
     const f = fixture();
     const tool = "plugin_resume";
-    const args = { taskId: f.thread.id, executionId: "pending-provider" };
+    const args = { executionId: "pending-provider" };
     const operationId = createId("agentOperation");
     const pending = { ...args, status: "pending" as const, next: "Call plugin_resume." };
     f.handlers.plugin_resume = async () => pending;
@@ -1578,7 +1592,6 @@ describe("Opensteer MCP spine", () => {
       executeTakeFirst: vi.fn(async () => ({
         id: operationId,
         argumentDigest: operationArgumentDigest(tool, args),
-        taskId: args.taskId,
         state: "completed",
         // A row's target as the Home records it; one the whole connection reaches.
         target: { grant: { kind: "device" }, name: "this resource", device: null },
@@ -1586,7 +1599,7 @@ describe("Opensteer MCP spine", () => {
     };
     const replay = new OpensteerMcpService({
       ...f.options,
-      store: { ...f.options.store, database: { selectFrom: vi.fn(() => query) } as never },
+      store: { ...f.options.store, database: standingThen(f, query) },
       pluginExecutions: { hold: vi.fn(), replayOperation: vi.fn(async () => pending) },
     });
     try {
@@ -2117,13 +2130,13 @@ describe("stateless connected-agent calls", () => {
   /** Another connected agent of the same owner, under its own connection and token. */
   const addConnection = (f: Fixture, name: string, changes: Partial<AgentCaller> = {}) => {
     const base = f.callers.get("connection") as Extract<AgentCaller, { kind: "connection" }>;
-    const connectionId = `mcn_${name}`;
+    const connectionId = createId("agentConnection");
+    const merged = { ...base, ...changes } as typeof base;
     f.callers.set(`connection-${name}`, {
-      ...base,
+      ...merged,
       key: `connection:${connectionId}`,
       connectionId,
-      agentConnection: { ...base.agentConnection!, agentConnectionId: connectionId },
-      ...changes,
+      agentConnection: { ...merged.agentConnection!, agentConnectionId: connectionId },
     } as AgentCaller);
     return `connection-${name}`;
   };
@@ -2362,7 +2375,6 @@ describe("stateless connected-agent calls", () => {
         grant: narrow,
         agentConnection: {
           ...base.agentConnection!,
-          agentConnectionId: "mcn_other",
           grant: narrow,
         },
       } as Partial<AgentCaller>);

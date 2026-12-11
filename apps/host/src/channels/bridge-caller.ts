@@ -1,4 +1,4 @@
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { AgentConnectionIdSchema, OpensteerError, type UserId } from "@opensteer/core";
 import {
   admitBridgeSender,
   chatTasksWithdrawnMessage,
@@ -37,12 +37,14 @@ export async function resolveBridgeCaller(
   return {
     kind: "connection",
     key: `connection:${connection.agentConnectionId}`,
-    connectionId: connection.agentConnectionId,
+    connectionId: AgentConnectionIdSchema.parse(connection.agentConnectionId),
     userId: input.ownerUserId,
     accessMode: connection.accessMode,
     grant: connection.grant,
     grantRevision: connection.grantRevision,
     agentConnection: connection,
+    // Its admission is the read that signs it in, and refuses it while the person has it stopped.
+    stopped: false,
     chat: input.chat,
   };
 }

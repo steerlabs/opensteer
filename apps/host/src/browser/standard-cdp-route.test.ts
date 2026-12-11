@@ -1,5 +1,6 @@
 import websocket from "@fastify/websocket";
 import { createId } from "@opensteer/core";
+import { agentWorkBinding } from "@opensteer/database";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import {
   standardCdpMaxPending,
@@ -187,7 +188,7 @@ it("counts a connected agent's connection as work only once the browser admits i
   const released = vi.fn();
   const opened = vi.fn((_binding: string, _browser: string | null) => released);
   const f = await fixture({ note: vi.fn(), connectionOpened: opened });
-  const binding = `session:${createId("agentSession")}`;
+  const binding = agentWorkBinding(createId("agentConnection"), 1);
   const profileId = "bpr_00000000-0000-4000-8000-000000000001";
   const session: StandardCdpTicketClaims = {
     ...claims,

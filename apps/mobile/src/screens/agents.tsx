@@ -1,13 +1,14 @@
 import { agentWords, type ConnectedAgentRosterLine, type HostClient } from "@opensteer/client/host";
-import { useConnectedAgentRoster, useConnectedAgentWork } from "@opensteer/client/react";
+import { useConnectedAgentRoster } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
 import { SheetScroll } from "../ui/sheet-scroll.js";
+import { enterTopLevel } from "../top-level.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   AgentRow,
@@ -25,10 +26,10 @@ const title = "External agents";
 /**
  * Every agent the person connected, from the drawer: one calm list in the roster's order, each
  * row in one shape (`AgentRow`), sign-ins waiting for the person first, the working and asking
- * ones set apart from the quiet ones by a hairline only when there are both. A row with work
- * opens that work in the same Thread screen a task opens in, landing on the question when it
- * asks; one with nothing to open opens its page. Connect an agent and Manage agents stand at its
- * foot. As a sheet it leads nowhere while open: every way on closes it first.
+ * ones set apart from the quiet ones by a hairline only when there are both. A row opens that
+ * agent's one view, with everything it did here and what it asks now. Connect an agent and
+ * Manage agents stand at its foot. As a sheet it leads nowhere while open: every way on closes it
+ * first.
  */
 export function AgentsScreen(props: AgentsScreenProps): ReactNode {
   const { deploymentId } = props.route.params;
@@ -67,33 +68,11 @@ function AgentsList(props: {
     onAccount: () => leaveTo(StackActions.push("SettingsAccount", { deploymentId })),
   });
   const roster = useConnectedAgentRoster(hostClient);
-  // What an asking agent asks, so opening it lands on that question.
-  const { view } = useConnectedAgentWork(hostClient, undefined, false);
-  const asking = useMemo(
-    () =>
-      new Map(
-        view.agents.flatMap((entry) =>
-          entry.waiting ? [[entry.sessionId, entry.waiting.request.id] as const] : [],
-        ),
-      ),
-    [view.agents],
-  );
+  // Every agent opens as its one view, working or not; what it asks stands at its foot. Chosen
+  // from the sidebar, it is a root as a task chosen there is, and the sheet goes with it.
   const open = (line: ConnectedAgentRosterLine) => {
-    if (line.threadId === null) {
-      leaveTo(
-        StackActions.push("ConnectedAgent", { deploymentId, connectionId: line.connectionId }),
-      );
-      return;
-    }
-    const requestId =
-      line.state === "asking" && line.sessionId !== null ? asking.get(line.sessionId) : undefined;
-    leaveTo(
-      StackActions.push("Thread", {
-        deploymentId,
-        threadId: line.threadId,
-        ...(requestId === undefined ? {} : { requestId }),
-      }),
-    );
+    const target = { deploymentId, connectionId: line.connectionId };
+    if (!enterTopLevel(navigation, { name: "AgentView", params: target })) navigation.goBack();
   };
   const now = new Date();
   const signIns = (flow.signIns ?? []).map((signIn) => ({
@@ -101,7 +80,7 @@ function AgentsList(props: {
     onPress: () => flow.openSignIn(signIn.requestId),
   }));
   const agents = (roster ?? []).map((line) => ({
-    row: rosterAgentRow(line, { now, opens: line.threadId === null ? "page" : "work" }),
+    row: rosterAgentRow(line, { now, opens: "work" }),
     onPress: () => open(line),
   }));
   const active = [...signIns, ...agents.filter(({ row }) => row.active)];

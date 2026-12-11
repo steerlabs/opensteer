@@ -26,7 +26,8 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  * answer it, and the person still chooses Allow or Deny.
  *
  * `needs-you` names no task, only a Deployment with questions waiting: it opens
- * that Deployment's Tasks, where whatever asks comes first.
+ * over that Deployment's Home and, once the Home is read, goes to whatever waits first (a task's
+ * ask in its task, a connected agent's in its view, the Home's own in its sheet).
  */
 export type ApplicationLinkOutcome =
   | { readonly kind: "devices"; readonly deploymentId: string }

@@ -156,9 +156,11 @@ export const chatParityAcceptedOutside = {
 /** What those screens send that this script does not cover, by why; listed so it is seen. */
 export const chatParityOutside = {
   "connections.activity":
-    "Reads earlier sessions of a connected agent that works tasks itself. The connected agent Settings tests cover paging those sessions; the chat script starts Runs instead.",
-  "threads.activity":
-    "Reads operations on a task a connected agent works itself. The connected agent Settings tests cover the operations and pending Request; the chat script starts Runs instead.",
+    "Reads a connected agent's work, page by page, for its agent view and the Agents list. The agent view tests cover paging it; the chat script starts Runs instead.",
+  "agent.stop":
+    "Stops a connected agent until the person resumes it. The agent view tests cover Stop; the chat script connects no agent.",
+  "agent.resume":
+    "Lets a stopped connected agent work again. The agent view tests cover Resume; the chat script connects no agent.",
   "integration.computer.apps.approved":
     "Reads the names of the Mac apps the person approved, to show a connected agent's work by them; the agent-work tests cover it, and the chat script uses no Mac app.",
   "browser.profile.create":

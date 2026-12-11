@@ -1,5 +1,6 @@
 import type { HostClient } from "@opensteer/client/host";
 import { useTabStrip } from "@opensteer/client/react";
+import { tabWorkOwner } from "@opensteer/core";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { listedTabCount, tabListSpans } from "./tab-entries.js";
 
@@ -33,7 +34,12 @@ export function useTaskTabs(
       ? null
       : [...tabs.rows.values()]
           .filter(
-            (tab) => tab.tabId === tabId || tab.usedBy.some(({ taskId }) => taskId === threadId),
+            (tab) =>
+              tab.tabId === tabId ||
+              tab.usedBy.some((holder) => {
+                const owner = tabWorkOwner(holder);
+                return owner.kind === "task" && owner.threadId === threadId;
+              }),
           )
           .map((tab) => tab.tabId)
           .join("\n");

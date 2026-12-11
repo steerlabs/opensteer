@@ -19,6 +19,8 @@ export const chatScreenCommands = [
   "connection.update",
   "connection.revoke",
   "connection.remove",
+  "agent.stop",
+  "agent.resume",
   "browser.profile.create",
   "run.interrupt",
 ] as const;
@@ -28,7 +30,6 @@ export const chatScreenReads = [
   "channels.get",
   "connections.list",
   "connections.activity",
-  "threads.activity",
   "integration.computer.apps.approved",
   "channel.connection.check",
 ] as const;
@@ -40,15 +41,13 @@ export const chatScreenReads = [
  */
 export const chatScreenHooks = {
   useConnectedAgents:
-    "Sends and reads only what these lists hold: its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
+    "Sends and reads only what these lists hold (Stop and Resume are `agent.stop` and `agent.resume`): its client is typed from ChatScreenHost (`ConnectedAgentsHost`); it takes the whole client to hear that connections changed.",
   useConnectReach:
     "Says where agents reach this Home for Connect an agent: it hands the client only to usePersonalRemoteAccess; sends nothing of its own.",
   useConnectAgentFlow:
     "The phone's Connect an agent: reads the lists above and makes a token or expects a sign-in (createAccessToken, expectAgentConnection), as the Connected agents screen did before it was shared with the Agents list.",
   useConnectedAgentRoster:
-    "Reads the connections and each agent's latest session's steps (threads.activity), again when the Home publishes that task, for the list of agents; sends nothing.",
-  useConnectedAgentLive:
-    "Reads what a connected agent's task is doing now (connections.activity) for Watch; sends nothing.",
+    "Reads the connections and each agent's latest steps (connections.activity), again when the Home says that agent did more, for the list of agents; sends nothing.",
   useLiveTasks:
     "Reads the tasks' live state the Home pushes for every task (the snapshot's task directory), so a chat's Stop ends when its Run does; sends nothing.",
   useAgentAppOptions: "Reads which Mac apps and phone screens a grant may name; sends nothing.",

@@ -164,6 +164,16 @@ vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => null,
   useAttachedHost: () => harness.client,
 }));
+// Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what the sheet asks.
+vi.mock("../top-level.js", () => ({
+  enterTopLevel: (
+    navigation: { dispatch: (action: object) => void },
+    target: { name: string; params: object },
+  ) => {
+    navigation.dispatch({ payload: target, type: "ENTER" });
+    return true;
+  },
+}));
 vi.mock("@react-navigation/native", () => ({
   CommonActions: { setParams: (params: object) => ({ payload: { params }, type: "SET_PARAMS" }) },
   StackActions: {
@@ -777,7 +787,10 @@ describe("the tab sheet over a tab", () => {
       {
         payload: {
           params: {
-            chosen: { kind: "agent", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            chosen: {
+              kind: "agent",
+              owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            },
           },
         },
         source: "page",
@@ -792,7 +805,9 @@ describe("the tab sheet over a tab", () => {
     const used = [...host.getSnapshot().tabs.rows.values()].filter(
       (tab) =>
         tab.title === "Your reading list" ||
-        tab.usedBy.some(({ taskId }) => taskId === "thr_00000000-0000-4000-8000-000000000001"),
+        tab.usedBy.some(
+          (use) => "taskId" in use && use.taskId === "thr_00000000-0000-4000-8000-000000000001",
+        ),
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(container.textContent).toContain(`${used.length} tabs`);
@@ -808,13 +823,14 @@ describe("the tab sheet over a tab", () => {
     expect(harness.dispatch).toEqual([]);
   });
 
-  it("closes before it shows every tab or the new-tab page, never presenting over itself", async () => {
+  it("enters Tabs as the root it is, and closes before the new-tab page, never presenting over itself", async () => {
     const { container } = await mount("sheet");
     const order: string[] = [];
     harness.order = order;
+    // Entering Tabs replaces whatever stood over Home, the sheet with it.
     await press(button(container, "All tabs"));
     await press(button(container, "New tab"));
-    expect(order).toEqual(["goBack", "PUSH Tabs", "goBack", "PUSH OpenApp"]);
+    expect(order).toEqual(["ENTER Tabs", "goBack", "PUSH OpenApp"]);
   });
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {

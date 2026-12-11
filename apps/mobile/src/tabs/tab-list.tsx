@@ -27,6 +27,7 @@ import {
   type TabGroupColor,
   type TabGroupId,
   type TabId,
+  type WorkOwner,
 } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
 import {
@@ -154,8 +155,8 @@ export interface TabListProps {
   /** This device's id, so a card says which other computer its tab is on. */
   readonly hereId?: string | null;
   readonly onOpen: (tabId: TabId) => void;
-  /** An agent's task, from its mark on a card. */
-  readonly onOpenAgent: (threadId: string) => void;
+  /** A task's conversation or a connected agent's view, from its mark on a card. */
+  readonly onOpenAgent: (owner: WorkOwner) => void;
   /** The new-tab page, from `+`; null where nothing can be opened. */
   readonly onNewTab: (() => void) | null;
   /** The new-tab page browsing as Guest, from holding `+`; null where no browser can. */
@@ -1268,7 +1269,7 @@ interface TabCardProps {
   readonly signInWaiting: boolean;
   readonly onClose: (tabId: TabId, title: string) => void;
   readonly onOpen: (tabId: TabId) => void;
-  readonly onOpenAgent: (threadId: string) => void;
+  readonly onOpenAgent: (owner: WorkOwner) => void;
   readonly selected: boolean;
   readonly shown: boolean;
   readonly showComputer: boolean;
@@ -1461,7 +1462,7 @@ const TabCard = memo(function TabCard(
           <View pointerEvents="box-none" style={styles.onPicture}>
             <View style={styles.marks}>
               {marks.map((agent) => (
-                <AgentMarkButton agent={agent} key={agent.threadId} onOpen={props.onOpenAgent} />
+                <AgentMarkButton agent={agent} key={agent.key} onOpen={props.onOpenAgent} />
               ))}
               {marks.length === 0 && agents.unnamedActing ? <ActingDot grouped /> : null}
             </View>
@@ -1528,18 +1529,21 @@ const cardHeadHeight = 34;
 /** A card's edge: wide enough for its colour to say it is shown, an agent works there or waits. */
 const cardEdge = 2;
 
-/** One agent in a tab, as its mark: it opens that agent's task, and says which and how it is. */
+/**
+ * One task or connected agent in a tab, as its mark: it opens that task's conversation or that
+ * agent's view, and says which and how it is.
+ */
 const AgentMarkButton = memo(function AgentMarkButton(props: {
   readonly agent: StandingAgent;
-  readonly onOpen: (threadId: string) => void;
+  readonly onOpen: (owner: WorkOwner) => void;
 }): ReactNode {
   const { agent, onOpen } = props;
   return (
     <Pressable
-      accessibilityHint="Opens its task"
+      accessibilityHint={agent.kind === "task" ? "Opens its task" : "Opens this agent"}
       accessibilityLabel={`${agent.title}, ${standingWords(agent.standing)}`}
       accessibilityRole="button"
-      onPress={() => onOpen(agent.threadId)}
+      onPress={() => onOpen(agent.owner)}
       style={({ pressed }) => [styles.markButton, pressed && styles.pressed]}
     >
       <AgentMarks agents={[agent]} />

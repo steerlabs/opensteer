@@ -14,6 +14,8 @@ import {
   ThreadIdSchema,
   nextMarkColor,
   type Tab,
+  type ThreadId,
+  type WorkOwner,
 } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import {
@@ -80,6 +82,9 @@ function decodedPageImage(title: string): Uint8Array<ArrayBuffer> {
   }
   return bytes;
 }
+/** The task a tab's occupant or a computer session works for; null for a connected agent. */
+const taskOf = ({ owner }: { readonly owner: WorkOwner }): ThreadId | null =>
+  owner.kind === "task" ? owner.threadId : null;
 const sessionId = (index: number) =>
   `bsn_00000000-0000-4000-8000-${String(800 + index).padStart(12, "0")}`;
 const sessionIdForBasicInput = sessionId(11);
@@ -103,8 +108,7 @@ export function seedMockPlaces(
     const thread = snapshot.threads.find((thread) => thread.id === id);
     const live = !thread || thread.status === "running" || thread.status === "waiting";
     return {
-      threadId: ThreadIdSchema.parse(id),
-
+      owner: { kind: "task", threadId: ThreadIdSchema.parse(id) },
       holding: live,
       acting: acting && (!thread || thread.status === "running"),
       lastActiveAt: at,
@@ -147,16 +151,17 @@ export function seedMockPlaces(
         tab.occupants
           .filter((occupant) => occupant.acting)
           .flatMap((occupant) => {
+            const threadId = taskOf(occupant);
             const run = snapshot.runQueue.find(
               (candidate) =>
-                candidate.threadId === occupant.threadId &&
+                candidate.threadId === threadId &&
                 (candidate.status === "running" || candidate.status === "waiting"),
             );
-            return run
+            return run && threadId
               ? [
                   {
                     sessionId: id,
-                    threadId: occupant.threadId,
+                    threadId,
                     runId: run.id,
                     tabId: tab.id,
                     firstUsedAt: at,
@@ -181,7 +186,7 @@ export function seedMockPlaces(
                 snapshot.runQueue
                   .filter(
                     (run) =>
-                      run.threadId === occupant.threadId &&
+                      run.threadId === taskOf(occupant) &&
                       (run.status === "running" || run.status === "waiting"),
                   )
                   .map((run) => run.id),
@@ -207,7 +212,9 @@ export function seedMockPlaces(
               ? { kind: "you" }
               : {
                   kind: "task",
-                  threadId: pages[0]?.occupants[0]?.threadId ?? ThreadIdSchema.parse(first.id),
+                  threadId:
+                    pages.flatMap((page) => page.occupants.map(taskOf)).find((id) => id !== null) ??
+                    ThreadIdSchema.parse(first.id),
                 },
       profileId:
         index === 0 || index === 1
@@ -227,7 +234,9 @@ export function seedMockPlaces(
         favicon: iconData,
       })),
       threadIds: [
-        ...new Set(pages.flatMap((page) => page.occupants.map(({ threadId }) => threadId))),
+        ...new Set(
+          pages.flatMap((page) => page.occupants.flatMap((occupant) => taskOf(occupant) ?? [])),
+        ),
       ],
       page: { title: pages[0]?.title ?? "New tab", url: pages[0]?.site ?? "about:blank" },
       viewerError: null,
@@ -358,7 +367,7 @@ export function seedMockPlaces(
             })),
             actingAppKeys: session.apps.map((app) => app.bundleId.toLowerCase()),
             actingDisplay: false,
-            actor: { threadId: session.threadId },
+            actor: session.owner,
           })),
         }
       : null,
@@ -390,9 +399,9 @@ export function seedMockPlaces(
               openedAt: at,
               runId: secondRun.id,
               sessionId: "cus_00000000-0000-4000-8000-000000000888",
-              threadId: second.id,
+              owner: { kind: "task", threadId: second.id },
               threadTitle: second.title,
-              actor: { threadId: second.id },
+              actor: { kind: "task", threadId: second.id },
             }),
           ],
         },
@@ -437,11 +446,11 @@ export function seedMockPlaces(
           session.display
             ? {
                 ...session,
-                threadId: ThreadIdSchema.parse(phoneThread.id),
+                owner: { kind: "task" as const, threadId: ThreadIdSchema.parse(phoneThread.id) },
                 threadTitle: phoneThread.title,
                 actingDisplay: true,
                 runId: RunIdSchema.parse("run_00000000-0000-4000-8000-000000000903"),
-                actor: { threadId: ThreadIdSchema.parse(phoneThread.id) },
+                actor: { kind: "task" as const, threadId: ThreadIdSchema.parse(phoneThread.id) },
               }
             : session,
         ),
@@ -737,14 +746,20 @@ export class MockPlaceWorld {
       if (
         !session.catalog ||
         !session.catalog.tabs.some((tab) =>
-          tab.occupants.some((occupant) => !liveThreads.has(occupant.threadId)),
+          tab.occupants.some((occupant) => {
+            const threadId = taskOf(occupant);
+            return threadId !== null && !liveThreads.has(threadId);
+          }),
         )
       )
         return session;
       changed = true;
       const tabs = session.catalog.tabs.map((tab) => ({
         ...tab,
-        occupants: tab.occupants.filter((occupant) => liveThreads.has(occupant.threadId)),
+        occupants: tab.occupants.filter((occupant) => {
+          const threadId = taskOf(occupant);
+          return threadId === null || liveThreads.has(threadId);
+        }),
       }));
       const activeRunIds = new Set(snapshot.runQueue.map(({ id }) => id));
       return {
@@ -755,14 +770,18 @@ export class MockPlaceWorld {
     });
     const machines = snapshot.machines.map((machine) => {
       const computerUse = machine.computerUse;
-      if (!computerUse?.sessions.some((session) => !liveThreads.has(session.threadId)))
-        return machine;
+      // A connected agent's session is its own: only a task's ends with the task's work.
+      const stays = (session: { readonly owner: WorkOwner }) => {
+        const threadId = taskOf(session);
+        return threadId === null || liveThreads.has(threadId);
+      };
+      if (computerUse?.sessions.every(stays) !== false) return machine;
       changed = true;
       return {
         ...machine,
         computerUse: {
           ...computerUse,
-          sessions: computerUse.sessions.filter((session) => liveThreads.has(session.threadId)),
+          sessions: computerUse.sessions.filter(stays),
         },
       };
     });
@@ -868,18 +887,17 @@ export class MockPlaceWorld {
       let changed = false;
       const tabs = session.catalog.tabs.map((tab) => {
         const target = session.id === sessionId && tab.id === tabId;
-        const present = tab.occupants.some((occupant) => occupant.threadId === threadId);
+        const present = tab.occupants.some((occupant) => taskOf(occupant) === threadId);
         if (!target && !present) return tab;
         changed = true;
         const occupants = tab.occupants
-          .filter((occupant) => !target || occupant.threadId !== threadId)
+          .filter((occupant) => !target || taskOf(occupant) !== threadId)
           .map((occupant) =>
-            occupant.threadId === threadId ? { ...occupant, acting: false } : occupant,
+            taskOf(occupant) === threadId ? { ...occupant, acting: false } : occupant,
           );
         if (target)
           occupants.push({
-            threadId: ThreadIdSchema.parse(threadId),
-
+            owner: { kind: "task", threadId: ThreadIdSchema.parse(threadId) },
             holding: true,
             acting: true,
             lastActiveAt: at,
@@ -1836,8 +1854,10 @@ export class MockPlaceWorld {
       if (session.state !== "ready") continue;
       for (const tab of session.catalog?.tabs ?? [])
         for (const occupant of tab.occupants) {
-          const runId = occupant.acting ? liveRuns.get(occupant.threadId) : undefined;
+          const threadId = taskOf(occupant);
+          const runId = occupant.acting && threadId ? liveRuns.get(threadId) : undefined;
           if (
+            !threadId ||
             !runId ||
             uses.some(
               (use) => use.sessionId === session.id && use.runId === runId && use.tabId === tab.id,
@@ -1848,7 +1868,7 @@ export class MockPlaceWorld {
           const at = this.#now().toISOString();
           uses.push({
             sessionId: session.id,
-            threadId: occupant.threadId,
+            threadId,
             runId,
             tabId: tab.id,
             firstUsedAt: at,
@@ -1866,15 +1886,16 @@ export class MockPlaceWorld {
       for (const tab of session.catalog.tabs) {
         if (tab.availability !== "ready") continue;
         for (const occupant of tab.occupants.filter((occupant) => occupant.acting)) {
-          const runId = liveRuns.get(occupant.threadId);
-          if (!runId || animatedRuns.has(runId)) continue;
+          const threadId = taskOf(occupant);
+          const runId = threadId ? liveRuns.get(threadId) : undefined;
+          if (!threadId || !runId || animatedRuns.has(runId)) continue;
           animatedRuns.add(runId);
           const phase = (now - this.#started) / 2000 + tab.title.length;
           // As the runtime does, a pointer is labelled with the page's current geometry.
           const geometry = this.#viewports.get(this.#key(session.id, tab.id));
           const activity = TabPlaceActivitySchema.parse({
             tabId: tab.id,
-            threadId: occupant.threadId,
+            threadId,
             runId: RunIdSchema.parse(runId),
             generation: 1,
             seq: this.#seq,
@@ -1887,7 +1908,7 @@ export class MockPlaceWorld {
           this.activity.apply({ type: "host.place-activity", activity });
           if (!this.#nativeReferences.has(runId)) {
             this.#nativeReferences.add(runId);
-            this.#entered(runId, occupant.threadId, {
+            this.#entered(runId, threadId, {
               place: PlaceIdentitySchema.parse({
                 kind: "browser",
                 sessionId: session.id,
@@ -1903,17 +1924,23 @@ export class MockPlaceWorld {
     // A task working on a phone or a Mac app has entered that place, as the Host records it.
     for (const machine of current.machines)
       for (const held of machine.computerUse?.sessions ?? []) {
-        const runId = liveRuns.get(held.threadId);
+        const heldThread = taskOf(held);
+        const runId = heldThread ? liveRuns.get(heldThread) : undefined;
         const app = held.apps.find((candidate) =>
           held.actingAppKeys.includes(computerAppIdentityKey(candidate)),
         );
         // Only work acting there now has entered it; a Run acting in a page is there instead.
-        if (!runId || animatedRuns.has(runId) || (held.display ? !held.actingDisplay : !app))
+        if (
+          !heldThread ||
+          !runId ||
+          animatedRuns.has(runId) ||
+          (held.display ? !held.actingDisplay : !app)
+        )
           continue;
-        const reference = `${held.threadId}:${runId}:${machine.id}:${held.display ? "phone" : "app"}`;
+        const reference = `${heldThread}:${runId}:${machine.id}:${held.display ? "phone" : "app"}`;
         if (this.#nativeReferences.has(reference)) continue;
         this.#nativeReferences.add(reference);
-        this.#entered(runId, held.threadId, {
+        this.#entered(runId, heldThread, {
           place: PlaceIdentitySchema.parse(
             held.display || !app
               ? { kind: "phone", machineId: machine.id, display: "main" }

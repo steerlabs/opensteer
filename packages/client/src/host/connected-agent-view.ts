@@ -1,5 +1,5 @@
 import { workSentence, workWords } from "./agent-work-copy.js";
-import { activityRows, connectedAgentNamePart, sessionAgent } from "./agent-work.js";
+import { activityRows, connectedAgentNamePart, namedAgent } from "./agent-work.js";
 import {
   BrowserProfileIdSchema,
   agentGrantPluginTargetKey,
@@ -9,7 +9,6 @@ import {
   isAgentGrantCoveringResource,
   type AgentGrant,
   type AgentGrantResource,
-  type AgentOperationView,
   type ThreadAccessMode,
 } from "@opensteer/core";
 import type { AgentConnection } from "@opensteer/protocol";
@@ -20,7 +19,6 @@ import {
 } from "./access-modes.js";
 import { coveringResourceLabel, type GrantDevice } from "./agent-grant-coverage.js";
 import { agentWithdrawnLine, type AgentWho } from "./agent-identity.js";
-import type { ThreadSummary } from "./client.js";
 import {
   agentSentence,
   agentWords,
@@ -95,43 +93,6 @@ export interface ConnectedAgentStatus {
   }[];
 }
 
-export interface ConnectedAgentLive {
-  readonly what: string;
-  readonly threadId: string;
-  readonly state?: "working" | "needs-you";
-}
-
-type ConnectedAgentTask = {
-  readonly thread: Pick<ThreadSummary, "id" | "title" | "status" | "externalWork">;
-};
-
-export function connectedAgentWorkingTasks(
-  connectionId: string,
-  tasks: readonly ConnectedAgentTask[],
-) {
-  return tasks.filter(
-    ({ thread }) =>
-      thread.status === "running" &&
-      thread.externalWork?.status === "active" &&
-      thread.externalWork.connection.id === connectionId,
-  );
-}
-
-export function connectedAgentLive(
-  tasks: readonly ConnectedAgentTask[],
-  operations: readonly Pick<AgentOperationView, "taskId" | "sessionId">[] = [],
-): ConnectedAgentLive | null {
-  const byId = new Map(tasks.map(({ thread }) => [thread.id, thread]));
-  for (const operation of operations) {
-    const thread = byId.get(operation.taskId);
-    if (thread?.externalWork?.sessionId === operation.sessionId) {
-      return { what: thread.title, threadId: thread.id };
-    }
-  }
-  const thread = tasks[0]?.thread;
-  return thread ? { what: thread.title, threadId: thread.id } : null;
-}
-
 /** One finished or refused operation, for Recent activity once the Home lists them. */
 export interface ConnectedAgentActivityItem {
   readonly id: string;
@@ -179,7 +140,6 @@ export interface ConnectedAgentDetail {
   readonly modeOptions: readonly AccessModeOption[];
   /** What each safety mode means for it, where its mode is chosen (web and phone). */
   readonly modeDescriptions: Readonly<Record<ThreadAccessMode, ConnectionModeDescription>>;
-  readonly live: ConnectedAgentLive | null;
   readonly activity: ConnectedAgentActivity;
   /** `valueParts`: the value as parts, an address a part of its own when it is one. */
   readonly about: readonly {
@@ -205,7 +165,7 @@ export function connectedAgentIdentity(
   withdrawnAt?: string | null,
 ): ConnectedAgentIdentity {
   const redirect = redirectUri ?? source.client?.redirectOrigin ?? null;
-  const { who, name: label, initial, providerId } = sessionAgent(source, withdrawnAt, redirectUri);
+  const { who, name: label, initial, providerId } = namedAgent(source, withdrawnAt, redirectUri);
   return {
     label,
     clientName: source.clientName,
@@ -261,7 +221,7 @@ export function taskOriginLabels(
     labels.set(
       connection.id,
       workSentence("work.startedBy", {
-        agent: connectedAgentNamePart(sessionAgent(connection, connection.verificationWithdrawnAt)),
+        agent: connectedAgentNamePart(namedAgent(connection, connection.verificationWithdrawnAt)),
       }),
     );
   }
@@ -457,7 +417,6 @@ export function pausedDetail(connection: Pick<AgentConnection, "bridge">): strin
 export function connectedAgentStatus(
   row: ConnectedAgentRow,
   now = new Date(),
-  live: ConnectedAgentLive | null = null,
 ): ConnectedAgentStatus {
   const { connection } = row;
   const agent = row.identity.label;
@@ -465,15 +424,21 @@ export function connectedAgentStatus(
   // A chat's work is the task list its page draws (the Home's `bridge.tasks`): one source, so the
   // status never says "Not doing anything" above a task it lists as running.
   const chatWork = connection.bridge?.tasks?.find(({ running }) => running);
-  const working = live ?? (chatWork ? { what: chatWork.title, threadId: chatWork.id } : null);
-  const needsYou = live?.state === "needs-you";
   switch (row.phase) {
     case "active":
-      return working
+      // A stopped agent's page says so; Resume is in its agent view, beside its work.
+      if (connection.stoppedAt)
+        return {
+          label: agentWords("agent.status.stopped"),
+          detail: agentWords("agent.status.stoppedDetail"),
+          tone: "attention",
+          steps: [],
+        };
+      return chatWork
         ? {
-            label: agentWords(needsYou ? "agent.status.needsYou" : "agent.status.working"),
-            detail: working.what,
-            tone: needsYou ? "attention" : "good",
+            label: agentWords("agent.status.working"),
+            detail: chatWork.title,
+            tone: "good",
             steps: [],
           }
         : {
@@ -580,7 +545,6 @@ export function connectedAgentDetail(
   options: {
     readonly revoked?: ReadonlySet<string>;
     readonly grantsAvailable: boolean;
-    readonly live?: ConnectedAgentLive | null;
     readonly activity?: ConnectedAgentActivity;
     readonly now?: Date;
     /** When the Home withdrew this connection's verified identity, if it did. */
@@ -591,7 +555,6 @@ export function connectedAgentDetail(
   const row = connectedAgentRow(connection, names, options.revoked, now, options.withdrawnAt);
   const legacy = !options.grantsAvailable || connection.grant === undefined;
   const identity = row.identity;
-  const live = row.phase === "active" ? (options.live ?? null) : null;
   // The cause the Home kept for that action; lost contact only when that is what happened.
   const ending = connection.lastActionUncertainDetail?.ending;
   const uncertainDetailParts = row.uncertain
@@ -607,7 +570,7 @@ export function connectedAgentDetail(
     : null;
   return {
     row,
-    status: connectedAgentStatus(row, now, live),
+    status: connectedAgentStatus(row, now),
     uncertain: uncertainDetailParts
       ? {
           label: agentWords("disconnect.uncertain.label"),
@@ -632,7 +595,6 @@ export function connectedAgentDetail(
         : connection.bridge
           ? ownerChatModeDescriptions
           : connectionModeDescriptions,
-    live,
     activity: options.activity ?? { kind: "unavailable" },
     // What it calls itself and the address it signed in from are facts of an agent that signed
     // in; a chat did neither, so it shows neither.

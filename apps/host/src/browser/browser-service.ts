@@ -57,6 +57,7 @@ import {
   executionAccess,
   executionMayManageExtensions,
   selectedGrantOf,
+  type RequestCallIdentity,
   type RequestOriginInput,
   type TabDatabase,
   type TabRecord,
@@ -93,7 +94,7 @@ type BrowserAgentTabOpenResult = {
 type BrowserTabOpenAgent = {
   readonly ownerId: UserId;
   readonly agentBindingId: string;
-  readonly threadId: ThreadId;
+  readonly owner: WorkOwner;
   readonly browserSend?: PooledBrowserSend;
   readonly noteOpenHold?: (sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId) => void;
 };
@@ -150,8 +151,18 @@ import {
   type RunnerId,
   type ThreadId,
   type TabId,
+  type TabHolder,
   type UserId,
   type DeploymentId,
+  type AgentConnectionId,
+  type WorkOwner,
+  type WorkOwnerKey,
+  sameOwner,
+  tabHolder,
+  tabOpenedBy,
+  tabWorkOwner,
+  tabWorkRef,
+  workOwnerKey,
 } from "@opensteer/core";
 import {
   BrowserPoolAdmissionClosed,
@@ -161,6 +172,11 @@ import {
   withoutDatabaseOperationSignal,
   type BrowserHistoryStore,
   type BrowserSessionCut,
+  type BrowserUsageCredit,
+  executionOwner,
+  isAgentWorkBinding,
+  parseAgentWorkBinding,
+  type PlaceActor,
 } from "@opensteer/database";
 import {
   BrowserClientMessageSchema,
@@ -256,7 +272,7 @@ import {
 import {
   OperationOutcomeUnknown,
   type PooledBrowserSend,
-} from "../agent-sessions/agent-session-service.js";
+} from "../agent-work/agent-work-service.js";
 import { browserViewerEditingVersion, browserViewerMessage } from "./browser-viewer-protocol.js";
 import { BrowserRuntimeProtocolFailure } from "./runner-browser-runtime.js";
 import type { ShadowCatalog, ShadowInventory } from "./shadow-comparison.js";
@@ -297,9 +313,17 @@ const pageNoticeDelayMs = 250;
  * An agent CDP connection can no longer reach its Browser Session. The message
  * is written for the agent reading it and names its next step.
  */
-/** A connected agent's direct-work session, which finds tabs with `discover`, not `tab_list`. */
-function connectedAgentBinding(agentBindingId: string | undefined): boolean {
-  return agentBindingId?.startsWith("session:") === true;
+/** The work a browser was opened for, from its durable opener; none for the person or automation. */
+function openerOwner(opener: BrowserSessionOpenerRecord | null | undefined): WorkOwner | null {
+  if (opener?.kind === "task") return { kind: "task", threadId: opener.threadId };
+  if (opener?.kind === "agent") return { kind: "agent", connectionId: opener.connectionId };
+  return null;
+}
+
+/** Whether a browser was opened for this work. */
+function openedFor(opener: BrowserSessionOpenerRecord | null | undefined, owner: WorkOwner) {
+  const work = openerOwner(opener);
+  return work !== null && sameOwner(work, owner);
 }
 
 /** Whether any string in a (bounded) CDP value is an extension's address. */
@@ -595,16 +619,7 @@ export interface BrowserSessionRepository {
   resolvePlaceActors(input: {
     readonly agentBindingIds: readonly string[];
     readonly ownerIds: readonly UserId[];
-  }): Promise<
-    readonly {
-      agentBindingId: string;
-      ownerId: UserId;
-      runId: RunId;
-      threadId: ThreadId;
-      generation: number;
-      lineageThreadIds: ThreadId[];
-    }[]
-  >;
+  }): Promise<readonly PlaceActor[]>;
   listBrowserSessionAttachmentBindings?(sessionId: BrowserSessionId): Promise<readonly string[]>;
   listBrowserPlaceHoldings(sessionId: BrowserSessionId): Promise<
     readonly {
@@ -620,7 +635,6 @@ export interface BrowserSessionRepository {
         readonly callId: string;
         readonly kind: "browser.access";
         readonly mode: "durable";
-        readonly originatingThreadId: ThreadId;
         readonly payload: Request["payload"];
         readonly presentation: Request["presentation"];
         readonly requestedBy: UserId;
@@ -630,11 +644,7 @@ export interface BrowserSessionRepository {
       readonly replayed: boolean;
       readonly request: Request;
     }>;
-    findByCallIdentity(
-      input: {
-        readonly callId: string;
-      } & RequestOriginInput,
-    ): Promise<Request | null>;
+    findByCallIdentity(input: RequestCallIdentity): Promise<Request | null>;
     get(id: RequestId): Promise<Request | null>;
     resolveBrowserRequest(input: {
       readonly requestId: RequestId;
@@ -682,7 +692,7 @@ export interface BrowserSessionRepository {
   /** A person brought a browser, or one of its pages, into a conversation. */
   recordBrowserSessionUse(input: {
     readonly sessionId: BrowserSessionId;
-    readonly threadId: ThreadId;
+    readonly owner: WorkOwner;
     readonly ownerId: UserId;
     readonly tabId?: string | null;
     readonly page?: BrowserUsePage | null;
@@ -785,14 +795,7 @@ export interface BrowserUsePage {
   readonly title: string;
 }
 
-/** A conversation whose visible browser usage changed, and its task. */
-export interface BrowserUsageCredit {
-  readonly threadId: ThreadId;
-  /** Its catalog conversation list changed through a first use or a revisit. */
-  readonly joined: boolean;
-  /** Sessions whose catalog changed; their viewers can span the person. */
-  readonly catalogSessionIds?: readonly BrowserSessionId[];
-}
+export type { BrowserUsageCredit };
 
 export interface BrowserRuntimeConnection {
   readonly attachHandedOff?: boolean;
@@ -1095,11 +1098,11 @@ interface BrowserServiceOptions {
  * The Host owns the single upstream Browser Runtime connection. UI clients attach
  * as bounded consumers; future agent controllers can use the same broker boundary.
  */
-/** The task a binding was bound to a tab for, as its owner reads it; null where the bind names none. */
+/** The work a binding was bound to a tab for, as its owner reads it; null where the bind names none. */
 type BoundHolder = {
   readonly ownerId: UserId;
-  readonly threadId: ThreadId;
-  /** When this binding last bound the tab for its task: where its work is now. */
+  readonly owner: WorkOwner;
+  /** When this binding last bound the tab for its work: where its work is now. */
   readonly at?: number;
 } | null;
 
@@ -1109,9 +1112,11 @@ interface BrowserActor {
   readonly sessionId: BrowserSessionId;
   readonly ownerId: UserId;
   readonly generation: number;
-  readonly runId: RunId;
+  /** The acting Run; null for a connected agent working directly, which has no Run. */
+  readonly runId: RunId | null;
+  /** The tasks the work is in; empty for a connected agent. */
   lineageThreadIds: readonly ThreadId[];
-  readonly audience: Map<UserId, { threadId: ThreadId }>;
+  readonly audience: Map<UserId, { owner: WorkOwner }>;
   readonly surfaces: Map<
     string,
     {
@@ -1127,7 +1132,7 @@ interface BrowserActor {
 
 type StandardCdpAuthority = Pick<StandardCdpFacts, "grantRevision" | "agentConnectionId"> & {
   readonly mode: import("@opensteer/core").ThreadAccessMode;
-  readonly threadId: ThreadId | null;
+  readonly owner: WorkOwner | null;
   readonly manageExtensions: boolean;
 };
 interface StandardCdpEntry {
@@ -2615,8 +2620,7 @@ export class BrowserService {
             url: descriptor.url,
             profileId: record.profileId,
             profileName: profile?.name ?? null,
-            openedBy:
-              record.opener?.kind === "task" ? { taskId: record.opener.threadId } : "person",
+            openedBy: tabOpenedBy(openerOwner(record.opener)),
             pageBinding: {
               lineageId: broker.groupId,
               sessionId: record.id,
@@ -2638,7 +2642,7 @@ export class BrowserService {
         await this.#repository.recordBrowserSessionUse({
           ownerId: input.ownerId,
           sessionId: result.session.id,
-          threadId: input.threadId,
+          owner: { kind: "task", threadId: input.threadId },
         }),
       );
     }
@@ -2700,7 +2704,7 @@ export class BrowserService {
   }
 
   #occupants(ownerId: UserId, sessionId: BrowserSessionId, surfaceId: string): PlaceOccupant[] {
-    const occupants = new Map<ThreadId, PlaceOccupant>();
+    const occupants = new Map<WorkOwnerKey, PlaceOccupant>();
     for (const actor of this.#actors.values()) {
       if (actor.sessionId !== sessionId) continue;
       const identity = actor.audience.get(ownerId);
@@ -2709,9 +2713,10 @@ export class BrowserService {
       const holding = this.#holdings.get(sessionId)?.has(`${actor.binding}:${surfaceId}`) === true;
       const acting = this.#activityClock.now() - use.at < this.#actingWindowMs;
       if (!holding && !acting) continue;
-      const previous = occupants.get(identity.threadId);
-      occupants.set(identity.threadId, {
-        threadId: identity.threadId,
+      const key = workOwnerKey(identity.owner);
+      const previous = occupants.get(key);
+      occupants.set(key, {
+        owner: identity.owner,
         holding: holding || previous?.holding === true,
         acting: acting || previous?.acting === true,
         lastActiveAt: new Date(
@@ -3464,9 +3469,7 @@ export class BrowserService {
               (candidate) =>
                 (agent
                   ? candidate.origin !== "trigger" &&
-                    (profileId !== null ||
-                      (candidate.opener?.kind === "task" &&
-                        candidate.opener.threadId === agent.threadId))
+                    (profileId !== null || openedFor(candidate.opener, agent.owner))
                   : candidate.origin === "person" &&
                     candidate.opener?.kind === "person" &&
                     candidate.opener.userId === ownerId) &&
@@ -3670,7 +3673,7 @@ export class BrowserService {
           command.identity === undefined
             ? await selectAndStart()
             : await this.#serializeKey(
-                `identity:${ownerId}:${command.identity.kind === "profile" ? command.identity.profileId : agent ? `guest:${agent.threadId}:${command.placement?.runnerId}` : "guest"}`,
+                `identity:${ownerId}:${command.identity.kind === "profile" ? command.identity.profileId : agent ? `guest:${workOwnerKey(agent.owner)}:${command.placement?.runnerId}` : "guest"}`,
                 selectAndStart,
               );
         return await this.#resumeTabOpen(ownerId, command, binding, budget, agent);
@@ -3906,7 +3909,7 @@ export class BrowserService {
           const response = await sent.request;
           ({ tabId } = z.object({ tabId: BrowserSurfaceIdSchema }).parse(response.result));
           if (!budget.signal.aborted) agent?.noteOpenHold?.(record.id, tabId);
-          if (opens && agent) opens.openers.set(tabId, { taskId: agent.threadId });
+          if (opens && agent) opens.openers.set(tabId, tabWorkRef(agent.owner));
         } catch (error) {
           if (
             agent &&
@@ -4514,6 +4517,26 @@ export class BrowserService {
     }
   }
 
+  /**
+   * A connected agent's work changed standing (Stop, Resume, narrowing, Disconnect): its actors
+   * read their audience again, and an actor whose work closed is cleared by that read.
+   */
+  invalidateAgentPlaceAuthority(connectionId: AgentConnectionId): void {
+    this.#onTabsChanged();
+    this.#authorityGeneration++;
+    for (const [key, token] of this.#actorKeys) if (token === null) this.#actorKeys.delete(key);
+    for (const actor of this.#actors.values()) {
+      if (parseAgentWorkBinding(actor.binding)?.connectionId !== connectionId) continue;
+      const key = `${actor.sessionId}:${actor.binding}`;
+      this.#actorEpochs.set(key, (this.#actorEpochs.get(key) ?? 0) + 1);
+      this.#actorKeys.delete(key);
+      this.#startActorResolution(
+        { agentBindingId: actor.binding, ownerId: actor.ownerId },
+        actor.sessionId,
+      );
+    }
+  }
+
   #clearActor(actor: BrowserActor): void {
     this.#actors.delete(actor.token);
     // Its tabs are no longer slept last (TS12).
@@ -4526,14 +4549,16 @@ export class BrowserService {
         sessionId: actor.sessionId,
         surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
       } as const;
-      for (const ownerId of actor.audience.keys())
-        this.#onPlaceNotice(ownerId, {
-          type: "host.place-activity-cleared",
-          place,
-          runId: actor.runId,
-          generation: actor.generation,
-          seq: ++this.#placeSequence,
-        });
+      // Place activity is a Run's; a connected agent's is in its live notice.
+      if (actor.runId)
+        for (const ownerId of actor.audience.keys())
+          this.#onPlaceNotice(ownerId, {
+            type: "host.place-activity-cleared",
+            place,
+            runId: actor.runId,
+            generation: actor.generation,
+            seq: ++this.#placeSequence,
+          });
     }
     this.#onTabsChanged(
       actor.ownerId,
@@ -4655,20 +4680,22 @@ export class BrowserService {
       lineageThreadIds: source.lineageThreadIds,
     };
     const next = new Map(audience.map((identity) => [identity.ownerId, identity]));
-    for (const ownerId of actor.audience.keys())
-      if (!next.has(ownerId))
-        for (const surfaceId of actor.surfaces.keys())
-          this.#onPlaceNotice(ownerId, {
-            type: "host.place-activity-cleared",
-            place: {
-              kind: "browser",
-              sessionId,
-              surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
-            },
-            runId: actor.runId,
-            generation: actor.generation,
-            seq: ++this.#placeSequence,
-          });
+    const runId = actor.runId;
+    if (runId)
+      for (const ownerId of actor.audience.keys())
+        if (!next.has(ownerId))
+          for (const surfaceId of actor.surfaces.keys())
+            this.#onPlaceNotice(ownerId, {
+              type: "host.place-activity-cleared",
+              place: {
+                kind: "browser",
+                sessionId,
+                surfaceId: BrowserSurfaceIdSchema.parse(surfaceId),
+              },
+              runId,
+              generation: actor.generation,
+              seq: ++this.#placeSequence,
+            });
     actor.lineageThreadIds = source.lineageThreadIds;
     actor.audience.clear();
     for (const [ownerId, identity] of next) actor.audience.set(ownerId, identity);
@@ -4706,7 +4733,7 @@ export class BrowserService {
     for (const [sessionId, shadow] of this.#shadows) {
       const involved = new Set(shadow.runs);
       for (const actor of this.#actors.values())
-        if (actor.sessionId === sessionId) involved.add(actor.runId);
+        if (actor.sessionId === sessionId && actor.runId) involved.add(actor.runId);
       if (runIds === null ? involved.size > 0 : runIds.some((id) => involved.has(id)))
         shadow.catalogChanged();
     }
@@ -4768,7 +4795,7 @@ export class BrowserService {
       if (key.startsWith(prefix)) admitted.set(key.slice(prefix.length), generation);
     const holders = [];
     for (const actor of this.#actors.values())
-      if (actor.sessionId === sessionId)
+      if (actor.sessionId === sessionId && actor.runId)
         for (const surface of actor.surfaces.keys())
           holders.push({ surface, run: actor.runId, bindingGeneration: actor.generation });
     return { ...facts, admitted, holders };
@@ -5000,7 +5027,8 @@ export class BrowserService {
     const surfaceId = activity.surfaceId;
     // The Run's settled tab is its latest use, even after it stopped, so the
     // actor is held here rather than looked up when the place lands.
-    if (data)
+    // A Run's place; a connected agent's is in its live notice.
+    if (data && actor.runId)
       this.#enterRunPlace(actor.runId, actor.generation, data, async (at, coalesced) => {
         const recorded = actor.surfaces.get(surfaceId)?.recordedPage;
         if (!coalesced && recorded && recorded.at >= at) return;
@@ -5051,24 +5079,28 @@ export class BrowserService {
           sessionId,
           surfaceId: pending.activity.surfaceId,
         } as const;
-        for (const [ownerId, identity] of pending.actor.audience) {
-          const value: BrowserPlaceActivity = {
-            threadId: identity.threadId,
-            place,
-            runId: pending.actor.runId,
-            generation: pending.actor.generation,
-            seq: ++this.#placeSequence,
-            order,
-            at: pending.at,
-            expiresAt: pending.at + this.#actingWindowMs,
-            pointer:
-              broker.geometryOf(pending.activity.surfaceId) === pending.activity.geometryRevision
-                ? pending.activity.pointer
-                : null,
-            geometryRevision: pending.activity.geometryRevision,
-          };
-          this.#onPlaceNotice(ownerId, { type: "host.place-activity", activity: value });
-        }
+        const runId = pending.actor.runId;
+        // Place activity is a Run's; a connected agent's is in its live notice.
+        if (runId)
+          for (const [ownerId, identity] of pending.actor.audience) {
+            if (identity.owner.kind !== "task") continue;
+            const value: BrowserPlaceActivity = {
+              threadId: identity.owner.threadId,
+              place,
+              runId,
+              generation: pending.actor.generation,
+              seq: ++this.#placeSequence,
+              order,
+              at: pending.at,
+              expiresAt: pending.at + this.#actingWindowMs,
+              pointer:
+                broker.geometryOf(pending.activity.surfaceId) === pending.activity.geometryRevision
+                  ? pending.activity.pointer
+                  : null,
+              geometryRevision: pending.activity.geometryRevision,
+            };
+            this.#onPlaceNotice(ownerId, { type: "host.place-activity", activity: value });
+          }
       }
       if (
         [...this.#activityPending.keys()].some((pendingKey) => pendingKey.startsWith(`${key}:`))
@@ -5113,13 +5145,13 @@ export class BrowserService {
     agent: {
       ownerId: UserId;
       agentBindingId: string;
-      threadId: ThreadId;
+      owner: WorkOwner;
       environmentId?: EnvironmentId;
     },
     input: BrowserAgentTabOpenInput,
   ): Promise<BrowserAgentTabOpenResult> {
     const scope = await this.admitAgentBrowser(agent);
-    if (scope && scope.threadId !== agent.threadId)
+    if (scope && !sameOwner({ kind: "task", threadId: scope.threadId }, agent.owner))
       throw new OpensteerError({
         code: "forbidden",
         message: "This tab belongs to a different task binding.",
@@ -5280,7 +5312,7 @@ export class BrowserService {
       if (
         row.pageBinding &&
         this.tabOccupants(actor.authority.ownerId, row.pageBinding.sessionId, row.id).some(
-          ({ threadId, holding }) => holding && threadId !== actor.threadId,
+          ({ owner, holding }) => holding && !sameOwner(owner, actor.owner),
         )
       )
         throw new OpensteerError({
@@ -5289,7 +5321,7 @@ export class BrowserService {
         });
       return this.#bindWorkspacePage(actor.authority, row, actor.signal, actor.browserSend, {
         ownerId: actor.authority.ownerId,
-        threadId: actor.threadId,
+        owner: actor.owner,
       });
     },
     personClosed: (row) => {
@@ -5346,10 +5378,9 @@ export class BrowserService {
             // task's latest).
             usedBy: binding
               ? [
-                  ...this.#occupants(ownerId, binding.sessionId, row.id).map((holder) => ({
-                    taskId: holder.threadId,
-                    since: holder.lastActiveAt,
-                  })),
+                  ...this.#occupants(ownerId, binding.sessionId, row.id).map((holder) =>
+                    tabHolder(holder.owner, holder.lastActiveAt),
+                  ),
                   ...this.#boundHolders(ownerId, binding.sessionId, row.id),
                 ]
               : [],
@@ -5396,20 +5427,20 @@ export class BrowserService {
         ? {
             ownerId,
             agentBindingId: `run:${actor.claims.runId}`,
-            threadId: actor.claims.threadId,
+            owner: { kind: "task", threadId: actor.claims.threadId },
             environmentId: actor.claims.environmentId,
           }
         : actor.kind === "browser-binding"
           ? {
               ...actor.authority,
-              threadId: actor.threadId,
+              owner: actor.owner,
               noteOpenHold: (sessionId, surfaceId) => {
                 if (!rolledBack)
                   rollbackHold ??= this.#holdPageForOpen(
                     sessionId,
                     surfaceId,
                     actor.authority.agentBindingId,
-                    { ownerId: actor.authority.ownerId, threadId: actor.threadId },
+                    { ownerId: actor.authority.ownerId, owner: actor.owner },
                     actor.signal,
                   );
               },
@@ -5482,7 +5513,7 @@ export class BrowserService {
         .get(record.id)
         ?.clientRows(this.#presence(record.id))
         .records.get(opened.tabId);
-      const openedBy: TabOpenedBy = agent ? { taskId: agent.threadId } : "person";
+      const openedBy = tabOpenedBy(agent?.owner ?? null);
       this.#workspacePageGenerations.set(`${record.id}:${opened.tabId}`, 1);
       const write: TabWrite = {
         id: opened.tabId,
@@ -5735,7 +5766,7 @@ export class BrowserService {
             );
             if (!owned || this.#ended(owned))
               throw new BrowserCdpConnectionEnded(
-                connectedAgentBinding(agent.agentBindingId)
+                isAgentWorkBinding(agent.agentBindingId)
                   ? "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId."
                   : "This tab is unavailable to this task. Use tab_list to find an open page tab.",
               );
@@ -5915,22 +5946,23 @@ export class BrowserService {
           continue;
         }
         if (opener.pageBinding?.sessionId !== record.id) continue;
-        const openerTaskId =
-          opener.openedBy && opener.openedBy !== "person" ? opener.openedBy.taskId : undefined;
-        const popupBinding = openerTaskId
+        const openerWork =
+          opener.openedBy && opener.openedBy !== "person" ? tabWorkOwner(opener.openedBy) : null;
+        const popupBinding = openerWork
           ? [...(this.#boundTabs.get(record.id)?.get(opener.id as BrowserSurfaceId) ?? [])].find(
               ([binding, holder]) =>
                 holder?.ownerId === ownerId &&
-                holder.threadId === openerTaskId &&
+                sameOwner(holder.owner, openerWork) &&
                 !this.#endedBindings.has(binding),
             )?.[0]
           : undefined;
-        const rollback = popupBinding
-          ? this.#holdPageForOpen(record.id, descriptor.id, popupBinding, {
-              ownerId,
-              threadId: openerTaskId!,
-            })
-          : undefined;
+        const rollback =
+          popupBinding && openerWork
+            ? this.#holdPageForOpen(record.id, descriptor.id, popupBinding, {
+                ownerId,
+                owner: openerWork,
+              })
+            : undefined;
         try {
           await tabs.open(
             {
@@ -6028,14 +6060,14 @@ export class BrowserService {
     tabs: TabStore,
   ): Promise<TabRecord> {
     const claims = this.#standardCdpAttachments.get(descriptor.creatorAttachmentId!)?.claims;
-    const threadId = claims?.facts.threadId;
+    const owner = claims?.facts.owner;
     const existing = await tabs.get(ownerId, descriptor.id, true);
     if (existing) {
       if (
         existing.closedAt ||
         existing.openedBy === "person" ||
         !existing.openedBy ||
-        (threadId && existing.openedBy.taskId !== threadId) ||
+        (owner && !sameOwner(tabWorkOwner(existing.openedBy), owner)) ||
         existing.pageBinding?.sessionId !== record.id
       )
         throw new BrowserCdpConnectionEnded("This page is no longer an open task tab.");
@@ -6043,12 +6075,12 @@ export class BrowserService {
     }
     if (
       !claims?.facts.seed ||
-      !threadId ||
+      !owner ||
       claims.browserSessionId !== record.id ||
       claims.authority.ownerId !== ownerId
     )
       throw new BrowserCdpConnectionEnded("This page's browser authority has ended.");
-    const actor = { kind: "browser-binding", authority: claims.authority, threadId } as const;
+    const actor = { kind: "browser-binding", authority: claims.authority, owner } as const;
     const profile = (await this.#repository.listBrowserProfiles(ownerId)).find(
       (item) => item.id === record.profileId,
     );
@@ -6062,7 +6094,7 @@ export class BrowserService {
       url: descriptor.url,
       profileId: record.profileId,
       profileName: profile?.name ?? null,
-      openedBy: { taskId: threadId },
+      openedBy: tabWorkRef(owner),
       ...(opener?.pageBinding?.sessionId === record.id ? { openerTabId: opener.id } : {}),
       pageBinding,
       ...(descriptor.favicon !== undefined ? { favicon: descriptor.favicon } : {}),
@@ -6071,7 +6103,7 @@ export class BrowserService {
       record.id,
       descriptor.id,
       claims.authority.agentBindingId,
-      { ownerId, threadId },
+      { ownerId, owner },
     );
     try {
       await tabs.open(write, `connected-page:${record.id}:${descriptor.id}`, async (tx) => {
@@ -6120,7 +6152,7 @@ export class BrowserService {
           })
         )[0];
     const data = this.#placeData(record.id, tabId);
-    if (actor && data) this.#enterRunPlace(actor.runId, actor.generation, data);
+    if (actor?.runId && data) this.#enterRunPlace(actor.runId, actor.generation, data);
     const broker = this.#brokers.get(record.id);
     const key = broker?.pageKeyOf(tabId);
     const previous = existingActor?.surfaces.get(tabId);
@@ -6459,7 +6491,7 @@ export class BrowserService {
     const broker = this.#brokers.get(record.id);
     if (!broker)
       throw new BrowserCdpConnectionEnded(
-        connectedAgentBinding(input.agentBindingId)
+        isAgentWorkBinding(input.agentBindingId)
           ? "This tab lost its browser connection. Open it again with the same tabId; discover lists the tabs shared with you."
           : "This tab lost its browser connection. Use tab_list and Browser Harness openPage(tabId) to reconnect.",
       );
@@ -6528,7 +6560,7 @@ export class BrowserService {
       },
     );
     const connectionLed =
-      agentConnectionId !== undefined || connectedAgentBinding(input.agentBindingId);
+      agentConnectionId !== undefined || isAgentWorkBinding(input.agentBindingId);
     const attachmentId = globalThis.crypto.randomUUID();
     const actorToken = (await this.#actorToken(input, record.id)) ?? globalThis.crypto.randomUUID();
     let closed = false;
@@ -6917,14 +6949,15 @@ export class BrowserService {
       if (attempts) {
         if (!authority?.agentConnectionId || authority.grantRevision === null)
           throw new BrowserCdpConnectionEnded("This browser authority has ended.");
-        const { agentConnectionId, grantRevision, mode, threadId } = authority;
+        const { agentConnectionId, grantRevision, mode, owner } = authority;
         attemptRecorded = true;
         await withDatabaseOperationSignal(deadline, expiresAt, () =>
           attempts.open(record.id, id, {
             connectionId: agentConnectionId,
             grantRevision,
             mode,
-            threadId,
+            // The task it works in; none for a connected agent's own work.
+            threadId: owner?.kind === "task" ? owner.threadId : null,
             ...(attemptRecovery ? { recovery: attemptRecovery } : {}),
           }),
         );
@@ -7185,9 +7218,11 @@ export class BrowserService {
   }
 
   lowerStandardCdpTaskMode(threadId: ThreadId, accessMode: StandardCdpAuthority["mode"]): void {
+    const task: WorkOwner = { kind: "task", threadId };
     this.standardCdpTickets.revokePooled(
       ({ facts }) =>
-        facts.threadId === threadId &&
+        !!facts.owner &&
+        sameOwner(facts.owner, task) &&
         !!facts.accessMode &&
         !threadAccessModeAtMost(facts.accessMode, accessMode),
     );
@@ -7198,7 +7233,8 @@ export class BrowserService {
       },
     ] of this.#standardCdpAttachments)
       if (
-        facts.threadId === threadId &&
+        facts.owner &&
+        sameOwner(facts.owner, task) &&
         facts.accessMode &&
         !threadAccessModeAtMost(facts.accessMode, accessMode)
       )
@@ -7283,7 +7319,7 @@ export class BrowserService {
       throw new BrowserCdpConnectionEnded("This task does not have access to that browser tab.");
     const target = this.#resolveTarget(placementOf(record));
     const connected =
-      authority.agentBindingId.startsWith("session:") ||
+      isAgentWorkBinding(authority.agentBindingId) ||
       (authorityDetails?.agentConnectionId && !authority.agentBindingId.startsWith("run:"));
     let seed: StandardCdpFacts["seed"];
     if (connected) {
@@ -7291,7 +7327,8 @@ export class BrowserService {
         throw new BrowserCdpConnectionEnded(
           "This device needs a newer version of Opensteer for a direct browser connection. You can still use browser_use.",
         );
-      if (!authorityDetails?.agentConnectionId || !authorityDetails.threadId)
+      const owner = authorityDetails?.owner;
+      if (!authorityDetails?.agentConnectionId || !owner)
         throw new BrowserCdpConnectionEnded("This task's browser access has ended.");
       if (seedTabId) {
         const row = await this.#workspaceTabs?.get(authority.ownerId, seedTabId);
@@ -7299,7 +7336,8 @@ export class BrowserService {
           !row ||
           row.kind !== "page" ||
           row.openedBy === "person" ||
-          row.openedBy?.taskId !== authorityDetails.threadId ||
+          !row.openedBy ||
+          !sameOwner(tabWorkOwner(row.openedBy), owner) ||
           row.pageBinding?.sessionId !== record.id ||
           row.pageBinding.surfaceId !== seedTabId ||
           !broker.pageOf(seedTabId)
@@ -7337,7 +7375,7 @@ export class BrowserService {
       agentConnectionId: authorityDetails?.agentConnectionId ?? null,
       grantRevision: authorityDetails?.grantRevision ?? null,
       ...(authorityDetails?.agentConnectionId
-        ? { accessMode: authorityDetails.mode, threadId: authorityDetails.threadId }
+        ? { accessMode: authorityDetails.mode, owner: authorityDetails.owner }
         : {}),
     };
     let mode: StandardCdpMode = "session";
@@ -7373,7 +7411,7 @@ export class BrowserService {
       readonly expiresAt?: number;
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
-      readonly scriptThreadId?: ThreadId;
+      readonly scriptOwner?: WorkOwner;
       readonly browserSend?: PooledBrowserSend;
       readonly expectedPooledWitness?: string;
       readonly signal?: AbortSignal;
@@ -7445,7 +7483,7 @@ export class BrowserService {
       readonly expiresAt?: number;
       readonly sessionId?: BrowserSessionId;
       readonly scriptTabId?: TabId;
-      readonly scriptThreadId?: ThreadId;
+      readonly scriptOwner?: WorkOwner;
       readonly browserSend?: PooledBrowserSend;
       readonly expectedPooledWitness?: string;
     },
@@ -7477,7 +7515,7 @@ export class BrowserService {
   }> {
     // Work under a connection's authority, as the one authority rule resolved this attachment's
     // binding: settled here, once, and never read again per command.
-    let connectionWork = connectedAgentBinding(input.agentBindingId);
+    let connectionWork = isAgentWorkBinding(input.agentBindingId);
     let agentConnectionId: string | undefined;
     const globalAccessGeneration = this.#accessGeneration;
     const { record, broker } = await this.#admitAgentBackend(
@@ -7966,7 +8004,7 @@ export class BrowserService {
                 sessionId: record.id,
                 deploymentId: this.#deploymentId,
                 vaultRunnerId: broker.computer?.runnerId ?? null,
-                ...(input.agentBindingId.startsWith("session:")
+                ...(isAgentWorkBinding(input.agentBindingId)
                   ? {
                       bindingId: input.agentBindingId,
                       profileId: record.profileId,
@@ -8009,7 +8047,8 @@ export class BrowserService {
             if (input.scriptTabId) {
               if (
                 this.tabOccupants(input.ownerId, record.id, input.scriptTabId).some(
-                  ({ threadId, holding }) => holding && threadId !== input.scriptThreadId,
+                  ({ owner, holding }) =>
+                    holding && (!input.scriptOwner || !sameOwner(owner, input.scriptOwner)),
                 )
               )
                 throw new OpensteerError({
@@ -8255,9 +8294,7 @@ export class BrowserService {
                         url: descriptor?.url ?? "about:blank",
                         profileId: record.profileId,
                         profileName: profile?.name ?? null,
-                        openedBy: actor.audience.get(input.ownerId)
-                          ? { taskId: actor.audience.get(input.ownerId)!.threadId }
-                          : "person",
+                        openedBy: tabOpenedBy(actor.audience.get(input.ownerId)?.owner ?? null),
                         pageBinding: {
                           lineageId: broker.groupId,
                           sessionId: record.id,
@@ -8328,7 +8365,7 @@ export class BrowserService {
                   if (
                     command.method === "Target.closeTarget" &&
                     input.scriptTabId !== undefined &&
-                    input.scriptThreadId !== undefined &&
+                    input.scriptOwner !== undefined &&
                     scriptTargetId !== undefined &&
                     command.parameters?.targetId === scriptTargetId &&
                     (response.result as { success?: unknown } | null)?.success !== false &&
@@ -8339,7 +8376,7 @@ export class BrowserService {
                     const actor = {
                       kind: "browser-binding",
                       authority: { agentBindingId: input.agentBindingId, ownerId: input.ownerId },
-                      threadId: input.scriptThreadId,
+                      owner: input.scriptOwner,
                     } as const;
                     // Decided by the tab's own authority (rule 1), in the close's own transaction, with
                     // the access the close command needed; lacking it, the row stays and the page's
@@ -8636,9 +8673,9 @@ export class BrowserService {
   readonly #attachHolds = new Map<string, NodeJS.Timeout>();
   /**
    * V5: the tabs each binding was handed at its bind, per session, until the binding ends, with
-   * the task it was bound for where the bind names one (a script's). Such a tab is that task's
-   * while the binding lives, before and beside any actor: a connected agent's direct work has a
-   * binding (`session:`) and no place actor, and is its tab's holder only by this.
+   * the work it was bound for where the bind names one (a script's). Such a tab is that work's
+   * while the binding lives, before and beside any actor: an actor is resolved only once the
+   * binding acts in the session, and the bind holds the tab before that.
    */
   readonly #onHoldsDropped: NonNullable<BrowserServiceOptions["onHoldsDropped"]>;
   readonly #boundTabs = new Map<
@@ -8725,8 +8762,10 @@ export class BrowserService {
   ): void {
     const tabs = this.#boundTabs.get(sessionId);
     if (closed) {
-      if (tabs?.delete(closed.tabId)) {
-        if (!tabs.size) this.#boundTabs.delete(sessionId);
+      const released = tabs?.delete(closed.tabId) === true;
+      if (released && !tabs!.size) this.#boundTabs.delete(sessionId);
+      // Nobody works in a closed tab: what was acting there stops with it.
+      if (this.#leaveSurfaces(sessionId, closed.tabId) || released) {
         this.#brokers.get(sessionId)?.refreshSessionState();
         this.#shadows.get(sessionId)?.inventoryChanged();
         this.#onTabsChanged(closed.ownerId, [closed.tabId], true);
@@ -8744,6 +8783,18 @@ export class BrowserService {
     this.#onTabsChanged(undefined, [...tabs.keys()]);
     for (const [ownerId, surfaces] of byOwner)
       this.#onHoldsDropped(ownerId, [...new Set(surfaces)]);
+  }
+
+  /**
+   * A tab is no longer where work acts: every actor in the session leaves it, or only `binding`'s.
+   * Whether any was there.
+   */
+  #leaveSurfaces(sessionId: BrowserSessionId, surfaceId: BrowserSurfaceId, binding?: string) {
+    let left = false;
+    for (const actor of this.#actors.values())
+      if (actor.sessionId === sessionId && (binding === undefined || actor.binding === binding))
+        left = actor.surfaces.delete(surfaceId) || left;
+    return left;
   }
 
   /** Release unreachable tabs, or return null when an executor still needs them. */
@@ -8783,7 +8834,10 @@ export class BrowserService {
       for (const row of rows) if (await reachable(row, "read-write")) allowed.add(row.id);
     // Target checks can re-read authority. The revision after those checks bounds every grant
     // they could have seen, including a narrowing that committed while checking the tabs.
-    const standing = await readLiveAgentConnectionRow(tabs.database, ownerId, connectionId);
+    // Read while a Stop lets go of the agent's tabs, so not refused for it.
+    const standing = await readLiveAgentConnectionRow(tabs.database, ownerId, connectionId, false, {
+      acting: false,
+    });
     if (!canRelease(standing?.grantRevision)) return null;
     this.releaseHolds(
       agentBindingId,
@@ -8812,6 +8866,8 @@ export class BrowserService {
         holdersChanged ||= !!holder;
         changed.add(surfaceId);
         bindings.delete(agentBindingId);
+        // A tab let go of is no longer where that work is, however recently it acted there.
+        this.#leaveSurfaces(sessionId, surfaceId, agentBindingId);
         released = true;
         if (!bindings.size) tabs.delete(surfaceId);
       }
@@ -8824,21 +8880,17 @@ export class BrowserService {
     if (changed.size) this.#onTabsChanged(undefined, [...changed], holdersChanged);
   }
 
-  /** The tasks live bindings were bound for in this tab, as the person `ownerId` reads them. */
-  #boundHolders(
-    ownerId: UserId,
-    sessionId: BrowserSessionId,
-    surfaceId: string,
-  ): { readonly taskId: ThreadId; readonly since?: string }[] {
+  /** The work live bindings were bound for in this tab, as the person `ownerId` reads it. */
+  #boundHolders(ownerId: UserId, sessionId: BrowserSessionId, surfaceId: string): TabHolder[] {
     const bindings = this.#boundTabs.get(sessionId)?.get(surfaceId as BrowserSurfaceId);
     if (!bindings) return [];
     return [...bindings].flatMap(([binding, holder]) =>
       holder && holder.ownerId === ownerId && !this.#endedBindings.has(binding)
         ? [
-            {
-              taskId: holder.threadId,
-              ...(holder.at === undefined ? {} : { since: new Date(holder.at).toISOString() }),
-            },
+            tabHolder(
+              holder.owner,
+              holder.at === undefined ? undefined : new Date(holder.at).toISOString(),
+            ),
           ]
         : [],
     );
@@ -10442,7 +10494,7 @@ export class BrowserService {
     const record = await loadOwnedBrowserSession(this.#repository, sessionId, input.ownerId);
     if (!record || this.#ended(record))
       throw new BrowserCdpConnectionEnded(
-        connectedAgentBinding(input.agentBindingId)
+        input.agentBindingId !== undefined && isAgentWorkBinding(input.agentBindingId)
           ? "This tab has ended or is unavailable. Use discover to find an open tab and pass its tabId."
           : "This tab has ended or is unavailable. Use tab_list and Browser Harness openPage(tabId).",
       );
@@ -10492,7 +10544,7 @@ export class BrowserService {
     if (authority) {
       captureAuthority?.({
         mode: authority.execution.mode,
-        threadId: authority.execution.threadId,
+        owner: executionOwner(authority.execution),
         grantRevision: authority.execution.agentConnection?.grantRevision ?? null,
         agentConnectionId: authority.execution.agentConnection?.agentConnectionId ?? null,
         manageExtensions: executionMayManageExtensions(authority.execution),
@@ -10517,7 +10569,7 @@ export class BrowserService {
               () => null,
             );
       if (grant && (!target || !agentGrantAllows(grant, target, "read-write"))) {
-        if (input.agentBindingId.startsWith("session:"))
+        if (isAgentWorkBinding(input.agentBindingId))
           throw new OpensteerError({ code: "not_found", message: "Tab not found." });
         throw new OpensteerError({
           code: "forbidden",
@@ -10627,7 +10679,7 @@ export class BrowserService {
       const grant = selectedGrantOf(authority.execution);
       captureAuthority?.({
         mode: authority.execution.mode,
-        threadId: authority.execution.threadId,
+        owner: executionOwner(authority.execution),
         grantRevision: authority.execution.agentConnection?.grantRevision ?? null,
         agentConnectionId: authority.execution.agentConnection?.agentConnectionId ?? null,
         manageExtensions: executionMayManageExtensions(authority.execution),
@@ -10659,7 +10711,7 @@ export class BrowserService {
           : // It may read the grant itself: browser profiles, no device and no approval.
             !grant.resources.some((resource) => resource.kind === "browser-profile"))
       ) {
-        if (input.agentBindingId.startsWith("session:") && profiles.length)
+        if (isAgentWorkBinding(input.agentBindingId) && profiles.length)
           throw new OpensteerError({ code: "not_found", message: "Tab not found." });
         throw new OpensteerError({
           code: "forbidden",
@@ -10685,7 +10737,7 @@ export class BrowserService {
       if (records.some((record) => !owned.has(record.id)))
         throw new OpensteerError({
           code: "forbidden",
-          message: connectedAgentBinding(input.agentBindingId)
+          message: isAgentWorkBinding(input.agentBindingId)
             ? "This tab is unavailable to this task. Use discover to find an open tab and pass its tabId."
             : "This tab is unavailable to this task. Use tab_list to find an open page tab.",
         });
@@ -10810,7 +10862,7 @@ export class BrowserService {
         // another admission is in flight. It still honours the device switch (generation checks
         // before and after attachBrowserSession) and task mode (admitted before and re-checked on
         // profile waits or generation changes).
-        const useRunnerLane = Boolean(pool || connectedAgentBinding(input.agentBindingId));
+        const useRunnerLane = Boolean(pool || isAgentWorkBinding(input.agentBindingId));
         const admissionWaited =
           useRunnerLane &&
           !options?.inRunnerAdmission &&

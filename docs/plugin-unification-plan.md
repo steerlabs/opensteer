@@ -199,7 +199,7 @@ inventory. Stage 5 lands on `feat/thin-platform` as one versioned change: one Ho
    an internal caller using live standing and runs the existing MCP tool offer/validation/result
    pipeline (`AgentCallerResolver` and `OpensteerMcpService.callToolResult`). Reads apply the
    existing same-shape `not_found` policy, filtering before pagination, counts, events and errors.
-   Direct operation tools use `AgentSessionService.run()`, including ordinary asks, re-admission
+   Direct operation tools use `AgentWorkService.run()`, including ordinary asks, re-admission
    before each handoff, Stop and operation replay. `opensteer_command` calls `dispatchCommand` with
    the connection directly. Extract the trusted-caller entry from the current bearer entry at
    `opensteer-mcp-service.ts:811–835`. Its current nonempty bearer check also applies when an
@@ -212,7 +212,7 @@ inventory. Stage 5 lands on `feat/thin-platform` as one versioned change: one Ho
    code on any device. Disallow cross-principal replay and recursive self-invocation through an
    existing invocation budget. `apps/host/src/mcp/agent-caller.ts:43–76,151–178`,
    `apps/host/src/mcp/opensteer-mcp-service.ts:811,998–1054,1279–1340`,
-   `apps/host/src/agent-sessions/agent-session-service.ts:506–520,1619–1651`,
+   `apps/host/src/agent-work/agent-work-service.ts`,
    `apps/host/src/commands/dispatch.ts:171–313`, `apps/host/src/mcp/agent-tool-failure.ts`.
 5. Register a durable effect before sending code, a callback capability, a start/open/connect frame,
    the cloud stage request or an execution to an engine. The final handoff takes the same locks as
@@ -665,7 +665,7 @@ The personal-wire and command-table tests verify the final combined surface.
    revoke-before-send and after-send, child Stop and recursive completion, version handover, legacy
    read-only behavior, grants absent versus unknown IDs, and event filtering. Also run
    `packages/database/src/{agent-connection-store,connection-standing-grant,connection,bridge-connection}.integration.test.ts`,
-   `apps/host/src/agent-sessions/agent-sessions.integration.test.ts`,
+   `apps/host/src/agent-work/agent-work.integration.test.ts`,
    `apps/host/src/mcp/{connection-caller,connection-statement-budget,lineage-visibility}.integration.test.ts`,
    `apps/host/src/channels/chat-parity.integration.test.ts`,
    `apps/host/src/apps/{programmable-apps,app-access}.integration.test.ts`,

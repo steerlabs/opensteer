@@ -1,8 +1,8 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import type { UserId } from "@opensteer/core";
+import { createId, type UserId } from "@opensteer/core";
 import {
-  beginAgentSession,
   ensureMainComputerRow,
+  openAgentWork,
   sealMainComputer,
   unsealMainComputer,
 } from "@opensteer/database";
@@ -77,11 +77,11 @@ it("refuses every route and RPC method while sealed unless it says why it may pa
     expect(sealedHome.running()).toBe(0);
 
     // Writers that do not come through the edge read the seal where they write: an agent's call
-    // mints no session or task, a Runner redeems no enrollment.
+    // opens no work, a Runner redeems no enrollment.
     await expect(
-      beginAgentSession(store.database, {
+      openAgentWork(store.database, {
         userId: host.ownerId as UserId,
-        agentConnectionId: randomUUID(),
+        connectionId: createId("agentConnection"),
       }),
     ).rejects.toMatchObject({ reason: "home-waiting", retryable: true });
     await expect(

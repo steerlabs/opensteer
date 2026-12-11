@@ -5,11 +5,9 @@ import { requestResult } from "../request-result.js";
 import { requestPendingGuidance } from "@opensteer/shared/requestGuidance";
 import type { PluginCaller } from "../../plugins/engine-protocol.js";
 import {
-  AgentOperationIdSchema,
   agentOperationHoldMs,
   OpensteerError,
   type ThreadAccessMode,
-  type ThreadId,
   requestOperationCallsMaxLength,
   threadAccessModeAtMost,
   ToolBlockedError,
@@ -36,7 +34,11 @@ import type { DefaultPlugin } from "../../plugins/default-plugins.js";
 import type { PluginService } from "../../plugins/plugin-service.js";
 import type { PluginAuthority } from "../../plugins/plugin-authority.js";
 import type { PluginOwnerApi } from "../../plugins/plugin-owner-api.js";
-import { pluginInputNext, type PluginExecutions } from "../../plugins/plugin-executions.js";
+import {
+  directPluginOperation,
+  pluginInputNext,
+  type PluginExecutions,
+} from "../../plugins/plugin-executions.js";
 import type { HostProviders } from "../../plugins/host-providers.js";
 import {
   type PluginConsent,
@@ -48,7 +50,7 @@ import { localNamespace, localToolPath } from "../../plugins/provider-names.js";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { delay } from "@opensteer/shared/delay";
 import { directResult, requireDirectWork } from "./direct.js";
-import type { AgentSessionService } from "../../agent-sessions/agent-session-service.js";
+import type { AgentWorkService } from "../../agent-work/agent-work-service.js";
 import { forgetLent } from "../lent-now.js";
 
 const owner = { caller: "personal", mode: "automatic" } as const;
@@ -68,7 +70,7 @@ export class PluginToolHandlers {
     authority: PluginAuthority;
     executions: PluginExecutions;
     command?: NonNullable<AgentToolHandlers["opensteer_command"]>;
-    sessions?: () => AgentSessionService;
+    agentWork?: () => AgentWorkService;
     store: OpensteerStore;
     settings: PluginAgentStore;
     /** Every plugin's registry inventory and versions, and removal of what the engine does not run. */
@@ -347,14 +349,14 @@ export class PluginToolHandlers {
     call: ToolCall<"plugin_call"> | ToolCall<"plugin_execute"> | ToolCall<"plugin_resume">,
   ) {
     const o = this.options;
-    const sessions = requireDirectWork(o.sessions?.());
+    const work = requireDirectWork(o.agentWork?.());
     const context = o.authority.admit(caller);
     const unavailable = () =>
       new OpensteerError({
         code: "forbidden",
         message: "Plugin tool is unavailable to this caller.",
       });
-    const { taskId, reason } = call.input;
+    const { reason } = call.input;
     const signal = call.signal;
     // What this connection's grant lets it do in an app: a tool it does not hold reads as absent.
     // The person's own setting for an app the grant holds is said, as its listing says it
@@ -379,12 +381,7 @@ export class PluginToolHandlers {
     };
     let continuationWrites = false;
     let continuationMode: ThreadAccessMode | null = null;
-    let continuation:
-      | {
-          taskId: ThreadId;
-          row: Awaited<ReturnType<PluginExecutions["sessionExecution"]>>;
-        }
-      | undefined;
+    let continuation: Awaited<ReturnType<PluginExecutions["agentExecution"]>> | undefined;
     const assertCallsLength = (text: string) => {
       if (text.length > requestOperationCallsMaxLength)
         throw new OpensteerError({
@@ -480,24 +477,17 @@ export class PluginToolHandlers {
       };
     } else {
       tool = "plugin_resume";
-      if (!taskId)
-        throw new OpensteerError({
-          code: "bad_request",
-          message: "Supply the taskId that started this plugin execution.",
-        });
       input = { executionId: call.input.executionId };
       calls = canonicalJson(input);
       assertCallsLength(calls);
-      const row = await o.executions.sessionExecution(caller, input.executionId, taskId);
-      const origin = AgentOperationIdSchema.safeParse(
-        row.caller.slice(row.caller.lastIndexOf(":") + 1),
-      );
-      if (!origin.success) throw unavailable();
+      const row = await o.executions.agentExecution(caller, input.executionId);
+      const origin = directPluginOperation(row.caller);
+      if (!origin) throw unavailable();
       const receipt = await o.store.database
         .selectFrom("agentOperations")
         .select(["targetGeneration", "target", "effect"])
-        .where("id", "=", origin.data)
-        .where("sessionId", "=", row.agentSessionId)
+        .where("id", "=", origin)
+        .where("connectionId", "=", row.originatingConnectionId)
         .where("state", "=", "completed")
         .executeTakeFirst();
       if (!receipt?.targetGeneration) throw unavailable();
@@ -521,7 +511,7 @@ export class PluginToolHandlers {
           : canonicalJson(pluginGrantTarget(item.id)) === originTarget,
       );
       if (provider?.version !== receipt.targetGeneration) throw unavailable();
-      continuation = { taskId, row };
+      continuation = row;
       continuationWrites = receipt.effect === "write";
       continuationMode = row.admittedAccessMode;
       target = {
@@ -546,8 +536,7 @@ export class PluginToolHandlers {
     if (!pluginId) throw unavailable();
     const grant = { kind: "plugin", target: pluginGrantTarget(pluginId) } as const;
     if (continuation) {
-      const { taskId } = continuation;
-      let { row } = continuation;
+      let row = continuation;
       // Sandbox code that asked not to be held reads its pending receipt at once.
       const deadline = Date.now() + (call.hold === false ? 0 : agentOperationHoldMs);
       while ((row.state === "waiting" || row.state === "answered") && row.requestId) {
@@ -558,7 +547,7 @@ export class PluginToolHandlers {
         if (remaining <= 0) {
           const live = await o.store.admitExecution({
             ownerUserId: caller.userId,
-            subject: { kind: "binding", bindingId: `session:${row.agentSessionId}` },
+            subject: { kind: "connection", agentConnectionId: caller.connectionId },
             allowWhileHomeHeld: true,
           });
           if (
@@ -568,20 +557,18 @@ export class PluginToolHandlers {
             throw unavailable();
           return {
             status: "pending",
-            taskId,
             executionId: row.id,
             requestId: row.requestId,
-            next: pluginInputNext(row.id, taskId),
+            next: pluginInputNext(row.id),
           };
         }
         await delay(Math.min(remaining, 500), signal);
-        row = await o.executions.sessionExecution(caller, row.id, taskId);
+        row = await o.executions.agentExecution(caller, row.id);
       }
     }
-    const outcome = await sessions.run({
+    const outcome = await work.run({
       ownerUserId: caller.userId,
       agentConnectionId: caller.connectionId,
-      taskId,
       reason,
       operationKey: call.operationKey,
       ...(call.hold === false ? { hold: call.hold } : {}),
@@ -612,12 +599,7 @@ export class PluginToolHandlers {
         if (continuationMode && !threadAccessModeAtMost(continuationMode, operation.mode))
           throw unavailable();
         if ("executionId" in input)
-          return o.executions.resumeSession(
-            caller,
-            input.executionId,
-            operation.taskId,
-            operation.signal,
-          );
+          return o.executions.resumeAgentExecution(caller, input.executionId, operation.signal);
         return o.authority.scoped(
           caller,
           () =>
@@ -647,8 +629,8 @@ export class PluginToolHandlers {
         if (continuationMode && !threadAccessModeAtMost(continuationMode, authority.mode))
           throw unavailable();
         const id = row.resultSummary?.executionId;
-        if (typeof id !== "string" || !authority.threadId) return undefined;
-        const saved = await o.executions.sessionExecution(caller, id, authority.threadId);
+        if (typeof id !== "string") return undefined;
+        const saved = await o.executions.agentExecution(caller, id);
         return o.executions.terminalResult(caller, saved, signal);
       },
     });
@@ -665,7 +647,7 @@ export class PluginToolHandlers {
         ...execution,
         ...(tool === "plugin_resume" && status === "pending" ? {} : { operationId }),
         status,
-        ...(status === "pending" ? { next: pluginInputNext(executionId, outcome.taskId) } : {}),
+        ...(status === "pending" ? { next: pluginInputNext(executionId) } : {}),
       };
     }
     return result;

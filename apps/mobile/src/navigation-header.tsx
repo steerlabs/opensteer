@@ -110,10 +110,10 @@ export function menuHeaderOptions(options: {
 /**
  * Recomputed as the stack changes, so a root's transition and Menu are in force
  * on its first frame rather than waiting on a post-mount effect. A bar has one
- * leading control: the Menu on Home and Tabs, which have nothing to go back
- * to, and the native Back alone on every screen drilled into from them, the
- * sidebar one Back away. A presented flow and screens outside a Home (such as
- * Your Opensteers) keep their own leading action.
+ * leading control: the Menu on a root — anything the sidebar opens — which
+ * has nothing to go back to, and the native Back alone on every screen drilled
+ * into from one, the sidebar one Back away. A presented flow and screens
+ * outside a Home (such as Your Opensteers) keep their own leading action.
  */
 export function rootScreenOptions({
   navigation,

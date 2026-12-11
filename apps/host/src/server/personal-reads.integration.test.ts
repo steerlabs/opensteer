@@ -1,9 +1,8 @@
 import { createId } from "@opensteer/core";
-import { isConnectedAgentTask } from "@opensteer/client/host";
 import {
   AgentConnectionStore,
-  beginAgentSession,
-  endAgentSessions,
+  closeAgentWork,
+  openAgentWork,
   republishThreads,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -96,10 +95,11 @@ it("carries connection lineage on the owner's task views", async () => {
     };
     const { thread: withinLineage } = await createFromRun(delegated.id, "Run with lineage");
     const { thread: ordinary } = await createFromRun(ownerTask.id, "Run without lineage");
-    const { session: direct } = await beginAgentSession(store.database, {
-      userId: ownerId,
-      agentConnectionId: connection.id,
-    });
+    // The agent's own work is no task: opening it adds none.
+    const threads = () => store.database.selectFrom("threads").select("id").orderBy("id").execute();
+    const before = await threads();
+    await openAgentWork(store.database, { userId: ownerId, connectionId: connection.id });
+    expect(await threads()).toEqual(before);
     expect(delegated).not.toHaveProperty("originConnectionId");
     expect(withinLineage).not.toHaveProperty("originConnectionId");
 
@@ -112,8 +112,6 @@ it("carries connection lineage on the owner's task views", async () => {
       expect(row(task.id)).toBeDefined();
       expect(row(task.id)).not.toHaveProperty("originConnectionId");
     }
-    expect(row(direct.threadId)).toMatchObject({ externalWork: { sessionId: direct.id } });
-    expect(row(direct.threadId)).not.toHaveProperty("originConnectionId");
 
     const page = await host.api["tasks.page"]({});
     if (!page.ok) throw new Error(page.error.message);
@@ -123,42 +121,11 @@ it("carries connection lineage on the owner's task views", async () => {
     const ordinaryEntry = page.data.tasks.find(({ thread }) => thread.id === ordinary.id)!;
     expect(ordinaryEntry).toBeDefined();
     expect(ordinaryEntry).not.toHaveProperty("originConnectionId");
-    expect(shell.data.activeTaskIds).toContain(direct.threadId);
-    const active = await host.api["tasks.page"]({ active: true });
-    if (!active.ok) throw new Error(active.error.message);
-    const directEntry = active.data.tasks.find(({ thread }) => thread.id === direct.threadId);
-    expect(directEntry).toBeDefined();
-    expect(directEntry).not.toHaveProperty("originConnectionId");
 
     const detail = await host.api["thread.snapshot.get"]({ threadId: delegated.id });
     if (!detail.ok) throw new Error(detail.error.message);
     expect(detail.data.thread).toHaveProperty("originConnectionId", connection.id);
     expect(detail.data.thread.thread).not.toHaveProperty("originConnectionId");
-
-    await endAgentSessions(store.database, {
-      userId: ownerId,
-      sessionIds: [direct.id],
-      reason: "stopped",
-    });
-    // A quiet move puts this task outside the open shell window.
-    await store.database
-      .updateTable("threads")
-      .set({ doneAt: new Date(), doneReason: "quiet", status: "idle" })
-      .where("id", "=", direct.threadId)
-      .execute();
-    const after = await host.api["personal.shell.get"]({});
-    if (!after.ok) throw new Error(after.error.message);
-    expect(after.data.tasks.some(({ id }) => id === direct.threadId)).toBe(false);
-    const done = await host.api["tasks.page"]({ done: true });
-    if (!done.ok) throw new Error(done.error.message);
-    expect(done.data.tasks.some(({ thread }) => thread.id === direct.threadId)).toBe(false);
-    const quiet = await host.api["thread.snapshot.get"]({ threadId: direct.threadId });
-    if (!quiet.ok) throw new Error(quiet.error.message);
-    expect(quiet.data.thread).toMatchObject({
-      thread: { doneReason: "quiet" },
-      externalWork: { sessionId: direct.id, status: "ended", connection: { id: connection.id } },
-    });
-    expect(isConnectedAgentTask(quiet.data.thread)).toBe(true);
   } finally {
     await host?.close();
     await database.drop();
@@ -181,7 +148,6 @@ describe("owner task window totals", () => {
           ownerTasks.push(threadId);
         }
         const doneTasks = withAgent ? ownerTasks.slice(0, 3) : ownerTasks;
-        const agentTasks = [];
         if (withAgent) {
           const connections = new AgentConnectionStore(store.database);
           const connection = await connections.create({
@@ -196,15 +162,11 @@ describe("owner task window totals", () => {
           expect(
             await connections.connect(connection.id, { accessHash: crypto.randomUUID() }),
           ).toBe(true);
+          // Its work, opened and closed again and again, is no task: no window counts it.
           for (let index = 0; index < 30; index++) {
-            const { session } = await beginAgentSession(store.database, {
-              userId: ownerId,
-              agentConnectionId: connection.id,
-            });
-            agentTasks.push(session.threadId);
-            await endAgentSessions(store.database, {
-              userId: ownerId,
-              sessionIds: [session.id],
+            await openAgentWork(store.database, { userId: ownerId, connectionId: connection.id });
+            await closeAgentWork(store.database, {
+              connectionIds: [connection.id],
               reason: "narrowed",
             });
           }
@@ -212,7 +174,7 @@ describe("owner task window totals", () => {
         await store.database
           .updateTable("threads")
           .set({ doneAt: new Date(), doneReason: "quiet", status: "idle" })
-          .where("id", "in", [...doneTasks, ...agentTasks])
+          .where("id", "in", doneTasks)
           .execute();
         const done = await api["tasks.page"]({ done: true });
         if (!done.ok) throw new Error(done.error.message);
@@ -229,7 +191,7 @@ describe("owner task window totals", () => {
         await store.database
           .updateTable("threads")
           .set({ doneAt: null, doneReason: null })
-          .where("id", "in", [...doneTasks, ...agentTasks])
+          .where("id", "in", doneTasks)
           .execute();
         const first = await api["tasks.page"]({});
         if (!first.ok) throw new Error(first.error.message);

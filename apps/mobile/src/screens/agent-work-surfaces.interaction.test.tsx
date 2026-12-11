@@ -1,19 +1,14 @@
 // @vitest-environment happy-dom
-import { sessionActingIn, sessionAgent } from "@opensteer/client/host";
-import { sessionRowOf } from "../thread/agent-session-model.js";
-import { HostTransportError } from "@opensteer/client/connections";
-import { MockHostClient, mockAgentWorkThreads, mockConnectedAgents } from "@opensteer/client/mock";
-import { taskList, type TaskRow } from "@opensteer/client/host";
-import { TabIdSchema } from "@opensteer/core";
+import { taskList, taskOriginLabels, type TaskRow } from "@opensteer/client/host";
+import {
+  MockHostClient,
+  mockAgentOperationRequestId,
+  mockAgentWorkAgents,
+  mockConnectedAgents,
+} from "@opensteer/client/mock";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-const state = vi.hoisted(() => ({
-  client: null as unknown,
-  dispatch: vi.fn(),
-  navigate: vi.fn(),
-}));
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: vi.fn(async () => undefined) },
@@ -50,37 +45,13 @@ vi.mock("expo-haptics", () => ({
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: (props: { children?: ReactNode }) => props.children,
 }));
-vi.mock("@react-navigation/native", () => ({
-  StackActions: {
-    push: (name: string, params?: object) => ({ payload: { name, params }, type: "PUSH" }),
-  },
-  useNavigation: () => ({ dispatch: state.dispatch, navigate: state.navigate }),
-}));
-vi.mock("./deployment-gate.js", () => ({
-  DeploymentGate: () => null,
-  useAttachedHost: () => state.client,
-}));
-vi.mock("../ui/mobile-client-context.js", async (load) => ({
-  ...(await load<typeof import("../ui/mobile-client-context.js")>()),
-  useSelectedHostClient: () => state.client,
-}));
-vi.mock("../ui/connection-live.js", () => ({ useShowsLive: () => true }));
 vi.mock(
   "../ui/action-line.js",
   async () => (await import("../../test-support/action-line-mocks.js")).actionLine,
 );
-vi.mock(
-  "../ui/placeholder.js",
-  async () => (await import("../../test-support/action-line-mocks.js")).placeholder,
-);
 vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   StatusDot: () => null,
-  SectionLabel: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
-}));
-vi.mock("../ui/screen.js", () => ({
-  Screen: (props: { children?: ReactNode }) => <main>{props.children}</main>,
-  useListContentInsets: () => ({}),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => <i data-mark="task" /> }));
@@ -89,232 +60,96 @@ vi.mock("./external-agent-mark.js", () => ({
     <i data-mark={props.providerId ?? props.initial} />
   ),
 }));
-vi.mock("../ui/composer-action.js", () => ({
-  ComposerAction: (props: { label: string; onPress: () => void }) => (
-    <button aria-label={props.label} onClick={props.onPress}>
-      {props.label}
-    </button>
-  ),
-}));
-vi.mock("../thread/answer-pill.js", () => ({
-  AnswerPill: (props: { accessibilityHint?: string; label: string; onPress: () => void }) => (
-    <button aria-label={props.label} data-hint={props.accessibilityHint} onClick={props.onPress}>
-      {props.label}
-    </button>
-  ),
-}));
-vi.mock("../browser/agent-marks.js", () => ({ AgentMarks: () => null }));
 vi.mock("../thread/task-status.js", () => ({ taskHeading: () => null }));
 
-const { ConnectedAgentLine } = await import("../thread/connected-agent-line.js");
-const { PlaceAgentRow } = await import("../browser/place-agent-row.js");
 const { TaskRowView } = await import("../threads/task-row.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
-let host: MockHostClient | undefined;
+const hosts: MockHostClient[] = [];
 afterEach(() => {
   act(() => root?.unmount());
-  host?.dispose();
+  for (const host of hosts.splice(0)) host.dispose();
   document.body.replaceChildren();
 });
 
-function seeded(options: Parameters<MockHostClient["mockAgentWork"]>[0] = {}) {
-  host = new MockHostClient({
+function host(agentWork: boolean) {
+  const client = new MockHostClient({
     latencyMs: 0,
     connections: mockConnectedAgents("seeded").connections,
   });
-  host.mockAgentWork(options);
-  state.client = host;
-  return host;
+  if (agentWork) client.mockAgentWork();
+  hosts.push(client);
+  return client;
 }
-const idOf = (client: MockHostClient, title: string) =>
-  client.getSnapshot().threads.find((thread) => thread.title === title)!.id;
-async function render(element: ReactNode) {
-  const container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => root!.render(element));
-  return container;
-}
-
-it("keeps an unconfirmed Stop across observers until a Stop is confirmed", async () => {
-  const client = seeded({ livePanel: "one" });
-  const onOpen = vi.fn();
-  const dispatch = vi
-    .spyOn(client, "dispatch")
-    .mockResolvedValueOnce({
-      type: "agent.session.stop",
-      ended: false,
-    })
-    .mockRejectedValueOnce(new HostTransportError("unreachable"));
-  const threadId = mockAgentWorkThreads.shopping;
-  const work = client.getSnapshot().activeTasks.find(({ thread }) => thread.id === threadId)!.thread
-    .externalWork!;
-  const drawer = (
-    <ConnectedAgentLine
-      agent={sessionAgent(work.connection)}
-      host={client}
-      onOpen={onOpen}
-      sessionId={work.sessionId}
-      threadId={threadId}
-      title="ChatGPT"
-    />
-  );
-  const page = await render(
-    <>
-      <div key="first">{drawer}</div>
-      <div key="second">{drawer}</div>
-    </>,
-  );
-  const stop = () => page.querySelector<HTMLButtonElement>('button[aria-label="Stop ChatGPT"]')!;
-  await act(async () => {
-    stop().click();
-    stop().click();
-  });
-  expect(dispatch).toHaveBeenCalledOnce();
-  expect(page.querySelectorAll("[data-role=action-line]")).toHaveLength(2);
-  expect(page.textContent).toContain("Couldn't confirm it was stopped.");
-  await act(async () => root!.render(<div key="second">{drawer}</div>));
-  expect(page.textContent).toContain("Couldn't confirm it was stopped.");
-  await act(async () => root!.render(null));
-  await act(async () => root!.render(drawer));
-  expect(page.textContent).toContain("Couldn't confirm it was stopped.");
-  const check = () => page.querySelector<HTMLButtonElement>('button[aria-label="Check"]')!;
-  await act(async () => check().click());
-  expect(dispatch).toHaveBeenCalledOnce();
-  await act(async () => stop().click());
-  expect(page.textContent).toContain("Couldn't confirm it was stopped.");
-  await act(async () => check().click());
-  expect(dispatch).toHaveBeenCalledTimes(2);
-  await act(async () => stop().click());
-  expect(dispatch).toHaveBeenCalledTimes(3);
-});
+const rowsOf = (client: MockHostClient): TaskRow[] => {
+  const list = taskList(client.getSnapshot());
+  return [...list.working, ...list.ready, ...list.done];
+};
+const agentNames = ["Claude", "Grok", "Errand", "ChatGPT", "Shop helper"];
 
 /*
- * Who is in a tab, as its sheet lists them. What can go wrong: a connected agent's Stop
- * reaches a Run it does not have, or your own agent's Stop ends a connected agent's session;
- * a question takes Stop away; the row does not say which agent works the task.
+ * A connected agent is its own entity: it has one view of its own, reached from Agents, and is
+ * never a task. What can go wrong: its ask or its work shows as a row in Tasks or the drawer, or a
+ * task it started wears its mark and opens its view instead of the task.
  */
-describe("a tab's agents, in its sheet on the phone", () => {
-  const opened = vi.fn();
-  const tabId = TabIdSchema.parse("mock-tab-1-0");
-  const holder = (
-    threadId: string,
-    title: string,
-    standing: "acting" | "holding" | "needs-you",
-    connectedAgentName?: string,
-  ) => ({
-    threadId,
-    acting: standing === "acting",
-    title,
-    mark: null,
-    lastActiveAt: "2026-11-20T12:00:00.000Z",
-    standing,
-    ...(connectedAgentName === undefined ? {} : { connectedAgentName }),
+describe("connected agents and the task list, on the phone", () => {
+  it("lists no agent, its work or its ask among the tasks", () => {
+    const quiet = host(false);
+    const busy = host(true);
+    expect(
+      busy
+        .getSnapshot()
+        .waitingRequests.some(({ request }) => request.id === mockAgentOperationRequestId),
+    ).toBe(true);
+    const rows = rowsOf(busy);
+    // The same tasks as a Home where no agent works, row for row.
+    expect(rows.map(({ title }) => title).sort()).toEqual(
+      rowsOf(quiet)
+        .map(({ title }) => title)
+        .sort(),
+    );
+    for (const row of rows) {
+      expect(busy.getSnapshot().threads.some(({ id }) => id === row.threadId)).toBe(true);
+      expect(agentNames.some((name) => row.title.includes(name))).toBe(false);
+    }
   });
-  const buttonNamed = (page: HTMLElement, label: string) =>
-    [...page.querySelectorAll("button")].find(
-      (button) => button.getAttribute("aria-label") === label || button.textContent === label,
-    );
 
-  it("names the connected agent working the task, and its Stop ends that session", async () => {
-    const client = seeded();
-    const threadId = idOf(client, "Find flights to Lisbon");
-    const stopRun = vi.spyOn(client, "stopRun").mockResolvedValue(undefined);
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <PlaceAgentRow
-        agent={holder(threadId, "Find flights to Lisbon", "acting", "Claude")}
-        hostClient={client}
-        onOpen={opened}
-        tabId={tabId}
-      />,
-    );
-    expect(page.textContent).toContain("Claude · Working here");
-    await act(async () => buttonNamed(page, "Stop “\u2068Claude\u2069”")!.click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop", threadId }),
-    );
-    expect(stopRun).not.toHaveBeenCalled();
-    // The row itself opens the task.
+  it("lists a task an agent started as a task, saying who started it", async () => {
+    const client = host(true);
+    const threadId = client.mockStartedTask(mockAgentWorkAgents.working, "Summarize my notes");
+    const row = rowsOf(client).find((candidate) => candidate.threadId === threadId)!;
+    expect(row).toBeDefined();
+    expect(row.originConnectionId).toBe(mockAgentWorkAgents.working);
+    const origins = taskOriginLabels(mockConnectedAgents("seeded").connections, new Set());
+    const onOpen = vi.fn();
+    const container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
     await act(async () =>
-      buttonNamed(page, "Find flights to Lisbon, Claude · Working here")!.click(),
+      root!.render(
+        <TaskRowView
+          hostClient={client}
+          live
+          onOpen={onOpen}
+          onSetDone={() => undefined}
+          origin={origins.get(row.originConnectionId ?? "")}
+          row={row}
+          selected={false}
+          shelf="open"
+          time={null}
+        />,
+      ),
     );
-    expect(opened).toHaveBeenCalledExactlyOnceWith(threadId);
-  });
-
-  it("keeps the session's Stop while the agent waits on the person", async () => {
-    const client = seeded({ question: true });
-    const threadId = idOf(client, "Find flights to Lisbon");
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <PlaceAgentRow
-        agent={holder(threadId, "Find flights to Lisbon", "needs-you", "Claude")}
-        hostClient={client}
-        onOpen={opened}
-        tabId={tabId}
-      />,
+    // The task's own mark, never the agent's; the agent only in who started it.
+    expect(container.querySelector('[data-mark="task"]')).not.toBeNull();
+    expect(container.querySelector('[data-mark="anthropic"]')).toBeNull();
+    expect(container.textContent).toContain("Summarize my notes");
+    expect(container.textContent).toContain("Claude");
+    await act(async () =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent?.includes("Summarize my notes"))!
+        .click(),
     );
-    expect(page.textContent).toContain("Claude · Asking");
-    await act(async () => buttonNamed(page, "Stop “\u2068Claude\u2069”")!.click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop", threadId }),
-    );
-  });
-
-  it("stops your own agent's task with its own Stop, never a connected agent's session", async () => {
-    const own = "thr_00000000-0000-4000-8000-000000000001";
-    const client = seeded();
-    const dispatch = vi.spyOn(client, "dispatch");
-    const page = await render(
-      <PlaceAgentRow
-        agent={holder(own, "Build the new architecture", "acting")}
-        hostClient={client}
-        onOpen={opened}
-        tabId={tabId}
-      />,
-    );
-    await vi.waitFor(() => expect(buttonNamed(page, "Stop the task")).toBeDefined());
-    expect(page.textContent).not.toContain("Claude");
-    await act(async () => buttonNamed(page, "Stop the task")!.click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "thread.stop", threadId: own }),
-    );
-    expect(dispatch).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: "agent.session.stop" }),
-    );
-  });
-});
-
-describe("a connected agent's task in Tasks, on the phone", () => {
-  it("wears the agent's mark and says what it is using", async () => {
-    const client = seeded();
-    const threadId = idOf(client, "Find flights to Lisbon");
-    const list = taskList(client.getSnapshot());
-    const row: TaskRow =
-      [...list.working, ...list.ready, ...list.done].find(
-        (candidate) => candidate.threadId === threadId,
-      ) ?? ({ threadId, title: "Find flights to Lisbon", tone: "working" } as TaskRow);
-    const page = await render(
-      <TaskRowView
-        hostClient={client}
-        live
-        session={sessionRowOf(
-          client.getSnapshot(),
-          threadId,
-          sessionActingIn(client.getSnapshot(), threadId),
-        )}
-        onOpen={() => undefined}
-        onSetDone={() => undefined}
-        row={row}
-        selected={false}
-        shelf="open"
-        time={null}
-      />,
-    );
-    expect(page.querySelector('[data-mark="anthropic"]')).not.toBeNull();
-    expect(page.querySelector('[data-mark="task"]')).toBeNull();
-    expect(page.textContent).toContain("“\u2068Claude\u2069” is working");
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(threadId);
   });
 });

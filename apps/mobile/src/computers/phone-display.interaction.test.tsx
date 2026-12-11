@@ -246,6 +246,8 @@ vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
+// A connected agent's mark draws its provider's logo, which this journey never reads.
+vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
 vi.mock(
   "react-native-reanimated",
   async () => (await import("../../test-support/native-chrome.js")).reanimated,
@@ -373,7 +375,7 @@ async function setup(
         {
           sessionId,
           runId,
-          threadId,
+          owner: { kind: "task", threadId },
           display: phone,
           apps: [{ bundleId: "com.apple.Notes", displayName: "Notes", teamId: null }],
         },

@@ -313,6 +313,17 @@ describe("destinations", () => {
         requestStatus: "fulfilled",
       }),
     ).toEqual({ kind: "request", threadId, requestId, status: "fulfilled" });
+    // A connected agent's own ask, or the Home's, is in no task.
+    expect(
+      refTarget({
+        status: "available",
+        kind: "request",
+        id: requestId,
+        title: "Approval",
+        threadId: null,
+        requestStatus: "pending",
+      }),
+    ).toEqual({ kind: "request", threadId: null, requestId, status: "pending" });
     expect(
       refTarget({
         status: "available",

@@ -77,6 +77,7 @@ export function localReference(
           .flat()
           .find(({ id }) => id === ref.id) ??
         snapshot.waitingRequests.find(({ request }) => request.id === ref.id)?.request;
+      // A reference to an ask names the task it was asked in: an agent's or the Home's has none.
       return request
         ? {
             ...common,

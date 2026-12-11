@@ -42,6 +42,7 @@ import {
   startMemoryPassInTransaction,
 } from "./memory-pass-store.js";
 import {
+  AgentStopped,
   assertLineageCompatibleReuse,
   bindingAgentConnectionId,
   assertPersonMayContinue,
@@ -2277,19 +2278,12 @@ async function lockThreadInputPreconditions(
   await requirePersonalOwner(transaction, input.requestedBy);
   const observed = await transaction
     .selectFrom("threads")
-    .select(["harnessInstanceId", "worker"])
+    .select("harnessInstanceId")
     .where("id", "=", input.threadId)
     .where("removedAt", "is", null)
     .executeTakeFirstOrThrow(
       () => new OpensteerError({ code: "not_found", message: "Task not found" }),
     );
-  // A connected agent works this task directly; no native Run ever starts on it.
-  if (observed.worker === "external")
-    throw new OpensteerError({
-      code: "conflict",
-      reason: "external-agent-task",
-      message: "A connected agent is doing this task itself, so it takes no messages here.",
-    });
   const active = await transaction
     .selectFrom("runs")
     .select("id")
@@ -2569,12 +2563,12 @@ export function deliverTaskQuestionNotice(
       content: [
         {
           type: "text",
-          text: `Task ${JSON.stringify(source.workerTitle)} (${source.request.originatingThreadId}) asked ${JSON.stringify(requestTitleText(source.request.presentation))}. Read it with opensteer_request_read, requestId ${requestId}. Answer with opensteer_request_answer when the answer follows from the task or the person's instructions, or leave it for the person.`,
+          text: `Task ${JSON.stringify(source.workerTitle)} (${source.workerThreadId}) asked ${JSON.stringify(requestTitleText(source.request.presentation))}. Read it with opensteer_request_read, requestId ${requestId}. Answer with opensteer_request_answer when the answer follows from the task or the person's instructions, or leave it for the person.`,
         },
       ],
     };
     await lockThreadInputPreconditions(transaction, input);
-    if (isWaiting(source.parentThreadId, source.request.originatingThreadId)) {
+    if (isWaiting(source.parentThreadId, source.workerThreadId)) {
       await transaction
         .insertInto("taskQuestionNotices")
         .values({
@@ -2789,7 +2783,12 @@ export async function enqueueThreadInputInTransaction(
     targetThread: thread,
   });
   const inputConnectionId = await threadInputLineageId(transaction, request.source);
-  await assertInputLineage(transaction, request.requestedBy, thread, inputConnectionId);
+  await assertInputLineage(transaction, request.requestedBy, thread, {
+    connectionId: inputConnectionId,
+    // A connection's own message is refused while the person has it stopped; its Runs' and
+    // automations' input goes on.
+    acting: request.source.kind === "connection",
+  });
   // The connection a Run started from this input works for: the task's own, else the input's.
   const executionConnectionId = thread.originConnectionId ?? inputConnectionId;
 
@@ -3322,14 +3321,15 @@ async function assertInputLineage(
   transaction: Transaction<DatabaseSchema>,
   owner: UserId,
   thread: { readonly originConnectionId: string | null; readonly environmentId: string },
-  inputConnectionId: string | null,
+  input: { readonly connectionId: string | null; readonly acting: boolean },
 ): Promise<void> {
-  if (inputConnectionId === null)
+  if (input.connectionId === null)
     await assertPersonMayContinue(transaction, owner, thread.originConnectionId);
   // A connection's input also needs the task's computer, read in its standing statement.
   else
-    await assertSendEligible(transaction, owner, thread.originConnectionId, inputConnectionId, {
-      environmentId: thread.environmentId,
+    await assertSendEligible(transaction, owner, thread.originConnectionId, input.connectionId, {
+      acting: input.acting,
+      computer: { environmentId: thread.environmentId },
     });
 }
 async function resolveThreadInputFacts(
@@ -3389,12 +3389,21 @@ async function resolveThreadInputFacts(
         ? { id: admitted.connection.agentConnectionId, label: admitted.connection.label }
         : chat
           ? undefined
-          : await readLiveAgentConnectionRow(
+          : // The connection sending for itself: refused, and told so, while the person has it
+            // stopped.
+            await readLiveAgentConnectionRow(
               transaction,
               input.requestedBy,
               source.connectionId,
+              false,
+              { acting: true },
             ).catch((error: unknown) => {
-              if (error instanceof OpensteerError && error.code === "forbidden") return undefined;
+              if (
+                error instanceof OpensteerError &&
+                error.code === "forbidden" &&
+                !(error instanceof AgentStopped)
+              )
+                return undefined;
               throw error;
             });
     if (!connection)
@@ -4050,6 +4059,8 @@ export async function ensureQueuedRun(
         candidate.requestedBy,
         thread.originConnectionId,
         candidate.connectionId,
+        // Queued work starting in a task: the task's, which Stop does not reach.
+        { acting: false },
       )
         .then(() =>
           candidateConnectionId

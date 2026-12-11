@@ -10,7 +10,6 @@ import {
   requestHoldLimitMs,
   requestOperationCallsMaxLength,
   shortRequestHoldMs,
-  ThreadIdSchema,
   ToolBlockedError,
   type Request,
   type DeviceId,
@@ -28,10 +27,10 @@ import { replFailureContextOf } from "../../computer-use/computer-repl/computer-
 import type { RequestHold } from "../request-hold.js";
 import type { RunCaller } from "../agent-caller.js";
 import {
-  type AgentSessionService,
+  type AgentWorkService,
   type DirectOperationResult,
   type DirectOperationContext,
-} from "../../agent-sessions/agent-session-service.js";
+} from "../../agent-work/agent-work-service.js";
 import { callerLineage, type ConnectionCaller } from "../agent-caller.js";
 import { directResult, endedScriptOutput, requireDirectWork, scriptFailure } from "./direct.js";
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
@@ -64,9 +63,9 @@ type DeviceToolDevices = Pick<
   | "listCallableTools"
   | "runComputerCode"
   | "runProgramComputerCode"
-  | "runSessionComputerCode"
-  | "sessionComputerTarget"
-  | "runSessionInventory"
+  | "runAgentComputerCode"
+  | "agentComputerTarget"
+  | "runAgentInventory"
   | "runInventoryAuthority"
   | "store"
 >;
@@ -78,7 +77,7 @@ type DeviceToolDevices = Pick<
 export class DeviceToolHandlers {
   readonly #devices: DeviceToolDevices;
   readonly #access: Pick<AccessRequests, "requestDataApp">;
-  readonly #sessions: AgentSessionService | undefined;
+  readonly #agentWork: AgentWorkService | undefined;
   readonly #store:
     (Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>) | undefined;
   readonly #deviceAsks: Pick<DeviceAskReconciler, "pushDeviceAsk"> | undefined;
@@ -87,8 +86,8 @@ export class DeviceToolHandlers {
   constructor(options: {
     readonly devices: DeviceToolDevices;
     readonly access: Pick<AccessRequests, "requestDataApp">;
-    /** The session pipeline a connected agent's own `computer_use` runs through. */
-    readonly sessions?: AgentSessionService;
+    /** The direct-work pipeline a connected agent's own `computer_use` runs through. */
+    readonly agentWork?: AgentWorkService;
     readonly store?: Pick<OpensteerStore, "requests"> & Partial<Pick<OpensteerStore, "database">>;
     readonly deviceAsks?: Pick<DeviceAskReconciler, "pushDeviceAsk">;
     readonly requestHold?: Pick<RequestHold, "admit" | "wait">;
@@ -96,7 +95,7 @@ export class DeviceToolHandlers {
   }) {
     this.#devices = options.devices;
     this.#access = options.access;
-    this.#sessions = options.sessions;
+    this.#agentWork = options.agentWork;
     this.#store = options.store;
     this.#deviceAsks = options.deviceAsks;
     this.#requestHold = options.requestHold;
@@ -104,7 +103,7 @@ export class DeviceToolHandlers {
   }
 
   async computer_use(call: ToolCall<"computer_use">) {
-    if (call.caller.kind === "connection") return this.#sessionComputerUse(call.caller, call);
+    if (call.caller.kind === "connection") return this.#agentComputerUse(call.caller, call);
     if (call.caller.kind === "program") {
       const replKey =
         `run_${createHash("sha256").update(call.caller.key).digest("hex").slice(0, 24)}` as RunId;
@@ -132,7 +131,6 @@ export class DeviceToolHandlers {
       this.#devices.runComputerCode(
         {
           run,
-          threadId: run.threadId,
           agentBindingId: `run:${run.runId}`,
           ...(call.caller.kind === "run" && call.caller.agentConnection
             ? { connectionWork: true as const }
@@ -301,8 +299,8 @@ export class DeviceToolHandlers {
    * A connected agent drives the one app or phone screen it names, reviewed as one operation on
    * that target: the script is shown in full, and every callback stays on that target.
    */
-  async #sessionComputerUse(caller: ConnectionCaller, call: ToolCall<"computer_use">) {
-    const { code, computerId, app, taskId, reason, readOnly = false } = call.input;
+  async #agentComputerUse(caller: ConnectionCaller, call: ToolCall<"computer_use">) {
+    const { code, computerId, app, reason, readOnly = false } = call.input;
     // A named app the grant does not hold reads as any other thing outside it (rule 5), below.
     const { phones } = connectionComputerKinds(caller.grant);
     if (!computerId)
@@ -320,7 +318,7 @@ export class DeviceToolHandlers {
         "bad_request",
         `Use at most ${requestOperationCallsMaxLength.toLocaleString("en-US")} characters per connected computer operation.`,
       );
-    const named = await this.#devices.sessionComputerTarget(
+    const named = await this.#devices.agentComputerTarget(
       { ownerUserId: caller.userId, connectionId: caller.connectionId },
       computerId,
       app,
@@ -329,11 +327,10 @@ export class DeviceToolHandlers {
     if (named.blocked) throw new ToolBlockedError(named.blocked);
     if (!readOnly && named.access === "read")
       throw refused("forbidden", "This target allows observation only. Use readOnly: true.");
-    return sessionScriptOutput(
-      await requireDirectWork(this.#sessions).run({
+    return agentScriptOutput(
+      await requireDirectWork(this.#agentWork).run({
         ownerUserId: caller.userId,
         agentConnectionId: caller.connectionId,
-        taskId,
         reason,
         operationKey: call.operationKey,
         ...(call.hold === false ? { hold: call.hold } : {}),
@@ -345,11 +342,10 @@ export class DeviceToolHandlers {
         calls: code,
         execute: async (context) => {
           await context.recheck();
-          const result = await this.#devices.runSessionComputerCode(
+          const result = await this.#devices.runAgentComputerCode(
             {
               ownerUserId: context.ownerUserId,
-              sessionId: context.sessionId,
-              taskId: context.taskId,
+              connectionId: context.connectionId,
               bindingId: context.bindingId,
               target: named.connectionId,
               deviceId: named.deviceId,
@@ -415,13 +411,16 @@ export class DeviceToolHandlers {
         "forbidden",
         "Only a running task or automation script can ask for local access.",
       );
+    const threadId = caller.kind === "run" ? caller.claims.threadId : caller.anchor.id;
     const origin: AccessRequestOrigin =
       caller.kind === "run"
-        ? { originatingRunId: caller.claims.runId }
+        ? { originatingRunId: caller.claims.runId, originatingThreadId: threadId }
         : caller.program.kind === "trigger"
-          ? { originatingOccurrenceId: caller.program.occurrenceId }
-          : { originatingWatchActivationId: caller.program.activationId };
-    const threadId = caller.kind === "run" ? caller.claims.threadId : caller.anchor.id;
+          ? { originatingOccurrenceId: caller.program.occurrenceId, originatingThreadId: threadId }
+          : {
+              originatingWatchActivationId: caller.program.activationId,
+              originatingThreadId: threadId,
+            };
     const requestedBy = caller.userId;
     const runnerId =
       caller.kind === "run"
@@ -448,7 +447,6 @@ export class DeviceToolHandlers {
       callId,
       reason,
       requestedBy,
-      threadId,
     };
     const outcome = await this.#access.requestDataApp(asker, {
       dataApp: ask.dataApp,
@@ -684,19 +682,16 @@ export class DeviceToolHandlers {
         this.#devices.runInventoryAuthority(deviceId, definitionId, call.signal, call.checkLive),
       );
     const named = definitionId
-      ? await this.#devices.sessionComputerTarget(
+      ? await this.#devices.agentComputerTarget(
           { ownerUserId: caller.userId, connectionId: caller.connectionId },
           deviceId,
           undefined,
         )
       : null;
     return directResult(
-      await requireDirectWork(this.#sessions).run({
+      await requireDirectWork(this.#agentWork).run({
         ownerUserId: caller.userId,
         agentConnectionId: caller.connectionId,
-        taskId: ThreadIdSchema.optional().parse(
-          "taskId" in call.input ? call.input.taskId : undefined,
-        ),
         operationKey: call.operationKey,
         ...(call.hold === false ? { hold: call.hold } : {}),
         tool: "computer_apps",
@@ -711,7 +706,7 @@ export class DeviceToolHandlers {
         calls: "List installed apps",
         execute: async (context: DirectOperationContext) => {
           await context.recheck();
-          const result = await this.#devices.runSessionInventory(
+          const result = await this.#devices.runAgentInventory(
             deviceId,
             context,
             context.signal,
@@ -765,22 +760,22 @@ export class DeviceToolHandlers {
 
 /**
  * A connected agent's `computer_use` answer in the tool's own shape: the script's content, or a
- * line saying what to do next, with the task and operation receipt beside it.
+ * line saying what to do next, with the operation's receipt beside it.
  */
-function sessionScriptOutput(
-  outcome: DirectOperationResult<Awaited<ReturnType<DeviceService["runSessionComputerCode"]>>>,
+function agentScriptOutput(
+  outcome: DirectOperationResult<Awaited<ReturnType<DeviceService["runAgentComputerCode"]>>>,
 ) {
   if ((outcome.status === "failed" || outcome.status === "unknown") && outcome.scriptError) {
-    const { status, taskId, operationId, next } = outcome;
+    const { status, operationId, next } = outcome;
     return endedScriptOutput(
-      { status, taskId, operationId, next },
+      { status, operationId, next },
       outcome.scriptError,
       outcome.result?.content,
     );
   }
   const receipt = directResult(
     outcome.status === "completed"
-      ? { status: outcome.status, taskId: outcome.taskId, operationId: outcome.operationId }
+      ? { status: outcome.status, operationId: outcome.operationId }
       : outcome,
   );
   if (outcome.status === "completed")

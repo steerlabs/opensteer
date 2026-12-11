@@ -22,7 +22,13 @@ import {
   type TabDestination as SurfaceDestination,
 } from "@opensteer/client/host";
 import { redirectSettingsPath } from "@opensteer/client/settings";
-import { TabIdSchema, type TabId } from "@opensteer/core";
+import {
+  AgentConnectionIdSchema,
+  TabIdSchema,
+  ThreadIdSchema,
+  type TabId,
+  type WorkOwner,
+} from "@opensteer/core";
 
 /**
  * The address has two axes and this module is the only thing that writes
@@ -397,10 +403,37 @@ export function taskPath(threadId: string): string {
   return `/tasks/${encodeURIComponent(threadId)}`;
 }
 
+/** A connected agent's one view: everything it did here. */
+export function agentViewPath(connectionId: string): string {
+  return `/agents/${encodeURIComponent(connectionId)}`;
+}
+
+/** Where a task or a connected agent opens: its conversation, or its agent view. */
+export function ownerPath(owner: WorkOwner): string {
+  return owner.kind === "agent" ? agentViewPath(owner.connectionId) : taskPath(owner.threadId);
+}
+
 /** The task a path shows, if it shows one. */
 export function taskAt(pathname: string): string | null {
   const match = /^\/tasks\/([^/]+)/u.exec(pathname);
   return match ? decodeURIComponent(match[1]!) : null;
+}
+
+/** The connected agent whose view a path shows, if it shows one. */
+export function agentAt(pathname: string): string | null {
+  const match = /^\/agents\/([^/]+)/u.exec(pathname);
+  return match ? decodeURIComponent(match[1]!) : null;
+}
+
+/**
+ * The task or connected agent a path shows, whose work the middle may show: a task's
+ * conversation, or an agent's view. An id the address carries is checked before use.
+ */
+export function workOwnerAt(pathname: string): WorkOwner | null {
+  const threadId = ThreadIdSchema.safeParse(taskAt(pathname));
+  if (threadId.success) return { kind: "task", threadId: threadId.data };
+  const connectionId = AgentConnectionIdSchema.safeParse(agentAt(pathname));
+  return connectionId.success ? { kind: "agent", connectionId: connectionId.data } : null;
 }
 
 export function isSetupPath(pathname: string): boolean {
@@ -409,7 +442,7 @@ export function isSetupPath(pathname: string): boolean {
 
 /** Whether the address is on Tasks; full-window and directory pages are not. */
 export function workspaceSide(pathname: string): "tasks" | null {
-  return pathname === "/" || /^\/(?:tasks|automations|voice)(?:\/|$)/u.test(pathname)
+  return pathname === "/" || /^\/(?:tasks|agents|automations|voice)(?:\/|$)/u.test(pathname)
     ? "tasks"
     : null;
 }
@@ -448,8 +481,8 @@ export interface WorkspaceNavigation {
       /** Takes the current entry's place in history: a hop between siblings. */
       readonly replace?: boolean;
       /**
-       * Watch: the middle opens beside it, fresh, where the app the task's agent is using shows.
-       * Only the place survives the hop otherwise.
+       * Watch: the middle opens beside it, fresh, where the app the task or connected agent the
+       * path names is using shows. Only the place survives the hop otherwise.
        */
       readonly watch?: boolean;
     },
@@ -496,6 +529,7 @@ export interface WorkspaceNavigation {
     readonly replace?: boolean;
   }) => ((destination: SurfaceDestination) => void) & {
     readonly launcher: (options: { address: string; open: boolean }) => void;
+    /** Watch the app the task or connected agent the path names is using. */
     readonly watch: () => void;
     /** Whether the answer would still land: no newer choice, and the same conversation open. */
     readonly standing: () => boolean;

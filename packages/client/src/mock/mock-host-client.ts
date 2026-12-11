@@ -3,7 +3,6 @@ import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { chatParityProvider } from "./chat-parity.js";
 import { ItemTextStore } from "../host/item-text-store.js";
-import { isConnectedAgentTask } from "../host/agent-work.js";
 import { taskOriginEndedMessage } from "../host/connected-agents-copy.js";
 import { scopedPersonalApiVersion } from "@opensteer/protocol/personal-sync";
 import {
@@ -61,6 +60,7 @@ import {
   type MockIphoneScreenState,
 } from "./mock-screen-devices.js";
 import {
+  AgentConnectionIdSchema,
   chatAddRefusals,
   chatConsentRefusal,
   chatGrantRefusal,
@@ -68,13 +68,18 @@ import {
   connectionModeRefusal,
   DeviceIdSchema,
   isPhoneDisplayDefinitionId,
+  type WorkOwner,
 } from "@opensteer/core";
 import {
   DeviceMachineAccessUpdateCommandSchema,
   type IphoneScreenAttachCommand,
   type IphoneScreenDetachCommand,
 } from "@opensteer/protocol";
-import { NeedsYouPageSchema, PersonalRemoteAccessStatusSchema } from "@opensteer/protocol";
+import {
+  NeedsYouPageSchema,
+  PersonalRemoteAccessStatusSchema,
+  type NeedsYouEntry,
+} from "@opensteer/protocol";
 import {
   agentConnectionConsentRefusals,
   agentConnectionVerificationChangedMessage,
@@ -218,7 +223,11 @@ import {
   SequenceSchema,
   ThreadAccessModeSchema,
   ThreadIdSchema,
-  AgentLiveWorkSchema,
+  AgentLiveSchema,
+  requestOrigin,
+  sameOwner,
+  type AgentConnectionId,
+  type AgentLive,
   ThreadInputQueueViewSchema,
   ThreadInputSchema,
   ThreadSchema,
@@ -409,9 +418,13 @@ import { MockChromeSignIns } from "./mock-chrome-sign-ins.js";
 import { personalResourceKinds } from "@opensteer/protocol/resources";
 import {
   mockAgentWork,
-  mockAgentWorkThreads,
+  mockAgentLiveEpoch,
+  mockAgentWorkAgents,
+  type MockAgentTab,
+  type MockAgentWork,
   type MockAgentWorkLiveScene,
 } from "./mock-agent-work.js";
+import { agentActing } from "../host/agent-live.js";
 import { mockComputerUseMessageId, mockComputerUseTurn } from "./mock-computer-use-transcript.js";
 import { MockComputerViews } from "./mock-computer-views.js";
 import {
@@ -534,7 +547,7 @@ const mockComputerUseSession = ComputerUseSessionSummarySchema.parse({
   openedAt: "2026-08-09T16:41:00.000Z",
   runId: "run_00000000-0000-4000-8000-000000000001",
   sessionId: "cus_0192f4a1-5555-4000-8000-000000000005",
-  threadId: mockComputerUseThreadId,
+  owner: { kind: "task", threadId: mockComputerUseThreadId },
   threadTitle: "Build the new architecture",
 });
 /**
@@ -554,7 +567,7 @@ const mockSlackLiveSession = ComputerUseSessionSummarySchema.parse({
   openedAt: "2026-08-06T23:28:24.000Z",
   runId: "run_00000000-0000-4000-8000-000000000006",
   sessionId: "cus_0192f4a1-7777-4000-8000-000000000007",
-  threadId: "thr_00000000-0000-4000-8000-000000000006",
+  owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000006" },
   threadTitle: "Switch Slack to Opensteer",
 });
 /**
@@ -568,7 +581,7 @@ const mockAgentPhoneSession = ComputerUseSessionSummarySchema.parse({
   openedAt: "2026-10-11T09:20:00.000Z",
   runId: "run_00000000-0000-4000-8000-000000000007",
   sessionId: "cus_0192f4a1-8888-4000-8000-000000000008",
-  threadId: "thr_00000000-0000-4000-8000-000000000007",
+  owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000007" },
   threadTitle: "Check the delivery app for the order",
 });
 /**
@@ -1530,6 +1543,16 @@ interface PendingMockInput {
 /** The device a lease taken through this mock's own commands is named for. */
 const mockThisDeviceLabel = "Chrome on Mac";
 
+/** What a test says an agent's live record now holds; the rest stays as the Home last told it. */
+export type MockAgentLivePatch = Partial<Omit<AgentLive, "connectionId" | "epoch">>;
+
+/** Who holds the preview's Notes session now, and the apps it holds and acted in last. */
+export interface MockComputerUseSessionPatch {
+  readonly owner?: WorkOwner;
+  readonly apps?: readonly ComputerAppIdentity[];
+  readonly actingAppKeys?: readonly string[];
+}
+
 interface MockTaskScript {
   readonly accepted: string;
 
@@ -2088,22 +2111,28 @@ function mockNeedsYou(
   before?: string,
   limit = 50,
 ) {
-  const requestRows = snapshot.waitingRequests.flatMap(({ request }) => {
-    const thread = snapshot.threads.find(({ id }) => id === request.originatingThreadId);
+  // As the Host does: a task's ask leads to the task it rolls up to, an agent's to its agent view,
+  // and the Home's is answered in place.
+  const rows = snapshot.waitingRequests.flatMap(({ request }): NeedsYouEntry[] => {
+    const origin = requestOrigin(request);
+    if (origin.kind !== "task") return [{ kind: "request" as const, request, navigation: origin }];
+    const listed = listedRowThreadId(snapshot, origin.threadId);
+    const thread = snapshot.threads.find(({ id }) => id === listed);
     return thread
       ? [
           {
             kind: "request" as const,
             request,
-            originThreadId: thread.id,
-            navigationThreadId: listedRowThreadId(snapshot, thread.id),
-            purpose: thread.purpose,
-            title: thread.title,
+            navigation: {
+              kind: "task" as const,
+              threadId: ThreadIdSchema.parse(thread.id),
+              purpose: thread.purpose,
+              title: thread.title,
+            },
           },
         ]
       : [];
   });
-  const rows = requestRows;
   const start = before ? Number(before) : 0;
   if (!Number.isSafeInteger(start) || start < 0 || start > rows.length)
     throw new Error("Invalid Needs-you cursor.");
@@ -2228,12 +2257,14 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
             const reference = parseReferenceHref(`opensteer:${id}`) as IdReference;
             if (reference.kind === "request") {
               const request = client.referenceRequest(id);
-              if (request && heldThread(snapshot, request.originatingThreadId))
+              const threadId = request?.originatingThreadId ?? null;
+              // An ask with no task (an agent's, the Home's) is the person's wherever it is.
+              if (request && (threadId === null || heldThread(snapshot, threadId)))
                 return {
                   status: "available",
                   kind: "request",
                   id: reference.id,
-                  threadId: request.originatingThreadId,
+                  threadId,
                   requestStatus: request.status,
                   title: plainTextExcerpt(requestTitleText(request.presentation), 256) || "Request",
                 };
@@ -2270,16 +2301,21 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         ...client.agentActivity({ connectionId: input.connectionId, before: input.before }),
         commands: [],
       }),
-    "threads.activity": async (input) =>
-      rpcSuccess({ ...client.agentActivity({ threadId: input.threadId }), commands: [] }),
     "connections.list": async (input) => {
       if (client.unreadable) throw new Error("The preview Home can't be reached.");
-      const connections = client.listConnections(input.includeRevoked === true);
+      // Each with its newest step, as the Home lists it for the roster's line.
+      const listed = (includeRevoked: boolean) =>
+        client.listConnections(includeRevoked).map((connection) => ({
+          ...connection,
+          latestOperation:
+            client.agentActivity({ connectionId: connection.id }).operations[0] ?? null,
+        }));
+      const connections = listed(input.includeRevoked === true);
       if (!client.grantsAvailable) return rpcSuccess({ connections });
       const activeIds = new Set(connections.map((connection) => connection.id));
       return rpcSuccess({
         connections,
-        endedConnections: client.listConnections(true).filter(({ id }) => !activeIds.has(id)),
+        endedConnections: listed(true).filter(({ id }) => !activeIds.has(id)),
       });
     },
     "connections.authorizations.list": async () =>
@@ -3034,6 +3070,27 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
         hasMore: false,
       });
     },
+    "requests.read": async ({ requestId }) => {
+      const snapshot = client.getSnapshot();
+      const request =
+        client.referenceRequest(requestId) ??
+        snapshot.waitingRequests.find(({ request }) => request.id === requestId)?.request;
+      if (!request)
+        return mockRefusal(
+          new HostClientRequestError({
+            code: "not_found",
+            message: "Request not found",
+            status: 404,
+          }),
+        );
+      return rpcSuccess({
+        request,
+        revision:
+          request.status === "pending"
+            ? mockRequestRevision(request, String(snapshot.revision))
+            : null,
+      });
+    },
     "thread.requests.list": async (input) => {
       const snapshot = client.getSnapshot();
       if (!heldThread(snapshot, input.threadId))
@@ -3581,11 +3638,16 @@ async function executeMockCommand(
       for (const listener of client.connectionsListeners) listener();
       return rpcSuccess({ type: command.type, connection });
     }
-    case "agent.session.stop":
-      return rpcSuccess({
-        type: command.type,
-        ended: client.stopAgentSession(command.threadId, command.agentSessionId),
-      });
+    case "agent.stop": {
+      const stopped = client.stopAgent(command.connectionId);
+      for (const listener of client.connectionsListeners) listener();
+      return rpcSuccess({ type: command.type, stopped });
+    }
+    case "agent.resume": {
+      const resumed = client.resumeAgent(command.connectionId);
+      for (const listener of client.connectionsListeners) listener();
+      return rpcSuccess({ type: command.type, resumed });
+    }
     case "connection.remove":
       client.removeConnection(command.connectionId);
       for (const listener of client.connectionsListeners) listener();
@@ -3916,8 +3978,10 @@ function mockTaskPageEntry({ thread, failure, lastReply }: TaskEntry) {
     thread: mockThread(thread),
     failure,
     lastReply,
-    originConnectionId: thread.originConnectionId,
-    externalWork: thread.externalWork,
+    originConnectionId:
+      thread.originConnectionId === undefined
+        ? undefined
+        : AgentConnectionIdSchema.parse(thread.originConnectionId),
     runQueued: thread.runQueued,
     retry: thread.retry ?? null,
     work: thread.work,
@@ -3929,15 +3993,12 @@ function mockRecentTask(thread: ThreadSummary) {
     thread.doneAt === null &&
     thread.status !== "running" &&
     thread.status !== "waiting" &&
-    !taskWorkOutstanding(thread.work) &&
-    !isConnectedAgentTask(thread)
+    !taskWorkOutstanding(thread.work)
   );
 }
 
 function mockDoneTasks(entries: readonly TaskEntry[]) {
-  return entries
-    .filter(({ thread }) => thread.doneAt !== null && !isConnectedAgentTask(thread))
-    .sort(newestDone);
+  return entries.filter(({ thread }) => thread.doneAt !== null).sort(newestDone);
 }
 
 function mockThread(thread: ThreadSummary): Thread {
@@ -4938,7 +4999,7 @@ export class MockHostClient implements HostClient {
         ({ sessionId }) => sessionId === source.sessionId,
       );
       if (!session) continue;
-      const place = this.runPlace(session.runId);
+      const place = session.runId ? this.runPlace(session.runId) : null;
       const tab = place && tabs.get(place.data.tabId);
       if (
         tab?.kind === "window" &&
@@ -5490,20 +5551,14 @@ export class MockHostClient implements HostClient {
   }
 
   /**
-   * The preview's Notes session on the Mac mini, held by another task instead, with the apps
-   * given (in the order it took them) and the ones it acted in last.
+   * The preview's Notes session on the Mac mini, held by the owner given (a task, or a connected
+   * agent with no Run), with the apps given (in the order it took them) and the ones it acted in last.
    */
-  mockComputerUseSessionTask(
-    threadId: string,
-    options: {
-      readonly apps?: readonly ComputerAppIdentity[];
-      readonly actingAppKeys?: readonly string[];
-    } = {},
-  ): void {
-    this.#state.mockComputerUseSessionTask(threadId, options);
+  mockComputerUseSession(options: MockComputerUseSessionPatch): void {
+    this.#state.mockComputerUseSession(options);
   }
 
-  /** Connected agents working tasks themselves, in each state, with a tab each uses. */
+  /** Connected agents at work through this Home, each in its own state, with the tabs they hold. */
   mockAgentWork(
     options: {
       readonly long?: boolean;
@@ -5515,30 +5570,37 @@ export class MockHostClient implements HostClient {
     this.#state.mockAgentWork(options);
   }
 
-  /** For tests and journeys: the task's work takes this tab up now. */
-  mockAgentTakesTab(tabId: string, threadId: string): void {
-    this.#state.mockAgentTakesTab(tabId, threadId);
+  /** For tests and journeys: the agent's work takes this tab up now. */
+  mockAgentTakesTab(tabId: string, connectionId: AgentConnectionId): void {
+    this.#state.mockAgentTakesTab(tabId, connectionId);
   }
 
   /**
-   * For tests and journeys: the Home says the task's connected agent works in this tab now, or,
-   * with null, that it names no place (the tab closed); the rest of its live state stays.
+   * For tests and journeys: what the Home says the agent is doing now, as its `host.agent-live`
+   * notice would (its whole state, its activity moved on). Null: its work closed.
    */
-  mockAgentWorksIn(
-    threadId: string,
-    tabId: string | null,
-    computerId?: string,
-    target?: import("@opensteer/core").AgentOperationTarget,
-  ): void {
-    this.#state.mockAgentWorksIn(threadId, tabId, computerId, target);
+  mockAgentLive(connectionId: AgentConnectionId, live: MockAgentLivePatch | null): void {
+    this.#state.mockAgentLive(connectionId, live);
   }
 
-  /** For tests and journeys: what the Home says the task's session is doing now. */
-  mockAgentLiveWork(
-    threadId: string,
-    patch: Parameters<MockHostState["mockAgentLiveWork"]>[1],
-  ): void {
-    this.#state.mockAgentLiveWork(threadId, patch);
+  async agentStop(connectionId: AgentConnectionId): Promise<boolean> {
+    const result = await this.dispatch({
+      type: "agent.stop",
+      connectionId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (result.type !== "agent.stop") throw new Error("Stop command mismatch.");
+    return result.stopped;
+  }
+
+  async agentResume(connectionId: AgentConnectionId): Promise<boolean> {
+    const result = await this.dispatch({
+      type: "agent.resume",
+      connectionId,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (result.type !== "agent.resume") throw new Error("Resume command mismatch.");
+    return result.resumed;
   }
 
   /** Ends one of the preview's direct operations and publishes its task again, as the Home does. */
@@ -5586,23 +5648,14 @@ export class MockHostClient implements HostClient {
     this.#state.settleAgentOperation(id, outcome);
   }
 
-  /** The preview's direct operations, newest first, as the Home's activity reads page them. */
-  agentActivity(filter: {
-    readonly threadId?: string;
-    readonly connectionId?: string;
-    readonly before?: string | undefined;
-  }) {
+  /** An agent's direct operations, newest first, as the Home's activity reads page them. */
+  agentActivity(filter: { readonly connectionId: string; readonly before?: string | undefined }) {
     return this.#state.agentActivity(filter);
   }
 
   /** A task their own agents can run under a connected agent's lineage. */
   mockStartedTask(originConnectionId: string, title = "Summarize my notes"): string {
     return this.#state.mockStartedTask(originConnectionId, title);
-  }
-
-  /** The person's Stop on a connected agent's task, bound to the session they saw. */
-  stopAgentSession(threadId: string, sessionId: string): boolean {
-    return this.#state.stopAgentSession(threadId, sessionId);
   }
 
   /** Seeds a tail-anchored history window on a mock thread so older turns remain unloaded. */
@@ -6625,7 +6678,8 @@ class MockHostState {
     throwModeRefusal(connectionModeRefusal("agent", command.accessMode));
     const now = this.now();
     const connection: import("@opensteer/protocol").AgentConnection = {
-      id: `mcn_${crypto.randomUUID()}`,
+      id: AgentConnectionIdSchema.parse(`mcn_${crypto.randomUUID()}`),
+      stoppedAt: null,
       userId: this.snapshot.user!.id,
       label: outsideName(command.label, 120) || "Access token",
       clientName: outsideName(command.label, 120) || "Access token",
@@ -6829,7 +6883,8 @@ class MockHostState {
       if (command.decision.kind === "approve") {
         throwModeRefusal(connectionModeRefusal("agent", command.decision.accessMode));
         this.connections.push({
-          id: `mcn_${crypto.randomUUID()}`,
+          id: AgentConnectionIdSchema.parse(`mcn_${crypto.randomUUID()}`),
+          stoppedAt: null,
           userId: this.snapshot.user!.id,
           // As the Home does: a name from outside is cleaned where it enters (`outsideName`).
           label: outsideName(command.decision.label, 120) || consent.clientName,
@@ -6856,11 +6911,13 @@ class MockHostState {
       completionPath: `/oauth/mcp/complete?request=${command.requestId}`,
     };
   }
-  #agentOperations: ReturnType<typeof mockAgentWork>["operations"] = [];
+  #agentOperations: MockAgentWork["operations"] = [];
+  /** Asks no task holds: a connected agent's and the Home's own. */
+  #outsideRequests: Request[] = [];
 
   /**
-   * Ends one of the preview's direct operations as the Home does: its row settles and the task it
-   * belongs to is published again (its revision moves; its status and times stay as they are).
+   * Ends one of an agent's direct operations as the Home does: its row settles, and the agent's
+   * live record moves on (it no longer runs, and it worked until now).
    */
   settleAgentOperation(id: string, outcome: "completed" | "failed" | "unknown"): void {
     const at = this.now().toISOString();
@@ -6871,46 +6928,22 @@ class MockHostState {
         ? { ...row, operation: { ...row.operation, state: outcome, outcome, completedAt: at } }
         : row,
     );
-    const taskId = entry.operation.taskId;
-    // As the Home's live record: the operation no longer runs, and the session worked until now.
-    const live = this.snapshot.agentLiveWork?.[taskId];
-    const agentLiveWork =
-      live?.sessionId === entry.operation.sessionId
-        ? {
-            ...this.snapshot.agentLiveWork,
-            [taskId]: {
-              ...live,
-              operations: (live.operations ?? []).filter((operation) => operation.id !== id),
-              lastActivityAt: at,
-              lastTarget: entry.operation.target,
-            },
-          }
-        : this.snapshot.agentLiveWork;
-    this.snapshot = {
-      ...this.snapshot,
-      ...(agentLiveWork ? { agentLiveWork } : {}),
-      threads: this.snapshot.threads.map((thread) =>
-        thread.id === taskId
-          ? { ...thread, revision: String(BigInt(thread.revision ?? "0") + 1n) }
-          : thread,
-      ),
-    };
-    this.emit();
+    const live = this.#agentLiveOf(entry.connectionId);
+    this.#tellAgentLive({
+      ...live,
+      operations: live.operations.filter((operation) => operation.id !== id),
+      lastActivityAt: at,
+      lastTarget: entry.operation.target,
+    });
   }
 
-  /** The preview's direct operations, newest first, as the Home's activity reads page them. */
   /** Newest first, 50 a page; `before` is the `nextBefore` of the page above, as the Home pages. */
-  agentActivity(filter: {
-    readonly threadId?: string;
-    readonly connectionId?: string;
-    readonly before?: string | undefined;
-  }) {
+  agentActivity(filter: { readonly connectionId: string; readonly before?: string | undefined }) {
     const key = (operation: AgentOperationView) => `${operation.createdAt}|${operation.id}`;
     const operations = this.#agentOperations
       .filter(
         ({ operation, connectionId }) =>
-          (filter.threadId === undefined || operation.taskId === filter.threadId) &&
-          (filter.connectionId === undefined || connectionId === filter.connectionId) &&
+          connectionId === filter.connectionId &&
           (filter.before === undefined || key(operation) < filter.before),
       )
       .map(({ operation }) => operation)
@@ -6997,15 +7030,14 @@ class MockHostState {
       return { ...ended, bridge: { ...bridge, endedBy } };
     });
     if (endedOrigin === null) return;
-    // A chat's tasks, and a connected agent's own tasks (those it works itself).
-    const affected = new Set([
-      ...[...this.#threadOriginConnection.entries()]
+    // As the Home: a disconnected agent's work ends, and its asks close.
+    this.#endAgentWork(id, "disconnected");
+    // A chat's tasks, and the tasks an agent started.
+    const affected = new Set(
+      [...this.#threadOriginConnection.entries()]
         .filter(([, connId]) => connId === id)
         .map(([threadId]) => threadId),
-      ...this.snapshot.threads
-        .filter((thread) => thread.externalWork?.connection.id === id)
-        .map((thread) => thread.id),
-    ]);
+    );
     if (affected.size === 0) return;
     this.update({
       ...this.snapshot,
@@ -7302,24 +7334,18 @@ class MockHostState {
     });
   }
 
-  applyThreadStateChanged(
-    event: Extract<AgentEvent, { type: "thread.state-changed" }>,
-    endedWork?: NonNullable<ThreadSummary["externalWork"]>,
-  ): void {
+  applyThreadStateChanged(event: Extract<AgentEvent, { type: "thread.state-changed" }>): void {
     this.onReferenceEvent?.(event);
     const previous = this.snapshot.threads.find(({ id }) => id === event.threadId);
     this.sequence = Math.max(this.sequence, Number(event.sequence));
-    const { [event.threadId]: _released, ...liveWork } = this.snapshot.agentLiveWork ?? {};
     this.update({
       ...this.snapshot,
-      ...(endedWork ? { agentLiveWork: liveWork } : {}),
       threads: this.snapshot.threads.map((thread) =>
         thread.id === event.threadId
           ? this.#threadState.reconcile(
               {
                 ...thread,
                 ...event.data,
-                ...(endedWork ? { agentSessionId: null, externalWork: endedWork } : {}),
                 title: event.data.title ?? thread.title,
                 icon: event.data.icon === undefined ? thread.icon : event.data.icon,
                 doneAt: event.data.doneAt === undefined ? thread.doneAt : event.data.doneAt,
@@ -7466,7 +7492,6 @@ class MockHostState {
         );
       }
       const stopped = this.snapshot.threads.find((item) => item.id === id)!;
-      const work = stopped.externalWork;
       this.publishThreadName(
         {
           ...stopped,
@@ -7476,9 +7501,6 @@ class MockHostState {
           ...(done ? { status: "idle", pendingRequests: 0 } : {}),
         },
         {},
-        done && work?.status === "active"
-          ? { ...work, status: "ended", endReason: "done" }
-          : undefined,
       );
     }
     return this.snapshot.threads.find((item) => item.id === threadId)!;
@@ -8121,16 +8143,22 @@ class MockHostState {
         reason: payload.reason,
         deviceId: payload.deviceId,
         server: null,
-        threadId: ThreadIdSchema.parse(request.originatingThreadId),
+        threadId: request.originatingThreadId,
         threadTitle: null,
       });
     }
     if (pendingRequests.length) {
       const additions = new Map<string, Request[]>();
       for (const request of pendingRequests) {
-        const pending = additions.get(request.originatingThreadId) ?? [];
+        const threadId = request.originatingThreadId;
+        // An agent's or the Home's own ask is held by no task.
+        if (threadId === null) {
+          this.#outsideRequests.push(request);
+          continue;
+        }
+        const pending = additions.get(threadId) ?? [];
         pending.push(request);
-        additions.set(request.originatingThreadId, pending);
+        additions.set(threadId, pending);
       }
       this.snapshot = {
         ...this.snapshot,
@@ -8280,9 +8308,7 @@ class MockHostState {
             ...this.snapshot.threads,
             {
               ...template,
-              agentSessionId: null,
               endedOrigin,
-              externalWork: null,
               createdAt: updatedAt,
               icon: null,
               id: task.id,
@@ -8580,36 +8606,91 @@ class MockHostState {
     this.replaceEntryById(threadId, messageId, { ...entry, body });
   }
 
-  stopAgentSession(threadId: string, sessionId: string): boolean {
-    const slot = this.snapshot.threads.find(({ id }) => id === threadId)?.externalWork;
-    if (!slot || slot.sessionId !== sessionId || slot.status === "ended") return false;
-    this.update({
-      ...this.snapshot,
-      threads: this.snapshot.threads.map((thread) =>
-        thread.id === threadId
-          ? {
-              ...thread,
-              status: "idle",
-              agentSessionId: null,
-              pendingRequests: 0,
-              externalWork: { ...slot, status: "ended", endReason: "stopped" },
-            }
-          : thread,
-      ),
-      requests: {
-        ...this.snapshot.requests,
-        [threadId]: (this.snapshot.requests[threadId] ?? []).map((request) =>
-          request.status === "pending"
-            ? ({
-                ...request,
-                status: "withdrawn",
-                resolvedAt: this.now().toISOString(),
-              } as unknown as typeof request)
-            : request,
-        ),
-      },
-    });
+  /**
+   * Stop, as the Home does: every call the agent makes is refused until Resume, its work ends and
+   * its asks close. False when it was already stopped.
+   */
+  stopAgent(connectionId: string): boolean {
+    const connection = this.connections.find(({ id }) => id === connectionId);
+    if (!connection || connection.userId !== this.snapshot.user?.id)
+      throw mockConflict("No such agent.");
+    if (connection.stoppedAt) return false;
+    const stoppedAt = this.now().toISOString();
+    this.connections = this.connections.map((row) =>
+      row.id === connectionId ? { ...row, stoppedAt } : row,
+    );
+    this.#endAgentWork(connectionId, "stopped");
     return true;
+  }
+
+  /** Resume: the agent may work again from its next call. False when it was not stopped. */
+  resumeAgent(connectionId: string): boolean {
+    const connection = this.connections.find(({ id }) => id === connectionId);
+    if (!connection || connection.userId !== this.snapshot.user?.id)
+      throw mockConflict("No such agent.");
+    if (!connection.stoppedAt) return false;
+    this.connections = this.connections.map((row) =>
+      row.id === connectionId ? { ...row, stoppedAt: null } : row,
+    );
+    this.update({ ...this.snapshot });
+    return true;
+  }
+
+  /**
+   * The agent's work ends, as the Home ends it: nothing of it runs (what was running may have
+   * happened; what waited on the person was never sent), it holds no tab, and its asks close.
+   */
+  #endAgentWork(connectionId: string, ending: "stopped" | "disconnected"): void {
+    const at = this.now().toISOString();
+    this.#outsideRequests = this.#outsideRequests.filter(
+      (request) => request.originatingConnectionId !== connectionId,
+    );
+    this.#agentOperations = this.#agentOperations.map(
+      (row): MockAgentWork["operations"][number] => {
+        if (row.connectionId !== connectionId) return row;
+        const { operation } = row;
+        if (operation.state === "pending")
+          return {
+            ...row,
+            operation: {
+              ...operation,
+              state: "refused",
+              outcome: "refused",
+              decision: {
+                by: "refused",
+                reason: "stopped",
+                message: "The person stopped this work.",
+              },
+              ending,
+              completedAt: at,
+            },
+          };
+        if (operation.state === "handed-off")
+          return {
+            ...row,
+            operation: {
+              ...operation,
+              state: "unknown",
+              outcome: "unknown",
+              ending,
+              completedAt: at,
+            },
+          };
+        return row;
+      },
+    );
+    this.#setAgentTabs(connectionId, () => false);
+    const held = this.snapshot.agentLive?.[connectionId];
+    if (held)
+      this.#tellAgentLive({
+        ...held,
+        acting: false,
+        operations: [],
+        connections: 0,
+        place: null,
+        lastActivityAt: at,
+      });
+    else this.update({ ...this.snapshot });
   }
 
   mockAgentWork(
@@ -8620,91 +8701,48 @@ class MockHostState {
       readonly livePanel?: MockAgentWorkLiveScene;
     } = {},
   ): void {
-    const template = this.snapshot.threads.find(({ purpose }) => purpose === "task");
     const user = this.snapshot.user;
-    if (!template || !user) throw new Error("No task to copy.");
+    if (!user) throw new Error("No person to work for.");
     const seed = mockAgentWork({
       now: this.now(),
       userId: user.id,
-      template,
       connections: this.connections,
       ...(options.long ? { long: true } : {}),
       ...(options.livePanel ? { livePanel: options.livePanel } : {}),
       ...(options.question ? { question: true } : {}),
       ...(options.questionChoices ? { questionChoices: options.questionChoices } : {}),
     });
-    this.#agentOperations = seed.operations;
-    if (!options.livePanel)
-      this.connections = this.connections.map((connection) =>
-        connection.label === "ChatGPT"
-          ? {
-              ...connection,
-              verificationWithdrawnAt: new Date(
-                this.now().getTime() - 3 * 86_400_000,
-              ).toISOString(),
-            }
-          : connection,
-      );
-    const at = this.now().toISOString();
-    // When the task's work took each tab up (two-tabs: the earlier tab a minute before).
-    const taken: Readonly<Record<string, string>> =
-      options.livePanel === "two-tabs"
-        ? { "mock-tab-2-0": new Date(this.now().getTime() - 60_000).toISOString() }
-        : {};
-    // The working agent uses a tab of its own; the waiting one, a tab the person shares.
-    const placed: Readonly<Record<string, string>> =
-      options.livePanel === "two-tabs"
-        ? {
-            "mock-tab-1-0": mockAgentWorkThreads.shopping,
-            "mock-tab-2-0": mockAgentWorkThreads.shopping,
-          }
-        : options.livePanel === "late-tab" || options.livePanel === "cold-tab"
-          ? {}
-          : options.livePanel === "one" ||
-              options.livePanel === "cloud-tab" ||
-              options.livePanel === "long-one" ||
-              options.livePanel === "long-place" ||
-              options.livePanel === "one-history"
-            ? { "mock-tab-1-0": mockAgentWorkThreads.shopping }
-            : options.livePanel === "history"
-              ? {}
-              : {
-                  "mock-tab-1-0": mockAgentWorkThreads.working,
-                  "mock-tab-0-0": mockAgentWorkThreads.waiting,
-                  ...(options.livePanel ? { "mock-tab-1-1": mockAgentWorkThreads.shopping } : {}),
-                };
-    const browserSessions = this.snapshot.browserSessions.map((session) => {
-      if (!session.catalog?.tabs.some(({ id }) => id in placed)) return session;
-      const tabs = session.catalog.tabs.map((tab) =>
-        tab.id in placed
-          ? {
-              ...tab,
-              occupants: [
-                {
-                  threadId: ThreadIdSchema.parse(placed[tab.id]!),
-                  holding: true,
-                  acting: seed.threads.some(
-                    ({ id, status }) => id === placed[tab.id] && status === "running",
-                  ),
-                  lastActiveAt: taken[tab.id] ?? at,
-                },
-              ],
-            }
-          : tab,
-      );
+    this.#agentOperations = [...seed.operations];
+    this.#outsideRequests = [
+      ...this.#outsideRequests.filter(
+        (request) => !seed.requests.some(({ id }) => id === request.id),
+      ),
+      ...seed.requests,
+    ];
+    this.connections = this.connections.map((connection) => {
+      const label = seed.labels[connection.id];
+      const stoppedAt = seed.stopped[connection.id] ?? null;
+      // The quiet agent's verification was withdrawn three days ago (the default scene).
+      const withdrawn =
+        !options.livePanel && connection.id === mockAgentWorkAgents.quiet
+          ? new Date(this.now().getTime() - 3 * 86_400_000).toISOString()
+          : connection.verificationWithdrawnAt;
       return {
-        ...session,
-        catalog: { ...session.catalog, tabs },
-        threadIds: [...new Set(tabs.flatMap(({ occupants }) => occupants.map((o) => o.threadId)))],
+        ...connection,
+        ...(label ? { label } : {}),
+        stoppedAt,
+        ...(withdrawn ? { verificationWithdrawnAt: withdrawn } : {}),
       };
     });
+    const agentLive = { ...this.snapshot.agentLive, ...seed.live };
+    const browserSessions = this.#withAgentTabs(
+      this.snapshot.browserSessions,
+      seed.tabs,
+      agentLive,
+    );
     // The row naming the agent's tab reaches this client a moment after load.
-    if (options.livePanel === "late-tab")
-      setTimeout(
-        () => this.mockAgentTakesTab("mock-tab-1-0", mockAgentWorkThreads.shopping),
-        3_000,
-      );
-    const seededIds = new Set(seed.threads.map(({ id }) => id));
+    const late = seed.lateTab;
+    if (late) setTimeout(() => this.mockAgentTakesTab(late.tabId, late.connectionId), 3_000);
     // The agent's tab is in the pooled browser of the computer the Home runs on, running.
     const cloudTab = browserSessions.find((session) =>
       session.catalog?.tabs.some(({ id }) => id === "mock-tab-1-0"),
@@ -8713,146 +8751,121 @@ class MockHostState {
       options.livePanel === "cloud-tab" && cloudTab?.placement.kind === "runner"
         ? [mockBrowserPoolReport("awake", cloudTab.placement.runnerId, "mock-tab-1-0")]
         : undefined;
-    // What the Home says each working session is doing now: its operations still running, at
-    // work since its latest one, and where that went. A session waiting on the person runs nothing.
-    const agentLiveWork = { ...this.snapshot.agentLiveWork };
-    for (const thread of seed.threads) {
-      const work = thread.externalWork;
-      delete agentLiveWork[thread.id];
-      if (work?.status !== "active" || thread.status !== "running") continue;
-      const time = (operation: AgentOperationView) =>
-        operation.completedAt ?? operation.handedOffAt ?? operation.createdAt;
-      // `sort` on a fresh array: the phone's engine (Hermes) has no `toSorted`.
-      const operations = seed.operations
-        .map(({ operation }) => operation)
-        .filter(({ taskId, sessionId }) => taskId === thread.id && sessionId === work.sessionId)
-        .sort((left, right) => time(left).localeCompare(time(right)));
-      const latest = operations.at(-1);
-      agentLiveWork[thread.id] = AgentLiveWorkSchema.parse({
-        threadId: thread.id,
-        sessionId: work.sessionId,
-        tabId: null,
-        acting: true,
-        operations: operations
-          .filter(({ outcome, state }) => outcome === null && state === "handed-off")
-          .map(({ id, tool, target, handedOffAt, createdAt }) => ({
-            id,
-            tool,
-            target,
-            since: handedOffAt ?? createdAt,
-          })),
-        connections: 0,
-        lastActivityAt: latest ? time(latest) : at,
-        ...(latest ? { lastTarget: latest.target } : {}),
-      });
-    }
     this.update({
       ...this.snapshot,
-      threads: [...this.snapshot.threads.filter(({ id }) => !seededIds.has(id)), ...seed.threads],
-      requests: { ...this.snapshot.requests, ...seed.requests } as typeof this.snapshot.requests,
       browserSessions,
-      agentLiveWork,
+      agentLive,
       ...(pooled ? { browserPools: pooled } : {}),
+    });
+    for (const listener of this.connectionsListeners) listener();
+  }
+
+  /** Each tab the agents hold, as the Home publishes it: held, acting while its agent acts. */
+  #withAgentTabs(
+    sessions: readonly BrowserSessionSummary[],
+    tabs: Readonly<Record<string, MockAgentTab>>,
+    agentLive: HostSnapshot["agentLive"],
+  ): BrowserSessionSummary[] {
+    return sessions.map((session) => {
+      if (!session.catalog?.tabs.some(({ id }) => id in tabs)) return session;
+      const catalogTabs = session.catalog.tabs.map((tab) => {
+        const held = tabs[tab.id];
+        if (!held) return tab;
+        const owner = { kind: "agent" as const, connectionId: held.connectionId };
+        return {
+          ...tab,
+          occupants: [
+            ...tab.occupants.filter((occupant) => !sameOwner(occupant.owner, owner)),
+            {
+              owner,
+              holding: true,
+              acting: agentActing(agentLive?.[held.connectionId] ?? null),
+              lastActiveAt: held.since,
+            },
+          ],
+        };
+      });
+      return { ...session, catalog: { ...session.catalog, tabs: catalogTabs } };
     });
   }
 
-  /** The task's work takes this tab up now, as the Home publishes it: held, acting, since now. */
-  mockAgentTakesTab(tabId: string, threadId: string): void {
-    const at = this.now().toISOString();
+  /** Keeps only the tabs `keep` says the agent still holds. */
+  #setAgentTabs(connectionId: string, keep: (tabId: string) => boolean): void {
+    let changed = false;
     const browserSessions = this.snapshot.browserSessions.map((session) => {
-      if (!session.catalog?.tabs.some(({ id }) => id === tabId)) return session;
-      const tabs = session.catalog.tabs.map((tab) =>
-        tab.id === tabId
-          ? {
-              ...tab,
-              occupants: [
-                ...tab.occupants.filter((occupant) => occupant.threadId !== threadId),
-                {
-                  threadId: ThreadIdSchema.parse(threadId),
-                  holding: true,
-                  acting: true,
-                  lastActiveAt: at,
-                },
-              ],
-            }
-          : tab,
-      );
-      return {
-        ...session,
-        catalog: { ...session.catalog, tabs },
-        threadIds: [...new Set(tabs.flatMap(({ occupants }) => occupants.map((o) => o.threadId)))],
-      };
+      if (!session.catalog) return session;
+      const tabs = session.catalog.tabs.map((tab) => {
+        const occupants = tab.occupants.filter(
+          ({ owner }) =>
+            owner.kind !== "agent" || owner.connectionId !== connectionId || keep(tab.id),
+        );
+        if (occupants.length === tab.occupants.length) return tab;
+        changed = true;
+        return { ...tab, occupants };
+      });
+      return { ...session, catalog: { ...session.catalog, tabs } };
     });
+    if (changed) this.snapshot = { ...this.snapshot, browserSessions };
+  }
+
+  /** The agent's work takes this tab up now, as the Home publishes it: held since now. */
+  mockAgentTakesTab(tabId: string, connectionId: AgentConnectionId): void {
+    const browserSessions = this.#withAgentTabs(
+      this.snapshot.browserSessions,
+      { [tabId]: { connectionId, since: this.now().toISOString() } },
+      this.snapshot.agentLive,
+    );
     this.update({ ...this.snapshot, browserSessions });
   }
 
-  mockAgentWorksIn(
-    threadId: string,
-    tabId: string | null,
-    computerId?: string,
-    target?: import("@opensteer/core").AgentOperationTarget,
-  ): void {
-    const {
-      tabId: _tab,
-      computerId: _computer,
-      target: _target,
-      ...held
-    } = this.#liveWorkOf(threadId);
-    // The schema the notice is parsed by below brands each ID, as the Home's notice is parsed.
-    // A device place comes only from an operation on that target, so it is also the latest one.
-    this.#tellLiveWork({
-      ...held,
-      tabId: tabId as import("@opensteer/core").AgentLiveWork["tabId"],
-      ...(computerId
-        ? {
-            computerId: computerId as NonNullable<
-              import("@opensteer/core").AgentLiveWork["computerId"]
-            >,
-            ...(target ? { target, lastTarget: target } : {}),
-          }
-        : {}),
+  mockAgentLive(connectionId: AgentConnectionId, live: MockAgentLivePatch | null): void {
+    const held = this.#agentLiveOf(connectionId);
+    this.#tellAgentLive(
+      live === null
+        ? { ...held, acting: false, operations: [], connections: 0, place: null }
+        : { ...held, ...live },
+    );
+  }
+
+  /** The agent's record as the Home last told it, or one with no open work. */
+  #agentLiveOf(connectionId: string): AgentLive {
+    return (
+      this.snapshot.agentLive?.[connectionId] ??
+      AgentLiveSchema.parse({
+        connectionId,
+        activity: 0,
+        epoch: mockAgentLiveEpoch,
+        acting: false,
+        operations: [],
+        connections: 0,
+        place: null,
+      })
+    );
+  }
+
+  /** A whole live record, its activity moved on, as the Home's notice says it. */
+  #tellAgentLive(notice: AgentLive): void {
+    const held = this.snapshot.agentLive?.[notice.connectionId];
+    const live = AgentLiveSchema.parse({
+      ...notice,
+      activity: Math.max(notice.activity, (held?.activity ?? 0) + 1),
     });
-  }
-
-  /** What the Home says the task's session is doing now, as its notice would (whole state). */
-  mockAgentLiveWork(
-    threadId: string,
-    patch: Partial<
-      Pick<
-        import("@opensteer/core").AgentLiveWork,
-        "acting" | "operations" | "connections" | "lastActivityAt" | "lastTarget"
-      >
-    >,
-  ): void {
-    this.#tellLiveWork({ ...this.#liveWorkOf(threadId), ...patch });
-  }
-
-  /** The task's session record as the Home last told it, or a session at work since now. */
-  #liveWorkOf(threadId: string): import("@opensteer/core").AgentLiveWork {
-    const thread = this.snapshot.threads.find(({ id }) => id === threadId);
-    const sessionId = thread?.externalWork?.sessionId;
-    if (!sessionId) throw new Error("No connected agent works this mock task.");
-    const held = this.snapshot.agentLiveWork?.[threadId];
-    return held?.sessionId === sessionId
-      ? held
-      : AgentLiveWorkSchema.parse({
-          threadId,
-          sessionId,
-          tabId: null,
-          acting: true,
-          operations: [],
-          connections: 0,
-          lastActivityAt: this.now().toISOString(),
-        });
-  }
-
-  #tellLiveWork(notice: import("@opensteer/core").AgentLiveWork): void {
+    const browserSessions = this.snapshot.browserSessions.map((session) => {
+      if (!session.catalog) return session;
+      const tabs = session.catalog.tabs.map((tab) => ({
+        ...tab,
+        occupants: tab.occupants.map((occupant) =>
+          occupant.owner.kind === "agent" && occupant.owner.connectionId === live.connectionId
+            ? { ...occupant, acting: agentActing(live) }
+            : occupant,
+        ),
+      }));
+      return { ...session, catalog: { ...session.catalog, tabs } };
+    });
     this.update({
       ...this.snapshot,
-      agentLiveWork: {
-        ...this.snapshot.agentLiveWork,
-        [notice.threadId]: AgentLiveWorkSchema.parse(notice),
-      },
+      browserSessions,
+      agentLive: { ...this.snapshot.agentLive, [live.connectionId]: live },
     });
   }
 
@@ -8882,17 +8895,23 @@ class MockHostState {
       runQueued: false,
       unread: false,
     };
+    this.#threadOriginConnection.set(id, originConnectionId);
     this.update({ ...this.snapshot, threads: [...this.snapshot.threads, task] });
     return id;
   }
 
-  mockComputerUseSessionTask(
-    threadId: string,
-    options: {
-      readonly apps?: readonly ComputerAppIdentity[];
-      readonly actingAppKeys?: readonly string[];
-    },
-  ): void {
+  mockComputerUseSession(options: MockComputerUseSessionPatch): void {
+    const owner = options.owner;
+    const holder = owner
+      ? owner.kind === "agent"
+        ? { owner, runId: null, threadTitle: null }
+        : {
+            owner,
+            runId: RunIdSchema.parse(`run_${owner.threadId.slice("thr_".length)}`),
+            threadTitle:
+              this.snapshot.threads.find(({ id }) => id === owner.threadId)?.title ?? null,
+          }
+      : {};
     this.update({
       ...this.snapshot,
       machines: this.snapshot.machines.map((machine) =>
@@ -8905,7 +8924,7 @@ class MockHostState {
                   session.sessionId === mockComputerUseSession.sessionId
                     ? {
                         ...session,
-                        threadId: ThreadIdSchema.parse(threadId),
+                        ...holder,
                         apps: [...(options.apps ?? session.apps)],
                         actingAppKeys: [...(options.actingAppKeys ?? session.actingAppKeys)],
                       }
@@ -12215,6 +12234,10 @@ class MockHostState {
   ): HostSnapshot {
     const threadId = resolved.originatingThreadId;
     const request = resolved;
+    if (threadId === null) {
+      this.#outsideRequests = this.#outsideRequests.filter(({ id }) => id !== request.id);
+      return snapshot;
+    }
     return {
       ...snapshot,
       requests: {
@@ -12244,6 +12267,10 @@ class MockHostState {
       this.computerAppSetupRequests.delete(request.payload.setupRequestId);
     }
     const resolved = this.#resolvedRequest(request, { kind: "external", value: { decision } });
+    if (threadId === null) {
+      this.update(this.settledRequestSnapshot(resolved));
+      return;
+    }
     this.update({
       ...this.snapshot,
       requests: {
@@ -12782,7 +12809,8 @@ class MockHostState {
       ? outsideName(input.conversation.name, 160) || null
       : null;
     const chat: import("@opensteer/protocol").AgentConnection = {
-      id: `mcn_${crypto.randomUUID()}`,
+      id: AgentConnectionIdSchema.parse(`mcn_${crypto.randomUUID()}`),
+      stoppedAt: null,
       userId: this.snapshot.user!.id,
       label:
         outsideName(conversationName ? `${provider} · ${conversationName}` : provider, 120) ||
@@ -13424,7 +13452,6 @@ class MockHostState {
   private publishThreadName(
     thread: ThreadSummary,
     name: { readonly title?: string; readonly icon?: IconName },
-    endedWork?: NonNullable<ThreadSummary["externalWork"]>,
   ): void {
     this.sequence = Math.max(this.sequence, this.snapshot.revision) + 1;
     const event = AgentEventSchema.parse({
@@ -13447,7 +13474,7 @@ class MockHostState {
         pendingRequests: thread.pendingRequests,
       },
     });
-    if (event.type === "thread.state-changed") this.applyThreadStateChanged(event, endedWork);
+    if (event.type === "thread.state-changed") this.applyThreadStateChanged(event);
   }
 
   private generateThreadName(thread: ThreadSummary, body: string): void {
@@ -14011,8 +14038,7 @@ class MockHostState {
   }
 
   /** A task's decision answered: its Run carries on from where it asked, as a live Request's does. */
-  private resolveTaskRequest(request: Request, response: RequestResponse): void {
-    const workerId = request.originatingThreadId;
+  private resolveTaskRequest(request: Request, workerId: string, response: RequestResponse): void {
     const assignment = this.openAssignmentOf(workerId);
     const script = assignment ? this.taskScripts.get(assignment.id) : undefined;
     const run = this.activeRuns.get(workerId);
@@ -14539,6 +14565,49 @@ class MockHostState {
    * choice of an option that rejects or cancels, declines it; any other answer
    * fulfils it. Its receipt is then derived as the Host's event would be.
    */
+  /**
+   * An ask no task holds, answered: it closes. A connected agent's operation goes on as the
+   * person chose (allowed, it runs; else it is refused), and the agent's activity moves on.
+   */
+  #resolveOutsideRequest(request: Request, response: RequestResponse): void {
+    this.#outsideRequests = this.#outsideRequests.filter(({ id }) => id !== request.id);
+    // Read back by id as it ended, as the Home's `requests.read` gives it.
+    this.referenceRequests.set(request.id, this.#resolvedRequest(request, response));
+    const connectionId = request.originatingConnectionId;
+    if (!connectionId) {
+      this.update({ ...this.snapshot });
+      return;
+    }
+    const field = request.agentOperation?.decisionFieldId;
+    const allowed =
+      field !== undefined && response.kind === "form" && response.answers[field]?.[0] === "allow";
+    const at = this.now().toISOString();
+    this.#agentOperations = this.#agentOperations.map((row): MockAgentWork["operations"][number] =>
+      row.operation.requestId !== request.id || row.operation.state !== "pending"
+        ? row
+        : {
+            ...row,
+            operation: allowed
+              ? {
+                  ...row.operation,
+                  state: "completed",
+                  outcome: "completed",
+                  decision: { by: "person", requestId: request.id },
+                  handedOffAt: at,
+                  completedAt: at,
+                }
+              : {
+                  ...row.operation,
+                  state: "refused",
+                  outcome: "refused",
+                  decision: { by: "refused", reason: "person", message: "You didn’t allow it." },
+                  completedAt: at,
+                },
+          },
+    );
+    this.#tellAgentLive({ ...this.#agentLiveOf(connectionId), lastActivityAt: at });
+  }
+
   #resolvedRequest(request: Request, response: RequestResponse) {
     const option =
       response.kind === "choice" && request.presentation.kind === "choice"
@@ -14557,13 +14626,15 @@ class MockHostState {
   }
 
   async resolveRequest(input: ResolveRequestInput, deviceAccessUpdated = false): Promise<void> {
-    const request = Object.values(this.snapshot.requests)
-      .flat()
-      .find((candidate) => candidate.id === input.requestId);
+    const request = [
+      ...Object.values(this.snapshot.requests).flat(),
+      ...this.#outsideRequests,
+    ].find((candidate) => candidate.id === input.requestId);
     if (!request) throw new Error("The mock Host does not have that pending Request.");
     if (request.status !== "pending") throw new Error("The mock Request is no longer pending.");
-    if (request.kind === "harness.approval" && this.openAssignmentOf(request.originatingThreadId)) {
-      this.resolveTaskRequest(request, input.response);
+    const threadId = request.originatingThreadId;
+    if (request.kind === "harness.approval" && threadId && this.openAssignmentOf(threadId)) {
+      this.resolveTaskRequest(request, threadId, input.response);
       return;
     }
     if (request.kind === "browser.sign-in") {
@@ -14578,6 +14649,11 @@ class MockHostState {
         input.response.answers,
       );
       if (problem !== null) throw mockConflict(problem);
+    }
+    // An agent's or the Home's own ask is held by no task.
+    if (threadId === null) {
+      this.#resolveOutsideRequest(request, input.response);
+      return;
     }
     if (request.payload.kind === "device.access") {
       this.ownedComputer(request.payload.machineId);
@@ -14698,7 +14774,7 @@ class MockHostState {
             value["createProfile"] ?? { name: value["name"] },
           );
           const environmentId = this.snapshot.threads.find(
-            ({ id }) => id === request.originatingThreadId,
+            ({ id }) => id === threadId,
           )?.environmentId;
           const preferred = this.snapshot.environments.find(
             ({ id }) => id === environmentId,
@@ -14713,9 +14789,9 @@ class MockHostState {
     const resolved = this.#resolvedRequest(request, input.response);
     const timestamp = resolved.resolvedAt;
     const runId = request.originatingRunId;
-    const joined = this.answerHeldMessages(request.originatingThreadId, runId, timestamp);
+    const joined = this.answerHeldMessages(threadId, runId, timestamp);
     const transcript = [
-      ...(this.snapshot.transcripts[request.originatingThreadId] ?? []),
+      ...(this.snapshot.transcripts[threadId] ?? []),
       this.referenceRequestReceipt(resolved),
       ...joined,
     ];
@@ -14727,24 +14803,24 @@ class MockHostState {
     const runQueue = this.snapshot.runQueue.filter(
       (entry) => entry.id !== request.originatingRunId,
     );
-    this.activeRuns.delete(request.originatingThreadId);
+    this.activeRuns.delete(threadId);
     this.update(
       this.withInputQueue(
         {
           ...this.snapshot,
           requests: {
             ...this.snapshot.requests,
-            [request.originatingThreadId]: (
-              this.snapshot.requests[request.originatingThreadId] ?? []
-            ).filter((candidate) => candidate.id !== request.id),
+            [threadId]: (this.snapshot.requests[threadId] ?? []).filter(
+              (candidate) => candidate.id !== request.id,
+            ),
           },
           runQueue,
           threads: this.snapshot.threads.map((thread) =>
-            thread.id === request.originatingThreadId
+            thread.id === threadId
               ? {
                   ...thread,
                   pendingRequests: Math.max(0, thread.pendingRequests - 1),
-                  status: runQueue.some((entry) => entry.threadId === request.originatingThreadId)
+                  status: runQueue.some((entry) => entry.threadId === threadId)
                     ? "running"
                     : "idle",
                   updatedAt: timestamp,
@@ -14753,15 +14829,15 @@ class MockHostState {
           ),
           transcripts: {
             ...this.snapshot.transcripts,
-            [request.originatingThreadId]: entries,
+            [threadId]: entries,
           },
         },
-        request.originatingThreadId,
+        threadId,
       ),
     );
     // Answering the Request ends its Run in the preview, and a Run ending is
     // what admits the next queued message.
-    this.admitNextInput(request.originatingThreadId);
+    this.admitNextInput(threadId);
   }
 
   /**
@@ -14825,13 +14901,18 @@ class MockHostState {
     payload: Extract<Request["payload"], { readonly kind: "integration.access" }>,
   ): void {
     const updated = RequestSchema.parse({ ...request, payload });
+    const keep = (candidate: Request) => (candidate.id === request.id ? updated : candidate);
+    const threadId = request.originatingThreadId;
+    if (threadId === null) {
+      this.#outsideRequests = this.#outsideRequests.map(keep);
+      this.update({ ...this.snapshot });
+      return;
+    }
     this.update({
       ...this.snapshot,
       requests: {
         ...this.snapshot.requests,
-        [request.originatingThreadId]: (
-          this.snapshot.requests[request.originatingThreadId] ?? []
-        ).map((candidate) => (candidate.id === request.id ? updated : candidate)),
+        [threadId]: (this.snapshot.requests[threadId] ?? []).map(keep),
       },
     });
   }
@@ -15406,8 +15487,7 @@ class MockHostState {
         .filter(({ status }) => status === "open")
         .map((assignment) => [assignment.workerThreadId, assignment]),
     );
-    return Object.values(this.snapshot.requests)
-      .flat()
+    return [...Object.values(this.snapshot.requests).flat(), ...this.#outsideRequests]
       .filter(
         (request) =>
           request.status === "pending" &&
@@ -15417,7 +15497,8 @@ class MockHostState {
       )
       .map((request) => {
         const held: WaitingRequest["assignments"] = [];
-        let assignment = byWorker.get(request.originatingThreadId);
+        const threadId = request.originatingThreadId;
+        let assignment = threadId === null ? undefined : byWorker.get(threadId);
         while (assignment) {
           const worker = this.snapshot.threads.find(({ id }) => id === assignment?.workerThreadId);
           held.push({
@@ -15433,7 +15514,7 @@ class MockHostState {
             : undefined;
         }
         // As the Host does: the asking subagent, and the one it runs inside.
-        const nodes = (this.snapshot.transcripts[request.originatingThreadId] ?? []).filter(
+        const nodes = (threadId === null ? [] : (this.snapshot.transcripts[threadId] ?? [])).filter(
           (entry): entry is import("../host/client.js").NodeEntry => entry.kind === "node",
         );
         const asker = nodes.find(({ nodeId }) => nodeId === request.originatingNodeId);
@@ -16061,6 +16142,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
     threadAutomations: {},
     inputQueues: {},
     waitingRequests: [],
+    waitingRequestsCurrent: true,
     // The mock holds every resource from the start.
     loadedResources: [...personalResourceKinds],
     requests: {

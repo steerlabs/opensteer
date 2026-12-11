@@ -149,6 +149,42 @@
   font-size: var(--text-md);
 }
 
+/* A long idle conversation: one quiet row tucked under the composer's top
+   edge, saying Send summarizes first, with the one way to keep everything. */
+.compaction-strip {
+  --tuck: var(--space-16);
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin: 0 var(--space-16) calc(var(--tuck) * -1);
+  padding: var(--space-4) var(--space-4) calc(var(--tuck) + var(--space-4)) var(--space-12);
+  border: 1px solid var(--rim-plate);
+  border-bottom: 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  background: var(--fill-plate);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  animation: rise-in var(--duration-med) var(--ease-out);
+}
+
+.compaction-strip > .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.compaction-strip__text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+
+.compaction-strip > .btn {
+  flex: none;
+  font-size: var(--text-sm);
+}
+
 .input-surface--action {
   /* What the agent is asking is read, so the card is opaque; it floats at
      the foot of the transcript with the ember catching its top edge. */

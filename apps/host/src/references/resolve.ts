@@ -41,6 +41,26 @@ export function createReferenceHandlers(
   };
 }
 
+/** One of the person's asks by id, whatever its status and whether or not a task holds it. */
+export function createRequestReadHandler(store: Pick<OpensteerStore, "requests">) {
+  return async (
+    input: z.output<(typeof hostApi)["requests.read"]["payload"]>,
+    context: HostApiServerContext,
+  ) => {
+    const reference = await store.requests.referenceForOwner({
+      ownerId: requireSession(context).user.id,
+      requestId: input.requestId,
+    });
+    if (!reference) throw new OpensteerError({ code: "not_found", message: "Request not found" });
+    return rpcSuccess(
+      hostApi["requests.read"].success.parse({
+        request: reference.request,
+        revision: reference.request.status === "pending" ? reference.revision : null,
+      }),
+    );
+  };
+}
+
 export function createThreadRequestHandler(
   store: Pick<OpensteerStore, "database" | "getThreadForOwner" | "requests">,
 ) {

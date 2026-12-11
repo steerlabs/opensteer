@@ -5,9 +5,11 @@ import {
   type RunnerId,
   type ThreadId,
   type UserId,
+  workOwnerKey,
 } from "@opensteer/core";
 import {
   TabStore,
+  agentWorkBinding,
   advanceBrowserPoolSlot,
   closeBrowserPoolSessions,
   installBrowserPoolSlot,
@@ -26,8 +28,12 @@ import { sql } from "kysely";
 import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { AdministrationService } from "../administration/administration-service.js";
-import { AgentLiveWork, type AgentPlace } from "../agent-sessions/agent-live-work.js";
-import { knowSession, placeChanges } from "../agent-sessions/agent-live-work.test-support.js";
+import { AgentLiveWork } from "../agent-work/agent-live-work.js";
+import {
+  knowWork,
+  placeChanges,
+  type AgentPlaceChange,
+} from "../agent-work/agent-live-work.test-support.js";
 import {
   authorizeTabActor,
   authorizeTabTarget,
@@ -620,7 +626,7 @@ describeStore("Host browser homes", (it) => {
         await fixture.store.recordBrowserSessionUse({
           ownerId: run.userId,
           sessionId,
-          threadId,
+          owner: { kind: "task", threadId },
           page: { site: "https://example.com", title: "Example" },
         });
       expect(await usage(archivedOnly)).toEqual([archivedClosed]);
@@ -679,18 +685,18 @@ describeStore("Host browser homes", (it) => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
         throw error;
       },
     });
-    const workingNotices: AgentPlace[] = [];
-    const workingIn = new AgentLiveWork(
+    const workingNotices: AgentPlaceChange[] = [];
+    const liveWork = new AgentLiveWork(
       placeChanges((_owner, notice) => workingNotices.push(notice)),
     );
-    const placesAtSessionPublish: (readonly AgentPlace[])[] = [];
+    const placesAtSessionPublish: ReturnType<AgentLiveWork["places"]>[] = [];
     const errors: unknown[] = [];
     const browser = new BrowserService({
       deploymentId: createId("deployment"),
@@ -704,9 +710,9 @@ describeStore("Host browser homes", (it) => {
         repository: fixture.store,
       }),
       profileRequestRunner: async () => run.runnerId,
-      onSessionsChanged: () => placesAtSessionPublish.push(workingIn.places(run.userId)),
+      onSessionsChanged: () => placesAtSessionPublish.push(liveWork.places(run.userId)),
       onHoldsDropped: (ownerId, tabIds) => {
-        for (const tabId of tabIds) workingIn.forgetTab(ownerId, tabId);
+        for (const tabId of tabIds) liveWork.forgetTab(ownerId, tabId);
       },
       onTabsChanged: (ownerId, tabIds) => {
         tabs.changed(ownerId, tabIds);
@@ -811,11 +817,11 @@ describeStore("Host browser homes", (it) => {
       expect(mixedGroupId?.kind).toBe("group");
 
       // Connected agent holds a Watch record on the deleted profile's tab.
-      const agentSessionId = createId("agentSession");
-      knowSession(workingIn, agentSessionId, run.threadId, run.userId);
-      workingIn.note(`session:${agentSessionId}`, standaloneTab);
-      expect(workingIn.places(run.userId)).toEqual([
-        { threadId: run.threadId, sessionId: agentSessionId, tabId: standaloneTab },
+      const connectionId = createId("agentConnection");
+      knowWork(liveWork, { connectionId, generation: 1 }, run.userId);
+      liveWork.note(agentWorkBinding(connectionId, 1), standaloneTab);
+      expect(liveWork.places(run.userId)).toEqual([
+        { connectionId, place: { kind: "tab", tabId: standaloneTab } },
       ]);
       // Warm TabService catalog before deletion.
       expect((await tabs.list(person, {})).tabs.map((tab) => tab.tabId)).toEqual(
@@ -877,12 +883,8 @@ describeStore("Host browser homes", (it) => {
       // Connected agent's Watch record on the deleted profile's tab was cleared.
       expect(placesAtSessionPublish).toContainEqual([]);
       expect(placesAtSessionPublish.flat()).toEqual([]);
-      expect(workingIn.places(run.userId)).toEqual([]);
-      expect(workingNotices.at(-1)).toEqual({
-        threadId: run.threadId,
-        sessionId: agentSessionId,
-        tabId: null,
-      });
+      expect(liveWork.places(run.userId)).toEqual([]);
+      expect(workingNotices.at(-1)).toEqual({ connectionId, place: null });
     } finally {
       tabs.dispose();
       await browser.close();
@@ -922,7 +924,7 @@ describeStore("Host browser homes", (it) => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {

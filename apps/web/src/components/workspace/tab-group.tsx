@@ -1,5 +1,12 @@
 import { memo, useMemo, useRef, useState, type CSSProperties } from "react";
-import { TabGroupColorSchema, type TabGroup, type TabId } from "@opensteer/core";
+import {
+  TabGroupColorSchema,
+  sameOwner,
+  workOwnerKey,
+  type TabGroup,
+  type TabId,
+  type WorkOwner,
+} from "@opensteer/core";
 import type { HostClient, PlaceItem, PlaceOccupant } from "@opensteer/client/host";
 import { usePlaces } from "@opensteer/client/react";
 import { act, toastFailure } from "../use-action.js";
@@ -35,7 +42,7 @@ export const TabGroupHeader = memo(function TabGroupHeader({
   readonly group: TabGroup;
   readonly hostClient: HostClient;
   readonly onEdit: (id: string | null) => void;
-  readonly onOpenMark: (place: PlaceItem, threadId: string) => void;
+  readonly onOpenMark: (place: PlaceItem, owner: WorkOwner) => void;
   /** Its members this device lists, in order. */
   readonly tabIds: readonly TabId[];
   /** Drag-and-drop and ⌘↑/⌘↓ for the whole group. */
@@ -51,9 +58,9 @@ export const TabGroupHeader = memo(function TabGroupHeader({
     const members = new Map<string, PlaceOccupant>();
     for (const place of places)
       for (const occupant of place.occupants) {
-        const held = members.get(occupant.threadId);
-        if (!held || occupant.lastActiveAt > held.lastActiveAt)
-          members.set(occupant.threadId, occupant);
+        const key = workOwnerKey(occupant.owner);
+        const held = members.get(key);
+        if (!held || occupant.lastActiveAt > held.lastActiveAt) members.set(key, occupant);
       }
     return [...members.values()].sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
   }, [places]);
@@ -110,14 +117,15 @@ export const TabGroupHeader = memo(function TabGroupHeader({
         <OccupantMarks
           directory={directory}
           fallbackFocus={() => anchor}
-          onOpen={(threadId) => {
+          onOpen={(owner) => {
             const place = places.find((place) =>
-              place.occupants.some((occupant) => occupant.threadId === threadId),
+              place.occupants.some((occupant) => sameOwner(occupant.owner, owner)),
             );
-            if (place) onOpenMark(place, threadId);
+            if (place) onOpenMark(place, owner);
           }}
           occupants={occupants}
           placeTitle={name}
+          places={tabIds}
           size={16}
         />
       ) : null}

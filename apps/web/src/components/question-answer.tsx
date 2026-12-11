@@ -5,8 +5,8 @@ import {
   questionHasAnswer,
   questionStep,
   questionTakesTyping,
-  sessionQuestionShare,
-  threadInDirectory,
+  agentQuestionShare,
+  requestAgentId,
   typeQuestionAnswer,
   withQuestionDraft,
   type RequestView,
@@ -43,33 +43,27 @@ export function QuestionBody({
   composer,
   disabled,
   request,
-  threadId,
+  scope,
   title,
 }: {
   /** A composer below this card takes the typed answer. */
   readonly composer: boolean;
   readonly disabled: boolean;
   readonly request: RequestView;
-  /** The task whose composer this card sits above. */
-  readonly threadId: string;
+  /** The view whose composer this card sits above (`RequestStack`'s `scope`). */
+  readonly scope: string;
   /** The heading the card already shows, so a prompt saying the same isn't repeated. */
   readonly title: string;
 }) {
-  const { hostClient, snapshot } = useShell();
+  const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
-  const inComposer = useAnswersInComposer(threadId, sessionKey);
+  const inComposer = useAnswersInComposer(scope, sessionKey);
   // A connected agent's own question may be about something it was not given: its page is one
   // step away. Only such a question reads the connected agents.
-  const asksAsAgent = request.kind === "person.question" && !!request.originatingAgentSessionId;
+  const asksAsAgent = request.kind === "person.question" && requestAgentId(request) !== null;
   const agents = useConnectedAgents(asksAsAgent ? hostClient : null);
-  const share = asksAsAgent
-    ? sessionQuestionShare(
-        request,
-        threadInDirectory(request.originatingThreadId, snapshot),
-        agents.connections,
-      )
-    : null;
+  const share = asksAsAgent ? agentQuestionShare(request, agents.connections) : null;
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
   const field = fields[index];

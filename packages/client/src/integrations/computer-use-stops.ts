@@ -12,7 +12,8 @@ export type ComputerUseStopPhase = "failed" | "stopped" | "stopping";
 
 export interface ComputerUseStopTarget {
   readonly machineName: string;
-  readonly runId: string;
+  /** Null for a connected agent's session, which belongs to no Run. */
+  readonly runId: string | null;
   readonly sessionId: ComputerUseSessionSummary["sessionId"];
 }
 

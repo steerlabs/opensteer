@@ -8,6 +8,7 @@ import {
   OpensteerError,
   type Request,
   type RunId,
+  type ThreadId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
 import {
@@ -30,6 +31,8 @@ const retryMs = 5_000;
 const cancelledContinuationReason = "Continuation delivery was cancelled by Thread input admission";
 const triggerOriginatedContinuationReason =
   "Trigger-originated Requests receive no continuation: there is no Run or turn to resume, and the next Trigger occurrence observes the resolved state";
+const tasklessContinuationReason =
+  "Requests in no task receive no continuation: a connected agent's own ask is answered to the call that waits on it";
 type RequestContinuationStore = Pick<
   OpensteerStore["requests"],
   "listPendingContinuations" | "nextContinuationDeadline" | "recordContinuationAttempt" | "get"
@@ -170,7 +173,7 @@ export class ContinuationService {
     continuations: Awaited<ReturnType<RequestContinuationStore["listPendingContinuations"]>>,
     publishingRuns: Set<RunId>,
   ): Promise<void> {
-    const groups = new Map<RunId, Request[]>();
+    const groups = new Map<RunId, { readonly threadId: ThreadId; readonly requests: Request[] }>();
     const writeFailures: unknown[] = [];
     const record = (input: Parameters<RequestContinuationStore["recordContinuationAttempt"]>[0]) =>
       this.#requests.recordContinuationAttempt(input).catch((error: unknown) => {
@@ -184,13 +187,18 @@ export class ContinuationService {
         (request.originatingHomeKey ? (request.settlement?.sourceRunId ?? null) : null);
       if (targetRunId === null) {
         await undeliverable(request, triggerOriginatedContinuationReason);
+      } else if (request.originatingThreadId === null) {
+        await undeliverable(request, tasklessContinuationReason);
       } else {
-        const group = groups.get(targetRunId) ?? [];
-        group.push(request);
+        const group = groups.get(targetRunId) ?? {
+          threadId: request.originatingThreadId,
+          requests: [],
+        };
+        group.requests.push(request);
         groups.set(targetRunId, group);
       }
     }
-    for (const [runId, group] of groups) {
+    for (const [runId, { threadId, requests: group }] of groups) {
       const requests = group.toSorted(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       );
@@ -243,7 +251,7 @@ export class ContinuationService {
             referenceId: request.id,
             sourceRunId: runId,
           },
-          threadId: request.originatingThreadId,
+          threadId,
         });
         disposition = delivered.disposition;
       } catch (error) {
@@ -309,7 +317,7 @@ export async function continuationMessage(
   const computerAccess = () =>
     (computerFacts ??= integrations.computerAccess({
       ownerUserId: request.requestedBy,
-      threadId: request.originatingThreadId,
+      ...(request.originatingThreadId ? { threadId: request.originatingThreadId } : {}),
       ...(request.originatingRunId ? { runId: request.originatingRunId } : {}),
     }));
   switch (request.kind) {
@@ -570,7 +578,7 @@ function inventoryFor(
         }
       : {}),
     ownerUserId: request.requestedBy,
-    threadId: request.originatingThreadId,
+    ...(request.originatingThreadId ? { threadId: request.originatingThreadId } : {}),
   });
 }
 type IntegrationState = {

@@ -474,7 +474,11 @@ run("Browser Sessions through a whole deployment", () => {
                 [...inventory.records.values()].flatMap((tab) =>
                   stack.host.browser
                     .tabOccupants(owner.id, sessionId, tab.id)
-                    .map((occupant) => (occupant.threadId === threadA ? runA : runB)),
+                    .map((occupant) =>
+                      occupant.owner.kind === "task" && occupant.owner.threadId === threadA
+                        ? runA
+                        : runB,
+                    ),
                 ),
               ),
             ],
@@ -561,7 +565,12 @@ run("Browser Sessions through a whole deployment", () => {
                 .browserUses?.some((use) => use.runId === runId && use.tabId === tabId),
               occupied: runtimeRows()
                 .find((tab) => tab.id === tabId)
-                ?.occupants.some((occupant) => occupant.threadId === threadId && occupant.acting),
+                ?.occupants.some(
+                  (occupant) =>
+                    occupant.owner.kind === "task" &&
+                    occupant.owner.threadId === threadId &&
+                    occupant.acting,
+                ),
               acting: pagesFor([runId]).some((page) => page.key === tabId && page.acting),
             },
             `Run ${runId} must hold and act on tab ${tabId}`,

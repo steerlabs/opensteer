@@ -1,4 +1,5 @@
-import { agentAskAnswers } from "@opensteer/client/host";
+import { agentAskAnswers, namedAgent, type NamedConnection } from "@opensteer/client/host";
+import type { WorkOwner } from "@opensteer/core";
 import { ActivityIndicator, Modal, Pressable, ScrollView, TextInput, View } from "react-native";
 import { AppText, Notice, SecondaryButton, SectionLabel, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
@@ -28,7 +29,7 @@ import {
   type ComputerUseView,
   type ComputerUseViewer,
 } from "@opensteer/client/integrations";
-import { useComputerUseStop } from "@opensteer/client/react";
+import { useComputerUseStop, useConnectedAgents } from "@opensteer/client/react";
 import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
 import { type ReactNode } from "react";
 import { StyleSheet } from "react-native";
@@ -261,20 +262,47 @@ function appKey(connectionId: string): string {
 }
 
 /**
- * One live session on a device: the agent's ember, what it holds, the task that holds it
- * — which opens that Thread — and Stop. The Stop is the same one the task's
- * own line and Watch show, so pressing it here is seen there too. It is drawn
- * flat, as a row of the native section that holds it: the section is the card.
+ * Who a session works for, as its row names it: a task by its title, a connected agent by the
+ * name its connection gives (`connections`, the list of agents; a generic name until it is read).
+ */
+export function computerSessionOwnerTitle(
+  session: Pick<ComputerUseSessionSummary, "owner" | "threadTitle">,
+  connections: readonly NamedConnection[] | null | undefined,
+): string {
+  const owner = session.owner;
+  switch (owner.kind) {
+    case "task":
+      return session.threadTitle ?? "Untitled thread";
+    case "agent":
+      return namedAgent(connections?.find(({ id }) => id === owner.connectionId) ?? null).name;
+  }
+}
+
+/** A connected agent's name is read from the list of agents only where a session is one's. */
+export function useComputerSessionOwners(
+  hostClient: HostClient,
+  sessions: readonly Pick<ComputerUseSessionSummary, "owner">[],
+): readonly NamedConnection[] | null {
+  const anAgent = sessions.some(({ owner }) => owner.kind === "agent");
+  return useConnectedAgents(anAgent ? hostClient : null).connections;
+}
+
+/**
+ * One live session on a device: the agent's ember, what it holds, the task or connected agent it
+ * works for — which opens that Thread or that agent's view — and Stop. The Stop is the same one
+ * the task's own line and Watch show, so pressing it here is seen there too. It is drawn flat, as
+ * a row of the native section that holds it: the section is the card.
  */
 export function ComputerUseSessionRow(props: {
   readonly canRespond: boolean;
   readonly hostClient: HostClient;
   readonly machineName: string;
-  readonly onOpenThread: (threadId: string) => void;
+  readonly onOpenOwner: (owner: WorkOwner) => void;
   readonly session: ComputerUseSessionSummary;
 }): ReactNode {
   const { hostClient, machineName, session } = props;
-  const title = session.threadTitle ?? "Untitled thread";
+  const connections = useComputerSessionOwners(hostClient, [session]);
+  const title = computerSessionOwnerTitle(session, connections);
   const stop = useComputerUseStop(hostClient, session.sessionId);
   const stopping = stop?.phase === "stopping" || stop?.phase === "stopped";
   // At an accessibility size the dot, the words and Stop each take a line, the words the full
@@ -285,10 +313,12 @@ export function ComputerUseSessionRow(props: {
       <View style={[styles.sessionRow, stacked && styles.sessionStacked]}>
         <StatusDot live tone="ember" />
         <Pressable
-          accessibilityHint="Opens the thread"
+          accessibilityHint={
+            session.owner.kind === "task" ? "Opens the thread" : "Opens this agent"
+          }
           accessibilityLabel={`${computerUseSessionTitle(session)}, ${title}`}
           accessibilityRole="link"
-          onPress={() => props.onOpenThread(session.threadId)}
+          onPress={() => props.onOpenOwner(session.owner)}
           style={({ pressed }) => [
             styles.sessionText,
             stacked && styles.sessionTextStacked,

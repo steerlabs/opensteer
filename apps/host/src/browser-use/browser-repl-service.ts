@@ -5,7 +5,7 @@ import type { Clock } from "@opensteer/shared/clock";
 import {
   OperationOutcomeUnknown,
   type PooledBrowserSend,
-} from "../agent-sessions/agent-session-service.js";
+} from "../agent-work/agent-work-service.js";
 import {
   ReplService,
   type ComputerReplContext,

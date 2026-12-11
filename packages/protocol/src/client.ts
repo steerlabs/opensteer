@@ -12,7 +12,8 @@ import { NeedsYouPageSchema } from "./needs-you.js";
 import { PluginChangeSchema, PluginEngineStateViewSchema } from "./plugins.js";
 
 import {
-  AgentLiveWorkSchema,
+  AgentConnectionIdSchema,
+  AgentLiveSchema,
   DeploymentIdSchema,
   DeploymentResumeCursorSchema,
 } from "@opensteer/core";
@@ -38,11 +39,10 @@ import {
   RunnerIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
-import { AgentConnectionIdSchema } from "./agent-connections.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
 import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
-import { PersonalTaskExternalWorkSchema, TaskWorkViewSchema } from "./personal-sync.js";
+import { TaskWorkViewSchema } from "./personal-sync.js";
 import { ShellCloseReasonSchema, ShellSessionSummarySchema } from "./shell.js";
 
 const clientMessageBase = {} as const;
@@ -198,8 +198,6 @@ export const taskLineMaxLength = 280;
 export const TaskEntryViewSchema = z.object({
   /** Kept beside Thread because the person's task pages alone carry this lineage. */
   originConnectionId: AgentConnectionIdSchema.optional(),
-  /** Session metadata belongs to the person's view, beside the shared Thread. */
-  externalWork: PersonalTaskExternalWorkSchema.optional(),
   failure: z.string().max(taskLineMaxLength).nullable(),
   lastReply: z.string().max(taskLineMaxLength).nullable(),
   thread: ThreadViewSchema,
@@ -217,17 +215,15 @@ export function taskPageEntryView({
   failure,
   lastReply,
   originConnectionId,
-  externalWork,
   runQueued,
   retry,
   work,
-}: Omit<TaskEntryView, "externalWork" | "originConnectionId"> & {
-  externalWork?: TaskEntryView["externalWork"] | null;
-  originConnectionId?: string | null | undefined;
+}: Omit<TaskEntryView, "originConnectionId"> & {
+  originConnectionId?: TaskEntryView["originConnectionId"] | null;
 }): TaskEntryView {
   return {
     thread,
-    ...(externalWork ? { externalWork } : originConnectionId ? { originConnectionId } : {}),
+    ...(originConnectionId ? { originConnectionId } : {}),
     failure: failure?.slice(0, taskLineMaxLength) ?? null,
     lastReply: lastReply?.slice(0, taskLineMaxLength) ?? null,
     ...(runQueued === undefined ? {} : { runQueued }),
@@ -366,14 +362,13 @@ export const HostToClientMessageSchema = z.discriminatedUnion("type", [
       .max(100),
     type: z.literal("host.computer-presence"),
   }),
-  // What a connected agent's session on a task is doing now, and where: the session's whole
-  // state, sent when any of it changes, when the session ends, and for each session as the socket
-  // attaches. In the Home's memory only, and only to the person who owns the Home; no read
-  // carries it. The frame keeps its released name: it first carried the place alone.
+  // What a connected agent is doing now, and where (`AgentLive`): its whole state, sent when any
+  // of it changes and for each agent with open work as the socket attaches. In the Home's memory
+  // only, and only to the person who owns the Home; no read carries it.
   z.object({
     ...clientMessageBase,
-    ...AgentLiveWorkSchema.shape,
-    type: z.literal("host.agent-working-in"),
+    ...AgentLiveSchema.shape,
+    type: z.literal("host.agent-live"),
   }),
   // The computers list changed — a Runner connected or disconnected, a computer
   // was added, renamed, or removed, or an access policy was written. It names

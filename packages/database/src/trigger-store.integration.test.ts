@@ -2958,7 +2958,7 @@ integration.sequential("Trigger failure auto-pause", () => {
     });
 
     // 3. Connected agent pause (never recorded as "person"!)
-    const connectionId = `agc_${randomUUID()}`;
+    const connectionId = `mcn_${randomUUID()}`;
     const now = new Date();
     await database
       .insertInto("agentConnections")

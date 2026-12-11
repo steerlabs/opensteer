@@ -20,7 +20,7 @@ import { removeProfileTabs } from "./tab-store.js";
 import { eventDataSchemas, type EventData } from "@opensteer/core";
 import { storableText } from "./storable-json.js";
 import {
-  AgentSessionIdSchema,
+  type AgentConnectionId,
   type BrowserProfileId,
   BrowserProfileIdSchema,
   type TabId,
@@ -32,9 +32,12 @@ import {
   type RunnerId,
   type ThreadId,
   type UserId,
+  type WorkOwner,
   createId,
   nonTerminalRunStatuses,
   utf8Prefix,
+  workOwnerKey,
+  type WorkOwnerKey,
 } from "@opensteer/core";
 import type { LocalProfileBinding } from "@opensteer/protocol";
 import {
@@ -67,6 +70,7 @@ import {
 
 import { databaseOperationOptions } from "./operation-budget.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
+import { agentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
 import { executionEnvironmentAdmitted } from "./resource-access.js";
 import { type DatabaseSchema } from "./schema.js";
 import { sidebarTaskSql } from "./sidebar-task.js";
@@ -1024,22 +1028,42 @@ export async function authorizedPlaceThreadIds(
   return rows.map(({ id }) => id);
 }
 
+/**
+ * Who acts in a place, for each binding still live there: a Run of a task (with the tasks of its
+ * delegation lineage, nearest first), or a connected agent's open work, which has no task.
+ */
+export interface PlaceActor {
+  readonly agentBindingId: string;
+  readonly ownerId: UserId;
+  readonly owner: WorkOwner;
+  /** The acting Run; null for an agent working directly. */
+  readonly runId: RunId | null;
+  readonly generation: number;
+  /** The tasks the work is in, the owner's first; empty for an agent. */
+  readonly lineageThreadIds: readonly ThreadId[];
+}
+
 export async function resolvePlaceActors(
   database: Kysely<DatabaseSchema>,
   input: { readonly agentBindingIds: readonly string[]; readonly ownerIds: readonly UserId[] },
-) {
+): Promise<readonly PlaceActor[]> {
+  if (!input.ownerIds.length) return [];
   const runIds = input.agentBindingIds.flatMap((binding) => {
     const id = bindingRunId(binding);
     return id ? [id] : [];
   });
-  if (!runIds.length || !input.ownerIds.length) return [];
-  const lineage = await sql<{
-    runId: RunId;
-    threadId: ThreadId;
-    ownerId: UserId;
-    generation: number;
-    lineageThreadIds: ThreadId[];
-  }>`
+  const agentWork = input.agentBindingIds.flatMap((binding) => {
+    const work = parseAgentWorkBinding(binding);
+    return work ? [work] : [];
+  });
+  const lineage = runIds.length
+    ? await sql<{
+        runId: RunId;
+        threadId: ThreadId;
+        ownerId: UserId;
+        generation: number;
+        lineageThreadIds: ThreadId[];
+      }>`
     with recursive lineage as (
       select r.id as run_id, r.thread_id, r.assignment_id, r.binding_generation as generation,
         0 as depth, array[]::text[] as path
@@ -1056,8 +1080,50 @@ export async function resolvePlaceActors(
     from lineage l join threads t on t.id = l.thread_id
     join personal_settings p on p.owner_id = t.created_by join users u on u.id = p.owner_id and u.disabled_at is null
     where (${sidebarTaskSql("t")} or t.purpose = 'voice') and t.created_by in (${sql.join(input.ownerIds)}) order by l.run_id, l.depth
-  `.execute(database, databaseOperationOptions());
-  return lineage.rows.map((row) => ({ ...row, agentBindingId: `run:${row.runId}` }));
+  `.execute(database, databaseOperationOptions())
+    : { rows: [] };
+  const agents = agentWork.length
+    ? await database
+        .selectFrom("agentWork")
+        .innerJoin("users", "users.id", "agentWork.userId")
+        .select(["agentWork.connectionId", "agentWork.userId", "agentWork.generation"])
+        .where(
+          "agentWork.connectionId",
+          "in",
+          agentWork.map((work) => work.connectionId),
+        )
+        // Open work: Stop, Disconnect, narrowing and idling each close it.
+        .where("agentWork.activeAt", "is not", null)
+        .where("agentWork.userId", "in", input.ownerIds)
+        .where("users.disabledAt", "is", null)
+        .execute(databaseOperationOptions())
+    : [];
+  return [
+    ...lineage.rows.map((row): PlaceActor => ({
+      agentBindingId: `run:${row.runId}`,
+      ownerId: row.ownerId,
+      owner: { kind: "task", threadId: row.threadId },
+      runId: row.runId,
+      generation: row.generation,
+      lineageThreadIds: row.lineageThreadIds,
+    })),
+    ...agents.flatMap((row): PlaceActor[] =>
+      agentWork.some(
+        (work) => work.connectionId === row.connectionId && work.generation === row.generation,
+      )
+        ? [
+            {
+              agentBindingId: agentWorkBinding(row.connectionId, row.generation),
+              ownerId: row.userId,
+              owner: { kind: "agent", connectionId: row.connectionId },
+              runId: null,
+              generation: row.generation,
+              lineageThreadIds: [],
+            },
+          ]
+        : [],
+    ),
+  ];
 }
 
 export async function resolvePlaceActor(
@@ -1168,9 +1234,9 @@ export interface BrowserUsePage {
   readonly site: string;
 }
 
-/** A conversation whose visible browser usage changed, and the task. */
+/** Whose visible browser usage changed: a task, or an agent working directly. */
 export interface BrowserUsageCredit {
-  readonly threadId: ThreadId;
+  readonly owner: WorkOwner;
   /**
    * The catalog's conversation list changed: a first use, or a revisit that
    * changes its recency order (including re-entering the bounded list).
@@ -1183,18 +1249,18 @@ export interface BrowserUsageCredit {
 /** One use as it is written: who used which session, by which Run and page. */
 interface BrowserSessionUseWrite {
   readonly sessionId: BrowserSessionId;
-  readonly threadId: ThreadId;
+  readonly owner: WorkOwner;
   readonly runId: RunId | null;
   readonly tabId: string | null;
   readonly page: BrowserUsePage | null;
 }
 
 /**
- * Records, durably, that a Run used a session and which page. It credits the
- * Run's own conversation and every conversation in its Assignment lineage at
- * the time of use, whether or not the Run is still active: a use that happened
- * stays true after the Run ends. Returns conversations whose visible usage
- * changed; timestamp-only repeats at the head of the projection stay silent.
+ * Records, durably, that a Run or an agent used a session and which page. A Run credits its own
+ * conversation and every conversation in its Assignment lineage at the time of use, whether or
+ * not the Run is still active: a use that happened stays true after the Run ends. An agent working
+ * directly credits itself. Returns the owners whose visible usage changed; timestamp-only repeats
+ * at the head of the projection stay silent.
  */
 export async function recordAgentBrowserUse(
   database: Kysely<DatabaseSchema>,
@@ -1206,6 +1272,23 @@ export async function recordAgentBrowserUse(
     readonly page: BrowserUsePage | null;
   },
 ): Promise<readonly BrowserUsageCredit[]> {
+  const agentWork = parseAgentWorkBinding(input.agentBindingId);
+  if (agentWork)
+    return commitPersonalMutation(database, async (transaction) => {
+      if (!(await ownAgentConnection(transaction, input.ownerId, agentWork.connectionId)))
+        return [];
+      return credits(
+        await writeBrowserSessionUses(transaction, [
+          {
+            page: input.page,
+            runId: null,
+            sessionId: input.sessionId,
+            tabId: input.tabId,
+            owner: { kind: "agent", connectionId: agentWork.connectionId },
+          },
+        ]),
+      );
+    });
   const runId = bindingRunId(input.agentBindingId);
   if (!runId) return [];
   return commitPersonalMutation(database, async (transaction) => {
@@ -1229,8 +1312,7 @@ export async function recordAgentBrowserUse(
         `.execute(transaction, databaseOperationOptions())
       : { rows: [] };
     const threadIds = new Set([run.threadId, ...ancestors.rows.map((row) => row.threadId)]);
-    return creditedThreads(
-      transaction,
+    return credits(
       await writeBrowserSessionUses(
         transaction,
         [...threadIds].map((threadId) => ({
@@ -1238,28 +1320,30 @@ export async function recordAgentBrowserUse(
           runId: run.id,
           sessionId: input.sessionId,
           tabId: input.tabId,
-          threadId,
+          owner: { kind: "task", threadId },
         })),
       ),
     );
   });
 }
 
-async function creditedThreads(
+/** The owners a write credited, in owner key order. */
+function credits(gained: ReadonlyMap<WorkOwnerKey, BrowserUsageCredit>) {
+  return [...gained].sort(([left], [right]) => (left < right ? -1 : 1)).map(([, credit]) => credit);
+}
+
+/** Whether the connection is the person's own. */
+async function ownAgentConnection(
   database: Kysely<DatabaseSchema>,
-  gained: ReadonlyMap<ThreadId, Pick<BrowserUsageCredit, "joined" | "catalogSessionIds">>,
-): Promise<readonly BrowserUsageCredit[]> {
-  if (gained.size === 0) return [];
-  const threads = await database
-    .selectFrom("threads")
-    .select("id as threadId")
-    .where("id", "in", [...gained.keys()])
-    .orderBy("id")
-    .execute(databaseOperationOptions());
-  return threads.map((thread) => ({
-    ...thread,
-    ...gained.get(thread.threadId)!,
-  }));
+  ownerId: UserId,
+  connectionId: AgentConnectionId,
+) {
+  return !!(await database
+    .selectFrom("agentConnections")
+    .select("id")
+    .where("id", "=", connectionId)
+    .where("userId", "=", ownerId)
+    .executeTakeFirst(databaseOperationOptions()));
 }
 
 /**
@@ -1269,13 +1353,18 @@ async function creditedThreads(
  */
 function browserSessionUseId(identity: {
   readonly sessionId: BrowserSessionId;
-  readonly threadId: ThreadId;
+  readonly owner: WorkOwner;
   readonly runId: RunId | null;
   readonly tabId: string | null;
 }): string {
   const digest = createHash("sha256")
     .update(
-      JSON.stringify([identity.sessionId, identity.threadId, identity.runId, identity.tabId]),
+      JSON.stringify([
+        identity.sessionId,
+        workOwnerKey(identity.owner),
+        identity.runId,
+        identity.tabId,
+      ]),
       "utf8",
     )
     .digest("base64url");
@@ -1293,7 +1382,7 @@ function browserSessionUseId(identity: {
 async function writeBrowserSessionUses(
   database: Kysely<DatabaseSchema>,
   uses: readonly BrowserSessionUseWrite[],
-): Promise<ReadonlyMap<ThreadId, Pick<BrowserUsageCredit, "joined" | "catalogSessionIds">>> {
+): Promise<ReadonlyMap<WorkOwnerKey, BrowserUsageCredit>> {
   if (uses.length === 0) return new Map();
   // Included pages are written after message authority locks, so serialize
   // usage here without acquiring the earlier Browser Session lifecycle lock.
@@ -1332,18 +1421,20 @@ async function writeBrowserSessionUses(
     if (await upsertBrowserSessionUseRow(database, id, row)) created.add(id);
   }
   const after = await readProjections();
-  const gained = new Map<ThreadId, Pick<BrowserUsageCredit, "joined" | "catalogSessionIds">>();
+  const gained = new Map<WorkOwnerKey, BrowserUsageCredit>();
   for (const use of uses) {
     const previous = before.get(projectionKey(use))!;
     const current = after.get(projectionKey(use))!;
     const joined = previous.catalog !== current.catalog;
     if (!joined && !created.has(browserSessionUseId(use)) && previous.usage === current.usage)
       continue;
-    const prior = gained.get(use.threadId);
+    const key = workOwnerKey(use.owner);
+    const prior = gained.get(key);
     const catalogSessionIds = [
       ...new Set([...(prior?.catalogSessionIds ?? []), ...(joined ? [use.sessionId] : [])]),
     ];
-    gained.set(use.threadId, {
+    gained.set(key, {
+      owner: use.owner,
       joined: joined || prior?.joined === true,
       ...(catalogSessionIds.length > 0 ? { catalogSessionIds } : {}),
     });
@@ -1359,7 +1450,11 @@ async function browserSessionUseProjection(
   const conversation = database
     .selectFrom("browserSessionUses")
     .where("sessionId", "=", use.sessionId)
-    .where("threadId", "=", use.threadId);
+    .where((eb) =>
+      use.owner.kind === "task"
+        ? eb("threadId", "=", use.owner.threadId)
+        : eb("connectionId", "=", use.owner.connectionId),
+    );
   const [pages, latest, catalog] = await Promise.all([
     conversation
       .select(["tabId", "pageTitle", "pageSite"])
@@ -1380,12 +1475,13 @@ async function browserSessionUseProjection(
     // can change a viewer's latest sixteen, even below the global sixteenth.
     database
       .selectFrom("browserSessionUses")
-      .select("threadId")
+      .select(["threadId", "connectionId"])
       .where("sessionId", "=", use.sessionId)
       .where("runId", "is", null)
       .where("tabId", "is", null)
       .orderBy("lastUsedAt", "desc")
       .orderBy("threadId")
+      .orderBy("connectionId")
       .execute(databaseOperationOptions()),
   ]);
   const hasPages = pages.some((page) => page.tabId !== null);
@@ -1414,7 +1510,8 @@ async function upsertBrowserSessionUseRow(
       runId: input.runId,
       sessionId: input.sessionId,
       tabId: input.tabId,
-      threadId: input.threadId,
+      threadId: input.owner.kind === "task" ? input.owner.threadId : null,
+      connectionId: input.owner.kind === "agent" ? input.owner.connectionId : null,
     })
     .onConflict((conflict) =>
       conflict.constraint("browser_session_uses_identity").doUpdateSet({
@@ -1432,39 +1529,41 @@ async function upsertBrowserSessionUseRow(
 }
 
 /**
- * Records that a person brought a browser into a conversation: they opened it
- * there (no page), or included one of its pages in a message. The person must
- * be an personal owner of the task and able to see the
- * session. Returns the conversation when its visible usage changes.
+ * Records that a person brought a browser into a task or to an agent: they opened it there (no
+ * page), or included one of its pages in a message. The task or agent must be the person's own,
+ * and the person able to see the session. Returns the owner when its visible usage changes.
  */
 export async function recordBrowserSessionUse(
   database: Kysely<DatabaseSchema>,
   input: {
     readonly sessionId: BrowserSessionId;
-    readonly threadId: ThreadId;
+    readonly owner: WorkOwner;
     readonly ownerId: UserId;
     readonly tabId?: string | null;
     readonly page?: BrowserUsePage | null;
   },
 ): Promise<readonly BrowserUsageCredit[]> {
   return commitPersonalMutation(database, async (transaction) => {
-    const threadId = await personBrowserThread(transaction, input);
-    if (
-      !threadId ||
-      !(await getBrowserSessionForOwner(transaction, input.sessionId, input.ownerId))
-    )
+    const owned =
+      input.owner.kind === "task"
+        ? !!(await personBrowserThread(transaction, {
+            ownerId: input.ownerId,
+            threadId: input.owner.threadId,
+          }))
+        : await ownAgentConnection(transaction, input.ownerId, input.owner.connectionId);
+    if (!owned || !(await getBrowserSessionForOwner(transaction, input.sessionId, input.ownerId)))
       throw new OpensteerError({ code: "not_found", message: "Browser conversation not found." });
-    const gained = await writeBrowserSessionUses(transaction, [
-      {
-        page: input.page ?? null,
-        runId: null,
-        sessionId: input.sessionId,
-        tabId: input.tabId ?? null,
-        threadId: input.threadId,
-      },
-    ]);
-    const credit = gained.get(input.threadId);
-    return credit ? [{ ...credit, threadId: input.threadId }] : [];
+    return credits(
+      await writeBrowserSessionUses(transaction, [
+        {
+          page: input.page ?? null,
+          runId: null,
+          sessionId: input.sessionId,
+          tabId: input.tabId ?? null,
+          owner: input.owner,
+        },
+      ]),
+    );
   });
 }
 
@@ -1507,18 +1606,18 @@ export async function recordIncludedBrowserPages(
       message: `This message includes the browser page "${page.title || browserPageSite(page.url)}", which you can no longer see. Remove the page and send the message again.`,
     });
   }
-  const gained = await writeBrowserSessionUses(
-    transaction,
-    pages.map((page) => ({
-      page: { site: browserPageSite(page.url), title: page.title },
-      runId: null,
-      sessionId: page.sessionId,
-      tabId: page.tabId,
-      threadId: input.threadId,
-    })),
+  return credits(
+    await writeBrowserSessionUses(
+      transaction,
+      pages.map((page) => ({
+        page: { site: browserPageSite(page.url), title: page.title },
+        runId: null,
+        sessionId: page.sessionId,
+        tabId: page.tabId,
+        owner: { kind: "task", threadId: input.threadId },
+      })),
+    ),
   );
-  const credit = gained.get(input.threadId);
-  return credit ? [{ ...credit, threadId: input.threadId }] : [];
 }
 
 /**
@@ -1736,7 +1835,7 @@ export async function listBrowserSessionThreads(
     .innerJoin("threads", "threads.id", "browserSessionUses.threadId")
     .select([
       "browserSessionUses.sessionId",
-      "browserSessionUses.threadId",
+      "threads.id as threadId",
       sql<number>`row_number() over (partition by browser_session_uses.session_id order by browser_session_uses.last_used_at desc, browser_session_uses.thread_id)`.as(
         "recency",
       ),
@@ -2408,18 +2507,18 @@ export async function browserSessionOpenerForBinding(
 ): Promise<BrowserSessionOpenerRecord | null> {
   // Trigger provenance is recorded at its authenticated call site, never inferred from current occupants.
   if (agentBindingId.startsWith("trigger:")) return { kind: "automation" };
-  if (agentBindingId.startsWith("session:")) {
-    const session = AgentSessionIdSchema.safeParse(agentBindingId.slice("session:".length));
-    if (!session.success) return null;
-    // A connected agent's session opens for the one task it works on.
-    const row = await database
-      .selectFrom("agentSessions")
-      .select("threadId")
-      .where("id", "=", session.data)
+  const agentWork = parseAgentWorkBinding(agentBindingId);
+  if (agentWork) {
+    // A connected agent working directly opens for itself, while that work is open.
+    const work = await database
+      .selectFrom("agentWork")
+      .select("connectionId")
+      .where("connectionId", "=", agentWork.connectionId)
+      .where("generation", "=", agentWork.generation)
       .where("userId", "=", ownerId)
-      .where("status", "=", "active")
+      .where("activeAt", "is not", null)
       .executeTakeFirst(databaseOperationOptions());
-    return row ? { kind: "task", threadId: row.threadId } : null;
+    return work ? { kind: "agent", connectionId: work.connectionId } : null;
   }
   const runId = bindingRunId(agentBindingId);
   if (!runId) return null;
@@ -2427,8 +2526,8 @@ export async function browserSessionOpenerForBinding(
     agentBindingIds: [agentBindingId],
     ownerIds: [ownerId],
   });
-  const actor = actors[0];
-  return actor ? { kind: "task", threadId: actor.threadId, runId } : null;
+  const owner = actors[0]?.owner;
+  return owner?.kind === "task" ? { kind: "task", threadId: owner.threadId, runId } : null;
 }
 
 /** Fence pending attempts before accepting Runtime streams after Host restart. */

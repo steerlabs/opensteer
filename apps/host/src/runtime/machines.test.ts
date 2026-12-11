@@ -440,7 +440,7 @@ describe("Machines projection", () => {
         openedAt: "2026-10-11T10:00:00.000Z",
         runId: createId("run"),
         sessionId: mintComputerUseSessionId(),
-        threadId: createId("thread"),
+        owner: { kind: "task", threadId: createId("thread") },
         threadTitle: "Text the driver",
       };
       const [machine] = projectMachines({
@@ -752,7 +752,7 @@ describe("Machines projection", () => {
         openedAt: "2026-09-21T10:00:00.000Z",
         runId: createId("run"),
         sessionId: mintComputerUseSessionId(),
-        threadId: createId("thread"),
+        owner: { kind: "task", threadId: createId("thread") },
         threadTitle: "Tidy the notes",
       };
       const projected = project(

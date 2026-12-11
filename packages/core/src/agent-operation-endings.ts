@@ -7,15 +7,13 @@ import { z } from "zod";
  * before anything was sent.
  */
 export const AgentOperationEndingSchema = z.enum([
-  /** The person stopped the work, on the task or on its device. */
+  /** The person stopped the agent, or all work on its device. */
   "stopped",
-  /** The person marked the task Done while this operation was in flight. */
-  "task-done",
   /** The person disconnected the agent. */
   "disconnected",
   /** The agent's access expired. */
   "expired",
-  /** The person changed the agent's access or lowered the task's mode. */
+  /** The person changed the agent's access. */
   "narrowed",
   /** The person closed the tab the work was using. */
   "tab-closed",
@@ -37,7 +35,6 @@ export const agentOperationEndingWords: Readonly<
   Record<AgentOperationEnding, { readonly message: string; readonly next: string }>
 > = {
   stopped: { message: "The person stopped this work.", next: mayHaveHappened },
-  "task-done": { message: "This task was marked Done.", next: mayHaveHappened },
   disconnected: { message: "The person disconnected this agent.", next: mayHaveHappened },
   expired: { message: "This agent's access expired.", next: mayHaveHappened },
   narrowed: { message: "The person changed this agent's access.", next: mayHaveHappened },
@@ -70,13 +67,13 @@ export function agentOperationEndingOf(words: string | undefined): AgentOperatio
 }
 
 /**
- * What happened to a connected agent's access while a call of its session was open, as the Home
+ * What happened to a connected agent's access while one of its calls was open, as the Home
  * read it from the connection: the person disconnected it, it expired, it ended otherwise, or it
  * still stands with its grant or mode changed (narrowed, widened, raised or lowered).
  */
 export type AgentAccessChange = "disconnected" | "expired" | "ended" | "changed";
 
-/** The Home's words for a call answered after its session's access changed: no content. */
+/** The Home's words for a call answered after its access changed: no content. */
 export const agentAccessChangeWords: Readonly<
   Record<AgentAccessChange, { readonly message: string; readonly next: string | null }>
 > = {
@@ -90,7 +87,7 @@ export const agentAccessChangeWords: Readonly<
 };
 
 /**
- * The receipt's words for an operation that ended while its session's access changed, whose
+ * The receipt's words for an operation that ended while its agent's access changed, whose
  * content is withheld: what became of it, and that it must not be repeated blindly.
  */
 export function agentWithheldNext(

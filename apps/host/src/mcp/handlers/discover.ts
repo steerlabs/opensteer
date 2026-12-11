@@ -12,6 +12,7 @@ import {
   tab_list,
 } from "@opensteer/agent-tools/tools";
 import {
+  AgentOperationIdSchema,
   agentGrantToolFamilies,
   BlockedSchema,
   BrowserProfileIdSchema,
@@ -24,7 +25,7 @@ import {
 } from "@opensteer/core";
 import { coveredPluginServers } from "@opensteer/database";
 import { z } from "zod";
-import { AgentOperationFailure } from "../../agent-sessions/agent-session-service.js";
+import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
 import { localToolPath } from "../../plugins/provider-names.js";
 import { createProfileCommand } from "./browser.js";
 import type { TabService } from "../../tabs/tab-service.js";
@@ -85,7 +86,6 @@ const skillIndex = z.object({
 });
 const skillDocument = z.object({ content: z.string(), files: z.array(z.string()) });
 const receipt = discover.output.pick({
-  taskId: true,
   operationId: true,
   status: true,
   next: true,
@@ -242,24 +242,24 @@ export function discoverHandler(
 ) {
   return async (call: DiscoverCall): Promise<z.output<typeof discover.output>> => {
     // A recorded read's receipt stays with whatever this call returns, a later refusal included.
-    let recorded: { taskId: string; operationId: string } | undefined;
+    let recorded: ToolFailureReceipt | undefined;
     const remember = (read: ReadReceipt) => {
-      if (read.taskId && read.operationId)
-        recorded = { taskId: read.taskId, operationId: read.operationId };
+      if (read.operationId)
+        recorded = { operationId: AgentOperationIdSchema.parse(read.operationId) };
       return read;
     };
     try {
       return await discoverFor(call, remember);
     } catch (error) {
       if (!recorded || error instanceof AgentOperationFailure) throw error;
-      throw new AgentOperationFailure(error, recorded as ToolFailureReceipt);
+      throw new AgentOperationFailure(error, recorded);
     }
   };
   async function discoverFor(
     call: DiscoverCall,
     remember: (read: ReadReceipt) => ReadReceipt,
   ): Promise<z.output<typeof discover.output>> {
-    const { id, query, cursor, taskId } = call.input;
+    const { id, query, cursor } = call.input;
     const target = id === undefined ? null : address(id);
     // One live check per call; every lookup of this call uses the caller it returned.
     let live: Promise<ConnectionCaller> | undefined;
@@ -369,7 +369,7 @@ export function discoverHandler(
     const computers = (input: z.input<typeof computer_apps.input> = {}) =>
       lookup(
         lookups.computer_apps,
-        { ...computer_apps.input.parse(input), ...(taskId ? { taskId } : {}) },
+        computer_apps.input.parse(input),
         computer_apps.output.extend({ replayed: receipt.shape.replayed }),
       );
     const appItem = (
@@ -565,7 +565,6 @@ export function discoverHandler(
         tab_list.input.parse({
           ...(target.kind === "tab" ? {} : { kind: "page", query }),
           cursor: detailPosition(),
-          taskId,
         }),
         tab_list.output.extend({ replayed: receipt.shape.replayed }),
         undefined,

@@ -9,7 +9,6 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
-  beginAgentSession,
   commandAdmission,
   commandNotFoundMessage,
   type CommandIdentity,
@@ -136,38 +135,30 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
       ...(requests
         ? {
             propose: async (agent, command, ask, face) => {
-              if (caller.kind === "connection") {
-                const { session } = await beginAgentSession(database, {
-                  userId: caller.userId,
-                  agentConnectionId: caller.connectionId,
-                });
-                return requests.propose({
-                  ownerUserId: agent.userId,
-                  command,
-                  ask,
-                  face,
-                  proposer: await triggerProposer(database, caller, session.threadId),
-                  origin: { agentSessionId: session.id },
-                  originatingThreadId: session.threadId,
-                  callKey: (command as { idempotencyKey: string }).idempotencyKey,
-                });
-              }
+              // A connected agent asks as itself, in no task; a task's work from its Run or
+              // automation.
               const origin: CommandRequestOrigin =
-                caller.kind === "run"
-                  ? { runId: caller.claims.runId }
-                  : caller.program.kind === "watch"
-                    ? { watchActivationId: caller.program.activationId }
-                    : { occurrenceId: caller.program.occurrenceId };
-              const originatingThreadId =
-                caller.kind === "run" ? caller.thread.id : caller.anchor.id;
+                caller.kind === "connection"
+                  ? { connectionId: caller.connectionId }
+                  : caller.kind === "run"
+                    ? { runId: caller.claims.runId, threadId: caller.thread.id }
+                    : caller.program.kind === "watch"
+                      ? {
+                          watchActivationId: caller.program.activationId,
+                          threadId: caller.anchor.id,
+                        }
+                      : { occurrenceId: caller.program.occurrenceId, threadId: caller.anchor.id };
               return requests.propose({
                 ownerUserId: agent.userId,
                 command,
                 ask,
                 face,
-                proposer: await triggerProposer(database, caller, originatingThreadId),
+                proposer: await triggerProposer(
+                  database,
+                  caller,
+                  "threadId" in origin ? origin.threadId : null,
+                ),
                 origin,
-                originatingThreadId,
                 callKey: (command as { idempotencyKey: string }).idempotencyKey,
               });
             },
@@ -584,13 +575,15 @@ function toToolWriteResult(outcome: AgentCommandOutcome) {
 async function triggerProposer(
   database: Kysely<DatabaseSchema>,
   caller: AgentCaller,
-  taskId: ThreadId,
+  taskId: ThreadId | null,
 ): Promise<CommandProposer> {
-  const task = await database
-    .selectFrom("threads")
-    .select(["title", "harnessInstanceId"])
-    .where("id", "=", taskId)
-    .executeTakeFirst();
+  const task = taskId
+    ? await database
+        .selectFrom("threads")
+        .select(["title", "harnessInstanceId"])
+        .where("id", "=", taskId)
+        .executeTakeFirst()
+    : undefined;
   const connectionId =
     caller.kind === "connection" ? caller.connectionId : caller.agentConnection?.agentConnectionId;
   const connection = connectionId

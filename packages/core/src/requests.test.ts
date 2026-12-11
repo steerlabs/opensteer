@@ -276,6 +276,69 @@ describe("Request contracts", () => {
     ).toBe(false);
   });
 
+  it("asks a connected agent's Request with no task, and every Run's, Occurrence's and Watch's in one", () => {
+    const durable = {
+      ...pendingApproval(),
+      kind: "browser.access",
+      mode: "durable",
+      originatingRunId: null,
+      payload: {
+        kind: "browser.access",
+        reason: "It needs the calendar",
+        suggestion: { kind: "user_choice" },
+      },
+      presentation: {
+        kind: "external",
+        subject: { id: "calendar-access", kind: "browser-profile-grant" },
+        title: "Grant browser access",
+      },
+      requiredActor: "owner",
+    } as const;
+    const connectionId = createId("agentConnection");
+    const accepts = (fields: Record<string, unknown>) =>
+      [PendingRequestSchema, RequestViewSchema].map(
+        (schema) => schema.safeParse({ ...durable, ...fields }).success,
+      );
+    const fromAgent = { originatingConnectionId: connectionId, originatingThreadId: null };
+    expect(accepts(fromAgent)).toEqual([true, true]);
+    expect(PendingRequestSchema.parse({ ...durable, ...fromAgent })).toMatchObject(fromAgent);
+    // A connection's ask never sits in a task, and it is the one origin.
+    expect(accepts({ ...fromAgent, originatingThreadId: createId("thread") })).toEqual([
+      false,
+      false,
+    ]);
+    expect(accepts({ ...fromAgent, originatingHomeKey: "home" })).toEqual([false, false]);
+    // The Home asks inside a task (an engine's sign-in) or with none (a schedule's approval).
+    expect(accepts({ originatingHomeKey: "home" })).toEqual([true, true]);
+    expect(accepts({ originatingHomeKey: "home", originatingThreadId: null })).toEqual([
+      true,
+      true,
+    ]);
+    // A Run's, an Occurrence's and a Watch's ask is always in a task.
+    expect(accepts({ originatingRunId: createId("run"), originatingThreadId: null })).toEqual([
+      false,
+      false,
+    ]);
+    expect(
+      accepts({
+        originatingOccurrenceId: createId("triggerOccurrence"),
+        originatingThreadId: null,
+      }),
+    ).toEqual([false, false]);
+    expect(
+      accepts({
+        originatingWatchActivationId: createId("triggerWatchActivation"),
+        originatingThreadId: null,
+      }),
+    ).toEqual([false, false]);
+    // No origin at all is refused, with or without a task.
+    expect(accepts({ originatingThreadId: null })).toEqual([false, false]);
+    expect(accepts({ ...fromAgent, originatingConnectionId: "mcn_not-a-connection" })).toEqual([
+      false,
+      false,
+    ]);
+  });
+
   it("keeps browser and integration payloads bounded and kind-specific", () => {
     const base = pendingApproval();
     const browserRequest = {

@@ -109,9 +109,9 @@ describe("the interface commands act as the person on the Home", () => {
       "ask",
     ],
     [
-      "everything connection's direct session",
+      "everything connection's direct work",
       { grant: "everything" },
-      binding("session:s1"),
+      binding("agent:mcn_00000000-0000-4000-8000-000000000001:1"),
       "full-access",
       "now",
     ],

@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
- * The Menu in a root's bar (Tasks or Tabs). What can go wrong:
+ * The Menu in a root's bar (a place: Home, a task, Tabs). What can go wrong:
  * - a docked sidebar offers a control that hides it, so a person can lose the
  *   one place to switch between tasks and tabs;
  * - with the sidebar a drawer, the Menu is missing, so it can be opened only
@@ -167,17 +167,20 @@ describe("the Menu in a root's bar", () => {
     expect(harness.options).toEqual({});
   });
 
-  it("leaves a task opened over Tasks its Back, while Tasks under it keeps the Menu", () => {
+  it("leads a task opened over Home with the Menu, as a root beside it, and a task deeper with Back", () => {
     harness.routes = [
       { key: "home", name: "Home" },
       { key: "thread-a", name: "Thread" },
     ];
     harness.routeKey = "thread-a";
     mount(false);
-    expect(harness.options).toEqual({});
-    harness.routeKey = "home";
-    mount(false);
     expect(leadingItems().map((item) => item.label)).toEqual(["Menu"]);
+    // A worker's task over the task that handed it out is drilled into.
+    harness.routes = [...harness.routes, { key: "thread-w", name: "Thread" }];
+    harness.routeKey = "thread-w";
+    harness.options = {};
+    mount(false);
+    expect(harness.options).toEqual({});
   });
 
   it("leaves a presented flow's own controls in charge", () => {

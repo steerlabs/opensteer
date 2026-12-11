@@ -1,4 +1,5 @@
 import { PluginAgentStore, PluginStore } from "@opensteer/database";
+import { workOwnerKey } from "@opensteer/core";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PluginCatalogue } from "../plugins/plugin-catalogue.js";
@@ -125,7 +126,7 @@ integration("a plugin's tab opens from its canonical page record", () => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {

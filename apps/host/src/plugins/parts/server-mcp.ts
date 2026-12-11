@@ -39,7 +39,7 @@ import {
 import type { Kysely } from "kysely";
 import { Readable, Transform } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
-import { OperationOutcomeUnknown } from "../../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../../agent-work/agent-work-service.js";
 import type { ToolCaller } from "../../agents/tool-caller.js";
 import {
   ComputerMcpSessionError,

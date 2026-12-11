@@ -1,8 +1,7 @@
 import {
   AgentOperationViewSchema,
+  type AgentConnectionId,
   type AgentOperationId,
-  type AgentSessionId,
-  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
@@ -13,8 +12,8 @@ const at = new Date("2026-12-09T10:00:00.000Z");
 function row(overrides: Partial<Parameters<typeof agentOperationView>[0]> = {}) {
   return {
     id: "aop_00000000-0000-4000-8000-000000000001" as AgentOperationId,
-    sessionId: "ags_00000000-0000-4000-8000-000000000002" as AgentSessionId,
-    connectionId: "connection_1",
+    connectionId: "mcn_00000000-0000-4000-8000-000000000002" as AgentConnectionId,
+    generation: 0,
     userId: "user_1" as UserId,
     operationKey: "key",
     tool: "browser_use",
@@ -42,7 +41,6 @@ function row(overrides: Partial<Parameters<typeof agentOperationView>[0]> = {}) 
     resultSummary: null,
     createdAt: at,
     updatedAt: at,
-    threadId: "thr_00000000-0000-4000-8000-000000000003" as ThreadId,
     ...overrides,
   };
 }
@@ -128,8 +126,6 @@ describe("AgentOperationViewSchema", () => {
   it("reads a row from an older Home without the newer facts, and a newer fact it cannot read as absent", () => {
     const older = {
       id: "aop_00000000-0000-4000-8000-000000000001",
-      sessionId: "ags_00000000-0000-4000-8000-000000000002",
-      taskId: "thr_00000000-0000-4000-8000-000000000003",
       tool: "computer_use",
       target: { grant: { kind: "device" }, name: "Studio Mac", device: null },
       mode: "auto",

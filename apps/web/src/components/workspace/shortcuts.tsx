@@ -361,7 +361,7 @@ export function useWorkspaceShortcuts({
           nav.openConversation("/");
           break;
         case "task": {
-          const list = taskList(hostClient.getSnapshot(), { personTasksOnly: true });
+          const list = taskList(hostClient.getSnapshot());
           const order = [
             ...list.working.map((row) => row.threadId),
             ...list.ready.map((row) => row.threadId),

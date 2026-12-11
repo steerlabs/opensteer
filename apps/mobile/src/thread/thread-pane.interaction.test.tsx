@@ -580,7 +580,7 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 }));
 vi.mock("../ui/notifications-context.js", () => ({
   useMobileNotifications: () => ({
-    enterThread: () => () => undefined,
+    enterView: () => () => undefined,
     intro: null,
     registration: { afterSuccessfulSend: async () => {} },
     readingLatest: () => undefined,

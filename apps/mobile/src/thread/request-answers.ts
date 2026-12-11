@@ -161,10 +161,15 @@ const reasonEngines: ReadonlySet<string> = new Set([
   "pi",
 ]);
 
+/**
+ * Whether the engine a Request's task runs on reads a reason with Don't allow. A Request no task
+ * asked (a connected agent's, the Home's) has no engine here to read one.
+ */
 export function threadTakesDenialReason(
   snapshot: Pick<HostSnapshot, "harnesses" | "threads">,
-  threadId: string,
+  threadId: string | null,
 ): boolean {
+  if (threadId === null) return false;
   const thread = snapshot.threads.find(({ id }) => id === threadId);
   const harness = snapshot.harnesses.find(({ id }) => id === thread?.harnessInstanceId);
   return harness !== undefined && reasonEngines.has(harness.driverKind);

@@ -12,7 +12,7 @@ import {
   type PluginRequestView,
 } from "@opensteer/client/plugins";
 import { agentAskAnswers } from "@opensteer/client/host";
-import { integrationRequestStillPending } from "@opensteer/client/integrations";
+import { requestStillPending } from "@opensteer/client/integrations";
 import { ActionLine } from "../action-line.js";
 import { requestAnswer, useAction } from "../use-action.js";
 import { ActionNote } from "../action-rows.js";
@@ -88,7 +88,7 @@ function useRespond(request: Request) {
         await respondToPluginRequest(hostClient, request, response);
       },
       reconcile: async () =>
-        (await integrationRequestStillPending(hostClient, request.originatingThreadId, request.id))
+        (await requestStillPending(hostClient, request))
           ? null
           : { kind: "confirmed", value: undefined },
     },

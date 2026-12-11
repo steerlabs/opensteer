@@ -11,11 +11,8 @@ import {
   type AuthoritySubject,
 } from "@opensteer/database";
 import { describeStore } from "@opensteer/database/test-support/store";
-import type { AgentGrant, UserId } from "@opensteer/core";
-import {
-  AgentSessionService,
-  OperationOutcomeUnknown,
-} from "../agent-sessions/agent-session-service.js";
+import { AgentConnectionIdSchema, type AgentGrant, type UserId } from "@opensteer/core";
+import { AgentWorkService, OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { AgentCallerResolver } from "../mcp/agent-caller.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 import { PluginCatalogue } from "./plugin-catalogue.js";
@@ -72,7 +69,7 @@ describeStore("plugin connections", (test) => {
       await bind(version === 1 ? everything : tasksOnly, "auto");
       const child = await connections.pluginBinding(f.userId, app.appId, 1);
       expect(child).toBeDefined();
-      const original = await liveAgentConnection(database, f.userId, child!.id);
+      const original = await liveAgentConnection(database, f.userId, child!.id, { acting: false });
       expect(original).toMatchObject({
         grant: version === 1 ? everything : tasksOnly,
         accessMode: "auto",
@@ -95,7 +92,7 @@ describeStore("plugin connections", (test) => {
         handlers: {},
         store,
       });
-      const bound = await mcp.pluginCaller(f.userId, child!.id);
+      const bound = await mcp.pluginCaller(f.userId, AgentConnectionIdSchema.parse(child!.id));
       const offered = await mcp.listInternalTools(bound);
       expect(offered.some(({ name }) => name === "opensteer_task_read")).toBe(true);
       expect(offered.some(({ name }) => name === "plugin_call")).toBe(
@@ -107,7 +104,9 @@ describeStore("plugin connections", (test) => {
         expectedRevision: original.grantRevision,
         accessMode: "approval-required",
       });
-      expect(await liveAgentConnection(database, f.userId, child!.id)).toMatchObject({
+      expect(
+        await liveAgentConnection(database, f.userId, child!.id, { acting: false }),
+      ).toMatchObject({
         accessMode: "approval-required",
         grantRevision: original.grantRevision + 1,
       });
@@ -143,7 +142,9 @@ describeStore("plugin connections", (test) => {
           .where("id", "=", child!.id)
           .executeTakeFirst(),
       ).toEqual({ revokedAt: expect.any(Date), cleanupCompletedAt: null });
-      await expect(mcp.pluginCaller(f.userId, child!.id)).rejects.toMatchObject({
+      await expect(
+        mcp.pluginCaller(f.userId, AgentConnectionIdSchema.parse(child!.id)),
+      ).rejects.toMatchObject({
         code: "forbidden",
       });
       expect(await store.driveConnectionCleanups()).toMatchObject({
@@ -200,28 +201,34 @@ describeStore("plugin connections", (test) => {
         widening: "presence-confirmed",
       },
     });
-    await expect(liveAgentConnection(database, f.userId, first!.id)).rejects.toMatchObject({
+    await expect(
+      liveAgentConnection(database, f.userId, first!.id, { acting: false }),
+    ).rejects.toMatchObject({
       code: "forbidden",
     });
     const second = await connections.pluginBinding(f.userId, v2.appId, v2.version);
     expect(second?.id).not.toBe(first!.id);
     await apps.rollback(f.userId, v1.appId, 1);
-    await expect(liveAgentConnection(database, f.userId, first!.id)).rejects.toMatchObject({
+    await expect(
+      liveAgentConnection(database, f.userId, first!.id, { acting: false }),
+    ).rejects.toMatchObject({
       code: "forbidden",
     });
     const replacedFirst = await connections.pluginBinding(f.userId, v1.appId, v1.version);
     expect(replacedFirst?.id).toEqual(expect.any(String));
     expect(replacedFirst?.id).not.toBe(first!.id);
-    await expect(liveAgentConnection(database, f.userId, replacedFirst!.id)).resolves.toMatchObject(
-      {
-        grant: everything,
-        accessMode: "approval-required",
-      },
-    );
+    await expect(
+      liveAgentConnection(database, f.userId, replacedFirst!.id, { acting: false }),
+    ).resolves.toMatchObject({
+      grant: everything,
+      accessMode: "approval-required",
+    });
 
     // A version can become active twice before the cleanup worker sees that it was replaced.
     await apps.rollback(f.userId, v2.appId, v2.version);
-    await expect(liveAgentConnection(database, f.userId, second!.id)).rejects.toMatchObject({
+    await expect(
+      liveAgentConnection(database, f.userId, second!.id, { acting: false }),
+    ).rejects.toMatchObject({
       code: "forbidden",
     });
     const replacedSecond = await connections.pluginBinding(f.userId, v2.appId, v2.version);
@@ -447,7 +454,8 @@ describeStore("plugin connections", (test) => {
     expect(original?.id).toEqual(expect.any(String));
     await connections.update(userId, {
       connectionId: parent.id,
-      expectedRevision: (await liveAgentConnection(database, userId, parent.id)).grantRevision,
+      expectedRevision: (await liveAgentConnection(database, userId, parent.id, { acting: false }))
+        .grantRevision,
       grant: tasksOnly,
       accessMode: "approval-required",
     });
@@ -468,7 +476,9 @@ describeStore("plugin connections", (test) => {
     const carried = await connections.pluginBinding(userId, next.appId, next.version);
     expect(carried?.id).toEqual(expect.any(String));
     expect(carried?.id).not.toBe(original?.id);
-    await expect(liveAgentConnection(database, userId, carried!.id)).resolves.toMatchObject({
+    await expect(
+      liveAgentConnection(database, userId, carried!.id, { acting: false }),
+    ).resolves.toMatchObject({
       grant: tasksOnly,
       accessMode: "approval-required",
     });
@@ -517,14 +527,15 @@ describeStore("plugin connections", (test) => {
       });
       const child = await connections.pluginBinding(userId, app.appId, app.version);
       expect(child).toBeDefined();
-      const sessions = new AgentSessionService({ store, holdMs: 0 });
+      const agentWork = new AgentWorkService({ store, holdMs: 0 });
+      const childId = AgentConnectionIdSchema.parse(child!.id);
       const sent = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const operationKey = randomUUID();
       let executions = 0;
-      const operation = sessions.run({
+      const operation = agentWork.run({
         ownerUserId: userId,
-        agentConnectionId: child!.id,
+        agentConnectionId: childId,
         operationKey,
         tool: "plugin_call",
         input: { action: "write" },
@@ -552,19 +563,12 @@ describeStore("plugin connections", (test) => {
           await Promise.race([operation, sent.promise]);
           expect(executions).toBe(1);
           if (ending === "child-stop") {
-            const session = await database
-              .selectFrom("agentSessions")
-              .select(["id", "threadId"])
-              .where("connectionId", "=", child!.id)
-              .executeTakeFirstOrThrow();
+            expect(await agentWork.stop({ ownerUserId: userId, connectionId: childId })).toEqual({
+              stopped: true,
+            });
             expect(
-              await sessions.stopSession({
-                ownerUserId: userId,
-                threadId: session.threadId,
-                sessionId: session.id,
-              }),
-            ).toEqual({ ended: true });
-            expect(await liveAgentConnection(database, userId, parent.id)).toMatchObject({
+              await liveAgentConnection(database, userId, parent.id, { acting: false }),
+            ).toMatchObject({
               principalKind: "mcp",
             });
           } else await connections.revoke(userId, parent.id);

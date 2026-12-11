@@ -3,7 +3,7 @@ import { hostname, tmpdir } from "node:os";
 import type { RunToolCapabilities } from "@opensteer/agent-tools";
 import { deviceAccess, sameRunnerAuxiliaryFence } from "@opensteer/protocol";
 import { stopPluginServerAttempt } from "./plugin-server-stopper.js";
-import { SessionPersonTools } from "../mcp/handlers/session-person.js";
+import { AgentPersonTools } from "../mcp/handlers/agent-person.js";
 import {
   attemptStopStateCapability,
   CorrelationIdSchema,
@@ -26,6 +26,7 @@ import {
 import {
   createRunFinishDrain,
   grantedDeviceApprovals,
+  parseAgentWorkBinding,
   recoverCommandAttempts,
   republishThreads,
   withDatabaseOperationSignal,
@@ -75,6 +76,7 @@ import { changeDeviceDrivers, removeDevice } from "../administration/device-remo
 import { TemporaryComputers } from "./temporary-computers.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
 import {
+  AgentConnectionIdSchema,
   AppIdSchema,
   DeviceIdSchema,
   iphoneScreenDefinitionId,
@@ -91,17 +93,14 @@ import {
   authorizeTabTarget,
   authorizeTabActor,
   deniedTabRows,
-  readableTabTasks,
+  readableTabWork,
   tabReadAuthority,
   canReadTab,
 } from "../tabs/tab-authority.js";
 import { TabToolHandlers } from "../mcp/handlers/tabs.js";
 import { BrowserScriptConfinement, BrowserToolHandlers } from "../mcp/handlers/browser.js";
 import { BrowserScriptService } from "../browser-use/browser-script-service.js";
-import {
-  AgentSessionService,
-  connectionCleanupEnding,
-} from "../agent-sessions/agent-session-service.js";
+import { AgentWorkService, connectionCleanupEnding } from "../agent-work/agent-work-service.js";
 import { createTranscriptFileServices } from "../threads/transcript-files.js";
 import {
   TranscriptFileAccess,
@@ -186,7 +185,6 @@ import {
   type EnvironmentId,
   type RunId,
   type RunnerId,
-  type AgentSessionId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -317,7 +315,7 @@ import {
 import { DefaultIntegrationAuthAttemptLifecycle } from "../access/integration-auth-attempt-service.js";
 import { PersonalTelemetryRelay, emitRunFinishedTelemetry } from "../access/personal-telemetry.js";
 import { AccessRequests } from "../devices/access-requests.js";
-import { DeviceService, endSessionComputerWork } from "../devices/device-service.js";
+import { DeviceService, endAgentWorkComputers } from "../devices/device-service.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { NotificationDispatcher } from "../notifications/notification-dispatcher.js";
 import { NotificationPreviewService } from "../notifications/notification-preview-service.js";
@@ -764,7 +762,7 @@ export async function createHostRuntime(
     /** The plugin side of tabs: built after tabs, read only when a plugin tab is shown. */
     let pluginTabPages: Pick<PluginCatalogue, "pageState"> | undefined;
     /** The connected agents' sessions, once made: the tab service, made first, tells them of closes. */
-    let agentSessionsLate: AgentSessionService | undefined;
+    let agentWorkLate: AgentWorkService | undefined;
     /** Plugin servers on computers, once made: the hubs made first tell it of their streams. */
     let serverPart: ServerPart | undefined;
     const tabStore = new TabStore(database);
@@ -851,7 +849,6 @@ export async function createHostRuntime(
     removeMutationHooks = installPersonalMutationHooks(database, {
       wake: (notice) => {
         if (BigInt(notice.head) > BigInt(syncHead)) syncHead = notice.head;
-        if (notice.doneAgentSessions) agentSessionsLate?.taskDone(notice.doneAgentSessions);
         // Invalidate the warm tab catalog before publishing durable `tab` / `tab-layout`
         // revisions so clients reacting immediately to the durable notice never read stale rows.
         if (notice.changedTabs.size > 0)
@@ -1352,7 +1349,7 @@ export async function createHostRuntime(
     });
     computerUse = new ComputerUseService({
       deploymentId: deployment.id,
-      agentSessionDatabase: store.database,
+      agentWorkDatabase: store.database,
       onSessionEnded: (sessionId) => displayStreams?.endSession(sessionId),
       onAuthorityRevoked: ({ runId, bindingGeneration }) =>
         devices.resetComputerGeneration(runId, bindingGeneration),
@@ -1545,8 +1542,8 @@ export async function createHostRuntime(
             : query.where("windowId", "=", windowId);
         return (await query.executeTakeFirst()) ?? null;
       },
-      resolveActor: (runId, ownerId) =>
-        store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }),
+      resolveActor: async (runId, ownerId) =>
+        (await store.resolvePlaceActor({ agentBindingId: `run:${runId}`, ownerId }))?.owner ?? null,
       threadTitle: async (threadId, ownerUserId) =>
         (await store.getThreadForOwner(threadId, ownerUserId))?.title ?? null,
     });
@@ -1719,7 +1716,7 @@ export async function createHostRuntime(
       onMissingActor: (sessionId, bindingId) => logMissingBrowserActor(sessionId, bindingId),
       // A closed tab or ended browser session has no remaining Watch place.
       onHoldsDropped: (ownerId, tabIds) => {
-        for (const tabId of tabIds) agentSessionsLate?.liveWork.forgetTab(ownerId, tabId);
+        for (const tabId of tabIds) agentWorkLate?.liveWork.forgetTab(ownerId, tabId);
       },
       hostOrigin: config.canonicalOrigin,
       personal: true,
@@ -1762,7 +1759,7 @@ export async function createHostRuntime(
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
       onProfileArchived: (profileId) => {
-        agentSessionsLate?.profileDeleted(profileId);
+        agentWorkLate?.profileDeleted(profileId);
         realtime.refreshObservedBrowserUsage();
       },
       onError: (error) => reportBrowserUsageError(error),
@@ -1790,7 +1787,7 @@ export async function createHostRuntime(
       mediaHub.closeAuthSession(sessionId);
     };
     let reportBrowserSignInError: (error: unknown) => void = () => undefined;
-    let onSessionRequestClosed: AgentSessionService["requestClosed"] | undefined;
+    let onAgentRequestClosed: AgentWorkService["requestClosed"] | undefined;
     let logBrowserSourceEvent: (event: string, fields: Record<string, unknown>) => void = () =>
       undefined;
     const passwordSignIns = new PasswordSignInService({
@@ -1805,10 +1802,20 @@ export async function createHostRuntime(
           ? { name: runner.name, runnerId: runner.id }
           : null;
       },
-      describe: async ({ ownerId, threadId }) => ({
+      describe: async ({ ownerId, owner }) => ({
         deploymentId: deployment.id,
         deploymentName: config.deploymentName ?? "Opensteer",
-        threadTitle: (await store.getThreadForOwner(threadId, ownerId))?.title ?? "An agent",
+        threadTitle:
+          (owner.kind === "task"
+            ? (await store.getThreadForOwner(owner.threadId, ownerId))?.title
+            : (
+                await database
+                  .selectFrom("agentConnections")
+                  .select("label")
+                  .where("id", "=", owner.connectionId)
+                  .where("userId", "=", ownerId)
+                  .executeTakeFirst()
+              )?.label) ?? "An agent",
       }),
       onError: (error) => reportBrowserSignInError(error),
       onContinuationReady: () => notifyIntegrationContinuations(),
@@ -1819,7 +1826,7 @@ export async function createHostRuntime(
     });
     browser.setLoginLeaseValidator((input) =>
       input.bindingId
-        ? passwordSignIns.validateSessionLease({
+        ? passwordSignIns.validateAgentLease({
             ...input,
             bindingId: input.bindingId,
             profileId: input.profileId ?? null,
@@ -2152,8 +2159,7 @@ export async function createHostRuntime(
         };
       },
       canRead: canReadTab,
-      canReadTask: async (actor, id, db) => (await readableTabTasks(actor, [id], db)).has(id),
-      readableTasks: (actor, ids, db) => readableTabTasks(actor, ids, db),
+      readableWork: (actor, owners, db) => readableTabWork(actor, owners, db),
       readAuthority: async (actor, db) => {
         const check = await tabReadAuthority(actor, db);
         return async (row) => {
@@ -2188,7 +2194,7 @@ export async function createHostRuntime(
       // A closed tab is no longer where any connected agent works (late: the sessions come later).
       closed: (ownerId, tabId) => {
         nativeMedia?.tabClosed(ownerId, tabId);
-        agentSessionsLate?.liveWork.forgetTab(ownerId, tabId);
+        agentWorkLate?.liveWork.forgetTab(ownerId, tabId);
         placePresence.forgetTab(ownerId, tabId);
       },
     });
@@ -2496,14 +2502,18 @@ export async function createHostRuntime(
         case "requestChanged":
           taskQuestions?.requestChanged(reaction);
           passwordSignIns.requestChanged(reaction);
-          if (reaction.status !== "pending") onSessionRequestClosed?.(reaction.requestId);
+          if (reaction.status !== "pending") onAgentRequestClosed?.(reaction.requestId);
           pluginExecutions?.observe(reaction);
           notificationDispatcher?.dispatch(reaction);
           notices.notify({ requestId: reaction.requestId });
           void store.requests
             .get(reaction.requestId)
             .then((request) => {
-              if (request) browser.observeRequest(request);
+              if (!request) return;
+              browser.observeRequest(request);
+              // A connected agent's own ask: its readers reread its asks (`host.agent-live`).
+              if (request.originatingConnectionId)
+                agentWorkLate?.requestChanged(request.requestedBy, request.originatingConnectionId);
             })
             .catch(reportMutationFailure);
           if (reaction.status !== "pending") notifyIntegrationContinuations();
@@ -4452,7 +4462,7 @@ export async function createHostRuntime(
       localProviders: providerNames,
       authority: pluginAuthority,
       executions: pluginExecutions,
-      sessions: () => agentSessions,
+      agentWork: () => agentWork,
       command: (call) => commandTools.opensteer_command(call),
       store,
       settings: pluginAgentStore,
@@ -4508,8 +4518,8 @@ export async function createHostRuntime(
     });
     void pluginService.start().catch(() => undefined);
     defaultPluginsSeeder.wake();
-    // An external agent's direct work: sessions, operations and the person's answers to them.
-    let reportAgentSessionError: (error: unknown) => void = () => {};
+    // An external agent's direct work: its open work, operations and the person's answers to them.
+    let reportAgentWorkError: (error: unknown) => void = () => {};
     // The browser for connected agents: scripts kept to the reviewed profile, and raw CDP.
     const browserScriptConfinement = new BrowserScriptConfinement();
     const browserScripts = new BrowserScriptService({
@@ -4517,26 +4527,29 @@ export async function createHostRuntime(
       store,
       tabs: browserScriptConfinement.tabs(tabs),
       ...(options.replWorkerEntry ? { workerEntry: options.replWorkerEntry } : {}),
-      workingIn: (bindingId, tabId) => agentSessions.liveWork.note(bindingId, tabId),
+      workingIn: (bindingId, tabId) => agentWork.liveWork.note(bindingId, tabId),
     });
-    const agentSessions = new AgentSessionService({
+    const agentWork = new AgentWorkService({
       store,
       ...(options.agentOperationHoldMs === undefined
         ? {}
         : { holdMs: options.agentOperationHoldMs }),
+      // Everything one generation of an agent's work holds ends with it: raw CDP, browser
+      // scripts and their attachments, plugin runs, and its computer work (the app, then the
+      // script). Its place actors read their standing again and clear.
       closeBinding: (bindingId, reason) => {
         browser.closeStandardCdpForBinding(bindingId, reason);
-        void pluginExecutions?.stopSession(bindingId).catch(reportAgentSessionError);
+        browser.invalidateAgentPlaceAuthority(parseAgentWorkBinding(bindingId)!.connectionId);
+        void pluginExecutions?.stopForBinding(bindingId).catch(reportAgentWorkError);
         void browserScripts
           .closeBrowserScriptsForBinding(bindingId)
-          .catch((error: unknown) => reportAgentSessionError(error));
-        // A connected agent's computer work ends with its session: the app, then the script.
-        return endSessionComputerWork(bindingId, {
+          .catch((error: unknown) => reportAgentWorkError(error));
+        return endAgentWorkComputers(bindingId, {
           computerUse,
           devices,
         });
       },
-      onError: (error) => reportAgentSessionError(error),
+      onError: (error) => reportAgentWorkError(error),
       ...(managedBrowserPool
         ? {
             onPooledBrowserUseTiming: (trace) =>
@@ -4548,12 +4561,12 @@ export async function createHostRuntime(
         browserScripts.resetBrowserScriptsForBinding(bindingId, revision),
       releaseBindingPlaces: (bindingId) => browser.releaseHolds(bindingId),
       pruneBindingTabs: (...args) => browser.pruneBindingTabs(...args),
-      // What a session is doing now goes to the person who owns the Home, and to no one else.
+      // What an agent is doing now goes to the person who owns the Home, and to no one else.
       onLiveWork: (ownerUserId, notice) =>
-        realtime.sendToUsers([ownerUserId], { type: "host.agent-working-in", ...notice }),
+        realtime.sendToUsers([ownerUserId], { type: "host.agent-live", ...notice }),
     });
-    agentSessionsLate = agentSessions;
-    onSessionRequestClosed = (requestId) => agentSessions.requestClosed(requestId);
+    agentWorkLate = agentWork;
+    onAgentRequestClosed = (requestId) => agentWork.requestClosed(requestId);
     const countedForSeal = <T>(apply: () => Promise<T>): Promise<T> => sealedHome.count(apply);
     const triggerTools = new TriggerToolHandlers(triggers, store, {
       requests: () => commandRequestsForTools,
@@ -4568,18 +4581,8 @@ export async function createHostRuntime(
       },
       onError: (error) => app.log.error({ err: error }, "A Request hold could not read"),
     });
-    const tabTools = new TabToolHandlers(
-      tabs,
-      agentSessions,
-      (owner, grant) => grantedDeviceApprovals(store.database, owner, grant),
-      async (sessionId) =>
-        (
-          await database
-            .selectFrom("agentSessions")
-            .select("threadId")
-            .where("id", "=", sessionId as AgentSessionId)
-            .executeTakeFirst()
-        )?.threadId,
+    const tabTools = new TabToolHandlers(tabs, agentWork, (owner, grant) =>
+      grantedDeviceApprovals(store.database, owner, grant),
     );
     const commandTools = new CommandTools({
       database,
@@ -4621,7 +4624,7 @@ export async function createHostRuntime(
         tabs: tabTools,
         discoverSources: { tabs },
         browser: new BrowserToolHandlers({
-          sessions: agentSessions,
+          agentWork,
           tabs,
           scripts: browserScripts,
           confinement: browserScriptConfinement,
@@ -4645,8 +4648,8 @@ export async function createHostRuntime(
           pooledTab: (actor, tabId) => tabs.connectionTab(actor, tabId),
           origin: config.canonicalOrigin,
         }),
-        sessionPerson: new SessionPersonTools({
-          sessions: agentSessions,
+        agentPerson: new AgentPersonTools({
+          agentWork,
           tabs,
           browser,
           logins: savedLogins,
@@ -4656,7 +4659,7 @@ export async function createHostRuntime(
         devices: new DeviceToolHandlers({
           devices,
           access: accessRequests,
-          sessions: agentSessions,
+          agentWork,
           store,
           deviceAsks: deviceAskReconciler,
           requestHold,
@@ -4719,14 +4722,14 @@ export async function createHostRuntime(
         await agentTools.closeLineage(connectionId, minimumGrantRevision);
       },
       stopper: {
-        stopAgentSession: (attempt, cleanup, settle) =>
-          agentSessions.stopAgentSession(
-            attempt.id,
+        stopAgentWork: (attempt, cleanup, settle) =>
+          agentWork.stopAgentWork(
+            { connectionId: attempt.id, generation: attempt.generation },
             connectionCleanupEnding(cleanup.reason),
             settle,
           ),
         stopDirectOperation: (attempt, cleanup) =>
-          agentSessions.stopDirectOperation(attempt.id, connectionCleanupEnding(cleanup.reason)),
+          agentWork.stopDirectOperation(attempt.id, connectionCleanupEnding(cleanup.reason)),
         async stop(attempt, cleanup) {
           if (attempt.kind === "standard-cdp") {
             browser.stopStandardCdpAttempt(attempt.id);
@@ -4814,7 +4817,11 @@ export async function createHostRuntime(
       onFailure: (error, connectionId) =>
         app.log.warn({ err: error, connectionId }, "A connected agent's work did not stop"),
       afterStop: (connectionId, _reason, cause) =>
-        agentSessions.closeConnection(connectionId, false, connectionCleanupEnding(cause)),
+        agentWork.closeConnection(
+          AgentConnectionIdSchema.parse(connectionId),
+          false,
+          connectionCleanupEnding(cause),
+        ),
     });
     const driveConnectionCleanups = () =>
       connectionEffects.driveCleanups().finally(() => connectionMaintenance?.wake());
@@ -4861,7 +4868,7 @@ export async function createHostRuntime(
         },
         connections,
         connectionEffects: { stopLineage: driveConnectionCleanups },
-        agentOperations: agentSessions,
+        agentOperations: agentWork,
         stopTaskPluginServers: (taskId, mode) => servers.stopTaskServers(taskId, mode),
         placePresence,
         passkeys: config.passkeys === true,
@@ -5006,24 +5013,24 @@ export async function createHostRuntime(
       directoryRefreshTimer.unref();
       app.addHook("onClose", async () => clearInterval(directoryRefreshTimer));
     }
-    let recoveredAgentSessions = false;
+    let startedAgentWork = false;
     connectionMaintenance = new DeadlineDrain({
       onError: (error) => app.log.warn({ err: error }, "Connected agent cleanup failed"),
       drain: async () => {
-        if (!recoveredAgentSessions) {
-          await agentSessions.start();
-          recoveredAgentSessions = true;
+        if (!startedAgentWork) {
+          await agentWork.start();
+          startedAgentWork = true;
         }
         await connectionEffects.driveCleanups();
         return connectionStore.nextMaintenance(new Date(Date.now() + 30_000));
       },
     });
     app.addHook("onClose", async () => connectionMaintenance?.close());
-    reportAgentSessionError = (error) =>
+    reportAgentWorkError = (error) =>
       app.log.warn({ err: error }, "A connected agent's direct work failed to settle");
     app.addHook("onClose", async () => {
-      agentSessions.stop();
-      await agentSessions.drain();
+      agentWork.shutdown();
+      await agentWork.drain();
       await browserScripts.close();
     });
     // Work handed off before this process can no longer report: its outcome is unknown. Then a
@@ -5193,7 +5200,7 @@ export async function createHostRuntime(
       settle: async () => {
         await settleSealedHomeWork(database, {
           links,
-          liveOperationIds: agentSessions.runningOperationIds(),
+          liveOperationIds: agentWork.runningOperationIds(),
         });
       },
       wakeWork: wakeMainComputerWork,
@@ -5368,7 +5375,7 @@ export async function createHostRuntime(
     // every new request but the moved descriptor (`installSupersededGate`); a Runner already
     // connected stays so what already ran can deliver its result and settle.
     stopWorkConnections = () => {
-      agentSessions.stop();
+      agentWork.shutdown();
       void Promise.allSettled([
         triggerScheduleLoop.close(),
         watchService?.close(),
@@ -5378,7 +5385,7 @@ export async function createHostRuntime(
       ]);
     };
     if (leaseKeeper?.superseded) {
-      agentSessions.stop();
+      agentWork.shutdown();
     } else {
       triggerScheduleLoop.start();
       watchService.start();

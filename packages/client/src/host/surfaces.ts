@@ -1,5 +1,10 @@
 import { taskWorkView } from "./task-work-view.js";
-import { TabIdSchema, type BrowserPageContentPart, type TabId } from "@opensteer/core";
+import {
+  TabIdSchema,
+  tabWorkOwner,
+  type BrowserPageContentPart,
+  type TabId,
+} from "@opensteer/core";
 import { computerAppIdentityKey, type ComputerAppIdentity } from "@opensteer/protocol";
 import type { Turn } from "./agent-activity-model.js";
 import type { BrowserSessionUseSummary, HostSnapshot, PlaceEntry } from "./client.js";
@@ -111,7 +116,12 @@ export function conversationSurfaces(
 ): SurfaceItem[] {
   const threads = conversationThreadIds(snapshot, threadId);
   return placeList(snapshot)
-    .filter((place) => place.tab.usedBy.some((holder) => threads.has(holder.taskId)))
+    .filter((place) =>
+      place.tab.usedBy.some((holder) => {
+        const owner = tabWorkOwner(holder);
+        return owner.kind === "task" && threads.has(owner.threadId);
+      }),
+    )
     .map(surfaceItem);
 }
 const surfaceItems = new WeakMap<PlaceItem, SurfaceItem>();
@@ -500,7 +510,8 @@ export function liveWork(
       state: "idle",
       statusLine: null,
       surfaces: [surfaceItem(place)],
-      threadId: place.tab.usedBy[0]!.taskId,
+      threadId:
+        place.tab.usedBy.map(tabWorkOwner).find((owner) => owner.kind === "task")?.threadId ?? null,
       title: place.title,
     }));
   return [...listed, ...unlisted];

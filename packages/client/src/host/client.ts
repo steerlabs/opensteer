@@ -4,7 +4,7 @@ import { failureProvenance } from "../connections/operation-error.js";
 import type { ClientCommandInput } from "./device-commands.js";
 import type { MachineAccessUpdateInput, IphoneScreenAttachInput } from "./device-commands.js";
 import type { TabsClient } from "./tabs-contract.js";
-import type { AnsweredQuestion } from "@opensteer/core";
+import type { AgentConnectionId, AnsweredQuestion } from "@opensteer/core";
 import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
 import type { DesktopUpdates } from "../connections/desktop-updates-contract.js";
 import type { ChannelAccount, IntegrationConnection } from "@opensteer/channel-core";
@@ -255,10 +255,6 @@ export interface ThreadSummary {
   startedByOther?: boolean | undefined;
   /** The connection lineage the Home disclosed in the person's task view. */
   originConnectionId?: string;
-  /** A connected agent works this task itself; Stop it with `agent.session.stop`. */
-  agentSessionId?: string | null;
-  /** A connected agent's own task: its session and connection, kept after the session ends. */
-  externalWork?: import("@opensteer/protocol/personal-sync").PersonalTaskExternalWork | null;
   /** The chat or connected agent that started this task ended, so it takes no new messages. */
   endedOrigin?: "chat" | "agent" | null | undefined;
   /** Active provider retry on the task's executing Run, when retrying. */
@@ -878,11 +874,11 @@ export interface HostSnapshot {
    */
   readonly pluginDataVersions?: Readonly<Record<string, number>>;
   /**
-   * What each task's connected agent is doing now and where, by task id: what the Home that owns
-   * it said on this socket (`host.agent-working-in`), dropped as each socket attaches (the Home
-   * then sends every session's state again).
+   * What each connected agent is doing now and where, by connection id: what the Home that owns
+   * it said on this socket (`host.agent-live`), dropped as each socket attaches (the Home then
+   * tells each agent with open work again). Read it through `agentLiveOf`.
    */
-  readonly agentLiveWork?: Readonly<Record<string, import("@opensteer/core").AgentLiveWork>>;
+  readonly agentLive?: Readonly<Record<string, import("@opensteer/core").AgentLive>>;
   readonly savedViewReadiness?: SavedViewReadiness;
   /**
    * Per conversation this client shows, whether its browser usage has been
@@ -912,6 +908,12 @@ export interface HostSnapshot {
    * sidebar row and the questions above a conversation all read this.
    */
   waitingRequests: readonly WaitingRequestView[];
+  /**
+   * Whether `waitingRequests` is the list the Home states now: read at the pending count and
+   * Requests revision its shell gives. False until the first read after attach lands, and while
+   * a change waits to be read. What is answered where (`attentionTarget`) waits for it.
+   */
+  waitingRequestsCurrent: boolean;
   /**
    * The resource kinds whose first read has landed for this viewer. Until a kind is here, its
    * fields are unknown rather than empty: a surface says it is loading, never "none".
@@ -1357,6 +1359,13 @@ export interface HostClient extends TabsClient {
   visitThread(threadId: string, visitedAt: string): Promise<void>;
   /** Sets shared Done or reopens the task. */
   setTaskDone(threadId: string, done: boolean): Promise<void>;
+  /**
+   * Stops a connected agent: its work ends, its pending asks close, and every call it makes is
+   * refused until `agentResume`. True when this stopped it; false when it was already stopped.
+   */
+  agentStop(connectionId: AgentConnectionId): Promise<boolean>;
+  /** Lets a stopped agent work again from its next call. False when it was not stopped. */
+  agentResume(connectionId: AgentConnectionId): Promise<boolean>;
 
   loadEarlierTasks(): Promise<void>;
   loadEarlierNeedsYou(): Promise<void>;

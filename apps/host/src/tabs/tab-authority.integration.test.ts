@@ -1,6 +1,6 @@
 import { createIntegrationId } from "@opensteer/integration-core";
 import { upsertSelfDeviceInTransaction } from "@opensteer/database";
-import { DeviceIdSchema } from "@opensteer/core";
+import { DeviceIdSchema, workOwnerKey } from "@opensteer/core";
 import { createId, TabIdSchema, WindowIdSchema, type TabId } from "@opensteer/core";
 import { AgentConnectionStore, TabStore } from "@opensteer/database";
 import { createStoreFixture } from "@opensteer/database/test-support/store";
@@ -73,7 +73,7 @@ integration("production tab authority", () => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
@@ -712,8 +712,7 @@ integration("tab projection database cost", () => {
         ),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      readableTasks: async () => new Set(),
-      canReadTask: async () => true,
+      readableWork: async () => new Set(),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {

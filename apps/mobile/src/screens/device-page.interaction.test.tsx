@@ -31,6 +31,7 @@ const state = vi.hoisted(() => ({
   dispatch: vi.fn(),
   focused: true,
   openThread: vi.fn(),
+  openOwner: vi.fn(),
 }));
 vi.mock("react-native", () => ({
   Alert: { alert: () => undefined },
@@ -85,12 +86,19 @@ vi.mock("../ui/notifications-context.js", () => ({
   }),
 }));
 vi.mock("./open-task.js", () => ({
-  useOpenTask: () => ({ openThread: state.openThread, openNewTask: async () => undefined }),
+  useOpenTask: () => ({
+    openThread: state.openThread,
+    openOwner: state.openOwner,
+    openNewTask: async () => undefined,
+  }),
 }));
 // The React Native blocks a native section holds, named by the page's own words for them.
 vi.mock("../computers/computer-use-block.js", () => ({
   ComputerUseBlock: () => null,
   ComputerUseSessionRow: () => null,
+  computerSessionOwnerTitle: (session: { threadTitle: string | null }) =>
+    session.threadTitle ?? "Untitled thread",
+  useComputerSessionOwners: () => null,
 }));
 vi.mock("../computers/computer-app-approval.js", () => ({ ComputerSetupApprovals: () => null }));
 vi.mock("../iphone-apps/iphone-apps-block.js", () => ({ IphoneAppsBlock: () => null }));
@@ -110,6 +118,7 @@ afterEach(() => {
   state.goBack.mockClear();
   state.dispatch.mockClear();
   state.openThread.mockClear();
+  state.openOwner.mockClear();
   state.page = null;
   state.host = null;
   state.home = null;
@@ -258,16 +267,16 @@ describe("one page for every kind of device", () => {
     });
   });
 
-  it("pushes the task a live session belongs to", async () => {
+  it("opens the task or connected agent a live session works for", async () => {
     await open(agentPhone, async () => {
       const live = state.page!.sections.find(({ key }) => key === "live")!.rows[0]!;
       if (live.kind !== "content") throw new Error("The session was not a row of its own");
       const content = live.content as ReactElement<{
-        onOpenThread: (id: string) => void;
-        session: { threadId: string };
+        onOpenOwner: (owner: unknown) => void;
+        session: { owner: unknown };
       }>;
-      content.props.onOpenThread(content.props.session.threadId);
-      expect(state.openThread).toHaveBeenCalledWith(content.props.session.threadId);
+      content.props.onOpenOwner(content.props.session.owner);
+      expect(state.openOwner).toHaveBeenCalledWith(content.props.session.owner);
     });
   });
 

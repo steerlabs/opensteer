@@ -3,13 +3,7 @@ import { sideMemory } from "../side-memory.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
-import {
-  isTopLevel,
-  openTopLevel,
-  sidebarSwipes,
-  type StackView,
-  type TopLevelTarget,
-} from "../top-level.js";
+import { openTopLevel, topLevelRoute, type StackView, type TopLevelTarget } from "../top-level.js";
 import {
   useCallback,
   useEffect,
@@ -52,11 +46,7 @@ import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-contex
 import { appear, exit } from "../ui/motion.js";
 import { Pane } from "../ui/pane.js";
 import { TabDockLayer, type TabDockDestination } from "../shell/tab-dock.js";
-import {
-  SidebarDrawer,
-  type SidebarDrawerMethods,
-  type SidebarDrawerState,
-} from "./sidebar-drawer.js";
+import { SidebarDrawer, type SidebarDrawerMethods } from "./sidebar-drawer.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
 import {
   SidebarControlContext,
@@ -66,12 +56,7 @@ import {
   sidebarRef,
   type SidebarControl,
 } from "./sidebar-context.js";
-import {
-  SidebarPanel,
-  type ShelfMemory,
-  type SidebarActions,
-  type SidebarDestination,
-} from "./sidebar-panel.js";
+import { SidebarPanel, type ShelfMemory, type SidebarActions } from "./sidebar-panel.js";
 
 /**
  * The sidebar around the app's one native stack.
@@ -93,10 +78,10 @@ import {
  * tree, so folding and unfolding keep every screen, draft, scroll position and
  * stream exactly where it was.
  *
- * The drawer can be swiped open only from a root — Home or Tabs, which carry
- * the Menu and have no Back of their own — so it never competes with a
- * drill-in's swipe back or a sheet's gestures. There the swipe starts anywhere
- * on the screen, not only at its edge.
+ * The drawer can be swiped open only from a root — anything the sidebar opens,
+ * which carries the Menu and has no Back of its own (`top-level.ts`) — so it
+ * never competes with a drill-in's swipe back or a sheet's gestures. There the swipe starts anywhere on the
+ * screen, not only at its edge.
  *
  * The drawer is not a panel beside the screen: it comes in over the whole
  * window, every platform alike, and the screen beneath sinks back, blurs and
@@ -108,7 +93,7 @@ import {
  * screen's own bar items in it, the screen stays where it is under the glass,
  * so the Menu is never pulled away from its bar.
  *
- * Over the stack's own pane it draws the tab dock between those two roots
+ * Over the stack's own pane it draws the tab dock between Home and Tabs
  * (`TabDockLayer`), once, so the glass covers it and switching roots fades
  * one into the other beneath a dock that stays where it is.
  * Docked as a column, the sidebar's rows switch between them and there is no
@@ -116,17 +101,6 @@ import {
  */
 /** The narrowest drawer worth opening: past a fold nearer than this it may cross it. */
 const sidebarMinimumWidth = 260;
-
-/**
- * The sidebar row each place over Home belongs to: a tab opened alone is one
- * of Tabs, and the Home's own page is its footer row. A task is marked by its
- * own row instead, and Home itself — a new task — by none.
- */
-const destinations: Readonly<Partial<Record<string, SidebarDestination>>> = {
-  Deployment: "Deployment",
-  Tabs: "Tabs",
-  WorkspaceBrowser: "Tabs",
-};
 
 interface ShellProps {
   readonly children: ReactNode;
@@ -165,7 +139,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const verticalBar = useVerticalBar();
   const rtl = I18nManager.isRTL;
   const [visible, setVisible] = useState(false);
-  const visibleRef = useRef(false);
   const trigger = useRef<HostInstance | null>(null);
   const restoreFocus = useRef(false);
   const latest = useRef(props.state);
@@ -184,36 +157,27 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const scrollMemory = useMemo<ScrollMemory>(() => ({ offset: 0 }), [deploymentId]);
   const shelfMemory = useMemo<ShelfMemory>(() => ({ list: null }), [deploymentId]);
   const focused = layoutRoute(props.state);
-  // The sidebar marks the place the stack was opened into over Home, not
-  // whatever is drilled into over it: a subagent opened from a task leaves that
-  // task the one marked open, and a tab opened from Tabs leaves Tabs marked.
   const presented = presentedFrom(props.state);
-  const opened = props.state.routes.slice(0, presented < 0 ? props.state.index + 1 : presented);
-  const place = deploymentId === null ? undefined : (opened[1] ?? opened[0]);
-  const destination = place === undefined ? null : (destinations[place.name] ?? null);
-  const task = opened.slice(1).find((route) => route.name === "Thread");
-  const taskParams = isRecord(task?.params) ? task.params : null;
-  const selectedThreadId =
-    typeof taskParams?.["threadId"] === "string" ? taskParams["threadId"] : null;
+  // The root in front (`top-level.ts`), whatever is drilled into over it or presented over it.
+  // The sidebar marks it, and tapping its mark returns to it: a subagent opened from a task leaves
+  // that task marked, and a task opened from Tabs leaves Tabs marked.
+  const current = deploymentId === null ? undefined : topLevelRoute(props.state);
+  const destination =
+    current?.name === "Deployment" || current?.name === "Tabs" ? current.name : null;
+  const selectedThreadId = current?.name === "Thread" ? threadIdOf(current.params) : null;
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
-  const frontParams = isRecord(front?.params) ? front.params : null;
-  const viewedThreadId =
-    front?.name === "Thread" && typeof frontParams?.["threadId"] === "string"
-      ? frontParams["threadId"]
-      : null;
-  const swipes = sidebarSwipes(focused, props.state);
-  // The root in front, sheets aside, which the tab dock marks; on any other screen, none. The
-  // dock itself is away while anything is presented over that root (`covered`), on every
-  // platform: Android draws a sheet inside the stack's view, where a dock left in view would
-  // stand over it and take its taps.
+  const viewedThreadId = front?.name === "Thread" ? threadIdOf(front.params) : null;
+  // Whether the screen in front, sheets aside, is that root: only there may a swipe open the
+  // drawer, and only there does the dock stand.
+  const atRoot = focused !== undefined && focused.key === current?.key;
+  // The dock marks the root in front when it is one of the two it switches between; a task's own
+  // composer stands at its foot. It is away while anything is presented over that root
+  // (`covered`), on every platform: Android draws a sheet inside the stack's view, where a dock
+  // left in view would stand over it and take its taps.
   const covered = presented >= 0;
   const root: TabDockDestination | null =
-    deploymentId === null || focused === undefined || !isTopLevel(props.state, focused.key)
-      ? null
-      : focused.name === "Tabs"
-        ? "Tabs"
-        : "Home";
+    atRoot && (current?.name === "Home" || current?.name === "Tabs") ? current.name : null;
   // However it was reached, a page in front — a tab, app or phone its route
   // names — arranges itself and whoever is beside it around the folds it can
   // use, in the sidebar's room too.
@@ -286,12 +250,10 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     surfaceRegions(props.bounds, regions).occlusions,
   );
 
-  // A choice closes the drawer and the screen it changes closes it again; a
-  // second close would restart the spring from rest, so the slide would stall.
-  const closing = useRef(false);
+  // A choice closes the drawer and the screen it changes closes it again: the
+  // drawer itself knows whether anything is left to close, so every close goes
+  // to it.
   const close = useCallback(() => {
-    if (!visibleRef.current || closing.current) return;
-    closing.current = true;
     drawer.current?.close();
   }, []);
   const open = useCallback((from?: HostInstance | null) => {
@@ -303,7 +265,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     void dismissKeyboard();
     trigger.current = from ?? null;
     restoreFocus.current = true;
-    closing.current = false;
     drawer.current?.open();
   }, []);
   const control = useMemo<SidebarControl>(() => ({ close, open }), [close, open]);
@@ -314,13 +275,9 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     };
   }, [control]);
 
-  const onDrawerStateChanged = useCallback((state: SidebarDrawerState, willShow: boolean) => {
-    if (state === "idle" || willShow) closing.current = false;
-    // A drag has not decided where it will rest, so any movement counts as
-    // covering the screen until the drawer settles.
-    const next = state === "idle" ? willShow : true;
-    if (visibleRef.current === next) return;
-    visibleRef.current = next;
+  // The drawer says when it starts and stops covering the screen, a drag
+  // included from its first point, as its own position has it.
+  const onDrawerShownChanged = useCallback((next: boolean) => {
     setVisible(next);
     // The drawer's own drag dismissal reaches only React Native's text inputs, not the composer's.
     if (next) {
@@ -503,14 +460,14 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       <SidebarDockedContext.Provider value={docked}>
         <SidebarVisibleContext.Provider value={visible}>
           <SidebarDrawer
-            onStateChanged={onDrawerStateChanged}
+            onShownChanged={onDrawerShownChanged}
             // Beside iPhone Duo's vertical bar the screen must stay under the bar UIKit pins.
             recede={!verticalBar}
             ref={drawer}
             renderPanel={renderDrawer}
             // The leading edge, where the column docks and iOS's own swipe starts.
             side={rtl ? "right" : "left"}
-            swipeOpen={swipes && !docked}
+            swipeOpen={atRoot && !docked}
             width={drawerWidth}
           >
             {() => (
@@ -578,6 +535,10 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
       </SidebarDockedContext.Provider>
     </SidebarControlContext.Provider>
   );
+}
+
+function threadIdOf(params: object | undefined): string | null {
+  return isRecord(params) && typeof params["threadId"] === "string" ? params["threadId"] : null;
 }
 
 const styles = StyleSheet.create({

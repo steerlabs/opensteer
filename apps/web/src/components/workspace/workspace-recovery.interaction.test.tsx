@@ -913,7 +913,10 @@ describe("the v7 web review's findings", () => {
     // One phone is one tab: the person's own view is in front of the task still using it.
     expect(phones).toHaveLength(1);
     expect(phones[0]!.destination).toEqual(destination);
-    expect(phones[0]!.occupants.map((occupant) => occupant.threadId)).toContain(threadId);
+    expect(phones[0]!.occupants.map(({ owner }) => owner)).toContainEqual({
+      kind: "task",
+      threadId,
+    });
     expect(runPlaceDestination(client.runPlace(runId)!, client.getSnapshot())).toEqual(destination);
     // The phone is in the middle now, so the conversation's viewfinder steps aside for it.
     expect(document.querySelector(".viewfinder .computer-watch")).toBeNull();

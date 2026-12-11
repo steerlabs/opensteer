@@ -5,6 +5,7 @@ import { Link } from "react-router";
 import { observeVisibleAnimation } from "../../lib/visible-animation.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
+import { agentViewPath, taskPath } from "../workspace/navigation.js";
 import { useComputerAppApproval } from "./computer-app-approval.js";
 import type {
   ComputerAppIdentity,
@@ -52,8 +53,18 @@ import {
   type ComputerUseView,
   type ComputerUseViewer,
 } from "@opensteer/client/integrations";
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
-import { useClientConnection, useClientRead, useComputerUseStop } from "@opensteer/client/react";
+import {
+  mutationIdempotencyKey,
+  namedAgent,
+  unwrapRpcResult,
+  type HostClient,
+} from "@opensteer/client/host";
+import {
+  useClientConnection,
+  useClientRead,
+  useComputerUseStop,
+  useConnectedAgents,
+} from "@opensteer/client/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { act, failureWords, useDisposedWithView } from "../use-action.js";
@@ -872,7 +883,7 @@ function ComputerUseSessionRow({
       <span className="computer-use__session-text">
         <strong>{computerUseSessionTitle(session)}</strong>
         <span aria-hidden> · </span>
-        <Link to={`/tasks/${session.threadId}`}>{session.threadTitle ?? "Untitled thread"}</Link>
+        <SessionOwnerLink hostClient={hostClient} session={session} />
         {stop?.phase === "failed" ? (
           <span className="form-actions__error" role="alert">
             {stop.message}
@@ -899,4 +910,23 @@ function ComputerUseSessionRow({
       ) : null}
     </div>
   );
+}
+
+/** Whose session it is, as a link: a task's conversation, or a connected agent's view. */
+function SessionOwnerLink({
+  hostClient,
+  session,
+}: {
+  readonly hostClient: HostClient;
+  readonly session: ComputerUseSessionSummary;
+}) {
+  const { owner } = session;
+  const { connections } = useConnectedAgents(owner.kind === "agent" ? hostClient : null);
+  if (owner.kind === "agent")
+    return (
+      <Link to={agentViewPath(owner.connectionId)}>
+        {namedAgent(connections?.find(({ id }) => id === owner.connectionId) ?? null).name}
+      </Link>
+    );
+  return <Link to={taskPath(owner.threadId)}>{session.threadTitle ?? "Untitled thread"}</Link>;
 }

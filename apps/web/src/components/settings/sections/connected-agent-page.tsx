@@ -13,9 +13,8 @@ import {
   connectedAgentLabelMaxLength,
   connectedAgentRosterName,
   renameConnectedAgent,
-  sessionAgent,
+  namedAgent,
   showConnectedAgentStatus,
-  connectedAgentActivity,
   connectionsRead,
   connectedAgentDetail,
   chatScreenHost,
@@ -27,17 +26,11 @@ import {
   grantSummary,
   sameGrant,
   type AgentGrantDraft,
-  type ConnectedAgentDetail,
   type ConnectedAgentStatus,
   type HostClient,
 } from "@opensteer/client/host";
 import type { AgentConnection } from "@opensteer/protocol";
-import {
-  useConnectedAgents,
-  useConnectedAgentWork,
-  useConnectedAgentHistory,
-  useLiveTasks,
-} from "@opensteer/client/react";
+import { useConnectedAgents, useLiveTasks } from "@opensteer/client/react";
 import { type ChatGrantShape, type ThreadAccessMode } from "@opensteer/core";
 import { useShell } from "../../app-shell.js";
 import { Dialog } from "../../dialog.js";
@@ -47,8 +40,8 @@ import { AgentGrantEditor, ConnectionModeChoices } from "../agent-grant-editor.j
 import { AgentMark } from "../agent-mark.js";
 import { AgentWhoLine, AgentWithdrawnNotice } from "../agent-who.js";
 import { ChatFactsSection } from "./chat-facts.js";
-import { ConnectedAgentNowSection } from "./connected-agent-now-section.js";
-import { ConnectedAgentEarlierSection } from "./connected-agent-earlier-section.js";
+import { agentViewPath } from "../../workspace/navigation.js";
+import { useOptionalWorkspace } from "../../workspace/workspace-context.js";
 import { SectionHeader, SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
 import { SentenceText } from "../../../ui/address-text.js";
 
@@ -70,12 +63,11 @@ export function ConnectedAgentPage({
   readonly connectionId: string;
 }) {
   const shell = useShell();
+  const workspace = useOptionalWorkspace();
   const navigate = useNavigate();
   const agents = useConnectedAgents(client);
   // What this page sends is what the chat parity script covers.
   const chatHost = chatScreenHost(client);
-  const work = useConnectedAgentWork(chatHost, connectionId);
-  const history = useConnectedAgentHistory(chatHost, connectionId);
   const liveTasks = useLiveTasks(client);
   const { snapshot } = shell;
   const connection = agents.connections?.find((row) => row.id === connectionId) ?? null;
@@ -262,14 +254,28 @@ export function ConnectedAgentPage({
             onRunEnded={() => void agents.refresh?.()}
           />
         ) : null}
-        <ConnectedAgentNowSection
-          client={client}
-          distinction={
-            connectedAgentDistinctions(agents.connections ?? []).get(connection.id) ?? undefined
-          }
-          work={work}
-        />
-        <ConnectedAgentEarlierSection activeAgents={work.view.agents} history={history} />
+        {chat ? null : (
+          <SettingsGroup heading={null} headingId="connected-agent-view">
+            <SettingsRow
+              title="Activity"
+              detail={`Everything ${agent} did here, what it asks, and Stop or Resume.`}
+              action={
+                <Link
+                  className="btn btn--small"
+                  onClick={(event) => {
+                    // Its view opens in the workspace beneath Settings, keeping its place.
+                    if (!workspace) return;
+                    event.preventDefault();
+                    workspace.nav.openConversation(agentViewPath(connection.id));
+                  }}
+                  to={agentViewPath(connection.id)}
+                >
+                  Open
+                </Link>
+              }
+            />
+          </SettingsGroup>
+        )}
         {detail.editable && !(editingAccess || dirty || profileError !== null) ? (
           <SettingsGroup heading={null} headingId="connected-agent-access">
             <SettingsRow
@@ -355,16 +361,6 @@ export function ConnectedAgentPage({
             </div>
             <SettingsError message={profileError} />
           </>
-        ) : null}
-        {history.page?.commands.length ? (
-          <SettingsGroup
-            heading={agentWords("agent.activity.title")}
-            headingId="connected-agent-activity"
-          >
-            <ActivityRows
-              activity={connectedAgentActivity({ operations: [], commands: history.page.commands })}
-            />
-          </SettingsGroup>
         ) : null}
         <SettingsGroup heading={agentWords("agent.about.title")} headingId="connected-agent-about">
           {detail.about.map((row) => (
@@ -500,7 +496,7 @@ function AgentName({
   readonly distinction: string | null;
   readonly onRename: Parameters<typeof renameConnectedAgent>[0]["update"] | null;
 }) {
-  const agent = sessionAgent(connection, connection.verificationWithdrawnAt);
+  const agent = namedAgent(connection, connection.verificationWithdrawnAt);
   const name = connectedAgentRosterName(agent);
   // A name the person gave that is not already what it is called reads beside it.
   const own = connection.label.trim();
@@ -631,23 +627,4 @@ function StatusNotice({ status }: { readonly status: ConnectedAgentStatus }) {
 
 function dotTone(tone: ConnectedAgentStatus["tone"]): string {
   return tone === "good" ? "ok" : tone === "attention" || tone === "bad" ? "warn" : "idle";
-}
-
-function ActivityRows({ activity }: { readonly activity: ConnectedAgentDetail["activity"] }) {
-  if (activity.kind === "unavailable")
-    return <SettingsRow title={agentWords("agent.activity.unavailable")} />;
-  if (activity.items.length === 0)
-    return <SettingsRow title={agentWords("agent.activity.empty")} />;
-  return (
-    <>
-      {activity.items.map((item) => (
-        <SettingsRow
-          key={item.id}
-          title={item.action}
-          detail={item.at}
-          action={<span className={`chip chip--${item.tone}`}>{item.outcome}</span>}
-        />
-      ))}
-    </>
-  );
 }

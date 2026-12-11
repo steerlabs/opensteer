@@ -23,16 +23,14 @@ describe("moving mock workspace", () => {
       await loading;
       const places = placeList(client.getSnapshot());
       const snapshot = client.getSnapshot();
-      const running = (place: (typeof places)[number]) =>
-        place.occupants.find((occupant) =>
-          snapshot.runQueue.some(
-            (run) => run.threadId === occupant.threadId && run.status === "running",
-          ),
-        );
-      const browser = places.find((place) => place.kind === "page" && running(place))!;
-      const homeRun = snapshot.runQueue.find(
-        (run) => run.threadId === running(browser)!.threadId && run.status === "running",
-      )!;
+      const runOf = ({ owner }: (typeof places)[number]["occupants"][number]) =>
+        owner.kind === "task"
+          ? snapshot.runQueue.find(
+              (run) => run.threadId === owner.threadId && run.status === "running",
+            )
+          : undefined;
+      const browser = places.find((place) => place.kind === "page" && place.occupants.some(runOf))!;
+      const homeRun = browser.occupants.map(runOf).find(Boolean)!;
       expect(client.runPlace(homeRun.id)).toMatchObject({
         runId: homeRun.id,
         data: { tabId: browser.key, title: browser.title },
@@ -326,12 +324,14 @@ it("draws a task's window and an owner view as the Home resolves them to a windo
     expect(client.mockMediaPicture(watch)).toBeNull();
     const changed = vi.fn();
     const stop = client.subscribeMockMedia(watch, changed);
-    client.enterPlace(session.runId, session.threadId, {
+    const { runId, owner } = session;
+    if (runId === null || owner.kind !== "task") throw new Error("Expected a task's session");
+    client.enterPlace(runId, owner.threadId, {
       place: { kind: "app", machineId: DeviceIdSchema.parse(machine.id), appKey },
       title: tab.title,
       site: null,
     });
-    expect(client.runPlace(session.runId)?.data.tabId).toBe(tab.tabId);
+    expect(client.runPlace(runId)?.data.tabId).toBe(tab.tabId);
     expect(changed).toHaveBeenCalled();
     const picture = client.mockMediaPicture(watch);
     expect(picture?.image).toBe(client.mockMediaPicture(tabTarget)?.image);

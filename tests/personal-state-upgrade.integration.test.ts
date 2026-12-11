@@ -27,6 +27,7 @@ import { taskOpenIndexesMigrationName } from "../packages/database/src/personal-
 import { agentGrantsMigrationName } from "../packages/database/src/agent-grants-migration.js";
 import { agentSessionsMigrationName } from "../packages/database/src/agent-sessions-migration.js";
 import { agentDirectoryMigrationName } from "../packages/database/src/agent-directory-migration.js";
+import { agentEntityMigrationName } from "../packages/database/src/agent-entity-migration.js";
 import {
   removeOrganizationsMigrationName,
   workHomeMigrationName,
@@ -350,6 +351,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0197_phone_layouts_contract",
       "0198_direct_messages",
       "0199_planned_runner_stops",
+      agentEntityMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {
@@ -562,12 +564,12 @@ test("carries a person's work from a database the released Home last migrated th
     expect(
       await database
         .selectFrom("threads")
-        .select(["id", "worker", "originConnectionId"])
+        .select(["id", "originConnectionId"])
         .orderBy("title")
         .execute(),
     ).toEqual([
-      { id: ownThreadId, worker: "native", originConnectionId: null },
-      { id: sentThreadId, worker: "native", originConnectionId: null },
+      { id: ownThreadId, originConnectionId: null },
+      { id: sentThreadId, originConnectionId: null },
     ]);
     expect(
       await database
@@ -582,12 +584,17 @@ test("carries a person's work from a database the released Home last migrated th
     expect(
       await database
         .selectFrom("pluginExecutions")
-        .select(["id", "connectionId", "agentSessionId", "state"])
+        .select(["id", "connectionId", "originatingConnectionId", "state"])
         .orderBy("id")
         .execute(),
     ).toEqual([
-      { id: "fixture-personal", connectionId: null, agentSessionId: null, state: "completed" },
-      { id: "fixture-sent", connectionId, agentSessionId: null, state: "running" },
+      {
+        id: "fixture-personal",
+        connectionId: null,
+        originatingConnectionId: null,
+        state: "completed",
+      },
+      { id: "fixture-sent", connectionId, originatingConnectionId: null, state: "running" },
     ]);
     expect(await new AgentConnectionStore(database).list(owner.userId as never)).toMatchObject([
       {

@@ -110,6 +110,8 @@ import {
   plannedRunnerStopsMigrationName,
 } from "./planned-runner-stops-migration.js";
 export { plannedRunnerStopsMigrationName } from "./planned-runner-stops-migration.js";
+import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
+export { agentEntityMigrationName } from "./agent-entity-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1558,6 +1560,7 @@ export function migrationProvider(options?: {
               [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
               [directMessagesMigrationName]: { up: applyDirectMessages },
               [plannedRunnerStopsMigrationName]: { up: applyPlannedRunnerStops },
+              [agentEntityMigrationName]: { up: applyAgentEntity },
             }
           : {}),
       };

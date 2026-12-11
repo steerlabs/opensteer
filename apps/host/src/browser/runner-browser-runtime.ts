@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import { browserRuntimeCompatibilityReason } from "./browser-runtime-compatibility.js";
 import type {

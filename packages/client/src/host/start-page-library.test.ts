@@ -1,3 +1,4 @@
+import { workOwnerKey } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import type { BrowserHistoryEntry, PluginSummaryView } from "@opensteer/protocol";
 import { MockHostClient } from "../mock/mock-host-client.js";
@@ -166,8 +167,8 @@ describe("New tab's library", () => {
                   item.art.app.target.app.bundleId.toLowerCase(),
         );
         expect(item.tabs).toBe(held.length);
-        expect(new Set(item.occupants.map((occupant) => occupant.threadId))).toEqual(
-          new Set(held.flatMap((place) => place.occupants.map((occupant) => occupant.threadId))),
+        expect(new Set(item.occupants.map(({ owner }) => workOwnerKey(owner)))).toEqual(
+          new Set(held.flatMap((place) => place.occupants.map(({ owner }) => workOwnerKey(owner)))),
         );
       }
     } finally {

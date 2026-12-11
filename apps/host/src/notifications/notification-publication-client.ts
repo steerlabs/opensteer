@@ -99,7 +99,10 @@ export class NotificationPublicationClient {
       entry.kind === "device-connected"
         ? buildMobileDevicesDeepLink(this.#deploymentId)
         : entry.threadId === null
-          ? buildMobileNeedsYouDeepLink(this.#deploymentId)
+          ? buildMobileNeedsYouDeepLink(
+              this.#deploymentId,
+              entry.kind === "request-opened" ? entry.requestId : null,
+            )
           : buildMobileThreadDeepLink({
               deploymentId: this.#deploymentId,
               threadId: entry.threadId,

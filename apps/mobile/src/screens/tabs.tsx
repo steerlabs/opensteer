@@ -1,6 +1,6 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector, useTabsSyncing, useUnreadableResources } from "@opensteer/client/react";
-import type { TabId } from "@opensteer/core";
+import type { TabId, WorkOwner } from "@opensteer/core";
 import {
   StackActions,
   useIsFocused,
@@ -139,8 +139,12 @@ function TabsForReader(props: {
     [deploymentId, navigation],
   );
   const openAgent = useCallback(
-    (threadId: string) =>
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId })),
+    (owner: WorkOwner) =>
+      navigation.dispatch(
+        owner.kind === "task"
+          ? StackActions.push("Thread", { deploymentId, threadId: owner.threadId })
+          : StackActions.push("AgentView", { deploymentId, connectionId: owner.connectionId }),
+      ),
     [deploymentId, navigation],
   );
   // A held list stays with its controls; above it, that it could not be refreshed.

@@ -4,8 +4,11 @@ import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { WorkingRing } from "./workspace/task-mark.js";
 
-/** How an agent's second line reads: the step under way, the ask, a failure, or what it last did. */
-export type AgentRowLineTone = "working" | "asking" | "failed" | "quiet";
+/**
+ * How an agent's second line reads: the step under way, the ask, that it is stopped, a failure,
+ * or what it last did.
+ */
+export type AgentRowLineTone = "working" | "asking" | "stopped" | "failed" | "quiet";
 
 /**
  * One connected agent on one row, the same wherever agents are listed: who it is (its mark, in the

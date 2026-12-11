@@ -25,13 +25,15 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import {
   createId,
+  workOwnerKey,
   type BrowserProfileId,
   type TabId,
   type UserId,
+  type WorkOwner,
 } from "../packages/core/src/index.js";
 import { withTimeout } from "../packages/shared/src/withTimeout.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
-import { beginAgentSession } from "../packages/database/src/agent-session-store.js";
+import { openAgentWork } from "../packages/database/src/agent-work-store.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
@@ -299,7 +301,7 @@ async function checkPageCdp(
   );
 }
 
-async function startConnectedTask(database: TabStore["database"], userId: UserId) {
+async function startConnectedWork(database: TabStore["database"], userId: UserId) {
   const connections = new AgentConnectionStore(database);
   const connection = await connections.create({
     userId,
@@ -313,11 +315,10 @@ async function startConnectedTask(database: TabStore["database"], userId: UserId
   expect(
     await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
   ).toBe(true);
-  const { session } = await beginAgentSession(database, {
-    userId,
-    agentConnectionId: connection.id,
-  });
-  return { connection, session };
+  const work = await openAgentWork(database, { userId, connectionId: connection.id });
+  // The agent's own work: its tabs are the connection's, in no task.
+  const owner = { kind: "agent", connectionId: connection.id } as const;
+  return { connection, work, owner };
 }
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
@@ -610,8 +611,8 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       true,
     );
     if (!tabs) throw new Error("The fixture has no tab catalog.");
-    const { connection, session } = await startConnectedTask(database, first.userId);
-    const authority = { agentBindingId: `session:${session.id}`, ownerId: first.userId };
+    const { connection, work, owner } = await startConnectedWork(database, first.userId);
+    const authority = { agentBindingId: work.bindingId, ownerId: first.userId };
     const profile = await browser.createProfile({
       homeRunnerId: first.runnerId,
       ownerId: first.userId,
@@ -628,7 +629,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       ledgers.add(this);
       return start.apply(this, args);
     });
-    const actor = { kind: "browser-binding", authority, threadId: session.threadId } as const;
+    const actor = { kind: "browser-binding", authority, owner } as const;
     const write = await browser.pageTabs.open(
       actor,
       { kind: "page", profileId: profile.id, url: origin },
@@ -678,20 +679,22 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
 );
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
-  "ends an existing CDP attachment when its task mode changes and admits a fresh one",
+  "ends an existing CDP attachment when the person lowers its agent's access mode and admits a fresh one",
   async ({ signal }) => {
-    const { first, database, store, tabs, browser, clients, homeUrl, origin } =
-      await startRelayFixture(true, signal);
+    const { first, database, tabs, browser, clients, homeUrl, origin } = await startRelayFixture(
+      true,
+      signal,
+    );
     if (!tabs) throw new Error("The CDP mode fixture has no tab catalog.");
-    const { connection, session } = await startConnectedTask(database, first.userId);
-    const authority = { agentBindingId: `session:${session.id}`, ownerId: first.userId };
+    const { connection, work, owner } = await startConnectedWork(database, first.userId);
+    const authority = { agentBindingId: work.bindingId, ownerId: first.userId };
     const modeProfile = await browser.createProfile({
       homeRunnerId: first.runnerId,
       ownerId: first.userId,
       name: "CDP mode change",
       idempotencyKey: "standard-cdp-mode-profile",
     });
-    const actor = { kind: "browser-binding", authority, threadId: session.threadId } as const;
+    const actor = { kind: "browser-binding", authority, owner } as const;
     const write = await browser.pageTabs.open(
       actor,
       { kind: "page", profileId: modeProfile.id, url: "about:blank" },
@@ -723,10 +726,13 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         browser.issueStandardCdpTicket({ ...request, operationWitness }),
       ).rejects.toThrow("This browser authority changed. Request a new attachment.");
     }
-    const connect = async (mode: "full-access" | "approval-required") => {
+    const connect = async (
+      mode: "full-access" | "approval-required",
+      grantRevision = witness.grantRevision,
+    ) => {
       const ticket = await browser.issueStandardCdpTicket({
         ...request,
-        operationWitness: { ...witness, mode },
+        operationWitness: { ...witness, mode, grantRevision },
       });
       expect(ticket.mode).toBe("session");
       const client = await chromium.connectOverCDP(homeUrl + ticket.path, { noDefaults: true });
@@ -737,11 +743,12 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     await before.goto(origin);
     expect(await before.title()).toBe("Home CDP fixture");
     await checkPageCdp(before, signal, true);
+    // An agent's work is in no task: its mode is its connection's, and lowering it is a narrowing.
     await Promise.all([
       waitForDisconnect(client, signal),
-      store.updateThreadAccessMode({
-        threadId: session.threadId,
-        requestedBy: first.userId,
+      new AgentConnectionStore(database).update(first.userId, {
+        connectionId: connection.id,
+        expectedRevision: witness.grantRevision,
         accessMode: "approval-required",
       }),
     ]);
@@ -749,7 +756,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     await expect(
       browser.issueStandardCdpTicket({ ...request, operationWitness: witness }),
     ).rejects.toThrow("This browser authority changed. Request a new attachment.");
-    const fresh = await connect("approval-required");
+    const fresh = await connect("approval-required", witness.grantRevision + 1);
     expect(await fresh.page.title()).toBe("Home CDP fixture");
 
     const refuseWrite = Promise.withResolvers<void>();
@@ -807,7 +814,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
     const { first, database, store, tabs, browser, clients, homeUrl, origin, engines } =
       await startRelayFixture(true, signal);
     if (!tabs) throw new Error("The CDP lineage fixture has no tab catalog.");
-    const { connection, session } = await startConnectedTask(database, first.userId);
+    const { connection, work, owner: agent } = await startConnectedWork(database, first.userId);
     await database
       .updateTable("threads")
       .set({ originConnectionId: connection.id })
@@ -828,9 +835,9 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       name: "CDP close lineage",
       idempotencyKey: "standard-cdp-close-lineage-profile",
     });
-    const open = async (binding: string, threadId: typeof first.threadId, key: string) => {
+    const open = async (binding: string, by: WorkOwner, key: string) => {
       const authority = { ownerId: first.userId, agentBindingId: binding };
-      const actor = { kind: "browser-binding", authority, threadId } as const;
+      const actor = { kind: "browser-binding", authority, owner: by } as const;
       const write = await browser.pageTabs.open(
         actor,
         { kind: "page", profileId: profile.id, url: "about:blank" },
@@ -843,8 +850,12 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       const seed = await browser.pageTabs.bindBrowserScript!(actor, row);
       return { authority, id: row.id, seed };
     };
-    const run = await open(`run:${first.runId}`, first.threadId, "close-lineage-run");
-    const direct = await open(`session:${session.id}`, session.threadId, "close-lineage-direct");
+    const run = await open(
+      `run:${first.runId}`,
+      { kind: "task", threadId: first.threadId },
+      "close-lineage-run",
+    );
+    const direct = await open(work.bindingId, agent, "close-lineage-direct");
     const connect = async ({ authority, seed }: typeof direct) => {
       const ticket = await browser.issueStandardCdpTicket({
         authority,
@@ -880,7 +891,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       plugins: { page: unexpected },
       computer: unexpected,
       canRead: async () => true,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
@@ -915,7 +926,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
         }
       })();
       expect(await tabs.get(first.userId, retryId)).toMatchObject({
-        openedBy: { taskId: session.threadId },
+        openedBy: { connectionId: connection.id },
         closedAt: null,
       });
       const engine = engines.get(profile.id);

@@ -145,7 +145,8 @@ export class IntegrationRequestStore {
             message: "Install the reviewed integration before granting access",
           });
         }
-        await lockThreadRow(transaction, observed.originatingThreadId);
+        if (observed.originatingThreadId)
+          await lockThreadRow(transaction, observed.originatingThreadId);
         const pending = await transaction
           .selectFrom("requests")
           .innerJoin(

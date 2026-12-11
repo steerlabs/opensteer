@@ -4,7 +4,6 @@ import {
   type AgentOperationEnding,
   type AgentOperationFailure,
   type AgentOperationView,
-  type ThreadId,
 } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
 import type { Selectable } from "kysely";
@@ -15,15 +14,11 @@ import type { AgentOperationTable } from "./schema.js";
  * row keeps beyond that (the exact calls, the agent's own reason, the work's summary) stays on
  * the Home; only two facts are read out of the summary, each the way the person may see it.
  */
-export function agentOperationView(
-  row: Selectable<AgentOperationTable> & { readonly threadId: ThreadId },
-): AgentOperationView {
+export function agentOperationView(row: Selectable<AgentOperationTable>): AgentOperationView {
   const failure = operationFailure(row);
   const tabId = TabIdSchema.safeParse(row.resultSummary?.tabId).data;
   return {
     id: row.id,
-    sessionId: row.sessionId,
-    taskId: row.threadId,
     tool: row.tool,
     target: row.target,
     mode: row.mode,

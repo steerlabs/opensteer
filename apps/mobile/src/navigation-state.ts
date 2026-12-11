@@ -61,8 +61,8 @@ export function deploymentRoot(deploymentId: string): InitialState {
 }
 
 /**
- * A deep link opens its task over Home, as a row of the sidebar would: Back
- * returns to Home, whose Menu holds every other task.
+ * A deep link opens its task over Home, as a row of the sidebar would: a place
+ * whose Menu, and swipe, open the sidebar with every other task.
  */
 export function threadRoot(destination: ThreadDestination): InitialState {
   return {
@@ -91,6 +91,20 @@ export function agentAuthorizationRoot(deploymentId: string, requestId: string):
     routes: [
       { name: "Home", params: { deploymentId } },
       { name: "AgentAuthorization", params: { deploymentId, requestId } },
+    ],
+  };
+}
+
+/**
+ * A Needs you link names a Home with something waiting and nothing more: it opens over Home and,
+ * once the Home is read, gives way to where that ask is answered (`NeedsYou`).
+ */
+export function needsYouRoot(deploymentId: string): InitialState {
+  return {
+    index: 1,
+    routes: [
+      { name: "Home", params: { deploymentId } },
+      { name: "NeedsYou", params: { deploymentId } },
     ],
   };
 }
@@ -133,8 +147,8 @@ export function applicationLinkState(
       : outcome.kind === "devices"
         ? devicesRoot(deploymentId)
         : outcome.kind === "needs-you"
-          ? // Whatever asks is first in Tasks, each with its question under its name.
-            deploymentRoot(deploymentId)
+          ? // Whatever waits first, once the Home is read: a task, an agent, or the Home's own.
+            needsYouRoot(deploymentId)
           : threadRoot({
               deploymentId,
               threadId: outcome.threadId,

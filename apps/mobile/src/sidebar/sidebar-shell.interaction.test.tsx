@@ -20,6 +20,7 @@ import type { ReservedRegion } from "react-native-reserved-regions";
  * - the row for the place the stack is opened into is not marked, a drill-in
  *   is marked, or Home — a new task — marks a row;
  * - the swipe opens the drawer over a drill-in, taking its swipe back, or
+ *   leaves a task's to a Back that lands on an empty new task, or
  *   stays locked on Home or Tabs;
  * - the tab dock shows over a task or a tab, beside a docked sidebar, or is
  *   drawn by the screens rather than once over the stack's pane;
@@ -86,7 +87,7 @@ const harness = vi.hoisted(() => ({
     side: "",
     swipeOpen: false,
     width: 0,
-    onState: null as null | ((state: string, willShow: boolean) => void),
+    onShown: null as null | ((shown: boolean) => void),
   },
   i18n: { isRTL: false },
   verticalBar: false,
@@ -196,7 +197,7 @@ function flatten(style: unknown): Record<string, unknown> {
 vi.mock("./sidebar-drawer.js", () => ({
   SidebarDrawer: (props: {
     children: (progress: unknown) => ReactNode;
-    onStateChanged: (state: string, willShow: boolean) => void;
+    onShownChanged: (shown: boolean) => void;
     recede: boolean;
     ref?: { current: unknown } | ((value: unknown) => void);
     renderPanel: (progress: unknown) => ReactNode;
@@ -211,7 +212,7 @@ vi.mock("./sidebar-drawer.js", () => ({
     harness.drawer.side = props.side;
     harness.drawer.swipeOpen = props.swipeOpen;
     harness.drawer.width = props.width;
-    harness.drawer.onState = props.onStateChanged;
+    harness.drawer.onShown = props.onShownChanged;
     const panel = props.renderPanel(harness.progress);
     harness.drawer.panel = panel;
     return (
@@ -363,17 +364,24 @@ function stackStyle(container: HTMLElement): Record<string, unknown> {
 }
 
 describe("the sidebar as the window changes shape", () => {
-  it("lets a swipe open the drawer on Home and Tabs and leaves a drill-in's to its Back", async () => {
+  it("lets a swipe open the drawer on a place and leaves a drill-in's to its Back", async () => {
     const tabs = { key: "tabs", name: "Tabs", params: { deploymentId: "deployment-a" } };
     const { render } = await mount([home]);
     expect(harness.drawer.swipeOpen).toBe(true);
     await render([home, tabs]);
     expect(harness.drawer.swipeOpen).toBe(true);
-    // A task opened over Home keeps the native swipe back, and is marked open.
+    // A task opened over Home is a place beside it, and is marked open: its swipe opens the
+    // sidebar its siblings are in.
     await render([home, threadA]);
-    expect(harness.drawer.swipeOpen).toBe(false);
+    expect(harness.drawer.swipeOpen).toBe(true);
     expect(lastPanel().selectedThreadId).toBe("thread-a");
-    // A subagent drilled into over it leaves its task marked.
+    // Done is a place the sidebar opens too; a task opened from it is drilled into, back to Done.
+    const done = { key: "done", name: "DoneTasks", params: { deploymentId: "deployment-a" } };
+    await render([home, done]);
+    expect(harness.drawer.swipeOpen).toBe(true);
+    await render([home, done, threadA]);
+    expect(harness.drawer.swipeOpen).toBe(false);
+    // A subagent drilled into over a task leaves that task marked.
     await render([home, threadA, { key: "subagent", name: "Subagent" }]);
     expect(harness.drawer.swipeOpen).toBe(false);
     expect(lastPanel().selectedThreadId).toBe("thread-a");
@@ -391,24 +399,20 @@ describe("the sidebar as the window changes shape", () => {
     expect(mounts).toEqual({ count: 1, unmounts: 0 });
   });
 
-  it("closes the drawer once for a choice, though the screen it changes asks again, and only while it shows", async () => {
+  it("hands every close to the drawer, which alone knows whether anything is left to close", async () => {
     const { container, render } = await mount([home, threadA]);
-    // Closed, there is nothing to close: no spring starts, and nothing flickers as if covered.
+    harness.closeDrawer.mockClear();
+    // The shell keeps no copy of whether the drawer is closing, so none can go stale and turn a
+    // close away: what the drawer shows is the drawer's to say.
     act(() => sidebarRef.current?.close());
-    expect(harness.closeDrawer).not.toHaveBeenCalled();
-
-    act(() => harness.drawer.onState?.("idle", true));
-    press(container, "Task B");
-    act(() => harness.drawer.onState?.("settling", false));
-    // The task chosen comes to front while the drawer is still sliding away.
-    await render([home, { ...threadA, key: "thread-b-key" }]);
     expect(harness.closeDrawer).toHaveBeenCalledOnce();
 
-    // Settled, it closes again the next time it is open: a link arriving over it.
-    act(() => harness.drawer.onState?.("idle", false));
-    act(() => harness.drawer.onState?.("idle", true));
-    act(() => sidebarRef.current?.close());
+    act(() => harness.drawer.onShown?.(true));
+    press(container, "Task B");
     expect(harness.closeDrawer).toHaveBeenCalledTimes(2);
+    // The task chosen comes to front while the drawer is still sliding away, and asks again.
+    await render([home, { ...threadA, key: "thread-b-key" }]);
+    expect(harness.closeDrawer).toHaveBeenCalledTimes(3);
   });
 
   it("opens the drawer from the leading edge, which is the right in a right-to-left language", async () => {
@@ -460,9 +464,14 @@ describe("the sidebar as the window changes shape", () => {
     expect(lastPanel().destination).toBe("Tabs");
     await render([home, tabs, { key: "tab-key", name: "WorkspaceBrowser", params: tabBRoute }]);
     expect(lastPanel()).toMatchObject({ destination: "Tabs", selectedThreadId: null });
-    // An agent's task opened from its mark on a card leaves Tabs marked, and the task too.
+    // An agent's task opened from its mark on a card is drilled into over Tabs: Tabs, the root,
+    // is the one marked, and the task is only the one in view.
     await render([home, tabs, { ...threadA, key: "from-tabs" }]);
-    expect(lastPanel()).toMatchObject({ destination: "Tabs", selectedThreadId: "thread-a" });
+    expect(lastPanel()).toMatchObject({
+      destination: "Tabs",
+      selectedThreadId: null,
+      viewedThreadId: "thread-a",
+    });
     // A page opened from its task is a drill-in: the task stays the one marked.
     await render([
       home,
@@ -763,15 +772,13 @@ describe("the drawer over the screen", () => {
     const pane = container.querySelector('[data-testid="stack-column"]')!;
     expect(container.querySelector("aside")!.contains(pane)).toBe(false);
     expect(main(container).dataset["covered"]).toBe("false");
-    // A drag has not decided where it rests: the screen counts as covered from the first point.
-    act(() => harness.drawer.onState?.("dragging", false));
+    // The drawer says when it covers the screen, a drag from its first point included.
+    act(() => harness.drawer.onShown?.(true));
     expect(main(container).dataset["covered"]).toBe("true");
     expect(harness.dismiss).toHaveBeenCalled();
-    act(() => harness.drawer.onState?.("settling", false));
-    expect(main(container).dataset["covered"]).toBe("true");
-    act(() => harness.drawer.onState?.("idle", false));
+    act(() => harness.drawer.onShown?.(false));
     expect(main(container).dataset["covered"]).toBe("false");
-    act(() => harness.drawer.onState?.("idle", true));
+    act(() => harness.drawer.onShown?.(true));
     expect(main(container).dataset["covered"]).toBe("true");
     expect(harness.panels.at(-1)?.visible).toBe(true);
   });
@@ -796,7 +803,8 @@ describe("the drawer over the screen", () => {
 
   it("closes from its Close while it shows", async () => {
     const { container } = await mount([home]);
-    act(() => harness.drawer.onState?.("idle", true));
+    harness.closeDrawer.mockClear();
+    act(() => harness.drawer.onShown?.(true));
     press(container, "Close");
     expect(harness.closeDrawer).toHaveBeenCalledOnce();
   });

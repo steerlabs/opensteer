@@ -1,14 +1,15 @@
 import { createId, refused } from "@opensteer/core";
+import { agentWorkBinding } from "@opensteer/database";
 import { browserHostMethods, createBrowserSessionId } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { BrowserService } from "../browser/browser-service.js";
 import type { BrowserUseCall, BrowserUsePort } from "./browser-repl-service.js";
 import { createBrowserUsePort, type BrowserUseTabAccess } from "./browser-use-port.js";
 
 function setup() {
   const tabId = createId("tab");
-  const threadId = createId("thread");
+  const owner = { kind: "task", threadId: createId("thread") } as const;
   const authority = { ownerId: createId("user"), agentBindingId: `run:${createId("run")}` };
   const binding = {
     tabId,
@@ -21,8 +22,8 @@ function setup() {
     async *pages() {
       yield row;
     },
-    bind: vi.fn<BrowserUseTabAccess["bind"]>(async () => ({ binding, threadId })),
-    open: vi.fn<BrowserUseTabAccess["open"]>(async () => ({ binding, threadId })),
+    bind: vi.fn<BrowserUseTabAccess["bind"]>(async () => ({ binding, owner })),
+    open: vi.fn<BrowserUseTabAccess["open"]>(async () => ({ binding, owner })),
   };
   type Attach = BrowserService["attachCdpForAgent"];
   type Relay = Awaited<ReturnType<Attach>>;
@@ -64,7 +65,7 @@ function setup() {
     call,
     controller,
     binding,
-    threadId,
+    owner,
     row,
     port,
     emit: (event: Parameters<typeof emit>[0]) => emit(event),
@@ -73,7 +74,7 @@ function setup() {
 
 describe("Browser Use port", () => {
   it("passes admitted tab identity to the scoped relay and opens with the requested profile", async () => {
-    const { authority, browser, binding, threadId, tabs, port, call, row, dispatch } = setup();
+    const { authority, browser, binding, owner, tabs, port, call, row, dispatch } = setup();
     expect(await port.listPages(call)).toEqual([row]);
     const handle = await port.openPage(binding.tabId, call);
     expect(tabs.bind).toHaveBeenCalledWith(binding.tabId, call.signal);
@@ -82,7 +83,7 @@ describe("Browser Use port", () => {
         ...authority,
         sessionId: binding.sessionId,
         scriptTabId: binding.tabId,
-        scriptThreadId: threadId,
+        scriptOwner: owner,
       },
       expect.any(Function),
       expect.any(Function),
@@ -136,10 +137,10 @@ describe("Browser Use port", () => {
     expect(dispatch).toHaveBeenCalledTimes(4);
   });
 
-  it("routes session credential fills to the same tab-bound admission as other script commands", async () => {
+  it("routes an agent's credential fills to the same tab-bound admission as other script commands", async () => {
     const { browser, tabs, binding, call, authority, dispatch } = setup();
     const port = createBrowserUsePort({
-      authority: { ...authority, agentBindingId: `session:${createId("agentSession")}` },
+      authority: { ...authority, agentBindingId: agentWorkBinding(createId("agentConnection"), 1) },
       browser,
       tabs,
     });

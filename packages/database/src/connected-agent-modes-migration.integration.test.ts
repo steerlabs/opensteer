@@ -3,7 +3,7 @@ import { createId, type ThreadAccessMode, type UserId } from "@opensteer/core";
 import type { Kysely } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
-import { admitAgentOperation, beginAgentSession } from "./agent-session-store.js";
+import { admitAgentOperation, openAgentWork } from "./agent-work-store.js";
 import { connectedAgentModesMigrationName } from "./connected-agent-modes-migration.js";
 import { connectionAttempts } from "./connection-disconnect.js";
 import { replayMigrations } from "./migration-replay.test-support.js";
@@ -93,12 +93,12 @@ describeStore("a connected agent on Auto-accept edits becomes Supervised", (it) 
         .returning("id")
         .executeTakeFirstOrThrow()
     ).id;
-    const { session } = await beginAgentSession(database, { userId, agentConnectionId: live });
+    const work = await openAgentWork(database, { userId, connectionId: live });
     const target = { kind: "browser-profile", profileId } as const;
     const { operation } = await admitAgentOperation(database, {
       userId,
       agentConnectionId: live,
-      sessionId: session.id,
+      generation: work.generation,
       operationKey: `op-${randomUUID()}`,
       tool: "browser_use",
       argumentDigest: "digest",

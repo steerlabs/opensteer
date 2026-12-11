@@ -43,13 +43,13 @@ it("carries a lineage Run's connection to computer use, and nothing for the pers
 });
 
 it("refuses a missing app on computer_use before looking up the target", async () => {
-  const sessionComputerTarget = vi.fn(async () => {
+  const agentComputerTarget = vi.fn(async () => {
     throw new Error("should not look up target");
   });
   const handlers = new DeviceToolHandlers({
-    devices: { sessionComputerTarget } as never,
+    devices: { agentComputerTarget } as never,
     access: {} as never,
-    sessions: {} as never,
+    agentWork: {} as never,
   });
   const deviceId = createId("device");
   const baseCaller = {
@@ -83,5 +83,5 @@ it("refuses a missing app on computer_use before looking up the target", async (
     } as never),
   ).rejects.toMatchObject({ code: "bad_request" });
 
-  expect(sessionComputerTarget).not.toHaveBeenCalled();
+  expect(agentComputerTarget).not.toHaveBeenCalled();
 });

@@ -33,7 +33,11 @@ import { computerUseDefinitionId } from "../computer-use/computer-use-service.js
 import type { PresenceWidensCheck } from "../commands/presence.js";
 import type { DeviceService } from "./device-service.js";
 
-export type AccessRequestOrigin = RequestOriginInput;
+/** A Run, Trigger occurrence, or Watch asking for durable access, each in its task. */
+export type AccessRequestOrigin = Extract<
+  RequestOriginInput,
+  { readonly originatingThreadId: ThreadId }
+>;
 
 /** A Run, Trigger occurrence, or Watch can ask for durable access. */
 export interface AccessAsker {
@@ -41,7 +45,6 @@ export interface AccessAsker {
   readonly callId: string;
   readonly reason: string;
   readonly requestedBy: UserId;
-  readonly threadId: ThreadId;
 }
 
 type AccessRequestDevices = Pick<
@@ -257,7 +260,7 @@ export class AccessRequests {
   async #inventory(asker: AccessAsker) {
     return this.#devices.listDiscoveryInventory({
       ownerUserId: asker.requestedBy,
-      threadId: asker.threadId,
+      threadId: asker.origin.originatingThreadId,
     });
   }
 
@@ -324,7 +327,6 @@ export class AccessRequests {
       installationId: target.installationId,
       manifest: target.manifest,
       ...asker.origin,
-      originatingThreadId: asker.threadId,
       reason: asker.reason,
       requestedBy: asker.requestedBy,
       requestedConnectionId: target.requestedConnectionId,

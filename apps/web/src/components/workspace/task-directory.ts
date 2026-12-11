@@ -127,4 +127,4 @@ export function useTaskMark(hostClient: HostClient, threadId: string | null): Ta
   return useHostSelector(hostClient, select, sameTaskMark);
 }
 
-export { personDoneTaskList } from "@opensteer/client/host";
+export { doneTaskList } from "@opensteer/client/host";

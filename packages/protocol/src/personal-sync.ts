@@ -1,10 +1,9 @@
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import {
+  AgentConnectionIdSchema,
   AssignmentSummarySchema,
   AuthSessionIdSchema,
   DeploymentIdSchema,
-  AgentSessionEndReasonSchema,
-  AgentSessionIdSchema,
   EnvironmentIdSchema,
   ExecutionNodeIdSchema,
   HarnessInstanceIdSchema,
@@ -26,8 +25,6 @@ import {
   UserIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
-import { AgentConnectionIdSchema } from "./agent-connections.js";
-import { AgentConnectionIdentityAtConsentViewSchema } from "@opensteer/control-plane-protocol";
 import {
   AuthenticatedUserViewSchema,
   PersonalCapabilitiesViewSchema,
@@ -190,26 +187,6 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("client.ping"), nonce: z.string().min(1).max(256) }),
 ]);
 
-/** A connected agent's own task, with its session retained after it ends. */
-export const PersonalTaskExternalWorkSchema = z.object({
-  sessionId: AgentSessionIdSchema,
-  status: z.enum(["active", "ended"]),
-  endReason: AgentSessionEndReasonSchema.nullable(),
-  connection: z.object({
-    id: z.string().min(1).max(255),
-    label: z.string().max(200),
-    clientName: z.string().max(200),
-    client: z
-      .object({
-        fingerprint: z.string().max(128).nullable(),
-        redirectOrigin: z.string().max(2048).nullable(),
-      })
-      .optional(),
-    identityAtConsent: AgentConnectionIdentityAtConsentViewSchema.nullable().optional(),
-  }),
-});
-export type PersonalTaskExternalWork = z.infer<typeof PersonalTaskExternalWorkSchema>;
-
 export const TaskWorkViewSchema = z.object({
   ...TaskWorkSchema.shape,
   /** A phase a later Home adds reads as none, so the row and its counts still parse. */
@@ -253,9 +230,6 @@ export const PersonalShellTaskSchema = z.object({
   runQueued: z.boolean(),
   /** Why a queued Run is being held back from starting on its device. */
   runStartHoldReason: RunStartHoldReasonSchema.nullable().optional(),
-  /** A connected agent is working this task itself; Stop it with `agent.session.stop`. */
-  agentSessionId: AgentSessionIdSchema.nullable().optional(),
-  externalWork: PersonalTaskExternalWorkSchema.nullable().optional(),
   /** Active provider retry on the earliest executing Run, when retrying. */
   retry: RunRetryViewSchema.nullable().optional(),
   /**

@@ -41,7 +41,7 @@ export const PlaceAgentPill = memo(function PlaceAgentPill(props: {
   const announced = useRef<string | null>(null);
   const announcement = lead === null ? null : standingSentence(lead);
   const announcementKey =
-    lead === null || announcement === null ? null : `${lead.threadId}:${lead.standing}`;
+    lead === null || announcement === null ? null : `${lead.key}:${lead.standing}`;
   useEffect(() => {
     if (announcementKey === null || announcement === null) {
       announced.current = null;

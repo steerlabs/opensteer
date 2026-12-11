@@ -1,4 +1,4 @@
-import { AgentSessionIdSchema, ThreadIdSchema, createId, type UserId } from "@opensteer/core";
+import { createId, type UserId } from "@opensteer/core";
 import { BrowserSurfaceIdSchema, type HostToClientMessage } from "@opensteer/protocol";
 import {
   scopedPersonalApiVersion,
@@ -385,10 +385,14 @@ it("delivers a connected agent's live work to its owner's attached sockets alone
     notificationsOnly: true,
   });
   const frame: HostToClientMessage = {
-    type: "host.agent-working-in",
-    threadId: ThreadIdSchema.parse("thr_00000000-0000-4000-8000-000000000001"),
-    sessionId: AgentSessionIdSchema.parse("ags_00000000-0000-4000-8000-000000000001"),
-    tabId: null,
+    type: "host.agent-live",
+    connectionId: createId("agentConnection"),
+    activity: 0,
+    epoch: "00000000-0000-4000-8000-000000000001",
+    acting: false,
+    operations: [],
+    connections: 0,
+    place: null,
   };
   hub.sendToUsers([ownerId], frame);
   await Promise.resolve();

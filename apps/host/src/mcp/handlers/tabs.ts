@@ -1,11 +1,11 @@
-import { OpensteerError, type Tab, type ThreadId } from "@opensteer/core";
-import type { AuthoritySubject } from "@opensteer/database";
+import type { Tab } from "@opensteer/core";
+import { parseAgentWorkBinding, type AuthoritySubject } from "@opensteer/database";
 import type { TabCommand } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type {
-  AgentSessionService,
+  AgentWorkService,
   DirectOperationContext,
-} from "../../agent-sessions/agent-session-service.js";
+} from "../../agent-work/agent-work-service.js";
 import { lentDevice, lentNow, type LendingReader } from "../lent-now.js";
 import type { TabActor, TabServicePort } from "../../tabs/ports.js";
 import { callerLineage, type AgentCaller } from "../agent-caller.js";
@@ -22,15 +22,15 @@ function actor(caller: AgentCaller): TabActor {
   return {
     kind: "browser-binding",
     authority: { agentBindingId: caller.key, ownerId: caller.userId },
-    threadId: caller.anchor.id,
+    owner: { kind: "task", threadId: caller.anchor.id },
   };
 }
-/** A connected agent's session acting on tabs: attributed to its task, stopped with it. */
-function sessionActor(context: DirectOperationContext): TabActor {
+/** A connected agent's direct work acting on tabs: its own, stopped with it. */
+function agentActor(context: DirectOperationContext): TabActor {
   return {
     kind: "browser-binding",
     authority: { agentBindingId: context.bindingId, ownerId: context.ownerUserId },
-    threadId: context.taskId,
+    owner: { kind: "agent", connectionId: context.connectionId },
     signal: context.signal,
   };
 }
@@ -41,20 +41,12 @@ function tabForCaller(visible: (deviceId: string) => boolean, tab: Tab) {
 
 export class TabToolHandlers {
   readonly #tabs: TabServicePort;
-  readonly #sessions: AgentSessionService | undefined;
+  readonly #work: AgentWorkService | undefined;
   readonly #lending: LendingReader | undefined;
-  readonly #sessionTask: ((sessionId: string) => Promise<ThreadId | undefined>) | undefined;
-  constructor(
-    tabs: TabServicePort,
-    sessions?: AgentSessionService,
-    lending?: LendingReader,
-    /** A connected agent's direct session's task, which a tab it opens there belongs to. */
-    sessionTask?: (sessionId: string) => Promise<ThreadId | undefined>,
-  ) {
+  constructor(tabs: TabServicePort, work?: AgentWorkService, lending?: LendingReader) {
     this.#tabs = tabs;
-    this.#sessions = sessions;
+    this.#work = work;
     this.#lending = lending;
-    this.#sessionTask = sessionTask;
   }
   /**
    * The person's Devices a tab may name to this caller: of what its connection lineage is lent
@@ -73,7 +65,7 @@ export class TabToolHandlers {
     discoveryInput,
     discoveryTab,
   }: ToolCall<"tab_list">) {
-    const { taskId, reason, operationKey: _key, operationId: _id, ...filters } = input;
+    const { taskId: _task, reason, operationKey: _key, operationId: _id, ...filters } = input;
     const list = async (tabActor: TabActor) => {
       const visible = await this.#visible(caller);
       const result = await this.#tabs.list(tabActor, filters, visible, discoveryTab);
@@ -81,10 +73,9 @@ export class TabToolHandlers {
     };
     if (caller.kind !== "connection") return list(actor(caller));
     return direct(
-      await requireDirectWork(this.#sessions).run({
+      await requireDirectWork(this.#work).run({
         ownerUserId: caller.userId,
         agentConnectionId: caller.connectionId,
-        taskId: taskId as ThreadId | undefined,
         reason,
         operationKey,
         ...(hold === false ? { hold } : {}),
@@ -95,27 +86,24 @@ export class TabToolHandlers {
         targetName: "Your tabs",
         effect: "read",
         calls: `tab_list ${canonicalJson(filters)}`,
-        execute: (context) => list(sessionActor(context)),
+        execute: (context) => list(agentActor(context)),
         summarize: (result) => ({ tabs: result.tabs.length }),
       }),
     );
   }
   /**
    * A tab command from the agents' command door, after its admission: as the subject the door
-   * admitted (a connected agent's live session acts in its task), as `tab_list` reads it.
+   * admitted (a connected agent's open work acts as itself), as `tab_list` reads it.
    */
   async command(caller: AgentCaller, subject: AuthoritySubject, command: AgentTabCommand) {
     let tabActor = actor(caller);
-    if (subject.kind === "binding" && subject.bindingId.startsWith("session:")) {
-      const taskId = await this.#sessionTask?.(subject.bindingId.slice("session:".length));
-      if (!taskId)
-        throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
+    const work = subject.kind === "binding" ? parseAgentWorkBinding(subject.bindingId) : null;
+    if (subject.kind === "binding" && work)
       tabActor = {
         kind: "browser-binding",
         authority: { agentBindingId: subject.bindingId, ownerId: caller.userId },
-        threadId: taskId,
+        owner: { kind: "agent", connectionId: work.connectionId },
       };
-    }
     const result = await this.#tabs.executeCommand(tabActor, command);
     return result.type === "tab.open"
       ? { ...result, tab: tabForCaller(await this.#visible(caller), result.tab) }

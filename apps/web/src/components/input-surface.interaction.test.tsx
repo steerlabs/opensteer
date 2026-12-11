@@ -198,6 +198,69 @@ it("keeps a reply tapped before sign-in changed in the draft", async () => {
   }
 });
 
+describe("a long conversation left idle", () => {
+  async function renderIdle() {
+    const threadId = createId("thread");
+    noPlaces.threads = [
+      {
+        id: threadId,
+        returnHint: {
+          eligible: true,
+          eligibleAt: Date.now() - 1_000,
+          sessionRevision: "1",
+          sourceRunId: createId("run"),
+        },
+      },
+    ] as never;
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <InputSurface disabled={false} placeholder="Reply…" running={false} threadId={threadId} />
+        </MemoryRouter>,
+      ),
+    );
+    return node;
+  }
+  const strip = (node: HTMLElement) => node.querySelector(".compaction-strip");
+  const send = async (node: HTMLElement, words: string, label: string) => {
+    await act(async () => rewrite(composerField(node), words));
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click(),
+    );
+    await vi.waitFor(() => expect(shell.hostClient.dispatch).toHaveBeenCalledOnce());
+    return shell.hostClient.dispatch.mock.calls[0]![0];
+  };
+  afterEach(() => {
+    noPlaces.threads = [];
+  });
+
+  it("says Send summarizes first in one row above the field, and Send does", async () => {
+    const node = await renderIdle();
+    expect(strip(node)?.textContent).toBe(
+      "Idle a while · Next message summarizes first to save usageKeep full history",
+    );
+    expect(node.querySelector(".composer__notice")).toBeNull();
+    expect(await send(node, "Picking this back up", "Summarize and send")).toEqual(
+      expect.objectContaining({ compaction: "compactFirst" }),
+    );
+  });
+
+  it("keeps the full history once asked, and sends an ordinary message", async () => {
+    const node = await renderIdle();
+    await act(async () =>
+      [...strip(node)!.querySelectorAll("button")]
+        .find((button) => button.textContent === "Keep full history")!
+        .click(),
+    );
+    expect(strip(node)).toBeNull();
+    const command = await send(node, "Picking this back up", "Send message");
+    expect(command).not.toHaveProperty("compaction");
+  });
+});
+
 function request(presentation: Request["presentation"]): RequestView {
   return {
     callId: "call",
@@ -709,7 +772,7 @@ describe("answering a question", () => {
             items={[{ source: null, surface: deriveSurface([asked], null)! }]}
             onOpen={() => undefined}
             openId={asked.id}
-            threadId="thread"
+            scope="thread"
           />
         </MemoryRouter>,
       ),

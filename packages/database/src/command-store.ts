@@ -403,7 +403,9 @@ async function claimObservedCommand(
     let chatEnded = false;
     // Its standing, with whether it still holds the computer the Run works on, in one statement:
     // a Run or a steer of its lineage on a computer it no longer holds ends here.
+    // A Run is the person's task's work: Stop does not reach it.
     const connection = await liveAgentConnection(transaction, observed.requestedBy, lineage, {
+      acting: false,
       computer: { environmentId: run.environmentId },
     }).catch((error: unknown) => {
       if (error instanceof OpensteerError && error.code === "not_found") return null;
@@ -1834,7 +1836,8 @@ export async function loadSteerDispatchInput(
               database,
               runRow.requestedBy,
               runRow.connectionId!,
-              { computer: { environmentId: runRow.environmentId } },
+              // A Run is the person's task's work: Stop does not reach it.
+              { acting: false, computer: { environmentId: runRow.environmentId } },
             ).catch((error: unknown) => {
               if (error instanceof OpensteerError && error.code === "not_found")
                 throw new OpensteerError({

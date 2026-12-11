@@ -1,4 +1,4 @@
-import { whoLines } from "../thread/agent-session-model.js";
+import { whoLines } from "../thread/agent-who.js";
 import { failureWords } from "../ui/client-feedback.js";
 import {
   grantDevices,
@@ -15,7 +15,7 @@ import {
   connectedAgentConnected,
   connectedAgentDistinctions,
   connectedAgentRosterName,
-  sessionAgentPart,
+  agentNamePart,
   showConnectedAgentStatus,
   connectedAgentActivity,
   connectionsRead,
@@ -29,6 +29,7 @@ import {
   phoneSentence,
   sameGrant,
   type AgentGrantDraft,
+  type ConnectedAgentAction,
   type ConnectedAgentDetail,
   type ChatTaskNow,
   type HostClient,
@@ -38,7 +39,6 @@ import {
   useAgentAppOptions,
   useAgentPluginOptions,
   useConnectedAgentHistory,
-  useConnectedAgentWork,
   useConnectedAgents,
   useLiveTasks,
 } from "@opensteer/client/react";
@@ -56,7 +56,6 @@ import { AgentGrantSheetPage } from "./agent-grant-sheet.js";
 import { readGateSections } from "./read-gate-sections.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { RenameAgentDialog } from "./rename-agent-dialog.js";
-import { connectedAgentWorkSections } from "./connected-agent-work.js";
 import { NativeSettingsPage } from "./native-settings-page.js";
 import type { NativeSettingsRow, NativeSettingsSection } from "./native-settings-page.types.js";
 import { addressDetail } from "../ui/sentence-parts.js";
@@ -92,11 +91,10 @@ export function ConnectedAgentController(props: {
   const chatHost = chatScreenHost(host);
   const connection = agents.connections?.find((row) => row.id === connectionId) ?? null;
   const direct = connection !== null && !connection.bridge;
-  const work = useConnectedAgentWork(chatHost, connectionId, direct);
+  // A chat's activity stays here; a direct agent's reads in its agent view.
   const history = useConnectedAgentHistory(chatHost, connectionId);
-  const activity = history.page
-    ? connectedAgentActivity({ ...history.page, operations: direct ? [] : history.page.operations })
-    : undefined;
+  const activity =
+    history.page && !direct ? connectedAgentActivity({ ...history.page }) : undefined;
   const liveTasks = useLiveTasks(host);
   const [sheet, setSheet] = useState<{
     readonly which: AgentGrantSheet;
@@ -183,7 +181,7 @@ export function ConnectedAgentController(props: {
       />
     );
 
-  const agentPart = sessionAgentPart({ name: agent, who: detail.row.identity.who });
+  const agentPart = agentNamePart({ name: agent, who: detail.row.identity.who });
   const pending = agents.pending === connection.id ? agents.pendingAction : null;
   const busy = pending !== null || creating;
   const browser = agentBrowserOptions(snapshot);
@@ -299,20 +297,26 @@ export function ConnectedAgentController(props: {
             detail,
             ...(direct
               ? {
+                  // What it did reads in its one thread; Settings holds only how it connects.
                   directWork: agents.readFailed
                     ? []
-                    : connectedAgentWorkSections({
-                        host,
-                        deploymentId,
-                        work,
-                        history,
-                        open: (threadId, requestId) =>
-                          navigation.navigate("Thread", {
-                            deploymentId,
-                            threadId,
-                            ...(requestId ? { requestId } : {}),
-                          }),
-                      }),
+                    : [
+                        {
+                          key: "thread",
+                          title: "",
+                          rows: [
+                            {
+                              key: "open-thread",
+                              kind: "button",
+                              label: agentWords("agent.activity.title"),
+                              detail: `Everything ${agent} did here, in one thread`,
+                              opens: true,
+                              onPress: () =>
+                                navigation.navigate("AgentView", { deploymentId, connectionId }),
+                            },
+                          ],
+                        },
+                      ],
                 }
               : {}),
             error: agents.error,
@@ -409,6 +413,7 @@ export function connectedAgentSections(props: {
   readonly onScope: (scope: AgentGrantDraft["scope"]) => void;
   /** A change made on the page itself, saved at once. */
   readonly onChange: (draft: AgentGrantDraft) => void;
+  /** Opens one of a chat's tasks. */
   readonly onWatch: (threadId: string) => void;
   /** Stops the Run a chat's task is doing; one it can't stop says why. */
   readonly onStop?: (task: ChatTaskNow & { readonly runId: string }) => void;
@@ -416,12 +421,11 @@ export function connectedAgentSections(props: {
   readonly stopping?: ReadonlySet<string>;
   /** A chat's recent tasks as the Home's live task updates say they are now (`chatTasksNow`). */
   readonly chatTasks?: readonly ChatTaskNow[];
-  readonly pending: "revoke" | "update" | "remove" | null;
+  readonly pending: ConnectedAgentAction | null;
 }): readonly NativeSettingsSection[] {
   const { detail } = props;
-  const watchThreadId = props.directWork === undefined ? detail.live?.threadId : undefined;
   const agent = detail.row.identity.label;
-  const agentName = sessionAgentPart({ name: agent, who: detail.row.identity.who });
+  const agentName = agentNamePart({ name: agent, who: detail.row.identity.who });
   const who = whoLines(detail.row.identity.who, { consent: false });
   // Still connected (active, paused, or a state this app doesn't know): it can be disconnected.
   const active = connectedAgentConnected(detail.row.phase);
@@ -515,18 +519,6 @@ export function connectedAgentSections(props: {
                   : detail.status.label,
                 ...(detail.status.steps.length ? { steps: detail.status.steps } : {}),
               },
-              ...(watchThreadId
-                ? [
-                    {
-                      key: "watch",
-                      kind: "button" as const,
-                      label: agentWords("agent.watch"),
-                      symbol: "eye" as const,
-                      opens: true,
-                      onPress: () => props.onWatch(watchThreadId),
-                    },
-                  ]
-                : []),
             ],
             footer: {
               text: detail.status.detailParts

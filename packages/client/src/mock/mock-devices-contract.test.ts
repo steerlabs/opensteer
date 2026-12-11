@@ -272,7 +272,7 @@ it("cancels pending device Requests atomically with removal as resource-deleted"
         .flat()
         .some(({ id }) => id === request.id),
     ).toBe(false);
-    expect(snapshot.transcripts[request.originatingThreadId]).toContainEqual(
+    expect(snapshot.transcripts[request.originatingThreadId!]).toContainEqual(
       expect.objectContaining({
         kind: "request",
         requestId: request.id,
@@ -621,10 +621,10 @@ it("settles an iPhone screen Request against that Device without changing its Ma
       definitionId: "iphone-screen",
       deviceId,
     });
-    expect(client.getSnapshot().requests[request.originatingThreadId]).not.toEqual(
+    expect(client.getSnapshot().requests[request.originatingThreadId!]).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: request.id })]),
     );
-    expect(client.getSnapshot().transcripts[request.originatingThreadId]).toEqual(
+    expect(client.getSnapshot().transcripts[request.originatingThreadId!]).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ requestId: request.id, outcome: "Allowed" }),
       ]),

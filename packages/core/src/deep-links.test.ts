@@ -147,8 +147,15 @@ describe("codes scanned from a computer", () => {
 it("accepts only a taskless personal Needs you destination", () => {
   const link = buildMobileNeedsYouDeepLink(deploymentId);
   expect(parseMobileNeedsYouDeepLink(link)).toEqual({ deploymentId });
+  const requestId = createId("request");
+  const asked = buildMobileNeedsYouDeepLink(deploymentId, requestId);
+  expect(asked).toBe(`${link}?requestId=${requestId}`);
+  expect(parseMobileNeedsYouDeepLink(asked)).toEqual({ deploymentId, requestId });
   for (const invalid of [
     `${link}?approve=true`,
+    `${link}?requestId=not-a-request`,
+    `${asked}&requestId=${requestId}`,
+    `${asked}&approve=true`,
     `${link}#decision`,
     `${link}/extra`,
     link.replace("needs-you", "threads"),

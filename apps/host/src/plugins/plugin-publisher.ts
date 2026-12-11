@@ -27,7 +27,7 @@ import type { PluginChange, PluginCommand } from "@opensteer/protocol";
 import type { Command } from "@opensteer/protocol/command-table";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { Kysely, Transaction } from "kysely";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { confirmedCommandFailure } from "../commands/command-effect.js";
 import type { CommandAuthority } from "../commands/dispatch.js";
 import { presenceRequired, type PresenceWidensCheck } from "../commands/presence.js";

@@ -43,19 +43,27 @@ export class DeviceAccessService {
     const self = await this.#options.store.getDeviceSelfRunnerId(machineId);
     const origin: RequestOriginInput =
       "runId" in input.claims
-        ? { originatingRunId: input.claims.runId }
+        ? { originatingRunId: input.claims.runId, originatingThreadId: input.claims.threadId }
         : input.claims.originatingRunId !== undefined
-          ? { originatingRunId: input.claims.originatingRunId }
+          ? {
+              originatingRunId: input.claims.originatingRunId,
+              originatingThreadId: input.claims.threadId,
+            }
           : input.claims.originatingOccurrenceId !== undefined
-            ? { originatingOccurrenceId: input.claims.originatingOccurrenceId }
-            : { originatingWatchActivationId: input.claims.originatingWatchActivationId! };
+            ? {
+                originatingOccurrenceId: input.claims.originatingOccurrenceId,
+                originatingThreadId: input.claims.threadId,
+              }
+            : {
+                originatingWatchActivationId: input.claims.originatingWatchActivationId!,
+                originatingThreadId: input.claims.threadId,
+              };
     const created = await this.#options.store.requests.createDeviceAccessRequest(
       {
         callId: input.callId,
         machineId,
         access: input.access,
         reason: input.reason,
-        originatingThreadId: input.claims.threadId,
         ...origin,
         requestedBy: input.claims.requestedBy,
       },

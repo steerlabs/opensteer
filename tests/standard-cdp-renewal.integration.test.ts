@@ -28,7 +28,7 @@ import {
 } from "../packages/browser-runtime-core/src/index.js";
 import { createId } from "../packages/core/src/index.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
-import { beginAgentSession } from "../packages/database/src/agent-session-store.js";
+import { openAgentWork } from "../packages/database/src/agent-work-store.js";
 import {
   listBrowserStandardCdpLeases,
   requireNoBrowserStandardCdpLease,
@@ -437,7 +437,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL).each(["same Runtime boot", "
       .where("id", "=", threadId)
       .execute();
     const authority = { ownerId: owner.id, agentBindingId: `thread:${threadId}` };
-    const actor = { kind: "browser-binding", authority, threadId } as const;
+    const actor = {
+      kind: "browser-binding",
+      authority,
+      owner: { kind: "task", threadId },
+    } as const;
     const { tab } = await stack.host.tabs.open(
       actor,
       { kind: "page", profileId: profile.id, url: "about:blank" },
@@ -600,12 +604,16 @@ it
     expect(
       await connections.connect(connection.id, { accessHash: randomBytes(32).toString("hex") }),
     ).toBe(true);
-    const { session } = await beginAgentSession(store.database, {
+    const work = await openAgentWork(store.database, {
       userId: owner.id,
-      agentConnectionId: connection.id,
+      connectionId: connection.id,
     });
-    const authority = { ownerId: owner.id, agentBindingId: `session:${session.id}` };
-    const actor = { kind: "browser-binding", authority, threadId: session.threadId } as const;
+    const authority = { ownerId: owner.id, agentBindingId: work.bindingId };
+    const actor = {
+      kind: "browser-binding",
+      authority,
+      owner: { kind: "agent", connectionId: connection.id },
+    } as const;
     const { tab } = await stack.host.tabs.open(
       actor,
       { kind: "page", profileId: profile.id, url: "about:blank" },

@@ -45,12 +45,13 @@ function fixture() {
     sourceId: "own",
     stateKind: "ambient",
   };
+  const connectionId = createId("agentConnection");
   let caller: AgentCaller = {
     kind: "connection",
     grant: { scope: "everything" },
     grantRevision: 1,
-    key: "connection:test",
-    connectionId: "test",
+    key: `connection:${connectionId}`,
+    connectionId,
     userId,
 
     accessMode: "full-access",

@@ -1,14 +1,11 @@
 import { sql, type Kysely, type Transaction } from "kysely";
 import type { RequestId } from "@opensteer/core";
 import { repairPersonalStateInMigration } from "./personal-mutation.js";
-import { cancelPending } from "./request-cancellation.js";
+import { cancelReleasedRequests } from "./released-request-cancellation.js";
 import { refreshRequestState } from "./request-persistence.js";
 import type { DatabaseSchema } from "./schema.js";
 
 export const removeChromeTabsMigrationName = "0153_remove_chrome_tabs_contract";
-
-/** Well under PostgreSQL's 65,535 bind parameters per statement. */
-const cancellationBatch = 1000;
 
 export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
   const transaction = database as Transaction<DatabaseSchema>;
@@ -96,7 +93,7 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
 
     // Retain the task and its question in history, with a cancelled pending question and without
     // the obsolete structured target. A removed operation has no valid target in the current schema.
-    const requests = await sql<{ id: RequestId }>`
+    const requests = await sql<{ id: RequestId; session: boolean }>`
     update requests q
     set agent_operation = case
           when q.agent_operation#>>'{target,grant,kind}' = 'chrome-tabs' then null
@@ -115,26 +112,27 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
         where o.request_id = q.id and o.target#>>'{grant,kind}' = 'chrome-tabs')
       or (q.command->>'type' in ('connection.authorize', 'connection.token.create', 'connection.update', 'channel.chat.create')
         and q.command @? '$.**.resources[*] ? (@.kind == "chrome-tabs")')
-    returning q.id
+    returning q.id, q.originating_agent_session_id is not null as session
   `.execute(database);
     if (requests.rows.length) {
-      // The migrator runs in a transaction. Cancel through the Request store so transcript and
-      // Needs you projections, and any pending response command, settle with the underlying row.
-      // A person's own Run that was waiting on one of these is told its question ended, as for
-      // any deleted resource; a connected agent's lineage is told nothing, as the store decides.
-      const ids = requests.rows.map(({ id }) => id).sort();
-      const resolvedAt = new Date();
-      const cancelled = new Set<RequestId>();
-      // Bounded batches: every id is a bind parameter of the pending-Request lookup.
-      for (let start = 0; start < ids.length; start += cancellationBatch)
-        for (const id of await cancelPending(transaction, {
-          requestIds: ids.slice(start, start + cancellationBatch),
-          reason: "resource-deleted",
-          resolvedAt,
-        }))
-          cancelled.add(id);
+      // The migrator runs in a transaction. The pending ones end as they ended when this
+      // migration was released (`cancelReleasedRequests`), with any pending response command, and
+      // the Home's transcript and Needs you settle with them; the rest are projected again without
+      // their target. A person's own Run that was waiting on one is told its question ended, as
+      // for any deleted resource. A connected agent's session is told nothing, and its asks are
+      // projected nowhere: 0200_agent_entity_contract takes its task away.
+      const cancelled = new Set(
+        await cancelReleasedRequests(transaction, {
+          requestIds: requests.rows.map(({ id }) => id),
+          resolvedAt: new Date(),
+          projected: projectionsReady,
+        }),
+      );
       if (projectionsReady)
-        for (const id of ids) if (!cancelled.has(id)) await refreshRequestState(transaction, id);
+        for (const { id, session } of requests.rows.sort((left, right) =>
+          left.id < right.id ? -1 : 1,
+        ))
+          if (!cancelled.has(id) && !session) await refreshRequestState(transaction, id);
     }
 
     await sql`

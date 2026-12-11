@@ -2,6 +2,7 @@ import {
   CommandRequestPartSchema,
   OpensteerError,
   type RequestId,
+  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import { parseCommandArguments, type HostApiCommand } from "@opensteer/protocol";
@@ -21,14 +22,15 @@ import type { DatabaseSchema } from "./schema.js";
 
 /** The subject a proposal is admitted as when it is written: where it asks from, never a bare fallback. */
 export function proposalSubject(row: {
-  readonly originatingAgentSessionId?: string | null | undefined;
+  readonly originatingConnectionId?: string | null | undefined;
   readonly originatingRunId?: string | null | undefined;
   readonly originatingOccurrenceId?: string | null | undefined;
   readonly originatingWatchActivationId?: string | null | undefined;
   readonly connectionId?: string | null | undefined;
 }): AuthoritySubject | null {
-  if (row.originatingAgentSessionId)
-    return { kind: "binding", bindingId: `session:${row.originatingAgentSessionId}` };
+  // A connected agent's own proposal: the connection acting itself, whatever work it was in.
+  if (row.originatingConnectionId)
+    return { kind: "connection", agentConnectionId: row.originatingConnectionId };
   if (row.originatingRunId) return { kind: "binding", bindingId: `run:${row.originatingRunId}` };
   if (row.originatingOccurrenceId)
     return { kind: "binding", bindingId: `trigger:${row.originatingOccurrenceId}` };
@@ -40,20 +42,20 @@ export function proposalSubject(row: {
 /**
  * Who stands behind a proposal after it was written, by the lineage of its proposer: what the
  * approval, its attempt and a later change to a connection's grant admit it as.
- * - A connection's lineage (its direct session, or a Run or automation working under it): that
+ * - A connection's lineage (its own direct work, or a Run or automation working under it): that
  *   connection as it stands now: its live grant, and for a task's work its Tasks switch. Never
  *   the task's own origin, which is the person's when a connection with `everything` works in
- *   the person's own task. The end of the session, Run or firing that sent it ends nothing.
+ *   the person's own task. The end of the work, Run or firing that sent it ends nothing.
  * - The person's own agents (no connection in the lineage): the task it came from
  *   (`thread:<id>`), so the end of the Run or firing that sent it does not end the ask.
  */
 export function standingSubject(row: {
-  readonly originatingAgentSessionId?: string | null | undefined;
+  readonly originatingConnectionId?: string | null | undefined;
   readonly originatingThreadId?: string | null | undefined;
   readonly connectionId?: string | null | undefined;
 }): AuthoritySubject | null {
   if (row.connectionId)
-    return row.originatingAgentSessionId
+    return row.originatingConnectionId
       ? { kind: "connection", agentConnectionId: row.connectionId }
       : { kind: "connection", agentConnectionId: row.connectionId, delegated: true };
   if (row.originatingThreadId)
@@ -82,7 +84,7 @@ const pendingProposals = (transaction: Kysely<DatabaseSchema>) =>
       "id",
       "requestedBy",
       "command",
-      "originatingAgentSessionId",
+      "originatingConnectionId",
       "originatingThreadId",
       "originatingRunId",
       "originatingOccurrenceId",
@@ -170,13 +172,14 @@ export async function closeAutomationProposals(
 export async function automationProposalThreads(
   transaction: Kysely<DatabaseSchema>,
   triggerId: string,
-): Promise<readonly string[]> {
+): Promise<readonly ThreadId[]> {
   return (
     await automationLineage(transaction, triggerId)
       .select("originatingThreadId")
+      .where("originatingThreadId", "is not", null)
       .distinct()
       .execute()
-  ).map(({ originatingThreadId }) => originatingThreadId);
+  ).flatMap(({ originatingThreadId }) => (originatingThreadId ? [originatingThreadId] : []));
 }
 
 function automationLineage(transaction: Kysely<DatabaseSchema>, triggerId: string) {
