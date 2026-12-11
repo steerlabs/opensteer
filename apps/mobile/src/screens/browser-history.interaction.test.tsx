@@ -307,7 +307,7 @@ describe("mobile browsing history", () => {
       addressValue(text()).indexOf("old.example"),
     );
     expect(text()).toContain(addressWords("new.example"));
-    expect(icons).toHaveBeenCalledWith(["icon-new"]);
+    expect(icons).toHaveBeenCalledWith("bpr_work", ["icon-new"]);
     expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AAAA");
     await press("Remove from history");
     expect(remove).toHaveBeenCalledWith("bpr_work", "https://new.example/page");

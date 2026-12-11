@@ -1438,15 +1438,11 @@ export const BrowserHistorySchema = z.object({
 });
 export type BrowserHistory = z.infer<typeof BrowserHistorySchema>;
 export const browserHistoryIconsMaxRefs = 24;
-/**
- * Icons by ref, from any profile the person owns. A ref names the icon's bytes, so it is the same
- * in every profile that keeps the icon; `profileId` narrows the answer to one profile.
- */
 export const BrowserHistoryIconsInputSchema = z.strictObject({
-  profileId: BrowserProfileIdSchema.optional(),
+  profileId: BrowserProfileIdSchema,
   iconRefs: z.array(BrowserTabIconRefSchema).min(1).max(browserHistoryIconsMaxRefs),
 });
-/** The asked icons the person's history still retains; a ref it no longer holds is absent. */
+/** The asked icons the profile's history still retains; a ref it no longer holds is absent. */
 export const BrowserHistoryIconsSchema = z.object({
   icons: z
     .array(z.object({ iconRef: BrowserTabIconRefSchema, favicon: BrowserFaviconSchema }))

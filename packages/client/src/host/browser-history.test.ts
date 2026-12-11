@@ -26,7 +26,7 @@ function deferred<T>() {
 function setup(value: BrowserHistory = { entries: [entry()], icons: [] }) {
   const ports = {
     get: vi.fn(async (_profileId: string | undefined) => value),
-    icons: vi.fn(async (iconRefs: string[]): Promise<BrowserHistoryIcons> => ({
+    icons: vi.fn(async (_profileId: string, iconRefs: string[]): Promise<BrowserHistoryIcons> => ({
       icons: iconRefs.map((iconRef) => ({ iconRef, favicon: `data:image/png;base64,${iconRef}` })),
     })),
     remove: vi.fn(async (_profileId: string, _url: string): Promise<void> => undefined),
@@ -224,7 +224,7 @@ describe("Host browsing history cache", () => {
     }));
     const { history, ports } = setup({ entries: [], icons });
     const gate = deferred<void>();
-    ports.icons.mockImplementation(async (refs) => {
+    ports.icons.mockImplementation(async (_profileId, refs) => {
       await gate.promise;
       return { icons: refs.map((iconRef) => ({ iconRef, favicon: `data:${iconRef}` })) };
     });
@@ -235,7 +235,7 @@ describe("Host browsing history cache", () => {
       history.icon(iconRef);
     }
     await Promise.resolve();
-    expect(ports.icons.mock.calls.map(([refs]) => refs.length)).toEqual([24, 24, 2]);
+    expect(ports.icons.mock.calls.map(([, refs]) => refs.length)).toEqual([24, 24, 2]);
     gate.resolve();
     await vi.waitFor(() => expect(history.icon(icons[0]!.iconRef)).toContain(icons[0]!.iconRef));
     await history.load("two");
@@ -259,7 +259,10 @@ describe("Host browsing history cache", () => {
     history.icon(icons[0]!.iconRef);
     history.icon(icons[1]!.iconRef);
     await Promise.resolve();
-    expect(ports.icons.mock.calls).toEqual([[[icons[0]!.iconRef]], [[icons[1]!.iconRef]]]);
+    expect(ports.icons.mock.calls).toEqual([
+      [profile("profile"), [icons[0]!.iconRef]],
+      [profile("profile"), [icons[1]!.iconRef]],
+    ]);
     await vi.waitFor(() => expect(history.icon(icons[1]!.iconRef)).toContain(icons[1]!.iconRef));
     gate.resolve({ icons: [{ iconRef: icons[0]!.iconRef, favicon: "data:first" }] });
     await gate.promise;
@@ -507,7 +510,7 @@ it("keeps a queued icon while another URL from its origin is removed", async () 
   history.icon(iconRef);
   await history.remove("profile", entry().url);
   await vi.runAllTimersAsync();
-  expect(ports.icons).toHaveBeenCalledExactlyOnceWith([iconRef]);
+  expect(ports.icons).toHaveBeenCalledExactlyOnceWith(profile("profile"), [iconRef]);
   expect(history.icon(iconRef)).toBe(`data:image/png;base64,${iconRef}`);
   history.dispose();
 });
@@ -586,6 +589,24 @@ describe("the person's history across every profile", () => {
     expect(history.iconRef(null, shared)).toBeNull();
     // A profile's own view is another read: nothing of it is held yet.
     expect(history.entries("work")).toEqual([]);
+    history.dispose();
+  });
+
+  it("reads each icon in a profile that keeps it, one request per profile", async () => {
+    const { history, ports } = setup(across());
+    await history.load(everyProfile);
+    expect(history.icon("w".repeat(64))).toBeNull();
+    expect(history.icon("h".repeat(64))).toBeNull();
+    await vi.waitFor(() => expect(ports.icons).toHaveBeenCalledTimes(2));
+    expect(ports.icons.mock.calls).toEqual([
+      [profile("work"), ["w".repeat(64)]],
+      [profile("home"), ["h".repeat(64)]],
+    ]);
+    await vi.waitFor(() => expect(history.icon("h".repeat(64))).toContain("h".repeat(64)));
+    // A ref no held history keeps is never asked for.
+    expect(history.icon("x".repeat(64))).toBeNull();
+    await Promise.resolve();
+    expect(ports.icons).toHaveBeenCalledTimes(2);
     history.dispose();
   });
 
@@ -681,7 +702,11 @@ describe("the person's history across every profile", () => {
     expect(history.icon(history.iconRef("work", shared))).toBeNull();
     expect(history.icon(history.iconRef("home", shared))).toBeNull();
     await vi.waitFor(() => expect(history.icon(iconRef)).toBe(`data:image/png;base64,${iconRef}`));
-    expect(ports.icons).toHaveBeenCalledExactlyOnceWith([iconRef]);
+    // One read, in a profile that keeps it.
+    expect(ports.icons).toHaveBeenCalledOnce();
+    const [asked, refs] = ports.icons.mock.calls[0]!;
+    expect(["work", "home"]).toContain(asked);
+    expect(refs).toEqual([iconRef]);
     history.dispose();
   });
 

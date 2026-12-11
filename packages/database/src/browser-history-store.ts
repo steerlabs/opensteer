@@ -332,28 +332,21 @@ export class BrowserHistoryStore {
     });
   }
 
-  /**
-   * The asked icons that a page the person still keeps uses, in any live profile they own or in
-   * `profileId` alone. A ref is its icon's hash, so it is one icon wherever it is kept.
-   */
-  async icons(input: {
-    ownerId: UserId;
-    iconRefs: readonly string[];
-    profileId?: BrowserProfileId;
-  }): Promise<BrowserHistoryIcons> {
-    const { ownerId, iconRefs, profileId } = input;
+  async icons(
+    profileId: BrowserProfileId,
+    ownerId: UserId,
+    refs: readonly string[],
+  ): Promise<BrowserHistoryIcons> {
     return withPersonalReadTransaction(this.#database, async (tx) => {
-      if (profileId !== undefined && !(await this.#profile(tx, profileId, ownerId, false)))
+      if (!(await this.#profile(tx, profileId, ownerId, false)))
         throw new OpensteerError({ code: "not_found", message: "Browser profile not found" });
-      if (!iconRefs.length) return { icons: [] };
-      let query = tx
+      if (!refs.length) return { icons: [] };
+      const icons = await tx
         .selectFrom("browserHistoryIcons")
-        .innerJoin("browserProfiles", "browserProfiles.id", "browserHistoryIcons.profileId")
-        .select(["browserHistoryIcons.iconRef", "browserHistoryIcons.favicon"])
-        .distinctOn("browserHistoryIcons.iconRef")
-        .where("browserProfiles.ownerId", "=", ownerId)
-        .where("browserProfiles.archivedAt", "is", null)
-        .where("browserHistoryIcons.iconRef", "in", [...iconRefs])
+        .select(["iconRef", "favicon"])
+        .distinct()
+        .where("profileId", "=", profileId)
+        .where("iconRef", "in", refs)
         .where(({ exists, selectFrom }) =>
           exists(
             selectFrom("browserHistoryEntries")
@@ -362,11 +355,7 @@ export class BrowserHistoryStore {
               .whereRef("browserHistoryEntries.origin", "=", "browserHistoryIcons.origin")
               .where("lastVisitAt", ">", new Date(Date.now() - browserHistoryRetentionMs)),
           ),
-        );
-      if (profileId !== undefined)
-        query = query.where("browserHistoryIcons.profileId", "=", profileId);
-      const icons = await query
-        .orderBy("browserHistoryIcons.iconRef")
+        )
         .execute(databaseOperationOptions());
       return { icons };
     });

@@ -2451,7 +2451,7 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
     },
     "browser.history.icons.get": async ({ profileId, iconRefs }) => {
       try {
-        return rpcSuccess(client.places!.historyIcons(iconRefs, profileId));
+        return rpcSuccess(client.places!.historyIcons(profileId, iconRefs));
       } catch (error) {
         return mockRefusal(error);
       }
@@ -4383,8 +4383,8 @@ export class MockHostClient implements HostClient {
         unwrapRpcResult(
           await this.rpc["browser.history.get"](profileId === undefined ? {} : { profileId }),
         ),
-      icons: async (iconRefs) =>
-        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ iconRefs })),
+      icons: async (profileId, iconRefs) =>
+        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ profileId, iconRefs })),
       remove: async (profileId, url) => {
         await this.dispatch({
           type: "browser.history.remove",

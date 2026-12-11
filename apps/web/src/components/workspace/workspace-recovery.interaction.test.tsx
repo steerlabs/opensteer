@@ -1030,7 +1030,7 @@ describe("the v7 web review's findings", () => {
     expect(mark.textContent).toBe("");
     expect(mark.querySelector("img")).toBeNull();
     const ref = client.browserHistory.iconRef(profileId, "https://example.com")!;
-    await act(async () => raster.resolve(await readIcons([ref])));
+    await act(async () => raster.resolve(await readIcons(profileId, [ref])));
     expect(
       element<HTMLImageElement>(
         `.start-tile[data-item-key="site:${profileId}:https://example.com"] .site-mark img`,

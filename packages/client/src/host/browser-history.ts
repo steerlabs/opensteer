@@ -66,7 +66,8 @@ export type BrowserFavicon = string | null;
 interface IconIndex {
   /** Each profile's site's icon ref. */
   readonly bySite: ReadonlyMap<string, string>;
-  readonly refs: ReadonlySet<string>;
+  /** Each ref, under a profile that keeps it: what reading its bytes asks the Host for. */
+  readonly refs: ReadonlyMap<string, BrowserProfileId>;
 }
 /** A held history's icons, indexed once per value: tiles ask on every draw. */
 const iconIndexes = new WeakMap<HeldValue, IconIndex>();
@@ -77,7 +78,7 @@ function iconIndex(value: HeldValue): IconIndex {
       bySite: new Map(
         value.icons.map((icon) => [siteKey(icon.profileId, icon.origin), icon.iconRef]),
       ),
-      refs: new Set(value.icons.map((icon) => icon.iconRef)),
+      refs: new Map(value.icons.map((icon) => [icon.iconRef, icon.profileId])),
     };
     iconIndexes.set(value, index);
   }
@@ -107,7 +108,8 @@ export class BrowserHistoryClient {
   readonly #held = new Map<string, HeldHistory>();
   // Undefined reserves an in-flight read; null is a completed miss, retried on history refresh.
   readonly #icons = new Map<string, BrowserFavicon | undefined>();
-  #queued: Set<string> | null = null;
+  /** Refs to read at the next microtask, each under a profile that keeps it. */
+  #queued: Map<string, string> | null = null;
   readonly #listeners = new Set<() => void>();
   #viewer = "";
   #generation = 0;
@@ -116,7 +118,8 @@ export class BrowserHistoryClient {
   readonly ports: {
     /** One profile's history, or with no profile the person's across every profile. */
     get(profileId: string | undefined): Promise<BrowserHistory>;
-    icons(iconRefs: string[]): Promise<BrowserHistoryIcons>;
+    /** Icons by ref, as `profileId` keeps them: every Home answers a read that names its profile. */
+    icons(profileId: string, iconRefs: string[]): Promise<BrowserHistoryIcons>;
     remove(profileId: string, url: string): Promise<void>;
     clear(profileId: string): Promise<void>;
   };
@@ -245,33 +248,40 @@ export class BrowserHistoryClient {
    * keeps. A ref names the icon's bytes, so one read serves it in every profile.
    */
   icon(iconRef: string | null): BrowserFavicon {
-    if (
-      !this.#viewer ||
-      !iconRef ||
-      ![...this.#held.values()].some((state) => iconIndex(state.value).refs.has(iconRef))
-    )
-      return null;
+    if (!this.#viewer || !iconRef) return null;
+    let profileId: string | undefined;
+    for (const state of this.#held.values()) {
+      profileId = iconIndex(state.value).refs.get(iconRef);
+      if (profileId) break;
+    }
+    if (!profileId) return null;
     if (this.#icons.has(iconRef)) return this.#icons.get(iconRef) ?? null;
     this.#icons.set(iconRef, undefined);
-    if (this.#queued) this.#queued.add(iconRef);
+    if (this.#queued) this.#queued.set(iconRef, profileId);
     else {
-      const queued = new Set([iconRef]);
+      const queued = new Map([[iconRef, profileId]]);
       this.#queued = queued;
       queueMicrotask(() => {
         if (this.#queued !== queued) return;
         this.#queued = null;
-        const refs = [...queued];
-        for (let i = 0; i < refs.length; i += browserHistoryIconsMaxRefs)
-          void this.#fetchIcons(refs.slice(i, i + browserHistoryIconsMaxRefs));
+        const byProfile = new Map<string, string[]>();
+        for (const [ref, profile] of queued) {
+          const refs = byProfile.get(profile);
+          if (refs) refs.push(ref);
+          else byProfile.set(profile, [ref]);
+        }
+        for (const [profile, refs] of byProfile)
+          for (let i = 0; i < refs.length; i += browserHistoryIconsMaxRefs)
+            void this.#fetchIcons(profile, refs.slice(i, i + browserHistoryIconsMaxRefs));
       });
     }
     return null;
   }
-  async #fetchIcons(refs: string[]): Promise<void> {
+  async #fetchIcons(profileId: string, refs: string[]): Promise<void> {
     const generation = this.#generation;
     let icons: BrowserHistoryIcons["icons"] = [];
     try {
-      ({ icons } = await this.ports.icons(refs));
+      ({ icons } = await this.ports.icons(profileId, refs));
     } catch {
       // Cache misses too, until a history refresh or cache eviction.
     }

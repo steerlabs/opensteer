@@ -3219,13 +3219,12 @@ export class BrowserService {
 
   async readHistoryIcons(
     ownerId: UserId,
-    input: { profileId?: BrowserProfileId | undefined; iconRefs: readonly string[] },
+    input: { profileId: BrowserProfileId; iconRefs: readonly string[] },
   ) {
     if (!this.#history) throw new Error("Browser history store unavailable");
     const history = this.#history;
     const { profileId, iconRefs } = input;
-    if (profileId === undefined) return history.icons({ ownerId, iconRefs });
-    return this.#historyOperation(profileId, () => history.icons({ ownerId, iconRefs, profileId }));
+    return this.#historyOperation(profileId, () => history.icons(profileId, ownerId, iconRefs));
   }
 
   async forgetHistory(

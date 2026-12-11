@@ -364,9 +364,13 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
   const pinnedSet = new Set(pinnedKeys);
   const open = placesByItem(input.places);
 
+  // The profiles the person has now. A chosen profile that has gone is in the index only so opening
+  // it is refused; it is not one of theirs.
   const profiles = new Map(
     index.profiles.flatMap((profile) =>
-      profile.identity.kind === "profile" ? [[profile.identity.profileId, profile] as const] : [],
+      profile.presentation.kind === "profile" && profile.presentation.available
+        ? [[profile.presentation.profileId, profile] as const]
+        : [],
     ),
   );
   // A site says which profile it opens in once there is more than one it could be.
@@ -511,6 +515,12 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
     );
   });
 
+  // A pin from before sites named their profile opens with the chosen one: a site visited there is
+  // that pin, not another to list.
+  const chosen = choice.kind === "profile" ? choice.profileId : null;
+  const legacySiteKey = (item: StartPageItem) =>
+    item.art.kind === "site" && item.art.profileId === chosen ? siteItemKey(item.art.origin) : "";
+
   const recent = [
     // Only a profile listed now: one read before the list could only say it is unavailable.
     ...visitedSites(input.history)
@@ -518,7 +528,7 @@ export function startPageLibrary(input: StartPageLibraryInput): StartPageLibrary
       .map(({ origin, profileId, lastVisitAt }) => site(origin, profileId, lastVisitAt)),
     ...[...own.values(), ...lent.values()].filter((item) => item.usedAt !== null),
   ]
-    .filter((item) => !pinnedSet.has(item.key))
+    .filter((item) => !pinnedSet.has(item.key) && !pinnedSet.has(legacySiteKey(item)))
     .map((item, order) => ({ item, order, at: Date.parse(item.usedAt ?? "") || 0 }))
     .sort((a, b) => b.at - a.at || a.order - b.order)
     .slice(0, startPageRecentLimit)

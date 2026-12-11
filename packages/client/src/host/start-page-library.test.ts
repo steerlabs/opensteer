@@ -28,6 +28,7 @@ import { computerNotReadyStatus, type ComputerNotReady } from "../integrations/c
 import {
   approvedAppItemKey,
   pluginItemKey,
+  sameIdentity,
   startPageIndex,
   startPageResults,
 } from "./start-page-model.js";
@@ -383,6 +384,61 @@ describe("New tab's library", () => {
       expect(gone!.result.available).toBe(false);
       expect(library(false).gone).toEqual([]);
       expect(library(true).gone).toEqual([deleted]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("lists an old pin's site in Recent only from a profile other than the chosen one", async () => {
+    const { client, input } = await world();
+    try {
+      const legacy = siteItemKey("https://legacy.example");
+      const at = now().toISOString();
+      const recent = (choice: StartPageLibraryInput["choice"]) =>
+        startPageLibrary(
+          input({
+            choice,
+            pinned: [legacy],
+            history: [
+              visit("https://legacy.example/a", at, work),
+              visit("https://legacy.example/b", at, personal),
+            ],
+          }),
+        ).recent.flatMap((item) => (item.kind === "site" ? [item.key] : []));
+      // With Work chosen the old pin is Work's visit, so only Personal's is listed.
+      expect(recent({ kind: "profile", profileId: work })).toEqual([
+        siteItemKey("https://legacy.example", personal),
+      ]);
+      // With Guest chosen the pin is no profile's, and both visits are their own.
+      expect(recent({ kind: "guest" })).toEqual([
+        siteItemKey("https://legacy.example", work),
+        siteItemKey("https://legacy.example", personal),
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("lets a pin in a deleted profile go even while that profile is still the one chosen", async () => {
+    const { client, input } = await world();
+    try {
+      const deletedId = BrowserProfileIdSchema.parse("bpr_00000000-0000-4000-8000-00000000000e");
+      const deleted = siteItemKey("https://deleted.example", deletedId);
+      const choice = { kind: "profile", profileId: deletedId } as const;
+      const base = input();
+      const index = startPageIndex({ snapshot: client.getSnapshot(), choice });
+      // The index keeps the gone choice so opening with it is refused, not swapped.
+      expect(index.profiles.some((profile) => sameIdentity(profile.identity, choice))).toBe(true);
+      const library = startPageLibrary({
+        ...base,
+        index,
+        choice,
+        pinned: [deleted],
+        history: [visit("https://deleted.example/", now().toISOString(), deletedId)],
+        fresh: { plugins: false, approvedApps: false, removedDevices: false, profiles: true },
+      });
+      expect(library.gone).toEqual([deleted]);
+      expect(library.recent.map((item) => item.key)).not.toContain(deleted);
     } finally {
       client.dispose();
     }

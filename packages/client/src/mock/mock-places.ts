@@ -1612,7 +1612,7 @@ export class MockPlaceWorld {
         .filter((icon) => sites.has(`${icon.profileId}\n${icon.origin}`)),
     });
   }
-  historyIcons(refs: readonly string[], profileId?: string) {
+  historyIcons(profileId: string, refs: readonly string[]) {
     const retained = new Set(this.history(profileId).icons.map((icon) => icon.iconRef));
     return {
       icons: [...new Set(refs)].flatMap((iconRef) =>

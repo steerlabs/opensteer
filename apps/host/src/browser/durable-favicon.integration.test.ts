@@ -504,8 +504,7 @@ integration("Durable tab icons", () => {
         { headers: host.ownerHeaders },
       ),
     ).toEqual({ icons: [{ iconRef, favicon: iconA }] });
-    // Read across every profile the person owns, each page names its profile, and icons are read by
-    // ref alone.
+    // Read across every profile the person owns, each page names its profile.
     const everything = await testRpcData(
       host.origin,
       "browser.history.get",
@@ -517,14 +516,6 @@ integration("Durable tab icons", () => {
     expect(everything.entries).toContainEqual(
       expect.objectContaining({ profileId, url: "https://www.second.example/" }),
     );
-    expect(
-      await testRpcData(
-        host.origin,
-        "browser.history.icons.get",
-        { iconRefs: [iconRef] },
-        { headers: host.ownerHeaders },
-      ),
-    ).toEqual({ icons: [{ iconRef, favicon: iconA }] });
 
     for (const method of ["browser.history.get", "browser.history.icons.get"] as const) {
       const response =
@@ -542,16 +533,6 @@ integration("Durable tab icons", () => {
     expect(
       (await testRpcRequest(host.origin, "browser.history.get", {}, { headers: stranger.headers }))
         .status,
-    ).toBe(401);
-    expect(
-      (
-        await testRpcRequest(
-          host.origin,
-          "browser.history.icons.get",
-          { iconRefs: [iconRef] },
-          { headers: stranger.headers },
-        )
-      ).status,
     ).toBe(401);
     for (const command of [
       {

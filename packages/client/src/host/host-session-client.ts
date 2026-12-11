@@ -957,8 +957,8 @@ export class HttpHostClient {
         unwrapRpcResult(
           await this.rpc["browser.history.get"](profileId === undefined ? {} : { profileId }),
         ),
-      icons: async (iconRefs) =>
-        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ iconRefs })),
+      icons: async (profileId, iconRefs) =>
+        unwrapRpcResult(await this.rpc["browser.history.icons.get"]({ profileId, iconRefs })),
       remove: async (profileId, url) => {
         await this.dispatch({
           type: "browser.history.remove",

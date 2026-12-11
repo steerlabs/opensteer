@@ -61,7 +61,7 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
     const lastVisitAt = result.entries[0]!.lastVisitAt;
     const iconRef = result.icons[0]!.iconRef;
     expect(iconRef).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(await history.icons({ profileId, ownerId, iconRefs: [iconRef] })).toEqual({
+    expect(await history.icons(profileId, ownerId, [iconRef])).toEqual({
       icons: [{ iconRef, favicon }],
     });
     expect(await history.retitle({ profileId, url, title: "Updated" })).toBe(false);
@@ -107,14 +107,12 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
       idempotencyKey: "remove-two",
     });
     expect(await list()).toEqual({ entries: [], icons: [] });
-    expect(await history.icons({ profileId, ownerId, iconRefs: [iconRef] })).toEqual({ icons: [] });
+    expect(await history.icons(profileId, ownerId, [iconRef])).toEqual({ icons: [] });
     expect((await history.list({ profileId: other.id, ownerId })).entries).toHaveLength(1);
     await expect(history.list({ profileId: other.id, ownerId: stranger })).rejects.toMatchObject({
       code: "not_found",
     });
-    await expect(
-      history.icons({ profileId: other.id, ownerId: stranger, iconRefs: [iconRef] }),
-    ).rejects.toMatchObject({
+    await expect(history.icons(other.id, stranger, [iconRef])).rejects.toMatchObject({
       code: "not_found",
     });
     await expect(
@@ -178,7 +176,7 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
       .where("profileId", "=", profileId)
       .execute();
     expect(await list()).toEqual({ entries: [], icons: [] });
-    expect(await history.icons({ profileId, ownerId, iconRefs: [iconRef] })).toEqual({ icons: [] });
+    expect(await history.icons(profileId, ownerId, [iconRef])).toEqual({ icons: [] });
     // Expiry must erase idle profiles too, without waiting for another visit.
     await database
       .updateTable("browserHistoryEntries")
@@ -351,26 +349,24 @@ it.runIf(Boolean(process.env.OPENSTEER_TEST_DATABASE_URL))(
       code: "not_found",
     });
 
-    // Icons are read by ref across the person's live profiles, once each.
-    const theirRef = (await history.list({ ownerId: stranger })).icons[0]!.iconRef;
-    expect(theirRef).not.toBe(iconRef);
-    expect(await history.icons({ ownerId, iconRefs: [iconRef, theirRef] })).toEqual({
+    // An icon is read in a profile that keeps it, and the same ref reads in each that does.
+    expect(await history.icons(personal.id, ownerId, [iconRef])).toEqual({
       icons: [{ iconRef, favicon }],
     });
-    expect(await history.icons({ ownerId: stranger, iconRefs: [iconRef] })).toEqual({ icons: [] });
-    // An icon kept only by an archived profile is not the person's to read any more.
-    expect(await history.icons({ ownerId, iconRefs: [theirRef] })).toEqual({ icons: [] });
-
-    // Once one profile forgets the site, the icon is still read through the other.
+    expect(await history.icons(work.id, ownerId, [iconRef])).toEqual({
+      icons: [{ iconRef, favicon }],
+    });
+    // Once one profile forgets the site, the other still keeps its icon.
     await history.clear({ ownerId, profileId: personal.id, idempotencyKey: randomUUID() });
-    expect(await history.icons({ ownerId, iconRefs: [iconRef] })).toEqual({
+    expect(await history.icons(personal.id, ownerId, [iconRef])).toEqual({ icons: [] });
+    expect(await history.icons(work.id, ownerId, [iconRef])).toEqual({
       icons: [{ iconRef, favicon }],
     });
-    expect(await history.icons({ ownerId, profileId: personal.id, iconRefs: [iconRef] })).toEqual({
-      icons: [],
-    });
+    expect((await history.list({ ownerId })).entries.map(({ profileId }) => profileId)).toEqual([
+      work.id,
+      work.id,
+    ]);
     await history.clear({ ownerId, profileId: work.id, idempotencyKey: randomUUID() });
     expect(await history.list({ ownerId })).toEqual({ entries: [], icons: [] });
-    expect(await history.icons({ ownerId, iconRefs: [iconRef] })).toEqual({ icons: [] });
   },
 );
