@@ -67,8 +67,9 @@ Opensteer patches:
 - Context-bound Apple TSS client without proxies or redirects and with a bounded
   response; safe personalization error types. No image-download implementation
   or convenience mount that unmounts another client's image is carried.
-- Go 1.26.0 module directive, using the installed go1.26.2 toolchain rather than
-  automatically downloading the upstream go1.26.5 toolchain.
+- Go 1.26.12 module directive, the toolchain every Opensteer Go module builds with, and
+  golang.org/x/net v0.64.0 (with golang.org/x/crypto v0.60.0), for GO-2026-7049,
+  GO-2026-7051 and GO-2026-7052.
 
 - Supplied-connection RemotePairing setup/verify, TCP listener and TLS-PSK feed
   the same userspace stack. Peer Ed25519 proofs, physical identity, pairing states,
