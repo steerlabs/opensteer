@@ -52,6 +52,7 @@ try {
       "attachments",
       "downloads",
       "focus",
+      "fullscreen",
       "host-transport",
       "leave-home",
       "browser",
