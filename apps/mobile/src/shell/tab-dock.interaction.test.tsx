@@ -12,9 +12,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - it shows beside a docked sidebar, whose rows already switch between the two;
  * - pressing the other place does not switch, or pressing the current one switches again
  *   instead of going back to the start of the list;
- * - the pill and glyphs wait for the other root to be built before they answer a press, or the
- *   switch starts in the frame the press is drawn in, or a mark pressed outlives a switch that
- *   did not happen or a later move of the stack's own;
+ * - the mark says where a press asked to go rather than where Home is, so a switch that did
+ *   not happen, or a later move of the stack's own, leaves the dock and the screen disagreeing;
  * - a screen reader hears two buttons rather than two tabs of one bar, or not which is current;
  * - something asking, or an agent at work in a tab, is drawn but not said, or said as a label
  *   on screen;
@@ -111,43 +110,27 @@ const { useTabDockReserve, useTabDockScroll, useTabDockYield } = await import(".
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
-/** Frames asked for and not yet drawn; `frame()` draws the next. */
-const frames: FrameRequestCallback[] = [];
-Object.assign(globalThis, {
-  cancelAnimationFrame: (id: number) => {
-    frames[id - 1] = () => undefined;
-  },
-  requestAnimationFrame: (run: FrameRequestCallback) => frames.push(run),
-});
-function frame(): void {
-  const due = frames.splice(0);
-  act(() => {
-    for (const run of due) run(0);
-  });
-  frames.length = 0;
-}
 afterEach(() => {
-  frames.length = 0;
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   Object.assign(harness, { asking: 0, keyboard: false, working: 0 });
   harness.selection.mockClear();
 });
 
-/** A root's bottom field: the room it keeps at its end for the dock, and whether it is in use. */
+/** A place's bottom field: the room it keeps at its end for the dock, and whether it is in use. */
 function Field(props: { readonly inUse?: boolean; readonly onTop?: () => void }): ReactNode {
   const reserve = useTabDockReserve(true) as unknown as { marginEnd: number };
-  useTabDockScroll("Home", props.onTop ?? null);
+  useTabDockScroll("NewTask", props.onTop ?? null);
   useTabDockYield(props.inUse === true);
   return <output data-room={reserve.marginEnd} />;
 }
 
 function mount(props: {
   readonly covered?: boolean;
-  readonly current: "Home" | "Tabs" | null;
+  readonly current: "NewTask" | "Tabs" | null;
   readonly inUse?: boolean;
   readonly placement?: "bar" | "rail" | null;
-  readonly onSelect?: (destination: "Home" | "Tabs") => boolean;
+  readonly onSelect?: (destination: "NewTask" | "Tabs") => void;
   readonly onTop?: () => void;
 }) {
   const container = document.createElement("div");
@@ -159,7 +142,7 @@ function mount(props: {
       <TabDockLayer
         covered={props.covered === true}
         current={props.current}
-        onSelect={props.onSelect ?? (() => true)}
+        onSelect={props.onSelect ?? (() => undefined)}
         placement={props.placement === undefined ? "bar" : props.placement}
       >
         <Field
@@ -176,7 +159,7 @@ function mount(props: {
         <TabDockLayer
           covered={covered}
           current={current}
-          onSelect={props.onSelect ?? (() => true)}
+          onSelect={props.onSelect ?? (() => undefined)}
           placement={props.placement === undefined ? "bar" : props.placement}
         >
           <Field inUse={inUse} />
@@ -184,12 +167,12 @@ function mount(props: {
       ),
     );
   return Object.assign(container, {
-    /** The same layer once the stack has moved to `to`. */
-    arrive: (to: "Home" | "Tabs" | null) => {
+    /** The same layer once Home has moved to the place `to`, or another screen is in front. */
+    arrive: (to: "NewTask" | "Tabs" | null) => {
       current = to;
       draw(props.inUse === true, props.covered === true);
     },
-    /** The same layer with a sheet or modal presented over its root, or closed again. */
+    /** The same layer with a sheet or modal presented over Home, or closed again. */
     cover: (covered: boolean) => draw(props.inUse === true, covered),
     /** The same layer with its field taken up or let go, as a focus or a blur does. */
     use: (inUse: boolean) => draw(inUse, props.covered === true),
@@ -213,7 +196,7 @@ const shown = (container: HTMLElement) => {
 
 describe("the tab dock", () => {
   it("is two tabs of one bar, with the current one selected and filled", () => {
-    const container = mount({ current: "Home" });
+    const container = mount({ current: "NewTask" });
     expect(container.querySelectorAll('[role="tablist"]')).toHaveLength(1);
     const home = tab(container, "home");
     const tabs = tab(container, "tabs");
@@ -246,7 +229,7 @@ describe("the tab dock", () => {
 
   it("leaves while the keyboard is up, and the field takes back its room", () => {
     harness.keyboard = true;
-    const container = mount({ current: "Home" });
+    const container = mount({ current: "NewTask" });
     expect(shown(container)).toBe(false);
     expect(room(container)).toBe(0);
   });
@@ -274,88 +257,57 @@ describe("the tab dock", () => {
   });
 
   it("is not there beside a docked sidebar, and the field keeps no room for it", () => {
-    const container = mount({ current: "Home", placement: null });
+    const container = mount({ current: "NewTask", placement: null });
     expect(dock(container)).toBeNull();
     expect(room(container)).toBe(0);
   });
 
   it("keeps no room in the field where it stands in the vertical bar's column", () => {
-    const container = mount({ current: "Home", placement: "rail" });
+    const container = mount({ current: "NewTask", placement: "rail" });
     expect(shown(container)).toBe(true);
     expect(room(container)).toBe(0);
   });
 
-  it("switches to the other root with a light tick, and takes the current one back to its start", () => {
-    const onSelect = vi.fn(() => true);
+  it("switches to the other place with a light tick, and takes the current one back to its start", () => {
+    const onSelect = vi.fn();
     const onTop = vi.fn();
-    const container = mount({ current: "Home", onSelect, onTop });
+    const container = mount({ current: "NewTask", onSelect, onTop });
     act(() => tab(container, "home").click());
     expect(onTop).toHaveBeenCalledOnce();
     expect(onSelect).not.toHaveBeenCalled();
     expect(harness.selection).not.toHaveBeenCalled();
     act(() => tab(container, "tabs").click());
-    frame();
     expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
     expect(harness.selection).toHaveBeenCalledOnce();
     container.arrive("Tabs");
     act(() => tab(container, "tabs").click());
-    frame();
     expect(onSelect).toHaveBeenCalledOnce();
     expect(harness.selection).toHaveBeenCalledOnce();
   });
 
-  it("answers a press in its own frame and starts the switch on the next", () => {
-    const onSelect = vi.fn(() => true);
-    const container = mount({ current: "Home", onSelect });
+  it("marks the place Home shows, never one it was only asked for", () => {
+    const onSelect = vi.fn();
+    const container = mount({ current: "NewTask", onSelect });
     act(() => tab(container, "tabs").click());
-    // Marked at once, before the stack has been asked to build anything.
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
+    // Asked, not yet there: the mark stays with Home until Home's own state moves it.
+    expect(tab(container, "home").getAttribute("aria-selected")).toBe("true");
+    container.arrive("Tabs");
     expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
     expect(tab(container, "home").getAttribute("aria-selected")).toBe("false");
     expect(tab(container, "tabs").querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe(
       "square.fill.on.square.fill",
     );
-    expect(onSelect).not.toHaveBeenCalled();
-    frame();
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
-    // Still marked while the stack catches up, and after it does.
+    // A tab opened over Tabs sends the dock away with Tabs still marked beneath; the sidebar's
+    // New task row then brings Home back with its new task in front, and the mark with it.
+    container.arrive(null);
     expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
-    container.arrive("Tabs");
-    expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
-  });
-
-  it("goes only where the last press before the switch says, and not at all once pressed back", () => {
-    const onSelect = vi.fn(() => true);
-    const container = mount({ current: "Home", onSelect });
-    act(() => tab(container, "tabs").click());
-    act(() => tab(container, "home").click());
+    container.arrive("NewTask");
     expect(tab(container, "home").getAttribute("aria-selected")).toBe("true");
-    frame();
-    expect(onSelect).not.toHaveBeenCalled();
-    // A second press on the place already marked waits for the switch under way.
-    act(() => tab(container, "tabs").click());
-    act(() => tab(container, "tabs").click());
-    frame();
-    expect(onSelect).toHaveBeenCalledExactlyOnceWith("Tabs");
-  });
-
-  it("gives the mark back when the switch could not be made, and to the stack's own later moves", () => {
-    const container = mount({ current: "Home", onSelect: () => false });
-    act(() => tab(container, "tabs").click());
-    frame();
-    expect(tab(container, "home").getAttribute("aria-selected")).toBe("true");
-
-    const moved = mount({ current: "Home" });
-    act(() => tab(moved, "tabs").click());
-    frame();
-    moved.arrive("Tabs");
-    // The sidebar's Tasks row takes it back to Home: the stack says so, not the earlier press.
-    moved.arrive(null);
-    moved.arrive("Home");
-    expect(tab(moved, "home").getAttribute("aria-selected")).toBe("true");
   });
 
   it("steps aside the moment its root's field is in use, with no keyboard event, and comes back as it is let go", () => {
-    const container = mount({ current: "Home" });
+    const container = mount({ current: "NewTask" });
     expect(shown(container)).toBe(true);
     container.use(true);
     expect(shown(container)).toBe(false);
@@ -375,7 +327,7 @@ describe("the tab dock", () => {
     expect(tab(container, "tabs").getAttribute("aria-label")).toBe("Tabs, an agent is working");
     expect(container.querySelector('[data-testid="tab-dock-home-mark"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="tab-dock-tabs-mark"]')).toBeNull();
-    const onHome = mount({ current: "Home" });
+    const onHome = mount({ current: "NewTask" });
     // Still said to a screen reader, never drawn on the place in front.
     expect(tab(onHome, "home").getAttribute("aria-label")).toBe("Home, 2 waiting for your answer");
     expect(onHome.querySelector('[data-testid="tab-dock-home-mark"]')).toBeNull();

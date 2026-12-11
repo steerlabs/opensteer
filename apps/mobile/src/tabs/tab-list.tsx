@@ -145,6 +145,8 @@ export interface TabListProps {
   readonly shown?: boolean;
   /** The grid's own title over the pills, with its count; null where the screen's bar has one. */
   readonly title?: string | null;
+  /** How far the grid's head keeps from the top, where no bar over it clears the status bar. */
+  readonly topInset?: number;
   /** The screen's own controls beside the title, such as which tabs a sheet lists. */
   readonly scope?: ReactElement | null;
   /** Notices that stand over the grid, such as a list that could not be refreshed. */
@@ -635,7 +637,9 @@ export function TabList(props: TabListProps): ReactNode {
       style={styles.switcher}
     >
       <View style={styles.flex}>
-        <View style={styles.head}>
+        <View
+          style={[styles.head, props.topInset ? { paddingTop: space[8] + props.topInset } : null]}
+        >
           {props.header ?? null}
           {props.title === undefined || props.title === null ? null : (
             <View style={styles.titleLine}>

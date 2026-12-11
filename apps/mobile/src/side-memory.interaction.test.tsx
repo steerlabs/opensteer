@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createRequire } from "node:module";
-import { act, type ReactNode } from "react";
+import { act, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import {
@@ -8,6 +8,7 @@ import {
   CommonActions,
   StackActions,
   StackRouter,
+  TabRouter,
   createNavigationContainerRef,
   createNavigatorFactory,
   useNavigationBuilder,
@@ -15,6 +16,7 @@ import {
   type ParamListBase,
 } from "@react-navigation/native";
 import { sideMemory } from "./side-memory.js";
+import { homePlace, isTopLevel, type StackView } from "./top-level.js";
 
 // Keep the real navigator, router and prevent-remove event handling; only omit native views.
 vi.mock("@react-navigation/native", async () => {
@@ -43,6 +45,35 @@ function TestNavigator({ children }: { readonly children: ReactNode }) {
 const Stack = createNavigatorFactory(TestNavigator)();
 function Screen() {
   return null;
+}
+
+/** Home's places as `shell/home-places.tsx` keeps them: on the tab router, every place drawn. */
+function PlacesNavigator({ children }: { readonly children: ReactNode }) {
+  const { state, descriptors, NavigationContent } = useNavigationBuilder(
+    TabRouter as Parameters<typeof useNavigationBuilder>[0],
+    { children },
+  );
+  return (
+    <NavigationContent>
+      {state.routes.map((route) => descriptors[route.key]!.render())}
+    </NavigationContent>
+  );
+}
+const Places = createNavigatorFactory(PlacesNavigator)();
+const placeMounts = { NewTask: 0, Tabs: 0 };
+function Place(props: { readonly name: "NewTask" | "Tabs" }) {
+  useEffect(() => {
+    placeMounts[props.name] += 1;
+  }, [props.name]);
+  return null;
+}
+function HomeWithPlaces() {
+  return (
+    <Places.Navigator>
+      <Places.Screen name="NewTask">{() => <Place name="NewTask" />}</Places.Screen>
+      <Places.Screen name="Tabs">{() => <Place name="Tabs" />}</Places.Screen>
+    </Places.Navigator>
+  );
 }
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -107,6 +138,98 @@ it("keeps Home, a task and its browser as the chain Back returns along, without 
     expect(state().routes).toEqual(tasks);
     await dispatch(CommonActions.goBack());
     expect(state().routes.map((route) => route.name)).toEqual(["Home"]);
+  } finally {
+    await act(async () => root.unmount());
+    sideMemory.clear();
+  }
+});
+
+it("switches Home's places with the same Home and the same places, and stands roots over the new task", async () => {
+  const navigation = createNavigationContainerRef<ParamListBase>();
+  const root = createRoot(document.createElement("div"));
+  const home = { name: "Home", params: { deploymentId: "d" } };
+  const tabs = { name: "Tabs", params: { deploymentId: "d" } };
+  const newTask = { name: "Home", params: { deploymentId: "d" } };
+  const task = { name: "Thread", params: { deploymentId: "d", threadId: "task" } };
+  const page = { name: "WorkspaceBrowser", params: { deploymentId: "d", tabId: "tab" } };
+  const state = (): StackView & { routes: StackView["routes"] } => {
+    const value = navigation.getRootState();
+    if (value === undefined) throw new Error("The navigator is not ready");
+    return value as never;
+  };
+  const go = (action: NavigationAction | ReturnType<typeof CommonActions.reset>) =>
+    act(async () => navigation.dispatch({ ...action, payload: action.payload ?? {} }));
+  const enter = async (target: { name: string; params: object }) => {
+    const action = sideMemory.enter(state(), target);
+    if (action !== null) await go(action);
+  };
+  /** Home's key, its places' keys, and which is in front. */
+  const shape = () => {
+    const [first] = state().routes;
+    return {
+      home: first?.key,
+      place: first === undefined ? null : homePlace(first),
+      places: first?.state?.routes.map((route) => (route as { key?: string }).key),
+    };
+  };
+  const names = () => state().routes.map((route) => route.name);
+  try {
+    sideMemory.clear();
+    placeMounts.NewTask = 0;
+    placeMounts.Tabs = 0;
+    await act(async () =>
+      root.render(
+        <NavigationContainer
+          ref={navigation}
+          initialState={{ index: 0, routes: [home] }}
+          onReady={() => sideMemory.record(state())}
+          onStateChange={(next) => next && sideMemory.record(next as never)}
+        >
+          <Stack.Navigator>
+            <Stack.Screen name="Home" component={HomeWithPlaces} />
+            {[task, page].map(({ name }) => (
+              <Stack.Screen key={name} name={name} component={Screen} />
+            ))}
+          </Stack.Navigator>
+        </NavigationContainer>,
+      ),
+    );
+    const opened = shape();
+    expect(opened.place).toBe("NewTask");
+    expect(opened.places).toHaveLength(2);
+
+    // The dock's Tabs: the same Home, its same places, Tabs in front.
+    await enter(tabs);
+    expect(names()).toEqual(["Home"]);
+    expect(shape()).toEqual({ ...opened, place: "Tabs" });
+    // And back, and again: nothing is built twice.
+    await enter(newTask);
+    expect(shape()).toEqual(opened);
+    await enter(tabs);
+    expect(shape()).toEqual({ ...opened, place: "Tabs" });
+    expect(placeMounts).toEqual({ NewTask: 1, Tabs: 1 });
+
+    // A task opened from a card is drilled into from Tabs, with Back to the grid.
+    await go(StackActions.push(task.name, task.params));
+    expect(names()).toEqual(["Home", "Thread"]);
+    expect(isTopLevel(state(), state().routes[1]!.key)).toBe(false);
+    await go(CommonActions.goBack());
+    expect(shape()).toEqual({ ...opened, place: "Tabs" });
+
+    // A task chosen from the sidebar is a root over the new task, Tabs giving way beneath.
+    await enter(task);
+    expect(names()).toEqual(["Home", "Thread"]);
+    expect(shape()).toEqual(opened);
+    expect(isTopLevel(state(), state().routes[1]!.key)).toBe(true);
+
+    // A tab opened from outside the grid lands over Tabs, so Back finds the grid.
+    await enter(page);
+    expect(names()).toEqual(["Home", "WorkspaceBrowser"]);
+    expect(shape()).toEqual({ ...opened, place: "Tabs" });
+    await go(CommonActions.goBack());
+    expect(names()).toEqual(["Home"]);
+    expect(shape()).toEqual({ ...opened, place: "Tabs" });
+    expect(placeMounts).toEqual({ NewTask: 1, Tabs: 1 });
   } finally {
     await act(async () => root.unmount());
     sideMemory.clear();
