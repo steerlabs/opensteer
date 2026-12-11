@@ -12,6 +12,7 @@ import {
   type Session,
   type WebContents,
 } from "electron";
+import { auxiliaryWindowOptions } from "../../app/auxiliary-window.js";
 import type { ExtensionContexts } from "./extension-contexts.js";
 import type { ExtensionCallContext, ExtensionRouter } from "./extension-router.js";
 import { ExtensionNotifications } from "./notifications.js";
@@ -373,16 +374,14 @@ class ExtensionPopupWindow {
     this.#anchorRect = options.anchorRect;
     this.#originPrefix = `chrome-extension://${options.extensionId}/`;
     this.window = new BrowserWindow({
-      show: false,
+      ...auxiliaryWindowOptions,
       frame: true,
       title: clampString(options.extensionName || options.extensionId, MAX_ACTION_TITLE_LEN),
       parent: options.parent,
       movable: false,
       maximizable: false,
       minimizable: false,
-      fullscreenable: false,
       resizable: false,
-      skipTaskbar: true,
       backgroundColor: "#ffffff",
       roundedCorners: true,
       width: POPUP_MIN_WIDTH,

@@ -13,6 +13,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PageMediaSession, PageMediaStartRequest } from "@opensteer/browser-runtime-core";
 import { internalEncoderScheme } from "../../app/app-protocol.js";
+import { auxiliaryWindowOptions } from "../../app/auxiliary-window.js";
 
 export const encoderPartition = "opensteer-media-encoder";
 const encoderPageUrl = `${internalEncoderScheme}://media-encoder/index.html`;
@@ -672,12 +673,11 @@ export class TabCaptureService {
   #bootRenderer(): EncoderRenderer {
     const encoderSession = this.#ensureSession();
     const window = new BrowserWindow({
-      show: false,
+      ...auxiliaryWindowOptions,
       width: 16,
       height: 16,
       frame: false,
       focusable: false,
-      skipTaskbar: true,
       webPreferences: {
         session: encoderSession,
         preload: this.#options.preloadPath,

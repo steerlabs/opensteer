@@ -1,21 +1,20 @@
 import { menuBarWords } from "@opensteer/client/computers";
 import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions } from "electron";
+import { auxiliaryWindowOptions } from "./auxiliary-window.js";
 import type { QuitConfirmation } from "./background-mode.js";
 
 /** The transparent window Quit Opensteer's question hangs from as a sheet. */
 export function quitQuestionParentOptions(title: string): BrowserWindowConstructorOptions {
   return {
+    ...auxiliaryWindowOptions,
     width: 420,
     height: 1,
-    show: false,
     frame: false,
     transparent: true,
     hasShadow: false,
     resizable: false,
     minimizable: false,
     maximizable: false,
-    fullscreenable: false,
-    skipTaskbar: true,
     alwaysOnTop: true,
     title,
   };

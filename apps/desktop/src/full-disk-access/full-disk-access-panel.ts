@@ -5,6 +5,7 @@ import type {
   WebPreferences,
 } from "electron";
 import { fullDiskAccessLabel } from "@opensteer/client/host";
+import { desktopPanelOptions } from "../app/auxiliary-window.js";
 import { configureDesktopWindowNavigation } from "../app/electron-window.js";
 import { DesktopAppOriginPolicy } from "../app/navigation-policy.js";
 
@@ -61,20 +62,15 @@ export class FullDiskAccessPanel {
 
     const workArea = this.#screen.getPrimaryDisplay().workArea;
     const window = this.#windowFactory({
+      ...desktopPanelOptions(this.#platform),
       alwaysOnTop: true,
-      frame: false,
-      fullscreenable: false,
       hasShadow: false,
       height: panelHeight,
-      hiddenInMissionControl: true,
       maximizable: false,
       minimizable: false,
       resizable: false,
-      show: false,
-      skipTaskbar: true,
       title: fullDiskAccessLabel,
       transparent: true,
-      ...(this.#platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: this.#webPreferences,
       width: panelWidth,
       x: workArea.x + Math.round((workArea.width - panelWidth) / 2),

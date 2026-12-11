@@ -16,6 +16,7 @@ import {
 import { realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { auxiliaryWindowOptions } from "../app/auxiliary-window.js";
 import {
   ChromeExtensionApis,
   resolveExtensionIconImage,
@@ -509,7 +510,7 @@ export class ProfileExtensions {
     setup.defer(() => this.#unregisterApiPreloads());
     this.#registerApiPreload();
 
-    const sharedWindow = new BaseWindow({ show: false, width: 1_280, height: 800 });
+    const sharedWindow = new BaseWindow({ ...auxiliaryWindowOptions, width: 1_280, height: 800 });
     setup.defer(() => {
       if (!sharedWindow.isDestroyed()) sharedWindow.destroy();
     });

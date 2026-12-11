@@ -208,6 +208,12 @@ try {
     case "browser":
       assert(log.includes('"electron-browser-smoke.passed"'), "browser smoke missing passed event");
       break;
+    case "fullscreen":
+      assert(
+        log.includes('"electron-browser-fullscreen-smoke.passed"'),
+        "Full-screen smoke did not finish",
+      );
+      break;
     case "media-plane":
       assert(log.includes('"media-plane-smoke.passed"'), "media-plane smoke missing passed event");
       break;

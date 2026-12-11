@@ -21,6 +21,7 @@ export const smokeConfig = {
     "scripts/electron-browser-cookie-smoke.ts",
     "scripts/electron-profile-restore-smoke.ts",
     "scripts/electron-browser-focus-smoke.ts",
+    "scripts/electron-browser-fullscreen-smoke.ts",
     "scripts/electron-browser-passkey-smoke.ts",
     "scripts/electron-browser-smoke.ts",
     "scripts/electron-media-plane-smoke.ts",
