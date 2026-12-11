@@ -1,6 +1,6 @@
 module github.com/steerlabs/opensteer/iphone-bridge
 
-go 1.26.11
+go 1.26.12
 
 replace github.com/danielpaulus/go-ios => ./third_party/go-ios
 
@@ -9,7 +9,7 @@ require (
 	github.com/dchest/siphash v1.2.3
 	github.com/google/uuid v1.1.2
 	golang.org/x/image v0.39.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/protobuf v1.32.0
 	gvisor.dev/gvisor v0.0.0-20240405191320-0878b34101b5
@@ -20,7 +20,7 @@ require (
 	github.com/Masterminds/semver v1.5.0 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/tadglines/go-pkgs v0.0.0-20210623144937-b983b20f54f9 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.5.0 // indirect
 )
