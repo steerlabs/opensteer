@@ -276,8 +276,17 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
   const shown = props.presence.shown;
   // The person's Open, made by arriving here, outlives the viewer: a tab that
   // was closed or unavailable when first seen has spent it, so its coming back
-  // on its own never wakes a phone. Only Try again and Reopen renew it.
+  // on its own never wakes a phone. Only Try again and Reopen renew it, and
+  // another tab chosen in place (from Tabs, New tab or a swipe) is an Open of
+  // its own; the neighbour this screen moves to when its tab closes is not.
   const intent = useRef<TabId | null>(route.tabId);
+  const succeeded = useRef<TabId | null>(null);
+  const arrived = useRef(route.tabId);
+  if (arrived.current !== route.tabId) {
+    arrived.current = route.tabId;
+    intent.current = succeeded.current === route.tabId ? null : route.tabId;
+    succeeded.current = null;
+  }
   const unopened = tab === undefined ? !syncing : tab.state === "unavailable";
   useEffect(() => {
     if (unopened && intent.current === route.tabId) intent.current = null;
@@ -291,8 +300,12 @@ function TabSurface(props: TabSurfaceProps): ReactNode {
       route.popup === true || from === null
         ? null
         : tabSuccessor(from.strip, hostClient.getSnapshot().tabs.strip, from.tabId);
-    if (next !== null) navigation.setParams({ editAddress: false, popup: false, tabId: next });
-    else if (navigation.canGoBack()) navigation.goBack();
+    if (next === null) {
+      if (navigation.canGoBack()) navigation.goBack();
+      return;
+    }
+    succeeded.current = next;
+    navigation.setParams({ editAddress: false, popup: false, tabId: next });
   }, [hostClient, left, navigation, route.popup, shown]);
   const ready = useConnectionReady(hostClient.connection);
   if (tab === undefined)

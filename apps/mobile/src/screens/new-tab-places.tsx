@@ -108,6 +108,9 @@ function PlaceLine(props: {
       accessibilityRole="tablist"
       contentContainerStyle={[styles.line, { paddingHorizontal: inset }]}
       horizontal
+      // A place chosen while the keyboard is up is chosen at once, as on the page around it: each
+      // scroll view answers for the taps it holds.
+      keyboardShouldPersistTaps="handled"
       onLayout={(event: LayoutChangeEvent) => {
         width.current = event.nativeEvent.layout.width;
         reveal(chosen, false);

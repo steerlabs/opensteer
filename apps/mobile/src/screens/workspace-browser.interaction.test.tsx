@@ -2322,6 +2322,33 @@ describe("any kind of tab, by its tabId", () => {
     },
   );
 
+  it("lets a phone chosen in place, from Tabs or New tab, wake; the tab landed on after a close never does", async () => {
+    const phone = nativeTab(true, { tabId: TabIdSchema.parse("tab_phone") });
+    state.extraTabs = [nativeTab(false), phone];
+    state.activate = vi.fn(async (tabId: string) => nativeViewer(tabId === "tab_phone", 7));
+    const { container, render, route } = await setup(
+      { tabId: "tab_native" },
+      { snapshot: withAgents([]) },
+    );
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", asked(true));
+    // The person chooses the phone: the same screen shows it, and that Open may wake it.
+    route.params = { ...route.params, tabId: "tab_phone" };
+    await render();
+    expect(container.textContent).toContain("Phone view owner-view:7");
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_phone", asked(true));
+    // Closed elsewhere, its neighbour takes its place on its own, and wakes nothing.
+    state.extraTabs = [nativeTab(false)];
+    await render();
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({
+      editAddress: false,
+      popup: false,
+      tabId: "tab_native",
+    });
+    route.params = { ...route.params, tabId: "tab_native" };
+    await render();
+    expect(state.hostClient.activateTab).toHaveBeenLastCalledWith("tab_native", asked(false));
+  });
+
   it("offers Reopen for a closed tab, and never shows another in its place", async () => {
     const reopenTab = vi.fn(async () => {
       state.extraTabs = [nativeTab(false)];
