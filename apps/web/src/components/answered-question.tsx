@@ -6,6 +6,7 @@ import {
 import { useAnsweredQuestion, type AnsweredQuestionRead } from "@opensteer/client/react";
 import type { AnsweredQuestion } from "@opensteer/core";
 import { useState } from "react";
+import { MessageAttachments } from "./attachments/message-attachments.js";
 import { Icon } from "./icon.js";
 import { RequestDetail } from "./request-detail.js";
 
@@ -88,12 +89,13 @@ export function AnsweredQuestionView({
           text={question.detail}
         />
       ) : null}
-      {question.answers.map(({ prompt, answer }, index) => (
+      {question.answers.map(({ prompt, answer, attachments }, index) => (
         <div className="answered-question__answer" key={index}>
           {several || prompt.trim() !== title.trim() ? (
             <p className="answered-question__prompt">{prompt}</p>
           ) : null}
           {answer.length ? <p className="answered-question__words">{answer.join(", ")}</p> : null}
+          {attachments?.length ? <MessageAttachments attachments={attachments} /> : null}
         </div>
       ))}
       {cut && !question.detail ? (

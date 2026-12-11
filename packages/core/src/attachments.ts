@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { AttachmentIdSchema, MessageIdSchema, ThreadIdSchema, UserIdSchema } from "./ids.js";
+import {
+  AttachmentIdSchema,
+  MessageIdSchema,
+  RequestIdSchema,
+  ThreadIdSchema,
+  UserIdSchema,
+} from "./ids.js";
 
 export const attachmentMaxBytes = 25 * 1_024 * 1_024;
 export const attachmentMessageMaxBytes = 50 * 1_024 * 1_024;
@@ -97,6 +103,8 @@ const attachmentShape = {
   kind: z.enum(["image", "file"]).nullable(),
   mediaType: AttachmentMediaTypeSchema,
   messageId: MessageIdSchema.nullable(),
+  /** The question this file answers, once the person answered with it. Older Hosts omit it. */
+  requestId: RequestIdSchema.nullable().optional(),
   name: AttachmentNameSchema,
   sha256: AttachmentDigestSchema.nullable(),
   sizeBytes: z.number().int().nonnegative().max(attachmentMaxBytes),

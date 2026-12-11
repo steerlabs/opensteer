@@ -32,6 +32,7 @@ import { Markdown } from "../markdown/markdown.js";
 import { AppText } from "../ui/primitives.js";
 import { ActionLine } from "../ui/action-line.js";
 import { Symbol } from "../ui/symbol.js";
+import { AnswerAttachMenu, AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { requestTitle } from "./docked-requests.js";
@@ -133,6 +134,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
   const optional = field.required === false;
   const choices = field.choices ?? [];
   const typedHere = props.composer === null && questionTakesTyping(field);
+  const shelf = useAnswerShelf(question.fieldFiles, question.files.notice, locked);
   // The composer's own send is Next or Answer while it is the answer field,
   // unless a live Run holds Stop there and this optional step can still be skipped.
   const advanceHere =
@@ -356,6 +358,24 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
           value={draft.typed}
         />
       ) : null}
+      {typedHere && question.takesFiles ? (
+        <View style={styles.files}>
+          <AnswerFileShelf
+            files={question.files}
+            hostClient={props.hostClient}
+            sending={locked}
+            shelf={shelf}
+          />
+          <AnswerAttachMenu fieldId={field.id} files={question.files} sending={locked}>
+            <View style={styles.attach}>
+              <Symbol name="paperclip" size={15} tint={color.textSoft} />
+              <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="soft">
+                {question.fieldFiles.length === 0 ? "Attach a photo or file" : "Attach another"}
+              </AppText>
+            </View>
+          </AnswerAttachMenu>
+        </View>
+      ) : null}
       {reason === null && session.failure === null ? null : (
         <View style={styles.status}>
           {reason === null ? null : (
@@ -446,6 +466,14 @@ const inset = space[14] - controlBorderWidth;
 
 const styles = StyleSheet.create({
   asker: { paddingHorizontal: inset, paddingTop: space[10] - 1 },
+  attach: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[6],
+    minHeight: touchTarget,
+    paddingHorizontal: space[4],
+  },
+  files: { gap: space[4], marginHorizontal: space[8], marginTop: space[4] },
   card: { ...material.attention, borderRadius: radius.xxl, overflow: "hidden" },
   cardHighlighted: { backgroundColor: material.selected.backgroundColor },
   detail: { gap: space[2], paddingHorizontal: inset, paddingTop: space[2] },

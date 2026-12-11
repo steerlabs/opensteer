@@ -84,6 +84,47 @@ describe("answered questions", () => {
     ).toEqual({ prompt: "Send it from your main account?", answer: ["Send it Monday"] });
   });
 
+  it("keeps the files attached to an answer, and names them for the agent", () => {
+    const passport = {
+      artifactId: "att_passport",
+      mediaType: "image/jpeg",
+      name: "passport.jpg",
+      sizeBytes: 2_048,
+      type: "artifact" as const,
+    };
+    const request = question({
+      status: "fulfilled",
+      response: {
+        kind: "form",
+        answers: { question_2: ["crm"] },
+        attachments: { question_1: [passport] },
+      },
+    });
+    expect(answeredQuestion(request)?.answers).toEqual([
+      { prompt: "Send it from your main account?", answer: [], attachments: [passport] },
+      { prompt: "Where should I log it?", answer: ["CRM"] },
+    ]);
+    const record = formatPersonQuestionRecord(personQuestionRecord(request)!);
+    expect(record).toContain("Question: Send it from your main account?");
+    expect(record).toContain("Answer: (files only)\nAttached: passport.jpg (image/jpeg)");
+    // Cut to fit, a file is kept whole or left out, never split.
+    const cut = answeredQuestionWithin(
+      {
+        ...answeredQuestion(request)!,
+        answers: [
+          {
+            prompt: "Send it from your main account?",
+            answer: ["x".repeat(900)],
+            attachments: [passport, { ...passport, artifactId: "att_visa", name: "visa.jpg" }],
+          },
+        ],
+      },
+      2_200,
+    );
+    for (const file of cut.answers[0]?.attachments ?? [])
+      expect(file).toMatchObject({ mediaType: "image/jpeg", type: "artifact" });
+  });
+
   it("keeps a dismissal with every question asked and no answers", () => {
     expect(
       answeredQuestion(

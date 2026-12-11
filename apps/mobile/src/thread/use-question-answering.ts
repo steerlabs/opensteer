@@ -1,9 +1,11 @@
 import {
+  attachQuestionFiles,
   chooseQuestionOption,
   questionAnswer,
   questionDraft,
   questionHasAnswer,
   questionStep,
+  questionTakesFiles,
   typeQuestionAnswer,
   withQuestionDraft,
   type HostClient,
@@ -14,6 +16,8 @@ import {
 } from "@opensteer/client/host";
 import type { RequestFormField } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
+import { useMemo } from "react";
+import { useAnswerFiles, type AnswerFiles } from "./answer-files.js";
 import { updateRequestSession } from "./request-session.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse, type RequestResponder } from "./use-request-response.js";
@@ -22,6 +26,11 @@ export interface QuestionAnswering {
   readonly actionLabel: "Answer" | "Next" | "Skip";
   readonly draft: QuestionDraft;
   readonly field: RequestFormField;
+  /** The files attached to every question's answer; the field in view's are `fieldFiles`. */
+  readonly files: AnswerFiles;
+  readonly fieldFiles: AnswerFiles["items"];
+  /** Whether the person may attach photos and files to the answer in view. */
+  readonly takesFiles: boolean;
   readonly fields: readonly RequestFormField[];
   /** Answering the question in view sends the form: its control says Answer rather than Next. */
   readonly finishes: boolean;
@@ -57,11 +66,31 @@ export function useQuestionAnswering(input: {
   const { session } = responder;
   const { request } = input.surface;
   const fields = request.presentation.kind === "form" ? request.presentation.fields : [];
+  const files = useAnswerFiles({
+    hostClient: input.hostClient,
+    requestId: request.id,
+    threadId: request.originatingThreadId,
+  });
+  // Words and choices live in the session; files in the tray. An answer is both.
+  const questions = useMemo(() => {
+    let drafts = session.questions;
+    for (const each of fields)
+      if (questionTakesFiles(each))
+        drafts = withQuestionDraft(
+          drafts,
+          each.id,
+          attachQuestionFiles(each, questionDraft(drafts, each.id), files.parts.get(each.id) ?? []),
+        );
+    return drafts;
+  }, [session.questions, fields, files.parts]);
   const index = Math.min(session.questionIndex, Math.max(fields.length - 1, 0));
   const field = fields[index]!;
-  const draft = questionDraft(session.questions, field.id);
+  const draft = questionDraft(questions, field.id);
   const hasAnswer = questionHasAnswer(field, draft);
-  const step = questionStep(fields, session.questions, index);
+  // An answer goes only once every file it carries is on the Host.
+  const settled = (next: QuestionStep): QuestionStep =>
+    next.kind === "send" && !files.settled ? { kind: "blocked" } : next;
+  const step = settled(questionStep(fields, questions, index));
   const finishes =
     step.kind === "send" ||
     (step.kind === "blocked" &&
@@ -69,8 +98,8 @@ export function useQuestionAnswering(input: {
         (other, position) =>
           position === index ||
           (position > index
-            ? questionHasAnswer(other, questionDraft(session.questions, other.id))
-            : questionAnswer(other, questionDraft(session.questions, other.id)) !== null),
+            ? questionHasAnswer(other, questionDraft(questions, other.id))
+            : questionAnswer(other, questionDraft(questions, other.id)) !== null),
       ));
   const actionLabel: "Answer" | "Next" | "Skip" =
     step.kind !== "blocked" && !hasAnswer ? "Skip" : finishes ? "Answer" : "Next";
@@ -78,7 +107,8 @@ export function useQuestionAnswering(input: {
   const follow = (next: QuestionStep, busyId: string): void => {
     if (next.kind === "next") updateRequestSession(session, { questionIndex: next.index });
     else if (next.kind === "send") {
-      void responder.submit({ answers: next.answers, kind: "form" }, busyId);
+      // The Host holds the files now: this phone's copies go, and nothing is discarded.
+      void responder.submit(next.response, busyId, files.release);
     }
   };
   const write = (drafts: QuestionDrafts): void =>
@@ -88,8 +118,11 @@ export function useQuestionAnswering(input: {
     actionLabel,
     draft,
     field,
+    fieldFiles: files.items.filter((item) => item.fieldId === field.id),
     fields,
+    files,
     finishes,
+    takesFiles: questionTakesFiles(field),
     hasAnswer,
     index,
     responder,
@@ -97,13 +130,13 @@ export function useQuestionAnswering(input: {
     choose: (value) => {
       if (session.responding) return;
       void Haptics.selectionAsync();
-      const drafts = withQuestionDraft(
-        session.questions,
-        field.id,
-        chooseQuestionOption(field, draft, value),
-      );
-      write(drafts);
-      if (!field.multiSelect) follow(questionStep(fields, drafts, index), `option:${value}`);
+      const chosen = chooseQuestionOption(field, draft, value);
+      write(withQuestionDraft(session.questions, field.id, chosen));
+      if (!field.multiSelect)
+        follow(
+          settled(questionStep(fields, withQuestionDraft(questions, field.id, chosen), index)),
+          `option:${value}`,
+        );
     },
     type: (typed) =>
       write(
@@ -116,7 +149,11 @@ export function useQuestionAnswering(input: {
     dismiss:
       request.kind === "person.question"
         ? () =>
-            void responder.submit({ kind: "external", value: { decision: "declined" } }, "dismiss")
+            void responder.submit(
+              { kind: "external", value: { decision: "declined" } },
+              "dismiss",
+              files.discard,
+            )
         : null,
   };
 }

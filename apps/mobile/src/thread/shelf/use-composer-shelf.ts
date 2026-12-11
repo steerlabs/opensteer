@@ -362,7 +362,8 @@ function sameSite(shown: string | undefined, read: string): boolean {
 }
 
 /** The shelf a phone's composer draws: its places, its files as staged, its quote. */
-export type MobileComposerShelf = ComposerShelf<ShelfPlace, ComposerAttachment>;
+/** A shelf of a message's files or an answer's: it draws a file by what it is, never by whose. */
+export type MobileComposerShelf = ComposerShelf<ShelfPlace, unknown>;
 
 /**
  * Everything a draft carries beside its words, as one shelf: the update it
@@ -375,7 +376,7 @@ export function useComposerShelf(input: {
   /** The message is on its way: its files can no longer be taken out. */
   readonly sending: boolean;
   readonly staged: DraftAttachments;
-}): MobileComposerShelf {
+}): ComposerShelf<ShelfPlace, ComposerAttachment> {
   const { places, quote, sending, staged } = input;
   const { items, notice, waiting } = staged;
   const shown = places?.shown;

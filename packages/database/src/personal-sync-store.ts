@@ -371,6 +371,9 @@ const questionFacts = sql<QuestionFacts | null>`case when kind = 'request' then 
           left(v.value,${sql.lit(answeredQuestionPreviewBytes)}) order by v.at),'[]'::jsonb)
         from jsonb_array_elements_text(a.value) with ordinality v(value,at)))
         from jsonb_each(r.response->'answers') a),'{}'::jsonb))
+      -- An answer's files are their names and types, at most ten in all.
+      || case when r.response ? 'attachments'
+        then jsonb_build_object('attachments',r.response->'attachments') else '{}'::jsonb end
       else r.response end)
   from requests r where r.id = transcript_items.request_id
     and r.kind = 'person.question' and r.status in ('fulfilled','declined')) end`;

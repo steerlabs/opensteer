@@ -1,7 +1,13 @@
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { dataAppName } from "../devices/access-requests.js";
 import { localTargetBlocked } from "../devices/target-blocked.js";
-import { commandAgentStatus, isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  commandAgentStatus,
+  formatAnswerAttachments,
+  isPhoneDisplayDefinitionId,
+  requestFormAttachmentParts,
+  type ArtifactContentPart,
+} from "@opensteer/core";
 import { createHash } from "node:crypto";
 import {
   BrowserRequestOutcomeSchema,
@@ -195,6 +201,7 @@ export class ContinuationService {
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       );
       const messages: string[] = [];
+      const files: ArtifactContentPart[] = [];
       let publishing = false;
       for (const request of requests) {
         try {
@@ -204,6 +211,7 @@ export class ContinuationService {
             break;
           }
           messages.push(outcome.text);
+          files.push(...answerAttachments(outcome.request));
         } catch (error) {
           this.#onError(error);
           messages.push(
@@ -228,11 +236,14 @@ export class ContinuationService {
       let disposition: ThreadInputDisposition;
       try {
         const delivered = await this.#commands.enqueueThreadInput({
+          // The person's files ride the continuation as a message's do, so the
+          // engine reads them as it reads any file the person sends.
           content: [
             {
               text: messages.join("\n\n"),
               type: "text",
             },
+            ...files,
           ],
           idempotencyKey: `request-continuation:${key}`,
           policy: "queue",
@@ -757,11 +768,33 @@ export function personQuestionContinuation(request: Request): string {
     throw new Error("A person question is answered with its form");
   const answers = presentation.fields.map((field) => {
     const answer = (response.answers[field.id] ?? []).map((value) => JSON.stringify(value));
-    return `- ${field.prompt}\n  Answer: ${answer.join(", ")}`;
+    const files = response.attachments?.[field.id] ?? [];
+    return [
+      `- ${field.prompt}`,
+      ...(answer.length > 0 || files.length === 0 ? [`  Answer: ${answer.join(", ")}`] : []),
+      ...(files.length > 0 ? [`  Attached: ${formatAnswerAttachments(files)}`] : []),
+    ].join("\n");
   });
   return [
     `The person answered your question ${title} (Request ${request.id}):`,
     ...answers,
-    "Continue with what they said.",
+    answerAttachments(request).length > 0
+      ? "Their attached files come with this message. Continue with what they said and sent."
+      : "Continue with what they said.",
   ].join("\n");
+}
+
+/**
+ * The files the person attached to their answer of an agent's question, in its
+ * questions' order. They reach the agent only as input, never in a tool result.
+ */
+export function answerAttachments(request: Request): ArtifactContentPart[] {
+  if (
+    request.kind !== "person.question" ||
+    request.status !== "fulfilled" ||
+    request.presentation.kind !== "form" ||
+    request.response?.kind !== "form"
+  )
+    return [];
+  return requestFormAttachmentParts(request.presentation.fields, request.response.attachments);
 }

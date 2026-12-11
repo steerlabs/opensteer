@@ -17,7 +17,7 @@ import {
   type ReadyAttachment,
   type UserId,
 } from "@opensteer/core";
-import type { AttachmentStore, AttachmentRow } from "@opensteer/database";
+import { attachmentIsBound, type AttachmentStore, type AttachmentRow } from "@opensteer/database";
 import sharp from "sharp";
 import type { RunToolTokenService } from "../agents/run-tool-tokens.js";
 function attachmentView(row: AttachmentRow): Attachment {
@@ -33,6 +33,7 @@ function attachmentView(row: AttachmentRow): Attachment {
     height: row.height,
     state: row.state,
     messageId: row.messageId,
+    requestId: row.requestId,
     threadId: row.threadId,
     createdAt: row.createdAt.toISOString(),
     expiresAt: row.expiresAt.toISOString(),
@@ -87,7 +88,7 @@ export class AttachmentService {
         code: "forbidden",
         message: "Only the uploader can complete this attachment",
       });
-    if (row.state === "deleting" || row.messageId)
+    if (row.state === "deleting" || attachmentIsBound(row))
       throw new OpensteerError({
         code: "conflict",
         message: "Upload is no longer active",
@@ -291,7 +292,7 @@ export class AttachmentService {
       row.state !== "ready" ||
       !row.sha256 ||
       row.sizeBytes > attachmentMaxBytes ||
-      (!row.messageId && row.expiresAt <= new Date())
+      (!attachmentIsBound(row) && row.expiresAt <= new Date())
     )
       throw unavailable();
     signal?.throwIfAborted();

@@ -52,6 +52,7 @@ function staged(localId: string, patch: Partial<StagedAttachment> = {}): StagedA
     previewUrl: null,
     retryable: true,
     sizeBytes: 1_258_291,
+    slot: null,
     status: "ready",
     ...patch,
   };

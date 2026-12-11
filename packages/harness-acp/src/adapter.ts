@@ -981,7 +981,11 @@ class AcpHarnessSession implements HarnessSession {
       return;
     }
     if (response.kind !== "form") throw invalidRequestResponse();
-    const problem = requestFormAnswersProblem(interaction.fields, response.answers);
+    const problem = requestFormAnswersProblem(
+      interaction.fields,
+      response.answers,
+      response.attachments,
+    );
     if (problem !== null) {
       throw new OpensteerError({ code: "bad_request", message: problem });
     }

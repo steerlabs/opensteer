@@ -26,10 +26,17 @@ export interface AttachmentTarget {
   /** The draft these files belong to; its key names the Thread, user and deployment. */
   readonly scope: string;
   readonly deploymentId: string;
+  /**
+   * What the files go out with. A message's are saved with its composer draft;
+   * an answer's belong to no draft and are kept for this window only.
+   */
+  readonly holder?: "answer" | "message";
 }
 
 export interface StagedAttachment {
   readonly error: string | null;
+  /** Which part of what is sent takes the file, as one question of an answer; null for a message. */
+  readonly slot: string | null;
   readonly localId: string;
   readonly mediaType: string;
   readonly name: string;
@@ -47,7 +54,7 @@ export interface StagedAttachments {
   readonly items: readonly StagedAttachment[];
   /** Why files the person chose were not added, until they add or dismiss. */
   readonly notice: string | null;
-  add(files: readonly File[]): void;
+  add(files: readonly File[], slot?: string): void;
   dismissNotice(): void;
   /** Forgets files a sent message now carries. They are the message's now, so nothing is discarded. */
   release(localIds: readonly string[]): void;
@@ -102,6 +109,7 @@ class StagedFiles {
   readonly client: HostClient;
   readonly #scope: string;
   readonly #deploymentId: string;
+  readonly #holder: "answer" | "message";
   #draftEditId: string | undefined;
   #state: State = noState;
   #unchecked: string[] = [];
@@ -116,6 +124,8 @@ class StagedFiles {
     this.client = target.client;
     this.#scope = target.scope;
     this.#deploymentId = target.deploymentId;
+    this.#holder = target.holder ?? "message";
+    if (this.#holder !== "message") return;
     const draft = composerDrafts.read(target.scope);
     this.#draftEditId = draft?.editId;
     const saved = draft?.files ?? [];
@@ -150,6 +160,7 @@ class StagedFiles {
       previewUrl: null,
       retryable: false,
       sizeBytes: file.sizeBytes,
+      slot: null,
       status: part ? "checking" : "failed",
     };
   }
@@ -224,7 +235,7 @@ class StagedFiles {
   }
 
   takeBack(): void {
-    if (sessions.get(this.#scope) !== this) return;
+    if (sessions.get(this.#scope) !== this || this.#holder !== "message") return;
     this.#draftEditId = composerDrafts.read(this.#scope)?.editId;
     this.#asideFromDraft = false;
     this.#saveFiles();
@@ -250,7 +261,7 @@ class StagedFiles {
     const filesChanged = state.items !== this.#state.items;
     this.#state = state;
     for (const listener of this.#listeners) listener();
-    if (filesChanged && !this.#asideFromDraft) this.#saveFiles();
+    if (filesChanged && !this.#asideFromDraft && this.#holder === "message") this.#saveFiles();
   }
 
   #saveFiles(): void {
@@ -316,7 +327,7 @@ class StagedFiles {
     const total = [...this.#records.values()].reduce((sum, each) => sum + each.sizeBytes, 0);
     if (total > attachmentMessageMaxBytes)
       throw new UploadPreparationError(
-        `${record.name} would take this message past ${formatBytes(attachmentMessageMaxBytes)}.`,
+        `${record.name} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
       );
   }
 
@@ -418,7 +429,7 @@ class StagedFiles {
     );
   }
 
-  readonly add = (files: readonly File[]): void => {
+  readonly add = (files: readonly File[], slot?: string): void => {
     if (files.length === 0) return;
     // The records mirror what the tray holds, and are current between two adds in one event.
     const held = [...this.#records.values()];
@@ -432,13 +443,15 @@ class StagedFiles {
       if (!name.success) {
         refused.push(`${label} has a name the Host cannot store.`);
       } else if (count >= attachmentMessageMaxCount) {
-        refused.push(`A message holds at most ${attachmentMessageMaxCount} files.`);
+        refused.push(
+          `${this.#holder === "answer" ? "An answer" : "A message"} holds at most ${attachmentMessageMaxCount} files.`,
+        );
         break;
       } else if (file.size > attachmentMaxBytes) {
         refused.push(`${label} is larger than ${formatBytes(attachmentMaxBytes)}.`);
       } else if (total + file.size > attachmentMessageMaxBytes) {
         refused.push(
-          `${label} would take this message past ${formatBytes(attachmentMessageMaxBytes)}.`,
+          `${label} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
         );
       } else {
         const mediaType = AttachmentMediaTypeSchema.safeParse(file.type.toLowerCase());
@@ -467,6 +480,7 @@ class StagedFiles {
           previewUrl: record.previewUrl,
           retryable: false,
           sizeBytes: record.sizeBytes,
+          slot: slot ?? null,
           status: "uploading",
         });
         count += 1;

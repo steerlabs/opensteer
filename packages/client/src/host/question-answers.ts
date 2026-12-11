@@ -1,9 +1,12 @@
 import {
   hasSecretRequestFields,
   requestFieldAnswerProblem,
+  type ArtifactContentPart,
   type Request,
   type RequestFormAnswers,
+  type RequestFormAttachments,
   type RequestFormField,
+  type RequestResponse,
 } from "@opensteer/core";
 
 /**
@@ -20,11 +23,18 @@ export function isQuestionRequest(request: Pick<Request, "kind" | "presentation"
   );
 }
 
-/** One question's answer while it is being given: options chosen, or words typed instead. */
+/**
+ * One question's answer while it is being given: options chosen, or words typed
+ * instead, and the finished uploads attached to it where the question takes files.
+ */
 export interface QuestionDraft {
   readonly selected: readonly string[];
   readonly typed: string;
+  readonly files?: readonly ArtifactContentPart[];
 }
+
+/** A form's answer, as `request.respond` sends it. */
+export type QuestionFormResponse = Extract<RequestResponse, { readonly kind: "form" }>;
 
 export const emptyQuestionDraft: QuestionDraft = Object.freeze({ selected: [], typed: "" });
 
@@ -55,6 +65,35 @@ export function questionTakesTyping(field: RequestFormField): boolean {
   return field.choices === undefined || field.custom;
 }
 
+/** Whether the person may attach photos and files to this question's answer. */
+export function questionTakesFiles(field: Pick<RequestFormField, "attachments">): boolean {
+  return field.attachments === true;
+}
+
+/** The files attached to this question's answer; none where it takes none. */
+export function questionFiles(
+  field: Pick<RequestFormField, "attachments">,
+  draft: QuestionDraft,
+): readonly ArtifactContentPart[] {
+  return questionTakesFiles(field) ? (draft.files ?? []) : [];
+}
+
+/** The draft with exactly these finished uploads attached, where the question takes files. */
+export function attachQuestionFiles(
+  field: Pick<RequestFormField, "attachments">,
+  draft: QuestionDraft,
+  files: readonly ArtifactContentPart[],
+): QuestionDraft {
+  if (!questionTakesFiles(field)) return draft;
+  const current = draft.files ?? [];
+  if (
+    current.length === files.length &&
+    current.every((file, index) => file.artifactId === files[index]!.artifactId)
+  )
+    return draft;
+  return { ...draft, files };
+}
+
 /**
  * Choosing an option clears anything typed, as typing clears the choice: the
  * answer is whichever the person did last. A single choice replaces the last;
@@ -67,11 +106,11 @@ export function chooseQuestionOption(
 ): QuestionDraft {
   const offered = field.choices?.map((choice) => choice.value) ?? [];
   if (!offered.includes(value)) return draft;
-  if (!field.multiSelect) return { selected: [value], typed: "" };
+  if (!field.multiSelect) return { ...draft, selected: [value], typed: "" };
   const chosen = new Set(draft.typed.trim() === "" ? draft.selected : []);
   if (chosen.has(value)) chosen.delete(value);
   else chosen.add(value);
-  return { selected: offered.filter((option) => chosen.has(option)), typed: "" };
+  return { ...draft, selected: offered.filter((option) => chosen.has(option)), typed: "" };
 }
 
 export function typeQuestionAnswer(
@@ -80,7 +119,7 @@ export function typeQuestionAnswer(
   typed: string,
 ): QuestionDraft {
   if (!questionTakesTyping(field)) return draft;
-  return { selected: typed.trim() === "" ? draft.selected : [], typed };
+  return { ...draft, selected: typed.trim() === "" ? draft.selected : [], typed };
 }
 
 /** Whether an option shows as chosen: never while typed words stand in for the choices. */
@@ -88,17 +127,22 @@ export function isQuestionOptionChosen(draft: QuestionDraft, value: string): boo
   return draft.typed.trim() === "" && draft.selected.includes(value);
 }
 
-/** What this question's answer would be sent as, or null while a required question has none. */
+/**
+ * What this question's words would be sent as, or null while a required question
+ * has no answer. Files alone answer a question that takes them.
+ */
 export function questionAnswer(field: RequestFormField, draft: QuestionDraft): string[] | null {
   const typed = draft.typed.trim();
   const values = typed !== "" && questionTakesTyping(field) ? [typed] : [...draft.selected];
-  return requestFieldAnswerProblem(field, values) === null ? values : null;
+  return requestFieldAnswerProblem(field, values, questionFiles(field, draft).length) === null
+    ? values
+    : null;
 }
 
-/** Whether the person has chosen or typed a valid answer for this question. */
+/** Whether the person has chosen, typed or attached a valid answer for this question. */
 export function questionHasAnswer(field: RequestFormField, draft: QuestionDraft): boolean {
   const answer = questionAnswer(field, draft);
-  return answer !== null && answer.length > 0;
+  return answer !== null && (answer.length > 0 || questionFiles(field, draft).length > 0);
 }
 
 /**
@@ -110,14 +154,33 @@ export function questionFormAnswers(
   fields: readonly RequestFormField[],
   drafts: QuestionDrafts,
 ): RequestFormAnswers | null {
+  return questionFormResponse(fields, drafts)?.answers ?? null;
+}
+
+/** The whole form's answer, words and files, or null while a required question has none. */
+export function questionFormResponse(
+  fields: readonly RequestFormField[],
+  drafts: QuestionDrafts,
+): QuestionFormResponse | null {
   const answers: Record<string, string[]> = {};
+  const attachments: Record<string, ArtifactContentPart[]> = {};
   for (const field of fields) {
-    const answer = questionAnswer(field, questionDraft(drafts, field.id));
+    const draft = questionDraft(drafts, field.id);
+    const answer = questionAnswer(field, draft);
     if (answer === null) return null;
+    const files = questionFiles(field, draft);
+    if (files.length > 0)
+      Object.defineProperty(attachments, field.id, { enumerable: true, value: [...files] });
     if (answer.length === 0 && field.required === false) continue;
     Object.defineProperty(answers, field.id, { enumerable: true, value: answer });
   }
-  return answers;
+  return {
+    kind: "form",
+    answers,
+    ...(Object.keys(attachments).length > 0
+      ? { attachments: attachments as RequestFormAttachments }
+      : {}),
+  };
 }
 
 /**
@@ -129,7 +192,7 @@ export function questionFormAnswers(
 export type QuestionStep =
   | { readonly kind: "blocked" }
   | { readonly kind: "next"; readonly index: number }
-  | { readonly kind: "send"; readonly answers: RequestFormAnswers };
+  | { readonly kind: "send"; readonly response: QuestionFormResponse };
 
 export function questionStep(
   fields: readonly RequestFormField[],
@@ -146,8 +209,8 @@ export function questionStep(
       position > index && !questionHasAnswer(candidate, questionDraft(drafts, candidate.id)),
   );
   if (later >= 0) return { kind: "next", index: later };
-  const answers = questionFormAnswers(fields, drafts);
-  if (answers !== null) return { kind: "send", answers };
+  const response = questionFormResponse(fields, drafts);
+  if (response !== null) return { kind: "send", response };
   const earlier = fields.findIndex(
     (candidate) => questionAnswer(candidate, questionDraft(drafts, candidate.id)) === null,
   );

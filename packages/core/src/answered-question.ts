@@ -1,6 +1,11 @@
 import { z } from "zod";
+import { attachmentMessageMaxCount } from "./attachments.js";
+import { ArtifactContentPartSchema, type ArtifactContentPart } from "./models.js";
 import { hasSecretRequestFields, requestTextMaxLength, type Request } from "./requests.js";
 import { utf8ByteLength, utf8Prefix } from "./tool-output.js";
+
+/** The files the person attached to one answer. */
+const AnswerAttachmentsSchema = z.array(ArtifactContentPartSchema).max(attachmentMessageMaxCount);
 
 /**
  * What an agent asked the person with `ask_person` and what came back, as the
@@ -17,6 +22,7 @@ export const AnsweredQuestionSchema = z.object({
       z.object({
         prompt: z.string().max(requestTextMaxLength),
         answer: z.array(z.string().max(100_000)).max(100),
+        attachments: AnswerAttachmentsSchema.optional(),
       }),
     )
     .max(16),
@@ -57,6 +63,7 @@ export const SettledPersonQuestionSchema = z.object({
         options: z.array(PersonQuestionOptionSchema).max(100).optional(),
         multiSelect: z.literal(true).optional(),
         answer: z.array(z.string().max(100_000)).max(100),
+        attachments: AnswerAttachmentsSchema.optional(),
       }),
     )
     .max(16),
@@ -145,17 +152,22 @@ export function answeredQuestion(
       answers: fields.map(({ prompt }) => ({ prompt, answer: [] })),
     };
   if (request.status !== "fulfilled" || request.response?.kind !== "form") return null;
-  const { answers } = request.response;
+  const { answers, attachments } = request.response;
   return {
     ...asked,
     outcome: "answered",
-    answers: fields.map((field) => ({
-      prompt: field.prompt,
-      // Answers are stored as choice values; a value no choice has is typed words.
-      answer: (Object.hasOwn(answers, field.id) ? answers[field.id]! : []).map(
-        (value) => field.choices?.find((choice) => choice.value === value)?.label ?? value,
-      ),
-    })),
+    answers: fields.map((field) => {
+      const files =
+        attachments && Object.hasOwn(attachments, field.id) ? attachments[field.id]! : [];
+      return {
+        prompt: field.prompt,
+        // Answers are stored as choice values; a value no choice has is typed words.
+        answer: (Object.hasOwn(answers, field.id) ? answers[field.id]! : []).map(
+          (value) => field.choices?.find((choice) => choice.value === value)?.label ?? value,
+        ),
+        ...(files.length > 0 ? { attachments: files } : {}),
+      };
+    }),
   };
 }
 
@@ -175,9 +187,12 @@ export function answeredQuestionWithin(
 ): AnsweredQuestion {
   const bytes = (value: unknown) => utf8ByteLength(JSON.stringify(value));
   if (bytes(question) <= maxBytes) return question;
-  const answers: { prompt: string; answer: string[] }[] = [];
-  for (const { prompt, answer } of question.answers) {
-    const kept = { prompt: utf8Prefix(prompt, promptPreviewBytes), answer: [] as string[] };
+  const answers: AnsweredQuestion["answers"][number][] = [];
+  for (const { prompt, answer, attachments } of question.answers) {
+    const kept: AnsweredQuestion["answers"][number] = {
+      prompt: utf8Prefix(prompt, promptPreviewBytes),
+      answer: [],
+    };
     answers.push(kept);
     for (const value of answer) {
       kept.answer.push(utf8Prefix(value, answerPreviewBytes));
@@ -186,6 +201,7 @@ export function answeredQuestionWithin(
         break;
       }
     }
+    keepAttachmentsWithin(kept, attachments, () => bytes(answers) <= maxBytes / 2);
     if (bytes(answers) > maxBytes / 2) {
       answers.pop();
       break;
@@ -269,6 +285,7 @@ export function personQuestionRecordWithin(
         break;
       }
     }
+    keepAttachmentsWithin(kept, item.attachments, () => bytes(answers) <= maxBytes / 2);
     if (bytes(answers) > maxBytes / 2) {
       answers.pop();
       break;
@@ -278,6 +295,30 @@ export function personQuestionRecordWithin(
     { outcome: record.outcome, answers, truncated: true },
     record.detail,
   );
+}
+
+/** Adds an answer's files, in order, while `fits` still holds; a file is kept whole or not at all. */
+function keepAttachmentsWithin(
+  kept: { attachments?: ArtifactContentPart[] | undefined },
+  attachments: readonly ArtifactContentPart[] | undefined,
+  fits: () => boolean,
+): void {
+  if (!attachments?.length) return;
+  const files: ArtifactContentPart[] = [];
+  kept.attachments = files;
+  for (const file of attachments) {
+    files.push(file);
+    if (!fits()) {
+      files.pop();
+      break;
+    }
+  }
+  if (files.length === 0) delete kept.attachments;
+}
+
+/** How an answer's files read in text: their names and types, never their contents. */
+export function formatAnswerAttachments(attachments: readonly ArtifactContentPart[]): string {
+  return attachments.map(({ mediaType, name }) => `${name} (${mediaType})`).join(", ");
 }
 
 function formatQuestionOptions(options?: readonly PersonQuestionOption[]): string {
@@ -304,8 +345,13 @@ export function formatPersonQuestionRecord(record: PersonQuestionRecord): string
     parts.push("Dismissed by the person without answering.");
   } else {
     for (const q of record.answers) {
-      const answer = q.answer.length ? q.answer.join(", ") : "(no answer)";
-      parts.push(`Question: ${q.prompt}${formatQuestionOptions(q.options)}\nAnswer: ${answer}`);
+      const files = q.attachments?.length ? q.attachments : null;
+      const answer = q.answer.length ? q.answer.join(", ") : files ? "(files only)" : "(no answer)";
+      parts.push(
+        `Question: ${q.prompt}${formatQuestionOptions(q.options)}\nAnswer: ${answer}${
+          files ? `\nAttached: ${formatAnswerAttachments(files)}` : ""
+        }`,
+      );
     }
   }
   return parts.join("\n\n");

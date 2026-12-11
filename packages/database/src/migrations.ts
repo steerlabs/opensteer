@@ -110,6 +110,11 @@ import {
   plannedRunnerStopsMigrationName,
 } from "./planned-runner-stops-migration.js";
 export { plannedRunnerStopsMigrationName } from "./planned-runner-stops-migration.js";
+import {
+  answerAttachmentsMigrationName,
+  applyAnswerAttachments,
+} from "./answer-attachments-migration.js";
+export { answerAttachmentsMigrationName } from "./answer-attachments-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1558,6 +1563,7 @@ export function migrationProvider(options?: {
               [phoneLayoutsMigrationName]: { up: applyPhoneLayouts },
               [directMessagesMigrationName]: { up: applyDirectMessages },
               [plannedRunnerStopsMigrationName]: { up: applyPlannedRunnerStops },
+              [answerAttachmentsMigrationName]: { up: applyAnswerAttachments },
             }
           : {}),
       };

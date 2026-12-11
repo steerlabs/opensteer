@@ -1,9 +1,12 @@
 import { questionTakesTyping, type HostClient, type SurfaceModel } from "@opensteer/client/host";
+import { attachmentMaxBytes } from "@opensteer/core";
 import type { ReactNode } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { color, controlFontScaleLimit, space, type } from "../theme.js";
 import { ComposerAction } from "../ui/composer-action.js";
-import { ComposerBar, composerLaneHeight } from "./composer-bar.js";
+import { ComposerEditor } from "../ui/composer-editor.js";
+import { AnswerAttachMenu, AnswerFileShelf, useAnswerShelf } from "./answer-attach.js";
+import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
 import { requestAnswerMaxLength } from "./request-form-model.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useQuestionAnswering } from "./use-question-answering.js";
@@ -11,9 +14,12 @@ import { useQuestionAnswering } from "./use-question-answering.js";
 /**
  * The composer while a question is open: what is typed here is the answer to
  * the question in view on the card above, never a message, so the Thread's
- * draft is exactly where it was when the question has gone. An unreachable
- * computer never locks it: Answer then says "Not sent" on the card above. An
- * asleep main computer does: Stop and Answer wait, with `awayReason` saying why.
+ * draft is exactly where it was when the question has gone. A question that
+ * takes files gets the message field's `+` for photos and files, its shelf, and
+ * its editor, which takes pasted photos; they go with the answer. An
+ * unreachable computer never locks it: Answer then says "Not sent" on the card
+ * above. An asleep main computer does: Stop and Answer wait, with `awayReason`
+ * saying why.
  */
 export function AnswerBar(props: {
   readonly awayReason: string | null;
@@ -34,13 +40,29 @@ export function AnswerBar(props: {
     hostClient: props.hostClient,
     surface: props.surface,
   });
-  const { actionLabel, draft, field, finishes, hasAnswer, responder, step } = question;
+  const { actionLabel, draft, field, fieldFiles, files, finishes, hasAnswer, responder, step } =
+    question;
   const { session } = responder;
   const typing = questionTakesTyping(field);
+  const sending = session.pendingId !== null;
+  const { fontScale } = useWindowDimensions();
+  const shelf = useAnswerShelf(fieldFiles, files.notice, sending);
+  const placeholder = !typing
+    ? "Choose an answer above"
+    : question.takesFiles
+      ? "Type or attach your answer…"
+      : (field.choices?.length ?? 0) === 0
+        ? "Type your answer…"
+        : "Type your own answer…";
+  const label = field.prompt === "" ? "Your answer" : field.prompt;
+  const write = (typed: string) => question.type(typed.slice(0, requestAnswerMaxLength));
   return (
     <ComposerBar
       action={
-        !hasAnswer && draft.typed.trim() === "" && props.onStop !== null ? (
+        !hasAnswer &&
+        draft.typed.trim() === "" &&
+        fieldFiles.length === 0 &&
+        props.onStop !== null ? (
           <ComposerAction
             busy={props.stopBusy}
             disabled={props.stopBusy || props.awayReason !== null}
@@ -60,34 +82,62 @@ export function AnswerBar(props: {
       }
       field={
         <View style={styles.lane}>
-          <TextInput
-            accessibilityLabel={field.prompt === "" ? "Your answer" : field.prompt}
-            cursorColor={color.ember}
-            editable={typing && session.pendingId === null}
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            maxLength={requestAnswerMaxLength}
-            multiline
-            onChangeText={question.type}
-            placeholder={
-              !typing
-                ? "Choose an answer above"
-                : (field.choices?.length ?? 0) === 0
-                  ? "Type your answer…"
-                  : "Type your own answer…"
-            }
-            placeholderTextColor={color.muted}
-            selectionColor={color.ember}
-            style={styles.input}
-            value={draft.typed}
-          />
+          {question.takesFiles ? (
+            <ComposerEditor
+              accessibilityLabel={label}
+              editable={!sending}
+              maxHeight={type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit)}
+              maxImageBytes={attachmentMaxBytes}
+              onChangeText={write}
+              onPasteImages={(pasted) => void files.paste(field.id, pasted)}
+              paddingVertical={space[8]}
+              placeholder={placeholder}
+              style={styles.editor}
+              value={draft.typed}
+            />
+          ) : (
+            <TextInput
+              accessibilityLabel={label}
+              cursorColor={color.ember}
+              editable={typing && !sending}
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              maxLength={requestAnswerMaxLength}
+              multiline
+              onChangeText={write}
+              placeholder={placeholder}
+              placeholderTextColor={color.muted}
+              selectionColor={color.ember}
+              style={styles.input}
+              value={draft.typed}
+            />
+          )}
         </View>
       }
-      shape="capsule"
+      {...(question.takesFiles
+        ? {
+            leading: (
+              <AnswerAttachMenu fieldId={field.id} files={files} sending={sending}>
+                <ComposerGlyph count={fieldFiles.length} icon="plus" />
+              </AnswerAttachMenu>
+            ),
+            shelf: (
+              <AnswerFileShelf
+                files={files}
+                hostClient={props.hostClient}
+                sending={sending}
+                shelf={shelf}
+              />
+            ),
+          }
+        : {})}
+      // Files show above the words, so the bar opens while it holds any.
+      shape={shelf.empty ? "capsule" : "rounded"}
     />
   );
 }
 
 const styles = StyleSheet.create({
+  editor: { flex: 1 },
   input: {
     color: color.text,
     fontSize: type.body.fontSize,
