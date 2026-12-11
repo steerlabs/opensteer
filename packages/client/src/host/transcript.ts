@@ -305,6 +305,19 @@ export function requestReceipt(
   };
 }
 
+/**
+ * What a receipt says of its decision. Older plugin approvals may have no
+ * trustworthy device label; they keep only their recorded decision.
+ */
+export function pluginReceiptOutcome(
+  receipt: Pick<RequestReceiptEntry, "outcome" | "requestKind">,
+): string {
+  if (!receipt.requestKind?.startsWith("plugin.")) return receipt.outcome;
+  if (receipt.outcome === "Allowed on Unknown device") return "Allowed";
+  if (receipt.outcome === "Declined on Unknown device") return "Declined";
+  return receipt.outcome;
+}
+
 function requestOutcome(request: Request): string {
   if (request.kind === "browser.sign-in") return browserSignInReceipt(request);
   if (request.kind === "browser.password-sign-in") return passwordSignInReceipt(request);

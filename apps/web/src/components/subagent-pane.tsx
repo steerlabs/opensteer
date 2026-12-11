@@ -23,7 +23,8 @@ import {
   type NodeEntry,
   type SubagentDetail,
 } from "@opensteer/client/host";
-import { SubagentSteps, type TranscriptTextScope } from "./agent-activity.js";
+import { SubagentSteps } from "./agent-activity.js";
+import type { TranscriptTextScope } from "./trace.js";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { RequestStack, useDockedRequests } from "./input-surface.js";
@@ -35,8 +36,8 @@ import {
   AgentEngine,
   AgentFolds,
   AgentMark,
+  AgentElapsed,
   AgentProgressScope,
-  Elapsed,
   WorkflowPhases,
 } from "./subagent-rows.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
@@ -348,7 +349,7 @@ function PaneBody({
         <span className="subagent-pane__word" data-tone={card.tone}>
           {card.word}
         </span>
-        <Elapsed
+        <AgentElapsed
           className="subagent-pane__time"
           endedAt={card.endedAt}
           startedAt={card.startedAt}
@@ -485,7 +486,8 @@ function Steps({
           <AgentProgressScope value={scope.nodeId}>
             <SubagentSteps active={!settled} entries={view.entries} live={live} scope={scope} />
           </AgentProgressScope>
-          <LiveStatus card={view.card} scope={scope} />
+          {/* Once it has steps, the end of its trace is its one live line. */}
+          {view.entries.length === 0 ? <LiveStatus card={view.card} scope={scope} /> : null}
           {view.entries.length === 0 && !settled ? (
             <p className="subagent-pane__note">
               <span>Nothing to show yet.</span>
@@ -496,7 +498,7 @@ function Steps({
   }
 }
 
-/** The subagent's live line: the one leaf its progress ticks redraw. */
+/** The subagent's live line before it has steps: the one leaf its progress ticks redraw. */
 function LiveStatus({ card: reported, scope }: { card: AgentCard; scope: TranscriptTextScope }) {
   const card = useLiveAgentCard(scope.client, reported, scope.nodeId);
   if (!card.moving || !card.detail[0]) return null;

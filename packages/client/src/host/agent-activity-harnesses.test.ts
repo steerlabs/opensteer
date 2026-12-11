@@ -5,8 +5,8 @@ import {
   hasVisibleReasoning,
   liveThoughtLine,
   toolPresentation,
+  turnTrace,
   workRows,
-  workTraceGroups,
 } from "./agent-activity-model.js";
 import type { MessageEntry, PlaceEntry, ReasoningEntry, ToolEntry } from "./client.js";
 import { withToolStep } from "../mock/mock-tool-step.js";
@@ -102,7 +102,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "read_file", namespace: "antigravity" },
           arguments: { path: "notes.md" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read notes.md",
         expectedIcon: "file",
       },
       {
@@ -192,7 +192,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "view_image", namespace: "codex" },
           arguments: { path: "screenshot.png" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read screenshot.png",
         expectedIcon: "file",
       },
       {
@@ -228,7 +228,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "read_file", namespace: "antigravity" },
           arguments: { Path: "/repo/src/app.tsx" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read app.tsx",
         expectedIcon: "file",
       },
       {
@@ -254,7 +254,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "read_file", namespace: "muse" },
           arguments: { path: "README.md" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read README.md",
         expectedIcon: "file",
       },
       {
@@ -263,7 +263,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "read_file", namespace: "acp" },
           arguments: { path: "src/index.ts" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read index.ts",
         expectedIcon: "file",
       },
       {
@@ -280,7 +280,7 @@ describe("cross-harness tool normalization (all 8 harnesses)", () => {
           tool: { name: "read", namespace: "pi" },
           arguments: { path: "package.json" },
         }),
-        expectedLabel: "Read a file",
+        expectedLabel: "Read package.json",
         expectedIcon: "file",
       },
     ];
@@ -318,7 +318,17 @@ describe("universal reasoning presentation across models", () => {
     expect(liveThoughtLine("   \n\t  ")).toBe("");
   });
 
-  it("filters empty / redacted finished reasoning rows but keeps truncated or streaming ones", () => {
+  it("reads only a thought's first block: a list or a new paragraph is not its line", () => {
+    expect(liveThoughtLine("Check the reducer first\nthen the tests\n- also verify types")).toBe(
+      "Check the reducer first then the tests",
+    );
+    expect(liveThoughtLine("- check foo\n- check bar")).toBe("check foo");
+    expect(liveThoughtLine("I will:\n1. do a\n2. do b")).toBe("I will:");
+    expect(liveThoughtLine("\n\nFirst part\n\nSecond part.")).toBe("First part");
+    expect(liveThoughtLine("## Plan\nbody")).toBe("Plan");
+  });
+
+  it("filters empty / redacted reasoning rows, arriving or done, but keeps truncated ones", () => {
     const emptyDone = makeReasoning({ id: "r-empty", text: "   ", state: "done" });
     const truncated = makeReasoning({
       id: "r-trunc",
@@ -330,24 +340,27 @@ describe("universal reasoning presentation across models", () => {
     expect(hasVisibleReasoning(emptyDone)).toBe(false);
     expect(hasVisibleReasoning(truncated)).toBe(true);
     const rows = workRows([emptyDone, truncated, streamingEmpty]);
-    expect(rows.map((row) => row.key)).toEqual(["reasoning:r-trunc", "reasoning:r-stream"]);
+    expect(rows.map((row) => row.key)).toEqual(["reasoning:r-trunc"]);
   });
 
   it("gates streaming state on active turn so interrupted turns never keep shimmering", () => {
     const streamingThought = makeReasoning({ state: "streaming", completedAt: null });
     expect(activityStepHead(streamingThought, { active: true })).toMatchObject({
-      label: "Thinking",
+      label: "Checking the calendar booking details.",
       tone: "running",
     });
     expect(activityStepHead(streamingThought, { active: false })).toMatchObject({
-      label: "Thought",
+      label: "Checking the calendar booking details.",
       tone: "done",
     });
+    const empty = makeReasoning({ state: "streaming", completedAt: null, text: "" });
+    expect(activityStepHead(empty, { active: true }).label).toBe("Thinking");
+    expect(activityStepHead(empty, { active: false }).label).toBe("Thought");
   });
 });
 
-describe("workTraceGroups", () => {
-  it("folds heterogeneous tool + reasoning + place stretches into one WorkTraceGroup and splits at notes", () => {
+describe("turnTrace across harnesses", () => {
+  it("folds a mixed stretch of tools, a thought and a tab into one group and splits at notes", () => {
     const rows = workRows([
       makeTool({ id: "t1", callId: "c1", tool: { name: "run_command", namespace: "antigravity" } }),
       makeTool({ id: "t2", callId: "c2", tool: { name: "read_file", namespace: "antigravity" } }),
@@ -366,26 +379,37 @@ describe("workTraceGroups", () => {
       makeNote({ id: "m1" }),
       makeReasoning({ id: "r2", text: "Double-checking the timestamp." }),
     ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "step",
+      "step",
+      "step",
+      "reasoning",
+      "step",
+      "place",
+      "note",
+      "reasoning",
+    ]);
 
-    const items = workTraceGroups(rows, { active: false });
-    expect(items.map((item) => item.kind)).toEqual(["work-group", "row", "row"]);
+    const items = turnTrace(rows, null);
+    expect(items.map((item) => item.kind)).toEqual(["group", "row", "row"]);
 
     const groupItem = items[0]!;
-    expect(groupItem.kind).toBe("work-group");
-    if (groupItem.kind === "work-group") {
-      expect(groupItem.group.live).toBe(false);
-      expect(groupItem.group.thoughtCount).toBe(1);
-      expect(groupItem.group.stepCount).toBeGreaterThanOrEqual(4);
-      expect(groupItem.group.places).toHaveLength(1);
-      expect(groupItem.group.settledLabel).toContain("mail.google.com");
-      expect(groupItem.group.settledLabel).toContain("step");
-    }
+    if (groupItem.kind !== "group") throw new Error("expected a group");
+    expect(groupItem.group.live).toBeNull();
+    expect(groupItem.group.rows).toHaveLength(6);
+    expect(groupItem.group.places).toHaveLength(1);
+    expect(groupItem.group.summary).toBe(
+      "Ran 1 command, used mail.google.com and took 3 other actions",
+    );
 
-    // Single trailing thought stays unnested so simple turns don't double-wrap.
-    expect(items[2]).toMatchObject({ kind: "row", row: { kind: "reasoning" } });
+    // A lone thought after the note is that thought, read as its own line.
+    expect(items[2]).toMatchObject({
+      kind: "row",
+      row: { kind: "reasoning", head: { label: "Double-checking the timestamp." } },
+    });
   });
 
-  it("marks the trailing stretch live and exposes shimmering liveLabel & liveThought while active", () => {
+  it("marks the trailing stretch live with what it is doing and its latest thought", () => {
     const rows = workRows([
       makeReasoning({ id: "r1", text: "**Inspecting Work Gmail**\n\nChecking headers." }),
       makeTool({
@@ -398,15 +422,13 @@ describe("workTraceGroups", () => {
       }),
     ]);
 
-    const items = workTraceGroups(rows, { active: true });
+    const items = turnTrace(rows, null, { active: true });
     expect(items).toHaveLength(1);
     const first = items[0]!;
-    expect(first.kind).toBe("work-group");
-    if (first.kind === "work-group") {
-      expect(first.group.live).toBe(true);
-      expect(first.group.liveLabel).toBe("Trace invite headers");
-      expect(first.group.liveThought).toBe("Inspecting Work Gmail");
-      expect(first.group.tone).toBe("running");
-    }
+    if (first.kind !== "group") throw new Error("expected a group");
+    expect(first.group.live).toEqual({
+      head: expect.objectContaining({ label: "Trace invite headers", tone: "running" }),
+      thought: "Inspecting Work Gmail",
+    });
   });
 });

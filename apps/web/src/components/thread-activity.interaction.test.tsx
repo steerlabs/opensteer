@@ -106,7 +106,7 @@ describe("a Thread's activity on the web", () => {
       expect(node.querySelector(".conv-header__name")?.textContent).toBe(
         "Reconcile August expenses",
       );
-      expect(node.querySelector(".working__label")?.textContent ?? null).toBe(
+      expect(node.querySelector('.work[role="status"] .work__label')?.textContent ?? null).toBe(
         scenario.expected.line,
       );
       const stop = node.querySelector<HTMLButtonElement>(".composer__stop");

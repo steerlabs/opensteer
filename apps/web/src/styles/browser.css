@@ -956,7 +956,7 @@ button.surface-chip:hover {
     overflow: visible;
   }
 
-  .thread--sheet-open .request-stack {
+  .thread--sheet-open .request-stack:not(.request-stack--docked) {
     padding-bottom: var(--space-10);
   }
 
@@ -969,6 +969,12 @@ button.surface-chip:hover {
     padding-top: var(--space-6);
     border-top: 1px solid var(--line);
     background: var(--ground);
+  }
+
+  /* A request docked on the composer joins it, with no line between. */
+  .thread--sheet .thread__body:has(.request-stack--docked) ~ .composer-dock {
+    border-top-color: transparent;
+    background: none;
   }
 }
 

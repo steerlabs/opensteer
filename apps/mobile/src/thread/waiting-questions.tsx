@@ -10,18 +10,17 @@ import {
 } from "@opensteer/client/host";
 import { requestOrigin, type AuthenticatedUser, type WaitingRequest } from "@opensteer/core";
 import { useMemo, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import Animated from "react-native-reanimated";
 import type { ThreadDraftStore } from "../client/thread-drafts.js";
-import { color, space } from "../theme.js";
-import { appear } from "../ui/motion.js";
-import { AppText } from "../ui/primitives.js";
+import { enter } from "../ui/motion.js";
+import { useReduceMotion } from "../ui/reduce-motion.js";
 import { TaskMark } from "../ui/task-mark.js";
-import { Symbol } from "../ui/symbol.js";
 import { waitingQuestion } from "./docked-requests.js";
 import { CommandRequestCard } from "./command-request-card.js";
 import { QuestionRequestCard } from "./question-card.js";
 import { RequestCard } from "./request-card.js";
+import { RequestSource } from "./request-tray.js";
 import { useThreadMutation } from "./thread-mutation-registry.js";
 
 /**
@@ -30,6 +29,7 @@ import { useThreadMutation } from "./thread-mutation-registry.js";
  * without joining it: typing there still talks to this Thread, so a task's
  * question is answered here by choosing, and answered as that task's — through
  * the task's own mutation gate, so a message still sending there blocks it.
+ * The task that asks heads the card; the card's tray has every corner rounded.
  */
 export function WaitingQuestions(props: {
   readonly canRespond: boolean;
@@ -44,6 +44,7 @@ export function WaitingQuestions(props: {
   readonly waitingRequests: readonly WaitingRequest[];
 }): ReactNode {
   const snapshot = useHostSelector(props.hostClient, (snapshot) => snapshot);
+  const reduceMotion = useReduceMotion();
   const { threads } = snapshot;
   const question = useMemo(
     () =>
@@ -60,29 +61,23 @@ export function WaitingQuestions(props: {
     worker ??
     (task ? { id: task.workerThread.id, title: assignmentTitle(task, { threads }) } : null);
   return (
-    <Animated.View entering={appear} style={styles.question}>
-      {source === null ? null : (
-        <Pressable
-          accessibilityHint="Opens the task that is asking"
-          accessibilityRole="link"
-          hitSlop={space[8]}
-          onPress={() => props.onOpenTask(source.id)}
-          style={styles.source}
-        >
-          <TaskMark mark={threadMark(source.id, snapshot)} size={16} />
-          {/* Which task is asking, in the quiet ink: the card under it is the call to act. */}
-          <AppText numberOfLines={1} role="caption" style={styles.sourceTitle} tone="muted">
-            {source.title}
-          </AppText>
-          <Symbol name="chevron.right" size={11} tint={color.muted} />
-        </Pressable>
-      )}
+    <Animated.View {...(reduceMotion ? {} : { entering: enter })} key={surface.request.id}>
       <QuestionCard
         canRespond={props.canRespond}
         deploymentId={props.deploymentId}
         drafts={props.drafts}
         hostClient={props.hostClient}
-        key={surface.request.id}
+        {...(source === null
+          ? {}
+          : {
+              lead: (
+                <RequestSource
+                  mark={<TaskMark mark={threadMark(source.id, snapshot)} size={16} />}
+                  onOpen={() => props.onOpenTask(source.id)}
+                  title={source.title}
+                />
+              ),
+            })}
         surface={surface}
         userId={props.user.id}
       />
@@ -100,6 +95,8 @@ export function QuestionCard(props: {
   readonly showQueue?: boolean;
   /** Off in the asking subagent's own view, which already is the asker. */
   readonly asker?: boolean;
+  /** The task that is asking, at the head of the card. */
+  readonly lead?: ReactNode;
   readonly surface: SurfaceModel;
   readonly title?: string | undefined;
   readonly userId: string;
@@ -120,6 +117,7 @@ export function QuestionCard(props: {
     mutationGate: gate,
     ...(props.showQueue === undefined ? {} : { showQueue: props.showQueue }),
     ...(props.asker === undefined ? {} : { asker: props.asker }),
+    ...(props.lead === undefined ? {} : { lead: props.lead }),
     surface: props.surface,
   };
   const command = commandRequestView(props.surface.request);
@@ -132,6 +130,7 @@ export function QuestionCard(props: {
           disabled={!props.canRespond || props.surface.denied !== null}
           hostClient={props.hostClient}
           key={props.surface.request.id}
+          {...(props.lead === undefined ? {} : { lead: props.lead })}
           request={props.surface.request}
           view={command}
         />
@@ -148,15 +147,3 @@ export function QuestionCard(props: {
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  question: { gap: space[6] },
-  source: {
-    alignItems: "center",
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    gap: space[4],
-    paddingHorizontal: space[4],
-  },
-  sourceTitle: { flexShrink: 1 },
-});

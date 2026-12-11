@@ -107,7 +107,7 @@ describe("the External agents popover", () => {
     expect(history.at(-1)?.path).toBe(agentView(claude));
     expect(panel()).toBeNull();
     await vi.waitFor(() =>
-      expect(document.querySelector(".agent-view .agent-view__day .trace-step")).not.toBeNull(),
+      expect(document.querySelector(".agent-view .agent-view__day .trace-line")).not.toBeNull(),
     );
     // Its dock, with Stop, stands at the view's foot.
     expect(document.querySelector(".agent-view .composer-dock .agent-dock__stop")).not.toBeNull();

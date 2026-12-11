@@ -64,7 +64,12 @@ export function TaskViewSwitch({
   const choose = (next: TaskView) => {
     setOpen(false);
     onChange(next);
-    requestAnimationFrame(() => anchor.current?.focus());
+    // Focus left with the closed menu: back to the words that opened it, unless the person has
+    // moved it somewhere since.
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (at === null || at === document.body) anchor.current?.focus();
+    });
   };
   const label = taskViewLabel(view);
   return (

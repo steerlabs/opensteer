@@ -17,23 +17,14 @@ import {
 } from "react-native";
 import { useChromeInspection } from "../browser/chrome-sign-in-parts.js";
 import { navigationRef, pushSubagent } from "../navigation-ref.js";
-import {
-  color,
-  controlBorderWidth,
-  controlFontScaleLimit,
-  material,
-  radius,
-  space,
-  touchTarget,
-  type,
-} from "../theme.js";
+import { color, space, touchTarget, type } from "../theme.js";
 import { AppText, monoFontFamily, StatusDot } from "../ui/primitives.js";
 import { AddressSentence } from "../ui/address-text.js";
 import { ActionLine } from "../ui/action-line.js";
 import { Symbol } from "../ui/symbol.js";
 import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
-import { NativeMenu, type NativeMenuOption } from "./composer-menu.js";
+import { NativeMenu } from "./composer-menu.js";
 import { requestTitle } from "./docked-requests.js";
 import { IntegrationConnectCard } from "./integration-connect-sheet.js";
 import {
@@ -47,6 +38,20 @@ import {
   type RequestCardAnswers,
 } from "./request-answers.js";
 import { signInAvailability, signInSummaryLine } from "./request-sign-in-status.js";
+import {
+  RequestHeader,
+  pagerBesideTitle,
+  TitlePager,
+  RequestKindMark,
+  RequestNote,
+  RequestPager,
+  requestSymbol,
+  requestTone,
+  RequestTray,
+  trayFill,
+  trayInset,
+  trayTitle,
+} from "./request-tray.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useRequestResponse } from "./use-request-response.js";
 import { askRoute } from "../screens/open-ask.js";
@@ -58,8 +63,8 @@ import { askRoute } from "../screens/open-ask.js";
  */
 export const arrivalGuardMs = 450;
 
-/** A title and three lines of command at the default size: more isn't read at a glance. */
-const inlineBodyHeight = type.title.lineHeight * 2 + type.caption.lineHeight * 3;
+/** A title and three lines of detail at the default size: more isn't read at a glance. */
+const inlineBodyHeight = trayTitle.lineHeight * 2 + type.secondary.lineHeight * 3;
 
 export interface RequestCardProps {
   /** False while the Host is unreachable: a decision is never queued. */
@@ -68,6 +73,8 @@ export interface RequestCardProps {
   readonly canStartResponse: () => boolean;
   readonly deploymentId: string;
   readonly disabledReason: string | null;
+  /** The composer's top drawer, tucked under it; false where no composer stands. */
+  readonly docked?: boolean;
   /** This is the Request a link or a notification arrived pointing at. */
   readonly highlighted: boolean;
   readonly hostClient: HostClient;
@@ -79,14 +86,16 @@ export interface RequestCardProps {
   readonly showQueue?: boolean;
   /** Names the subagent that asked; off in that subagent's own view, which already is it. */
   readonly asker?: boolean;
+  /** The task that is asking, at the head of the tray, where no subagent asked. */
+  readonly lead?: ReactNode;
   readonly surface: SurfaceModel;
 }
 
 /**
- * What Opensteer is waiting on, with the composer's own corner, margins and
- * control sizes, so the two read as one family. An ember rim and top light say
- * it is a question. Anything small enough is answered right here; everything
- * else opens the Request's sheet.
+ * What Opensteer is waiting on, in the composer's top drawer (`RequestTray`):
+ * who asks and the way through the others waiting on one quiet line, then the
+ * title, its detail, and the answers. Anything small enough is answered right
+ * here; everything else opens the Request's sheet.
  *
  * A person only approves what they can see: Allow stands on the card only while
  * the whole request fits on it. Past that the card clips, and its answer is to
@@ -112,7 +121,11 @@ function ConnectCard(props: RequestCardProps): ReactNode {
     [],
   );
   return (
-    <View style={[styles.card, styles.connect, props.highlighted && styles.cardHighlighted]}>
+    <RequestTray
+      docked={props.docked === true}
+      highlighted={props.highlighted}
+      style={styles.connect}
+    >
       <IntegrationConnectCard
         hostClient={props.hostClient}
         request={request}
@@ -132,7 +145,7 @@ function ConnectCard(props: RequestCardProps): ReactNode {
         }}
         onResponded={() => {}}
       />
-    </View>
+    </RequestTray>
   );
 }
 
@@ -155,15 +168,25 @@ function AnswerCard(props: RequestCardProps): ReactNode {
   const proposed = presentation.agentProposed === true;
   const asked = useRequestAsker(props.hostClient, request);
   const asker = props.asker === false ? null : asked;
-  const queue =
-    props.showQueue === false ? null : (
-      <WaitingMenu
-        deploymentId={deploymentId}
+  const waiting = useWaitingPager(props.hostClient, deploymentId, request.id);
+  const pager = props.showQueue === false ? null : waiting;
+  const lead =
+    asker === null ? (
+      (props.lead ?? null)
+    ) : (
+      <AskerByline
+        asker={asker}
         hostClient={props.hostClient}
-        requestId={request.id}
+        onOpen={() =>
+          pushSubagent({ deploymentId, nodeId: asker.nodeId, threadId: asker.threadId })
+        }
       />
     );
-  const risky = answers.kind === "approve" && answers.highRisk;
+  // With no one to name, the pager has the title's line, not a line to itself.
+  const besideTitle = pager !== null && pagerBesideTitle(lead !== null, fontScale);
+  const headed = lead !== null || (pager !== null && !besideTitle);
+  const tone = requestTone(request);
+  const kind = headed ? null : requestSymbol(request);
 
   // Nothing about a card that hasn't been measured yet says it fits, so its
   // first frame can only under-offer. It is fading in during that frame.
@@ -219,43 +242,28 @@ function AnswerCard(props: RequestCardProps): ReactNode {
   };
 
   return (
-    <View style={[styles.card, props.highlighted && styles.cardHighlighted]}>
-      {asker === null ? null : (
-        <View style={styles.asker}>
-          <AskerByline
-            asker={asker}
-            hostClient={props.hostClient}
-            onOpen={() =>
-              pushSubagent({ deploymentId, nodeId: asker.nodeId, threadId: asker.threadId })
-            }
-            trailing={queue}
-          />
-        </View>
-      )}
+    <RequestTray docked={props.docked === true} highlighted={props.highlighted} tone={tone}>
+      {headed ? <RequestHeader lead={lead} pager={pager} /> : null}
       <View style={[styles.clip, { maxHeight: limit }]}>
         <View
           onLayout={(event) => setBodyHeight(Math.ceil(event.nativeEvent.layout.height))}
-          style={[styles.body, asker !== null && styles.bodyAfterAsker]}
+          style={styles.body}
         >
           <View style={styles.head}>
-            {risky ? (
-              <View style={styles.riskMark}>
-                <Symbol name="exclamationmark.triangle.fill" size={13} tint={color.red} />
-              </View>
-            ) : null}
+            {kind === null ? null : <RequestKindMark name={kind} tone={tone} />}
             <AppText
               {...(asker === null
                 ? {}
                 : { accessibilityLabel: `${asker.title} asks: ${question}` })}
-              role="secondaryMedium"
+              role="secondary"
               style={styles.question}
             >
               {question}
             </AppText>
-            {asker === null ? queue : null}
+            {besideTitle ? <TitlePager>{pager}</TitlePager> : null}
           </View>
           {context === null ? null : (
-            <AppText role="caption" tone="soft">
+            <AppText role="secondary" tone="soft">
               {context}
             </AppText>
           )}
@@ -269,7 +277,7 @@ function AnswerCard(props: RequestCardProps): ReactNode {
               <StatusDot live={signInLine.live} tone={signInLine.tone} />
               <AddressSentence
                 parts={signInLine.text}
-                role="caption"
+                role="secondary"
                 style={styles.shrink}
                 tone="soft"
               />
@@ -279,14 +287,24 @@ function AnswerCard(props: RequestCardProps): ReactNode {
           presentation.detail === "" ||
           request.payload.kind === "browser.password-sign-in" ? null : (
             <AppText
-              role="caption"
+              role={request.kind === "harness.approval" ? "caption" : "secondary"}
               style={request.kind === "harness.approval" ? styles.mono : styles.detail}
             >
               {presentation.detail}
             </AppText>
           )}
         </View>
-        {overflows ? <View pointerEvents="none" style={styles.fade} /> : null}
+        {overflows ? (
+          <View
+            pointerEvents="none"
+            style={[
+              styles.fade,
+              {
+                backgroundImage: `linear-gradient(${fadeClear}, ${trayFill(tone, props.highlighted)})`,
+              },
+            ]}
+          />
+        ) : null}
       </View>
       {reason === null ? null : (
         <View style={styles.status}>
@@ -319,7 +337,7 @@ function AnswerCard(props: RequestCardProps): ReactNode {
           <ActionLine line={session.failure} />
         </View>
       )}
-    </View>
+    </RequestTray>
   );
 }
 
@@ -341,17 +359,21 @@ function CardAnswers(props: {
   if (answers.kind === "none") {
     return (
       <View style={styles.waiting}>
-        <AppText role="caption" tone="muted">
-          {props.denied === null
-            ? "Answer this on a computer."
-            : props.denied === "administrator"
-              ? "A Host administrator has to answer this."
-              : "The person who started this task has to answer this."}
-        </AppText>
+        {props.denied === null ? (
+          <RequestNote icon="laptopcomputer">Answer this on a computer.</RequestNote>
+        ) : (
+          <RequestNote>
+            {props.denied === "administrator"
+              ? "Only a Host administrator can complete this."
+              : "Only the person who started this task can answer."}
+          </RequestNote>
+        )}
         {overflows ? (
-          <AnswerRow>
-            <AnswerPill label="View" onPress={() => onReview()} tone="secondary" />
-          </AnswerRow>
+          <View style={styles.answers}>
+            <AnswerRow>
+              <AnswerPill label="View" onPress={() => onReview()} tone="secondary" />
+            </AnswerRow>
+          </View>
         ) : null}
       </View>
     );
@@ -480,84 +502,67 @@ function CardAnswers(props: {
 }
 
 /**
- * Everything else waiting, in a menu rather than a sentence. Each goes to where
+ * The way through everything else waiting on the reader: "1/2" between a way
+ * back and a way on, or nothing when this is the only one. Each goes to where
  * it is answered with the Request named, which is what a notification does: a
- * task's composer puts that Request on its card, an agent's view at its foot.
+ * task's composer puts that Request in its tray, an agent's view at its foot.
  */
-export function WaitingMenu(props: {
-  readonly deploymentId: string;
-  readonly hostClient: HostClient;
-  readonly requestId: string;
-}): ReactNode {
-  const waiting = useHostSelector(props.hostClient, selectWaiting);
-  const others = waiting.filter(({ request }) => request.id !== props.requestId);
+export function useWaitingPager(
+  hostClient: HostClient,
+  deploymentId: string,
+  requestId: string,
+): ReactNode {
+  const waiting = useHostSelector(hostClient, selectWaiting);
+  const others = waiting.filter(({ request }) => request.id !== requestId);
   if (others.length === 0) return null;
-  const options: NativeMenuOption[] = others.map(({ request }) => ({
-    id: request.id,
-    label: requestTitle(request),
-    // A task's ask in its task, a connected agent's in its view, the Home's own in its sheet.
-    onPress: () => {
-      if (!navigationRef.isReady()) return;
-      const route = askRoute(props.deploymentId, request);
-      if (route.name === "Thread") navigationRef.navigate("Thread", route.params);
-      else if (route.name === "AgentView") navigationRef.navigate("AgentView", route.params);
-      else navigationRef.navigate("RequestSheet", route.params);
-    },
-  }));
-  const count = others.length + 1;
+  // This one's place among them; one not (yet) listed leads them.
+  const index = Math.max(
+    0,
+    waiting.findIndex(({ request }) => request.id === requestId),
+  );
   return (
-    <NativeMenu accessibilityLabel={`${count} waiting on you`} options={options}>
-      <View style={styles.count}>
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-          1 of {count}
-        </AppText>
-        <Symbol name="chevron.down" size={9} tint={color.muted} />
-      </View>
-    </NativeMenu>
+    <RequestPager
+      index={index}
+      onOpen={(next) => {
+        // Past this one, the others are one place further on.
+        const target = others[next > index ? next - 1 : next];
+        if (target === undefined || !navigationRef.isReady()) return;
+        // A task's ask in its task, a connected agent's in its view, the Home's own in its sheet.
+        const route = askRoute(deploymentId, target.request);
+        if (route.name === "Thread") navigationRef.navigate("Thread", route.params);
+        else if (route.name === "AgentView") navigationRef.navigate("AgentView", route.params);
+        else navigationRef.navigate("RequestSheet", route.params);
+      }}
+      total={others.length + 1}
+    />
   );
 }
 
 const selectWaiting = (snapshot: HostSnapshot) => snapshot.waitingRequests;
 
+/** An answer's pill stands in a 44-point target: the air above and below it inside the target. */
+const pillAir = (touchTarget - 34) / 2;
+
+/** Where the fade over a clipped body starts: the tray's ground, clear. */
+const fadeClear = "rgba(23, 23, 23, 0)";
+
 const styles = StyleSheet.create({
-  // The last pill ends where the composer's send circle does, and its leading
-  // slot stands over the `+`, whatever the difference in their rims.
-  answers: { paddingBottom: 2, paddingLeft: 1, paddingRight: 6 },
-  asker: { paddingHorizontal: space[14] - controlBorderWidth, paddingTop: space[10] - 1 },
-  body: { gap: 1, paddingHorizontal: space[14] - controlBorderWidth, paddingTop: space[10] - 1 },
-  bodyAfterAsker: { paddingTop: space[4] },
-  card: { ...material.attention, borderRadius: radius.xxl, overflow: "hidden" },
-  cardHighlighted: { backgroundColor: material.selected.backgroundColor },
-  clip: { overflow: "hidden" },
-  connect: { paddingHorizontal: space[12], paddingVertical: space[10] },
-  // Its 44 points of touch reach past the line it sits on, without moving that line.
-  count: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[2],
-    marginRight: -space[8],
-    marginVertical: (type.secondary.lineHeight - touchTarget) / 2,
-    minHeight: touchTarget,
-    paddingLeft: space[8],
-    paddingRight: space[8],
+  // The leading glyph's mark and the first pill stand on the title's edge.
+  answers: {
+    marginBottom: -pillAir,
+    marginTop: space[6],
+    paddingLeft: trayInset - (touchTarget - 17) / 2,
+    paddingRight: trayInset,
   },
+  body: { gap: space[4], paddingHorizontal: trayInset },
+  clip: { overflow: "hidden" },
+  connect: { paddingHorizontal: space[12] },
   detail: { color: color.textSoft },
   dimmed: { opacity: 0.45 },
-  fade: {
-    backgroundImage: `linear-gradient(rgba(20, 20, 20, 0), ${String(material.attention.backgroundColor)})`,
-    bottom: 0,
-    height: 28,
-    left: 0,
-    position: "absolute",
-    right: 0,
-  },
+  fade: { bottom: 0, height: 28, left: 0, position: "absolute", right: 0 },
   // Under the answers that asked, at their edge.
-  failure: {
-    alignItems: "flex-end",
-    paddingBottom: space[10] - 1,
-    paddingHorizontal: space[14] - controlBorderWidth,
-  },
-  head: { alignItems: "flex-start", flexDirection: "row", gap: space[6] },
+  failure: { alignItems: "flex-end", paddingHorizontal: trayInset, paddingTop: space[4] },
+  head: { alignItems: "flex-start", flexDirection: "row", gap: space[8] },
   mono: { color: color.textSoft, fontFamily: monoFontFamily },
   moreGlyph: {
     alignItems: "center",
@@ -569,35 +574,26 @@ const styles = StyleSheet.create({
     columnGap: space[6],
     flexDirection: "row",
     flexWrap: "wrap",
-    paddingBottom: 2,
-    paddingHorizontal: space[8],
+    marginBottom: -pillAir,
+    marginTop: space[6],
+    paddingHorizontal: trayInset,
   },
-  question: { flex: 1 },
-  riskMark: { justifyContent: "center", minHeight: type.secondary.lineHeight },
+  question: { ...trayTitle, color: color.text, flex: 1 },
   row: {
     alignItems: "center",
-    borderTopColor: color.lineStrong,
+    borderTopColor: color.line,
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     gap: space[8],
     minHeight: touchTarget,
-    paddingHorizontal: space[14] - controlBorderWidth,
+    paddingHorizontal: trayInset,
     paddingVertical: space[8],
   },
   rowPressed: { backgroundColor: "rgba(255, 255, 255, 0.05)" },
   rowText: { flex: 1, gap: 1, minWidth: 0 },
-  rows: { marginTop: space[8] },
+  rows: { marginTop: space[10] },
   shrink: { flexShrink: 1 },
   signInLine: { alignItems: "center", flexDirection: "row", gap: space[8] },
-  status: {
-    gap: space[2],
-    paddingHorizontal: space[14] - controlBorderWidth,
-    paddingTop: space[4],
-  },
-  waiting: {
-    gap: space[2],
-    paddingBottom: space[10] - 1,
-    paddingHorizontal: space[14] - controlBorderWidth,
-    paddingTop: space[4],
-  },
+  status: { gap: space[2], paddingHorizontal: trayInset, paddingTop: space[6] },
+  waiting: { gap: space[2], paddingTop: space[8] },
 });

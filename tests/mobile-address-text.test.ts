@@ -61,6 +61,8 @@ export const hostLineFiles: Readonly<Record<string, string>> = {
     "the cover of a page still loading names its site; nothing is asked of the person",
   "apps/mobile/src/thread/surface-chips.tsx":
     "a thread's chip names the page or app an agent works in; a press opens it, nothing more",
+  "apps/mobile/src/thread/trace-row.tsx":
+    "a trace's page row names the site an agent worked on beside its title; a press opens the page, nothing more",
   "apps/mobile/src/thread/shelf/shelf-pieces.tsx":
     "a piece of the composer's shelf names the site of a page the message includes; removing it or sending decides nothing about the site",
   "apps/mobile/src/thread/shelf/place-sheet.tsx":

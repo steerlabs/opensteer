@@ -60,6 +60,7 @@ vi.mock("../ui/primitives.js", () => ({
       {props.children}
     </span>
   ),
+  monoFontFamily: "monospace",
 }));
 vi.mock("../ui/address-text.js", () => ({
   HostLine: (props: {
@@ -84,6 +85,9 @@ vi.mock("../ui/address-text.js", () => ({
   ),
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly children?: ReactNode }) => props.children,
+}));
 vi.mock("../browser/acting-dot.js", () => ({
   ActingDot: () => null,
   agentWorkingLabel: "Agent working",
@@ -159,7 +163,7 @@ it("keeps a chip's host strictly single-line beside its title inside a bounded c
   expect(JSON.parse(host.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
 });
 
-it("applies an explicit maxWidth cap and keeps trace stops single-line too", () => {
+it("applies an explicit maxWidth cap and keeps a trace's page row to one line", () => {
   const stop: PlaceEntry = {
     kind: "place",
     id: "place_1",
@@ -180,16 +184,20 @@ it("applies an explicit maxWidth cap and keeps trace stops single-line too", () 
         secondary="www.linkedin.com"
         title="(4) Feed | LinkedIn"
       />
-      <TracePlace entry={stop} latest={false} />
+      <TracePlace entry={stop} />
     </>,
   );
-  const [chip, traceStop] = [...container.querySelectorAll("button")];
+  const [chip] = [...container.querySelectorAll("button")];
   expect(JSON.parse(chip!.dataset["style"] ?? "{}").maxWidth).toBe(280);
   expect(chip!.querySelector('[data-host-line="true"]')?.getAttribute("data-host")).toBe(
     "linkedin.com",
   );
-  const stopHost = traceStop!.querySelector<HTMLSpanElement>('[data-host-line="true"]')!;
-  expect(stopHost.dataset["oneLine"]).toBe("true");
-  expect(stopHost.dataset["before"]).toBe("");
-  expect(JSON.parse(stopHost.dataset["style"] ?? "{}")).toEqual({ flexShrink: 1, minWidth: 0 });
+  // The page is a trace row: its title the label on one line that gives up its end first, and
+  // its site beside it drawn as a host, never as raw words.
+  const words = [...container.querySelectorAll<HTMLSpanElement>('[data-number-of-lines="1"]')].find(
+    (line) => line.textContent === "Opensteer - Calendar - Week of Dec 1, 2026",
+  );
+  expect(words).toBeDefined();
+  const hosts = [...container.querySelectorAll('[data-host-line="true"]')];
+  expect(hosts.at(-1)?.getAttribute("data-host")).toBe("calendar.google.com");
 });

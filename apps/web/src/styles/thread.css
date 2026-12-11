@@ -123,11 +123,7 @@
   padding: var(--space-10) 0;
 }
 
-/* ---- Input surface: the composer that morphs into the focused request ----
-
-   One bordered container at the foot of the thread. Idle, it is only the
-   composer. When the agent asks for something the action panel docks above
-   the textarea inside the same frame; risk tints the frame instead of chips. */
+/* ---- Input surface: the composer, and the requests docked on it ---- */
 
 .input-surface {
   max-width: var(--composer-max-width);
@@ -167,6 +163,15 @@
   animation: rise-in var(--duration-med) var(--ease-out);
 }
 
+/* Under a docked request the strip is the drawer's next notice, edge to edge. */
+:is(.request-stack--docked ~ div, .thread__body:has(.request-stack--docked) ~ .composer-dock)
+  .compaction-strip {
+  margin-inline: var(--request-inset);
+  border-top-color: var(--line);
+  border-radius: 0;
+  background: var(--sheen) var(--fill-float);
+}
+
 .compaction-strip > .icon {
   flex: none;
   width: 13px;
@@ -185,48 +190,6 @@
   font-size: var(--text-sm);
 }
 
-.input-surface--action {
-  /* What the agent is asking is read, so the card is opaque; it floats at
-     the foot of the transcript with the ember catching its top edge. */
-  border: 1px solid var(--rim-attention);
-  border-radius: var(--radius-lg);
-  background: var(--sheen) var(--surface-elevated);
-  box-shadow: var(--edge-attention), var(--lift-float);
-  overflow: clip;
-  animation: rise-in var(--duration-med) var(--ease-out);
-  transition:
-    border-color var(--duration-fast) var(--ease-out),
-    box-shadow var(--duration-fast) var(--ease-out);
-}
-
-.input-surface--medium {
-  border-color: var(--amber-line);
-}
-
-.input-surface--high {
-  border-color: var(--red-line);
-}
-
-/* The docked composer sheds its own frame; a hairline divider separates it. */
-.input-surface--action .composer {
-  max-width: none;
-  margin: 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  box-shadow: none;
-}
-
-.action-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-  padding: var(--space-14) var(--space-16) var(--space-14);
-}
-
 .composer-dock {
   display: flex;
   flex: none;
@@ -237,20 +200,12 @@
   width: 100%;
 }
 
-/* One scroll for a long ask, its detail and answers together, so the
-   composer stays in view. The inset keeps focus rings inside the clip. */
-.action-panel__content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-10);
-  max-height: 50vh;
-  margin: calc(var(--space-4) * -1);
-  padding: var(--space-4);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
+/* ---- Requests: the open one whole, the others one line each ----
 
-/* ---- Requests: the open one whole, the others one row each ---- */
+   Above the composer they are its top drawer: the composer's own surface and
+   outline, inset from its sides and tucked under its top edge by its corner
+   radius, so the two read as one unit. Anywhere else (a subagent's pane, a
+   call, Settings) each is a card of its own. A risky choice only tints it. */
 
 .request-stack {
   display: flex;
@@ -267,101 +222,244 @@
   margin-inline: auto;
 }
 
-/* Who asked, when a task this conversation handed out is asking. */
-/* Who asked, and "1 of 2" when more than one waits: the line above the request. */
-.request-card__by {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  margin: var(--space-10) var(--space-12) calc(var(--space-6) * -1) var(--space-16);
+.request-card,
+.request-row {
+  --request-wash: transparent;
+  border: 1px solid var(--rim-plate);
+  border-radius: var(--composer-radius);
+  background:
+    linear-gradient(var(--request-wash), var(--request-wash)),
+    var(--sheen) var(--fill-float);
+  animation: request-arrive 160ms var(--ease-out);
 }
 
-.request-card__source {
+.request-card {
+  --request-pad: var(--space-12);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+  padding: var(--space-12) var(--space-14) calc(var(--request-pad) + var(--request-tuck, 0px));
+}
+
+.request-card--medium,
+.request-row--medium {
+  --request-wash: color-mix(in srgb, var(--amber) 3%, transparent);
+  border-color: color-mix(in srgb, var(--amber) 22%, transparent);
+}
+
+.request-card--high,
+.request-row--high {
+  --request-wash: color-mix(in srgb, var(--red) 3.5%, transparent);
+  border-color: color-mix(in srgb, var(--red) 24%, transparent);
+}
+
+@keyframes request-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .request-card,
+  .request-row {
+    animation: none;
+  }
+}
+
+/* Docked: edge to edge with each other, the last tucked under the composer,
+   which is drawn over it. */
+.request-stack--docked {
+  gap: 0;
+}
+
+.request-stack--docked > * {
+  width: calc(min(100%, var(--composer-max-width)) - var(--request-inset) * 2);
+  max-width: none;
+  border-bottom: 0;
+  border-radius: var(--composer-radius) var(--composer-radius) 0 0;
+}
+
+.request-stack--docked > * + * {
+  border-top-color: var(--line);
+  border-radius: 0;
+}
+
+.request-stack--docked > :last-child {
+  --request-tuck: var(--composer-radius);
+}
+
+.input-surface > .request-stack--docked {
+  margin-bottom: calc(var(--composer-radius) * -1);
+  padding: 0;
+}
+
+.thread__body:has(.request-stack--docked) ~ .composer-dock {
+  margin-top: calc(var(--composer-radius) * -1);
+  padding-top: 0;
+}
+
+/* Who asks, what else is open, and "1/2" when more than one waits. */
+.request-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-10);
+  min-width: 0;
+  min-height: 24px;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+/* With no one named above it, the title's line holds them at its end, centred on its first line. */
+.request-card__extras {
+  display: flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-end;
+  gap: var(--space-10);
+  min-height: calc(var(--text-2xl) * 1.4);
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+/* No page to open and nothing else waiting: no line held for them. */
+.request-card__extras:empty {
+  display: none;
+}
+
+.action-panel__head > .request-card__extras,
+.operation-request__by > .request-card__extras {
+  align-self: flex-start;
+}
+
+.request-card__who {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   min-width: 0;
-  max-width: 100%;
-  color: var(--text-soft);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
+  margin-right: auto;
+  color: var(--muted);
+  font-size: inherit;
+  text-align: left;
   text-decoration: none;
 }
 
-.request-card__source:hover {
+.request-card__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.request-card__who:hover .request-card__name {
   color: var(--text);
 }
 
-.request-card__source-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.request-card__relation {
+  flex: none;
   white-space: nowrap;
 }
 
-.request-card__source > .icon {
+.request-card__go {
   flex: none;
   width: 12px;
   height: 12px;
-  color: var(--muted);
 }
 
-.request-row {
+.request-card__page {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-10);
-  min-height: calc(var(--control-height) + var(--space-8));
-  padding: 0 var(--space-14) 0 var(--space-12);
-  border: 1px solid var(--rim-plate);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--surface-elevated);
-  box-shadow: var(--edge-plate);
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  text-align: left;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
+  gap: var(--space-4);
+  color: var(--muted);
+  font-size: inherit;
+  transition: color var(--duration-fast) var(--ease-out);
 }
 
-.request-row:hover {
-  border-color: var(--rim-attention);
-  background-color: var(--fill-float-hover);
+.request-card__page:hover {
   color: var(--text);
 }
 
-.request-row__mark {
-  display: grid;
+.request-card__page > .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.request-card__pager {
+  display: flex;
   flex: none;
-  place-items: center;
-  width: 17px;
-  color: var(--ember);
+  align-items: center;
+  margin-right: calc(var(--space-6) * -1);
+  font-variant-numeric: tabular-nums;
 }
 
-.request-row--high .request-row__mark {
-  color: var(--red);
+.request-card__pager > .icon-btn {
+  width: 24px;
+  height: 24px;
 }
 
-.request-row__mark > .icon {
+.request-card__pager > .icon-btn svg {
   width: 14px;
   height: 14px;
+}
+
+@media (any-pointer: coarse) {
+  .request-card__pager > .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+/* Folded, the request is the drawer at its header's height. */
+.request-row {
+  --request-pad: var(--space-6);
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: calc(24px + var(--space-12));
+  padding: var(--space-6) var(--space-14) calc(var(--request-pad) + var(--request-tuck, 0px));
+  color: var(--muted);
+  font-size: var(--text-lg);
+  text-align: left;
+}
+
+.request-row__icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.request-row--medium .request-row__icon {
+  color: var(--amber);
+}
+
+.request-row--high .request-row__icon {
+  color: var(--red);
 }
 
 .request-row__title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  color: var(--text);
+  color: var(--text-soft);
   font-weight: var(--weight-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.request-row:hover .request-row__title {
+  color: var(--text);
 }
 
 .request-row__count {
   flex: none;
-  color: var(--muted);
-  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -369,29 +467,39 @@
   flex: none;
   width: 12px;
   height: 12px;
-  color: var(--muted);
+}
+
+/* The request itself: its title, the detail under it, then its answers, all
+   at the title's left edge. */
+.action-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: 0;
 }
 
 .action-panel__head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-8);
   min-width: 0;
 }
 
 .action-panel__icon {
   display: grid;
-  place-items: center;
-  width: 17px;
   flex: none;
-  color: var(--ember);
+  place-items: center;
+  width: 15px;
+  height: 1.4em;
+  color: var(--muted);
+  font-size: var(--text-2xl);
 }
 
-.input-surface--medium .action-panel__icon {
+.request-card--medium .action-panel__icon {
   color: var(--amber);
 }
 
-.input-surface--high .action-panel__icon {
+.request-card--high .action-panel__icon {
   color: var(--red);
 }
 
@@ -401,11 +509,54 @@
 }
 
 .action-panel__title {
+  display: -webkit-box;
   flex: 1;
   min-width: 0;
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-bold);
+  overflow: hidden;
   color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-strong);
+  line-height: 1.4;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* One scroll for a long ask, its detail and answers together, so the
+   composer stays in view. The inset keeps focus rings inside the clip. */
+.action-panel__content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-10);
+  max-height: 50vh;
+  margin: calc(var(--space-4) * -1);
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The answers keep one distance from the title whether or not detail is between. */
+.action-panel__head + .action-panel__content > :first-child:not(.request-detail) {
+  margin-top: calc(var(--space-10) - var(--space-4));
+}
+
+.action-panel--icon > .action-panel__content {
+  padding-inline-start: calc(var(--space-4) + 15px + var(--space-8));
+}
+
+/* A viewer who can't make the decision: one muted line saying who can. */
+.request-card__locked {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+.request-card__locked > .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
 }
 
 /* Detail: the substance of the decision, folded until asked for. */
@@ -413,7 +564,7 @@
   display: flex;
   flex-direction: column;
   font-size: var(--text-lg);
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--text-soft);
 }
 
@@ -451,37 +602,28 @@
   gap: var(--space-10);
   width: 100%;
   padding: var(--space-8);
-  border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
   font-size: var(--text-lg);
   color: var(--text-soft);
   cursor: pointer;
-  animation: rise-in var(--duration-med) var(--ease-out) backwards;
   transition:
-    border-color var(--duration-fast) var(--ease-out),
     background-color var(--duration-fast) var(--ease-out),
     color var(--duration-fast) var(--ease-out);
 }
 
-.action-row:nth-child(2) {
-  animation-delay: 30ms;
-}
-
-.action-row:nth-child(3) {
-  animation-delay: 60ms;
-}
-
-.action-row:nth-child(n + 4) {
-  animation-delay: 90ms;
-}
-
 .action-row:hover:not(:disabled),
 .action-row:focus-visible {
-  border-color: transparent;
   color: var(--text);
   background-color: var(--fill-quiet);
+}
+
+/* The first choice is focused when the card arrives, so the keys answer at once: a quiet
+   rim with the hover's fill says so, not the page's loud ember ring around a whole row. */
+.action-row:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--muted);
 }
 
 .action-row:disabled {
@@ -494,10 +636,8 @@
 }
 
 .action-row--selected {
-  border-color: var(--rim-selected);
-  background: var(--sheen) var(--fill-plate-hover);
+  background: var(--fill-plate-hover);
   color: var(--text);
-  box-shadow: var(--edge-plate);
 }
 
 .action-row__key {
@@ -528,7 +668,7 @@
 }
 
 .action-row__label {
-  font-weight: var(--weight-strong);
+  font-weight: var(--weight-medium);
 }
 
 .action-row__desc {
@@ -1611,6 +1751,16 @@ label.action-row input {
   .composer-dock {
     padding: 0 calc(var(--space-12) + env(safe-area-inset-right, 0px))
       calc(var(--space-12) + env(safe-area-inset-bottom, 0px))
+      calc(var(--space-12) + env(safe-area-inset-left, 0px));
+  }
+
+  /* At the composer's measure; docked, closer to its sides. */
+  :root {
+    --request-inset: var(--space-4);
+  }
+
+  .request-stack {
+    padding-inline: calc(var(--space-12) + env(safe-area-inset-right, 0px))
       calc(var(--space-12) + env(safe-area-inset-left, 0px));
   }
 }

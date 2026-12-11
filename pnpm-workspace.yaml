@@ -44,6 +44,17 @@ catalog:
   nanostores: 1.4.2
   "@opencode/cli": 2.4.5
 
+# @expo/ui's typings import React's but do not declare @types/react, so they took
+# whichever version pnpm hoisted: the web's when an install held both apps, and
+# the phone's menu then failed to typecheck. Tied to the app that uses it instead.
+packageExtensions:
+  "@expo/ui":
+    peerDependencies:
+      "@types/react": "*"
+    peerDependenciesMeta:
+      "@types/react":
+        optional: true
+
 patchedDependencies:
   "effect@4.1.4": patches/plugin-engine-effect@4.1.4.patch
   "@opencode-ai/codemode@0.0.0-dev-19272": patches/plugin-engine-@opencode-ai__codemode@0.0.0-dev-19272.patch

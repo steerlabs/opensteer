@@ -18,6 +18,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { ActionLine } from "./action-line.js";
 import { TraceStretch, agentActionLabel } from "./agent-work.js";
+import { TraceLine } from "./trace.js";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { RequestStack, useDockedRequests } from "./input-surface.js";
@@ -265,15 +266,18 @@ function HistoryItem({ item }: { readonly item: AgentHistoryItem }) {
   const { row } = item;
   return (
     <div className="work-trace__stretch agent-view__command">
-      <div className="trace-place work-trace__place">
-        <span className="trace-place__stop">
-          <Icon name="list" />
-        </span>
-        <span className="trace-place__title">{row.action}</span>
-        <span className={`chip chip--${row.outcome.tone === "busy" ? "muted" : row.outcome.tone}`}>
-          {row.outcome.label}
-        </span>
-      </div>
+      <TraceLine
+        className="work-trace__place"
+        detail={
+          <span
+            className={`chip chip--${row.outcome.tone === "busy" ? "muted" : row.outcome.tone}`}
+          >
+            {row.outcome.label}
+          </span>
+        }
+        icon={<Icon name="list" />}
+        label={row.action}
+      />
     </div>
   );
 }

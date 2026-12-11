@@ -839,7 +839,10 @@ function Steps(props: {
             live={props.live}
             onOpenStep={props.onOpenStep}
           />
-          <LiveNow card={detail.card} hostClient={props.agentScope.hostClient} />
+          {/* Once it has steps, the one under way is their live row; before that, its progress says it. */}
+          {detail.entries.length === 0 ? (
+            <LiveNow card={detail.card} hostClient={props.agentScope.hostClient} />
+          ) : null}
           {detail.entries.length === 0 && !props.settled && !moving ? (
             <AppText role="secondary" tone="muted">
               Nothing to show yet.

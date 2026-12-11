@@ -11,6 +11,7 @@ import { computerUseActHeadline, formatComputerUseResultHead } from "@opensteer/
 import type {
   DelegationEntry,
   MessageEntry,
+  NodeEntry,
   PlaceEntry,
   ReasoningEntry,
   RequestReceiptEntry,
@@ -41,11 +42,17 @@ import {
   turnOpen,
   turnWords,
   workRows,
+  liveTurnWords,
+  thoughtTitle,
+  traceHolds,
   traceWindow,
-  traceWindowRows,
+  traceWindowItems,
+  turnTrace,
   workSummary,
+  type TraceItem,
   type TranscriptGroup,
   type Turn,
+  type WorkGroup,
 } from "./agent-activity-model.js";
 import { threadActivityIndicator, threadWatch } from "./thread-activity.js";
 import { drawnTranscriptRowKeys } from "./transcript-projection.js";
@@ -169,6 +176,66 @@ function delegation(overrides: Partial<DelegationEntry> = {}): DelegationEntry {
     taskPreview: "Inspect the sales integrations.",
     ...overrides,
   };
+}
+
+function node(overrides: Partial<NodeEntry> = {}): NodeEntry {
+  sequence += 1;
+  return {
+    completedAt: null,
+    createdAt: at(1),
+    effort: null,
+    id: `node:${sequence}`,
+    kind: "node",
+    model: null,
+    nodeId: `node_${sequence}`,
+    nodeKind: "subagent",
+    originCallId: null,
+    parentNodeId: null,
+    phaseIndex: null,
+    phases: [],
+    progress: null,
+    prompt: "Research",
+    result: null,
+    runId: "run-a",
+    status: "running",
+    title: "Research",
+    ...overrides,
+  };
+}
+
+function page(id: string, site: string): PlaceEntry {
+  return {
+    createdAt: at(1),
+    id,
+    kind: "place",
+    runId: "run-a",
+    site: `https://${site}/`,
+    tabId: BrowserSurfaceIdSchema.parse(`tab-${site}`),
+    title: site,
+  };
+}
+
+/** What a turn's live line says, as the task list reads it. */
+function liveWords(turn: Turn): string | null {
+  return liveTurnWords([{ key: "turn", kind: "turn", turn }]);
+}
+
+/** A trace's items, each by what it shows. */
+function traceShape(items: readonly TraceItem[]): unknown[] {
+  return items.map((item) =>
+    item.kind === "row"
+      ? item.row.kind
+      : item.kind === "group"
+        ? { group: item.group.rows.map((row) => row.kind), summary: item.group.summary }
+        : { thinking: item.label },
+  );
+}
+
+/** The one group a trace of these entries draws. */
+function onlyGroup(entries: readonly Turn["work"][number][]): WorkGroup {
+  const [item, ...rest] = turnTrace(workRows(entries), null);
+  if (item?.kind !== "group" || rest.length > 0) throw new Error("Expected one group");
+  return item.group;
 }
 
 function turns(entries: readonly TranscriptEntry[]): Turn[] {
@@ -658,20 +725,67 @@ describe("workSummary", () => {
     },
   );
 
-  it("says what is happening while live", () => {
+  // The ways it could fail: the line repeating the live row's words; a clock
+  // with nothing to count from; a turn that is not working said to be.
+  it("says it is working, since when, and otherwise why it is not", () => {
     const live = run({ status: "running" });
     const turn = (entries: TranscriptEntry[]): Turn => turns([live, ...entries])[0]!;
 
-    expect(workSummary(turn([]))).toMatchObject({ label: "Working", state: "live" });
-    expect(workSummary(turns([run({ status: "starting" })])[0]!)?.label).toBe("Starting");
-    expect(workSummary(turn([reasoning({ completedAt: null, state: "streaming" })]))?.label).toBe(
-      "Thinking",
-    );
+    expect(workSummary(turn([]))).toEqual({
+      label: "Working",
+      since: live.createdAt,
+      state: "live",
+      working: true,
+    });
+    expect(workSummary(turns([{ ...live, startedAt: at(2) }])[0]!)?.since).toBe(at(2));
+    // A stretch a message opened in a Run under way counts from that message.
+    const steer = message({
+      author: { displayName: "Owner", kind: "human", principalId: "user:user-1" },
+      createdAt: at(40),
+      id: "steer",
+      messageKind: "input",
+    });
     expect(
-      workSummary(turn([command("pnpm test", { completedAt: null, state: "running" })]))?.label,
-    ).toBe("Running a command");
+      workSummary(turns([{ ...live, startedAt: at(2) }, command("ls"), steer]).at(-1)!),
+    ).toEqual({ label: "Working", since: at(40), state: "live", working: true });
+    const thinking = reasoning({ completedAt: null, createdAt: at(3), state: "streaming" });
+    const running = command("pnpm test", { completedAt: null, createdAt: at(6), state: "running" });
+    // The clock counts from the Run's start, not its first step, so it never
+    // jumps back when that step lands.
+    expect(workSummary(turn([]))?.since).toBe(at(0));
+    expect(workSummary(turn([thinking, running]))).toEqual({
+      label: "Working",
+      since: at(0),
+      state: "live",
+      working: true,
+    });
+    expect(
+      workSummary(turn([command("ls"), message({ id: "stream:run-a", streaming: true })]))?.label,
+    ).toBe("Working");
+    expect(workSummary(turns([run({ status: "starting" })])[0]!)).toEqual({
+      label: "Starting",
+      state: "live",
+    });
+    expect(workSummary(turns([run({ status: "waiting" })])[0]!)).toEqual({
+      label: "Waiting for you",
+      state: "waiting",
+    });
+    expect(workSummary(turns([run({ status: "running", stopping: true })])[0]!)).toEqual({
+      label: "Stopping",
+      state: "stopping",
+    });
     expect(
       workSummary(
+        turns([run({ background: true, status: "running" }), node({ nodeKind: "task" })])[0]!,
+      ),
+    ).toEqual({ label: "Background · 1 task", state: "live" });
+
+    // Every other surface still says what the agent is doing, in its live line's words.
+    expect(liveWords(turn([]))).toBe("Working");
+    expect(liveWords(turn([thinking]))).toBe("Thinking");
+    expect(liveWords(turn([thinking, running]))).toBe("Running a command");
+    expect(
+      liveWords(
         turn([
           tool({
             arguments: { command: "pnpm test", description: "Run the unit tests." },
@@ -680,19 +794,11 @@ describe("workSummary", () => {
             tool: { name: "Bash", namespace: "claude" },
           }),
         ]),
-      )?.label,
+      ),
     ).toBe("Run the unit tests");
-    expect(
-      workSummary(turn([command("ls"), message({ id: "stream:run-a", streaming: true })]))?.label,
-    ).toBe("Writing");
-    expect(workSummary(turns([run({ status: "waiting" })])[0]!)).toMatchObject({
-      label: "Waiting for you",
-      state: "waiting",
-    });
-    expect(workSummary(turns([run({ status: "running", stopping: true })])[0]!)).toMatchObject({
-      label: "Stopping",
-      state: "stopping",
-    });
+    expect(liveWords(turn([command("ls"), message({ id: "stream:run-a", streaming: true })]))).toBe(
+      "Writing",
+    );
   });
 
   it("says only how long the work took once settled", () => {
@@ -837,7 +943,7 @@ describe("a task's turn", () => {
     expect(turnOpen(working, null)).toBe(true);
     expect(turnOpen(working, false)).toBe(false);
     expect(turnWords(working)).toEqual([note]);
-    expect(workSummary(working)?.label).toBe("Running a command");
+    expect(workSummary(working)?.label).toBe("Working");
 
     const answered = turns([run({ replyMessageId: "reply" }), note, command("ls"), reply])[0]!;
     expect(turnOpen(answered, null)).toBe(false);
@@ -973,65 +1079,517 @@ describe("Opensteer's own steps", () => {
 });
 
 describe("workRows", () => {
-  it("keeps reasoning between separate tool groups in arrival order", () => {
+  // The ways it could fail: steps of one kind merged into one row; a tab moved
+  // into a step's row; a row renamed while the turn streams; a thought with
+  // nothing in it left as a blank row.
+  it("draws one row for each thing the turn did, where it happened", () => {
     const opening = reasoning();
     const first = command("ls");
-    const between = reasoning();
     const second = command("pwd", { isError: true, state: "failed" });
-    const rows = workRows([opening, first, between, second]);
-
-    expect(rows.map((row) => row.key)).toEqual([
-      `reasoning:${opening.id}`,
-      `row:${first.id}`,
-      `reasoning:${between.id}`,
-      `row:${second.id}`,
-    ]);
-    expect(rows[1]).toMatchObject({
-      entries: [first],
-      head: { errors: 0, icon: "terminal", label: "Ran a command", tone: "done" },
-      kind: "steps",
-    });
-    expect(rows[0]).toMatchObject({ kind: "reasoning", entry: opening });
-    expect(rows[2]).toMatchObject({ kind: "reasoning", entry: between });
-  });
-
-  it("gathers reads, searches and listings as exploring, across engines", () => {
-    const rows = workRows([
-      tool({ arguments: { file_path: "a.ts" }, tool: { name: "Read", namespace: "claude" } }),
-      tool({ arguments: { pattern: "foo" }, tool: { name: "grep", namespace: "opencode" } }),
-      tool({ arguments: { path: "src" }, tool: { name: "ls", namespace: "pi" } }),
-    ]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({
-      head: { detail: "1 file, 2 searches", icon: "search", label: "Explored" },
-    });
-  });
-
-  it("lets a note, a decision, or a different kind of step start a new row", () => {
+    const tab = page("tab", "westelm.com");
     const note = message({ body: "Page control is off; reading the public page." });
     const decided = request();
+    const task = node({ nodeKind: "task", title: "Dev server" });
+    const helper = node({ title: "Audit the layout" });
     const rows = workRows([
+      opening,
+      first,
+      second,
+      tab,
+      note,
+      decided,
+      reasoning({ text: "  " }),
+      task,
+      helper,
+    ]);
+    expect(rows.map((row) => row.key)).toEqual([
+      `reasoning:${opening.id}`,
+      `step:${first.id}`,
+      `step:${second.id}`,
+      `place:${tab.id}`,
+      `note:${note.id}`,
+      `step:${decided.id}`,
+      `subagent:${task.id}`,
+      `subagent:${helper.id}`,
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "reasoning",
+      "step",
+      "step",
+      "place",
+      "note",
+      "step",
+      "task",
+      "subagent",
+    ]);
+    expect(rows[1]).toMatchObject({
+      entry: first,
+      head: { errors: 0, icon: "terminal", label: "Ran a command", tone: "done" },
+    });
+    expect(rows[2]).toMatchObject({ head: { errors: 1, tone: "error" } });
+    expect(rows[5]).toMatchObject({ head: { label: "Run pnpm test", tone: "decided" } });
+    expect(rows[6]).toMatchObject({ head: { label: "Dev server", tone: "running" } });
+    expect(rows[7]).toMatchObject({ head: { label: "Subagent: Audit the layout" } });
+  });
+
+  it("keeps a row's key as its step runs, finishes and has more after it", () => {
+    const running = command("pnpm test", { completedAt: null, state: "running" });
+    const done = { ...running, completedAt: at(9), state: "done" as const };
+    const [streaming] = workRows([running]);
+    const [settled] = workRows([done, command("ls"), message()]);
+    expect(streaming?.key).toBe(settled?.key);
+  });
+});
+
+describe("a turn's trace", () => {
+  const live = (entries: TranscriptEntry[]): Turn =>
+    turns([run({ status: "running" }), ...entries])[0]!;
+  const settled = (entries: TranscriptEntry[]): Turn => turns([run(), ...entries])[0]!;
+  const trace = (turn: Turn) => turnTrace(workRows(turn.work), turn);
+
+  // The ways it could fail: the same work drawn flat or folded depending on
+  // what came before it; a stretch of one wrapped in a group of one; a note or
+  // a subagent's card folded away with the steps around it.
+  it("folds a stretch of two or more rows into a group, and draws a stretch of one as itself", () => {
+    const note = message({ body: "Checking the cart first." });
+    const entries = [
+      reasoning(),
       command("ls"),
       note,
-      command("pwd"),
-      decided,
-      reasoning(),
-      tool({
-        arguments: { fresh: true },
-        tool: { name: "browser_session_open", namespace: "opensteer" },
-      }),
-      reasoning(),
-    ]);
-    expect(rows.map((row) => (row.kind === "steps" ? row.head.label : row.kind))).toEqual([
-      "Ran a command",
+      command("pnpm test"),
+      node({ completedAt: at(4), status: "completed" }),
+      tool({ arguments: { file_path: "a.ts" }, tool: { name: "Read", namespace: "claude" } }),
+      command("pnpm lint"),
+      message(),
+    ];
+    const items = trace(settled(entries));
+    expect(traceShape(items)).toEqual([
+      { group: ["reasoning", "step"], summary: "Ran 1 command" },
       "note",
-      "Ran a command",
-      "Run pnpm test",
-      "reasoning",
-      "Opened a browser",
-      "reasoning",
+      "step",
+      "subagent",
+      { group: ["step", "step"], summary: "Read 1 file and ran 1 command" },
+      "note",
     ]);
-    expect(rows.at(-1)).toMatchObject({ kind: "reasoning" });
+    // Prose before the work changes nothing: the same stretch reads the same.
+    expect(traceShape(trace(settled(entries.slice(3))))).toEqual(traceShape(items.slice(2)));
+    // A group is named by its first row, so it holds as the stretch grows,
+    // and its item carries that row's key, which no other item does.
+    expect(items[0]).toMatchObject({
+      group: { key: `group:reasoning:${entries[0]!.id}` },
+      key: `reasoning:${entries[0]!.id}`,
+    });
+    // Rows drawn without a turn — a subagent's steps, a reply's Activity — read the same.
+    expect(traceShape(turnTrace(workRows(entries), null))).toEqual(traceShape(items));
+  });
+
+  it("keeps the stretch under way a group that says what it is doing", () => {
+    const thought = reasoning({
+      completedAt: null,
+      state: "streaming",
+      text: "**Discounts must apply before tax**\n\nChecking the cart total.",
+    });
+    const tests = tool({
+      arguments: { command: "pnpm test", description: "Run the cart tests." },
+      completedAt: null,
+      state: "running",
+      tool: { name: "Bash", namespace: "claude" },
+    });
+    // One running step is a group already, so its key holds as the stretch
+    // grows, and its item's key is the step's, so settling into that step's
+    // row is the same item.
+    const [alone] = trace(live([tests]));
+    expect(alone).toMatchObject({
+      key: `step:${tests.id}`,
+      kind: "group",
+      group: { live: { head: { label: "Run the cart tests", tone: "running" }, thought: null } },
+    });
+    const [thinking] = trace(live([thought, tests]));
+    expect(thinking).toMatchObject({
+      key: `reasoning:${thought.id}`,
+      group: {
+        live: {
+          head: { label: "Run the cart tests", tone: "running" },
+          thought: "Discounts must apply before tax",
+        },
+      },
+    });
+    // A thought arriving after a step is what it is doing now.
+    const [arriving] = trace(live([command("ls"), { ...thought, id: "later-thought" }]));
+    expect(arriving).toMatchObject({
+      group: {
+        live: {
+          head: { label: "Discounts must apply before tax", tone: "running" },
+          thought: null,
+        },
+      },
+    });
+    // Between steps it is thinking, never a step it already finished, with
+    // its latest thought above.
+    const [between] = trace(
+      live([
+        { ...thought, completedAt: at(1), id: "earlier-thought", state: "done" },
+        command("ls"),
+      ]),
+    );
+    expect(between).toMatchObject({
+      group: {
+        live: {
+          head: { label: "Thinking", tone: "running" },
+          thought: "Discounts must apply before tax",
+        },
+      },
+    });
+    // Only thinking, the live row is the thought, in its own words.
+    const [only] = trace(live([thought]));
+    expect(only).toMatchObject({
+      group: {
+        live: {
+          head: { icon: "asterisk", label: "Discounts must apply before tax" },
+          thought: null,
+        },
+        summary: "Thought",
+      },
+    });
+    // Thoughts that have ended, and nothing since: thinking still, with the last one above it.
+    const [after] = trace(live([{ ...thought, completedAt: at(2), state: "done" }]));
+    expect(after).toMatchObject({
+      group: {
+        live: { head: { label: "Thinking" }, thought: "Discounts must apply before tax" },
+      },
+    });
+    // Settled, a stretch of one is its row again, and no group is live.
+    const finished = settled([command("ls")]);
+    expect(traceShape(trace(finished))).toEqual(["step"]);
+    expect(
+      trace(settled([command("ls"), command("pwd")])).every(
+        (item) => item.kind !== "group" || item.group.live === null,
+      ),
+    ).toBe(true);
+    // Rows drawn without a turn are live when their caller says so.
+    expect(turnTrace(workRows([tests]), null, { active: true })).toMatchObject([
+      { group: { live: { head: { label: "Run the cart tests" } } } },
+    ]);
+  });
+
+  // The ways it could fail: a dev server left running named as what the agent
+  // is doing for the rest of the turn; a turn that is waiting or stopping
+  // still shimmering its last step.
+  it("never reads a background task, or a turn that is not working, as work under way", () => {
+    const server = node({ nodeKind: "task", title: "pnpm dev" });
+    const [beside] = trace(live([server, command("ls")]));
+    expect(beside).toMatchObject({ group: { live: { head: { label: "Thinking" } } } });
+    const thought = reasoning({
+      completedAt: null,
+      id: "arriving",
+      state: "streaming",
+      text: "**Checking tax**",
+    });
+    const [thinking] = trace(live([server, command("ls"), thought]));
+    expect(thinking).toMatchObject({
+      group: { live: { head: { label: "Checking tax", tone: "running" }, thought: null } },
+    });
+
+    for (const turn of [
+      turns([run({ status: "waiting" }), command("ls"), command("pwd")])[0]!,
+      turns([run({ status: "running", stopping: true }), command("ls"), command("pwd")])[0]!,
+      turns([run({ background: true, status: "running" }), command("ls"), server])[0]!,
+    ])
+      expect(trace(turn)).toMatchObject([{ group: { live: null }, kind: "group" }]);
+    // A reply's Activity leaves the reply out: while it is written, these steps are not what the agent is doing.
+    const writing = live([command("ls"), command("pwd"), message({ streaming: true })]);
+    expect(turnTrace(workRows(conversationTurn(writing).steps), writing)).toMatchObject([
+      { group: { live: null }, kind: "group" },
+    ]);
+    // One row of a turn that is not working is its row, as when it has settled.
+    expect(traceShape(trace(turns([run({ status: "waiting" }), command("ls")])[0]!))).toEqual([
+      "step",
+    ]);
+  });
+
+  it("ends a live trace that is doing nothing visible with Thinking", () => {
+    expect(traceShape(trace(live([])))).toEqual([{ thinking: "Thinking" }]);
+    expect(traceShape(trace(live([command("ls"), message()])))).toEqual([
+      "step",
+      "note",
+      { thinking: "Thinking" },
+    ]);
+    // A reply being written, or a stretch under way, is the end already.
+    expect(traceShape(trace(live([message({ id: "stream:run-a", streaming: true })])))).toEqual([
+      "note",
+    ]);
+    expect(trace(live([command("ls")])).at(-1)?.kind).toBe("group");
+    // Its subagents are all that is at work.
+    const waiting = trace(live([message(), node(), node(), node({ status: "completed" })]));
+    expect(waiting.at(-1)).toEqual({
+      key: "thinking",
+      kind: "thinking",
+      label: "Waiting on 2 subagents",
+    });
+    // A background task runs on by itself, so it does not say the agent is busy.
+    expect(
+      trace(live([message(), node({ nodeKind: "task", title: "pnpm dev" }), node()])).at(-1),
+    ).toMatchObject({ label: "Waiting on 1 subagent" });
+    // A step finished after the subagent started does not hide that it waits on it.
+    expect(trace(live([message(), node(), command("ls")])).at(-1)).toMatchObject({
+      group: { live: { head: { label: "Waiting on 1 subagent" } } },
+    });
+    // Subagents drawn beside the rows are counted with those among them.
+    expect(
+      turnTrace(workRows([message()]), null, { active: true, waitingOn: 2 }).at(-1),
+    ).toMatchObject({ label: "Waiting on 2 subagents" });
+    // The status line says why a turn is not working; nothing here repeats it.
+    for (const turn of [
+      turns([run({ status: "waiting" }), message()])[0]!,
+      turns([run({ status: "running", stopping: true }), message()])[0]!,
+      turns([run({ status: "queued" })])[0]!,
+      turns([run({ status: "starting" })])[0]!,
+      turns([
+        run({ background: true, status: "running" }),
+        message(),
+        node({ nodeKind: "task" }),
+      ])[0]!,
+    ])
+      expect(trace(turn).some((item) => item.kind === "thinking")).toBe(false);
+    expect(trace(settled([message()])).some((item) => item.kind === "thinking")).toBe(false);
+    expect(turnTrace(workRows([message()]), null, { active: true }).at(-1)?.kind).toBe("thinking");
+    expect(turnTrace(workRows([message()]), null).at(-1)?.kind).toBe("row");
+  });
+
+  it("counts a stretch's failures", () => {
+    const failed = command("ls", { isError: true, state: "failed" });
+    expect(onlyGroup([failed, command("pwd")]).errors).toBe(1);
+    expect(onlyGroup([failed, { ...failed, id: "tool:again" }]).errors).toBe(2);
+  });
+});
+
+describe("a stretch's sentence", () => {
+  const read = (path: string) =>
+    tool({ arguments: { file_path: path }, tool: { name: "Read", namespace: "claude" } });
+  const grep = (pattern: string) =>
+    tool({ arguments: { pattern }, tool: { name: "Grep", namespace: "claude" } });
+  const opensteer = (name: string) => tool({ tool: { name, namespace: "opensteer" } });
+  const browse = (text: string) => command(`"$OPENSTEER_BROWSER_HARNESS" --tab "$TAB_ID" ${text}`);
+
+  it("says what the code work did, leading with what changed things", () => {
+    expect(onlyGroup([read("a.ts"), read("b.ts"), grep("cart"), grep("tax")])).toMatchObject({
+      icon: "file",
+      summary: "Read 2 files and searched code 2 times",
+    });
+    // A file read twice is one file.
+    expect(onlyGroup([read("a.ts"), read("a.ts"), grep("cart")]).summary).toBe(
+      "Read 1 file and searched code once",
+    );
+    expect(
+      onlyGroup([
+        read("a.ts"),
+        grep("cart"),
+        tool({ arguments: { file_path: "b.ts" }, tool: { name: "Edit", namespace: "claude" } }),
+        command("pnpm test"),
+        command("pnpm lint"),
+      ]),
+    ).toMatchObject({
+      icon: "pencil",
+      summary: "Edited 1 file, ran 2 commands and took 2 other actions",
+    });
+  });
+
+  it("says what the web work did", () => {
+    expect(
+      onlyGroup([
+        tool({
+          arguments: { query: "cart tax" },
+          tool: { name: "WebSearch", namespace: "claude" },
+        }),
+        tool({ arguments: { query: "vat" }, tool: { name: "WebSearch", namespace: "claude" } }),
+        tool({
+          arguments: { url: "https://example.com" },
+          tool: { name: "WebFetch", namespace: "claude" },
+        }),
+      ]),
+    ).toMatchObject({ icon: "globe", summary: "Searched the web 2 times and read 1 web page" });
+  });
+
+  it("names the sites a browser stretch used", () => {
+    const westElm = page("west", "www.westelm.com");
+    const ikea = page("ikea", "ikea.com");
+    const group = onlyGroup([westElm, browse("one"), ikea, browse("two"), westElm]);
+    expect(group).toMatchObject({ icon: "browser", summary: "Used westelm.com and ikea.com" });
+    expect(group.places).toEqual([westElm, ikea]);
+    expect(
+      onlyGroup([page("a", "a.com"), page("b", "b.com"), page("c", "c.com"), browse("one")])
+        .summary,
+    ).toBe("Used a.com, b.com and 1 more");
+    expect(onlyGroup([browse("one"), browse("two")]).summary).toBe("Used the browser");
+    expect(onlyGroup([westElm, browse("one"), command("pnpm test")]).summary).toBe(
+      "Used westelm.com and ran 1 command",
+    );
+  });
+
+  it("names the apps and the computer Computer use worked in", () => {
+    const notes = {
+      app: "Notes",
+      bundleId: "com.apple.Notes",
+      computer: "Alex's MacBook Pro",
+      runnerId: mockComputerUseSlack.runnerId,
+    };
+    expect(
+      onlyGroup([
+        computerStep("observe"),
+        computerStep("act"),
+        computerStep("observe", { place: notes, output: { text: result(null, { app: "Notes" }) } }),
+      ]),
+    ).toMatchObject({ icon: "laptop", summary: "Used Slack and Notes on Alex's MacBook Pro" });
+    const mini = {
+      ...mockComputerUseSlack,
+      computer: "Mac mini",
+      runnerId: DeviceIdSchema.parse(createId("runner")),
+    };
+    expect(onlyGroup([computerStep("observe"), computerStep("act", { place: mini })]).summary).toBe(
+      "Used Slack on Alex's MacBook Pro and Slack on Mac mini",
+    );
+  });
+
+  it("names the apps an integration stretch used", () => {
+    const call = (integration: string) =>
+      tool({
+        tool: { name: "plugin_call", namespace: "opensteer" },
+        arguments: { calls: { path: "tools.app.read", input: {} } },
+        integration: {
+          account: "Work",
+          computerApp: null,
+          effect: "read",
+          integration,
+          operation: { name: "app.read", title: "Get message" },
+        },
+      });
+    expect(onlyGroup([call("Gmail"), call("Gmail"), call("Calendar")])).toMatchObject({
+      icon: "puzzle",
+      summary: "Used Gmail and Calendar",
+    });
+    const unresolved = tool({
+      tool: { name: "plugin_call", namespace: "opensteer" },
+      arguments: { calls: { path: "tools.mail.read", input: {} } },
+    });
+    expect(onlyGroup([unresolved, unresolved]).summary).toBe("Called 2 plugin tools");
+    expect(
+      onlyGroup([
+        tool({
+          tool: { name: "plugin_search", namespace: "opensteer" },
+          arguments: { query: "x" },
+        }),
+        call("Gmail"),
+      ]).summary,
+    ).toBe("Looked up tools once and used Gmail");
+  });
+
+  it("says a stretch that only thought, and how long when that says something", () => {
+    expect(
+      onlyGroup([
+        reasoning({ completedAt: at(3), createdAt: at(0) }),
+        reasoning({ completedAt: at(6), createdAt: at(3) }),
+      ]),
+    ).toMatchObject({ icon: "asterisk", summary: "Thought for 6s" });
+    expect(
+      onlyGroup([
+        reasoning({ completedAt: at(1), createdAt: at(0) }),
+        reasoning({ completedAt: at(2), createdAt: at(1) }),
+      ]).summary,
+    ).toBe("Thought");
+    // Thoughts beside steps are not counted.
+    expect(onlyGroup([reasoning(), command("ls")]).summary).toBe("Ran 1 command");
+  });
+
+  it("counts everything else as other actions, and says one by itself", () => {
+    expect(
+      onlyGroup([
+        command("pnpm test"),
+        command("pnpm lint"),
+        read("a.ts"),
+        opensteer("tab_open"),
+        opensteer("send_to_person"),
+        request(),
+      ]).summary,
+    ).toBe("Ran 2 commands, read 1 file and took 3 other actions");
+    expect(onlyGroup([command("ls"), opensteer("send_to_person")]).summary).toBe(
+      "Ran 1 command and sent a message",
+    );
+    expect(onlyGroup([opensteer("tab_open"), opensteer("tab_list")]).summary).toBe(
+      "Took 2 actions",
+    );
+    expect(onlyGroup([request(), request()]).summary).toBe("Answered 2 requests");
+    // Waiting on, reading or stopping a subagent is not running another one.
+    const codex = (name: string) => tool({ tool: { name, namespace: "codex.collaboration" } });
+    const managing = onlyGroup([codex("wait"), codex("close_agent"), command("ls")]);
+    expect(managing.summary).toBe("Took 2 actions and ran 1 command");
+    expect(managing.rows.map((row) => (row.kind === "step" ? row.head.label : null))).toEqual([
+      "Waited on subagents",
+      "Stopped a subagent",
+      "Ran a command",
+    ]);
+    expect(
+      onlyGroup([tool({ tool: { name: "Task", namespace: "claude" } }), command("ls")]).summary,
+    ).toBe("Ran 1 subagent and ran 1 command");
+    expect(
+      onlyGroup([node({ nodeKind: "task", title: "Dev server" }), node({ nodeKind: "task" })])
+        .summary,
+    ).toBe("Ran 2 background tasks");
+    // A task's title, or a Request's, is a name and not a thing done: one is counted too.
+    expect(
+      onlyGroup([command("ls"), node({ nodeKind: "task", title: "GitHub sync" })]).summary,
+    ).toBe("Ran 1 command and ran 1 background task");
+    expect(onlyGroup([command("ls"), request()]).summary).toBe(
+      "Ran 1 command and answered 1 request",
+    );
+  });
+});
+
+describe("a thought's row", () => {
+  // The ways it could fail: a thought read as "Thought for 6s" instead of what
+  // was thought; a heading's Markdown left in the line; a blank row.
+  it("says the thought, and is titled by how long it took once opened", () => {
+    const [codex] = workRows([
+      reasoning({
+        completedAt: at(6),
+        text: "**Tracing the tax rule**\n\nDiscounts must apply before tax.",
+      }),
+    ]);
+    expect(codex).toMatchObject({
+      head: { detail: "", duration: "6s", icon: "asterisk", label: "Tracing the tax rule" },
+    });
+    const [plain] = workRows([
+      reasoning({ text: "Discounts must apply before tax. Then the shipping." }),
+    ]);
+    expect(plain).toMatchObject({
+      head: { duration: null, label: "Discounts must apply before tax.", tone: "done" },
+    });
+    // A thought with nothing to read yet draws no row; one cut off by the Run reads as done.
+    const streaming = reasoning({ completedAt: null, state: "streaming", text: "" });
+    expect(workRows([streaming])).toEqual([]);
+    const arriving = { ...streaming, text: "Discounts must apply before tax." };
+    expect(workRows([arriving])).toMatchObject([{ head: { tone: "running" } }]);
+    expect(workRows([arriving], { active: false })).toMatchObject([{ head: { tone: "done" } }]);
+    expect(workRows([reasoning({ previewTruncated: true, text: "" })])).toMatchObject([
+      { head: { label: "Thought", tone: "done" } },
+    ]);
+
+    expect(thoughtTitle(streaming)).toBe("Thinking");
+    expect(thoughtTitle(streaming, { active: false })).toBe("Thought");
+    expect(thoughtTitle(reasoning({ completedAt: at(6), createdAt: at(0) }))).toBe(
+      "Thought for 6s",
+    );
+    expect(thoughtTitle(reasoning({ completedAt: at(3), createdAt: at(0) }))).toBe("Thought");
+  });
+});
+
+describe("a step's duration", () => {
+  it("shows from five seconds, and never while the step runs", () => {
+    const head = (overrides: Partial<ToolEntry>) =>
+      activityStepHead(command("pnpm test", overrides));
+    expect(head({ completedAt: at(5), createdAt: at(1) }).duration).toBeNull();
+    expect(head({ completedAt: at(6), createdAt: at(1) }).duration).toBe("5s");
+    expect(head({ completedAt: at(30), createdAt: at(1) }).duration).toBe("29s");
+    expect(head({ completedAt: null, createdAt: at(1), state: "running" }).duration).toBeNull();
   });
 });
 
@@ -1552,18 +2110,10 @@ function slackTurn(state: "running" | "settled", entries?: TranscriptEntry[]): T
   return only;
 }
 
-function rowShape(rows: readonly ReturnType<typeof workRows>[number][]): unknown[] {
-  return rows.map((row) =>
-    row.kind === "steps"
-      ? {
-          detail: row.head.detail,
-          errors: row.head.errors,
-          group: row.group,
-          label: row.head.label,
-          steps: row.entries.length,
-          tone: row.head.tone,
-        }
-      : row.kind,
+/** Each step's row, as label and detail. */
+function stepHeads(rows: readonly ReturnType<typeof workRows>[number][]): unknown[] {
+  return rows.flatMap((row) =>
+    row.kind === "step" ? [{ detail: row.head.detail, label: row.head.label }] : [],
   );
 }
 
@@ -1605,29 +2155,17 @@ function computerStep(
 }
 
 describe("a Computer use turn", () => {
-  it("reads the real Slack session as the agent's note, one lookup row, one Slack row and its reply", () => {
+  it("reads the real Slack session as the agent's note, one stretch of work and its reply", () => {
     const turn = slackTurn("settled");
-    expect(rowShape(workRows(turn.work))).toEqual([
-      "note",
-      {
-        detail: 'for "Computer use" and "Slack"',
-        errors: 1,
-        group: "integrations",
-        label: "Listed apps on a Mac",
-        steps: 3,
-        tone: "done",
+    const items = turnTrace(workRows(turn.work), turn);
+    expect(items.map((item) => item.kind)).toEqual(["row", "group", "row"]);
+    expect(items[1]).toMatchObject({
+      group: {
+        errors: 2,
+        icon: "laptop",
+        summary: "Looked up tools 3 times and used Slack on Alex's MacBook Pro",
       },
-      {
-        // Looking up how to act is in the row, but it was not done in Slack.
-        detail: "10 steps on Alex's MacBook Pro",
-        errors: 1,
-        group: "computer",
-        label: "Used Slack",
-        steps: 10,
-        tone: "done",
-      },
-      "note",
-    ]);
+    });
     expect(turn.reply).toBe(turn.work.at(-1));
   });
 
@@ -1643,7 +2181,14 @@ describe("a Computer use turn", () => {
       const turn = slackTurn(state);
       const shown = [
         ...workRows(turn.work).flatMap((row) =>
-          row.kind === "steps" ? [row.head.label, row.head.detail] : [],
+          row.kind === "step" ? [row.head.label, row.head.detail] : [],
+        ),
+        ...turnTrace(workRows(turn.work), turn).flatMap((item) =>
+          item.kind !== "group"
+            ? []
+            : item.group.live
+              ? [item.group.summary, item.group.live.head.label, item.group.live.head.detail]
+              : [item.group.summary],
         ),
         ...gatewayTools(turn).flatMap((entry) => {
           const head = activityStepHead(entry);
@@ -1669,32 +2214,23 @@ describe("a Computer use turn", () => {
     }
   });
 
-  it("keeps the live step in the Slack row's head while it runs", () => {
+  it("says the live step, and where, while it runs", () => {
     const acting = slackTurn("running");
-    const rows = workRows(acting.work);
-    // The live step says what it is doing, once: the head names the app, the
-    // detail and the turn's status name the action, and nothing names the
-    // step before it.
-    expect(rowShape(rows).at(-1)).toEqual({
-      detail: "Clicking in Slack",
-      errors: 1,
-      group: "computer",
-      label: "Using Slack",
-      steps: 9,
-      tone: "running",
+    const items = turnTrace(workRows(acting.work), acting);
+    // The live step says what it is doing, once: the live row says the action
+    // and the Mac; the status line only that the turn is working.
+    expect(items.at(-1)).toMatchObject({
+      kind: "group",
+      group: {
+        live: { head: { detail: "on Alex's MacBook Pro", label: "Clicking in Slack" } },
+      },
     });
-    const [, , slack] = rows;
-    if (slack?.kind !== "steps") throw new Error("expected the Slack row");
-    expect(
-      activityStepHead(slack.entries.filter((entry) => entry.kind !== "place").at(-1)!).label,
-    ).toBe("Clicking in Slack");
-    // The turn's own status says where, because nothing beside it does.
-    expect(workSummary(acting)).toMatchObject({
-      label: "Clicking in Slack on Alex's MacBook Pro",
-      state: "live",
-    });
-    // The row keeps its key as the turn streams, so a reader's open row stays open.
-    expect(rows.at(-1)?.key).toBe(workRows(slackTurn("settled").work).at(-2)?.key);
+    expect(workSummary(acting)).toMatchObject({ label: "Working", state: "live" });
+    // The task list still says it in a line of its own.
+    expect(liveWords(acting)).toBe("Clicking in Slack on Alex's MacBook Pro");
+    // The stretch keeps its key as the turn streams and settles, so a reader's open group stays open.
+    const settledTurn = slackTurn("settled");
+    expect(items.at(-1)?.key).toBe(turnTrace(workRows(settledTurn.work), settledTurn).at(-2)?.key);
 
     const settled = mockComputerUseTurn({ agent, runId: "run-cu", state: "settled" });
     const lastLook = settled.at(-2);
@@ -1703,15 +2239,13 @@ describe("a Computer use turn", () => {
       ...settled.slice(0, -2),
       { ...lastLook, completedAt: null, output: undefined, state: "running" },
     ]);
-    expect(rowShape(workRows(looking.work)).at(-1)).toMatchObject({
-      detail: "Looking at Slack",
-      label: "Using Slack",
-      tone: "running",
+    expect(turnTrace(workRows(looking.work), looking).at(-1)).toMatchObject({
+      group: { live: { head: { label: "Looking at Slack", tone: "running" } } },
     });
-    expect(workSummary(looking)?.label).toBe("Looking at Slack on Alex's MacBook Pro");
+    expect(liveWords(looking)).toBe("Looking at Slack on Alex's MacBook Pro");
   });
 
-  it("paints a row by its latest step", () => {
+  it("paints each step by itself, and counts only the ones that failed", () => {
     const stopped = computerStep("act", {
       isError: true,
       output: {
@@ -1719,17 +2253,15 @@ describe("a Computer use turn", () => {
       },
       state: "failed",
     });
-    const [recovered] = workRows([stopped, computerStep("observe")]);
-    expect(recovered).toMatchObject({ head: { errors: 0, label: "Used Slack", tone: "done" } });
-    const [endedOnStop] = workRows([computerStep("observe"), stopped]);
-    expect(endedOnStop).toMatchObject({ head: { errors: 0, tone: "stopped" } });
+    expect(activityStepHead(stopped)).toMatchObject({ errors: 0, tone: "stopped" });
+    expect(onlyGroup([computerStep("observe"), stopped]).errors).toBe(0);
     const broken = computerStep("act", {
       isError: true,
       output: { text: "Slack quit." },
       state: "failed",
     });
-    const [endedOnError] = workRows([computerStep("observe"), broken]);
-    expect(endedOnError).toMatchObject({ head: { errors: 1, tone: "error" } });
+    expect(activityStepHead(broken)).toMatchObject({ errors: 1, tone: "error" });
+    expect(onlyGroup([computerStep("observe"), broken]).errors).toBe(1);
     const [partly] = workRows([
       computerStep("act", {
         isError: true,
@@ -1743,6 +2275,7 @@ describe("a Computer use turn", () => {
     ]);
     expect(partly).toMatchObject({
       head: {
+        detail: "Slack on Alex's MacBook Pro",
         errors: 0,
         label: 'Clicked "Save", then stopped. Another window of this app came to the front.',
         tone: "stopped",
@@ -1750,7 +2283,7 @@ describe("a Computer use turn", () => {
     });
   });
 
-  it("keeps two apps, and one app on two Macs, apart", () => {
+  it("says where each step happened, and keeps two apps, and one app on two Macs, apart", () => {
     const notes = {
       app: "Notes",
       bundleId: "com.apple.Notes",
@@ -1762,10 +2295,10 @@ describe("a Computer use turn", () => {
       computerStep("observe", { place: notes, output: { text: result(null, { app: "Notes" }) } }),
       computerStep("act"),
     ]);
-    expect(interleaved.map((row) => (row.kind === "steps" ? row.head.label : row.kind))).toEqual([
-      "Looked at Slack",
-      "Looked at Notes",
-      'Clicked "Save"',
+    expect(stepHeads(interleaved)).toEqual([
+      { detail: "on Alex's MacBook Pro", label: "Looked at Slack" },
+      { detail: "on Alex's MacBook Pro", label: "Looked at Notes" },
+      { detail: "Slack on Alex's MacBook Pro", label: 'Clicked "Save"' },
     ]);
 
     const mini = {
@@ -1773,34 +2306,27 @@ describe("a Computer use turn", () => {
       computer: "Mac mini",
       runnerId: DeviceIdSchema.parse(createId("runner")),
     };
-    const twoMacs = workRows([
+    const twoMacs = [
       computerStep("observe"),
       computerStep("act"),
       computerStep("observe", { place: mini }),
       computerStep("act", { place: mini }),
-    ]);
-    expect(twoMacs.map((row) => (row.kind === "steps" ? row.head.detail : row.kind))).toEqual([
-      "2 steps on Alex's MacBook Pro",
-      "2 steps on Mac mini",
-    ]);
-    const sameName = workRows([
-      computerStep("observe"),
-      computerStep("act"),
-      computerStep("observe", { place: { ...mini, computer: mockComputerUseSlack.computer } }),
-      computerStep("act", { place: { ...mini, computer: mockComputerUseSlack.computer } }),
-    ]);
-    expect(sameName).toHaveLength(2);
+    ];
+    expect(stepHeads(workRows(twoMacs)).map((head) => (head as { detail: string }).detail)).toEqual(
+      ["on Alex's MacBook Pro", "Slack on Alex's MacBook Pro", "on Mac mini", "Slack on Mac mini"],
+    );
+    expect(onlyGroup(twoMacs).summary).toBe(
+      "Used Slack on Alex's MacBook Pro and Slack on Mac mini",
+    );
   });
 
   it("lets a thought with words in it stand between Computer use steps", () => {
     const first = computerStep("observe");
     const thought = reasoning({ text: "**The Opensteer workspace is index 19**" });
     const rows = workRows([first, thought, computerStep("act"), computerStep("observe")]);
-    expect(rows.map((row) => row.key)).toEqual([
-      `row:${first.id}`,
-      `reasoning:${thought.id}`,
-      expect.stringMatching(/^row:/u),
-    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["step", "reasoning", "step", "step"]);
+    expect(rows[0]?.key).toBe(`step:${first.id}`);
+    expect(rows[1]).toMatchObject({ head: { label: "The Opensteer workspace is index 19" } });
   });
 });
 
@@ -1834,19 +2360,13 @@ describe("Computer use on a phone", () => {
     return turn;
   }
 
-  it("groups calls by phone, counts their steps and names the phone once", () => {
+  it("names the phone beside each step, and once for a stretch", () => {
     const calls = Array.from({ length: 6 }, () => phoneStep("act"));
-    const entries = calls;
-    expect(rowShape(workRows(entries))).toEqual([
-      {
-        detail: "6 steps",
-        errors: 0,
-        group: "computer",
-        label: "Used Pixel 7",
-        steps: 6,
-        tone: "done",
-      },
-    ]);
+    const rows = workRows(calls);
+    expect(stepHeads(rows)).toEqual(
+      Array.from({ length: 6 }, () => ({ detail: "Pixel 7", label: 'Tapped "Save".' })),
+    );
+    expect(onlyGroup(calls)).toMatchObject({ icon: "laptop", summary: "Used Pixel 7" });
     expect(toolPresentation(calls[0]!).kind).toBe("computer");
     expect(activityFeedPresentation(calls[0]!).detail).toBe("Pixel 7");
     const live = phoneStep("act", {
@@ -1855,13 +2375,12 @@ describe("Computer use on a phone", () => {
       output: undefined,
       state: "running",
     });
-    expect(rowShape(workRows([...entries, live]))).toMatchObject([
-      { detail: "Tapping", group: "computer", label: "Using Pixel 7", tone: "running" },
-    ]);
-    expect(workSummary(phoneTurn([live]))?.label).toBe("Tapping on Pixel 7");
+    expect(stepHeads(workRows([live]))).toEqual([{ detail: "Pixel 7", label: "Tapping" }]);
+    expect(workSummary(phoneTurn([live]))?.label).toBe("Working");
+    expect(liveWords(phoneTurn([live]))).toBe("Tapping on Pixel 7");
     expect(turnComputer(phoneTurn([live]))).toEqual({ action: "Tapping", kind: "phone", ...pixel });
     expect(turnComputer(phoneTurn(calls))).toEqual({ action: "Using", kind: "phone", ...pixel });
-    expect(workSummary(phoneTurn(calls))?.label).toBe("Using Pixel 7");
+    expect(liveWords(phoneTurn(calls))).toBe("Using Pixel 7");
   });
 
   it.each([
@@ -1883,7 +2402,7 @@ describe("Computer use on a phone", () => {
       state: "running",
     });
     expect(toolPresentation(entry)).toMatchObject({ activeLabel: label, kind: "computer" });
-    expect(workSummary(phoneTurn([entry]))?.label).toBe(`${label} on Pixel 7`);
+    expect(liveWords(phoneTurn([entry]))).toBe(`${label} on Pixel 7`);
   });
 
   it("reads observations and act headlines, failures and stops as Computer use", () => {
@@ -1893,7 +2412,7 @@ describe("Computer use on a phone", () => {
       label: "Looked at Pixel 7",
       detail: "",
     });
-    expect(workSummary(phoneTurn([{ ...look, output: undefined, state: "running" }]))?.label).toBe(
+    expect(liveWords(phoneTurn([{ ...look, output: undefined, state: "running" }]))).toBe(
       "Looking at Pixel 7",
     );
     const act = phoneStep("act");
@@ -1934,11 +2453,10 @@ describe("Computer use on a phone", () => {
       computerStep("observe"),
       computerStep("act"),
     ];
-    expect(rowShape(workRows(entries))).toMatchObject([
-      { label: "Used Pixel 7", detail: "2 steps", steps: 2 },
-      { label: "Used Pixel 7", detail: "2 steps", steps: 2 },
-      { label: "Used Slack", detail: "2 steps on Alex's MacBook Pro", steps: 2 },
-    ]);
+    expect(stepHeads(workRows(entries)).map((head) => (head as { detail: string }).detail)).toEqual(
+      ["", "Pixel 7", "", "Pixel 7", "on Alex's MacBook Pro", "Slack on Alex's MacBook Pro"],
+    );
+    expect(onlyGroup(entries).summary).toBe("Used Pixel 7 and Slack on Alex's MacBook Pro");
   });
 });
 
@@ -2029,33 +2547,22 @@ describe("integration gateway steps", () => {
     });
     expect(activityStepHead(failed)).toMatchObject({ errors: 1, tone: "error" });
     expect(toolPresentation(failed)).toMatchObject({ hint: "", label: "Called tools.mail.read" });
-    expect(workRows([failed, failed]).map((row) => row.kind)).toEqual(["steps", "steps"]);
+    expect(workRows([failed, failed]).map((row) => row.kind)).toEqual(["step", "step"]);
   });
 
-  it("gathers adjacent lookups into one row", () => {
-    const rows = workRows([
+  it("draws each lookup as its own row, and a run of them as one line", () => {
+    const lookups = [
       gateway("plugin_search", { arguments: { query: "gmail" } }),
       gateway("plugin_search", { arguments: { query: "calendar" } }),
+    ];
+    expect(workRows(lookups)).toMatchObject([
+      { head: { detail: 'for "gmail"', icon: "puzzle", label: "Found plugin tools" } },
+      { head: { detail: 'for "calendar"', icon: "puzzle", label: "Found plugin tools" } },
     ]);
-    expect(rows).toMatchObject([
-      {
-        group: "integrations",
-        head: {
-          detail: 'for "gmail" and "calendar"',
-          detailKind: "prose",
-          icon: "puzzle",
-          label: "Looked up tools",
-        },
-      },
-    ]);
-    expect(
-      workRows([
-        gateway("plugin_search", { arguments: { query: "gmail" } }),
-        gateway("plugin_search", { arguments: { query: "gmail" } }),
-        gateway("plugin_search", { arguments: { query: "calendar" } }),
-        gateway("plugin_search", { arguments: { query: "drive" } }),
-      ])[0],
-    ).toMatchObject({ head: { detail: 'for "gmail", "calendar" and "drive"' } });
+    expect(onlyGroup(lookups)).toMatchObject({
+      icon: "puzzle",
+      summary: "Looked up tools 2 times",
+    });
     expect(
       toolPresentation(gateway("plugin_search", { arguments: { query: "gmail" } })),
     ).toMatchObject({
@@ -2498,40 +3005,57 @@ describe("threadWatch", () => {
 });
 
 describe("traceWindow", () => {
+  const notes = (count: number) =>
+    turnTrace(
+      workRows(Array.from({ length: count }, (_, i) => message({ id: `note-${i}` }))),
+      null,
+    );
+
   it.each(["note-35", "note-5", "unknown"])("keeps %s mounted", (keep) => {
-    const rows = workRows(Array.from({ length: 40 }, (_, i) => message({ id: `note-${i}` })));
+    const items = notes(40);
     const hidden = keep === "note-5" ? 5 : 10;
-    expect(traceWindow(rows, { showAll: false, keep })).toEqual({
-      rows: rows.slice(hidden),
+    expect(traceWindow(items, { showAll: false, keep })).toEqual({
+      items: items.slice(hidden),
       hidden,
     });
   });
 
-  it("keeps a target inside a digest, including entries after its first", () => {
+  // A group is one item, and a step inside it, not only its first, keeps it drawn.
+  it("counts a group as one item and keeps one that holds the target", () => {
     const first = tool();
     const target = tool();
-    const rows = workRows([
-      message({ id: "before" }),
-      first,
-      target,
-      ...Array.from({ length: 40 }, (_, i) => message({ id: `note-${i}` })),
-    ]);
-    expect(rows[1]?.kind).toBe("steps");
-    expect(traceWindow(rows, { showAll: false, keep: target.id })).toEqual({
-      rows: rows.slice(1),
+    const items = turnTrace(
+      workRows([
+        message({ id: "before" }),
+        first,
+        target,
+        ...Array.from({ length: 40 }, (_, i) => message({ id: `note-${i}` })),
+      ]),
+      null,
+    );
+    expect(items).toHaveLength(42);
+    const group = items[1];
+    if (group?.kind !== "group") throw new Error("expected a group");
+    expect(traceHolds(group, target.id)).toBe(true);
+    expect(traceHolds(group.group, first.id)).toBe(true);
+    expect(traceHolds(group, "before")).toBe(false);
+    expect(traceHolds(items[0]!, "before")).toBe(true);
+    expect(traceWindow(items, { showAll: false, keep: target.id })).toEqual({
+      items: items.slice(1),
       hidden: 1,
     });
+    expect(traceWindow(items, { showAll: false, keep: null }).hidden).toBe(12);
   });
 
-  it.each([0, traceWindowRows - 1, traceWindowRows, traceWindowRows + 1, 1001])(
-    "bounds %i rows while keeping the last word",
+  it.each([0, traceWindowItems - 1, traceWindowItems, traceWindowItems + 1, 1001])(
+    "bounds %i items while keeping the last word",
     (count) => {
-      const rows = workRows(Array.from({ length: count }, (_, i) => message({ id: `note-${i}` })));
-      const window = traceWindow(rows, { showAll: false, keep: null });
-      expect(window.hidden).toBe(Math.max(0, count - traceWindowRows));
-      expect(window.rows).toEqual(rows.slice(-traceWindowRows));
-      expect(window.rows.at(-1)).toBe(rows.at(-1));
-      expect(traceWindow(rows, { showAll: true, keep: null })).toEqual({ rows, hidden: 0 });
+      const items = notes(count);
+      const window = traceWindow(items, { showAll: false, keep: null });
+      expect(window.hidden).toBe(Math.max(0, count - traceWindowItems));
+      expect(window.items).toEqual(items.slice(-traceWindowItems));
+      expect(window.items.at(-1)).toBe(items.at(-1));
+      expect(traceWindow(items, { showAll: true, keep: null })).toEqual({ items, hidden: 0 });
     },
   );
 });
@@ -2614,7 +3138,10 @@ describe("page stops", () => {
     site: tab.includes(".") ? `https://${tab}` : `https://${tab.toLowerCase()}.example`,
     tabId: BrowserSurfaceIdSchema.parse(tab),
   });
-  it("groups commands across every A to B to A to B stop", () => {
+  // The ways it could fail: a tab moved out of the place it was entered; a
+  // stretch named by the browser when it named its sites; mail read through a
+  // plugin counted as browser work.
+  it("draws each tab where it was entered, and names a stretch by its sites", () => {
     const a = stop("first"),
       b = stop("second", "B"),
       again = stop("third"),
@@ -2624,97 +3151,84 @@ describe("page stops", () => {
       third = browser("three"),
       fourth = browser("four");
     const entries = [a, first, b, second, again, third, last, fourth];
-    expect(workRows(entries)).toMatchObject([
-      {
-        kind: "steps",
-        key: `row:${first.id}`,
-        entries,
-        places: [a, b],
-        currentPlace: last,
-        head: { label: "Used a.example and b.example", detail: "4 steps" },
-      },
+    const rows = workRows(entries);
+    expect(rows.map((row) => row.entry)).toEqual(entries);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "place",
+      "step",
+      "place",
+      "step",
+      "place",
+      "step",
+      "place",
+      "step",
     ]);
+    const group = onlyGroup(entries);
+    expect(group).toMatchObject({
+      icon: "browser",
+      key: `group:place:${a.id}`,
+      summary: "Used a.example and b.example",
+    });
+    // One mark for each tab, as it was when last entered.
+    expect(group.places).toEqual([again, last]);
     const turn = turns([run(), a])[0]!;
     expect(turnOpen(turn, null)).toBe(false);
     expect(turnWords(turn)).toEqual([]);
   });
-  it("gives tabs entered during a command to its row, across reasoning, until the agent speaks", () => {
-    const literal = (text: string) =>
-      browser(text, {
-        arguments: {
-          command: `"$OPENSTEER_BROWSER_HARNESS" --tab A ${text}`,
-        },
-      });
-    const first = literal("one"),
+
+  it("keeps tabs in arrival order across reasoning, and apart from what the agent says", () => {
+    const first = browser("one"),
       a = stop("tail"),
-      b = stop("tail-b", "B"),
-      again = stop("tail-again"),
-      second = literal("two"),
       thought = reasoning(),
-      third = literal("three"),
+      third = browser("three"),
       late = stop("late", "B"),
       said = message();
-    expect(workRows([first, a])).toMatchObject([{ key: `row:${first.id}`, entries: [first, a] }]);
-    expect(workRows([first, a, b, again, said])).toMatchObject([
+    expect(workRows([first, a, thought, third, late, said]).map((row) => row.kind)).toEqual([
+      "step",
+      "place",
+      "reasoning",
+      "step",
+      "place",
+      "note",
+    ]);
+    expect(traceShape(turnTrace(workRows([first, a, thought, third, late, said]), null))).toEqual([
       {
-        key: `row:${first.id}`,
-        entries: [first, a, b, again],
-        places: [a, b],
-        currentPlace: again,
+        group: ["step", "place", "reasoning", "step", "place"],
+        summary: "Used a.example and b.example",
       },
-      { kind: "note", entry: said },
+      "note",
     ]);
-    expect(workRows([first, a, second])).toMatchObject([
-      { key: `row:${first.id}`, entries: [first, a, second] },
+    expect(traceShape(turnTrace(workRows([first, said, a]), null))).toEqual([
+      "step",
+      "note",
+      "place",
     ]);
-    expect(workRows([first, a, thought, third, late, said])).toMatchObject([
-      { key: `row:${first.id}`, entries: [first, a] },
-      { kind: "reasoning", entry: thought },
-      { key: `row:${third.id}`, entries: [third, late] },
-      { kind: "note", entry: said },
-    ]);
-    expect(workRows([first, thought, a])).toMatchObject([
-      { key: `row:${first.id}`, entries: [first, a] },
-      { kind: "reasoning" },
-    ]);
-    const named = browser("named"),
-      next = browser("next");
-    expect(workRows([named, a, b, said])).toMatchObject([
-      { key: `row:${named.id}`, entries: [named, a, b], places: [a, b] },
-      { kind: "note" },
-    ]);
-    expect(workRows([named, a, next])).toMatchObject([{ entries: [named, a, next] }]);
-    const echo = command("echo done");
-    expect(workRows([named, echo, a, said])).toMatchObject([
-      { entries: [named, a] },
-      { entries: [echo] },
-      { kind: "note" },
-    ]);
-    expect(workRows([first, echo, a, said])).toMatchObject([
-      { key: `row:${first.id}`, entries: [first, a] },
-      { entries: [echo] },
-      { kind: "note" },
-    ]);
-    expect(workRows([first, said, a]).map((row) => row.kind)).toEqual(["steps", "note", "place"]);
     expect(workRows([a])).toMatchObject([{ kind: "place", entry: a }]);
-    expect(workRows([a, second])).toMatchObject([
-      { key: `row:${second.id}`, entries: [a, second] },
-    ]);
-    expect(workRows([a, message()]).map((row) => row.kind)).toEqual(["place", "note"]);
+    // A command that is not browser work says so beside the tab.
+    expect(onlyGroup([a, command("echo hello")]).summary).toBe("Used a.example and ran 1 command");
   });
-  it("uses site labels, live hints and preserves errors across place markers", () => {
+
+  it("uses site labels, live heads and counts errors across place markers", () => {
     const a = { ...stop("a"), site: "https://www.sofi.com/banking" };
     const b = { ...stop("b", "B"), site: "https://bilt.com/transactions" };
     const first = browser("one", { isError: true, state: "failed" });
-    const live = browser("two", { state: "running" });
-    expect(workRows([a, first, b, live])[0]).toMatchObject({
-      head: { label: "Using sofi.com and bilt.com", detail: "2 steps", errors: 1 },
-    });
-    expect(workRows([a, first, b, browser("three")])[0]).toMatchObject({
-      head: { label: "Used sofi.com and bilt.com", detail: "2 steps", errors: 1 },
+    const live = browser("two", { completedAt: null, state: "running" });
+    expect(turnTrace(workRows([a, first, b, live]), null, { active: true })).toMatchObject([
+      {
+        group: {
+          errors: 1,
+          live: { head: { label: "Using the browser", tone: "running" } },
+          summary: "Used sofi.com and bilt.com",
+        },
+      },
+    ]);
+    expect(onlyGroup([a, first, b, browser("three")])).toMatchObject({
+      errors: 1,
+      summary: "Used sofi.com and bilt.com",
     });
   });
-  it("groups resolved integration reads across places and keeps failures inside", () => {
+
+  it("draws every integration read as its own row and names the app once", () => {
     const subject: IntegrationCallSubject = {
       account: "Work",
       computerApp: null,
@@ -2730,63 +3244,18 @@ describe("page stops", () => {
         ...overrides,
       });
     const first = call(),
-      failed = call({ state: "failed", isError: true }),
-      marker = stop("between");
+      failed = call({ state: "failed", isError: true });
     expect(workRows([first, failed])).toMatchObject([
-      {
-        entries: [first, failed],
-        head: { label: "Get message", detail: "Gmail · Work · 2 calls", errors: 1 },
-      },
+      { head: { detail: "Gmail · Work", errors: 0, label: "Get message" } },
+      { head: { errors: 1, label: "Get message", tone: "error" } },
     ]);
-    expect(workRows([first, marker, failed])).toMatchObject([
-      { entries: [first, failed], places: [], head: { label: "Get message", errors: 1 } },
-      { kind: "place", entry: marker },
-    ]);
-    const stableAccount = call({
-      arguments: {
-        calls: { path: "tools.gmail.usersMessagesGet", input: { account: "account-1" } },
-      },
-    });
-    const renamed = call({
-      arguments: stableAccount.arguments,
-      integration: {
-        ...subject,
-        account: "Renamed",
-        integration: "Renamed Gmail",
-        operation: { ...subject.operation, title: "Read mail" },
-      },
-    });
-    expect(workRows([stableAccount, renamed])).toHaveLength(2);
-    expect(
-      workRows([
-        first,
-        call({
-          arguments: {
-            calls: { path: "tools.gmail.usersMessagesGet", input: { account: "account-2" } },
-          },
-        }),
-      ]),
-    ).toHaveLength(1);
-    const otherAccount = call({ integration: { ...subject, account: "Personal" } });
-    const otherOperation = call({
-      integration: {
-        ...subject,
-        operation: { name: "gmail.usersMessagesList", title: "Get message" },
-      },
-    });
-    const write = call({ integration: { ...subject, effect: "write" } });
-    const unresolved = call({ integration: null });
-    for (const boundary of [otherAccount, otherOperation, write, unresolved]) {
-      expect(workRows([first, boundary, call()])).toHaveLength(3);
-    }
-    expect(workRows([write, write])).toHaveLength(2);
-    expect(workRows([unresolved, unresolved])).toHaveLength(2);
-    expect(toolPresentation(unresolved).label).toBe("Called tools.gmail.usersMessagesGet");
-    expect(workRows([first, call({ state: "running" })])[0]).toMatchObject({
-      head: { label: "Get message", tone: "running" },
+    expect(onlyGroup([first, failed])).toMatchObject({ errors: 1, summary: "Used Gmail" });
+    expect(workRows([first, call({ completedAt: null, state: "running" })])[1]).toMatchObject({
+      head: { label: "Using Gmail", tone: "running" },
     });
   });
-  it("folds a synthetic bills run by subject without turning mail into browser work", () => {
+
+  it("reads a synthetic bills run by what it did, without turning mail into browser work", () => {
     const subject: IntegrationCallSubject = {
       account: "Example",
       computerApp: null,
@@ -2801,18 +3270,14 @@ describe("page stops", () => {
         ...overrides,
       });
     const work: Turn["work"][number][] = [];
-    const expectedBrowser: Turn["work"][number][][] = [];
     for (const [block, count] of [12, 7, 25].entries()) {
-      const steps: Turn["work"][number][] = [];
       for (let i = 0; i < 30; i++) {
         const site = ["bilt.com", "sofi.com", "chase.com"][i % 3]!;
-        steps.push(
+        work.push(
           { ...stop(`visit-${block}-${i}`, site), site: `https://${site}` },
           browser(`page-${i}`),
         );
       }
-      work.push(...steps);
-      expectedBrowser.push(steps);
       for (let i = 0; i < count; i++) {
         if (i === 3) work.push(stop(`mail-place-${block}`, "bilt.com"));
         work.push(call(block === 2 && i === 10 ? { state: "failed", isError: true } : {}));
@@ -2831,51 +3296,40 @@ describe("page stops", () => {
     }
     work.push(browser("last"));
     const rows = workRows(work);
-    const mail = rows.filter((row) => row.kind === "steps" && row.group === "integration-call");
-    expect(mail.map((row) => (row.kind === "steps" ? row.entries.length : 0))).toEqual([
-      12, 1, 7, 25,
-    ]);
-    expect(mail.at(-1)).toMatchObject({ head: { errors: 1, label: "Get message" }, places: [] });
-    for (const row of mail) {
-      if (row.kind === "steps") expect(row.head.label).not.toContain("Used");
-    }
-    const browsers = rows.filter((row) => row.kind === "steps" && row.group === "browser");
-    expect(browsers).toHaveLength(4);
-    for (const [index, steps] of expectedBrowser.entries()) {
-      const row = browsers[index];
-      expect(row).toMatchObject({ head: { label: "Used bilt.com, sofi.com and 1 more" } });
-      if (row?.kind === "steps")
-        expect(row.entries.filter((entry) => !entry.id.startsWith("mail-place-"))).toEqual(steps);
-    }
-    expect(rows.filter((row) => row.kind === "place")).toEqual([]);
-    for (const row of rows) {
-      if (row.kind !== "steps") continue;
-      const ids = new Set(row.entries.map((entry) => entry.id));
-      expect(row.entries).toEqual(work.filter((entry) => ids.has(entry.id)));
-    }
-    const collapsedEntries = rows.flatMap<Turn["work"][number]>((row) =>
-      row.kind === "steps" ? [...row.entries] : [row.entry],
-    );
-    expect(collapsedEntries.map((entry) => entry.id).sort()).toEqual(
-      work.map((entry) => entry.id).sort(),
-    );
+    // Nothing is merged, dropped or moved.
+    expect(rows.map((row) => row.entry)).toEqual(work);
+    for (const row of rows)
+      if (row.kind === "step" && row.entry.kind === "tool" && row.entry.integration)
+        expect(toolPresentation(row.entry).kind).toBe("integration-call");
+    const items = turnTrace(rows, null);
+    expect(items.map((item) => item.kind)).toEqual(["group", "row", "group"]);
+    expect(items[0]).toMatchObject({
+      group: {
+        errors: 0,
+        places: [
+          expect.objectContaining({ site: "https://bilt.com" }),
+          expect.anything(),
+          expect.anything(),
+        ],
+        summary: "Used bilt.com, sofi.com and 1 more, and used Gmail",
+      },
+    });
+    expect(items[2]).toMatchObject({
+      group: { errors: 1, summary: "Used bilt.com, sofi.com and 1 more, and used Gmail" },
+    });
   });
-  it("groups consecutive harness commands across tabs and recognizes PowerShell", () => {
+
+  it("reads harness commands across tabs as browser work, PowerShell included", () => {
     const first = command('"$OPENSTEER_BROWSER_HARNESS" --tab tab-a evaluate');
     const second = command('& $env:OPENSTEER_BROWSER_HARNESS --tab "tab-b" evaluate');
-    expect(workRows([first, second, first])).toMatchObject([
-      { group: "browser", entries: [first, second, first] },
-    ]);
-    const marker = stop("entered-before");
-    expect(workRows([marker, first])).toMatchObject([
-      { group: "browser", places: [marker], entries: [marker, first] },
-    ]);
+    expect(onlyGroup([first, second, first])).toMatchObject({
+      icon: "browser",
+      summary: "Used the browser",
+    });
+    expect(onlyGroup([stop("entered-before"), first]).summary).toBe("Used a.example");
     expect(toolPresentation(second)).toMatchObject({ kind: "browser", hint: "Browser page work" });
-    expect(workRows([stop("pending"), command("echo hello")])).toMatchObject([
-      { group: "command", places: [], head: { label: "Ran a command" } },
-      { kind: "place" },
-    ]);
   });
+
   it("keeps run work and reasoning boundaries separate", () => {
     const grouped = turns([
       run(),
@@ -2889,28 +3343,20 @@ describe("page stops", () => {
       workRows([browser("first"), stop("pending"), reasoning(), browser("second")]).map(
         (row) => row.kind,
       ),
-    ).toEqual(["steps", "reasoning", "steps"]);
+    ).toEqual(["step", "place", "reasoning", "step"]);
   });
-  it("counts stops in the trace window and keeps an explicitly revealed stop", () => {
-    const rows = workRows(Array.from({ length: 35 }, (_, i) => stop(`stop-${i}`)));
-    expect(traceWindow(rows, { showAll: false, keep: null })).toEqual({
-      hidden: 5,
-      rows: rows.slice(5),
-    });
-    expect(traceWindow(rows, { showAll: false, keep: "stop-2" })).toEqual({
-      hidden: 2,
-      rows: rows.slice(2),
-    });
-    expect(traceWindow(rows, { showAll: true, keep: null })).toEqual({ hidden: 0, rows });
-    const grouped = workRows([
-      stop("grouped"),
-      browser("one"),
-      ...Array.from({ length: 35 }, () => message()),
-    ]);
+
+  it("keeps a revealed tab drawn, inside its group", () => {
+    const grouped = turnTrace(
+      workRows([stop("grouped"), browser("one"), ...Array.from({ length: 35 }, () => message())]),
+      null,
+    );
+    expect(grouped).toHaveLength(36);
     expect(traceWindow(grouped, { showAll: false, keep: "grouped" })).toEqual({
       hidden: 0,
-      rows: grouped,
+      items: grouped,
     });
+    expect(traceWindow(grouped, { showAll: false, keep: null }).hidden).toBe(6);
   });
 });
 

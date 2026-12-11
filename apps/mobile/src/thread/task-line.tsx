@@ -52,6 +52,7 @@ import {
   type AgentScope,
 } from "./subagent-rows.js";
 import { heldSelector } from "./agent-select.js";
+import { trace } from "./trace-styles.js";
 import { assignmentStopTarget, useAssignmentStopLine, useReviewedStop } from "./reviewed-stop.js";
 
 /** What task and subagent cards need from the pane that owns the Host client. */
@@ -386,10 +387,10 @@ function TaskLine(props: {
     >
       <View style={styles.lineRow}>
         <TaskMark mark={props.mark} size={20} />
-        <AppText numberOfLines={1} role="secondaryMedium" style={styles.title} tone="soft">
+        <AppText numberOfLines={1} role="secondary" style={[trace.cardTitle, styles.title]}>
           {props.title}
         </AppText>
-        <LineState moving={presentation.moving} tone={presentation.tone} word={presentation.word} />
+        <LineState tone={presentation.tone} word={presentation.word} />
         <View style={styles.chevron}>
           <Symbol name="chevron.right" size={11} tint={color.mutedDim} />
         </View>
@@ -407,24 +408,23 @@ function TaskLine(props: {
   );
 }
 
-function LineState(props: {
-  readonly moving: boolean;
-  readonly tone: AssignmentTone;
-  readonly word: string;
-}): ReactNode {
+function LineState(props: { readonly tone: AssignmentTone; readonly word: string }): ReactNode {
   return (
     <View style={styles.state}>
-      <TaskDot moving={props.moving} tone={props.tone} />
-      <AppText numberOfLines={1} role="caption" tone="muted">
+      <TaskDot tone={props.tone} />
+      <AppText numberOfLines={1} role="caption" style={trace.cardLine}>
         {props.word}
       </AppText>
     </View>
   );
 }
 
-/** A task's state at a glance: the colour says its tone, and only work under way now breathes. */
-function TaskDot(props: { readonly moving: boolean; readonly tone: AssignmentTone }): ReactNode {
-  return <StatusDot live={props.moving} size={6} tone={dotTone(props.tone)} />;
+/**
+ * A task's state at a glance: the colour says its tone. A dot is state, not
+ * motion; what moves in a transcript is the live text alone.
+ */
+function TaskDot(props: { readonly tone: AssignmentTone }): ReactNode {
+  return <StatusDot size={6} tone={dotTone(props.tone)} />;
 }
 
 function dotTone(tone: AssignmentTone): "amber" | "ember" | "muted" | "red" {

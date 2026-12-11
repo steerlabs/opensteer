@@ -5,6 +5,8 @@ import { AssetImage } from "../markdown/asset-image.js";
 import { useToolOutput } from "@opensteer/client/react";
 import {
   activityStepHead,
+  isTerminalRunEntryStatus,
+  thoughtTitle,
   toolBody,
   toolStatusLabel,
   type HostClient,
@@ -74,7 +76,14 @@ function SubagentStep(props: {
   const entry = snapshot?.entries.find(({ id }) => id === entryId);
   if (entry?.kind === "tool")
     return <ToolDetail tool={entry} hostClient={hostClient} threadId={threadId} />;
-  if (entry?.kind === "reasoning") return <ThoughtDetail reasoning={entry} />;
+  if (entry?.kind === "reasoning")
+    return (
+      <ThoughtDetail
+        // The subagent's own state says whether what it left open still arrives.
+        active={snapshot?.node == null || snapshot.node.status === "running"}
+        reasoning={entry}
+      />
+    );
   if (!unreachable && (snapshot === null || snapshot.status === "loading"))
     return (
       <Bare>
@@ -95,7 +104,14 @@ function SubscribedStep(props: {
   const entry = entries.find(({ id }) => id === props.entryId);
   if (entry?.kind === "tool")
     return <ToolDetail tool={entry} hostClient={props.hostClient} threadId={props.threadId} />;
-  if (entry?.kind === "reasoning") return <ThoughtDetail reasoning={entry} />;
+  if (entry?.kind === "reasoning") {
+    // A thought whose Run has ended arrives no further, whatever state it was left in.
+    const run = entries.find(
+      (each) => each.kind === "run" && entry.runId !== null && each.runId === entry.runId,
+    );
+    const active = run?.kind !== "run" || !isTerminalRunEntryStatus(run.status);
+    return <ThoughtDetail active={active} reasoning={entry} />;
+  }
   return <Missing detail="This step is no longer loaded. Open the thread again to see it." />;
 }
 
@@ -155,9 +171,18 @@ function ToolDetail(props: {
   );
 }
 
-function ThoughtDetail(props: { readonly reasoning: ReasoningEntry }): ReactNode {
+/**
+ * A thought, said once, titled as the trace titles it opened: "Thinking" while
+ * it arrives in a live Run, then "Thought for 6s", or "Thought". One its Run
+ * left open is a thought, never still Thinking.
+ */
+function ThoughtDetail(props: {
+  readonly active: boolean;
+  readonly reasoning: ReasoningEntry;
+}): ReactNode {
+  const { reasoning } = props;
   return (
-    <Frame label="Thinking" status={activityStepHead(props.reasoning).label} tone="muted">
+    <Frame label={thoughtTitle(reasoning, { active: props.active })} status="" tone="muted">
       <Markdown text={props.reasoning.text} />
     </Frame>
   );
@@ -192,13 +217,15 @@ function Frame(props: {
           <AppText role="title" selectable>
             {props.label}
           </AppText>
-          <AppText
-            role="caption"
-            style={props.tone === "amber" ? styles.amber : undefined}
-            tone="muted"
-          >
-            {props.status}
-          </AppText>
+          {props.status === "" ? null : (
+            <AppText
+              role="caption"
+              style={props.tone === "amber" ? styles.amber : undefined}
+              tone="muted"
+            >
+              {props.status}
+            </AppText>
+          )}
         </View>
         {props.children}
       </View>

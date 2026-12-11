@@ -20,7 +20,6 @@ import {
 import { pushSubagent } from "../navigation-ref.js";
 import {
   color,
-  controlBorderWidth,
   controlFontScaleLimit,
   material,
   radius,
@@ -37,12 +36,20 @@ import { AnswerPill, AnswerRow } from "./answer-pill.js";
 import { AskerByline, useRequestAsker } from "./asker-byline.js";
 import { requestTitle } from "./docked-requests.js";
 import { questionHeading } from "./request-answers.js";
-import { arrivalGuardMs, WaitingMenu } from "./request-card.js";
+import { arrivalGuardMs, useWaitingPager } from "./request-card.js";
 import { MessageFold } from "./message-fold.js";
 import { requestAnswerMaxLength } from "./request-form-model.js";
+import {
+  pagerBesideTitle,
+  RequestHeader,
+  requestTone,
+  RequestTray,
+  TitlePager,
+  trayInset,
+  trayTitle,
+} from "./request-tray.js";
 import type { ThreadMutationGate } from "./thread-mutation-gate.js";
 import { useQuestionAnswering } from "./use-question-answering.js";
-import { useStackedLayout } from "../ui/stacked-layout.js";
 
 /** Body lines of detail shown before Show more: a short draft whole, its answers still near. */
 const detailFoldLines = 6;
@@ -61,6 +68,8 @@ export interface QuestionRequestCardProps {
   readonly disabledReason: string | null;
   readonly highlighted: boolean;
   readonly hostClient: HostClient;
+  /** The task that is asking, at the head of the tray, where no subagent asked. */
+  readonly lead?: ReactNode;
   readonly mutationGate: ThreadMutationGate;
   /** The composer is holding the message draft: hand it to this answer instead. */
   readonly onAnswerHere?: () => void;
@@ -77,7 +86,8 @@ export interface QuestionRequestCardProps {
 /**
  * A question an agent asked: its options as a list to tap, a step at a time
  * when it asks several. Tapping a single choice answers it; any other answer is
- * typed in the composer below, or in the card where no composer stands.
+ * typed in the composer below, or in the card where no composer stands. Its
+ * title is the question: no mark stands beside it.
  */
 export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode {
   const { deploymentId, surface } = props;
@@ -92,18 +102,25 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
   });
   const { draft, field, fields, index, responder, step } = question;
   const { session } = responder;
-  const { height } = useWindowDimensions();
-  const stacked = useStackedLayout();
+  const { fontScale, height } = useWindowDimensions();
   const asked = useRequestAsker(props.hostClient, request);
   const asker = props.asker === false ? null : asked;
-  const queue =
-    props.showQueue === false ? null : (
-      <WaitingMenu
-        deploymentId={deploymentId}
+  const waiting = useWaitingPager(props.hostClient, deploymentId, request.id);
+  const pager = props.showQueue === false ? null : waiting;
+  const lead =
+    asker === null ? (
+      (props.lead ?? null)
+    ) : (
+      <AskerByline
+        asker={asker}
         hostClient={props.hostClient}
-        requestId={request.id}
+        onOpen={() =>
+          pushSubagent({ deploymentId, nodeId: asker.nodeId, threadId: asker.threadId })
+        }
       />
     );
+  // With no one to name, the pager has the title's line, not a line to itself.
+  const besideTitle = pager !== null && pagerBesideTitle(lead !== null, fontScale);
   const { heading, prompt } = questionHeading(props.title ?? requestTitle(request), field.prompt);
   const detail = presentation.detail ?? "";
   const [unfolded, setUnfolded] = useState(false);
@@ -142,37 +159,23 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
     (props.composer !== "answer" || (props.running === true && !question.hasAnswer));
 
   return (
-    <View style={[styles.card, props.highlighted && styles.cardHighlighted]}>
-      {asker === null ? null : (
-        <View style={styles.asker}>
-          <AskerByline
-            asker={asker}
-            hostClient={props.hostClient}
-            onOpen={() =>
-              pushSubagent({ deploymentId, nodeId: asker.nodeId, threadId: asker.threadId })
-            }
-            trailing={queue}
-          />
-        </View>
+    <RequestTray
+      docked={props.composer !== null}
+      highlighted={props.highlighted}
+      tone={requestTone(request)}
+    >
+      {lead === null && (pager === null || besideTitle) ? null : (
+        <RequestHeader lead={lead} pager={pager} />
       )}
-      {/* At an accessibility text size the waiting count stands above the heading, which takes
-          the full width: beside it, "Connected" broke inside itself. */}
-      <View
-        style={[
-          styles.head,
-          stacked && styles.headStacked,
-          asker !== null && styles.headAfterAsker,
-        ]}
-      >
-        {stacked && asker === null ? queue : null}
+      <View style={styles.headingLine}>
         <AppText
           {...(asker === null ? {} : { accessibilityLabel: `${asker.title} asks: ${heading}` })}
-          role="secondaryMedium"
+          role="secondary"
           style={styles.heading}
         >
           {heading}
         </AppText>
-        {!stacked && asker === null ? queue : null}
+        {besideTitle ? <TitlePager>{pager}</TitlePager> : null}
       </View>
       <View>
         <ScrollView
@@ -212,7 +215,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
                 !(presentation.kind === "form" && presentation.detailFormat === "plain") ? (
                   <Markdown text={detail} />
                 ) : (
-                  <AppText role="caption" tone="soft">
+                  <AppText role="secondary" tone="soft">
                     {detail}
                   </AppText>
                 )}
@@ -389,9 +392,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
       {question.dismiss === null &&
       !advanceHere &&
       (props.onAnswerHere === undefined || !questionTakesTyping(field)) &&
-      props.onBackToMessage === undefined ? (
-        <View style={styles.end} />
-      ) : (
+      props.onBackToMessage === undefined ? null : (
         <View style={styles.foot}>
           <AnswerRow
             leading={
@@ -437,7 +438,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
           </AnswerRow>
         </View>
       )}
-    </View>
+    </RequestTray>
   );
 }
 
@@ -461,11 +462,10 @@ function StepButton(props: {
   );
 }
 
-/** The card's text inset: the composer's, less the card's rim. */
-const inset = space[14] - controlBorderWidth;
+/** An answer's pill stands in a 44-point target: the air above and below it inside the target. */
+const pillAir = (touchTarget - 34) / 2;
 
 const styles = StyleSheet.create({
-  asker: { paddingHorizontal: inset, paddingTop: space[10] - 1 },
   attach: {
     alignItems: "center",
     flexDirection: "row",
@@ -473,36 +473,36 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
     paddingHorizontal: space[4],
   },
-  files: { gap: space[4], marginHorizontal: space[8], marginTop: space[4] },
-  card: { ...material.attention, borderRadius: radius.xxl, overflow: "hidden" },
-  cardHighlighted: { backgroundColor: material.selected.backgroundColor },
-  detail: { gap: space[2], paddingHorizontal: inset, paddingTop: space[2] },
+  files: { gap: space[4], marginHorizontal: trayInset - space[4], marginTop: space[4] },
+  detail: { gap: space[2], paddingHorizontal: trayInset, paddingTop: space[4] },
   dimmed: { opacity: 0.35 },
   spent: { opacity: 0 },
-  end: { height: space[12] },
   moreEdge: {
     alignItems: "center",
     borderTopColor: color.line,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingVertical: space[2],
   },
-  foot: { paddingBottom: 2, paddingLeft: space[4], paddingRight: 6 },
-  head: {
+  // The Dismiss word stands on the title's edge; the last pill ends on the text's.
+  foot: {
+    marginBottom: -pillAir,
+    marginTop: space[6],
+    paddingLeft: trayInset - space[10],
+    paddingRight: trayInset,
+  },
+  heading: { ...trayTitle, color: color.text, flex: 1 },
+  headingLine: {
     alignItems: "flex-start",
     flexDirection: "row",
-    gap: space[6],
-    paddingHorizontal: inset,
-    paddingTop: space[10] - 1,
+    gap: space[8],
+    paddingHorizontal: trayInset,
   },
-  headAfterAsker: { paddingTop: space[4] },
-  headStacked: { alignItems: "flex-end", flexDirection: "column" },
-  heading: { alignSelf: "stretch", flexGrow: 1, flexShrink: 1 },
   input: {
     ...material.control,
     borderRadius: radius.lg,
     color: color.text,
-    marginHorizontal: space[8],
-    marginTop: space[8],
+    marginHorizontal: trayInset,
+    marginTop: space[10],
     maxHeight: type.secondary.lineHeight * 5,
     minHeight: touchTarget,
     paddingHorizontal: space[12],
@@ -511,12 +511,12 @@ const styles = StyleSheet.create({
   mark: { alignItems: "center", justifyContent: "center", width: 22 },
   option: {
     alignItems: "center",
-    borderTopColor: color.lineStrong,
+    borderTopColor: color.line,
     borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     gap: space[10],
     minHeight: touchTarget + space[4],
-    paddingHorizontal: inset,
+    paddingHorizontal: trayInset,
     paddingVertical: space[8],
   },
   optionChosen: { backgroundColor: color.emberWash },
@@ -524,9 +524,9 @@ const styles = StyleSheet.create({
   optionText: { flex: 1, gap: 1, minWidth: 0 },
   options: { marginTop: space[8] },
   optionsAfterHead: { marginTop: space[10] },
-  prompt: { paddingHorizontal: inset, paddingTop: space[4] },
+  prompt: { paddingHorizontal: trayInset, paddingTop: space[6] },
   quiet: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[10] },
-  status: { gap: space[2], paddingHorizontal: inset, paddingTop: space[6] },
+  status: { gap: space[2], paddingHorizontal: trayInset, paddingTop: space[6] },
   stepButton: {
     alignItems: "center",
     height: touchTarget,
@@ -539,7 +539,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     alignSelf: "flex-start",
     flexDirection: "row",
-    marginLeft: inset - (touchTarget - space[8] - 13) / 2,
+    marginLeft: trayInset - (touchTarget - space[8] - 13) / 2,
     paddingTop: space[6],
   },
 });

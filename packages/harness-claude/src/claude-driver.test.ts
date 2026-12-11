@@ -951,7 +951,7 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
-  it("normalizes external MCP identities independently of Claude's combined tool name", async () => {
+  it("normalizes MCP identities independently of Claude's combined tool name", async () => {
     const sdk = new FakeSdk((parameters) => {
       const sessionId = providerSessionId(parameters.options);
       return scriptedQuery([
@@ -967,6 +967,18 @@ describe("Claude Agent SDK harness", () => {
         userMessage(sessionId, [
           { content: "# Opensteer", is_error: false, tool_use_id: "tool-mcp", type: "tool_result" },
         ]),
+        // The driver's own local server is Opensteer's, not a foreign app's.
+        assistantMessage(sessionId, [
+          {
+            id: "tool-wait",
+            input: { ids: ["bash-1"], waiting: true },
+            name: "mcp__opensteer-local__background_wait",
+            type: "tool_use",
+          },
+        ]),
+        userMessage(sessionId, [
+          { content: "Marked.", is_error: false, tool_use_id: "tool-wait", type: "tool_result" },
+        ]),
         successMessage(sessionId, "Done."),
       ]);
     });
@@ -977,9 +989,12 @@ describe("Claude Agent SDK harness", () => {
     await session.stop();
     await observer.done;
 
-    expect(observer.events.find((event) => event.type === "tool.started")).toMatchObject({
-      data: { tool: { name: "read_file", namespace: "mcp:github" } },
-    });
+    expect(
+      observer.events.flatMap((event) => (event.type === "tool.started" ? [event.data.tool] : [])),
+    ).toEqual([
+      { name: "read_file", namespace: "mcp:github" },
+      { name: "background_wait", namespace: "opensteer" },
+    ]);
     await adapter.close();
   });
 
@@ -1322,6 +1337,523 @@ describe("Claude Agent SDK harness", () => {
         (event) => event.type === "reasoning.delta" || event.type === "reasoning.completed",
       ),
     ).toEqual([]);
+    await adapter.close();
+  });
+
+  it("completes streamed thinking once when Claude restates it before the block stops", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        ...streamedBlock(sessionId, 0, "thinking", ["Weighing ", "options."]),
+        // A thinking block that carried nothing.
+        ...streamedBlock(sessionId, 1, "thinking", []),
+        ...streamedBlock(sessionId, 2, "text", ["Answer"]),
+        successMessage(sessionId, "Answer"),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Think it over");
+    await session.stop();
+    await observer.done;
+
+    expect(observer.events.filter((event) => event.type === "reasoning.completed")).toEqual([
+      { data: { blockId: "thinking_1", text: "Weighing options." }, type: "reasoning.completed" },
+    ]);
+    expect(replies(observer.events)).toEqual(["Answer"]);
+    await adapter.close();
+  });
+
+  it("records each prose segment of a turn in order, between its tool calls", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["Let me ", "look."]),
+        ...streamedToolCall(sessionId, 1, "tool-1"),
+        ...streamedBlock(sessionId, 0, "text", ["Now the ", "tests."]),
+        ...streamedToolCall(sessionId, 1, "tool-2"),
+        ...streamedBlock(sessionId, 0, "text", ["Done."]),
+        successMessage(sessionId, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+    await session.stop();
+    await observer.done;
+
+    expect(
+      observer.events
+        .filter((event) => event.type !== "assistant.delta")
+        .map((event) =>
+          event.type === "assistant.message"
+            ? `message:${replies([event]).join("")}`
+            : event.type === "tool.started" || event.type === "tool.completed"
+              ? `${event.type}:${event.data.callId}`
+              : event.type,
+        ),
+    ).toEqual([
+      "run.started",
+      "message:Let me look.",
+      "tool.started:tool-1",
+      "tool.started:tool-1",
+      "tool.completed:tool-1",
+      "message:Now the tests.",
+      "tool.started:tool-2",
+      "tool.started:tool-2",
+      "tool.completed:tool-2",
+      "message:Done.",
+      "run.completed",
+    ]);
+    await adapter.close();
+  });
+
+  it("keeps the recorded segments apart when the turn is interrupted mid-text", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["Let me look."]),
+        ...streamedToolCall(sessionId, 1, "tool-1"),
+        streamEvent(sessionId, {
+          content_block: { text: "", type: "text" },
+          index: 0,
+          type: "content_block_start",
+        }),
+        streamEvent(sessionId, {
+          delta: { text: "Half a", type: "text_delta" },
+          index: 0,
+          type: "content_block_delta",
+        }),
+        message({ ...successMessage(sessionId, ""), terminal_reason: "aborted_streaming" }),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["Let me look."]);
+    const types = normalizedTypes(observer.events);
+    // The unfinished segment stays live; the Runner records its tail on its own.
+    expect(types.slice(types.indexOf("tool.completed"))).toEqual([
+      "tool.completed",
+      "assistant.delta",
+      "run.interrupted",
+    ]);
+    await adapter.close();
+  });
+
+  it("records each block once when Claude restates it after the block stops", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        messageStart(sessionId),
+        ...copiedAfterStop(streamedBlock(sessionId, 0, "thinking", ["Weighing ", "it."])),
+        ...copiedAfterStop(streamedBlock(sessionId, 1, "text", ["Let me ", "look."])),
+        ...streamedToolCall(sessionId, 2, "tool-1"),
+        ...messageEnd(sessionId, "tool_use"),
+        messageStart(sessionId),
+        ...copiedAfterStop(streamedBlock(sessionId, 0, "thinking", ["Settled."])),
+        ...copiedAfterStop(streamedBlock(sessionId, 1, "text", ["Done."])),
+        ...messageEnd(sessionId, "end_turn"),
+        successMessage(sessionId, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+    await session.stop();
+    await observer.done;
+
+    expect(transcriptOrder(observer.events)).toEqual([
+      "reasoning:Weighing it.",
+      "message:Let me look.",
+      "tool:tool-1",
+      "reasoning:Settled.",
+      "message:Done.",
+    ]);
+    await adapter.close();
+  });
+
+  it("records a text block Claude restated in more than one block of its last message once", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        messageStart(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["First part."]),
+        ...streamedBlock(sessionId, 1, "text", ["Second part."]),
+        ...messageEnd(sessionId, "end_turn"),
+        // Claude's result restates the last block of its last message.
+        successMessage(sessionId, "Second part."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Answer in two parts");
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["First part.", "Second part."]);
+    await adapter.close();
+  });
+
+  it.each([
+    ["a result that says something no block carried", "Summary.", ["Done.", "Summary."]],
+    ["an empty result", "", ["Done."]],
+    ["a result of only whitespace", " \n", ["Done."]],
+  ] as const)("records %s as the result calls for", async (_name, result, expected) => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        messageStart(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["Done."]),
+        ...messageEnd(sessionId, "end_turn"),
+        successMessage(sessionId, result),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Finish");
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(expected);
+    expect(observer.events.at(-1)?.type).toBe("run.completed");
+    await adapter.close();
+  });
+
+  it.each([
+    [
+      "a new attempt's message",
+      (sessionId: string) => [
+        messageStart(sessionId, "msg_retry"),
+        assistantMessage(sessionId, [{ text: "Let me look.", type: "text" }], "msg_retry"),
+      ],
+    ],
+    [
+      "the CLI's non-streaming retry",
+      (sessionId: string) => [
+        assistantMessage(sessionId, [{ text: "Let me look.", type: "text" }], "msg_retry"),
+      ],
+    ],
+    [
+      "the CLI closing the attempt it abandoned, then its non-streaming retry",
+      (sessionId: string) => [
+        streamEvent(sessionId, { index: 1, type: "content_block_stop" }),
+        ...messageEnd(sessionId, null),
+        assistantMessage(sessionId, [{ text: "Let me look.", type: "text" }], "msg_retry"),
+      ],
+    ],
+  ] as const)("records a block a failed stream left open once, from %s", async (_name, retry) => {
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const sessionId = providerSessionId(parameters.options);
+        yield initMessage(sessionId);
+        for await (const input of streamingPrompt(parameters)) {
+          if (input.shouldQuery === false) continue;
+          // The stream fails inside a thought and a text block, neither stopped.
+          yield messageStart(sessionId);
+          yield* streamedBlock(sessionId, 0, "thinking", ["Half a thought"]).slice(0, 2);
+          yield* streamedBlock(sessionId, 1, "text", ["Let me lo"]).slice(0, 2);
+          yield* retry(sessionId);
+          yield assistantMessage(
+            sessionId,
+            [{ id: "tool-1", input: { file_path: "README.md" }, name: "Read", type: "tool_use" }],
+            "msg_retry",
+          );
+          yield userMessage(sessionId, [
+            { content: "file", tool_use_id: "tool-1", type: "tool_result" },
+          ]);
+          yield messageStart(sessionId, "msg_last");
+          yield* streamedBlock(sessionId, 0, "text", ["Done."], null, "msg_last");
+          yield* messageEnd(sessionId, "end_turn");
+          yield successMessage(sessionId, "Done.");
+        }
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+
+    // The open block's words stay live until the retry's segment completes them.
+    expect(
+      observer.events
+        .filter((event) => event.type === "assistant.delta")
+        .map((event) => event.data.text),
+    ).toEqual(["Let me lo", "Done."]);
+    expect(transcriptOrder(observer.events)).toEqual([
+      "reasoning:Half a thought",
+      "message:Let me look.",
+      "tool:tool-1",
+      "message:Done.",
+    ]);
+    expect(await session.releaseForReuse!()).toBe(true);
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
+
+  it("records nothing of a reply the model refused before the fallback model's", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const refused = streamedBlock(sessionId, 0, "text", ["I won't ", "help."], null, "msg_a");
+      return scriptedQuery([
+        initMessage(sessionId),
+        messageStart(sessionId, "msg_a"),
+        ...refused,
+        ...messageEnd(sessionId, "refusal"),
+        message({
+          content: "Switched to the fallback model",
+          direction: "retry",
+          fallback_model: "claude-fallback",
+          original_model: "claude-primary",
+          request_id: null,
+          retracted_message_uuids: refused.flatMap((frame) =>
+            frame.type === "assistant" ? [frame.uuid] : [],
+          ),
+          session_id: sessionId,
+          subtype: "model_refusal_fallback",
+          trigger: "refusal",
+          type: "system",
+          uuid: randomProviderUuid(),
+        }),
+        messageStart(sessionId, "msg_b"),
+        ...streamedBlock(sessionId, 0, "text", ["Here is ", "the answer."], null, "msg_b"),
+        ...messageEnd(sessionId, "end_turn"),
+        successMessage(sessionId, "Here is the answer."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Answer the question");
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["Here is the answer."]);
+    await adapter.close();
+  });
+
+  it("keeps an error message's words and thoughts out of the turn and its streamed blocks", async () => {
+    const sdk = new FakeSdk((parameters) =>
+      generatedQuery(async function* () {
+        const sessionId = providerSessionId(parameters.options);
+        yield initMessage(sessionId);
+        for await (const input of streamingPrompt(parameters)) {
+          if (input.shouldQuery === false) continue;
+          yield message({
+            ...assistantMessage(sessionId, [
+              { text: "Claude's response exceeded the output token maximum.", type: "text" },
+              { signature: "", thinking: "Not a thought.", type: "thinking" },
+            ]),
+            error: "max_output_tokens",
+          });
+          yield messageStart(sessionId);
+          yield* streamedBlock(sessionId, 0, "thinking", ["Shorter now."]);
+          yield* streamedBlock(sessionId, 1, "text", ["Done."]);
+          yield* messageEnd(sessionId, "end_turn");
+          yield successMessage(sessionId, "Done.");
+        }
+      }),
+    );
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Write it all");
+
+    expect(transcriptOrder(observer.events)).toEqual(["reasoning:Shorter now.", "message:Done."]);
+    expect(await session.releaseForReuse!()).toBe(true);
+    await session.stop();
+    await observer.done;
+    await adapter.close();
+  });
+
+  it("records text Claude never streamed once, in place, and not again as the result", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        assistantMessage(sessionId, [{ text: "Checking.", type: "text" }]),
+        assistantMessage(sessionId, [
+          { id: "tool-1", input: { file_path: "README.md" }, name: "Read", type: "tool_use" },
+        ]),
+        userMessage(sessionId, [{ content: "file", tool_use_id: "tool-1", type: "tool_result" }]),
+        assistantMessage(sessionId, [{ text: "   ", type: "text" }]),
+        assistantMessage(sessionId, [{ text: "Done.", type: "text" }]),
+        successMessage(sessionId, "Done."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+    await session.stop();
+    await observer.done;
+
+    expect(normalizedTypes(observer.events)).toEqual([
+      "run.started",
+      "assistant.message",
+      "tool.started",
+      "tool.completed",
+      "assistant.message",
+      "run.completed",
+    ]);
+    expect(replies(observer.events)).toEqual(["Checking.", "Done."]);
+    await adapter.close();
+  });
+
+  it("opens no live text for a block of only whitespace", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["\n", "\n"]),
+        ...streamedToolCall(sessionId, 1, "tool-1"),
+        ...streamedBlock(sessionId, 0, "text", ["\n", "Done."]),
+        successMessage(sessionId, "\nDone."),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Inspect the README");
+    await session.stop();
+    await observer.done;
+
+    expect(observer.events.filter((event) => event.type === "assistant.delta")).toEqual([
+      { data: { text: "\nDone." }, type: "assistant.delta" },
+    ]);
+    expect(replies(observer.events)).toEqual(["\nDone."]);
+    await adapter.close();
+  });
+
+  it("never records a subagent's streamed text as the root's", async () => {
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      return scriptedQuery([
+        initMessage(sessionId),
+        ...streamedBlock(sessionId, 0, "text", ["Worker ", "notes"], "agent-tool-1"),
+        childAssistantMessage(sessionId, "Worker notes"),
+        ...streamedBlock(sessionId, 0, "text", ["Root answer"]),
+        successMessage(sessionId, "Root answer"),
+      ]);
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+
+    await send(session, "Delegate research");
+    await session.stop();
+    await observer.done;
+
+    expect(observer.events.filter((event) => event.type === "assistant.delta")).toEqual([
+      { data: { text: "Root answer" }, type: "assistant.delta" },
+    ]);
+    expect(replies(observer.events)).toEqual(["Root answer"]);
+    await adapter.close();
+  });
+
+  it("keeps each steered turn's streamed reply exactly once", async () => {
+    const inputs: SDKUserMessage[] = [];
+    const steered = new Gate();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const reader = (async () => {
+        for await (const input of streamingPrompt(parameters)) {
+          inputs.push(input);
+          if (inputs.length === 2) steered.open();
+        }
+      })();
+      return generatedQuery(async function* () {
+        yield initMessage(sessionId);
+        await steered.reached;
+        yield* streamedBlock(sessionId, 0, "text", ["First ", "answer."]);
+        yield turnResult(sessionId, "First answer.", { consumed: [inputs[0]!], queued: 1 });
+        yield initMessage(sessionId);
+        yield* streamedToolCall(sessionId, 0, "tool-1");
+        yield* streamedBlock(sessionId, 0, "text", ["Second ", "answer."]);
+        yield turnResult(sessionId, "Second answer.", { consumed: [inputs[1]!], queued: 0 });
+        await reader;
+      });
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    const running = send(session, "Draft the note");
+    await steering(session)({ input: humanInput("Also mention Friday") });
+    await running;
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["First answer.", "Second answer."]);
+    expect(phases(observer.events)).toEqual(["background", "turn"]);
+    expect(observer.events.at(-1)?.type).toBe("run.completed");
+    await adapter.close();
+  });
+
+  it("publishes no prose from a compaction turn", async () => {
+    const reference = "123e4567-e89b-42d3-a456-426614174002";
+    const sdk = new FakeSdk((parameters) => {
+      const drained = (async () => {
+        for await (const _input of streamingPrompt(parameters));
+      })();
+      return generatedQuery(async function* () {
+        yield initMessage(reference);
+        yield* streamedBlock(reference, 0, "text", ["Summary of ", "the thread."]);
+        yield message({
+          compact_metadata: { trigger: "manual" },
+          session_id: reference,
+          subtype: "compact_boundary",
+          type: "system",
+          uuid: randomProviderUuid(),
+        });
+        yield successMessage(reference, "Summary of the thread.");
+        await drained;
+      });
+    });
+    const directory = await temporaryDirectory();
+    const driver = new ClaudeHarnessDriver({ executable: fakeClaudeExecutable, sdk });
+    const adapter = await driver.create({
+      sourceId: "anthropic",
+      config: {},
+      instanceId: createId("harnessInstance"),
+    });
+    const session = await adapter.resumeSession(reference, await context(directory));
+    const observer = observe(session.events);
+    await session.execute({
+      maintenance: {
+        kind: "claude-compaction",
+        reason: "idle",
+        sourceRunId: createId("run"),
+        providerSessionId: createId("providerSession"),
+      },
+      environment: {},
+      inputs: [humanInput("Compact")],
+      context: noThreadContext,
+      reports: { messages: [], omittedCount: 0, throughSequence: null },
+      requestedBy: createId("user"),
+      runId: createId("run"),
+      signal: new AbortController().signal,
+    });
+    await session.stop();
+    await observer.done;
+
+    const types = normalizedTypes(observer.events);
+    expect(types).not.toContain("assistant.delta");
+    expect(types).not.toContain("assistant.message");
+    expect(types.at(-1)).toBe("run.completed");
     await adapter.close();
   });
 
@@ -1963,6 +2495,40 @@ describe("Claude Agent SDK harness", () => {
     ]);
     expect(phases(observer.events)).toEqual(["background", "turn"]);
     expect(replies(observer.events)).toEqual(["First answer.", "Second answer."]);
+    await adapter.close();
+  });
+
+  it("keeps a steered turn's reply that says the same words as the turn before it", async () => {
+    // Each turn answers only in its result, and both say "Done.": the second is a reply of its
+    // own, not a restatement of the first.
+    const inputs: SDKUserMessage[] = [];
+    const steered = new Gate();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const reader = (async () => {
+        for await (const input of streamingPrompt(parameters)) {
+          inputs.push(input);
+          if (inputs.length === 2) steered.open();
+        }
+      })();
+      return generatedQuery(async function* () {
+        yield initMessage(sessionId);
+        await steered.reached;
+        yield turnResult(sessionId, "Done.", { consumed: [inputs[0]!], queued: 1 });
+        yield initMessage(sessionId);
+        yield turnResult(sessionId, "Done.", { consumed: [inputs[1]!], queued: 0 });
+        await reader;
+      });
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    const running = send(session, "Rename the file");
+    await steering(session)({ input: humanInput("And the folder") });
+    await running;
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["Done.", "Done."]);
     await adapter.close();
   });
 
@@ -4136,33 +4702,66 @@ function authenticationDriver(authentication: FakeAuthentication): ClaudeHarness
 
 describe("Claude subagent transcripts", () => {
   it.each([
+    "claude_nested_subagent_model",
+    "claude_nested_background_subagent_wake",
+    "claude_background_subagent_after_root",
+  ])(
+    "records every root block of T3 Code's %s recording once, in the order Claude streamed it",
+    async (recording) => {
+      const frames = await recordedFrames(recording);
+      // The root's blocks as its stream carried them: each call where it
+      // starts, each thought and text block where it stops.
+      const streamed: string[] = [];
+      const open = new Map<number, { kind: string; text: string }>();
+      for (const frame of frames) {
+        if (frame.type !== "stream_event" || frame.parent_tool_use_id) continue;
+        const event = frame.event as {
+          type: string;
+          index?: number;
+          content_block?: { type: string; id?: string };
+          delta?: { text?: string; thinking?: string };
+        };
+        if (event.type === "content_block_start" && event.content_block?.type === "tool_use")
+          streamed.push(`tool:${event.content_block.id}`);
+        else if (event.type === "content_block_start" && event.index !== undefined)
+          open.set(event.index, { kind: event.content_block?.type ?? "", text: "" });
+        else if (event.type === "content_block_delta" && event.index !== undefined) {
+          const block = open.get(event.index);
+          if (block) block.text += event.delta?.text ?? event.delta?.thinking ?? "";
+        } else if (event.type === "content_block_stop" && event.index !== undefined) {
+          const block = open.get(event.index);
+          open.delete(event.index);
+          if (block?.kind === "text") streamed.push(`message:${block.text}`);
+          if (block?.kind === "thinking") streamed.push(`reasoning:${block.text}`);
+        }
+      }
+      expect(streamed.filter((entry) => entry.startsWith("message:")).length).toBeGreaterThan(0);
+      expect(streamed.filter((entry) => entry.startsWith("reasoning:")).length).toBeGreaterThan(0);
+
+      const { adapter, session } = await openSession(replayingSdk(frames));
+      const observer = observe(session.events);
+      try {
+        await send(session, "Replay recorded subagents");
+        await vi.waitFor(
+          () => expect(observer.events.some((event) => event.type === "run.completed")).toBe(true),
+          { timeout: 1_000 },
+        );
+        expect(transcriptOrder(observer.events)).toEqual(streamed);
+      } finally {
+        await adapter.close();
+        await observer.done;
+      }
+    },
+  );
+
+  it.each([
     ["claude_nested_subagent_model", 2, ["NESTED_LEAF_OK"]],
     ["claude_nested_background_subagent_wake", 2, ["ROOT_STARTED", "ROOT_WAKE_DONE"]],
     ["claude_background_subagent_after_root", 1, ["ROOT_STARTED", "ROOT_WAKE_DONE"]],
   ] as const)(
     "replays T3 Code's %s recording through the production driver",
     async (recording, count, expectedReplies) => {
-      const lines = (
-        await readFile(new URL(`./fixtures/${recording}.ndjson`, import.meta.url), "utf8")
-      )
-        .trim()
-        .split("\n")
-        .slice(1)
-        .map((line) => JSON.parse(line) as Record<string, unknown>);
-      const sdk = new FakeSdk((parameters) =>
-        scriptedQuery(
-          lines
-            .filter(
-              (frame) => frame.subtype !== "hook_started" && frame.subtype !== "hook_response",
-            )
-            .map((frame) => {
-              const sessionId = providerSessionId(parameters.options);
-              if (frame.type === "system" && frame.subtype === "init")
-                return initMessage(sessionId);
-              return message({ ...frame, session_id: sessionId });
-            }),
-        ),
-      );
+      const sdk = replayingSdk(await recordedFrames(recording));
       const { adapter, session } = await openSession(sdk);
       const observer = observe(session.events);
       try {
@@ -5464,11 +6063,15 @@ function initMessage(
   });
 }
 
-function assistantMessage(sessionId: string, content: readonly unknown[]): SDKMessage {
+function assistantMessage(
+  sessionId: string,
+  content: readonly unknown[],
+  messageId = "msg_test",
+): SDKMessage {
   return message({
     message: {
       content,
-      id: "msg_test",
+      id: messageId,
       model: "sonnet",
       role: "assistant",
       stop_reason: "tool_use",
@@ -5514,6 +6117,132 @@ function streamEvent(
     type: "stream_event",
     uuid: randomProviderUuid(),
   });
+}
+
+/**
+ * A text or thinking block as Claude streams it: the `assistant` message that
+ * restates the finished block arrives before the block's stop.
+ */
+function streamedBlock(
+  sessionId: string,
+  index: number,
+  kind: "text" | "thinking",
+  chunks: readonly string[],
+  parentToolUseId: string | null = null,
+  messageId?: string,
+): SDKMessage[] {
+  const text = chunks.join("");
+  const block =
+    kind === "text" ? { text, type: "text" } : { signature: "", thinking: text, type: "thinking" };
+  return [
+    streamEvent(
+      sessionId,
+      {
+        content_block:
+          kind === "text" ? { text: "", type: "text" } : { thinking: "", type: "thinking" },
+        index,
+        type: "content_block_start",
+      },
+      parentToolUseId,
+    ),
+    ...chunks.map((chunk) =>
+      streamEvent(
+        sessionId,
+        {
+          delta:
+            kind === "text"
+              ? { text: chunk, type: "text_delta" }
+              : { thinking: chunk, type: "thinking_delta" },
+          index,
+          type: "content_block_delta",
+        },
+        parentToolUseId,
+      ),
+    ),
+    ...(parentToolUseId ? [] : [assistantMessage(sessionId, [block], messageId)]),
+    streamEvent(sessionId, { index, type: "content_block_stop" }, parentToolUseId),
+  ];
+}
+
+/** A recorded Claude stream, without its header line. */
+async function recordedFrames(recording: string): Promise<Record<string, unknown>[]> {
+  return (await readFile(new URL(`./fixtures/${recording}.ndjson`, import.meta.url), "utf8"))
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** Replays a recorded stream as the session's own query. */
+function replayingSdk(frames: readonly Record<string, unknown>[]): FakeSdk {
+  return new FakeSdk((parameters) =>
+    scriptedQuery(
+      frames
+        .filter((frame) => frame.subtype !== "hook_started" && frame.subtype !== "hook_response")
+        .map((frame) => {
+          const sessionId = providerSessionId(parameters.options);
+          if (frame.type === "system" && frame.subtype === "init") return initMessage(sessionId);
+          return message({ ...frame, session_id: sessionId });
+        }),
+    ),
+  );
+}
+
+/** A streamed block whose `assistant` restatement arrives after the block's stop. */
+function copiedAfterStop(frames: readonly SDKMessage[]): SDKMessage[] {
+  return [...frames.slice(0, -2), frames.at(-1)!, frames.at(-2)!];
+}
+
+/** The start of a root API message Claude streams. */
+function messageStart(sessionId: string, messageId = "msg_test"): SDKMessage {
+  return streamEvent(sessionId, {
+    message: { id: messageId, role: "assistant" },
+    type: "message_start",
+  });
+}
+
+/**
+ * The end of a root API message: its stop reason, or none when the CLI
+ * closes an attempt it abandoned.
+ */
+function messageEnd(sessionId: string, stopReason: string | null): SDKMessage[] {
+  return [
+    streamEvent(sessionId, {
+      delta: { stop_reason: stopReason, stop_sequence: null },
+      type: "message_delta",
+      usage: { output_tokens: 1 },
+    }),
+    streamEvent(sessionId, { type: "message_stop" }),
+  ];
+}
+
+/** The root's durable record in order: thoughts, prose segments, and each call's first start. */
+function transcriptOrder(events: readonly HarnessEvent[]): string[] {
+  const started = new Set<string>();
+  return events.flatMap((event) => {
+    if (event.type === "reasoning.completed" && !event.data.nodeId)
+      return [`reasoning:${event.data.text}`];
+    if (event.type === "assistant.message") return [`message:${replies([event]).join("")}`];
+    if (event.type !== "tool.started" || event.data.nodeId || started.has(event.data.callId))
+      return [];
+    started.add(event.data.callId);
+    return [`tool:${event.data.callId}`];
+  });
+}
+
+/** A root tool call as Claude streams it, then its result. */
+function streamedToolCall(sessionId: string, index: number, callId: string): SDKMessage[] {
+  const block = { id: callId, input: { file_path: "README.md" }, name: "Read", type: "tool_use" };
+  return [
+    streamEvent(sessionId, {
+      content_block: { ...block, input: {} },
+      index,
+      type: "content_block_start",
+    }),
+    assistantMessage(sessionId, [block]),
+    streamEvent(sessionId, { index, type: "content_block_stop" }),
+    userMessage(sessionId, [{ content: "file", tool_use_id: callId, type: "tool_result" }]),
+  ];
 }
 
 function userMessage(sessionId: string, content: readonly unknown[]): SDKMessage {

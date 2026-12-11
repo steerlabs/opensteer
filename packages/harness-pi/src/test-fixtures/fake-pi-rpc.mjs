@@ -445,6 +445,87 @@ async function runTurn(prompt) {
     });
   }
 
+  // Two assistant messages, each thinking at content index 0; the second
+  // ends its thought without restating it.
+  if (scenario === "thinking-twice") {
+    const think = (content, delta) => {
+      send({
+        assistantMessageEvent: { contentIndex: 0, type: "thinking_start" },
+        type: "message_update",
+      });
+      send({
+        assistantMessageEvent: { contentIndex: 0, delta, type: "thinking_delta" },
+        type: "message_update",
+      });
+      send({
+        assistantMessageEvent: { content, contentIndex: 0, type: "thinking_end" },
+        type: "message_update",
+      });
+    };
+    think("look first", "look first");
+    send({
+      message: { content: [], role: "assistant", stopReason: "toolUse", timestamp: 2 },
+      type: "message_end",
+    });
+    send({
+      args: { command: "ls" },
+      toolCallId: "call_1",
+      toolName: "bash",
+      type: "tool_execution_start",
+    });
+    send({
+      isError: false,
+      result: { content: [{ text: "README.md", type: "text" }] },
+      toolCallId: "call_1",
+      toolName: "bash",
+      type: "tool_execution_end",
+    });
+    think("", "then answer");
+  }
+
+  // An attempt fails mid-thought; Pi retries and the retry thinks again at
+  // the same content index.
+  if (scenario === "thinking-retry") {
+    send({
+      assistantMessageEvent: { contentIndex: 0, type: "thinking_start" },
+      type: "message_update",
+    });
+    send({
+      assistantMessageEvent: { contentIndex: 0, delta: "half a", type: "thinking_delta" },
+      type: "message_update",
+    });
+    send({
+      message: {
+        content: [],
+        errorMessage: "529 overloaded",
+        role: "assistant",
+        stopReason: "error",
+        timestamp: 2,
+      },
+      type: "message_end",
+    });
+    send({
+      attempt: 1,
+      delayMs: 10,
+      errorMessage: "529 overloaded",
+      maxAttempts: 3,
+      type: "auto_retry_start",
+    });
+    send({ attempt: 1, success: true, type: "auto_retry_end" });
+    send({
+      assistantMessageEvent: { contentIndex: 0, type: "thinking_start" },
+      type: "message_update",
+    });
+    send({
+      assistantMessageEvent: { contentIndex: 0, delta: "a whole thought", type: "thinking_delta" },
+      type: "message_update",
+    });
+    send({
+      assistantMessageEvent: { content: "a whole thought", contentIndex: 0, type: "thinking_end" },
+      type: "message_update",
+    });
+  }
+
   send({ assistantMessageEvent: { contentIndex: 0, type: "text_start" }, type: "message_update" });
   // A legal unescaped U+2028 inside a JSON string: Node's readline would split
   // here and lose the frame (pi-facts §2, docs/rpc.md:28-38).

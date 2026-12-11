@@ -14,15 +14,16 @@ import {
 } from "../computers/home-kind.js";
 import { space } from "../theme.js";
 import { TranscriptComputersContext } from "./computer-use-line.js";
+import { traceIndent } from "./trace-styles.js";
 
 type Entry = { readonly kind: string };
 
-/** The first call among these steps the Home refused because its Device is asleep. */
-export function asleepToolOf(entries: readonly Entry[]): ToolEntry | null {
-  for (const entry of entries)
-    if (entry.kind === "tool" && asleepToolFailure(entry as ToolEntry, []) !== null)
-      return entry as ToolEntry;
-  return null;
+/** Every call among these steps the Home refused because its Device is asleep, in order. */
+export function asleepToolsOf(entries: readonly Entry[]): ToolEntry[] {
+  return entries.filter(
+    (entry): entry is ToolEntry =>
+      entry.kind === "tool" && asleepToolFailure(entry as ToolEntry, []) !== null,
+  );
 }
 
 /**
@@ -72,4 +73,5 @@ function WithHome(props: {
   );
 }
 
-const styles = StyleSheet.create({ line: { paddingLeft: space[24], paddingTop: space[4] } });
+// Under the step's words, past its glyph, as a second line of its row.
+const styles = StyleSheet.create({ line: { paddingLeft: traceIndent, paddingTop: space[4] } });

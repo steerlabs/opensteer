@@ -57,7 +57,8 @@ import {
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
 import { controlFontScaleLimit, space, touchTarget, type } from "../theme.js";
-import { appear, enter, exit } from "../ui/motion.js";
+import { enter, exit } from "../ui/motion.js";
+import { useReduceMotion } from "../ui/reduce-motion.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
@@ -589,6 +590,7 @@ export const Composer = memo(function Composer(props: {
     ],
   ];
 
+  const reduceMotion = useReduceMotion();
   const shelf = useComposerShelf({
     places: view.readOnly ? null : places,
     quote: view.readOnly ? null : quote,
@@ -630,27 +632,21 @@ export const Composer = memo(function Composer(props: {
       onPresent={hold}
     />
   );
-  return (
-    <View style={styles.dock}>
-      {props.onMoreRequests ? (
-        <Pressable accessibilityRole="button" onPress={props.onMoreRequests}>
-          <AppText role="caption">Show more requests</AppText>
-        </Pressable>
-      ) : null}
-      {surface === null ? null : commandCard !== null ? (
-        <Animated.View entering={appear}>
+  // The open Request is the composer's top drawer: drawn first, its foot tucked under the bar.
+  const tray =
+    surface === null ? null : (
+      <Animated.View {...(reduceMotion ? {} : { entering: enter })} key={surface.request.id}>
+        {commandCard !== null ? (
           <CommandRequestCard
             deploymentId={deploymentId}
             disabled={!props.canRespond || requestDisabledReason !== null}
+            docked
             highlighted={surface.request.id === props.highlightRequestId}
             hostClient={hostClient}
-            key={surface.request.id}
             request={surface.request}
             view={commandCard}
           />
-        </Animated.View>
-      ) : question !== null ? (
-        <Animated.View entering={appear}>
+        ) : question !== null ? (
           <QuestionRequestCard
             canRespond={props.canRespond}
             canStartResponse={canStartRequestResponse}
@@ -659,7 +655,6 @@ export const Composer = memo(function Composer(props: {
             disabledReason={requestDisabledReason}
             highlighted={question.request.id === props.highlightRequestId}
             hostClient={hostClient}
-            key={question.request.id}
             mutationGate={props.mutationGate}
             running={props.running}
             {...(answering
@@ -669,24 +664,30 @@ export const Composer = memo(function Composer(props: {
               : { onAnswerHere: () => setAnswerInstead(question.request.id) })}
             surface={question}
           />
-        </Animated.View>
-      ) : (
-        <Animated.View entering={appear}>
+        ) : (
           <RequestCard
             canRespond={props.canRespond}
             deploymentId={deploymentId}
+            docked
             highlighted={surface.request.id === props.highlightRequestId}
             onPresent={hold}
             onSettle={settle}
             canStartResponse={canStartRequestResponse}
             disabledReason={requestDisabledReason}
             hostClient={props.hostClient}
-            key={surface.request.id}
             mutationGate={props.mutationGate}
             surface={surface}
           />
-        </Animated.View>
-      )}
+        )}
+      </Animated.View>
+    );
+  return (
+    <View style={styles.dock}>
+      {props.onMoreRequests ? (
+        <Pressable accessibilityRole="button" onPress={props.onMoreRequests}>
+          <AppText role="caption">Show more requests</AppText>
+        </Pressable>
+      ) : null}
       {failure === null ? null : (
         <View style={styles.failure}>
           <ActionLine line={failure} onDismiss={() => setFailure(null)} />
@@ -759,206 +760,209 @@ export const Composer = memo(function Composer(props: {
       {sheetOpen ? <PlaceSheet onClose={() => setSheetOpen(false)} places={places} /> : null}
       <DictationStatus controller={speech.controller} snapshot={speech.snapshot} owner={owner} />
       <VoiceDock />
-      {answering ? (
-        <AnswerBar
-          awayReason={away?.title ?? null}
-          canRespond={props.canRespond && away === null}
-          canStartResponse={canStartRequestResponse}
-          gate={props.mutationGate}
-          hostClient={hostClient}
-          key={question.request.id}
-          onStop={props.running ? () => void stop() : null}
-          stopBusy={stopping || props.runStopping}
-          stopLabel={props.stopLabel ?? "Stop this run"}
-          surface={question}
-        />
-      ) : (
-        <ComposerBar
-          shape={view.shape}
-          // What the message carries stands above the words once the bar opens.
-          // At rest the capsule's one line belongs to the words; a page it
-          // picked up by itself is only its mark there, and the placeholder names it.
-          {...(view.readOnly
-            ? {}
-            : {
-                shelf: (
-                  <ComposerShelf
-                    disabled={disabled}
-                    hostClient={hostClient}
-                    onDismissNotice={() => {
-                      staged.dismissNotice();
-                      places.dismissError();
-                    }}
-                    onRemoveFile={staged.remove}
-                    onRemovePlace={places.remove}
-                    onRemoveReply={() => changeQuote(null)}
-                    onRetry={(keys) => {
-                      for (const key of keys) staged.retry(key);
-                    }}
-                    shelf={shelf}
-                  />
-                ),
-              })}
-          {...(firstPlace?.auto === true
-            ? { restLeading: <RestMark hostClient={hostClient} icon={firstPlace.icon} /> }
-            : {})}
-          {...(view.readOnly
-            ? {}
-            : {
-                leading: (
-                  <View style={styles.leading}>
-                    <NativeMenu
-                      accessibilityHint="Attach photos, files, tabs or apps, change the model, and what else can be done here"
-                      accessibilityLabel="Thread actions"
-                      onPresent={hold}
-                      onSettle={settle}
-                      options={menuSections}
-                    >
-                      <ComposerGlyph icon="plus" />
-                    </NativeMenu>
-                    {view.shape === "rounded" && view.showField && !textHidden ? (
-                      <Pressable
-                        accessibilityHint="Puts a link to a task, automation or computer in your message"
-                        accessibilityLabel="Add a reference"
-                        accessibilityRole="button"
-                        disabled={disabled}
-                        onPress={() => startReference(input.current)}
+      <View>
+        {tray}
+        {answering ? (
+          <AnswerBar
+            awayReason={away?.title ?? null}
+            canRespond={props.canRespond && away === null}
+            canStartResponse={canStartRequestResponse}
+            gate={props.mutationGate}
+            hostClient={hostClient}
+            key={question.request.id}
+            onStop={props.running ? () => void stop() : null}
+            stopBusy={stopping || props.runStopping}
+            stopLabel={props.stopLabel ?? "Stop this run"}
+            surface={question}
+          />
+        ) : (
+          <ComposerBar
+            shape={view.shape}
+            // What the message carries stands above the words once the bar opens.
+            // At rest the capsule's one line belongs to the words; a page it
+            // picked up by itself is only its mark there, and the placeholder names it.
+            {...(view.readOnly
+              ? {}
+              : {
+                  shelf: (
+                    <ComposerShelf
+                      disabled={disabled}
+                      hostClient={hostClient}
+                      onDismissNotice={() => {
+                        staged.dismissNotice();
+                        places.dismissError();
+                      }}
+                      onRemoveFile={staged.remove}
+                      onRemovePlace={places.remove}
+                      onRemoveReply={() => changeQuote(null)}
+                      onRetry={(keys) => {
+                        for (const key of keys) staged.retry(key);
+                      }}
+                      shelf={shelf}
+                    />
+                  ),
+                })}
+            {...(firstPlace?.auto === true
+              ? { restLeading: <RestMark hostClient={hostClient} icon={firstPlace.icon} /> }
+              : {})}
+            {...(view.readOnly
+              ? {}
+              : {
+                  leading: (
+                    <View style={styles.leading}>
+                      <NativeMenu
+                        accessibilityHint="Attach photos, files, tabs or apps, change the model, and what else can be done here"
+                        accessibilityLabel="Thread actions"
+                        onPresent={hold}
+                        onSettle={settle}
+                        options={menuSections}
                       >
-                        <ComposerGlyph icon="at" muted={disabled} />
-                      </Pressable>
-                    ) : null}
-                  </View>
-                ),
-              })}
-          field={
-            view.readOnly ? (
-              // An archived thread keeps its bar so the screen does not change
-              // shape when it is opened, and keeps nothing else: there is no
-              // draft to save and no setting left that would take effect.
-              <View style={styles.archived}>
-                <AppText numberOfLines={2} role="secondary" tone="muted">
-                  {props.disabledReason ?? "This thread is archived."}
-                </AppText>
-              </View>
-            ) : view.showField ? (
-              // The lane, not the field, is what is centred against the controls:
-              // a single line of any Dynamic Type size sits level with them, and
-              // a tap in the lane's margin still reaches the field.
-              <Pressable
-                accessible={false}
-                onPress={() => input.current?.focus()}
-                // A touch that reaches the field is proof no menu is over it any
-                // more: iOS gives no dismissal event for a native menu, and this
-                // is the moment the bar can stop holding its shape for one.
-                onTouchStart={settle}
-                style={styles.lane}
-              >
-                <ComposerEditor
-                  accessibilityLabel="Message"
-                  maxHeight={fieldMaxHeight}
-                  maxImageBytes={attachmentMaxBytes}
-                  onBlur={() => setFocused(false)}
-                  onChangeText={editText}
-                  onFocus={() => {
-                    setFocused(true);
-                    settle();
-                  }}
-                  onPasteImages={(pasted) => void staged.paste(pasted)}
-                  draftPasteTarget={staged.pasteTarget}
-                  onSelectionChange={(next) => {
-                    speech.onSelectionChange(next);
-                    setCaret(next.start);
-                  }}
-                  paddingVertical={fieldPadding}
-                  placeholder={
-                    firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
-                  }
-                  ref={input}
-                  value={text}
-                />
-              </Pressable>
-            ) : (
-              // The open Request is answered by choosing, so the bar holds only
-              // its controls — and still holds the line they sit on.
-              <View style={styles.spacer} />
-            )
-          }
-          {...(view.action === null
-            ? {}
-            : {
-                action: (
-                  <View style={{ flexDirection: "row" }}>
-                    {!dictating && !voiceOn ? (
-                      <DictationMic
-                        controller={speech.controller}
-                        snapshot={speech.snapshot}
-                        owner={owner}
-                        disabled={readOnly || textHidden}
-                        onStart={speech.start}
-                      />
-                    ) : null}
-                    {!dictating ? (
-                      <View>
-                        {view.action === "voice" ? (
-                          <VoiceMic
-                            disabled={readOnly || textHidden}
-                            face="disc"
-                            onLine={setFailure}
-                          />
-                        ) : view.action === "stop" ? (
-                          <ComposerAction
-                            busy={stopping || props.runStopping}
-                            disabled={stopping || props.runStopping || away !== null}
-                            kind="stop"
-                            label={props.stopLabel ?? "Stop this run"}
-                            onPress={() => void stop()}
-                          />
-                        ) : (
-                          <ComposerAction
-                            busy={sending}
-                            disabled={!canSend}
-                            kind="send"
-                            label={
-                              sending
-                                ? "Sending"
-                                : compactionOffer.visible
-                                  ? "Summarize and send"
-                                  : "Send message"
-                            }
-                            onPress={() => void send()}
-                          />
-                        )}
-                      </View>
-                    ) : null}
-                  </View>
-                ),
-              })}
-          {...(dictating
-            ? {
-                accessory: (
-                  <DictationBar
-                    canSend={canSend}
-                    controller={speech.controller}
-                    onSend={() => void send()}
-                    owner={owner}
-                    snapshot={speech.snapshot}
-                  />
-                ),
-              }
-            : view.showPills
-              ? {
-                  accessory: props.computer ? (
-                    <View style={styles.pillsRow}>
-                      <View style={styles.pillsPrimary}>{pills}</View>
-                      <ComputerBadge computer={props.computer} />
+                        <ComposerGlyph icon="plus" />
+                      </NativeMenu>
+                      {view.shape === "rounded" && view.showField && !textHidden ? (
+                        <Pressable
+                          accessibilityHint="Puts a link to a task, automation or computer in your message"
+                          accessibilityLabel="Add a reference"
+                          accessibilityRole="button"
+                          disabled={disabled}
+                          onPress={() => startReference(input.current)}
+                        >
+                          <ComposerGlyph icon="at" muted={disabled} />
+                        </Pressable>
+                      ) : null}
                     </View>
-                  ) : (
-                    <View>{pills}</View>
+                  ),
+                })}
+            field={
+              view.readOnly ? (
+                // An archived thread keeps its bar so the screen does not change
+                // shape when it is opened, and keeps nothing else: there is no
+                // draft to save and no setting left that would take effect.
+                <View style={styles.archived}>
+                  <AppText numberOfLines={2} role="secondary" tone="muted">
+                    {props.disabledReason ?? "This thread is archived."}
+                  </AppText>
+                </View>
+              ) : view.showField ? (
+                // The lane, not the field, is what is centred against the controls:
+                // a single line of any Dynamic Type size sits level with them, and
+                // a tap in the lane's margin still reaches the field.
+                <Pressable
+                  accessible={false}
+                  onPress={() => input.current?.focus()}
+                  // A touch that reaches the field is proof no menu is over it any
+                  // more: iOS gives no dismissal event for a native menu, and this
+                  // is the moment the bar can stop holding its shape for one.
+                  onTouchStart={settle}
+                  style={styles.lane}
+                >
+                  <ComposerEditor
+                    accessibilityLabel="Message"
+                    maxHeight={fieldMaxHeight}
+                    maxImageBytes={attachmentMaxBytes}
+                    onBlur={() => setFocused(false)}
+                    onChangeText={editText}
+                    onFocus={() => {
+                      setFocused(true);
+                      settle();
+                    }}
+                    onPasteImages={(pasted) => void staged.paste(pasted)}
+                    draftPasteTarget={staged.pasteTarget}
+                    onSelectionChange={(next) => {
+                      speech.onSelectionChange(next);
+                      setCaret(next.start);
+                    }}
+                    paddingVertical={fieldPadding}
+                    placeholder={
+                      firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
+                    }
+                    ref={input}
+                    value={text}
+                  />
+                </Pressable>
+              ) : (
+                // The open Request is answered by choosing, so the bar holds only
+                // its controls — and still holds the line they sit on.
+                <View style={styles.spacer} />
+              )
+            }
+            {...(view.action === null
+              ? {}
+              : {
+                  action: (
+                    <View style={{ flexDirection: "row" }}>
+                      {!dictating && !voiceOn ? (
+                        <DictationMic
+                          controller={speech.controller}
+                          snapshot={speech.snapshot}
+                          owner={owner}
+                          disabled={readOnly || textHidden}
+                          onStart={speech.start}
+                        />
+                      ) : null}
+                      {!dictating ? (
+                        <View>
+                          {view.action === "voice" ? (
+                            <VoiceMic
+                              disabled={readOnly || textHidden}
+                              face="disc"
+                              onLine={setFailure}
+                            />
+                          ) : view.action === "stop" ? (
+                            <ComposerAction
+                              busy={stopping || props.runStopping}
+                              disabled={stopping || props.runStopping || away !== null}
+                              kind="stop"
+                              label={props.stopLabel ?? "Stop this run"}
+                              onPress={() => void stop()}
+                            />
+                          ) : (
+                            <ComposerAction
+                              busy={sending}
+                              disabled={!canSend}
+                              kind="send"
+                              label={
+                                sending
+                                  ? "Sending"
+                                  : compactionOffer.visible
+                                    ? "Summarize and send"
+                                    : "Send message"
+                              }
+                              onPress={() => void send()}
+                            />
+                          )}
+                        </View>
+                      ) : null}
+                    </View>
+                  ),
+                })}
+            {...(dictating
+              ? {
+                  accessory: (
+                    <DictationBar
+                      canSend={canSend}
+                      controller={speech.controller}
+                      onSend={() => void send()}
+                      owner={owner}
+                      snapshot={speech.snapshot}
+                    />
                   ),
                 }
-              : {})}
-        />
-      )}
+              : view.showPills
+                ? {
+                    accessory: props.computer ? (
+                      <View style={styles.pillsRow}>
+                        <View style={styles.pillsPrimary}>{pills}</View>
+                        <ComputerBadge computer={props.computer} />
+                      </View>
+                    ) : (
+                      <View>{pills}</View>
+                    ),
+                  }
+                : {})}
+          />
+        )}
+      </View>
       {view.readOnly ? null : (
         <UsageNotice notice={props.usageNotice ?? null} onOpen={props.onChangeModel} />
       )}

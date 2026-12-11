@@ -5,6 +5,7 @@ import { color, radius } from "../theme.js";
 import { StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { TaskMark } from "../ui/task-mark.js";
+import { AgentGround } from "./agent-ground.js";
 import { EngineMark } from "./settings/engine-mark.js";
 
 /** The engine the conversation runs on, whose mark every subagent in it wears. */
@@ -18,8 +19,6 @@ export function threadEngine(
   const thread = snapshot.threads.find(({ id }) => id === threadId);
   return snapshot.harnesses.find(({ id }) => id === thread?.harnessInstanceId)?.driverKind ?? null;
 }
-/** The ground under a mark, which its status dot is cut out of. */
-export const AgentGround = createContext<string>(color.background);
 
 /* ---- The mark: the engine's glyph, quiet like every trace icon, with one status dot ---- */
 
@@ -70,7 +69,7 @@ function MarkDot(props: { readonly card: AgentCard }): ReactNode {
     case "working":
       return (
         <Dot>
-          <StatusDot live={props.card.moving} size={6} tone="ember" />
+          <StatusDot size={6} tone="ember" />
         </Dot>
       );
     case "needs":

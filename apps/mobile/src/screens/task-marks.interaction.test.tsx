@@ -209,6 +209,12 @@ vi.mock("../ui/sheet.js", () => ({
   Sheet: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+// The shimmer's veil is drawn with react-native-svg, which these tests do not load.
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/task-mark.js", () => ({

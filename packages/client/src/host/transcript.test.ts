@@ -11,6 +11,7 @@ import type { TranscriptEntry } from "./client.js";
 import { LiveStreamLedger } from "./live-progress.js";
 import { conversationTurn, groupTranscriptEntries } from "./agent-activity-model.js";
 import {
+  pluginReceiptOutcome,
   requestReceipt,
   threadInputDelivery,
   visibleTranscript,
@@ -311,5 +312,25 @@ describe("a Chrome sign-in's receipt", () => {
     expect(ended({ outcome: "applied", profileName: null, sourceName: "Work" }).outcome).toBe(
       "Copied Chrome sign-in for brex.com",
     );
+  });
+});
+
+describe("a plugin approval's receipt", () => {
+  it.each([
+    ["Allowed on Unknown device", "Allowed"],
+    ["Declined on Unknown device", "Declined"],
+    ["Allowed on Web browser", "Allowed on Web browser"],
+    ["Allowed on iPhone", "Allowed on iPhone"],
+  ])("displays a plugin approval recorded as %s", (outcome, expected) => {
+    expect(pluginReceiptOutcome({ requestKind: "plugin.approval", outcome })).toBe(expected);
+  });
+
+  it("keeps any other Request's recorded outcome", () => {
+    expect(
+      pluginReceiptOutcome({
+        requestKind: "browser.sign-in",
+        outcome: "Allowed on Unknown device",
+      }),
+    ).toBe("Allowed on Unknown device");
   });
 });

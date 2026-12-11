@@ -298,6 +298,8 @@
      rounds differently re-resolves --piece-radius where it sets its own
      --composer-radius (composer-shelf.css). */
   --composer-radius: var(--radius-lg);
+  /* How far a request docked on the composer sits in from its sides. */
+  --request-inset: var(--space-8);
   --shelf-inset: var(--space-6);
   --shelf-gap: var(--space-6);
   --shelf-tile: 52px;

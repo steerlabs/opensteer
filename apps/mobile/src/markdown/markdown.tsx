@@ -26,9 +26,10 @@ import { TextLines } from "./text-lines.js";
 /**
  * How an agent's words are set. A task's are read, at full width, so they can
  * be selected in place; a chat bubble's are held, so they can't be, and it
- * takes Messages' tighter measure.
+ * takes Messages' tighter measure. A thought opened in a trace is read in
+ * place too, at the trace's size and in its soft ink, a step under the reply.
  */
-export type MarkdownLook = "bubble" | "reading";
+export type MarkdownLook = "bubble" | "reading" | "trace";
 
 /**
  * Markdown, drawn from the same parser web uses, so a reply reads the same on
@@ -50,7 +51,11 @@ export const Markdown = memo(function Markdown(props: {
   const profile = props.profile ?? "assistant";
   const blocks = useMemo(() => splitMarkdownBlocks(props.text), [props.text]);
   const prose = (
-    <View style={look === "bubble" ? styles.bubbleProse : styles.prose}>
+    <View
+      style={
+        look === "bubble" ? styles.bubbleProse : look === "trace" ? styles.traceProse : styles.prose
+      }
+    >
       {blocks.map((source, index) => (
         <Block
           key={index}
@@ -121,7 +126,7 @@ function Node(props: { readonly look: MarkdownLook; readonly node: RootContent }
       return (
         <Text
           accessibilityRole="header"
-          selectable={look === "reading"}
+          selectable={look !== "bubble"}
           style={[
             headingStyle(look, node.depth),
             accent && styles.bubbleInk,
@@ -154,9 +159,19 @@ function Node(props: { readonly look: MarkdownLook; readonly node: RootContent }
 
 function headingStyle(look: MarkdownLook, depth: number): TextStyle {
   if (look === "bubble") return styles.bubbleHeading;
+  if (look === "trace") return styles.traceHeading;
   // Three levels are all a phone column can distinguish; deeper headings are
   // drawn as the smallest one rather than as progressively invisible text.
   return depth === 1 ? styles.heading1 : depth === 2 ? styles.heading2 : styles.heading3;
+}
+
+/** A paragraph's type in each look. */
+function textStyle(look: MarkdownLook): TextStyle {
+  return look === "bubble"
+    ? styles.bubbleText
+    : look === "trace"
+      ? styles.traceText
+      : styles.readingText;
 }
 
 function Prose(props: {
@@ -166,14 +181,11 @@ function Prose(props: {
 }): ReactNode {
   const lines = useContext(TextLines);
   const ink = useContext(ChipInk);
-  const style = [
-    props.look === "bubble" ? styles.bubbleText : styles.readingText,
-    ink === "accent" && styles.bubbleInk,
-  ];
+  const style = [textStyle(props.look), ink === "accent" && styles.bubbleInk];
   return (
     <Text
       onTextLayout={lines ?? undefined}
-      selectable={props.look === "reading"}
+      selectable={props.look !== "bubble"}
       style={[style, props.chips === true && chipRoom]}
     >
       <ChipProse value={style}>{props.children}</ChipProse>
@@ -189,13 +201,7 @@ function ListView(props: { readonly list: List; readonly look: MarkdownLook }): 
       {list.children.map((item, index) => (
         <View key={index} style={styles.listItem}>
           {item.checked === null || item.checked === undefined ? (
-            <Text
-              style={[
-                look === "bubble" ? styles.bubbleText : styles.readingText,
-                styles.marker,
-                accent && styles.bubbleMarker,
-              ]}
-            >
+            <Text style={[textStyle(look), styles.marker, accent && styles.bubbleMarker]}>
               {list.ordered === true ? `${(list.start ?? 1) + index}.` : "•"}
             </Text>
           ) : (
@@ -296,7 +302,7 @@ function Table(props: { readonly look: MarkdownLook; readonly table: TableNode }
             {head?.children.map((cell, index) => (
               <Text
                 key={index}
-                selectable={look === "reading"}
+                selectable={look !== "bubble"}
                 style={[...cellStyle(index), styles.headCell]}
               >
                 <Spans nodes={cell.children} />
@@ -306,7 +312,7 @@ function Table(props: { readonly look: MarkdownLook; readonly table: TableNode }
           {rows.map((row, rowIndex) => (
             <View key={rowIndex} style={styles.tableRow}>
               {Array.from({ length: columns }, (_, index) => (
-                <Text key={index} selectable={look === "reading"} style={cellStyle(index)}>
+                <Text key={index} selectable={look !== "bubble"} style={cellStyle(index)}>
                   <Spans nodes={row.children[index]?.children ?? []} />
                 </Text>
               ))}
@@ -378,7 +384,7 @@ function LinkHold(props: {
   readonly nodes: readonly PhrasingContent[];
 }): ReactNode {
   const links = useConversationLinks();
-  if (props.look !== "reading" || links === null || !holdsLink(props.nodes)) return props.children;
+  if (props.look === "bubble" || links === null || !holdsLink(props.nodes)) return props.children;
   return <links.Hold>{props.children}</links.Hold>;
 }
 
@@ -529,6 +535,10 @@ const styles = StyleSheet.create({
   struck: { textDecorationLine: "line-through" },
   // The same ground and frame as a code block: a table is verbatim structure,
   // read in the same register as verbatim text.
+  /** A thought in a trace: the trace's 14 on 19, in its soft ink, with its headings only bolder. */
+  traceHeading: { color: color.textSoft, fontSize: 14, fontWeight: "600", lineHeight: 19 },
+  traceProse: { gap: space[8] },
+  traceText: { color: color.textSoft, fontSize: 14, fontWeight: "400", lineHeight: 19 },
   table: {
     backgroundColor: color.surfaceElevated,
     borderRadius: radius.md,

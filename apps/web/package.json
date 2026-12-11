@@ -20,6 +20,7 @@
     "test:long-thread": "tsx scripts/long-thread-journey.ts",
     "test:transcript-links": "tsx scripts/transcript-links-journey.ts",
     "test:transcript-presentation": "tsx scripts/transcript-presentation-journey.ts",
+    "gallery:transcript": "tsx scripts/transcript-gallery.ts",
     "test:browser-navigation": "tsx scripts/browser-navigation-journey.ts",
     "test:tab-drag": "tsx scripts/tab-drag-journey.ts",
     "test:tab-groups": "tsx scripts/tab-groups-journey.ts",

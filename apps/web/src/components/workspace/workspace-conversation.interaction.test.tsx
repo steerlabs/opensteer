@@ -224,7 +224,7 @@ describe("a reply's live picture belongs to its working Run", () => {
     await vi.waitFor(
       () =>
         expect(
-          document.querySelector(".transcript .run-note"),
+          document.querySelector(".transcript .turn-notice"),
           "Stopped reply never settled",
         ).not.toBeNull(),
       { timeout: 1500 },
@@ -314,12 +314,12 @@ describe("a reply's live picture belongs to its working Run", () => {
     await vi.waitFor(
       () =>
         expect(
-          document.querySelector(".transcript .run-note"),
+          document.querySelector(".transcript .turn-notice"),
           "Stopped reply never settled",
         ).not.toBeNull(),
       { timeout: 1500 },
     );
-    const stopped = [...document.querySelectorAll(".transcript .run-note")].find((note) =>
+    const stopped = [...document.querySelectorAll(".transcript .turn-notice")].find((note) =>
       /stopped/iu.test(note.textContent ?? ""),
     )!;
     const row = stopped.nextElementSibling!;

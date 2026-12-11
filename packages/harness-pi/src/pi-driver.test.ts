@@ -1481,6 +1481,53 @@ describe("Pi sessions", () => {
     await retry.adapter.close();
   });
 
+  it("keeps each assistant message's thought its own reasoning block", async () => {
+    const fixture = await setup({ scenario: "thinking-twice" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Go"));
+    await observer.waitFor("run.completed");
+    expect(
+      observer.events.flatMap((event) =>
+        event.type === "reasoning.delta" || event.type === "reasoning.completed"
+          ? [[event.type, event.data.blockId, event.data.text]]
+          : [],
+      ),
+    ).toEqual([
+      ["reasoning.delta", "thinking-0-0", "look first"],
+      ["reasoning.completed", "thinking-0-0", "look first"],
+      ["reasoning.delta", "thinking-1-0", "then answer"],
+      ["reasoning.completed", "thinking-1-0", "then answer"],
+    ]);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
+  it("completes a failed attempt's unfinished thought before the retry's", async () => {
+    const fixture = await setup({ scenario: "thinking-retry" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    await session.execute(fixture.turn("Go"));
+    await observer.waitFor("run.completed");
+    expect(
+      observer.events.flatMap((event) =>
+        event.type === "reasoning.delta" || event.type === "reasoning.completed"
+          ? [`${event.type}:${event.data.blockId}:${event.data.text}`]
+          : event.type === "assistant.message"
+            ? ["assistant.message"]
+            : [],
+      ),
+    ).toEqual([
+      "reasoning.delta:thinking-0-0:half a",
+      "reasoning.completed:thinking-0-0:half a",
+      "reasoning.delta:thinking-1-0:a whole thought",
+      "reasoning.completed:thinking-1-0:a whole thought",
+      "assistant.message",
+    ]);
+    await session.stop();
+    await fixture.adapter.close();
+  });
+
   it("survives a U+2028 inside a streamed JSON string", async () => {
     const fixture = await setup({ scenario: "line-separator" });
     const session = await fixture.adapter.startSession(fixture.context);

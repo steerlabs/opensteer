@@ -4,7 +4,7 @@ import type { SFSymbolName } from "./symbol.js";
 /** How this app draws each step glyph the shared activity model names. */
 export const activitySymbol: Record<ActivityIcon, SFSymbolName> = {
   "alert-circle": "exclamationmark.circle",
-  asterisk: "lightbulb",
+  asterisk: "asterisk",
   browser: "safari",
   "check-circle": "checkmark.circle",
   file: "doc.text",

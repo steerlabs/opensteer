@@ -1,7 +1,23 @@
-import { AsleepStepLine, isAsleepStep } from "./asleep-moment.js";
-import { RetainedToolImage } from "./asset-image.js";
 import { useVirtualTranscript } from "./virtual-transcript.js";
-import { useWindowedRows } from "./workspace/windowed-rows.js";
+import {
+  Markdown,
+  Speakers,
+  TranscriptBrowsers,
+  TranscriptDisclosures,
+  TranscriptLive,
+  noTabs,
+  usePersistentDisclosure,
+  type TranscriptTabSource,
+} from "./transcript-context.js";
+import {
+  Elapsed,
+  TraceItemView,
+  TraceLine,
+  TraceRow,
+  TraceTextScope,
+  replyPlaceChip,
+  type TranscriptTextScope,
+} from "./trace.js";
 import {
   hostMessageOutbox,
   messageDeliveryActions,
@@ -23,34 +39,25 @@ import {
   useClientConnectionName,
   useMainComputerAway,
 } from "@opensteer/client/react";
-import { AssetImage } from "./asset-image.js";
 import {
   compactionDisclosure,
   compactionLabel,
   providerRetryDetail,
   providerRetryLabel,
 } from "@opensteer/client/host";
-import {
-  useTabRead,
-  useToolOutput,
-  useTranscriptMessage,
-  useTranscriptText,
-} from "@opensteer/client/react";
+import { useTabRead, useTranscriptMessage, useTranscriptText } from "@opensteer/client/react";
 import { copyText } from "@opensteer/shared/clipboard";
 import { voiceCallSeed } from "@opensteer/core";
 import { AppCard } from "./apps/app-card.js";
-import { AppMark } from "./computer-apps/app-icons.js";
 import { useTaskSnapshot } from "./task-rows.js";
 import { taskMark, threadMark } from "@opensteer/client/host";
-import { pluginReceiptOutcome } from "./plugins/plugin-request-receipt.js";
 import {
+  Fragment,
   createContext,
   memo,
   useContext,
   useCallback,
-  Fragment,
   Suspense,
-  lazy,
   useEffect,
   useId,
   useLayoutEffect,
@@ -64,11 +71,8 @@ import {
   type SetStateAction,
 } from "react";
 import {
-  TabStore,
   type BrowserSessionUseSummary,
-  type HostSnapshot,
   incomingMessageAction,
-  activityStepHead,
   conversationActivities,
   conversationActivityTurn,
   conversationPlaces,
@@ -91,15 +95,12 @@ import {
   incomingMessagePreview,
   justSent,
   messagePages,
-  placeReply,
   replyPlaces,
   threadActivityIndicator,
-  toolBody,
   turnComputer,
   turnState,
-  turnTraceItems,
+  turnTrace,
   workRows,
-  type WorkTraceGroup,
   traceWindow,
   workSummary,
   folderMonogram,
@@ -114,8 +115,6 @@ import {
   type AgentGroup,
   type SubagentDetailEntry,
   type SubagentReader,
-  type ActivityStepHead,
-  type ActivityTone,
   type ConversationActivity as ReplyActivity,
   type ConversationActivitySelection,
   type AssignmentEntry,
@@ -123,10 +122,7 @@ import {
   type DelegationEntry,
   type MessageEntry,
   type TranscriptGroup,
-  type PlaceEntry,
   type ReasoningEntry,
-  type ReplyPlace,
-  type RequestReceiptEntry,
   type RunEntry,
   type ThreadActivity,
   type ToolEntry,
@@ -134,7 +130,7 @@ import {
   type Turn,
   type TurnDeferredWork,
   type WorkEntry,
-  type WorkRow,
+  type TraceItem,
   type WorkSummary,
   type HostClient,
 } from "@opensteer/client/host";
@@ -161,20 +157,8 @@ import type { MarkdownProfile } from "./markdown.js";
 import { readableMarkdown } from "./references/readable-markdown.js";
 import { Dialog } from "./dialog.js";
 import { Icon, type IconName } from "./icon.js";
-import { LoadingRows } from "./loading-rows.js";
 import { Popover } from "./popover.js";
-import { SiteMark } from "./site-mark.js";
-import {
-  appChip,
-  pageChip,
-  phoneChip,
-  sameChip,
-  sameChips,
-  SurfaceChip,
-  SurfaceChips,
-  SurfaceLink,
-  type ChipSurface,
-} from "./surface-chips.js";
+import { pageChip, sameChips, SurfaceChip, SurfaceChips } from "./surface-chips.js";
 import { MessageFold } from "./message-fold.js";
 import { AnsweredQuestionRow } from "./answered-question.js";
 import { useToast } from "./toast.js";
@@ -186,11 +170,6 @@ import { EditedMark } from "./message-revisions.js";
 import { AgentFolds, AgentGroupRow, AgentRow, AgentsLive, WorkflowRow } from "./subagent-rows.js";
 import { act, failureWords } from "./use-action.js";
 
-// Fetched with this module, not when a reply is first drawn: until it lands a
-// reply shows its raw Markdown, and on a weak link that wait is what people see.
-const markdownChunk = import("./markdown.js");
-const Markdown = lazy(() => markdownChunk);
-
 /**
  * The newest rows stay drawn wherever the reader is, so streaming and following the tail never
  * flicker: a screen's height of them, at most eight. A long report is a screen by itself, so a
@@ -198,7 +177,6 @@ const Markdown = lazy(() => markdownChunk);
  */
 const transcriptTail = { rows: 8, px: 900 } as const;
 
-const TranscriptLive = createContext(true);
 /**
  * The request a waiting turn waits on is on screen, above the composer: a
  * "Waiting for you" line beside it would only repeat it.
@@ -240,25 +218,11 @@ export interface ReplyActivityOwner {
   /** Closes the panel: the typing pressed again. */
   readonly onClose: () => void;
 }
-/** Activity reads as sentences: what each step did, not how long it took. */
-const QuietSteps = createContext(false);
 /** Draws the tasks one turn handed out, where they were handed out. */
 type TaskRenderer = (entries: readonly AssignmentEntry[]) => ReactNode;
 const TaskViews = createContext<TaskRenderer | undefined>(undefined);
-/** The reader's Home: a message from it leads to Home itself, not to a Thread page. */
 /** Every browser this reader can see, which a Run's pages are looked up in. */
 const TranscriptBrowserUses = createContext<readonly BrowserSessionUseSummary[]>([]);
-/**
- * The person's tabs, as links in the transcript open them. Each view that draws a tab reads it from
- * here itself (`useTabRead`), so a tab changing redraws the chips that draw it and nothing else.
- */
-export type TranscriptTabSource = Pick<HostSnapshot, "tabs" | "browserProfiles">;
-const noTabs: TranscriptTabSource = { tabs: new TabStore(), browserProfiles: [] };
-const TranscriptBrowsers = createContext<TranscriptTabSource>(noTabs);
-/** Whose transcript this is and the reader's Workspaces, which say who speaks in it. */
-const Speakers = createContext<{
-  readonly threadId: string | null;
-}>({ threadId: null });
 
 /**
  * The reader's Macs, and the client that stops one. Given, a live turn at work
@@ -345,25 +309,6 @@ function useAgentSource(
   const [store] = useState(() => new AgentSourceStore(value));
   useLayoutEffect(() => store.set(value), [store, value]);
   return store;
-}
-
-/** Persists disclosure open/closed state across virtualized row unmounts, keyed by stable id. */
-const TranscriptDisclosures = createContext<Map<string, boolean> | null>(null);
-
-function usePersistentDisclosure(
-  key: string,
-  defaultOpen = false,
-): [boolean, (next: boolean) => void] {
-  const store = useContext(TranscriptDisclosures);
-  const [open, setOpenState] = useState<boolean>(() => store?.get(key) ?? defaultOpen);
-  const setOpen = useCallback(
-    (next: boolean) => {
-      store?.set(key, next);
-      setOpenState(next);
-    },
-    [key, store],
-  );
-  return [open, setOpen];
 }
 
 const noWaitingRequests: readonly WaitingRequest[] = [];
@@ -940,6 +885,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
     a.reply === b.reply &&
     a.runId === b.runId &&
     a.continued === b.continued &&
+    a.since === b.since &&
     a.inputQueuePaused === b.inputQueuePaused &&
     a.startHold === b.startHold &&
     a.personWaiting === b.personWaiting &&
@@ -1048,6 +994,12 @@ function BylineTaskMark({
   return <TaskMark size={16} mark={mark} />;
 }
 
+/**
+ * The turn's status line: "Working for 12s" ticking while it works, why it is
+ * not working while it waits, how long it worked once it is done. It is the
+ * one disclosure of the turn's steps, and a hairline under it marks them opened.
+ * On the reader's Mac the line says where the agent is instead, with the Stop.
+ */
 function WorkStatus({
   onToggle,
   open,
@@ -1064,25 +1016,43 @@ function WorkStatus({
   const requestShown = useContext(RequestShown);
   const now = useComputerUseNow(turn);
   const kept = useKeptComputerStop(turn, now);
-  const live = connected && summary.state !== "settled";
+  // Only an agent at work shimmers ("Working"): waiting on the person, stopping, queued, starting
+  // or running on in the background is said, not animated.
+  const live = connected && summary.working === true;
   // On the reader's Mac the line says where the agent is, and still opens its steps.
   const toggle = onToggle ? { onToggle, open: open === true } : null;
   if (now) return <ComputerUseLine key={now.session.sessionId} now={now} toggle={toggle} />;
   if (kept) return <KeptComputerStopLine key={kept.sessionId} stop={kept} toggle={toggle} />;
   if (summary.state === "waiting" && requestShown && !onToggle) return null;
+  const restarting = summary.state === "live" && restartPending(turn.run);
+  const ticking = !restarting && summary.since !== undefined && connected;
+  // The line sits in the transcript's live region: the ticking words are only seen, and a screen
+  // reader hears "Working" once rather than each second.
   const head = (
-    <span className="work__label">
-      {summary.state === "live" && restartPending(turn.run) ? restartingLabel : summary.label}
-    </span>
+    <>
+      <span aria-hidden={ticking || undefined} className="work__label">
+        {restarting ? (
+          restartingLabel
+        ) : ticking ? (
+          <>
+            Working for <Elapsed live since={summary.since!} />
+          </>
+        ) : (
+          summary.label
+        )}
+      </span>
+      {ticking ? <span className="visually-hidden">Working</span> : null}
+    </>
   );
+  const className = ["work", live ? "work--live" : "", onToggle && open ? "work--open" : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div aria-label="Agent status" className={live ? "work work--live" : "work"}>
+    <div aria-label="Agent status" className={className}>
       {onToggle ? (
         <button
           aria-expanded={open}
-          className={
-            open ? "work__head work__toggle work__toggle--open" : "work__head work__toggle"
-          }
+          className="work__head work__toggle"
           onClick={onToggle}
           type="button"
         >
@@ -1373,14 +1343,18 @@ function ConversationTurn({ turn, turnKey }: { turn: Turn; turnKey: string }) {
       {tasks.length > 0 ? renderTask?.(tasks) : null}
       {turn.run && outcome ? (
         turn.run.status === "completed" && turn.run.replyMessageId === null ? (
-          <button
-            type="button"
-            className="run-note run-note--worked"
-            onClick={(event) => openActivity?.(turnKey, event.currentTarget)}
-          >
-            {silentRunLabel(turn.run)}
-            <Icon name="chevron-right" />
-          </button>
+          <div className="work">
+            <button
+              className="work__head work__toggle"
+              onClick={(event) => openActivity?.(turnKey, event.currentTarget)}
+              type="button"
+            >
+              <span className="work__label">{silentRunLabel(turn.run)}</span>
+              <span aria-hidden className="work__chevron">
+                <Icon name="chevron-right" />
+              </span>
+            </button>
+          </div>
         ) : (
           <RunOutcome conversation run={turn.run} />
         )
@@ -1407,15 +1381,6 @@ function ReplySurfaces({ turn, turnKey }: { turn: Turn; turnKey: string }) {
     sameChips,
   );
   return <SurfaceChips label="Pages and apps this reply used" surfaces={surfaces} />;
-}
-
-/** A place a reply's Run used, as its chip. */
-function replyPlaceChip(place: ReplyPlace): ChipSurface {
-  return place.kind === "page"
-    ? pageChip(place.page)
-    : place.kind === "phone"
-      ? phoneChip(place.phone)
-      : appChip(place.app);
 }
 
 /**
@@ -1737,7 +1702,7 @@ function Typing({ turnKey = null }: { turnKey?: string | null }) {
  * conversation it is a panel hung from the control that opened it, so what
  * the reader pressed stays in view, or under the header for a link; on a
  * narrow screen it is a sheet. Its steps are drawn as the turn draws them
- * anywhere, without timings or what they consumed.
+ * anywhere.
  */
 export const ConversationActivity = memo(function ConversationActivity({
   anchor,
@@ -1779,6 +1744,8 @@ export const ConversationActivity = memo(function ConversationActivity({
   const narrow = useMediaQuery("(max-width: 620px)");
   const agents = useAgentSource(subagentReader, entries, threadId, live);
   const speakers = useMemo(() => ({ threadId }), [threadId]);
+  // Its own record of what the reader opened, so a step scrolled out of a long list stays open.
+  const disclosures = useMemo(() => new Map<string, boolean>(), [threadId]);
   const titleId = useId();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const groups = useMemo(
@@ -1810,7 +1777,7 @@ export const ConversationActivity = memo(function ConversationActivity({
       <AgentsLive value={live}>
         <AgentReader value={agents}>
           <AgentFolds>
-            <QuietSteps value>
+            <TranscriptDisclosures value={disclosures}>
               <TranscriptHostClientContext value={hostClient}>
                 <Speakers value={speakers}>
                   <TranscriptBrowserUses value={browserUses}>
@@ -1836,7 +1803,7 @@ export const ConversationActivity = memo(function ConversationActivity({
                   </TranscriptBrowserUses>
                 </Speakers>
               </TranscriptHostClientContext>
-            </QuietSteps>
+            </TranscriptDisclosures>
           </AgentFolds>
         </AgentReader>
       </AgentsLive>
@@ -1953,26 +1920,24 @@ function TurnContent({
   const deferred = useDeferredWorkLoading(hostClient, threadId, turn.deferredWork, !folded);
   const summary = useMemo(() => (status ? workSummary(turn) : null), [status, turn]);
   // A note keeps its row's key folded or not, so opening the steps never redraws it.
-  // Folded, live helpers stand under the status line instead of after the words.
-  const rows = useMemo(
-    () =>
-      workRows(
-        folded ? turnWords(turn).filter((entry) => entry.kind !== "node") : (entries ?? turn.work),
-      ),
-    [entries, folded, turn],
-  );
+  // Folded, live helpers stand under the status line instead of after the words,
+  // and the trace is the last word alone: no work under way, no tail.
+  const items = useMemo(() => {
+    if (folded)
+      return turnTrace(
+        workRows(
+          turnWords(turn).filter((entry) => entry.kind !== "node"),
+          { active },
+        ),
+        null,
+      );
+    return turnTrace(workRows(entries ?? turn.work, { active }), turn);
+  }, [active, entries, folded, turn]);
   const agents = useTurnAgents(turn, folded);
-  const trace = traceWindow(rows, { showAll: folded || showAll, keep: reveal });
-  const groupedItems = useMemo(
-    () =>
-      turnTraceItems(trace.rows, {
-        active,
-        folded,
-        hasTurnStatus: summary !== null,
-      }),
-    [active, folded, summary, trace.rows],
-  );
-  const lastWord = active ? null : trace.rows.findLast(({ kind }) => kind === "note");
+  const trace = traceWindow(items, { showAll: folded || showAll, keep: reveal });
+  const lastWord = active
+    ? null
+    : trace.items.findLast((item) => item.kind === "row" && item.row.kind === "note");
   const drawn = new Set<string>();
   return (
     <div className="turn__content">
@@ -1995,23 +1960,24 @@ function TurnContent({
       ) : null}
       {trace.hidden > 0 ? (
         <button className="trace__earlier" type="button" onClick={() => setShowAll(true)}>
-          Show {trace.hidden} earlier {trace.hidden === 1 ? "step" : "steps"}
+          Show earlier work
         </button>
       ) : null}
-      {groupedItems.map((item) => {
-        if (item.kind === "work-group") {
+      {trace.items.map((item) => {
+        if (item.kind !== "row") {
+          return <TraceItemView active={active} item={item} key={item.key} reveal={reveal} />;
+        }
+        const { row } = item;
+        if (row.kind === "note") {
           return (
-            <WorkGroupSection
-              active={active}
-              group={item.group}
-              key={item.key}
-              live={live}
-              reveal={reveal}
-              turn={turn}
+            <Reply
+              copyable={item === lastWord}
+              key={row.key}
+              message={row.entry}
+              streaming={live && row.entry.streaming === true}
             />
           );
         }
-        const { row } = item;
         if (row.kind === "subagent") {
           // A helper stands where it started, with the helpers that started beside it.
           const place = agents?.placed.get(`node:${row.entry.nodeId}`);
@@ -2023,130 +1989,8 @@ function TurnContent({
             <WorkflowRow card={place.card} key={place.key} />
           );
         }
-        return (
-          <WorkRowView
-            active={active}
-            answer={row === lastWord}
-            key={row.key}
-            live={live}
-            row={row}
-            turn={turn}
-          />
-        );
+        return <TraceRow active={active} key={row.key} row={row} />;
       })}
-    </div>
-  );
-}
-
-/**
- * Collapsible work stretch folding interleaved reasoning, tools, and page visits
- * into one compact 24px header row with a bounded 256px scrollable detail list.
- */
-function WorkGroupSection({
-  active,
-  group,
-  live,
-  reveal,
-  turn,
-}: {
-  readonly active: boolean;
-  readonly group: WorkTraceGroup;
-  readonly live: boolean;
-  readonly reveal: string | null;
-  readonly turn: Turn;
-}) {
-  const revealsInner =
-    reveal !== null &&
-    group.rows.some((row) =>
-      row.kind === "steps"
-        ? row.entries.some((entry) => entry.id === reveal)
-        : row.entry.id === reveal,
-    );
-  const [open, setOpen] = usePersistentDisclosure(`work-group:${group.key}`, revealsInner);
-  useEffect(() => {
-    if (revealsInner) setOpen(true);
-  }, [revealsInner, setOpen]);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const [fades, setFades] = useState({ bottom: false, top: false });
-
-  const updateFades = useCallback(() => {
-    const element = listRef.current;
-    if (!element) return;
-    const top = element.scrollTop > 1;
-    const bottom = element.scrollHeight - element.clientHeight - element.scrollTop > 1;
-    setFades((current) =>
-      current.top === top && current.bottom === bottom ? current : { bottom, top },
-    );
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    updateFades();
-  }, [group.rows.length, open, updateFades]);
-
-  const moving = live && group.live;
-  const label = moving ? group.liveLabel : group.settledLabel;
-  const tone = !live && group.tone === "running" ? "neutral" : group.tone;
-
-  return (
-    <div className={open ? "work-group work-group--open" : "work-group"}>
-      {moving && group.liveThought && !open ? (
-        <button className="work-group__thought-preview" onClick={() => setOpen(true)} type="button">
-          <span aria-hidden className="trace-step__icon">
-            <Icon name="asterisk" />
-          </span>
-          <span className="work-group__thought-text">{group.liveThought}</span>
-        </button>
-      ) : null}
-      <div className="trace-step__row">
-        <button
-          aria-expanded={open}
-          className="trace-step__head work-group__head"
-          onClick={() => setOpen(!open)}
-          type="button"
-        >
-          <span
-            className={`trace-step__icon trace-step__icon--${tone}`}
-            style={
-              group.places.length > 0
-                ? { display: "inline-flex", width: "auto", gap: 2 }
-                : undefined
-            }
-          >
-            {group.places.length > 0 ? (
-              group.places.map((place) => (
-                <TracePlace entry={place} key={place.id} markOnly turn={turn} />
-              ))
-            ) : (
-              <Icon name={group.icon} />
-            )}
-          </span>
-          <span
-            className={moving ? "work-group__label work-group__label--live" : "work-group__label"}
-          >
-            {label}
-          </span>
-          <span className="trace-step__spacer" />
-          {group.errors > 0 ? <ErrorCount count={group.errors} /> : null}
-          {group.duration ? <span className="trace-step__duration">{group.duration}</span> : null}
-          <span aria-hidden className="trace-step__chevron">
-            <Icon name="chevron-right" />
-          </span>
-        </button>
-      </div>
-      {open ? (
-        <div
-          className="work-group__list"
-          data-fade-bottom={fades.bottom || undefined}
-          data-fade-top={fades.top || undefined}
-          onScroll={updateFades}
-          ref={listRef}
-        >
-          {group.rows.map((row) => (
-            <WorkRowView active={active} key={row.key} live={live} row={row} turn={turn} />
-          ))}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -2200,124 +2044,20 @@ function useTurnAgents(turn: Turn, folded: boolean) {
   }, [model]);
 }
 
-function WorkRowView({
-  active,
-  answer = false,
-  live,
-  row,
-  turn,
-}: {
-  active: boolean;
-  /** The turn's finished last word, which is what a person came to copy. */
-  answer?: boolean;
-  live: boolean;
-  row: WorkRow;
-  turn: Turn;
-}) {
-  switch (row.kind) {
-    case "note":
-      return (
-        <Reply
-          copyable={answer}
-          message={row.entry}
-          streaming={live && row.entry.streaming === true}
-        />
-      );
-    case "reasoning":
-      return <Reasoning entry={row.entry} active={active} />;
-    case "subagent":
-      // Drawn as an agent card by the turn, with the helpers beside it.
-      return null;
-    case "task":
-      return (
-        <div className="trace-step">
-          <StepHead head={row.head} />
-        </div>
-      );
-    case "steps":
-      return <StepsRow row={row} turn={turn} />;
-    case "place":
-      return <TracePlace entry={row.entry} turn={turn} />;
-  }
-}
-
-/**
- * Where the Run began acting in a browser tab: a stop on the trace's line, not
- * a step. It names the page as it was then and opens that exact tab while it
- * is open; a closed one stays, muted, and opens nothing.
- */
-function TracePlace({
-  entry,
-  turn,
-  markOnly = false,
-}: {
-  entry: PlaceEntry;
-  turn: Turn;
-  markOnly?: boolean;
-}) {
-  const page = useTabRead(
-    useContext(TranscriptBrowsers),
-    useCallback(
-      (sessions: TranscriptTabSource) => replyPlaceChip(placeReply(entry, sessions)),
-      [entry],
-    ),
-    sameChip,
-  );
-  // An agent is in one tab at a time: the live turn's latest stop, while its tab is listed.
-  const acting =
-    turnState(turn) !== "settled" &&
-    !page.ended &&
-    turn.work.findLast((work) => work.kind === "place") === entry;
-  if (markOnly)
-    return (
-      <>
-        {page.phone ? (
-          <Icon name="phone" />
-        ) : page.app ? (
-          <AppMark identity={page.app} />
-        ) : (
-          <SiteMark favicon={page.favicon ?? null} />
-        )}
-        {acting ? <span aria-hidden className="live-dot" /> : null}
-      </>
-    );
-  const site = page.site !== null && page.site !== page.title ? page.site : null;
-  const label = [page.title, page.site, page.ended ? "closed" : acting ? "agent working" : null]
-    .filter(Boolean)
-    .join(", ");
-  return (
-    <SurfaceLink
-      className={page.ended ? "trace-place trace-place--ended" : "trace-place"}
-      destination={page.ended ? null : page.destination}
-      label={label}
-      title={
-        page.ended ? "This page was closed" : [page.title, page.site].filter(Boolean).join(" · ")
-      }
-    >
-      <span className="trace-place__stop">
-        {page.phone ? (
-          <Icon name="phone" />
-        ) : page.app ? (
-          <AppMark identity={page.app} />
-        ) : (
-          <SiteMark favicon={page.favicon ?? null} />
-        )}
-      </span>
-      <span className="trace-place__title">{page.title}</span>
-      {site ? <span className="trace-place__site">{site}</span> : null}
-      {acting ? <span aria-hidden className="live-dot" /> : null}
-    </SurfaceLink>
-  );
-}
-
+/** A stretch of a subagent's work, or what stands between stretches: its words, or a card. */
 type SubagentPart =
-  | { readonly kind: "tools"; readonly key: string; readonly rows: WorkRow[]; readonly turn: Turn }
-  | { readonly kind: "entry"; readonly entry: Exclude<SubagentDetailEntry, ToolEntry> };
+  | { readonly kind: "trace"; readonly items: readonly TraceItem[] }
+  | {
+      readonly kind: "entry";
+      readonly entry: Extract<SubagentDetailEntry, { kind: "agent" | "message" }>;
+    };
 
 /**
- * A subagent's own steps, read-only, drawn with the transcript's own rows:
- * what it said, what it thought, the tools it called with their live output,
- * and the subagents it started, as cards.
+ * A subagent's own steps, read-only, drawn as a turn draws its own: what it
+ * said, its stretches of work grouped the same way, the work under way at the
+ * end, and the subagents it started, as cards. Its words and its cards are
+ * not a turn's, so each stretch between them is traced on its own, and only
+ * the last can be live. With no steps yet it draws nothing.
  */
 export function SubagentSteps({
   active,
@@ -2325,229 +2065,70 @@ export function SubagentSteps({
   live,
   scope,
 }: {
-  /** It is still at work, so a thought arriving opens as it does in a live turn. */
+  /** It is still at work, so its last stretch is the work under way. */
   active: boolean;
   entries: readonly SubagentDetailEntry[];
   live: boolean;
   scope?: TranscriptTextScope | undefined;
 }) {
+  // Its own record of what the reader opened, so a step scrolled out of a long list stays open.
+  const disclosures = useMemo(() => new Map<string, boolean>(), [scope?.nodeId]);
   const parts = useMemo(() => {
     const drawn: SubagentPart[] = [];
-    let tools: ToolEntry[] = [];
-    const flush = () => {
-      const [first] = tools;
-      if (!first) return;
-      const work = tools;
-      drawn.push({
-        kind: "tools",
-        key: first.id,
-        rows: workRows(work),
-        turn: { assignments: [], reply: null, run: null, runId: null, work },
+    // Nothing yet: the pane's own progress line says what it is doing.
+    if (entries.length === 0) return drawn;
+    let stretch: (ReasoningEntry | ToolEntry)[] = [];
+    const flush = (trailing: boolean) => {
+      // Only the end of the trace is the work under way, or what it is waiting on: its cards still running.
+      const items = turnTrace(workRows(stretch, { active }), null, {
+        active: trailing && active,
+        waitingOn: trailing
+          ? entries.filter((entry) => entry.kind === "agent" && entry.card.endedAt === null).length
+          : 0,
       });
-      tools = [];
+      if (items.length > 0) drawn.push({ kind: "trace", items });
+      stretch = [];
     };
     for (const entry of entries) {
-      if (entry.kind === "tool") tools.push(entry);
+      if (entry.kind === "tool" || entry.kind === "reasoning") stretch.push(entry);
       else {
-        flush();
+        flush(false);
         drawn.push({ kind: "entry", entry });
       }
     }
-    flush();
+    flush(true);
     return drawn;
-  }, [entries]);
+  }, [active, entries]);
+  if (parts.length === 0) return null;
   return (
-    <TranscriptLive value={live}>
-      <AgentsLive value={live}>
-        <AgentFolds>
-          <div className="turn__content">
-            {parts.map((part) =>
-              part.kind === "tools" ? (
-                <Fragment key={part.key}>
-                  {part.rows.map((row) => (
-                    <WorkRowView
-                      active={active}
-                      key={row.key}
-                      live={live}
-                      row={row}
-                      turn={part.turn}
-                    />
-                  ))}
-                </Fragment>
-              ) : part.entry.kind === "message" ? (
-                <SubagentMessage key={part.entry.id} entry={part.entry} scope={scope} />
-              ) : part.entry.kind === "reasoning" ? (
-                <Reasoning active={active} entry={part.entry} key={part.entry.id} scope={scope} />
-              ) : (
-                <AgentRow card={part.entry.card} key={part.entry.card.key} noun />
-              ),
-            )}
-          </div>
-        </AgentFolds>
-      </AgentsLive>
-    </TranscriptLive>
+    <TranscriptDisclosures value={disclosures}>
+      <TranscriptLive value={live}>
+        <AgentsLive value={live}>
+          <AgentFolds>
+            <TraceTextScope value={scope}>
+              <div className="turn__content">
+                {parts.map((part, index) =>
+                  part.kind === "trace" ? (
+                    // A stretch keeps its first row's key as it grows, so its rows are never redrawn.
+                    <Fragment key={`trace:${part.items[0]?.key ?? index}`}>
+                      {part.items.map((item) => (
+                        <TraceItemView active={active} item={item} key={item.key} reveal={null} />
+                      ))}
+                    </Fragment>
+                  ) : part.entry.kind === "message" ? (
+                    <SubagentMessage key={part.entry.id} entry={part.entry} scope={scope} />
+                  ) : (
+                    <AgentRow card={part.entry.card} key={part.entry.card.key} noun />
+                  ),
+                )}
+              </div>
+            </TraceTextScope>
+          </AgentFolds>
+        </AgentsLive>
+      </TranscriptLive>
+    </TranscriptDisclosures>
   );
 }
-
-function StepsRow({ row, turn }: { row: Extract<WorkRow, { kind: "steps" }>; turn: Turn }) {
-  const [open, setOpen] = usePersistentDisclosure(`steps:${row.key}`, false);
-  const [only] = row.entries;
-  const single = row.entries.length === 1 ? only : undefined;
-  const computer =
-    row.group === "computer" && only?.kind === "tool"
-      ? only.integration?.computerApp?.computer
-      : null;
-  // A step the Home refused because its Device sleeps says so whether or not the row is open.
-  const asleep = row.entries.find(
-    (entry): entry is ToolEntry => entry.kind === "tool" && isAsleepStep(entry),
-  );
-  return (
-    <div className={open ? "trace-step trace-step--open" : "trace-step"}>
-      <StepHead
-        head={row.head}
-        places={row.places.slice(0, 3).map((entry) => (
-          <TracePlace
-            entry={
-              row.currentPlace && row.currentPlace.tabId === entry.tabId ? row.currentPlace : entry
-            }
-            turn={turn}
-            markOnly
-            key={entry.id}
-          />
-        ))}
-        {...(single?.kind === "request" ? {} : { onToggle: () => setOpen(!open), open })}
-      />
-      {asleep ? <AsleepStepLine tool={asleep} /> : null}
-      {open && computer && !single ? <p className="trace-step__place">on {computer}</p> : null}
-      {open && single?.kind === "tool" ? (
-        <ToolDetail tool={single} />
-      ) : open && !single ? (
-        row.entries.length > virtualStepsThreshold ? (
-          <VirtualizedStepsList entries={row.entries} group={row.group} turn={turn} />
-        ) : (
-          // One app's steps are one activity in order, so they read as a
-          // timeline: each step's mark says how it went, not what kind it was.
-          <div
-            className={
-              row.group === "computer"
-                ? "trace-step__lines trace-step__lines--timeline"
-                : "trace-step__lines"
-            }
-          >
-            {row.entries.map((entry) =>
-              entry.kind === "place" ? (
-                <TracePlace entry={entry} turn={turn} key={entry.id} />
-              ) : (
-                <Step
-                  compact
-                  entry={entry}
-                  head={activityStepHead(entry)}
-                  key={entry.id}
-                  mark={row.group === "computer"}
-                />
-              ),
-            )}
-          </div>
-        )
-      ) : null}
-    </div>
-  );
-}
-
-const virtualStepsThreshold = 24;
-const estimateStepHeight = () => 30;
-
-function VirtualizedStepsList({
-  entries,
-  group,
-  turn,
-}: {
-  readonly entries: Extract<WorkRow, { kind: "steps" }>["entries"];
-  readonly group: Extract<WorkRow, { kind: "steps" }>["group"];
-  readonly turn: Turn;
-}) {
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const [openSteps, setOpenSteps] = useState<ReadonlySet<string>>(() => new Set());
-  const [focusedStepId, setFocusedStepId] = useState<string | null>(null);
-  const toggleStep = useCallback((id: string) => {
-    setOpenSteps((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
-  const keys = useMemo(() => entries.map((entry) => entry.id), [entries]);
-  const pinned = useMemo(() => (focusedStepId === null ? [] : [focusedStepId]), [focusedStepId]);
-  const plan = useWindowedRows({
-    list: listRef,
-    keys,
-    estimate: estimateStepHeight,
-    pinned,
-    all: false,
-  });
-  return (
-    <div
-      className={
-        group === "computer"
-          ? "trace-step__lines trace-step__lines--timeline trace-step__lines--virtual"
-          : "trace-step__lines trace-step__lines--virtual"
-      }
-      onFocusCapture={(event) => {
-        const key =
-          (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-motion-key]")?.dataset
-            .motionKey ?? null;
-        setFocusedStepId((current) => (current === key ? current : key));
-      }}
-      onBlurCapture={(event) => {
-        const next = (event.relatedTarget as HTMLElement | null)?.closest<HTMLElement>(
-          "[data-motion-key]",
-        );
-        const key =
-          next && listRef.current?.contains(next) ? (next.dataset.motionKey ?? null) : null;
-        setFocusedStepId((current) => (current === key ? current : key));
-      }}
-      ref={listRef}
-    >
-      {plan.map((item, position) => {
-        if ("spacer" in item) {
-          return (
-            <div
-              aria-hidden="true"
-              className="trace-step__spacer"
-              key={`spacer:${position}`}
-              style={{ height: Math.max(0, item.spacer) }}
-            />
-          );
-        }
-        const entry = entries[item.index]!;
-        return (
-          <div data-motion-key={entry.id} key={entry.id}>
-            {entry.kind === "place" ? (
-              <TracePlace entry={entry} turn={turn} />
-            ) : (
-              <Step
-                compact
-                entry={entry}
-                head={activityStepHead(entry)}
-                mark={group === "computer"}
-                open={openSteps.has(entry.id)}
-                onToggle={() => toggleStep(entry.id)}
-              />
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-export type TranscriptTextScope = {
-  client: HostClient;
-  threadId: string;
-  nodeId: string;
-  generation?: number | undefined;
-};
 
 function SubagentMessage({
   entry,
@@ -2572,325 +2153,6 @@ function SubagentMessage({
       </Suspense>
     </div>
   );
-}
-
-function Reasoning({
-  entry,
-  active,
-  scope,
-}: {
-  entry: ReasoningEntry;
-  active: boolean;
-  scope?: TranscriptTextScope | undefined;
-}) {
-  // Always start collapsed so long raw CoT (Claude, Pi 250KB, OpenCode) never floods the viewport;
-  // when opened, StepHead drops its preview so the first sentence is never duplicated.
-  const [open, setOpen] = usePersistentDisclosure(`reasoning:${entry.id}`, false);
-  const client = useContext(TranscriptHostClientContext);
-  const { threadId } = useContext(Speakers);
-  const content = useTranscriptText({
-    client,
-    threadId,
-    ...scope,
-    itemId: entry.itemId,
-    revision: entry.itemRevision,
-    expanded: open && entry.previewTruncated === true,
-    preview: entry.text,
-  });
-  const text = content.text;
-  const streaming = active && entry.state === "streaming";
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const followingRef = useRef(true);
-  const [fades, setFades] = useState({ bottom: false, top: false });
-
-  const updateFades = useCallback(() => {
-    const element = bodyRef.current;
-    if (!element) return;
-    const distanceFromBottom = element.scrollHeight - element.clientHeight - element.scrollTop;
-    followingRef.current = distanceFromBottom <= 8;
-    const top = element.scrollTop > 1;
-    const bottom = distanceFromBottom > 1;
-    setFades((current) =>
-      current.top === top && current.bottom === bottom ? current : { bottom, top },
-    );
-  }, []);
-
-  useLayoutEffect(() => {
-    const element = bodyRef.current;
-    if (!open || !element) return;
-    if (streaming && followingRef.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-    updateFades();
-  }, [open, streaming, text, updateFades]);
-
-  return (
-    <div className={open ? "trace-thought trace-thought--open" : "trace-thought"}>
-      <StepHead
-        head={activityStepHead(entry, { active })}
-        onToggle={() => setOpen(!open)}
-        open={open}
-      />
-      {open ? (
-        <div
-          className="trace-step__thought"
-          data-fade-bottom={fades.bottom || undefined}
-          data-fade-top={fades.top || undefined}
-          onScroll={updateFades}
-          ref={bodyRef}
-        >
-          <Suspense fallback={<p className="md-prose md-prose--plain">{readableMarkdown(text)}</p>}>
-            <Markdown streaming={content.streaming} text={text} />
-          </Suspense>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/** One step: its head, and — for anything with more to say — its detail in place. */
-function Step({
-  compact = false,
-  entry,
-  head,
-  mark = false,
-  open: controlledOpen,
-  onToggle,
-}: {
-  compact?: boolean;
-  entry: RequestReceiptEntry | ToolEntry;
-  head: ActivityStepHead;
-  mark?: boolean;
-  open?: boolean;
-  onToggle?: () => void;
-}) {
-  const [localOpen, setLocalOpen] = useState(false);
-  const open = controlledOpen ?? localOpen;
-  const toggle = onToggle ?? (() => setLocalOpen((current) => !current));
-  const className = [
-    "trace-step",
-    compact ? "trace-step--compact" : "",
-    open ? "trace-step--open" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
-  if (entry.kind === "request") {
-    return (
-      <div className={className}>
-        <StepHead
-          head={{ ...head, detail: pluginReceiptOutcome(entry) }}
-          listed={compact}
-          mark={mark}
-        />
-      </div>
-    );
-  }
-  return (
-    <div className={className}>
-      <StepHead head={head} listed={compact} mark={mark} onToggle={toggle} open={open} />
-      {open ? <ToolDetail tool={entry} /> : null}
-    </div>
-  );
-}
-
-function ToolDetail({ tool: preview }: { tool: ToolEntry }) {
-  const client = useContext(TranscriptHostClientContext);
-  const { threadId } = useContext(Speakers);
-  const detail = useToolOutput(client, threadId, preview);
-  const tool = detail.tool;
-  const body = useMemo(() => toolBody(tool), [tool]);
-  const Section = body.collapsed ? DisclosedSection : OpenSection;
-  return (
-    <div className="trace-step__body">
-      <TranscriptImageContext value={client && threadId ? { client, threadId } : null}>
-        {detail.images.map((image) => (
-          <RetainedToolImage key={image.id} imageId={image.id} />
-        ))}
-        {tool.output?.images?.map((image) => (
-          <AssetImage key={image.path} path={image.path} />
-        ))}
-      </TranscriptImageContext>
-      {body.summary ? <p className="trace-step__summary">{body.summary}</p> : null}
-      {body.command ? <pre className="trace-code trace-code--command">{body.command}</pre> : null}
-      {body.argumentsText ? <Section label="Input" text={body.argumentsText} /> : null}
-      {detail.loading ? (
-        <LoadingRows label="Loading output" rows={2} />
-      ) : detail.error ? (
-        <div className="run-note" role="alert">
-          <Icon name="alert-circle" />
-          <div>
-            <strong>Couldn't load this output.</strong>
-            <div>
-              <button className="btn" onClick={detail.reload} type="button">
-                Try again
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : body.output ? (
-        <>
-          <CopyMark label="Copy output" text={tool.output?.text ?? body.output} />
-          <Section label={body.outputLabel} text={body.output} />
-        </>
-      ) : tool.state === "running" || body.summary ? null : (
-        <span className="trace-step__empty">No output</span>
-      )}
-    </div>
-  );
-}
-
-function OpenSection({ label, text }: { label: string; text: string }) {
-  return (
-    <>
-      <span className="eyebrow eyebrow--micro">{label}</span>
-      <pre className="trace-code">{text}</pre>
-    </>
-  );
-}
-
-/** Verbatim text a reader asks for: named, and closed until then. */
-function DisclosedSection({ label, text }: { label: string; text: string }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className={open ? "trace-disclosure trace-disclosure--open" : "trace-disclosure"}>
-      <button
-        aria-expanded={open}
-        className="eyebrow eyebrow--micro trace-disclosure__toggle"
-        onClick={() => setOpen(!open)}
-        type="button"
-      >
-        <span aria-hidden className="trace-disclosure__chevron">
-          <Icon name="chevron-right" />
-        </span>
-        {label}
-      </button>
-      {open ? <pre className="trace-code">{text}</pre> : null}
-    </div>
-  );
-}
-
-/**
- * The one row shape every row and step shares: what kind of step, what
- * happened, what it happened to, and what it cost. Once open, the body says
- * the target in full, so the row drops its preview.
- */
-export function StepHead({
-  head,
-  places,
-  listed = false,
-  mark = false,
-  onToggle,
-  open,
-}: {
-  head: ActivityStepHead;
-  places?: readonly ReactNode[];
-  /**
-   * A step listed under a row, which already counts its errors: the step's own
-   * glyph or mark says it failed, and one failure is counted once.
-   */
-  listed?: boolean;
-  /** Draw how the step went in place of what kind it is, for a step inside a timeline. */
-  mark?: boolean;
-  onToggle?: () => void;
-  open?: boolean;
-}) {
-  const live = useContext(TranscriptLive);
-  const quiet = useContext(QuietSteps);
-  const tone = !live && head.tone === "running" ? "neutral" : head.tone;
-  const moving = live && head.tone === "running";
-  const content = (
-    <>
-      <span
-        className={`trace-step__icon trace-step__icon--${tone}${mark ? " trace-step__icon--mark" : ""}`}
-        style={
-          places && places.length > 0
-            ? { display: "inline-flex", width: "auto", gap: 2 }
-            : undefined
-        }
-      >
-        {places && places.length > 0 ? (
-          places
-        ) : (
-          <Icon
-            name={mark ? toneMark(head.tone) : head.icon}
-            title={
-              head.tone === "running"
-                ? live
-                  ? "Running"
-                  : "Last known: running"
-                : head.tone === "error"
-                  ? "Returned an error"
-                  : head.tone === "stopped"
-                    ? "Stopped"
-                    : undefined
-            }
-          />
-        )}
-      </span>
-      <span
-        className={
-          head.detail && !open ? "trace-step__label trace-step__label--beside" : "trace-step__label"
-        }
-      >
-        {head.label}
-      </span>
-      {head.detail && !open ? (
-        <span
-          className={`trace-step__detail trace-step__detail--${head.detailKind}${moving ? " trace-step__detail--live" : ""}`}
-          // While the step runs its detail is the work in progress; each new
-          // value arrives as itself rather than overwriting the last in place.
-          key={moving ? head.detail : undefined}
-        >
-          {head.detail}
-        </span>
-      ) : (
-        <span className="trace-step__spacer" />
-      )}
-      {head.errors > 0 && !listed ? <ErrorCount count={head.errors} /> : null}
-      {head.duration && !quiet ? (
-        <span className="trace-step__duration">{head.duration}</span>
-      ) : null}
-      {onToggle ? (
-        <span aria-hidden className="trace-step__chevron">
-          <Icon name="chevron-right" />
-        </span>
-      ) : null}
-    </>
-  );
-
-  // A step names no pages of its own: the Host records pages per Run, so the
-  // reply lists them once, under the reply, rather than every browser step
-  // repeating the whole Run's.
-  return (
-    <div className="trace-step__row">
-      {onToggle ? (
-        <button aria-expanded={open} className="trace-step__head" onClick={onToggle} type="button">
-          {content}
-        </button>
-      ) : (
-        <div className="trace-step__head">{content}</div>
-      )}
-    </div>
-  );
-}
-
-function toneMark(tone: ActivityTone): "alert-circle" | "check" | "check-circle" | "dot" | "stop" {
-  switch (tone) {
-    case "error":
-      return "alert-circle";
-    case "stopped":
-      return "stop";
-    case "running":
-      return "dot";
-    case "decided":
-      return "check-circle";
-    case "done":
-      return "check";
-  }
-}
-
-function ErrorCount({ count }: { count: number }) {
-  return <span className="trace-errors">{`· ${count} failed`}</span>;
 }
 
 /* ---- Messages ---- */
@@ -3635,13 +2897,42 @@ function showsRunOutcome(run: RunEntry): boolean {
   return hasRunOutcome(run) || (isTerminalRunEntryStatus(run.status) && restarted(run));
 }
 
-function RunRestart({ children }: { children: ReactNode }) {
+/**
+ * A line under a turn that says what happened to its Run, in one shape for
+ * every outcome: a glyph in the trace's slot, what happened, then what it
+ * means or what can be done. Only a failed Run is set apart.
+ */
+function TurnNotice({
+  children,
+  icon,
+  role,
+  title,
+  tone = "quiet",
+}: {
+  children?: ReactNode;
+  icon: IconName;
+  role?: "alert" | "status";
+  title: ReactNode;
+  tone?: "failed" | "quiet";
+}) {
   return (
-    <p className="run-restart">
-      <Icon name="reload" />
-      {children}
-    </p>
+    <div
+      className={tone === "failed" ? "turn-notice turn-notice--failed" : "turn-notice"}
+      role={role}
+    >
+      <span aria-hidden className="turn-notice__icon">
+        <Icon name={icon} />
+      </span>
+      <div className="turn-notice__body">
+        <span className="turn-notice__title">{title}</span>
+        {children}
+      </div>
+    </div>
   );
+}
+
+function RunRestart({ children }: { children: ReactNode }) {
+  return <TurnNotice icon="reload" title={children} />;
 }
 
 function RunOutcome({
@@ -3664,14 +2955,15 @@ function RunOutcome({
     const unproven = isRunTerminationUnproven(run);
     return (
       <>
-        <div className="run-failure" role="alert">
-          <span className="run-failure__title">
-            <Icon name="alert-circle" />
-            {runOutcomeTitle(run, { conversation })}
-          </span>
-          {message ? <p className="run-failure__message">{message}</p> : null}
+        <TurnNotice
+          icon="alert-circle"
+          role="alert"
+          title={runOutcomeTitle(run, { conversation })}
+          tone="failed"
+        >
+          {message ? <p className="turn-notice__message">{message}</p> : null}
           {unproven && client && threadId ? (
-            <div className="run-failure__actions">
+            <div className="turn-notice__actions">
               <button
                 className="btn btn--small btn--ghost"
                 disabled={rechecking}
@@ -3704,7 +2996,7 @@ function RunOutcome({
           {run.error?.retryable && !unproven ? (
             <p className="action-note">This looks temporary — sending again may work.</p>
           ) : null}
-        </div>
+        </TurnNotice>
         {restart}
       </>
     );
@@ -3715,13 +3007,13 @@ function RunOutcome({
     if (retired && message) {
       return (
         <>
-          <div className="run-failure" role="status">
-            <span className="run-failure__title">
-              <Icon name="alert-circle" />
-              {runInterruptedTitle(run, { conversation })}
-            </span>
-            <p className="run-failure__message">{message}</p>
-          </div>
+          <TurnNotice
+            icon="alert-circle"
+            role="status"
+            title={runInterruptedTitle(run, { conversation })}
+          >
+            <p className="turn-notice__message">{message}</p>
+          </TurnNotice>
           {restart}
         </>
       );
@@ -3734,10 +3026,10 @@ function RunOutcome({
       : "";
     return (
       <>
-        <p className="run-note">
-          <Icon name="stop" /> {runInterruptedTitle(run, { conversation })}
-          {confirmedLabel}
-        </p>
+        <TurnNotice
+          icon="stop"
+          title={`${runInterruptedTitle(run, { conversation })}${confirmedLabel}`}
+        />
         {restart}
       </>
     );
@@ -3745,30 +3037,45 @@ function RunOutcome({
   return restart;
 }
 
-/** A Thread at work before its Run has reported anything. */
+/** A Thread at work before its Run has reported anything, on the status line's row. */
 function WorkingIndicator({ label }: { label: string }) {
   const live = useContext(TranscriptLive);
   return (
-    <div className={live ? "working" : "working working--still"} role="status">
-      <span aria-hidden className="working__orb" />
-      <span className="working__label">{label}</span>
+    <div className={live ? "work work--live" : "work"} role="status">
+      <div className="work__head">
+        <span className="work__label">{label}</span>
+      </div>
     </div>
   );
 }
 
+/**
+ * Where the Run summarized the conversation so far to keep going: a line that
+ * opens, as every line of the trace does, to say what that means.
+ */
 function CompactionDivider({ run }: { run: RunEntry }) {
+  const live = useContext(TranscriptLive);
   const client = useContext(TranscriptHostClientContext);
   const { threadId } = useContext(Speakers);
+  const [open, setOpen] = usePersistentDisclosure(`compaction:${run.runId ?? run.id}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!run.compaction) return null;
+  const running = run.compaction.status === "running";
   return (
-    <div className="run-restart" role="status">
-      <details>
-        <summary title={compactionDisclosure}>{compactionLabel(run.compaction)}</summary>
-        <p>{compactionDisclosure}</p>
-      </details>
-      {run.compaction.status === "running" && client && threadId ? (
+    <div className="turn-compaction" role="status">
+      <TraceLine
+        icon={<Icon name="compact" />}
+        label={compactionLabel(run.compaction)}
+        live={live && running}
+        onToggle={() => setOpen(!open)}
+        open={open}
+      >
+        {open ? (
+          <p className="trace-line__body turn-notice__message">{compactionDisclosure}</p>
+        ) : null}
+      </TraceLine>
+      {running && client && threadId ? (
         <button
           className="btn btn--small btn--ghost"
           disabled={busy}
@@ -3801,31 +3108,31 @@ function ProviderRetryNotice({ run }: { run: RunEntry }) {
   if (!retry || retry.status !== "retrying") return null;
   const active = !isTerminalRunEntryStatus(run.status);
   return (
-    <div className="run-restart" role="status">
-      <span>
-        <strong>{providerRetryLabel(retry)}</strong> — {providerRetryDetail(retry)}
-      </span>
+    <TurnNotice icon="reload" role="status" title={providerRetryLabel(retry)}>
+      <p className="turn-notice__message">{providerRetryDetail(retry)}</p>
       {active && client && threadId ? (
-        <button
-          className="btn btn--small btn--ghost"
-          disabled={busy}
-          type="button"
-          onClick={() => {
-            setBusy(true);
-            setError(null);
-            void act(
-              client,
-              { label: "stop this run", done: "stopped", happened: "this run stopped" },
-              () => client.stopRun(threadId, run.runId ?? undefined),
-            )
-              .catch((e: unknown) => setError(failureWords(e) ?? "Could not stop run."))
-              .finally(() => setBusy(false));
-          }}
-        >
-          Stop
-        </button>
+        <div className="turn-notice__actions">
+          <button
+            className="btn btn--small btn--ghost"
+            disabled={busy}
+            type="button"
+            onClick={() => {
+              setBusy(true);
+              setError(null);
+              void act(
+                client,
+                { label: "stop this run", done: "stopped", happened: "this run stopped" },
+                () => client.stopRun(threadId, run.runId ?? undefined),
+              )
+                .catch((e: unknown) => setError(failureWords(e) ?? "Could not stop run."))
+                .finally(() => setBusy(false));
+            }}
+          >
+            Stop
+          </button>
+          {error ? <span role="alert">{error}</span> : null}
+        </div>
       ) : null}
-      {error ? <span role="alert">{error}</span> : null}
-    </div>
+    </TurnNotice>
   );
 }

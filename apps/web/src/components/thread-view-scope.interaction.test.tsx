@@ -337,7 +337,7 @@ describe("what the open task shows of itself", () => {
 
     // One question of its own, and one from work it handed out.
     const stack = () => document.querySelector(".request-stack")?.textContent ?? "";
-    expect(stack()).toContain("1 of 2");
+    expect(stack()).toContain("1/2");
     fixture.publish((snapshot) => ({
       ...snapshot,
       waitingRequests: snapshot.waitingRequests.filter(
@@ -345,7 +345,7 @@ describe("what the open task shows of itself", () => {
           !assignments.some(({ parentThreadId }) => parentThreadId === architecture),
       ),
     }));
-    await until("the answered question never left", () => expect(stack()).not.toContain("of 2"));
+    await until("the answered question never left", () => expect(stack()).not.toContain("1/2"));
   });
 
   // Failure mode: the cards read the workers of the assignments this client lists, so a task only
@@ -377,7 +377,11 @@ describe("what the open task shows of itself", () => {
 
   it("follows the tabs its own transcript names, each where it is drawn", async () => {
     await open(architecture);
-    const stop = () => document.querySelector(".trace-place__title")?.textContent;
+    // The stop is a row of the stretch under way, listed once its live row is opened.
+    await act(async () => document.querySelector<HTMLElement>(".trace-live")?.click());
+    const stop = () =>
+      document.querySelector(".trace-list .trace-line__head[title] .trace-line__label")
+        ?.textContent;
     expect(stop()).toBe("Le Petit Jardin");
     const counts = await drawsDuring(() => fixture.retitleTab(restaurant, "Le Petit Jardin · Fri"));
     // The stop reads its own tab: the transcript around it is not drawn again.

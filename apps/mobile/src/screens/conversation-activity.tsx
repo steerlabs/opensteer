@@ -29,7 +29,8 @@ import {
   type TranscriptSurfaces,
 } from "../thread/surface-chips.js";
 import { ConversationSteps } from "../thread/transcript.js";
-import { AgentEngine, AgentGround, threadEngine } from "../thread/agent-mark.js";
+import { AgentEngine, threadEngine } from "../thread/agent-mark.js";
+import { AgentGround } from "../thread/agent-ground.js";
 import { AgentMemoryContext } from "../thread/subagent-rows.js";
 import { TaskScopeContext, type TaskScope } from "../thread/task-line.js";
 import { useMobileState } from "../ui/mobile-client-context.js";

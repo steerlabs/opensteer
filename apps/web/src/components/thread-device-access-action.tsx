@@ -73,8 +73,11 @@ function DeviceGrantFollowUpCard({
   const label = capabilityName(followUp.access);
   const missing = grants === null || missingMacosGrant(grants, followUp.access);
   return (
-    <div className="input-surface input-surface--action request-card">
-      <section aria-label={`${label} on ${followUp.machineName}`} className="action-panel">
+    <div className="request-card">
+      <section
+        aria-label={`${label} on ${followUp.machineName}`}
+        className="action-panel action-panel--icon"
+      >
         <div className="action-panel__head">
           <span aria-hidden className="action-panel__icon">
             <Icon name={missing ? "lock" : "check"} />

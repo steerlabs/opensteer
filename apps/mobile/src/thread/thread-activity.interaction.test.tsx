@@ -55,6 +55,11 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("./message-hold.js", () => ({
@@ -187,13 +192,15 @@ describe("a Thread's activity on the phone", () => {
   });
 
   // The row vanished once the pill showed; only its motion should stop.
-  it("keeps the working line through an outage, holding its dot still", () => {
+  // Its words alone say it, shimmering as the status line's do, with no dot beside them.
+  it("keeps the working line through an outage, holding its words still", () => {
     const indicator = { kind: "status", label: "Working" } as const;
     const live = mount(<WorkingIndicator indicator={indicator} />);
-    expect(live.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("breathing");
+    expect(live.querySelector("[data-dot]")).toBeNull();
+    expect(live.querySelector("[data-shimmer]")?.getAttribute("data-shimmer")).toBe("true");
     const out = mount(<WorkingIndicator indicator={indicator} live={false} />);
     expect(out.querySelector("[data-working]")?.textContent).toBe("Working");
-    expect(out.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("still");
+    expect(out.querySelector("[data-shimmer]")?.getAttribute("data-shimmer")).toBe("false");
   });
 
   it.each(threadActivityScenarios(seeded).map((scenario) => [scenario.name, scenario] as const))(

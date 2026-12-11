@@ -191,9 +191,12 @@ vi.mock("react-native", async () => {
   type Children = { readonly children?: ReactNode };
   return {
     AccessibilityInfo: {
+      addEventListener: () => ({ remove: () => undefined }),
       announceForAccessibility: vi.fn(),
       setAccessibilityFocus: vi.fn(),
       announceForAccessibilityWithOptions: vi.fn(),
+      // As the reanimated mock reads it: nothing in these panes moves.
+      isReduceMotionEnabled: async () => true,
     },
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },
@@ -670,6 +673,12 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+// The shimmer's veil is drawn with react-native-svg, which these tests do not load.
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("../ui/icon-glyph.js", () => ({
   IconGlyph: (props: { icon: string; color: string }) => (

@@ -1689,6 +1689,8 @@ const ThreadView = memo(function ThreadView({
                 {/* Requests stay enabled offline; an answer then says it wasn't sent. */}
                 <RequestStack
                   composer={!voiceThread}
+                  // The composer is drawn right below: the requests are its top drawer.
+                  docked={!voiceThread && endedOriginMessage === null && !dock.composerHidden}
                   disabled={false}
                   folded={requestFolded && nowOpen}
                   items={dockItems}
