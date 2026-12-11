@@ -36,6 +36,7 @@ export const webJourneys: readonly WebJourney[] = [
   { name: "tab-reopen", seconds: 2 },
   { name: "task-done", seconds: 5 },
   { name: "task-marks", seconds: 6 },
+  { name: "task-stop", seconds: 8 },
   { name: "transcript-links", seconds: 11 },
   { name: "transcript-presentation", seconds: 10 },
   { name: "window-drag", seconds: 30 },

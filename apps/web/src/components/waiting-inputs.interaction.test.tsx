@@ -118,6 +118,7 @@ function render(
   options: {
     disabled?: boolean;
     paused?: boolean;
+    resumable?: boolean;
     onError?: (error: unknown) => void;
     local?: readonly MessageEntry[];
   } = {},
@@ -134,8 +135,7 @@ function render(
         {...(options.local ? { local: options.local } : {})}
         onError={options.onError ?? vi.fn()}
         paused={options.paused ?? false}
-        resumable
-        threadId={inputs[0]?.threadId ?? "thread"}
+        resumable={options.resumable ?? options.paused ?? false}
         viewerUserId="me"
       />
     </MemoryRouter>
@@ -353,21 +353,33 @@ describe("WaitingInputs", () => {
     expect(steerThreadInput).toHaveBeenCalledTimes(2);
   });
 
-  it("holds a paused queue behind Resume, and disables every action when the reader cannot respond", async () => {
-    const resumeThreadInputQueue = vi.fn(async () => undefined);
-    const client = { resumeThreadInputQueue } as unknown as HostClient;
+  it("marks what a Stop held without a Resume of its own, and disables every action when the reader cannot respond", async () => {
+    const client = {} as HostClient;
     const inputs = inputsOf([item("mine", "Waiting", { canCancel: true, canSteer: true })], {
       paused: true,
     });
     const container = mount(render(client, inputs, { paused: true }));
-    expect(container.querySelector(".queued__paused")?.textContent).toContain("Paused");
-    // Paused, no message is the one the next Run takes.
-    expect(container.querySelector(".queued__status")?.textContent).toBe("Queued");
-    await act(async () => button(container, "Resume").click());
-    expect(resumeThreadInputQueue).toHaveBeenCalledWith("thread");
+    // The composer offers Resume; the line only says what goes on and when.
+    expect(container.querySelector(".queued__paused")?.textContent).toBe(
+      "Held. Send a message or press Resume to go on.",
+    );
+    expect(buttons(container)).not.toContain("Resume");
+    expect(container.querySelector(".queued__status")?.textContent).toBe("Held");
 
     act(() => root?.render(render(client, inputs, { disabled: true, paused: true })));
     expect([...container.querySelectorAll("button")].every((node) => node.disabled)).toBe(true);
+  });
+
+  it("tells no one to go on who has no composer to go on from, yet still marks the rows Held", () => {
+    const inputs = inputsOf([item("mine", "Waiting")], { paused: true });
+    const container = mount(render({} as HostClient, inputs, { paused: true, resumable: false }));
+    expect(container.querySelector(".queued__paused")).toBeNull();
+    expect(container.querySelector(".queued__status")?.textContent).toBe("Held");
+  });
+
+  it("says nothing of a Stop that held nothing", () => {
+    const container = mount(render({} as HostClient, [], { paused: true }));
+    expect(container.querySelector(".queued")).toBeNull();
   });
 
   it("folds a long queue behind the messages next in line", () => {

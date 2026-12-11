@@ -434,6 +434,75 @@ integration.sequential("Run stop fencing", () => {
       runnerReceivedExecute: false,
     };
   });
+  it("holds what waited behind a Stop until the person writes again, then runs it ahead of their message", async ({
+    storeFixture,
+  }) => {
+    const { fixture, claim, stop, runStatus, store, database } = storeFixture;
+    const f = await fixture("held");
+    const run = await claim(f, "held");
+    const send = (key: string) =>
+      store.enqueueThreadInput({
+        content: [{ text: key, type: "text" }],
+        idempotencyKey: `send-${key}`,
+        policy: "queue",
+        requestedBy: f.userId,
+        source: { kind: "human" },
+        threadId: f.thread.id,
+      });
+    const waiting = await send("held-follow-up");
+    expect(waiting).toMatchObject({ disposition: "pending", run: null });
+    await stop(f, run.id, "held");
+    expect(await runStatus(run.id)).toBe("interrupted");
+    const queue = () => store.getThreadInputQueue({ requestedBy: f.userId, threadId: f.thread.id });
+    const liveRuns = () =>
+      database
+        .selectFrom("runs")
+        .select(["seedInputId", "status"])
+        .where("threadId", "=", f.thread.id)
+        .where("status", "not in", ["interrupted", "completed", "failed"])
+        .execute();
+    // The Stop held the follow-up: nothing starts behind the person's back.
+    await expect(queue()).resolves.toMatchObject({
+      paused: true,
+      items: [{ message: { id: waiting.message.id } }],
+    });
+    await expect(liveRuns()).resolves.toEqual([]);
+
+    // Writing again is the go-ahead: no Resume. What was held goes first, then this message.
+    const next = await send("held-next");
+    expect(next).toMatchObject({ disposition: "pending", run: null });
+    await expect(liveRuns()).resolves.toEqual([
+      { seedInputId: waiting.message.id, status: "queued" },
+    ]);
+    // The held message seeds the next Run; the new one waits its turn behind it.
+    const after = await queue();
+    expect(after.paused).toBe(false);
+    expect(after.items.map(({ message }) => message.id)).toEqual([next.message.id]);
+    const thread = await store.getThreadForOwner(f.thread.id, f.userId);
+    expect(thread?.inputQueuePaused).toBe(false);
+    expect(thread?.status).toBe("running");
+  });
+  it("starts the person's next message at once after a Stop that held nothing", async ({
+    storeFixture,
+  }) => {
+    const { fixture, claim, stop, runStatus, store } = storeFixture;
+    const f = await fixture("held-nothing");
+    const run = await claim(f, "held-nothing");
+    await stop(f, run.id, "held-nothing");
+    expect(await runStatus(run.id)).toBe("interrupted");
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.inputQueuePaused).toBe(true);
+    const next = await store.enqueueThreadInput({
+      content: [{ text: "Carry on", type: "text" }],
+      idempotencyKey: "send-held-nothing-next",
+      policy: "queue",
+      requestedBy: f.userId,
+      source: { kind: "human" },
+      threadId: f.thread.id,
+    });
+    expect(next).toMatchObject({ disposition: "run-queued" });
+    expect(next.run?.seedInputId).toBe(next.message.id);
+    expect((await store.getThreadForOwner(f.thread.id, f.userId))?.inputQueuePaused).toBe(false);
+  });
   it("ends a stopped Run its Runner never held instead of queueing it again", async ({
     storeFixture,
   }) => {

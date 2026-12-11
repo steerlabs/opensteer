@@ -550,6 +550,8 @@ const ThreadView = memo(function ThreadView({
   // Links in the transcript name tabs; each chip reads its own from here, so only it follows them.
   const tabSource = useTabSource(hostClient);
   const hasQueuedInputs = Boolean(inputQueue?.items.length);
+  // What a Stop held: Resume sends it on, as writing a new message does.
+  const held = Boolean(inputQueue?.paused && hasQueuedInputs && thread.status !== "archived");
   const startsRun = threadStartsRunForMessage({ runQueue, thread });
   const local = useMemo(
     () => splitLocalMessages(withOutbox, !conversational, hasQueuedInputs, startsRun),
@@ -1430,8 +1432,7 @@ const ThreadView = memo(function ThreadView({
           transcript={projected}
           onError={reportActionError}
           paused={inputQueue?.paused ?? false}
-          resumable={thread.status !== "archived" && endedOriginMessage === null}
-          threadId={thread.id}
+          resumable={held && canRespond && endedOriginMessage === null}
           viewerUserId={userId}
         />
       ) : null,
@@ -1439,13 +1440,12 @@ const ThreadView = memo(function ThreadView({
       canRespond,
       conversational,
       endedOriginMessage,
+      held,
       hostClient,
       inputQueue?.paused,
       local.afterQueue,
       projected,
       reportActionError,
-      thread.id,
-      thread.status,
       userId,
       waiting,
     ],
@@ -1819,6 +1819,17 @@ const ThreadView = memo(function ThreadView({
                     placeholder={composerPlaceholder}
                     question={dockQuestion}
                     recipient={recipient}
+                    onResume={
+                      held
+                        ? async () => {
+                            try {
+                              await hostClient.resumeThreadInputQueue(thread.id);
+                            } catch (error) {
+                              reportActionError(error);
+                            }
+                          }
+                        : undefined
+                    }
                     stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                     running={stoppable}
                     stopping={activity === "stopping"}

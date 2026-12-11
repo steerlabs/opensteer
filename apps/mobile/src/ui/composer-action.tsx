@@ -34,6 +34,8 @@ export function ComposerAction(props: ComposerActionProps): ReactNode {
             <ActivityIndicator color={color.inkOnEmber} />
           ) : props.kind === "stop" ? (
             <View style={styles.square} />
+          ) : props.kind === "resume" ? (
+            <View style={styles.play} />
           ) : (
             <View style={[styles.arrow, props.kind === "next" && styles.arrowNext]}>
               <View style={styles.arrowHead} />
@@ -64,6 +66,18 @@ const styles = StyleSheet.create({
     borderTopColor: material.destructive.borderColor,
   },
   square: { backgroundColor: color.inkOnEmber, borderRadius: 2, height: 11, width: 11 },
+  // A triangle pointing on, nudged right so it sits in the circle's optical centre.
+  play: {
+    borderBottomColor: "transparent",
+    borderBottomWidth: 7,
+    borderLeftColor: color.inkOnEmber,
+    borderLeftWidth: 11,
+    borderTopColor: "transparent",
+    borderTopWidth: 7,
+    height: 0,
+    marginLeft: 3,
+    width: 0,
+  },
   target: {
     alignItems: "center",
     height: touchTarget,

@@ -3287,7 +3287,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Release a task's paused queue (omit taskId for this task). A person's pause stays unless they ask to resume.",
+    "description": "Release a task's held queue (omit taskId for this task). A person's Stop holds until they write or ask.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3981,7 +3981,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Pause a task's queue and stop its current Run and outstanding delegated work. Voice stops only its current Run. Omit taskId for this task. Use opensteer_task_resume to release the queue.",
+    "description": "Stop a task's current Run and delegated work and hold its queue until the person writes. Voice stops only its current Run. Omit taskId for this task. opensteer_task_resume releases it.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

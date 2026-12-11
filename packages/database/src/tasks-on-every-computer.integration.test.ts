@@ -959,12 +959,14 @@ describeStore("a task runs on its own environment's computer", (it) => {
       idempotencyKey: `narrowed-home-${randomUUID()}`,
       title: "At home",
     });
+    // The person's message waits behind a Run already queued there.
     const waiting = async (threadId: typeof atHome.id) => {
       await database
         .updateTable("threads")
-        .set({ originConnectionId: f.connectionId, inputQueuePaused: true })
+        .set({ originConnectionId: f.connectionId })
         .where("id", "=", threadId)
         .execute();
+      await f.queue(threadId);
       const queued = await store.enqueueThreadInput({
         requestedBy: f.home.userId,
         threadId,

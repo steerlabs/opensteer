@@ -780,7 +780,7 @@ vi.mock("./composer-pills.js", () => ({ ComposerPills: () => null }));
 vi.mock("../ui/composer-action.js", () => ({
   ComposerAction: (props: {
     readonly disabled: boolean;
-    readonly kind: "send" | "stop";
+    readonly kind: "send" | "stop" | "resume";
     readonly label: string;
     readonly onPress: () => void;
   }) => (
@@ -4820,16 +4820,13 @@ describe("a task", () => {
     expect(harness.scrollToOffset).not.toHaveBeenCalled();
   });
 
-  it("shows Resume with a paused queue and no waiting messages", async () => {
+  it("says nothing of a Stop that held nothing: the next message simply goes", async () => {
     const host = fakeHost(
       snapshotFor({ entries: [], paused: true, queue: [], run: null, threadId: workId }),
     );
     const { container } = await mount(host, workId);
-    expect(container.querySelector('[aria-label="Queued messages"]')?.textContent).toContain(
-      "Paused",
-    );
-    await press(container, "Resume");
-    expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId);
+    expect(container.querySelector('[aria-label="Queued messages"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Resume"]')).toBeNull();
   });
 
   it("shows an empty task's waiting message without the new-task prompt, and the prompt once it goes", async () => {
@@ -4862,7 +4859,7 @@ describe("a task", () => {
     expect(text(container)).toContain("What would you like to do?");
   });
 
-  it("is paused by Stop and offers Resume", async () => {
+  it("holds what waited behind a Stop, and the composer's circle resumes it", async () => {
     const task = taskAtWork();
     const waiting = said("Include the card fees", null);
     const host = fakeHost(
@@ -4881,8 +4878,12 @@ describe("a task", () => {
     );
     const { container } = await mount(host, workId);
 
-    expect(container.querySelector('[aria-label="Queued messages"]')?.textContent).toContain(
-      "Paused",
+    const queued = container.querySelector('[aria-label="Queued messages"]');
+    expect(queued?.textContent).toContain("Held. Send a message or tap Resume to go on.");
+    expect(queued?.textContent).toContain("Held");
+    // Resume is the composer's own circle, as Stop was while the task worked.
+    expect(container.querySelector('[aria-label="Resume"]')?.getAttribute("data-kind")).toBe(
+      "resume",
     );
     await press(container, "Resume");
     expect(host.resumeThreadInputQueue).toHaveBeenCalledWith(workId);

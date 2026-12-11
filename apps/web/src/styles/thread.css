@@ -1199,6 +1199,14 @@ label.action-row input {
   height: 15px;
 }
 
+/* Resume is Send's disc carrying a play mark, filled as Stop's square is. */
+.composer__resume svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  stroke: none;
+}
+
 /* Stop is Send's disc in the destructive red, as on mobile. The icon's square
    is 11/24 of its box, so a 24px box draws it at mobile's 11px. */
 .composer__stop {

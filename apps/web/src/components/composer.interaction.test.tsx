@@ -136,6 +136,64 @@ describe("composer connection transitions", () => {
     expect(node.querySelector(".composer__send")?.getAttribute("aria-label")).toBe("Queue message");
   });
 
+  // After a Stop that held messages, Send's place offers Resume, as t3code's
+  // composer does; writing anything is a message, which sends the held ones on too.
+  it("offers Resume in Send's place while a Stop holds work, and Enter on an empty field resumes", async () => {
+    const node = document.createElement("div");
+    document.body.append(node);
+    root = createRoot(node);
+    const send = vi.fn(async () => undefined);
+    const resume = vi.fn(async () => undefined);
+    const draw = (props: {
+      running?: boolean;
+      onResume?: () => Promise<void>;
+      sendBlocked?: string;
+    }) =>
+      act(() =>
+        root.render(
+          <Composer
+            onSend={send}
+            onStop={vi.fn(async () => undefined)}
+            placeholder="Reply…"
+            {...props}
+          />,
+        ),
+      );
+    draw({ onResume: resume });
+    const resumeButton = () => node.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
+    expect(resumeButton()?.disabled).toBe(false);
+    expect(node.querySelector(".composer__send:not(.composer__resume)")).toBeNull();
+    const field = textareaView(composerField(node));
+    await act(async () =>
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => resumeButton()!.click());
+    expect(resume).toHaveBeenCalledTimes(2);
+
+    // Writing gives Send its place back, and Enter sends the words.
+    act(() => rewrite(field.element, "Do this instead"));
+    expect(resumeButton()).toBeNull();
+    expect(node.querySelector('[aria-label="Send message"]')).not.toBeNull();
+    await act(async () =>
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledTimes(2);
+
+    // While a turn runs, Stop owns the slot; with nothing held there is no Resume.
+    draw({ onResume: resume, running: true });
+    expect(resumeButton()).toBeNull();
+    expect(node.querySelector('[aria-label="Stop the run"]')).not.toBeNull();
+    draw({});
+    expect(resumeButton()).toBeNull();
+    expect(node.querySelector('[aria-label="Send message"]')).not.toBeNull();
+    // What blocks a message blocks Resume too: the held work could not start either.
+    draw({ onResume: resume, sendBlocked: "This task's AI account is unavailable." });
+    expect(resumeButton()).toBeNull();
+  });
+
   it("restores a failed submission and keeps archived threads read-only", async () => {
     const node = document.createElement("div");
     root = createRoot(node);

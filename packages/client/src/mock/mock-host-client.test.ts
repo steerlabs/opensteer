@@ -841,6 +841,60 @@ describe("MockHostClient task input queue", () => {
       vi.useRealTimers();
     }
   });
+
+  it("lets the person's next message lift what a Stop held: the held message runs first, then theirs", async () => {
+    const client = createClient();
+    try {
+      const thread = await client.createThread(threadInput(client));
+      vi.useFakeTimers();
+      const first = sendMessage(client, thread.id, "First turn");
+      const held = unwrapSend(await sendMessage(client, thread.id, "Held by the stop"));
+      await client.stopRun(thread.id);
+      await vi.advanceTimersByTimeAsync(0);
+      await first;
+      const paused = () =>
+        client.getSnapshot().threads.find(({ id }) => id === thread.id)?.inputQueuePaused;
+      expect(paused()).toBe(true);
+      expect(client.getSnapshot().runQueue.some((run) => run.threadId === thread.id)).toBe(false);
+
+      const next = unwrapSend(await sendMessage(client, thread.id, "Carry on"));
+      expect(paused()).toBe(false);
+      // The held message took the next Run; the new one waits behind it, not behind a Resume.
+      expect(next.run).toBeNull();
+      expect(
+        client.getSnapshot().inputQueues[thread.id]?.items.map(({ message }) => message.id),
+      ).toEqual([next.message.id]);
+      expect(client.getSnapshot().runQueue.some((run) => run.threadId === thread.id)).toBe(true);
+      expect(entry(client, held.message.id, thread.id)).toBeDefined();
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the person's next message at once after a Stop that held nothing", async () => {
+    const client = createClient();
+    try {
+      const thread = await client.createThread(threadInput(client));
+      vi.useFakeTimers();
+      const first = sendMessage(client, thread.id, "First turn");
+      await client.stopRun(thread.id);
+      await vi.advanceTimersByTimeAsync(0);
+      await first;
+      const next = sendMessage(client, thread.id, "Carry on");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        client.getSnapshot().threads.find(({ id }) => id === thread.id)?.inputQueuePaused,
+      ).toBe(false);
+      expect(client.getSnapshot().runQueue.some((run) => run.threadId === thread.id)).toBe(true);
+      expect(client.getSnapshot().inputQueues[thread.id]?.items ?? []).toEqual([]);
+      await vi.runAllTimersAsync();
+      expect(unwrapSend(await next).run).not.toBeNull();
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("answers where a phone reaches the preview, the same target a phone enrollment pairs with", async () => {

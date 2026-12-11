@@ -26,6 +26,7 @@
     "test:tab-groups": "tsx scripts/tab-groups-journey.ts",
     "test:task-done": "tsx scripts/task-done-journey.ts",
     "test:task-marks": "tsx scripts/task-marks-journey.ts",
+    "test:task-stop": "tsx scripts/task-stop-journey.ts",
     "test:sidebar-search": "tsx scripts/sidebar-search-journey.ts",
     "test:omnibox": "tsx scripts/omnibox-journey.ts",
     "test:pane-seams": "tsx scripts/pane-seams-journey.ts",

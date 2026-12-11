@@ -52,17 +52,18 @@ export function threadActivity(input: ThreadActivityInput): ThreadActivity {
 }
 
 /**
- * Whether the Host would start a Run for a message sent now, as it admits one:
- * an idle, unpaused Thread with no Run still going, maintenance included. A
- * queue of waiting inputs ahead is the caller's to weigh.
+ * Whether the Host would start a Run for the person's message sent now, as it
+ * admits one: an idle Thread with no Run still going, maintenance included. A
+ * Stop's hold is no bar, since the person's message lifts it; what the hold
+ * keeps waiting goes first, and a queue of waiting inputs ahead is the
+ * caller's to weigh.
  */
 export function threadStartsRunForMessage(input: {
   readonly runQueue: readonly RunQueueEntry[];
-  readonly thread: Pick<ThreadSummary, "id" | "inputQueuePaused" | "status">;
+  readonly thread: Pick<ThreadSummary, "id" | "status">;
 }): boolean {
   return (
     input.thread.status === "idle" &&
-    !input.thread.inputQueuePaused &&
     !input.runQueue.some((run) => run.threadId === input.thread.id && run.status !== "queued")
   );
 }

@@ -94,6 +94,7 @@ export function InputSurface({
   footerExtras,
   inputRef,
   onEscape,
+  onResume,
   onStop,
   placeholder,
   question = null,
@@ -121,6 +122,8 @@ export function InputSurface({
   /** Escape in the field: back to the open request's answers, when one is docked. */
   onEscape?: (() => void) | undefined;
   onStop?: (() => Promise<void>) | undefined;
+  /** See `Composer`'s `onResume`. */
+  onResume?: (() => Promise<void>) | undefined;
   placeholder: string;
   /**
    * The question docked above, for a surface whose requests are laid out apart
@@ -329,6 +332,7 @@ export function InputSurface({
           // Beside anything but a question, what is typed is an ordinary message.
           onSend={sendMessage}
           onStop={onStop}
+          onResume={onResume}
           placeholder={placeholder}
           recipient={recipient}
           references={(query) => personalReferenceCandidates(hostClient, query)}

@@ -60,8 +60,7 @@ export const WaitingInputs = memo(function WaitingInputs({
   transcript,
   onError,
   paused,
-  resumable,
-  threadId,
+  resumable = false,
   viewerUserId,
 }: {
   readonly client: HostClient;
@@ -71,15 +70,16 @@ export const WaitingInputs = memo(function WaitingInputs({
   readonly local?: readonly MessageEntry[];
   readonly transcript?: readonly TranscriptEntry[];
   readonly onError: (error: unknown) => void;
+  /** A Stop (or a retired engine) holds what waits, until the person goes on. */
   readonly paused: boolean;
-  /** Where words sent as a new message are kept until the Host answers them, as the composer's are. */
-  /** The Host runs this task's queue again on Resume: not while it is archived. */
-  readonly resumable: boolean;
-  readonly threadId: string;
+  /**
+   * The reader can go on from here: writing again or the composer's Resume
+   * sends what is held, and the line says so. Its rows say Held either way.
+   */
+  readonly resumable?: boolean;
   readonly viewerUserId: string | null;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [resuming, setResuming] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState<ReadonlySet<string>>(() => new Set());
   const seen = useRef(new Map<string, WaitingInput>());
@@ -112,7 +112,7 @@ export const WaitingInputs = memo(function WaitingInputs({
     rows.flatMap((row) => (row.input === null || localKeys.current.has(row.key) ? [row.key] : [])),
   );
 
-  if (!paused && rows.length === 0) return null;
+  if (rows.length === 0) return null;
 
   const folded = !expanded && inputs.length > foldAfter;
   const visible = folded
@@ -142,25 +142,11 @@ export const WaitingInputs = memo(function WaitingInputs({
 
   return (
     <section aria-label="Waiting for your agent" className="queued">
-      {paused ? (
-        <div className="queued__paused">
+      {paused && resumable ? (
+        <p className="queued__paused" role="status">
           <span aria-hidden className="queued__paused-dot" />
-          Paused
-          <button
-            className="queued__action"
-            disabled={disabled || resuming || !resumable}
-            onClick={() => {
-              setResuming(true);
-              void client
-                .resumeThreadInputQueue(threadId)
-                .catch(onError)
-                .finally(() => setResuming(false));
-            }}
-            type="button"
-          >
-            {resuming ? "Resuming…" : "Resume"}
-          </button>
-        </div>
+          Held. Send a message or press Resume to go on.
+        </p>
       ) : null}
       {visible.length > 0 ? (
         <ol className="queued__list">
@@ -178,6 +164,7 @@ export const WaitingInputs = memo(function WaitingInputs({
               onOpenChange={(open) => {
                 if (input) setOpen(input.messageId, open);
               }}
+              held={paused}
               position={`${index + 1} of ${rows.length}`}
               viewerUserId={viewerUserId}
             />
@@ -490,6 +477,7 @@ function WaitingRow({
   client,
   disabled,
   gone,
+  held,
   input,
   message,
   onOpenChange,
@@ -503,6 +491,8 @@ function WaitingRow({
   readonly disabled: boolean;
   /** No longer waiting, kept only for the edit still open on it. */
   readonly gone: boolean;
+  /** Waiting behind a Stop rather than its turn. */
+  readonly held: boolean;
   readonly input: WaitingInput | null;
   readonly message: MessageEntry;
   readonly onOpenChange: (open: boolean) => void;
@@ -636,7 +626,9 @@ function WaitingRow({
                   <Icon name="close" />
                 </button>
               ) : null}
-              <span className="queued__status">{input.next ? "Up next" : "Queued"}</span>
+              <span className="queued__status">
+                {held ? "Held" : input.next ? "Up next" : "Queued"}
+              </span>
               {input.edit ? (
                 <>
                   <span aria-hidden className="waiting__sep">

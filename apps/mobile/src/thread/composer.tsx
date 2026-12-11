@@ -150,6 +150,8 @@ export const Composer = memo(function Composer(props: {
   /** Focus after a quote or an edit has been saved in this draft. */
   readonly focusDraft?: number;
   readonly running: boolean;
+  /** A Stop holds messages: the empty bar's circle is Resume, which sends them on. */
+  readonly resumable?: boolean;
   readonly replyStopRunId: string | null;
   readonly runStopping: boolean;
   /** Names what Stop stops, where more than one thing on screen can be stopped. */
@@ -209,6 +211,13 @@ export const Composer = memo(function Composer(props: {
     },
   );
   const stopping = stopAction.running;
+  const resumeAction = useScreenAction<void, void>(props.hostClient, `queue-resume:${threadId}`, {
+    label: "resume the task",
+    done: "resumed",
+    execute: async () => {
+      await hostClient.resumeThreadInputQueue(threadId);
+    },
+  });
   // A reply Stop can settle from that Run’s evidence. The task Stop covers its whole tree.
   const { replyStopRunId } = props;
   const detail = useThreadTranscript(props.hostClient, threadId, props.observed ?? true);
@@ -330,6 +339,7 @@ export const Composer = memo(function Composer(props: {
     presenting: presenting || sheetOpen,
     quote: quote !== null,
     readOnly,
+    resumable: props.resumable === true && !props.executionBlockedReason,
     running: props.running,
     sending,
     text: displayedText,
@@ -698,6 +708,11 @@ export const Composer = memo(function Composer(props: {
           <ActionLine line={stopAction.line} onDismiss={stopAction.dismiss} />
         </View>
       )}
+      {resumeAction.line === null ? null : (
+        <View style={styles.failure}>
+          <ActionLine line={resumeAction.line} onDismiss={resumeAction.dismiss} />
+        </View>
+      )}
       {draftNotice === null ? null : (
         <Animated.View entering={enter} exiting={exit} style={styles.failure}>
           <AppText role="secondary" tone="danger">
@@ -915,6 +930,14 @@ export const Composer = memo(function Composer(props: {
                               kind="stop"
                               label={props.stopLabel ?? "Stop this run"}
                               onPress={() => void stop()}
+                            />
+                          ) : view.action === "resume" ? (
+                            <ComposerAction
+                              busy={resumeAction.running}
+                              disabled={disabled || away !== null}
+                              kind="resume"
+                              label="Resume"
+                              onPress={() => void resumeAction.run()}
                             />
                           ) : (
                             <ComposerAction

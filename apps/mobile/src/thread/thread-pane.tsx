@@ -662,6 +662,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [conversational, inputQueue, threadId, withOutbox],
   );
   const hasQueuedInputs = Boolean(inputQueue?.items.length);
+  // What a Stop held: Resume sends it on, as writing a new message does.
+  const held = Boolean(
+    inputQueue?.paused && hasQueuedInputs && thread !== null && thread.status !== "archived",
+  );
   const startsRun =
     thread !== null && threadStartsRunForMessage({ runQueue: threadDetail.runQueue, thread });
   const local = useMemo(
@@ -1343,7 +1347,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
             local={local.afterQueue}
             onOpenThread={props.onOpenThread}
             paused={inputQueue?.paused ?? false}
-            resumable={thread.status !== "archived" && endedMessage === null}
+            resumable={held && canRespond && endedMessage === null}
             threadId={threadId}
             transcript={withOutbox}
             viewerUserId={viewerUserId}
@@ -1358,6 +1362,8 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       editing,
       editingReply,
       canRespond,
+      endedMessage,
+      held,
       hostClient,
       local.afterQueue,
       withOutbox,
@@ -1933,6 +1939,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   {...(threadDetail.moreRequests ? { onMoreRequests: loadMoreRequests } : {})}
                   focusDraft={focusDraft}
                   running={stoppable}
+                  resumable={held}
                   replyStopRunId={conversational ? (stopTarget?.id ?? null) : null}
                   stopLabel={conversational ? "Stop the reply" : "Stop the task"}
                   runStopping={activity === "stopping"}
