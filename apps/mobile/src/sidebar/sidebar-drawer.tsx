@@ -170,11 +170,15 @@ export function SidebarDrawer(props: {
     return () => cancelAnimationFrame(frame);
   }, [held, offset, ready, target, unfold]);
   // Closing a drawer already closed or on its way closed changes nothing: starting its spring
-  // again from rest would stall the slide. A finger holding it decides where it goes.
+  // again from rest would stall the slide. A close takes the drawer even from a finger holding
+  // it: the shell closes it only when what lies under it has changed — a choice, another screen,
+  // the sidebar docking beside it — so it must not open again where the finger lets go. That
+  // release, coming later, finds nothing held.
   const close = useCallback(() => {
     scheduleOnUI(() => {
       "worklet";
-      if (held.value || target.value === 0) return;
+      if (!held.value && target.value === 0) return;
+      held.value = false;
       settle(false, 0);
     });
   }, [held, settle, target]);

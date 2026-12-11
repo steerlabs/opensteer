@@ -6,11 +6,11 @@ import {
 } from "../browser/agent-request-results.js";
 import { requestResult } from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
-import type { OpensteerStore } from "@opensteer/database";
+import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { delay } from "@opensteer/shared/delay";
-import type { ContinuationService } from "../agents/continuation-service.js";
+import { answerAttachments, type ContinuationService } from "../agents/continuation-service.js";
 import { chromeCookiesResult } from "../browser/browser-source-service.js";
 import { savedLoginRequestResult } from "../browser/password-sign-in-service.js";
 import type { RunCaller } from "./agent-caller.js";
@@ -61,7 +61,7 @@ export class RequestHold {
     let stopped = false;
     let admitted = false;
     let reported = false;
-    const stopRun = async (reason: "limit" | "queued-input" | "device-access") => {
+    const stopRun = async (reason: HeldRunStopReason) => {
       const stop = await this.options.store.stopHeldRun(claims, reason);
       if (!stop) throw executionEnded;
       stopped = true;
@@ -112,6 +112,12 @@ export class RequestHold {
                     ) === true));
               if (needsFilesRouteRebuild) {
                 await stopRun("device-access");
+                throw executionEnded;
+              }
+              // A tool result carries no files every engine can read, so an answer with
+              // files ends the call's Run and continues the task with them as its input.
+              if (answerAttachments(outcome.request).length > 0) {
+                await stopRun("answer-files");
                 throw executionEnded;
               }
               const record = outcomeRecord(input.tool, input.result, outcome);

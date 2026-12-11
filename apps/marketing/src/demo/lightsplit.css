@@ -1,0 +1,775 @@
+/* ---------- Your apps, signed in and ready: three suppliers' lists and the Excel workbook ---------- */
+
+/* A window sized for the pane: the sidebar of signed-in tabs and one wide place, no dock. */
+#lightsplit .ow {
+  width: 1180px;
+  height: 840px;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 9%),
+    0 50px 100px -40px rgb(0 0 0 / 70%);
+}
+#lightsplit .ow__mid {
+  width: 932px;
+}
+
+/* ---------- Favicons ---------- */
+.fav--dk,
+.fav--ar {
+  color: #fff;
+  font:
+    800 7.5px/16px Arial,
+    sans-serif;
+  letter-spacing: -0.03em;
+  text-align: center;
+}
+.fav--dk {
+  background: #cc0000;
+}
+.fav--ar {
+  background: #000;
+  font-size: 10px;
+}
+.fav--mo {
+  overflow: hidden;
+  background: #fff;
+}
+.fav--mo img {
+  width: auto;
+  max-width: none;
+  height: 15px;
+  margin: 0.5px 0 0 0.5px;
+  place-self: start;
+}
+
+/* ---------- The suppliers' sites ---------- */
+.sp {
+  background: #fff;
+  color: #1c1c1c;
+  font:
+    14px/1.35 Arial,
+    Helvetica,
+    sans-serif;
+}
+.sp .ic {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.sp__mast {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  height: 62px;
+  padding: 0 24px;
+  border-bottom: 1px solid #e4e4e4;
+}
+.sp__logo {
+  display: block;
+  flex: none;
+  width: auto;
+  height: 28px;
+}
+.sp--dk .sp__logo svg {
+  display: block;
+  width: 104px;
+  height: 29px;
+}
+.sp__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  max-width: 330px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #c8c8c8;
+  border-radius: 4px;
+  color: #737373;
+  font-size: 13.5px;
+}
+.sp__acct {
+  display: flex;
+  flex-direction: column;
+  margin-left: auto;
+  line-height: 1.2;
+}
+.sp__acct small {
+  color: #666;
+  font-size: 12px;
+}
+.sp__acct b {
+  font-size: 13.5px;
+}
+.sp__cart {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+}
+.sp__cart .ic {
+  width: 22px;
+  height: 22px;
+}
+.sp__cart i {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  font:
+    700 10px/1 Arial,
+    sans-serif;
+}
+.sp__nav {
+  display: flex;
+  align-items: stretch;
+  gap: 28px;
+  height: 40px;
+  padding: 0 24px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.sp__nav > * {
+  display: grid;
+  align-items: center;
+  border-bottom: 3px solid transparent;
+}
+.sp__body {
+  padding: 18px 24px;
+}
+.sp__crumb {
+  color: #6b6b6b;
+  font-size: 12.5px;
+}
+.sp__crumb i {
+  margin: 0 4px;
+  font-style: normal;
+}
+.sp__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 14px;
+}
+.sp__head h3 {
+  margin: 0;
+  font-size: 26px;
+  letter-spacing: -0.01em;
+}
+.sp__tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.sp__tag .ic {
+  width: 13px;
+  height: 13px;
+  stroke-width: 2.6;
+}
+.sp__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.sp__table th {
+  padding: 8px 10px;
+  background: #f3f3f3;
+  border-bottom: 1px solid #d9d9d9;
+  font-size: 12.5px;
+  text-align: left;
+}
+.sp__table th small {
+  display: block;
+  color: #777;
+  font-size: 11px;
+  font-weight: 500;
+}
+.sp__break {
+  font-weight: 600;
+}
+.sp__table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid #ececec;
+  white-space: nowrap;
+  transition: background 260ms;
+}
+.sp__table td b {
+  display: block;
+  font-size: 13.5px;
+}
+.sp__table td small {
+  color: #777;
+  font-size: 11.5px;
+}
+.sp__price {
+  font-weight: 700;
+}
+/* The agent reading down the list: each row it has read keeps a light mark of its colour. */
+.sp tr.is-read td {
+  background: #eaf3fd;
+}
+.sp tr.is-read .sp__price {
+  color: #0b57d0;
+}
+
+/* DigiKey: a white masthead, the red wordmark, a red underline on where you are. */
+.sp--dk .sp__nav {
+  border-bottom: 1px solid #e4e4e4;
+  color: #333;
+}
+.sp--dk .sp__nav b {
+  border-bottom-color: #cc0000;
+  color: #cc0000;
+}
+.sp--dk .sp__cart i {
+  background: #cc0000;
+  color: #fff;
+}
+.sp--dk .sp__tag {
+  background: #fdeaea;
+  color: #a30000;
+}
+
+/* Mouser: its blue bar under the mark. */
+.sp--mo .sp__search {
+  gap: 10px;
+  padding-right: 0;
+  border-color: #114585;
+}
+.sp--mo .sp__search i {
+  width: 1px;
+  height: 20px;
+  background: #c8c8c8;
+}
+.sp--mo .sp__search .ic {
+  width: 36px;
+  height: 34px;
+  margin-left: auto;
+  padding: 9px;
+  background: #114585;
+  color: #fff;
+}
+.sp--mo .sp__nav {
+  background: #114585;
+  color: #fff;
+}
+.sp--mo .sp__nav b {
+  border-bottom-color: #ffc20e;
+}
+.sp--mo .sp__cart i {
+  background: #ffc20e;
+  color: #1c1c1c;
+}
+.sp--mo .sp__tag {
+  background: #e7eef7;
+  color: #114585;
+}
+.sp--mo .sp__table th {
+  background: #e7eef7;
+}
+
+/* Arrow: the grey wordmark and a black bar. */
+.sp--ar .sp__logo {
+  height: 24px;
+}
+.sp--ar .sp__search .ic {
+  margin-left: auto;
+}
+.sp--ar .sp__nav {
+  background: #1d1d1d;
+  color: #f2f2f2;
+}
+.sp--ar .sp__nav b {
+  border-bottom-color: #f2f2f2;
+}
+.sp--ar .sp__cart i {
+  background: #1d1d1d;
+  color: #fff;
+}
+.sp--ar .sp__tag {
+  background: #ededed;
+  color: #1d1d1d;
+}
+
+/* ---------- Excel for Mac ---------- */
+.xl {
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  color: #1f1f1f;
+  font:
+    13px/1.3 -apple-system,
+    BlinkMacSystemFont,
+    "Inter Variable",
+    sans-serif;
+}
+.xl .ic {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.xl__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: none;
+  height: 38px;
+  padding: 0 12px 0 14px;
+  background: #f0f0f0;
+  color: #3b3b3b;
+}
+.xl__save {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.xl__toggle {
+  position: relative;
+  width: 26px;
+  height: 15px;
+  border-radius: 8px;
+  background: #107c41;
+}
+.xl__toggle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+.xl__quick {
+  display: flex;
+  gap: 12px;
+}
+.xl__name {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.xl__find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 200px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 9px;
+  border: 1px solid #d4d4d4;
+  border-radius: 6px;
+  background: #fafafa;
+  color: #767676;
+  font-size: 12px;
+}
+.xl__find .ic {
+  width: 13px;
+  height: 13px;
+}
+.xl__tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 20px;
+  flex: none;
+  height: 32px;
+  padding: 0 16px;
+  background: #f0f0f0;
+  color: #3b3b3b;
+  font-size: 13px;
+}
+.xl__tabs > span {
+  display: grid;
+  align-items: center;
+  border-bottom: 3px solid transparent;
+}
+.xl__tabs .is-on {
+  border-bottom-color: #107c41;
+  color: #107c41;
+  font-weight: 600;
+}
+.xl__tabs .xl__share {
+  display: flex;
+  gap: 6px;
+  align-self: center;
+  margin-left: auto;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 5px;
+  background: #107c41;
+  color: #fff;
+  font-weight: 600;
+}
+.xl__ribbon {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: 64px;
+  padding: 6px 4px 8px;
+  border-bottom: 1px solid #d6d6d6;
+  background: #f0f0f0;
+  color: #333;
+  font-size: 12.5px;
+}
+.xl__grp {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+  border-right: 1px solid #d9d9d9;
+}
+.xl__grp small {
+  font-size: 11px;
+  line-height: 1.15;
+  text-align: center;
+}
+.xl__paste,
+.xl__styles > span,
+.xl__edit > span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.xl__paste .ic {
+  width: 24px;
+  height: 24px;
+}
+.xl__font,
+.xl__num {
+  display: grid;
+  grid-auto-flow: row;
+  align-content: center;
+  gap: 6px;
+}
+.xl__font {
+  grid-template-columns: auto auto;
+}
+.xl__font .xl__fmt {
+  grid-column: 1 / -1;
+}
+.xl__drop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 52px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid #cdcdcd;
+  border-radius: 4px;
+  background: #fff;
+}
+.xl__font .xl__drop:first-child {
+  min-width: 112px;
+}
+.xl__num .xl__drop {
+  min-width: 100px;
+}
+.xl__drop .ic {
+  width: 11px;
+  height: 11px;
+}
+.xl__fmt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.xl__fmt b {
+  font-size: 13px;
+}
+.xl__styles,
+.xl__edit {
+  gap: 16px;
+}
+.xl__styles .ic,
+.xl__edit .ic {
+  width: 20px;
+  height: 20px;
+}
+.xl__edit b {
+  font-size: 19px;
+  line-height: 20px;
+}
+.xl__formula {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 30px;
+  border-bottom: 1px solid #d4d4d4;
+  font-size: 13.5px;
+}
+.xl__ref {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 92px;
+  height: 100%;
+  padding: 0 8px;
+  border-right: 1px solid #d4d4d4;
+}
+.xl__ref .ic {
+  width: 11px;
+  height: 11px;
+  color: #777;
+}
+.xl__fx {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 12px;
+  border-right: 1px solid #e2e2e2;
+  color: #8a8a8a;
+}
+.xl__fx .ic {
+  width: 13px;
+  height: 13px;
+}
+.xl__fx em {
+  color: #444;
+  font:
+    italic 14px Georgia,
+    serif;
+}
+.xl__f {
+  padding: 0 10px;
+  white-space: nowrap;
+}
+.xl__sheet {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.xl__grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: 38px 168px 104px 104px 104px 108px 100px 84px 1fr;
+  grid-template-rows: 22px;
+  grid-auto-rows: 30px;
+  font-size: 14px;
+}
+.xl__corner,
+.xl__ch,
+.xl__rh {
+  display: grid;
+  place-items: center;
+  border: solid #d9d9d9;
+  border-width: 0 1px 1px 0;
+  background: #f5f5f5;
+  color: #616161;
+  font-size: 12px;
+  font-weight: 400;
+}
+.xl__ch.is-hl {
+  border-bottom: 2px solid #107c41;
+  background: #d9efe2;
+  color: #0e6b39;
+  font-weight: 600;
+}
+.xl__rh.is-hl {
+  border-right: 2px solid #107c41;
+  background: #d9efe2;
+  color: #0e6b39;
+  font-weight: 600;
+}
+.xl__c {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 7px;
+  border: solid #e4e4e4;
+  border-width: 0 1px 1px 0;
+  white-space: nowrap;
+}
+.xl__num {
+  justify-content: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+/* The title runs over the empty cells to its right, as overflowing text does in Excel. */
+.xl__title {
+  position: relative;
+  z-index: 1;
+  overflow: visible;
+  font-size: 16px;
+  font-weight: 700;
+}
+.xl__c[data-cell="A1"],
+.xl__c[data-cell="B1"],
+.xl__c[data-cell="C1"] {
+  border-right-color: transparent;
+}
+.xl__th {
+  border-color: #156082;
+  background: #156082;
+  color: #fff;
+  font-weight: 700;
+}
+.xl__th:not([data-cell="A4"]) {
+  justify-content: flex-end;
+}
+.xl__th[data-cell="F4"] {
+  justify-content: flex-start;
+}
+/* Excel's Input cell style: the one number a person is meant to change. */
+.xl__input {
+  justify-content: flex-end;
+  border: 1px solid #7f7f7f;
+  background: #ffcc99;
+  color: #3f3f76;
+  font-weight: 600;
+}
+.xl__sum {
+  border-top: 1px solid #156082;
+  border-bottom: 3px double #156082;
+  font-weight: 700;
+}
+.xl__saved {
+  font-weight: 700;
+}
+.xl__vs {
+  color: #5c5c5c;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+/* Excel's Good style, from conditional formatting: the cheapest price in each row. */
+.xl__c.is-good,
+.xl__win:not(:empty) {
+  background: #c6efce;
+  color: #006100;
+}
+.xl__c.is-new {
+  animation: xl-new 760ms ease-out;
+}
+.xl__c.is-recalc {
+  animation: xl-recalc 1100ms ease-out;
+}
+.xl__c.is-swap {
+  animation: xl-swap 1500ms ease-out;
+  font-weight: 700;
+}
+@keyframes xl-new {
+  from {
+    background: #cfe4fb;
+  }
+}
+@keyframes xl-recalc {
+  from {
+    background: #fff1b8;
+  }
+}
+@keyframes xl-swap {
+  0%,
+  30% {
+    background: #ffd79a;
+    color: #7a4100;
+  }
+}
+.xl__c.is-editing {
+  justify-content: flex-start;
+  box-shadow: inset 0 0 0 2px #107c41;
+  background: #fff;
+}
+.xl__c.is-typing::after {
+  content: "";
+  width: 1.5px;
+  height: 17px;
+  margin-left: 1px;
+  background: #1f1f1f;
+}
+.xl__sel {
+  position: absolute;
+  z-index: 2;
+  border: 2px solid #107c41;
+  pointer-events: none;
+  transition:
+    left 150ms ease-out,
+    top 150ms ease-out,
+    width 150ms ease-out,
+    height 150ms ease-out;
+}
+.xl__sel.is-range {
+  background: rgb(16 124 65 / 7%);
+}
+.xl__sel i {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #fff;
+  background: #107c41;
+}
+.xl__foot {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  background: #f0f0f0;
+  font-size: 12.5px;
+}
+.xl__sheets {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  padding: 0 10px;
+  border-top: 1px solid #d4d4d4;
+  color: #444;
+}
+.xl__sheets > * {
+  padding: 5px 14px;
+}
+.xl__sheets b {
+  border-bottom: 2px solid #107c41;
+  background: #fff;
+  color: #107c41;
+  font-weight: 600;
+}
+.xl__sheets .ic {
+  padding: 0;
+  margin-left: 6px;
+}
+.xl__status {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 24px;
+  padding: 0 12px;
+  border-top: 1px solid #e2e2e2;
+  color: #444;
+  font-size: 12px;
+}
+.xl__sumText {
+  margin-left: auto;
+}
+.xl__zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.xl__zoom i {
+  width: 70px;
+  height: 2px;
+  background: #9b9b9b;
+}
+.xl__zoom .ic {
+  width: 11px;
+  height: 11px;
+}

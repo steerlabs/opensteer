@@ -15,8 +15,7 @@ import { deviceElsewhere, type DeviceElsewhere } from "../computers/computers.js
 import type { HostSnapshot } from "./client.js";
 import type { BrowserHistoryEntry } from "@opensteer/protocol";
 import { placeList, placeSearchFields, type PlaceItem } from "./places.js";
-import { tabGroupOf } from "./tab-strip.js";
-import type { TabTarget } from "@opensteer/core";
+import type { TabLayout, TabTarget } from "@opensteer/core";
 import { matchSearch, rankSearch, searchQuery, searchText, type SearchField } from "./search.js";
 import type { TabDestination } from "./surfaces.js";
 
@@ -297,17 +296,11 @@ export function startPageIndex(input: {
       a.machineId.localeCompare(b.machineId),
   );
   const listed = input.places ?? placeList(snapshot);
+  const groupNames = tabGroupNames(snapshot.tabs.layout);
   // A tab is found here by what finds it in the sidebar.
-  const places = listed.map((place) => {
-    return {
-      place,
-      fillText: place.kind === "page" ? (place.tab.url ?? place.site ?? place.title) : place.title,
-      fields: placeSearchFields(
-        place,
-        tabGroupOf(snapshot.tabs.layout, place.tab.tabId)?.name ?? null,
-      ),
-    };
-  });
+  const places = listed.map((place) =>
+    indexedPlace(place, groupNames.get(place.tab.tabId) ?? null),
+  );
   const apps = groups.flatMap((group) =>
     group.items.map((app): IndexedApp => ({
       app,
@@ -325,6 +318,44 @@ export function startPageIndex(input: {
     fields: [{ text: searchText(plugin.name), weight: 1, inside: true }],
   }));
   return { profiles, groups, places, apps, plugins, connected };
+}
+
+/**
+ * A tab's search fields, kept with the tab: `placeOf` returns the same place until its tab or
+ * profile changes, so a change to one tab folds only that tab's words again. Folding every tab's
+ * on every change cost about 6 ms at a thousand tabs, on each update the start page or an address
+ * bar saw.
+ */
+const indexedPlaces = new WeakMap<
+  PlaceItem,
+  { readonly group: string | null; readonly indexed: IndexedPlace }
+>();
+
+function indexedPlace(place: PlaceItem, group: string | null): IndexedPlace {
+  const held = indexedPlaces.get(place);
+  if (held && held.group === group) return held.indexed;
+  const indexed: IndexedPlace = {
+    place,
+    fillText: place.kind === "page" ? (place.tab.url ?? place.site ?? place.title) : place.title,
+    fields: placeSearchFields(place, group),
+  };
+  indexedPlaces.set(place, { group, indexed });
+  return indexed;
+}
+
+const tabGroupNamesCache = new WeakMap<TabLayout, ReadonlyMap<string, string>>();
+
+/** Each grouped tab's group name, read once per layout (as `tabGroupOf` finds it: the first). */
+function tabGroupNames(layout: TabLayout): ReadonlyMap<string, string> {
+  const held = tabGroupNamesCache.get(layout);
+  if (held) return held;
+  const names = new Map<string, string>();
+  for (const item of layout.items)
+    if (item.kind === "group")
+      for (const tabId of item.group.tabIds)
+        if (!names.has(tabId)) names.set(tabId, item.group.name);
+  tabGroupNamesCache.set(layout, names);
+  return names;
 }
 
 /** A completion is drawn only from URLs the person explicitly typed, never untyped visits. */

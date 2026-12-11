@@ -4030,6 +4030,7 @@
     "request.respond response.kind": "stored face: read from the Request (resource-access.ts answerFace): harness.input widen-self, a decline narrow, otherwise approve",
     "request.respond response.text": "same class; omitted: no free text",
     "request.respond response.value": "same class; omitted: a decline-only external answer (server.ts request.respond)",
+    "request.respond response.attachments": "same class; omitted: an answer in words alone; files only on the person's own durable person.question, refused elsewhere (server.ts request.respond)",
     "request.respond expectedRevision": "same class; omitted: refused as 'Review the current Request' (server.ts:1957-1963)",
     "harness.create config": "face: a baseUrl not on this device's loopback, or a gcpProject, widen-other; omitted: the engine's own endpoint, widen-self (lead decision 2)",
     "harness.create stateKind": "same class",

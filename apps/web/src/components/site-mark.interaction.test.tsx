@@ -20,7 +20,7 @@ afterEach(() => {
 
 async function mount(favicon: string | null) {
   const style = document.createElement("style");
-  style.textContent = ["browser", "workspace"]
+  style.textContent = ["tokens", "browser", "workspace"]
     .map((name) => readFileSync(`apps/web/src/styles/${name}.css`, "utf8"))
     .join("\n");
   document.body.append(style);
@@ -43,7 +43,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   };
   expect(container.textContent).toBe("");
   expect(container.querySelector("img")).toBeNull();
-  expect(dimensions()).toEqual(["18px", "18px", "5px"]);
+  expect(dimensions()).toEqual(["20px", "20px", "5px"]);
   let finish!: () => void;
   const decoded = new Promise<void>((resolve) => {
     finish = resolve;
@@ -61,7 +61,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   await act(async () => finish());
   expect(getComputedStyle(image).opacity).toBe("1");
   expect(getComputedStyle(container.querySelector(".site-mark > svg")!).opacity).toBe("0");
-  expect(dimensions()).toEqual(["18px", "18px", "5px"]);
+  expect(dimensions()).toEqual(["20px", "20px", "5px"]);
 });
 
 it("shows a neutral globe without a letter when no icon exists", async () => {
@@ -105,4 +105,43 @@ it.each([1, 7, 8])("rejects placeholder icons below 8px (decoded width %i)", asy
     width < 8 ? "" : "0",
   );
   if (width >= 8) expect(image.classList.contains("is-ready")).toBe(true);
+});
+
+/** 16×16, drawn by Node's zlib as a browser runtime draws one: a black letter on nothing. */
+const blackLetter =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGElEQVR4nGNgGLbgPw48asCoAfQ1YAgBABehO8VFpvXiAAAAAElFTkSuQmCC";
+/** The same letter in a mid-tone blue, seen on any surface. */
+const blueLetter =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR4nGNgGJ5AqvjFf2x41IBRA+hrwNACALDOkzGoHQadAAAAAElFTkSuQmCC";
+
+// happy-dom keeps an ancestor's computed style when only a descendant changes, so the mark's own
+// style is read before the image's.
+it("stands an icon drawn only in dark marks on a light backing, inset, once it shows", async () => {
+  let finish!: () => void;
+  const decoded = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockReturnValue(decoded);
+  const { container } = await mount(blackLetter);
+  const mark = container.querySelector<HTMLElement>(".site-mark")!;
+  const image = container.querySelector("img")!;
+  expect(mark.dataset.ink).toBe("dark");
+  await act(async () => image.dispatchEvent(new Event("load")));
+  await act(async () => finish());
+  expect(image.classList.contains("is-ready")).toBe(true);
+  expect(getComputedStyle(mark).background).toContain("#e9e7e4");
+  expect(getComputedStyle(image).inset).toBe("12.5%");
+  expect(getComputedStyle(image).width).toBe("75%");
+});
+
+it("draws an icon whose marks are seen on dark surfaces as it is", async () => {
+  vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+  const { container } = await mount(blueLetter);
+  const mark = container.querySelector<HTMLElement>(".site-mark")!;
+  const image = container.querySelector("img")!;
+  expect(mark.dataset.ink).toBeUndefined();
+  await act(async () => image.dispatchEvent(new Event("load")));
+  expect(image.classList.contains("is-ready")).toBe(true);
+  expect(getComputedStyle(mark).background).not.toContain("#e9e7e4");
+  expect(getComputedStyle(image).width).toBe("100%");
 });

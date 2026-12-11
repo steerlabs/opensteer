@@ -31,7 +31,7 @@ import { parseAgentConnectionDeepLink } from "@opensteer/protocol";
  */
 export type ApplicationLinkOutcome =
   | { readonly kind: "devices"; readonly deploymentId: string }
-  | { readonly kind: "needs-you"; readonly deploymentId: string }
+  | { readonly kind: "needs-you"; readonly deploymentId: string; readonly requestId?: string }
   | { readonly kind: "ignore" }
   | {
       readonly deploymentId: string;
@@ -72,7 +72,12 @@ export function resolveApplicationLink(
   const needsYou = parseMobileNeedsYouDeepLink(url);
   if (needsYou)
     return knownDeploymentIds.includes(needsYou.deploymentId)
-      ? { kind: "needs-you", deploymentId: needsYou.deploymentId }
+      ? {
+          kind: "needs-you",
+          deploymentId: needsYou.deploymentId,
+          // The ask the notification was about, so the person lands on that one.
+          ...(needsYou.requestId === undefined ? {} : { requestId: needsYou.requestId }),
+        }
       : {
           kind: "unknown-deployment",
           detail:

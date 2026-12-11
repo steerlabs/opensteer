@@ -120,7 +120,7 @@ export async function applyRemoveChromeTabs(database: Kysely<DatabaseSchema>) {
       // the Home's transcript and Needs you settle with them; the rest are projected again without
       // their target. A person's own Run that was waiting on one is told its question ended, as
       // for any deleted resource. A connected agent's session is told nothing, and its asks are
-      // projected nowhere: 0200_agent_entity_contract takes its task away.
+      // projected nowhere: 0201_agent_entity_contract takes its task away.
       const cancelled = new Set(
         await cancelReleasedRequests(transaction, {
           requestIds: requests.rows.map(({ id }) => id),

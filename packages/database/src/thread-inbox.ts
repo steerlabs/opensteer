@@ -3099,7 +3099,7 @@ export async function enqueueThreadInputInTransaction(
     content,
     messageId,
     requestedBy: request.requestedBy,
-    sourceKind: request.source.kind,
+    source: request.source,
     threadId: thread.id,
   });
   let steerCommand: CommandRow | null = null;

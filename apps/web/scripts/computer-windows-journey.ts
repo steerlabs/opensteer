@@ -18,11 +18,15 @@ const web = await openMockWeb("computer-windows");
 try {
   const page = await web.browser.newPage({ viewport: { width: 1400, height: 950 } });
   await page.goto(`${web.origin}/?panel=browser`);
-  await page.getByRole("tab", { name: "Computers" }).click();
-  await page.locator(".start-tile[aria-label^='Notes on']").waitFor();
+  // Notes among Mac mini's own apps, once it is the place shown: Recent may hold it too.
+  await page.getByRole("tab", { name: /^Mac mini, / }).click();
+  const notes = page
+    .getByRole("tabpanel", { name: /^Mac mini, / })
+    .locator(".start-tile[aria-label^='Notes on']");
+  await notes.waitFor();
   await check("window picker marks minimized and other-Space windows", async () => {
     // A Mac app's own windows are in its tile's menu.
-    await page.locator(".start-tile[aria-label^='Notes on']").click({ button: "right" });
+    await notes.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Notes — Shopping list", exact: true }).waitFor();
     const text = await page
       .locator(".start-tile-menu", {

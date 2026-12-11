@@ -62,6 +62,7 @@ export * from "./start-page-model.js";
 export * from "./start-page-library.js";
 export * from "./link-places.js";
 export * from "./browser-history.js";
+export { faviconInk, type FaviconInk } from "./favicon-ink.js";
 export * from "./navigation-input.js";
 export * from "./computer-view-retention.js";
 export * from "./action-review.js";

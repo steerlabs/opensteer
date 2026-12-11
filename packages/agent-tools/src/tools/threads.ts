@@ -161,7 +161,7 @@ export const opensteer_task_delegate = defineAgentTool({
         .boolean()
         .optional()
         .describe(
-          "Put the task in the person's task list instead of inside this task; its result still returns here.",
+          "Show the task as its own row in the person's sidebar. Otherwise it appears inside this task. Either way its result returns here.",
         ),
     })
     .superRefine((input, context) => {

@@ -293,7 +293,7 @@ async function legacyTask(
 }
 
 /**
- * A task a connected agent's session worked in, as a Home before 0200_agent_entity_contract made one: an
+ * A task a connected agent's session worked in, as a Home before 0201_agent_entity_contract made one: an
  * external worker's task in the connection's lineage, on the Home's reserved engine.
  */
 async function legacySessionTask(
@@ -770,7 +770,7 @@ describe("fresh personal/team lineage", () => {
       .execute();
     expect(await pluginAttempts()).toEqual([]);
   });
-  it("added agent sessions without touching existing tasks, and 0200_agent_entity_contract took them away", async () => {
+  it("added agent sessions without touching existing tasks, and 0201_agent_entity_contract took them away", async () => {
     await startBefore(agentSessionsMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const existing = await legacyTask(owner, "Existing");

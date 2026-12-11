@@ -1,0 +1,221 @@
+/* The saved-login request as the product draws it (thread-password-sign-in-action). */
+.req--login {
+  gap: 9px;
+}
+.req--login .req__head .ic {
+  color: var(--ember);
+}
+.login__why small {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.login__why {
+  color: var(--soft);
+}
+.req--login .login__saved {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.req--login .login__as {
+  color: var(--text);
+}
+.req--login .login__fine {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.login__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.login__foot small {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.login__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 5%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 7%),
+    inset 0 1px 0 rgb(255 255 255 / 7%);
+  font-size: 12.5px;
+  font-weight: 520;
+  white-space: nowrap;
+}
+.login__btn.is-press {
+  background: rgb(255 255 255 / 12%);
+}
+.login__btn--main {
+  background: var(--ember);
+  box-shadow:
+    inset 0 0 0 1px #b5958a,
+    inset 0 1px 0 rgb(255 255 255 / 50%);
+  color: var(--ink);
+  font-weight: 600;
+}
+.login__btn .ic {
+  width: 13px;
+  height: 13px;
+}
+.login__done {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.login__done .ic {
+  width: 13px;
+  height: 13px;
+  color: var(--ember);
+}
+.benefits-page {
+  background: #faf4f1;
+  color: #292529;
+  font:
+    16px/1.4 system-ui,
+    sans-serif;
+}
+.benefits-login {
+  width: 355px;
+  padding: 18px 24px 22px;
+}
+.benefits-login header .demo-logo,
+.benefits-account .demo-logo {
+  width: 66px;
+  height: 29px;
+}
+.benefits-form {
+  margin-top: 10px;
+  padding: 15px 18px;
+  border: 1px solid #e8deda;
+  border-radius: 9px;
+  background: #fff;
+}
+.benefits-page h3 {
+  margin: 0 0 12px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+.benefits-form label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+  font-weight: 640;
+}
+.benefits-form label span {
+  display: block;
+  min-height: 30px;
+  margin-top: 3px;
+  padding: 4px 8px;
+  border: 1px solid #cfc8c7;
+  border-radius: 5px;
+  font-weight: 450;
+}
+.benefits-sign-in {
+  display: block;
+  width: 100%;
+  margin: 11px 0 7px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: #087376;
+  color: #fff;
+  font: inherit;
+  font-weight: 680;
+}
+.benefits-sign-in.is-press {
+  background: #07575a;
+}
+.benefits-form small {
+  color: #2c6569;
+}
+.benefits-signed {
+  min-height: 100%;
+  background: #fff;
+}
+.benefits-account,
+.benefits-signed nav {
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  padding: 7px 20px;
+  border-bottom: 1px solid #ede6e2;
+  background: #faf4f1;
+}
+.benefits-signed nav {
+  background: #fff;
+  color: #60555b;
+  font-size: 14px;
+}
+.benefits-signed nav b {
+  color: #09696c;
+}
+.benefits-signed section {
+  width: 400px;
+  padding: 13px 20px;
+}
+.benefits-eyebrow {
+  color: #73636b;
+  font-size: 13px;
+}
+.benefits-date {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 6px;
+  background: #fcece9;
+  color: #70342b;
+}
+.benefits-date small {
+  display: block;
+  color: #5b4142;
+}
+.benefits-signed ul {
+  margin: 9px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.benefits-signed li {
+  display: grid;
+  grid-template-columns: 75px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  padding-block: 5px;
+  border-bottom: 1px solid #eee7e3;
+  font-size: 14px;
+}
+/* The person has dragged the conversation a little wider, as the product lets them. */
+#controls .ow__dock {
+  width: 480px;
+}
+#controls .ow[data-dock]:not([data-dock=""]) .ow__mid {
+  width: 712px;
+}
+/* Gusto's favicon: its g alone, at a favicon's size. */
+.gusto-fav {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+.gusto-fav svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}

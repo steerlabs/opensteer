@@ -14,7 +14,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { templateDatabasePool } from "./test-database-admin.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
-// A Home as the release before 0200_agent_entity_contract left it, migrated once per file; each
+// A Home as the release before 0201_agent_entity_contract left it, migrated once per file; each
 // test seeds its own copy in the old shape and runs the update.
 let beforeAgentEntity: TestDatabase;
 let clone: TestDatabase | undefined;
@@ -361,16 +361,16 @@ it("moves every connected agent's session onto its connection and takes the sess
   await sql`update requests set response_command_id = ${goneAnswer} where id = ${proposal}`.execute(
     database,
   );
-  const keptAnswer = await home.command(quiet.threadId);
-  const quietProposal = await home.request({
-    threadId: quiet.threadId,
-    session: quiet,
-    at: 20,
-    command: { type: "connection.update", connectionId: first },
-    responseCommandId: keptAnswer,
-  });
   // An automation's firing names a command a session task holds, so the task stays for it.
   const fired = await home.session(second, "Phone agent", { reason: "idle" });
+  const keptAnswer = await home.command(fired.threadId);
+  const quietProposal = await home.request({
+    threadId: fired.threadId,
+    session: fired,
+    at: 20,
+    command: { type: "connection.update", connectionId: second },
+    responseCommandId: keptAnswer,
+  });
   const firing = await home.command(fired.threadId, "trigger.execute");
   const trigger = createId("trigger");
   const revision = createId("triggerRevision");
@@ -507,14 +507,21 @@ it("moves every connected agent's session onto its connection and takes the sess
       .orderBy("id")
       .execute(),
   ).toEqual(
-    [quiet.threadId, fired.threadId].sort().map((id) => ({
+    // The quiet one went: the task below it moved out, and nothing else named it.
+    [fired.threadId].map((id) => ({
       id,
       removedAt: expect.any(Date),
       status: "idle",
       pendingRequestCount: 0,
     })),
   );
-  expect(await nativeTasks()).toEqual(nativeBefore);
+  // The person's own task is untouched; the one the agent started below its session task stands
+  // on its own, listed, as one it starts now does.
+  expect(await nativeTasks()).toEqual(
+    nativeBefore.map((row) =>
+      row["id"] === below ? { ...row, parentThreadId: null, lineageRootThreadId: below } : row,
+    ),
+  );
   // The reserved engine stays while the kept task names it.
   expect(
     (
@@ -660,7 +667,7 @@ it("moves every connected agent's session onto its connection and takes the sess
   // An answer on its way ended with its session: the proposal waits for another, and the command
   // fails where its task stays.
   expect(requests.get(proposal)).toMatchObject({ responseCommandId: null });
-  expect(requests.get(quietProposal)).toMatchObject({ ...asks(first), responseCommandId: null });
+  expect(requests.get(quietProposal)).toMatchObject({ ...asks(second), responseCommandId: null });
   expect(
     await database
       .selectFrom("commands")

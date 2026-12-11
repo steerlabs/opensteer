@@ -21,6 +21,7 @@ import {
   phoneLayoutsMigrationName,
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
+  answerAttachmentsMigrationName,
   agentEntityMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -310,6 +311,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
@@ -361,6 +363,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);

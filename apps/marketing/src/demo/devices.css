@@ -1,0 +1,1027 @@
+/* The devices tile: a Mac mini with its display, an iPhone and an Android phone in a row on a
+   1900 x 1000 canvas. The camera opens on the row, then visits each device; the others fade so
+   only the one being worked is ever in view. */
+
+@property --rig-p {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+.rig {
+  position: absolute;
+  inset: 0;
+  font-family: "Inter Variable", Inter, sans-serif;
+}
+.rig-set {
+  position: absolute;
+  transition: opacity 700ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.rig:not([data-focus="all"]) .rig-set {
+  opacity: 0;
+}
+.rig[data-focus="mac"] .rig-set--mac,
+.rig[data-focus="iphone"] .rig-set--iphone,
+.rig[data-focus="android"] .rig-set--android {
+  opacity: 1;
+}
+
+/* ---------- The plate under each device ---------- */
+.rig-plate {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.42em;
+  translate: -50% 0;
+  color: #f4efe9;
+  font:
+    650 30px/1.2 "Inter Variable",
+    Inter,
+    sans-serif;
+  letter-spacing: -0.012em;
+  white-space: nowrap;
+  transition: font-size 900ms cubic-bezier(0.65, 0, 0.2, 1);
+}
+/* In the row the names match; a device in focus sizes its plate for the camera's distance. */
+.rig:not([data-focus="all"]) .rig-plate {
+  font-size: 27px;
+}
+.rig[data-focus="mac"] .rig-set--mac .rig-plate {
+  font-size: 36px;
+}
+.rig-plate b {
+  display: flex;
+  align-items: center;
+  gap: 0.36em;
+  font-weight: 650;
+}
+.rig-plate b .ic {
+  width: 0.92em;
+  height: 0.92em;
+  color: #b9ada5;
+  stroke-width: 2;
+}
+.rig-plate__state {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  color: #cdc2ba;
+  font-size: 0.8em;
+  font-weight: 500;
+  opacity: 0;
+  translate: 0 0.4em;
+  transition:
+    opacity 420ms,
+    translate 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rig-set:not([data-state="idle"]) .rig-plate__state {
+  opacity: 1;
+  translate: 0 0;
+}
+.rig-plate__state em {
+  color: #fff;
+  font-style: normal;
+  font-weight: 650;
+}
+.rig-plate__mark .tm {
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 0.34em;
+}
+.rig-plate__mark .tm .ic {
+  width: 0.86em;
+  height: 0.86em;
+}
+.rig-plate__check {
+  display: none;
+  place-items: center;
+  width: 1.3em;
+  height: 1.3em;
+  border-radius: 50%;
+  background: #2f6b47;
+  color: #c9f2d6;
+}
+.rig-plate__check .ic {
+  width: 0.82em;
+  height: 0.82em;
+  stroke-width: 3;
+}
+.rig-plate__doing::after {
+  content: "…";
+}
+.rig-plate__done,
+.rig-set[data-state="done"] .rig-plate__doing,
+.rig-set[data-state="done"] .rig-plate__mark {
+  display: none;
+}
+.rig-set[data-state="done"] .rig-plate__done {
+  display: inline;
+}
+.rig-set[data-state="done"] .rig-plate__check {
+  display: grid;
+}
+.rig-set[data-state="done"] .rig-plate__state {
+  color: #b9e8c8;
+}
+
+/* ---------- Mac mini and its display ---------- */
+.rig-set--mac {
+  top: 120px;
+  left: 60px;
+  width: 952px;
+  height: 702px;
+}
+.rig-set--mac .rig-plate {
+  top: 730px;
+}
+.rig-display {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 558px;
+  padding: 10px;
+  border-radius: 26px;
+  background: linear-gradient(180deg, #c3c1bd, #8e8c88);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 55%),
+    inset 0 0 0 1px rgb(255 255 255 / 18%),
+    0 60px 90px -50px rgb(0 0 0 / 90%);
+}
+.rig-display__glass {
+  height: 100%;
+  padding: 16px;
+  border-radius: 17px;
+  background: #060606;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 7%);
+}
+.rig-display__screen {
+  position: relative;
+  width: 900px;
+  height: 506px;
+  overflow: hidden;
+  border-radius: 3px;
+}
+.rig-stand {
+  position: absolute;
+  top: 556px;
+  left: 391px;
+  width: 170px;
+  height: 138px;
+  background:
+    linear-gradient(180deg, rgb(0 0 0 / 55%), rgb(0 0 0 / 0%) 46px),
+    linear-gradient(90deg, #6e6c68, #a6a49f 28%, #b6b4af 50%, #a29f9a 72%, #6a6864);
+}
+.rig-foot {
+  position: absolute;
+  top: 690px;
+  left: 316px;
+  width: 320px;
+  height: 12px;
+  border-radius: 6px 6px 3px 3px;
+  background: linear-gradient(180deg, #d3d1cc, #8b8985);
+  box-shadow: 0 22px 34px -10px rgb(0 0 0 / 85%);
+}
+/* The Mac mini, from the front: two USB-C ports and the headphone jack at left, the light at right. */
+.rig-mini {
+  position: absolute;
+  top: 628px;
+  left: 680px;
+  width: 196px;
+  height: 74px;
+  border-radius: 17px;
+  background: linear-gradient(180deg, #d9d7d3 0%, #b9b7b3 14%, #a3a19d 62%, #8a8884 100%);
+  box-shadow:
+    inset 0 1.5px 0 rgb(255 255 255 / 75%),
+    inset 0 -3px 4px rgb(0 0 0 / 22%),
+    0 22px 30px -12px rgb(0 0 0 / 85%);
+}
+.rig-mini i {
+  position: absolute;
+  top: 37px;
+  height: 6px;
+  border-radius: 3px;
+  background: #262524;
+  box-shadow: 0 1px 0 rgb(255 255 255 / 40%);
+}
+.rig-mini__port {
+  left: 22px;
+  width: 15px;
+}
+.rig-mini__port + .rig-mini__port {
+  left: 44px;
+}
+.rig-mini .rig-mini__jack {
+  left: 68px;
+  width: 7px;
+  height: 7px;
+}
+.rig-mini .rig-mini__led {
+  top: 38px;
+  right: 22px;
+  width: 5px;
+  height: 5px;
+  background: #f4fff6;
+  box-shadow: 0 0 6px 1px rgb(220 255 230 / 75%);
+}
+
+/* The Mac mini's screen: InDesign over a warm desktop. Type is sized to read from the row. */
+.rig-desk {
+  background:
+    radial-gradient(70% 80% at 88% 12%, #f4c49e 0%, rgb(244 196 158 / 0%) 60%),
+    linear-gradient(160deg, #b8614a 0%, #7c3441 42%, #3a1f37 78%, #22172b 100%);
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", system-ui, sans-serif;
+}
+.rig-desk > .acur {
+  scale: 1.75;
+}
+.rig-menubar {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  height: 32px;
+  padding: 0 18px;
+  background: rgb(20 10 16 / 28%);
+  font-size: 16px;
+}
+.rig-menubar b {
+  font-weight: 700;
+}
+.rig-menubar time {
+  margin-left: auto;
+}
+.rig-indd {
+  position: absolute;
+  top: 50px;
+  left: 24px;
+  width: 640px;
+  height: 434px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #2a292b;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 55%),
+    inset 0 0 0 1px rgb(255 255 255 / 9%),
+    0 28px 60px rgb(0 0 0 / 45%);
+}
+.rig-indd__bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 46px;
+  padding: 0 16px;
+  background: #3a393c;
+  font-size: 17px;
+}
+.rig-indd__bar > i {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+.rig-indd__bar > i:nth-child(2) {
+  background: #febc2e;
+}
+.rig-indd__bar > i:nth-child(3) {
+  margin-right: 12px;
+  background: #28c840;
+}
+.rig-indd__bar .demo-logo {
+  width: 24px;
+  height: 24px;
+}
+.rig-indd__bar b {
+  font-weight: 600;
+}
+.rig-indd__body {
+  display: flex;
+  gap: 24px;
+  padding: 24px;
+}
+.rig-cover {
+  position: relative;
+  flex: none;
+  width: 236px;
+  height: 340px;
+  overflow: hidden;
+  padding: 20px;
+  background: #f4e6d0;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 40%);
+  color: #562f27;
+}
+.rig-cover small {
+  font-size: 12px;
+  font-weight: 750;
+  letter-spacing: 0.16em;
+}
+.rig-cover b {
+  display: block;
+  margin-top: 10px;
+  font:
+    650 36px/0.98 Georgia,
+    serif;
+}
+.rig-cover img {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 55%;
+  object-fit: cover;
+  object-position: 62% center;
+}
+.rig-export {
+  flex: 1;
+  align-self: start;
+  padding: 22px;
+  border-radius: 14px;
+  background: #3b393d;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 10%),
+    0 16px 34px rgb(0 0 0 / 35%);
+}
+.rig-export h3 {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 700;
+}
+.rig-export dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px 18px;
+  margin: 18px 0 22px;
+  font-size: 19px;
+}
+.rig-export dt {
+  color: #c4bec7;
+}
+.rig-export dd {
+  margin: 0;
+  font-weight: 600;
+}
+.rig-export__go {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.rig-btn {
+  padding: 9px 20px;
+  border-radius: 10px;
+  background: #57545a;
+  font-size: 19px;
+  font-weight: 600;
+}
+.rig-btn--main {
+  background: #2f7cf6;
+}
+.rig-export__run,
+.rig-export__done {
+  display: none;
+  font-size: 19px;
+}
+.rig-export__run span {
+  display: block;
+  margin-bottom: 12px;
+}
+.rig-export__run > i {
+  display: block;
+  height: 9px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: #57545a;
+}
+.rig-export__bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: #2f7cf6;
+}
+.rig-export[data-at="run"] .rig-export__go,
+.rig-export[data-at="done"] .rig-export__go {
+  display: none;
+}
+.rig-export[data-at="run"] .rig-export__run {
+  display: block;
+}
+/* An animation, not a transition: the bar appears and starts filling in the same frame. */
+.rig-export[data-at="run"] .rig-export__bar {
+  animation: rig-bar 1700ms linear forwards;
+}
+@keyframes rig-bar {
+  to {
+    width: 100%;
+  }
+}
+.rig-export[data-at="done"] .rig-export__done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 4px;
+  color: #9fe2b3;
+  font-weight: 650;
+}
+.rig-export__done .ic {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2.2;
+}
+/* The exported file lands on the desktop. */
+.rig-pdf {
+  position: absolute;
+  top: 66px;
+  left: 708px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 160px;
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity 280ms,
+    scale 620ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.rig-pdf.is-in {
+  opacity: 1;
+  scale: 1;
+}
+.rig-pdf__icon {
+  position: relative;
+  width: 78px;
+  height: 100px;
+  border-radius: 6px 22px 6px 6px;
+  background: linear-gradient(180deg, #fff, #ecebea);
+  box-shadow: 0 10px 20px rgb(0 0 0 / 35%);
+}
+.rig-pdf__icon i {
+  position: absolute;
+  inset: auto 0 16px;
+  padding: 3px 0;
+  background: #d83b2d;
+  color: #fff;
+  font:
+    800 16px/1.2 -apple-system,
+    system-ui,
+    sans-serif;
+  font-style: normal;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+.rig-pdf small {
+  padding: 3px 10px;
+  border-radius: 7px;
+  background: #2f6ee0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ---------- The two phones, drawn at 0.6 of their real size ---------- */
+.rig-set--iphone {
+  top: 294px;
+  left: 1110px;
+  width: 253px;
+}
+.rig-set--android {
+  top: 294px;
+  left: 1500px;
+  width: 253px;
+}
+.rig-set--iphone .rig-plate,
+.rig-set--android .rig-plate {
+  top: 556px;
+}
+.rig-hold {
+  position: relative;
+  width: 253px;
+  height: 528px;
+}
+.rig-hold > .ip,
+.rig-pixel {
+  scale: 0.6;
+  transform-origin: 0 0;
+}
+
+/* TestFlight on the iPhone */
+.rig-ip .ip__status {
+  color: #111;
+}
+.rig-ip .ip__home {
+  background: rgb(0 0 0 / 72%);
+}
+.rig-ip .rig-tf {
+  padding-top: 54px;
+  background: #f2f2f7;
+}
+.rig-tf__app {
+  background: #f2f2f7;
+  color: #111;
+  font-family: -apple-system, "SF Pro Text", "Inter Variable", system-ui, sans-serif;
+}
+/* The agent's touch, drawn large enough to read on a phone seen whole. */
+.rig-tf__app > .atouch,
+.rig-shop > .atouch {
+  scale: 2;
+}
+.rig-tf__nav {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 52px;
+  padding: 0 12px;
+  font-size: 19px;
+}
+.rig-tf__nav span {
+  display: flex;
+  align-items: center;
+  color: #0a64d8;
+}
+.rig-tf__nav .ic {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2.4;
+}
+.rig-tf__nav b {
+  font-weight: 650;
+}
+.rig-tf__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  padding: 22px 20px 24px;
+}
+.rig-tf__icon {
+  display: grid;
+  flex: none;
+  width: 112px;
+  height: 112px;
+  place-items: center;
+  border-radius: 26px;
+  background: linear-gradient(160deg, #24487a, #0f1d33);
+  color: #a9e6ff;
+}
+.rig-tf__icon .ic {
+  width: 58px;
+  height: 58px;
+  stroke-width: 1.6;
+}
+.rig-tf__head h3 {
+  margin: 4px 0 0;
+  font-size: 29px;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+}
+.rig-tf__head p {
+  margin: 5px 0 14px;
+  color: #6b6b72;
+  font-size: 19px;
+}
+.rig-tf__btn {
+  position: relative;
+  display: inline-grid;
+  min-width: 124px;
+  height: 46px;
+  place-items: center;
+  border-radius: 23px;
+  background: #0a64d8;
+  color: #fff;
+  font-size: 21px;
+  font-weight: 700;
+  transition:
+    background-color 240ms,
+    scale 160ms;
+}
+.rig-tf__btn > span {
+  grid-area: 1 / 1;
+}
+.rig-tf__btn.is-press {
+  scale: 0.94;
+}
+.rig-tf__ring,
+.rig-tf__open {
+  visibility: hidden;
+}
+.rig-tf__ring {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 50%;
+  background: conic-gradient(#0a64d8 var(--rig-p), #d1d1d6 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4.5px), #000 calc(100% - 4px));
+}
+.rig-tf__ring i {
+  display: none;
+}
+.rig-tf__btn[data-at="load"] {
+  background: transparent;
+}
+.rig-tf__btn[data-at="load"] .rig-tf__label,
+.rig-tf__btn[data-at="open"] .rig-tf__label {
+  visibility: hidden;
+}
+.rig-tf__btn[data-at="load"] .rig-tf__ring {
+  visibility: visible;
+  animation: rig-fill 1500ms cubic-bezier(0.3, 0, 0.6, 1) forwards;
+}
+/* The stop square inside the ring, as the App Store draws a download. */
+.rig-tf__btn[data-at="load"]::after {
+  content: "";
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #0a64d8;
+}
+.rig-tf__btn[data-at="open"] {
+  background: #e3e3e9;
+  color: #0a64d8;
+}
+.rig-tf__btn[data-at="open"] .rig-tf__open {
+  visibility: visible;
+}
+@keyframes rig-fill {
+  to {
+    --rig-p: 100%;
+  }
+}
+.rig-tf__card {
+  margin: 0 16px 14px;
+  padding: 18px;
+  border-radius: 16px;
+  background: #fff;
+}
+.rig-tf__card h4 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+.rig-tf__card p {
+  margin: 0;
+  color: #3a3a40;
+  font-size: 19px;
+  line-height: 1.35;
+}
+.rig-tf__meta {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  font-size: 19px;
+}
+.rig-tf__meta span {
+  color: #6b6b72;
+}
+.rig-tf__builds > span {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-top: 1px solid #e5e5ea;
+  font-size: 19px;
+}
+.rig-tf__builds h4 + span {
+  border-top: 0;
+}
+.rig-tf__builds b {
+  font-weight: 600;
+}
+.rig-tf__builds em {
+  color: #8e8e93;
+  font-style: normal;
+}
+
+/* The Android phone, a dark slab with a punch-hole camera */
+.rig-pixel {
+  position: absolute;
+  width: 421px;
+  height: 880px;
+  padding: 12px;
+  border-radius: 58px;
+  background: linear-gradient(150deg, #4c4e52, #1d1e21 40%, #2f3135 75%, #18191b);
+  box-shadow:
+    inset 0 0 0 1.5px rgb(255 255 255 / 20%),
+    inset 0 0 0 5px #0d0d0e,
+    0 60px 120px -30px rgb(0 0 0 / 90%),
+    0 30px 50px -30px rgb(0 0 0 / 70%);
+}
+.rig-pixel__btn {
+  position: absolute;
+  right: -3px;
+  width: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #5a5c60, #2a2b2e);
+}
+.rig-pixel__btn--power {
+  top: 190px;
+  height: 62px;
+}
+.rig-pixel__btn--vol {
+  top: 290px;
+  height: 124px;
+}
+.rig-pixel__screen {
+  position: relative;
+  width: 397px;
+  height: 856px;
+  overflow: hidden;
+  border-radius: 47px;
+  background: #f1f1f1;
+}
+.rig-pixel__cam {
+  position: absolute;
+  top: 17px;
+  left: 50%;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  translate: -50% 0;
+  border-radius: 50%;
+  background: #0b0b0c;
+  box-shadow: inset 0 0 0 3px #1d1d20;
+}
+
+/* Shopify's inventory screen */
+.rig-shop {
+  background: #f1f1f1;
+  color: #1a1a1a;
+  font-family: Roboto, "Inter Variable", Arial, sans-serif;
+}
+.rig-shop .ic {
+  width: 20px;
+  height: 20px;
+}
+.rig-shop__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 52px;
+  padding: 6px 30px 0;
+  font-size: 17px;
+}
+.rig-shop__status b {
+  font-weight: 500;
+}
+.rig-shop__status span {
+  display: flex;
+  gap: 5px;
+}
+.rig-shop__bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 22px 18px;
+}
+.rig-shop__bar > .ic {
+  width: 28px;
+  height: 28px;
+  stroke-width: 2.2;
+}
+.rig-shop__bar b,
+.rig-shop__bar small {
+  display: block;
+}
+.rig-shop__bar b {
+  font-size: 26px;
+  font-weight: 600;
+}
+.rig-shop__bar small {
+  margin-top: 2px;
+  color: #616161;
+  font-size: 17px;
+}
+.rig-shop__product,
+.rig-shop__adjust {
+  margin: 0 16px;
+  border-radius: 18px;
+  background: #fff;
+}
+.rig-shop__product {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+}
+.rig-shop__product b,
+.rig-shop__product small {
+  display: block;
+}
+.rig-shop__product b {
+  font-size: 22px;
+  font-weight: 650;
+}
+.rig-shop__product small {
+  margin-top: 4px;
+  color: #616161;
+  font-size: 17px;
+}
+.rig-shop__thumb {
+  position: relative;
+  flex: none;
+  width: 84px;
+  height: 84px;
+  overflow: hidden;
+  border-radius: 14px;
+}
+.rig-shop__thumb img {
+  position: absolute;
+  top: -70px;
+  left: -95px;
+  width: 300px;
+  height: auto;
+  max-width: none;
+}
+.rig-shop__count {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 16px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: #fff1cc;
+  color: #4f3b00;
+  font-size: 19px;
+}
+.rig-shop__count b {
+  margin-left: auto;
+  font-size: 26px;
+  font-weight: 700;
+}
+.rig-shop__adjust {
+  padding: 18px 20px 20px;
+}
+.rig-shop__adjust h4 {
+  margin: 0 0 12px;
+  color: #616161;
+  font-size: 19px;
+  font-weight: 600;
+}
+.rig-shop__stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.rig-shop__step {
+  display: grid;
+  width: 64px;
+  height: 64px;
+  place-items: center;
+  border-radius: 50%;
+  background: #f1f1f1;
+  box-shadow: inset 0 0 0 1px #d4d4d4;
+  transition:
+    scale 140ms,
+    background-color 140ms;
+}
+.rig-shop__step .ic {
+  width: 28px;
+  height: 28px;
+  stroke-width: 2.4;
+}
+.rig-shop__step.is-press,
+.rig-shop__save.is-press {
+  scale: 0.92;
+}
+.rig-shop__step.is-press {
+  background: #dedede;
+}
+.rig-shop__qty {
+  font-size: 54px;
+  font-weight: 700;
+  transition: color 300ms;
+}
+.rig-shop__qty.is-new {
+  color: #008060;
+  animation: rig-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes rig-pop {
+  from {
+    scale: 0.7;
+  }
+}
+.rig-shop__where {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  margin: 0 16px 14px;
+  padding: 10px 16px;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #d4d4d4;
+  font-size: 18px;
+  font-weight: 500;
+}
+.rig-shop__save {
+  display: grid;
+  height: 64px;
+  margin: 18px 16px 0;
+  place-items: center;
+  border-radius: 16px;
+  background: #303030;
+  color: #fff;
+  font-size: 22px;
+  font-weight: 650;
+  transition:
+    scale 140ms,
+    background-color 300ms;
+}
+.rig-shop__save > span {
+  display: flex;
+  grid-area: 1 / 1;
+  align-items: center;
+  gap: 8px;
+}
+.rig-shop__save .ic {
+  width: 24px;
+  height: 24px;
+  stroke-width: 2.6;
+}
+.rig-shop__save > span + span,
+.rig-shop.is-saved .rig-shop__save > span:first-child {
+  visibility: hidden;
+}
+.rig-shop.is-saved .rig-shop__save {
+  background: #0b7a55;
+}
+.rig-shop.is-saved .rig-shop__save > span + span {
+  visibility: visible;
+}
+.rig-shop__log {
+  display: flex;
+  flex-direction: column;
+  margin: 14px 16px 0;
+  padding: 14px 18px 4px;
+  border-radius: 18px;
+  background: #fff;
+}
+.rig-shop__log small {
+  margin-bottom: 4px;
+  color: #616161;
+  font-size: 17px;
+  font-weight: 600;
+}
+.rig-shop__log > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 11px 0;
+  border-top: 1px solid #ebebeb;
+  font-size: 18px;
+}
+.rig-shop__log > small + span {
+  border-top: 0;
+}
+.rig-shop__log b {
+  font-weight: 600;
+}
+.rig-shop__log em {
+  color: #616161;
+  font-style: normal;
+}
+/* The new count joins the history once it is saved. */
+.rig-shop__new {
+  max-height: 0;
+  overflow: hidden;
+  padding-block: 0 !important;
+  opacity: 0;
+  transition:
+    max-height 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 300ms 120ms;
+}
+.rig-shop.is-saved .rig-shop__new {
+  max-height: 60px;
+  padding-block: 11px !important;
+  opacity: 1;
+}
+.rig-shop__new em {
+  color: #0b7a55 !important;
+  font-weight: 600;
+}
+.rig-shop__gesture {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  width: 130px;
+  height: 5px;
+  translate: -50% 0;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 70%);
+}
+
+/* On a phone the whole device is seen from further back, so its plate is drawn larger. */
+.rig.is-compact:not([data-focus="all"]) .rig-plate {
+  font-size: 32px;
+}
+.rig.is-compact[data-focus="mac"] .rig-set--mac .rig-plate {
+  font-size: 56px;
+}
+/* The agent's press on the Mac's Export button: the button answers, nothing is drawn over it. */
+.rig-export__btn {
+  transition:
+    scale 140ms,
+    filter 140ms;
+}
+.rig-export__btn.is-press {
+  scale: 0.94;
+  filter: brightness(0.86);
+}

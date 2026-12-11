@@ -80,8 +80,8 @@ import { SidebarPanel, type ShelfMemory, type SidebarActions } from "./sidebar-p
  *
  * The drawer can be swiped open only from a root — anything the sidebar opens,
  * which carries the Menu and has no Back of its own (`top-level.ts`) — so it
- * never competes with a drill-in's swipe back or a sheet's gestures. There the swipe starts anywhere on the
- * screen, not only at its edge.
+ * never competes with a drill-in's swipe back or a sheet's gestures. There
+ * the swipe starts anywhere on the screen, not only at its edge.
  *
  * The drawer is not a panel beside the screen: it comes in over the whole
  * window, every platform alike, and the screen beneath sinks back, blurs and

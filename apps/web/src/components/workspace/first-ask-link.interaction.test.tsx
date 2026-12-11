@@ -19,6 +19,7 @@ import { needsYouSearchParam } from "../app-shell.js";
 import { homeAsk } from "../home/home-ask.test-support.js";
 import {
   client,
+  goTo,
   history,
   historyState,
   mount,
@@ -228,6 +229,38 @@ describe("what is waiting for an answer opens at the question", () => {
       ).not.toBeNull();
       expect(dock?.querySelector(`[data-request-id="${mockAgentOperationRequestId}"]`)).toBeNull();
     });
+  });
+
+  it("from a link to an agent's question answered since: that agent's view, never another ask", async () => {
+    await mount("/", {
+      mock: mockConnectedAgents("seeded"),
+      hostClient: (source: MockHostClient) => {
+        source.mockAgentWork({ question: true });
+        return source;
+      },
+    });
+    // Answered elsewhere before the link was followed; Grok and the tasks still ask.
+    await act(async () => {
+      await client.dispatch({
+        type: "request.respond",
+        requestId: mockAgentQuestionRequestId,
+        response: { kind: "form", answers: { question_1: ["Done"] } },
+        idempotencyKey: "answered-elsewhere",
+        expectedRevision: client
+          .getSnapshot()
+          .waitingRequests.find(({ request }) => request.id === mockAgentQuestionRequestId)!.request
+          .reviewedRevision,
+      } as Parameters<MockHostClient["dispatch"]>[0]);
+    });
+    await act(async () => {
+      await goTo!(`/?${needsYouSearchParam}=${mockAgentQuestionRequestId}`);
+    });
+    await until("The answered question's agent never opened", () => {
+      expect(history.at(-1)?.path).toBe(
+        `/agents/${encodeURIComponent(mockAgentWorkAgents.working)}`,
+      );
+    });
+    expect(historyState).not.toMatchObject({ focusRequest: mockAgentOperationRequestId });
   });
 
   it("from the Mac menu bar, when only the Home asks: Home, where it is answered in place", async () => {

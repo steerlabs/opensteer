@@ -2837,6 +2837,19 @@ export async function createHostServer(
         if (!pending || pending.status !== "pending") {
           throw new OpensteerError({ code: "conflict", message: "Request is no longer pending" });
         }
+        // Files reach an agent only through the task input that continues it after its
+        // own question; every other Request answers with words alone.
+        if (
+          command.response.kind === "form" &&
+          command.response.attachments !== undefined &&
+          (pending.kind !== "person.question" ||
+            pending.mode !== "durable" ||
+            pending.originatingConnectionId)
+        )
+          throw new OpensteerError({
+            code: "bad_request",
+            message: "This question does not take files.",
+          });
         if (pending.mode === "durable") {
           const input = {
             requestId: command.requestId,
@@ -2919,7 +2932,16 @@ export async function createHostServer(
                 await dependencies.deviceAccess.decline(input);
                 return;
               case "person.question": {
-                const answered = await dependencies.store.requests.answerPersonQuestion(input);
+                const answered = await dependencies.store.requests.answerPersonQuestion({
+                  ...input,
+                  validateAttachments: (content, selection) => {
+                    const failure = dependencies.runners.attachmentInputFailure({
+                      content,
+                      ...selection,
+                    });
+                    if (failure) throw new OpensteerError({ code: "conflict", message: failure });
+                  },
+                });
                 if (
                   pending.settlement?.subjectKind === "device-needs" &&
                   pending.settlement.deviceId

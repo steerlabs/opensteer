@@ -384,6 +384,42 @@ describe("start page projection", () => {
     }
   });
 
+  it("finds a tab by its group's name, and folds again only the tabs a change touched", async () => {
+    const client = new MockHostClient({ latencyMs: 0, now });
+    try {
+      await client.load();
+      const before = client.getSnapshot();
+      const places = placeList(before);
+      const group = before.tabs.layout.items.flatMap((item) =>
+        item.kind === "group" ? [item.group] : [],
+      )[0]!;
+      const grouped = new Set<string>(group.tabIds);
+      const switchesFor = (snapshot: typeof before, query: string) =>
+        startPageResults(startPageIndex({ snapshot, places }), {
+          query,
+          choice: { kind: "guest" },
+        }).flatMap((row) => (row.kind === "tab" && row.place ? [row.place.key] : []));
+      expect(switchesFor(before, "Zanzibar")).toEqual([]);
+
+      // Nothing changed: every tab's words are the ones folded last time.
+      const first = startPageIndex({ snapshot: before, places });
+      const again = startPageIndex({ snapshot: before, places });
+      again.places.forEach((entry, at) => expect(entry).toBe(first.places[at]));
+
+      // The group is renamed: its tabs are found by the new name, and only they fold again.
+      await client.updateTabGroup({ groupId: group.groupId, name: "Zanzibar" });
+      const after = client.getSnapshot();
+      expect(new Set(switchesFor(after, "Zanzibar"))).toEqual(grouped);
+      startPageIndex({ snapshot: after, places }).places.forEach((entry, at) =>
+        grouped.has(entry.place.tab.tabId)
+          ? expect(entry).not.toBe(first.places[at])
+          : expect(entry).toBe(first.places[at]),
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
   it("distinguishes addresses from search without opening unsafe schemes", () => {
     expect(detectStartPageInput("example.com/path?q=x")).toEqual({
       kind: "url",

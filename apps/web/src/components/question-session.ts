@@ -5,12 +5,14 @@ import {
   questionStep,
   type HostClient,
   type QuestionDrafts,
+  type QuestionStep,
   type RequestView,
 } from "@opensteer/client/host";
 import type { RequestResponse } from "@opensteer/core";
 import { useSyncExternalStore } from "react";
 import { composerDraftKeyFor, composerDrafts, holdsContent } from "./composer-drafts.js";
 import { useShell } from "./app-shell.js";
+import type { AnswerFiles } from "./answer-files.js";
 
 /**
  * What a person has started answering of one question, shared by the card that
@@ -81,6 +83,7 @@ async function respond(
   request: RequestView,
   sessionKey: string | null,
   response: RequestResponse,
+  onConfirmed: () => void,
 ): Promise<void> {
   if (sessionKey === null) return;
   const session = read(sessionKey);
@@ -106,6 +109,7 @@ async function respond(
       }),
   });
   if (outcome.kind === "confirmed") {
+    onConfirmed();
     sessions.delete(sessionKey);
     for (const listener of listeners) listener();
     return;
@@ -113,16 +117,38 @@ async function respond(
   updateQuestionSession(sessionKey, { failure: outcomeWords(outcome), sending: false });
 }
 
-/** Dismissing an agent's question tells it no. Only `ask_person` questions can be dismissed. */
+/**
+ * Dismissing an agent's question tells it no, and the Host forgets the files
+ * attached to its answer. Only `ask_person` questions can be dismissed.
+ */
 export function dismissQuestion(
   hostClient: Pick<HostClient, "connection" | "dispatch">,
   request: RequestView,
   sessionKey: string | null,
+  files: Pick<AnswerFiles, "discard">,
 ): Promise<void> {
-  return respond(hostClient, request, sessionKey, {
-    kind: "external",
-    value: { decision: "declined" },
-  });
+  return respond(
+    hostClient,
+    request,
+    sessionKey,
+    { kind: "external", value: { decision: "declined" } },
+    files.discard,
+  );
+}
+
+/**
+ * Where answering the question at `index` goes, counting the files attached to
+ * each answer: an answer is sent only once the Host holds every file it carries.
+ */
+export function answerStep(
+  request: RequestView,
+  drafts: QuestionDrafts,
+  index: number,
+  files: Pick<AnswerFiles, "attach" | "settled">,
+): QuestionStep {
+  if (request.presentation.kind !== "form") return { kind: "blocked" };
+  const step = questionStep(request.presentation.fields, files.attach(drafts), index);
+  return step.kind === "send" && !files.settled ? { kind: "blocked" } : step;
 }
 
 /**
@@ -135,13 +161,17 @@ export function advanceQuestion(
   sessionKey: string | null,
   drafts: QuestionDrafts,
   index: number,
+  files: Pick<AnswerFiles, "attach" | "refresh" | "release" | "settled">,
 ): void {
   if (request.presentation.kind !== "form") return;
-  const step = questionStep(request.presentation.fields, drafts, index);
+  const step = answerStep(request, drafts, index, files);
   if (step.kind === "next") updateQuestionSession(sessionKey, { drafts, index: step.index });
   else if (step.kind === "send") {
     updateQuestionSession(sessionKey, { drafts });
-    void respond(hostClient, request, sessionKey, { answers: step.answers, kind: "form" });
+    // A file left unsent past its reservation goes up again first; the answer waits for it.
+    if (files.refresh()) return;
+    // The Host holds the files now: they are forgotten here, and nothing is discarded.
+    void respond(hostClient, request, sessionKey, step.response, files.release);
   } else updateQuestionSession(sessionKey, { drafts });
 }
 

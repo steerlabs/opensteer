@@ -36,6 +36,7 @@ import {
   phoneLayoutsMigrationName,
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
+  answerAttachmentsMigrationName,
   agentEntityMigrationName,
   runsWithoutACountMigrationName,
   tasksOnEveryComputerMigrationName,
@@ -212,6 +213,7 @@ it("exposes the fresh, uniquely named Host baseline and the migrations after it"
     phoneLayoutsMigrationName,
     directMessagesMigrationName,
     plannedRunnerStopsMigrationName,
+    answerAttachmentsMigrationName,
     agentEntityMigrationName,
   ]);
   // Kysely runs migrations in name order, so names must be unique and ascending (gaps are allowed).

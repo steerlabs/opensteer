@@ -162,7 +162,7 @@ async function seed(database: Kysely<DatabaseSchema>) {
   };
 
   const keptTask = await task({ agent: true });
-  await task({ agent: true, parent: keptTask });
+  const below = await task({ agent: true, parent: keptTask });
   const kept = await sessionAsk(keptTask, false);
   const answer = createId("command");
   await sql`insert into commands (id,requested_by,actor_principal_id,authority_source,idempotency_key,
@@ -202,7 +202,7 @@ async function seed(database: Kysely<DatabaseSchema>) {
   await sql`update client_sync_state set pending_request_count = 3, needs_you_count = 3`.execute(
     database,
   );
-  return { kept, gone, own, answer, keptTask, goneTask, ownTask };
+  return { kept, gone, own, answer, keptTask, goneTask, ownTask, below };
 }
 
 /** What an upgrade leaves of the asks: everything but the stamps of when it was written. */
@@ -262,7 +262,7 @@ async function outcome(database: Kysely<DatabaseSchema>) {
 }
 
 it("ends a connected agent's Chrome ask as the release of 0153 did, once 0200 has run", async () => {
-  const { kept, gone, own, keptTask, ownTask } = seeded;
+  const { kept, gone, own, ownTask, below } = seeded;
 
   // As released, 0153 cancelled a session's ask through the Request store, which also projected
   // it (`refreshRequestState` and `refreshRequestAttention` at 0153): a receipt in the session's
@@ -320,22 +320,20 @@ it("ends a connected agent's Chrome ask as the release of 0153 did, once 0200 ha
       }),
     ]),
   );
-  expect(upgraded.answer).toEqual([
-    {
-      status: "failed",
-      lastError: { message: "The Request was cancelled before its response completed" },
-    },
-  ]);
+  // The answer on its way went with the session task that held it: the task the agent started
+  // below that one moved out to stand on its own, so nothing kept the session task.
+  expect(upgraded.answer).toEqual([]);
   expect(upgraded.continuations).toEqual([{ requestId: own, status: "waiting" }]);
   expect(upgraded.attention).toEqual([]);
   expect(upgraded.counts).toEqual([{ pendingRequestCount: 0, needsYouCount: 0 }]);
-  // The task that held another stays, removed; the other goes with its session.
-  expect(upgraded.tasks).toHaveLength(2);
-  expect(upgraded.tasks).toEqual(
-    expect.arrayContaining([
-      { id: keptTask, pendingRequestCount: 0, removed: true },
-      { id: ownTask, pendingRequestCount: 0, removed: false },
-    ]),
-  );
+  // Both session tasks go; the person's own task stays, and the agent's task below one is listed.
+  expect(upgraded.tasks).toEqual([{ id: ownTask, pendingRequestCount: 0, removed: false }]);
+  expect(
+    await current
+      .selectFrom("threads")
+      .select(["parentThreadId", "lineageRootThreadId"])
+      .where("id", "=", below)
+      .execute(),
+  ).toEqual([{ parentThreadId: null, lineageRootThreadId: below }]);
   expect(upgraded.receipts).toEqual([{ id: `request:${own}`, threadId: ownTask, requestId: own }]);
 });

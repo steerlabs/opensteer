@@ -860,6 +860,8 @@ export interface AttachmentTable {
   requestFingerprint: string;
   messageId: MessageId | null;
   threadId: ThreadId | null;
+  /** The question this file answers, from the moment the person answered it. */
+  requestId: Generated<RequestId | null>;
   createdAt: Timestamp;
   expiresAt: Timestamp;
 }

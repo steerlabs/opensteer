@@ -5,6 +5,7 @@ import {
   type AgentConnectionId,
   type RequestId,
 } from "@opensteer/core";
+import { sql } from "kysely";
 import { expect } from "vitest";
 import { AgentConnectionStore } from "./agent-connection-store.js";
 import {
@@ -598,6 +599,32 @@ describeStore("asks with no task: an agent's own, and the Home's", (it) => {
     });
     expect(await needsYou()).toEqual([]);
     expect(await pendingCount()).toBe(0);
+  });
+
+  it("lets quiet work close while a command its agent proposed waits on the connection", async ({
+    storeFixture,
+  }) => {
+    const { f, database, connect, ask } = await setup(storeFixture);
+    const connectionId = await connect();
+    await openAgentWork(database, { userId: f.userId, connectionId });
+    const { request } = await ask({ originatingConnectionId: connectionId }, "Update access?");
+    // What the Home records for a proposal: the command the person is asked to run.
+    await sql`update requests set command = ${JSON.stringify({ type: "connection.update" })}::jsonb
+      where id = ${request.id}`.execute(database);
+    const closed = await closeAgentWork(database, {
+      connectionIds: [connectionId],
+      reason: "idle",
+      idleAt: new Date(Date.now() + 60 * 60_000),
+    });
+    // Its held tabs and apps go after the quiet time, not a day later; the proposal still waits.
+    expect(closed.closed).toHaveLength(1);
+    expect(
+      (
+        await sql<{ status: string }>`select status from requests where id = ${request.id}`.execute(
+          database,
+        )
+      ).rows,
+    ).toEqual([{ status: "pending" }]);
   });
 
   it("reads an agent's ask, in no task, back for the person it asked only", async ({

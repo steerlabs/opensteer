@@ -1,54 +1,45 @@
 import { MenuView, type MenuAction, type MenuComponentRef } from "@expo/ui/community/menu";
-import {
-  startPageShelfNames,
-  type HostClient,
-  type StartPageItem,
-  type StartPageShelf,
-} from "@opensteer/client/host";
+import { type HostClient, type StartPageItem } from "@opensteer/client/host";
 import type { ComputerAppIdentity, PluginSummaryView } from "@opensteer/protocol";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useRef, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Image,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   useWindowDimensions,
   View,
   type AccessibilityActionEvent,
-  type LayoutChangeEvent,
 } from "react-native";
 import { useAppIcon } from "@opensteer/client/react";
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { ActingDot } from "../browser/acting-dot.js";
 import { AppMark } from "../computers/app-mark.js";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
-import { AddressText } from "../ui/address-text.js";
+import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText } from "../ui/primitives.js";
-import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { Symbol } from "../ui/symbol.js";
 import { AppCoverMark, useOwnApp } from "./own-apps.js";
 
 /*
  * New tab's library, drawn: one tile for anything it opens — a site, the person's own app, a Mac
- * app, a phone — the quiet tiles that lead somewhere (Add app, All apps), the grid that holds
- * them level, and the row of shelves above the grid.
+ * app, a phone — the grid that holds them level, and the quiet name over each section.
  *
- * Everything in the sheet starts on one edge: a shelf's heading, the first shelf name, the first
- * picture of a row, the profile line and the field's own words. A row's last picture ends on the
- * same edge mirrored, so a full row spans exactly the field's words. Each tile is a cell as wide
- * as its name may be, its picture centred over it; the room a row has is shared evenly between
- * the cells, which stand a fixed distance apart, so names never meet.
+ * Everything on New tab starts on one edge: each section's name, the first picture of a row,
+ * the profile line and the field's own words. A row's last picture ends on the same edge
+ * mirrored, so a full row spans exactly the field's words. Each tile is a cell as wide as its
+ * name may be, its picture centred over it; the room a row has is shared evenly between the
+ * cells, which stand a fixed distance apart, so names never meet.
  */
 
-/** How far in from the stage's side everything starts: a shelf name's own inset in its tab. */
+/** How far in from the stage's side everything starts. */
 export const libraryInset = space[12];
 
 /**
  * The body every tile's picture shows, whatever its kind: a site's plate, an app's cover, a
- * phone, a Mac app's icon. All read as one size, small enough to stay calm.
+ * phone, a Mac app's icon. All read as one size: a finger's, as a home screen's icons are.
  */
-export const iconSide = 36;
+export const iconSide = 44;
 const iconRadius = Math.round(iconSide * 0.25);
 
 /**
@@ -57,11 +48,11 @@ const iconRadius = Math.round(iconSide * 0.25);
  */
 export const macIconCanvas = Math.round(iconSide / 0.82);
 
-/** The least distance from one tile's centre to the next: twice the body. */
-const leastPitch = iconSide * 2;
+/** The least distance from one tile's centre to the next: the body and three fifths again. */
+const leastPitch = iconSide * 1.6;
 
 /** Between one tile's cell, and so its name, and the next one's. */
-const nameSpacing = space[12];
+const nameSpacing = space[6];
 
 /** The narrowest a name may be drawn before a row takes one fewer tile: nine characters or so. */
 const leastName = 60;
@@ -77,10 +68,10 @@ export interface TileMetrics {
 }
 
 /**
- * How a row lays out in a stage `width` points wide (the sheet's width less its sides): as many
- * tiles as keep them at least twice their body apart, centre to centre, and leave each name room
- * for about nine characters at the reader's text size — more on a wider pane rather than wider
- * gaps, fewer at a large text size, and never fewer than three.
+ * How a row lays out in a stage `width` points wide (the page's width less its sides): as many
+ * tiles as keep their pictures clear of each other and leave each name room for about nine
+ * characters at the reader's text size — more on a wider pane rather than wider gaps, fewer at a
+ * large text size, and never fewer than three.
  */
 export function tileMetrics(width: number, fontScale = 1): TileMetrics {
   // From the first picture's centre to the last one's.
@@ -107,8 +98,17 @@ export function TileGrid(props: {
 }): ReactNode {
   return (
     <View
-      // The first picture's body on the shared edge, its cell reaching out from it evenly.
-      style={[styles.grid, { marginHorizontal: (iconSide - props.metrics.cell) / 2 }]}
+      // The first picture's body on the shared edge, its cell reaching out from it evenly. A full
+      // row fills the grid exactly, so the grid has a point more past its last cell: without it,
+      // rounding to the pixel grid (which depends on where the screen stands, mid-transition too)
+      // can push a row's last tile onto the next row.
+      style={[
+        styles.grid,
+        {
+          marginLeft: (iconSide - props.metrics.cell) / 2,
+          marginRight: (iconSide - props.metrics.cell) / 2 - 1,
+        },
+      ]}
       testID="new-tab-grid"
     >
       {props.children}
@@ -125,8 +125,8 @@ export interface TileMenuEntry {
 }
 
 /**
- * Anything New tab opens, as one tile: its picture, its name on up to two lines, and — where
- * kinds mix — one quiet line saying where it lives. What is happening there now sits small on
+ * Anything New tab opens, as one tile: its picture, its name on one line, and — where kinds
+ * mix — one quiet line saying where it lives. What is happening there now sits small on
  * the picture: green on its corner while an agent works there, and how many tabs it is open in
  * once that is more than one. A long press offers Pin or Unpin, and a Mac app's own windows
  * where it has several.
@@ -210,9 +210,7 @@ export const LibraryTile = memo(function LibraryTile(props: {
           </View>
           <TileWords
             detail={props.detailed ? props.detail : undefined}
-            metrics={props.metrics}
             name={item.name}
-            site={item.kind === "site"}
             tone={pressed ? "default" : "soft"}
           />
         </>
@@ -240,44 +238,30 @@ export const LibraryTile = memo(function LibraryTile(props: {
 });
 
 /**
- * A tile's name, centred under its icon: two lines kept for it, so a one-line name sits on the
- * same row as a two-line one; then, where `detail` is not undefined, one fixed line for where it
- * lives.
+ * A tile's name, centred under its icon on one line, as a home screen's are: one too long for its
+ * cell ends in an ellipsis, and the tile's label says it whole. Then, where `detail` is not
+ * undefined, one fixed line for where it lives, so a row's names and lines stay level.
  */
 function TileWords(props: {
   /** Undefined keeps no line; null keeps the line empty. */
   readonly detail?: string | null | undefined;
-  readonly metrics: TileMetrics;
   readonly name: string;
-  readonly site?: boolean;
   readonly tone: "default" | "soft" | "muted";
 }): ReactNode {
   const name = useTileLine(nameLine);
   const where = useTileLine(whereLine);
   return (
     <View style={styles.words}>
-      <View style={{ height: name * 2 }}>
-        {props.site === true ? (
-          // A host breaks after a dot rather than inside a part.
-          <AddressText
-            maxFontSizeMultiplier={tileFontScaleLimit}
-            numberOfLines={2}
-            role="caption"
-            style={[styles.centred, styles.name]}
-            tone={props.tone}
-            value={props.name}
-          />
-        ) : (
-          <AppText
-            maxFontSizeMultiplier={tileFontScaleLimit}
-            numberOfLines={2}
-            role="caption"
-            style={[styles.centred, styles.name]}
-            tone={props.tone}
-          >
-            {props.name}
-          </AppText>
-        )}
+      <View style={{ height: name }}>
+        <AppText
+          maxFontSizeMultiplier={tileFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={[styles.centred, styles.name]}
+          tone={props.tone}
+        >
+          {props.name}
+        </AppText>
       </View>
       {props.detail === undefined ? null : (
         <View style={{ height: where }}>
@@ -344,11 +328,10 @@ function SiteArt(props: { readonly favicon: string | null; readonly name: string
         </AppText>
       )}
       {showImage ? (
-        <Image
-          accessibilityIgnoresInvertColors
+        <FaviconImage
+          favicon={props.favicon!}
           onError={() => setFailed(props.favicon)}
           onLoad={() => setLoaded(props.favicon)}
-          source={{ uri: props.favicon! }}
           style={[styles.favicon, { opacity: ready ? 1 : 0 }]}
         />
       ) : null}
@@ -389,57 +372,18 @@ function OwnAppArt(props: {
   readonly plugin: PluginSummaryView;
 }): ReactNode {
   const { cover } = useOwnApp(props.hostClient, props.plugin);
-  return <AppCoverMark cover={cover} glyph={18} radius={iconRadius} size={iconSide} />;
+  return <AppCoverMark cover={cover} glyph={22} radius={iconRadius} size={iconSide} />;
 }
 
 function PhoneArt(): ReactNode {
   return (
     <View style={styles.squircle}>
-      <Symbol name="smartphone" size={18} tint={color.textSoft} />
+      <Symbol name="smartphone" size={22} tint={color.textSoft} />
     </View>
   );
 }
 
-/** Add app, All apps: a way somewhere, drawn as a quiet tile at the end of its row. */
-export function QuietTile(props: {
-  readonly accessibilityHint: string;
-  readonly accessibilityLabel?: string;
-  readonly detailed?: boolean;
-  readonly glyph: SFSymbolName;
-  readonly label: string;
-  readonly metrics: TileMetrics;
-  readonly onPress: () => void;
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityHint={props.accessibilityHint}
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityRole="button"
-      onPress={props.onPress}
-      style={[styles.tile, { width: props.metrics.cell }]}
-      testID={`new-tab-quiet:${props.label}`}
-    >
-      {({ pressed }) => (
-        <>
-          <View
-            style={[styles.squircle, styles.quiet, pressed && styles.pressed]}
-            testID="new-tab-tile-icon"
-          >
-            <Symbol name={props.glyph} size={16} tint={color.muted} />
-          </View>
-          <TileWords
-            detail={props.detailed === true ? null : undefined}
-            metrics={props.metrics}
-            name={props.label}
-            tone={pressed ? "soft" : "muted"}
-          />
-        </>
-      )}
-    </Pressable>
-  );
-}
-
-/** A quiet heading over a shelf's tiles: Pinned, or a computer's name. */
+/** A section's quiet name over its tiles: Pinned, Recent, Apps and devices. */
 export function ShelfHeading(props: { readonly children: string }): ReactNode {
   return (
     <View accessibilityRole="header" style={styles.heading} testID="new-tab-heading">
@@ -454,99 +398,6 @@ export function ShelfHeading(props: { readonly children: string }): ReactNode {
     </View>
   );
 }
-
-/**
- * Recent, Apps, Computers, Phones: the library's shelves as tabs, the one in front on the
- * lighter ground the dock puts under the place in front, which slides to a new tab on the dock's
- * spring. Each tab is as wide as its name; where they don't fit, the row scrolls.
- */
-export function ShelfTabs(props: {
-  readonly current: StartPageShelf;
-  readonly onChoose: (shelf: StartPageShelf) => void;
-  readonly shelves: readonly StartPageShelf[];
-}): ReactNode {
-  const [frames, setFrames] = useState<Partial<Record<StartPageShelf, Frame>>>({});
-  const frame = frames[props.current];
-  const x = useSharedValue(frame?.x ?? 0);
-  const width = useSharedValue(frame?.width ?? 0);
-  const placed = useRef(false);
-  useEffect(() => {
-    if (frame === undefined) return;
-    // The first place is taken at once; after that the ground slides to the tab chosen.
-    if (!placed.current) {
-      placed.current = true;
-      x.value = frame.x;
-      width.value = frame.width;
-      return;
-    }
-    x.value = withSpring(frame.x, pillSpring);
-    width.value = withSpring(frame.width, pillSpring);
-  }, [frame, width, x]);
-  const slide = useAnimatedStyle(() => ({
-    transform: [{ translateX: x.value }],
-    width: width.value,
-  }));
-  return (
-    <ScrollView
-      accessibilityLabel="Library"
-      accessibilityRole="tablist"
-      contentContainerStyle={styles.tabs}
-      horizontal
-      keyboardShouldPersistTaps="handled"
-      showsHorizontalScrollIndicator={false}
-      style={styles.tabsScroll}
-      testID="new-tab-shelves"
-    >
-      {frame === undefined ? null : (
-        <Animated.View pointerEvents="none" style={[styles.tabGround, slide]} />
-      )}
-      {props.shelves.map((shelf) => {
-        const on = shelf === props.current;
-        return (
-          <Pressable
-            accessibilityLabel={startPageShelfNames[shelf]}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: on }}
-            key={shelf}
-            onLayout={(event: LayoutChangeEvent) => {
-              const { x: at, width: wide } = event.nativeEvent.layout;
-              setFrames((held) =>
-                held[shelf]?.x === at && held[shelf]?.width === wide
-                  ? held
-                  : { ...held, [shelf]: { x: at, width: wide } },
-              );
-            }}
-            onPress={() => props.onChoose(shelf)}
-            style={({ pressed }) => [styles.tab, pressed && !on && styles.tabPressed]}
-            testID={`new-tab-shelf:${shelf}`}
-          >
-            <AppText
-              maxFontSizeMultiplier={controlFontScaleLimit}
-              numberOfLines={1}
-              role="secondaryMedium"
-              tone={on ? "default" : "muted"}
-            >
-              {startPageShelfNames[shelf]}
-            </AppText>
-          </Pressable>
-        );
-      })}
-    </ScrollView>
-  );
-}
-
-interface Frame {
-  readonly x: number;
-  readonly width: number;
-}
-
-/** The dock's: it settles without a visible bounce. */
-const pillSpring = { dampingRatio: 0.84, duration: 360 } as const;
-
-/** The dock's lighter ground under the place in front: a step up, never the accent. */
-const selectedGround = "rgba(255, 255, 255, 0.1)";
-
-const tabHeight = 36;
 
 /** Above a row's icons: with a heading's own space under it, a heading stands 20 over its tiles. */
 const tileTop = space[8];
@@ -585,7 +436,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space[2],
   },
   countText: { color: color.text, fontSize: 9, fontWeight: "700", lineHeight: 12 },
-  favicon: { borderRadius: radius.xs, height: 20, position: "absolute", width: 20 },
+  favicon: { borderRadius: radius.xs, height: 24, position: "absolute", width: 24 },
   grid: {
     columnGap: nameSpacing,
     flexDirection: "row",
@@ -597,12 +448,6 @@ const styles = StyleSheet.create({
   heading: { marginBottom: space[12], paddingHorizontal: libraryInset },
   macCanvas: { height: macIconCanvas, width: macIconCanvas },
   pressed: { opacity: 0.72, transform: [{ scale: 0.94 }] },
-  quiet: {
-    backgroundColor: "transparent",
-    borderColor: color.lineHover,
-    borderStyle: "dashed",
-    borderWidth: 1,
-  },
   squircle: {
     alignItems: "center",
     backgroundColor: color.surfaceRaised,
@@ -614,23 +459,6 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     width: iconSide,
   },
-  tab: {
-    alignItems: "center",
-    justifyContent: "center",
-    minHeight: touchTarget,
-    paddingHorizontal: libraryInset,
-  },
-  tabGround: {
-    backgroundColor: selectedGround,
-    borderRadius: radius.full,
-    height: tabHeight,
-    left: 0,
-    position: "absolute",
-    top: (touchTarget - tabHeight) / 2,
-  },
-  tabPressed: { opacity: 0.6 },
-  tabs: { alignItems: "center" },
-  tabsScroll: { flexGrow: 0 },
   // Never less than a finger, however small its picture.
   tile: {
     alignItems: "center",

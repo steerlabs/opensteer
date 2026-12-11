@@ -2100,7 +2100,7 @@ export class OpensteerStore {
   }
   async stopHeldRun(
     claims: Parameters<OpensteerStore["assertActiveGrant"]>[0],
-    reason: "limit" | "queued-input" | "device-access",
+    reason: executionRecovery.HeldRunStopReason,
   ): Promise<BackgroundDeadlineStop | null> {
     const stopped = await executionRecovery.stopHeldRun(
       this.#database,

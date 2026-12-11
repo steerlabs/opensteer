@@ -3693,7 +3693,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "topLevel": {
-          "description": "Put the task in the person's task list instead of inside this task; its result still returns here.",
+          "description": "Show the task as its own row in the person's sidebar. Otherwise it appears inside this task. Either way its result returns here.",
           "type": "boolean",
         },
       },
@@ -3758,7 +3758,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Ask the person for a decision or answer only they can give, in Needs you and on their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
+    "description": "Ask the person for a decision or answer only they can give, in Needs you and on their devices. detail carries the prepared work (the exact draft or plan) so one answer settles it. They can type their own answer unless custom is false, and attach photos or files to it: ask for a document, screenshot or photo this way, and the files reach you with the answer. While they watch, the call waits; otherwise it returns pending and their answer continues this task later, even days later. A dismissed question means no until something changes. Passwords, codes and access go through Request tools, never here. On a delegation, ask the delegating task instead unless told to ask the person.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

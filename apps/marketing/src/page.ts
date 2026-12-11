@@ -3,14 +3,11 @@ import "@fontsource-variable/fraunces/opsz.css";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/page.css";
-import { watchNav } from "./dom.js";
-
-watchNav();
 
 for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
   button.hidden = false;
   button.addEventListener("click", () => {
-    void navigator.clipboard.writeText(button.dataset.copy ?? "").then(() => {
+    void navigator.clipboard.writeText(button.dataset["copy"] ?? "").then(() => {
       button.textContent = "Copied";
       setTimeout(() => (button.textContent = "Copy"), 1600);
     });

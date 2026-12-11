@@ -30,7 +30,6 @@ import {
 import { HostLine } from "../../ui/address-text.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
-import type { ComposerAttachment } from "../draft-attachments.js";
 import { PlaceMark } from "./place-mark.js";
 import type { ShelfPlace } from "./use-composer-shelf.js";
 
@@ -200,7 +199,7 @@ export const ImagePiece = memo(function ImagePiece(props: {
   readonly onPreview: (key: string) => void;
   readonly onRemove: Remove;
   readonly onRetry: (keys: readonly string[]) => void;
-  readonly piece: ShelfImagePiece<ComposerAttachment>;
+  readonly piece: ShelfImagePiece<unknown>;
 }): ReactNode {
   const { piece } = props;
   const { tile } = useShelfMetrics();
@@ -253,7 +252,7 @@ export const ImagePiece = memo(function ImagePiece(props: {
 export const FilePiece = memo(function FilePiece(props: {
   readonly onRemove: Remove;
   readonly onRetry: (keys: readonly string[]) => void;
-  readonly piece: ShelfFilePiece<ComposerAttachment>;
+  readonly piece: ShelfFilePiece<unknown>;
 }): ReactNode {
   const { piece } = props;
   const metrics = useShelfMetrics();

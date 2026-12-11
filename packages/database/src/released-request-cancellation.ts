@@ -14,7 +14,7 @@ import type { DatabaseSchema } from "./schema.js";
  * waited on it is told its question ended; a session's ask tells its session nothing. An answer
  * still on its way fails. When the Home's projections are ready (`projected`), each Request ended
  * is projected as the Home projects any ended Request, but a session's ask:
- * 0200_agent_entity_contract takes its task away with all the Home projected from it, and reads
+ * 0201_agent_entity_contract takes its task away with all the Home projected from it, and reads
  * Needs you again. Returns the Requests it ended.
  */
 export async function cancelReleasedRequests(

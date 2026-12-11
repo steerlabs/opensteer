@@ -25,7 +25,13 @@ import {
   type UserId,
   type ExecutionNodeId,
 } from "./ids.js";
-import { causalChainMaxDelegations, IsoDateTimeSchema } from "./models.js";
+import { attachmentMessageMaxCount } from "./attachments.js";
+import {
+  ArtifactContentPartSchema,
+  causalChainMaxDelegations,
+  IsoDateTimeSchema,
+  type ArtifactContentPart,
+} from "./models.js";
 
 const RequestIdentifierSchema = z
   .string()
@@ -161,6 +167,12 @@ const requestFormFieldShape = {
    */
   required: z.boolean().optional(),
   secret: z.boolean().default(false),
+  /**
+   * The person may attach photos and files to their answer. Set only where the
+   * asker receives the answer as task input, which carries files the way a
+   * message does; an engine's own question answers with text alone.
+   */
+  attachments: z.literal(true).optional(),
 } as const;
 export const RequestFormFieldSchema = z.strictObject(requestFormFieldShape);
 const RequestFormFieldViewSchema = z.object({
@@ -176,15 +188,37 @@ export const RequestFormAnswersSchema = z.record(
 export type RequestFormAnswers = z.infer<typeof RequestFormAnswersSchema>;
 
 /**
+ * The files attached to each answer, by field. Uploads the person made, bound to
+ * the Request once it is answered and handed to the agent with the answer.
+ */
+export const RequestFormAttachmentsSchema = z.record(
+  RequestIdentifierSchema,
+  z.array(ArtifactContentPartSchema).min(1).max(attachmentMessageMaxCount),
+);
+export type RequestFormAttachments = z.infer<typeof RequestFormAttachmentsSchema>;
+
+/** Every file a form answer carries, in its fields' order. */
+export function requestFormAttachmentParts(
+  fields: readonly Pick<RequestFormField, "id">[],
+  attachments: RequestFormAttachments | undefined,
+): ArtifactContentPart[] {
+  if (attachments === undefined) return [];
+  return fields.flatMap(({ id }) => (Object.hasOwn(attachments, id) ? attachments[id]! : []));
+}
+
+/**
  * Why one field's answer would be refused, or null when it fits. A typed
  * answer stands alone: it replaces the choices rather than joining them.
+ * Files answer a field that takes them, with or without words.
  * An optional field (`required: false`) may be left empty or omitted.
  */
 export function requestFieldAnswerProblem(
-  field: Pick<RequestFormField, "choices" | "custom" | "multiSelect" | "required">,
+  field: Pick<RequestFormField, "attachments" | "choices" | "custom" | "multiSelect" | "required">,
   values: readonly string[],
+  files = 0,
 ): string | null {
-  if (values.length === 0) return field.required === false ? null : "is not answered";
+  if (files > 0 && field.attachments !== true) return "does not take files";
+  if (values.length === 0) return files > 0 || field.required === false ? null : "is not answered";
   const offered = field.choices?.map((choice) => choice.value);
   const typed = offered === undefined || values.some((value) => !offered.includes(value));
   if (typed) {
@@ -199,14 +233,21 @@ export function requestFieldAnswerProblem(
 export function requestFormAnswersProblem(
   fields: readonly RequestFormField[],
   answers: RequestFormAnswers,
+  attachments: RequestFormAttachments = {},
 ): string | null {
   const ids = new Set(fields.map(({ id }) => id));
-  const extra = Object.keys(answers).find((id) => !ids.has(id));
+  const extra = [...Object.keys(answers), ...Object.keys(attachments)].find((id) => !ids.has(id));
   if (extra !== undefined) return `${extra} is not one of its questions`;
+  const files = requestFormAttachmentParts(fields, attachments);
+  if (files.length > attachmentMessageMaxCount)
+    return `An answer can carry at most ${attachmentMessageMaxCount} files`;
+  if (new Set(files.map(({ artifactId }) => artifactId)).size !== files.length)
+    return "An answer carries the same file twice";
   for (const field of fields) {
     const problem = requestFieldAnswerProblem(
       field,
       Object.hasOwn(answers, field.id) ? answers[field.id]! : [],
+      Object.hasOwn(attachments, field.id) ? attachments[field.id]!.length : 0,
     );
     if (problem !== null) return `${field.label ?? field.prompt} ${problem}`;
   }
@@ -372,6 +413,7 @@ const requestResponseVariants = [
   }),
   z.strictObject({
     answers: RequestFormAnswersSchema,
+    attachments: RequestFormAttachmentsSchema.optional(),
     kind: z.literal("form"),
   }),
   z.strictObject({

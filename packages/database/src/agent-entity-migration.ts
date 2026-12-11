@@ -1,6 +1,6 @@
 import { sql, type Kysely } from "kysely";
 
-export const agentEntityMigrationName = "0200_agent_entity_contract";
+export const agentEntityMigrationName = "0201_agent_entity_contract";
 
 /**
  * A connected agent works as itself: its direct work has no task. Before this, each run of an
@@ -21,9 +21,10 @@ export const agentEntityMigrationName = "0200_agent_entity_contract";
  * refused and every ask cancelled but the commands the agents proposed, which stay pending, on the
  * connection.
  *
- * The session tasks go. One that something outside the agent's own work names (an automation
- * anchored on it, a task below it, a Run) stays as a removed task, which every reader already
- * leaves out, so nothing it is named by loses its row. Then the session tables and columns, the
+ * The session tasks go. A task the agent started below one moves out to stand on its own. One
+ * that something outside the agent's own work names (an automation anchored on it, a Run) stays
+ * as a removed task, which every reader already leaves out, so nothing it is named by loses its
+ * row. Then the session tables and columns, the
  * worker column and the reserved engine go with them.
  */
 export async function applyAgentEntity(database: Kysely<unknown>): Promise<void> {
@@ -227,6 +228,22 @@ export async function applyAgentEntity(database: Kysely<unknown>): Promise<void>
   `.execute(database);
 
   await sql`
+    -- A task the agent started below its session task stands on its own, as one it starts now
+    -- does: listed in the sidebar, the root of its own lineage, with everything below it moving
+    -- under it. Left below a session task that is removed, it would be listed nowhere.
+    with recursive moved as (
+      select child.id, child.id as root
+      from threads child join agent_session_task f on f.thread_id = child.parent_thread_id
+      where not exists (select 1 from agent_session_task s where s.thread_id = child.id)
+      union all
+      select t.id, moved.root from threads t join moved on t.parent_thread_id = moved.id
+    )
+    update threads t set lineage_root_thread_id = moved.root,
+        parent_thread_id = case when t.id = moved.root then null else t.parent_thread_id end
+      from moved where moved.id = t.id;
+  `.execute(database);
+
+  await sql`
     -- A session task something else names stays, removed; every other one goes. A key with no
     -- cascade would refuse its delete (a task below it, a delegation, a Request, a plugin run,
     -- an automation or watch anchored on it, a chat, a team ask, the voice task, or a command of
@@ -321,6 +338,16 @@ export async function applyAgentEntity(database: Kysely<unknown>): Promise<void>
     update client_sync_state set pending_request_count = listed.count,
         needs_you_count = listed.count, epoch = gen_random_uuid()
       from (select count(*)::integer as count from personal_attention where kind = 'request') listed;
+    -- A removed session task is no longer unread, and a task moved out from below one now is.
+    -- Spelled as 0198_direct_messages counts it, frozen here.
+    update client_sync_state set unread_task_count = (
+        select count(*) from threads t
+        left join thread_visits v on v.thread_id = t.id and v.user_id = t.created_by
+        where t.purpose = 'task' and t.parent_thread_id is null
+          and t.status <> 'archived' and t.removed_at is null
+          and greatest(t.latest_run_completed_at, t.latest_direct_message_at) is not null
+          and (v.last_visited_at is null
+            or greatest(t.latest_run_completed_at, t.latest_direct_message_at) > v.last_visited_at));
     update threads t set pending_request_count = (
         select count(*) from requests r
         where r.originating_thread_id = t.id and r.status = 'pending')

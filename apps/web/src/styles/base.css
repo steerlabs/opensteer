@@ -1051,6 +1051,7 @@ svg.icon {
 @media (forced-colors: active) {
   :is(
     .settings-navigation__link.is-active,
+    .start-place[aria-selected="true"],
     .settings-choice.is-selected,
     .side-task.is-filled,
     .side-tab.is-active,

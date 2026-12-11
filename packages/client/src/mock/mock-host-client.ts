@@ -14644,11 +14644,38 @@ class MockHostState {
       throw mockConflict("Approve this sign-in on that Mac, or choose Don’t allow.");
     }
     if (request.presentation.kind === "form" && input.response.kind === "form") {
+      const { attachments } = input.response;
+      if (
+        attachments !== undefined &&
+        (request.kind !== "person.question" ||
+          request.mode !== "durable" ||
+          request.originatingConnectionId)
+      )
+        throw mockConflict("This question does not take files.");
       const problem = requestFormAnswersProblem(
         request.presentation.fields,
         input.response.answers,
+        attachments,
       );
       if (problem !== null) throw mockConflict(problem);
+      // As the Host does: the answer holds its files until the agent's next input claims them.
+      for (const part of Object.values(attachments ?? {}).flat()) {
+        const entry = this.attachments.get(part.artifactId);
+        if (
+          entry?.attachment.state !== "ready" ||
+          entry.attachment.messageId ||
+          entry.attachment.requestId
+        )
+          throw mockConflict(`${part.name} is not ready to send.`);
+        this.attachments.set(part.artifactId, {
+          ...entry,
+          attachment: AttachmentSchema.parse({
+            ...entry.attachment,
+            requestId: request.id,
+            threadId: request.originatingThreadId,
+          }),
+        });
+      }
     }
     // An agent's or the Home's own ask is held by no task.
     if (threadId === null) {
@@ -16271,6 +16298,7 @@ function createInitialSnapshot(tabs: import("../host/tab-store.js").TabStore): H
                     value: "Leave it for now",
                   },
                 ],
+                attachments: true,
                 custom: true,
                 id: "question_1",
                 multiSelect: false,

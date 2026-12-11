@@ -28,6 +28,7 @@ import {
   phoneLayoutsMigrationName,
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
+  answerAttachmentsMigrationName,
   agentEntityMigrationName,
 } from "./migrations.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -46,7 +47,7 @@ import { templateDatabasePool } from "./test-database-admin.test-support.js";
 import { cloneTestDatabase, type TestDatabase } from "./test-database.test-support.js";
 
 const appId = () => AppIdSchema.parse(`app_${randomUUID()}`);
-/** An agent session's id, from before 0200_agent_entity_contract ended sessions. */
+/** An agent session's id, from before 0201_agent_entity_contract ended sessions. */
 const legacySessionId = () => `ags_${randomUUID()}`;
 const sha = "a".repeat(64);
 const otherSha = "b".repeat(64);
@@ -1501,6 +1502,7 @@ it("cuts over a staged Home, carrying tab membership, transcript references and 
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await database.selectFrom("personalTabs").select(["kind", "pluginId"]).execute()).toEqual([
@@ -1975,6 +1977,7 @@ it("turns a plugin the person set to Read-only into All, and holds Off or All af
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(

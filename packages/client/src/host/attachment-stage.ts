@@ -83,6 +83,7 @@ function assertReservation(
     attachment.mediaType !== input.mediaType ||
     attachment.sizeBytes !== input.sizeBytes ||
     attachment.messageId !== null ||
+    (attachment.requestId ?? null) !== null ||
     attachment.state === "deleting"
   ) {
     throw new HostClientRequestError({

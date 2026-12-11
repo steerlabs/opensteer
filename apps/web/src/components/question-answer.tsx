@@ -3,7 +3,7 @@ import {
   isQuestionOptionChosen,
   questionDraft,
   questionHasAnswer,
-  questionStep,
+  questionTakesFiles,
   questionTakesTyping,
   agentQuestionShare,
   requestAgentId,
@@ -13,13 +13,25 @@ import {
 } from "@opensteer/client/host";
 import type { Request, RequestFormField } from "@opensteer/core";
 import { useConnectedAgents } from "@opensteer/client/react";
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
 import { Link } from "react-router";
 import { useShell } from "./app-shell.js";
 import { SentenceText } from "../ui/address-text.js";
 import { Icon } from "./icon.js";
+import { useAnswerFiles, type AnswerFiles } from "./answer-files.js";
+import { ComposerShelf } from "./composer-shelf/composer-shelf.js";
+import { useComposerShelf } from "./composer-shelf/use-composer-shelf.js";
 import {
   advanceQuestion,
+  answerStep,
   dismissQuestion,
   updateQuestionSession,
   useAnswersInComposer,
@@ -59,6 +71,7 @@ export function QuestionBody({
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
   const inComposer = useAnswersInComposer(scope, sessionKey);
+  const files = useAnswerFiles(request);
   // A connected agent's own question may be about something it was not given: its page is one
   // step away. Only such a question reads the connected agents.
   const asksAsAgent = request.kind === "person.question" && requestAgentId(request) !== null;
@@ -79,7 +92,7 @@ export function QuestionBody({
       chooseQuestionOption(field, draft, value),
     );
     if (field.multiSelect) updateQuestionSession(sessionKey, { drafts });
-    else advanceQuestion(hostClient, request, sessionKey, drafts, index);
+    else advanceQuestion(hostClient, request, sessionKey, drafts, index, files);
   };
   const choices = field.choices ?? [];
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -210,7 +223,7 @@ export function QuestionBody({
             <button
               className="btn btn--ghost btn--small"
               disabled={busy}
-              onClick={() => void dismissQuestion(hostClient, request, sessionKey)}
+              onClick={() => void dismissQuestion(hostClient, request, sessionKey, files)}
               type="button"
             >
               Dismiss
@@ -231,9 +244,11 @@ function AnswerButton({ disabled, request }: { disabled: boolean; request: Reque
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
   const field = fields[index];
-  const step = questionStep(fields, session.drafts, index);
+  const files = useAnswerFiles(request);
+  const step = answerStep(request, session.drafts, index, files);
   const hasAnswer =
-    field !== undefined && questionHasAnswer(field, questionDraft(session.drafts, field.id));
+    field !== undefined &&
+    questionHasAnswer(field, questionDraft(files.attach(session.drafts), field.id));
   const label = session.sending
     ? "Sending…"
     : step.kind !== "blocked" && !hasAnswer
@@ -245,7 +260,7 @@ function AnswerButton({ disabled, request }: { disabled: boolean; request: Reque
     <button
       className="composer__answer"
       disabled={disabled || session.sending || step.kind === "blocked"}
-      onClick={() => advanceQuestion(hostClient, request, sessionKey, session.drafts, index)}
+      onClick={() => advanceQuestion(hostClient, request, sessionKey, session.drafts, index, files)}
       type="button"
     >
       {label}
@@ -254,9 +269,10 @@ function AnswerButton({ disabled, request }: { disabled: boolean; request: Reque
 }
 
 /**
- * The words typed as an answer, and the control that gives it. In the composer
- * it takes the message box's place, with Stop while a Run works and nothing is
- * typed; in a card it is a plain field under the options.
+ * The words typed as an answer, the photos and files attached to it where the
+ * question takes them, and the control that gives it. In the composer it takes
+ * the message box's place, with Stop while a Run works and nothing is given;
+ * in a card it is a plain field under the options.
  */
 export function AnswerField({
   composer,
@@ -280,7 +296,10 @@ export function AnswerField({
   const { hostClient } = useShell();
   const sessionKey = useQuestionSessionKey(request);
   const session = useQuestionSession(sessionKey);
+  const files = useAnswerFiles(request);
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dropping, setDropping] = useState(false);
   const fields = fieldsOf(request);
   const index = Math.min(session.index, fields.length - 1);
   const field = fields[index];
@@ -289,25 +308,96 @@ export function AnswerField({
     if (composer && (document.activeElement === null || document.activeElement === document.body))
       fieldRef.current?.focus();
   }, [composer, request.id, index]);
+  const attached = field ? files.of(field.id) : noFiles;
+  const shelf = useComposerShelf({
+    chips: noChips,
+    dropping,
+    items: attached,
+    notice: files.staged.notice,
+    quote: null,
+    sending: noneSending,
+  });
+  const focusField = useCallback(() => fieldRef.current?.focus(), []);
+  const { remove, retry } = files.staged;
+  const retryFiles = useCallback(
+    (localIds: readonly string[]) => {
+      for (const localId of localIds) retry(localId);
+    },
+    [retry],
+  );
   if (!field) return null;
   const draft = questionDraft(session.drafts, field.id);
   const types = questionTakesTyping(field);
-  const step = questionStep(fields, session.drafts, index);
-  const blank = draft.typed.trim() === "";
-  const hasAnswer = questionHasAnswer(field, draft);
   const busy = disabled || session.sending;
+  const takesFiles = questionTakesFiles(field) && !busy;
+  const step = answerStep(request, session.drafts, index, files);
+  const blank = draft.typed.trim() === "" && attached.length === 0;
+  const hasAnswer = questionHasAnswer(field, questionDraft(files.attach(session.drafts), field.id));
   const submit = () => {
     if (busy || step.kind === "blocked") return;
-    advanceQuestion(hostClient, request, sessionKey, session.drafts, index);
+    advanceQuestion(hostClient, request, sessionKey, session.drafts, index, files);
+  };
+  const add = (chosen: readonly File[]) => {
+    if (chosen.length > 0) files.staged.add(chosen, field.id);
+  };
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = [...event.clipboardData.files];
+    if (pasted.length === 0) return;
+    // A copied file also puts its name on the clipboard as text; the file is what was meant.
+    event.preventDefault();
+    if (takesFiles) add(pasted);
+  };
+  const carriesFiles = (event: DragEvent<HTMLDivElement>) =>
+    event.dataTransfer.types.includes("Files");
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!carriesFiles(event)) return;
+    // Claimed even when the answer cannot take them, so a missed drop never navigates away.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = takesFiles ? "copy" : "none";
+    if (takesFiles) setDropping(true);
+  };
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+      return;
+    setDropping(false);
+  };
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    setDropping(false);
+    if (takesFiles) add([...event.dataTransfer.files]);
   };
   const placeholder = !types
     ? "Choose an answer above"
-    : field.choices === undefined
-      ? "Type your answer…"
-      : "Type your own answer…";
+    : questionTakesFiles(field)
+      ? field.choices === undefined
+        ? "Type or attach your answer…"
+        : "Type or attach your own answer…"
+      : field.choices === undefined
+        ? "Type your answer…"
+        : "Type your own answer…";
   const showStop = composer && running && onStop !== undefined && blank && !hasAnswer;
+  const className = composer ? "composer composer--answer" : "question__field";
   return (
-    <div className={composer ? "composer composer--answer" : "question__field"}>
+    <div
+      className={dropping ? `${className} composer--dropping` : className}
+      onDragLeave={handleDragLeave}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+    >
+      {questionTakesFiles(field) ? (
+        <ComposerShelf
+          disabled={busy}
+          hostClient={null}
+          onDismissNotice={files.staged.dismissNotice}
+          onLeave={focusField}
+          onRemoveFile={remove}
+          onRemovePlace={ignorePlace}
+          onRemoveReply={focusField}
+          onRetry={retryFiles}
+          shelf={shelf}
+        />
+      ) : null}
       <div className="composer__entry">
         <textarea
           aria-label={field.prompt || "Your answer"}
@@ -331,12 +421,40 @@ export function AnswerField({
               onEscape();
             }
           }}
+          onPaste={handlePaste}
           placeholder={placeholder}
           ref={fieldRef}
           rows={1}
           value={draft.typed}
         />
         <div className="composer__footer">
+          {questionTakesFiles(field) ? (
+            <>
+              <button
+                aria-label="Attach photos or files"
+                className="composer__attach"
+                disabled={!takesFiles}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach photos or files"
+                type="button"
+              >
+                <Icon name="plus" />
+              </button>
+              <input
+                aria-hidden
+                hidden
+                multiple
+                onChange={(event) => {
+                  add([...(event.target.files ?? [])]);
+                  // Choosing the same file again is a second attachment, not no change.
+                  event.target.value = "";
+                }}
+                ref={fileInputRef}
+                tabIndex={-1}
+                type="file"
+              />
+            </>
+          ) : null}
           <span className="composer__answer-space" />
           {showStop ? (
             <button
@@ -358,3 +476,8 @@ export function AnswerField({
     </div>
   );
 }
+
+const noFiles: ReturnType<AnswerFiles["of"]> = [];
+const noChips: readonly never[] = [];
+const noneSending: ReadonlySet<string> = new Set();
+const ignorePlace = () => undefined;

@@ -69,6 +69,13 @@
     1.001,
     1
   );
+  /* The landing page's matte panes, one step up from the ground each, and the warm grey an
+     editorial lead line continues in after its bright first sentence. */
+  --pane: #101010;
+  --pane-2: #141414;
+  --pane-3: #171717;
+  --prose-dim: color-mix(in srgb, var(--text-soft) 58%, var(--bg));
+  --blue: #84b5e0;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;

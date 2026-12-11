@@ -21,6 +21,7 @@ import {
   phoneLayoutsMigrationName,
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
+  answerAttachmentsMigrationName,
   agentEntityMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
@@ -299,6 +300,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: phoneLayoutsMigrationName, direction: "Up", status: "Success" },
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);

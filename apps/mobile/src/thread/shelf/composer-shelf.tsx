@@ -16,7 +16,6 @@ import {
 import { color, controlFontScaleLimit, mix, shelf, space, touchTarget } from "../../theme.js";
 import { AppText } from "../../ui/primitives.js";
 import { Symbol } from "../../ui/symbol.js";
-import type { ComposerAttachment } from "../draft-attachments.js";
 import { FilePiece, ImagePiece, PlacePiece } from "./shelf-pieces.js";
 import type { MobileComposerShelf } from "./use-composer-shelf.js";
 
@@ -42,7 +41,7 @@ export function ComposerShelf(props: {
   const row = useRowScroll(model.pieces.map((piece) => piece.key));
   if (model.empty) return null;
   const shown = model.pieces.find(
-    (piece): piece is ShelfImagePiece<ComposerAttachment> =>
+    (piece): piece is ShelfImagePiece<unknown> =>
       piece.kind === "image" && piece.key === previewing,
   );
   return (
@@ -257,7 +256,7 @@ function StatusLine(props: {
 /** A photo on the shelf, as large as the screen allows. A tap anywhere puts it away. */
 function ShelfPreview(props: {
   readonly onClose: () => void;
-  readonly piece: ShelfImagePiece<ComposerAttachment>;
+  readonly piece: ShelfImagePiece<unknown>;
 }): ReactNode {
   return (
     <Modal

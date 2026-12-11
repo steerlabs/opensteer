@@ -20,6 +20,7 @@ import { enqueueChannelConversationStatus } from "./channel-deliveries.js";
 import { topLevelThread } from "./thread-lineage.js";
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { requestSettlementActor, readRequestSettlementProvenance } from "./request-settlement.js";
+import { bindAnswerAttachments, lockAnswerAttachments } from "./attachment-store.js";
 import {
   AssignmentIdSchema,
   BrowserProfileIdSchema,
@@ -37,7 +38,13 @@ import {
   createId,
   deviceNeedsKey,
   requestFormAnswersProblem,
+  requestFormAttachmentParts,
+  type ArtifactContentPart,
   type BrowserProfileId,
+  type EnvironmentId,
+  type HarnessId,
+  type HarnessInstanceId,
+  type ModelSelection,
   type BrowserSourceId,
   type DeviceNeed,
   type DeviceNeedEvaluationState,
@@ -455,6 +462,21 @@ export class RequestStore {
     readonly resolvedBy: UserId;
     readonly settlementSessionId?: string;
     readonly response: RequestResponse;
+    /**
+     * Host-only check that the asking task's AI can take the files an answer
+     * carries, as a message's are checked before it is accepted. They reach it
+     * as the first input of the Run that continues the task.
+     */
+    readonly validateAttachments?: (
+      parts: readonly ArtifactContentPart[],
+      selection: {
+        readonly driverKind: HarnessId;
+        readonly environmentId: EnvironmentId;
+        readonly harnessInstanceId: HarnessInstanceId;
+        readonly modelSelection: ModelSelection;
+        readonly steering: false;
+      },
+    ) => void;
   }): Promise<{ request: Request }> {
     const declined =
       input.response.kind === "external" &&
@@ -473,6 +495,13 @@ export class RequestStore {
         .where("id", "=", input.requestId)
         .executeTakeFirst();
       if (origin) await lockRequestThreads(transaction, [origin.originatingThreadId]);
+      if (input.response.kind === "form" && input.response.attachments)
+        await lockAnswerAttachments(
+          transaction,
+          Object.values(input.response.attachments)
+            .flat()
+            .map((part) => part.artifactId),
+        );
       const row = await transaction
         .selectFrom("requests")
         .selectAll()
@@ -503,8 +532,52 @@ export class RequestStore {
         const problem = requestFormAnswersProblem(
           pending.presentation.fields,
           input.response.answers,
+          input.response.attachments,
         );
         if (problem !== null) throw new OpensteerError({ code: "bad_request", message: problem });
+        const files = requestFormAttachmentParts(
+          pending.presentation.fields,
+          input.response.attachments,
+        );
+        if (files.length > 0) {
+          // Files reach only a task's AI, as the input that continues it; an ask no task
+          // made (a connected agent's) is answered with words alone.
+          const threadId = pending.originatingThreadId;
+          if (threadId === null)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "This question does not take files.",
+            });
+          const thread = await transaction
+            .selectFrom("threads")
+            .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
+            .select([
+              "harnessInstances.driverKind",
+              "threads.environmentId",
+              "threads.harnessInstanceId",
+              "threads.modelSelection",
+            ])
+            .where("threads.id", "=", threadId)
+            .executeTakeFirst();
+          if (!thread)
+            throw new OpensteerError({
+              code: "conflict",
+              message: "The task that asked can no longer take files",
+            });
+          input.validateAttachments?.(files, {
+            driverKind: thread.driverKind,
+            environmentId: thread.environmentId,
+            harnessInstanceId: thread.harnessInstanceId,
+            modelSelection: thread.modelSelection,
+            steering: false,
+          });
+          await bindAnswerAttachments(transaction, {
+            parts: files,
+            requestId: pending.id,
+            resolvedBy: input.resolvedBy,
+            threadId,
+          });
+        }
       }
       await lockActiveDurableRequestAuthority(transaction, pending);
       const now = new Date();

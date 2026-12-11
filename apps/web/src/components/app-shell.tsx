@@ -76,8 +76,10 @@ import {
   type HostSnapshot,
   type LocalRunnerIdentity,
   type ThreadPlacementOption,
+  askTarget,
   attentionKnown,
   attentionTarget,
+  readAskWithNoTask,
   taskAttention,
   heldThread,
   listedRowThreadId,
@@ -937,6 +939,27 @@ export function AppShell({
   useEffect(() => {
     if (askWanted === null || askWanted.deploymentId !== deploymentId || !attentionRead) return;
     setAskWanted(null);
+    const wanted = askWanted.requestId;
+    if (
+      wanted !== null &&
+      !hostClient.getSnapshot().waitingRequests.some(({ request }) => request.id === wanted)
+    ) {
+      // Answered or gone since it was named: where it was asked (the agent's view shows its
+      // asks, answered ones too), never another ask that happens to be waiting.
+      void readAskWithNoTask(hostClient, wanted)
+        .then((request) => {
+          const target = request ? askTarget(request) : null;
+          openConversation(
+            target?.kind === "agent"
+              ? agentViewPath(target.connectionId)
+              : target?.kind === "task"
+                ? conversationPath(target.threadId)
+                : "/",
+          );
+        })
+        .catch(() => openConversation("/"));
+      return;
+    }
     // A task's ask opens that task at the Request; a connected agent's, its agent view; the
     // Home's own, Home, where it is answered in place above the composer. Answered since it was
     // announced, with nothing else waiting: Home, where new work starts.

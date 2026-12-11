@@ -91,6 +91,40 @@ describe("Request hold", () => {
     expect(f.markToolDelivered).not.toHaveBeenCalled();
   });
 
+  it("continues a question answered with files as fresh input instead of a tool result", async () => {
+    const f = fixture();
+    const passport = {
+      artifactId: createId("attachment"),
+      mediaType: "image/jpeg",
+      name: "passport.jpg",
+      type: "artifact" as const,
+    };
+    f.snapshot.request = {
+      ...f.snapshot.request,
+      kind: "person.question",
+      status: "fulfilled",
+      payload: { kind: "person.question" },
+      presentation: {
+        kind: "form",
+        title: "Passport photo",
+        fields: [
+          {
+            attachments: true,
+            custom: true,
+            id: "question_1",
+            multiSelect: false,
+            prompt: "Attach your passport's data page",
+            secret: false,
+          },
+        ],
+      },
+      response: { kind: "form", answers: {}, attachments: { question_1: [passport] } },
+    } as Request;
+    await expect(f.hold.wait({ ...f.input, tool: "ask_person" })).rejects.toThrow();
+    expect(f.stopHeldRun).toHaveBeenCalledWith(f.input.caller.claims, "answer-files");
+    expect(f.markToolDelivered).not.toHaveBeenCalled();
+  });
+
   it("waits through a parallel live Request and preserves metadata on settlement", async () => {
     vi.useFakeTimers();
     const f = fixture();

@@ -38,8 +38,15 @@ export interface RequestResponder {
   /** The Host took an answer this client sent by its own command. */
   readonly admitted: () => void;
   readonly session: RequestSession;
-  /** Choices and forms: a retry is only ever the response just chosen. */
-  readonly submit: (response: RequestResponse, busyId: string) => Promise<void>;
+  /**
+   * Choices and forms: a retry is only ever the response just chosen. `onSent`
+   * runs once the Host admitted it.
+   */
+  readonly submit: (
+    response: RequestResponse,
+    busyId: string,
+    onSent?: () => void,
+  ) => Promise<void>;
   readonly respondSignIn: (decision: BrowserSignInDecision, busyId: string) => Promise<void>;
   readonly respondPassword: (approval?: {
     readonly account: PasswordSignInAccount | CardChoice;
@@ -168,7 +175,7 @@ export function useRequestResponse(input: {
     }
   };
 
-  const submit: RequestResponder["submit"] = (response, busyId) => {
+  const submit: RequestResponder["submit"] = (response, busyId, onSent) => {
     const option =
       response.kind === "choice" && request.presentation.kind === "choice"
         ? request.presentation.options.find(({ id }) => id === response.optionId)
@@ -188,6 +195,7 @@ export function useRequestResponse(input: {
         type: "request.respond",
       });
       if (session.held === submission) session.held = null;
+      onSent?.();
       admitted();
     });
   };

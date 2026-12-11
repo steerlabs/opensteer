@@ -1351,10 +1351,17 @@ export async function stopRunsPastBackgroundDeadline(
     throw new AggregateError(failures, "Stopping Runs past their background deadline failed");
   return settled;
 }
+/**
+ * Why a held tool call ends its Run instead of returning: its time ran out, the
+ * person wrote meanwhile, or the answer needs a fresh Run (new device routes, or
+ * files that reach an engine only as input, never inside a tool result).
+ */
+export type HeldRunStopReason = "limit" | "queued-input" | "device-access" | "answer-files";
+
 export async function stopHeldRun(
   database: Kysely<DatabaseSchema>,
   claims: Parameters<typeof assertActiveGrant>[1],
-  reason: "limit" | "queued-input" | "device-access",
+  reason: HeldRunStopReason,
   links: ChannelLinks,
   executionNow: () => number = Date.now,
 ): Promise<BackgroundDeadlineStop | null> {

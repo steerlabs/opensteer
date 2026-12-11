@@ -580,6 +580,17 @@ describe("external link stacks", () => {
     ]);
     expect(select).toHaveBeenCalledWith("dep_one");
   });
+
+  it("carries the ask a notification was about, so Needs you lands on that one", () => {
+    const state = applicationLinkState(
+      { kind: "needs-you", deploymentId: "dep_one", requestId: "req_asked" },
+      { selectedDeploymentId: "dep_one", select: vi.fn(async () => undefined) },
+    );
+    expect(state.routes[1]).toEqual({
+      name: "NeedsYou",
+      params: { deploymentId: "dep_one", requestId: "req_asked" },
+    });
+  });
 });
 
 describe("modal work deferral", () => {

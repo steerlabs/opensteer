@@ -643,7 +643,7 @@ function quietSinceAt(now: Date, homeStartedAt?: Date): Date {
 
 /**
  * Open work quiet since before `quietSince`, with no operation handed off and no open Request of
- * its own still in its lifetime at `now`. Driven by `agent_work_open`; each test is one index
+ * its own (a command it proposed aside) still in its lifetime at `now`. Driven by `agent_work_open`; each test is one index
  * probe on the connection (`agent_operations_unsettled`, `requests_connection_pending`).
  */
 function idleWorkQuery(database: Kysely<DatabaseSchema>, now: Date, quietSince: Date) {
@@ -668,6 +668,8 @@ function idleWorkQuery(database: Kysely<DatabaseSchema>, now: Date, quietSince: 
             .select("requests.id")
             .whereRef("requests.originatingConnectionId", "=", "agentWork.connectionId")
             .where("requests.status", "=", "pending")
+            // A command it proposed waits on the connection, not on its work (`closeAgentWork`).
+            .where("requests.command", "is", null)
             .where(
               "requests.createdAt",
               ">",

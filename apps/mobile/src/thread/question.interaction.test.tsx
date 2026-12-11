@@ -19,6 +19,15 @@ vi.mock(
   "../ui/placeholder.js",
   async () => (await import("../../test-support/action-line-mocks.js")).placeholder,
 );
+vi.mock(
+  "../platform/attachment-draft-files.js",
+  () => import("../../test-support/answer-file-platform.js"),
+);
+vi.mock(
+  "./composer-menu.js",
+  async () => (await import("../../test-support/answer-file-platform.js")).composerMenu,
+);
+vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Medium: "medium" },
   NotificationFeedbackType: { Error: "error", Success: "success" },

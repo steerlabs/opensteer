@@ -351,6 +351,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0197_phone_layouts_contract",
       "0198_direct_messages",
       "0199_planned_runner_stops",
+      "0200_answer_attachments",
       agentEntityMigrationName,
     ]);
     await migrateToLatest(database, {

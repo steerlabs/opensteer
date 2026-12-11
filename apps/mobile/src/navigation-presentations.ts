@@ -4,7 +4,6 @@ import type { NativeStackNavigationOptions } from "@react-navigation/native-stac
 export const screenPresentations = {
   BrowserTabs: "formSheet",
   PlaceAgents: "formSheet",
-  OpenApp: "formSheet",
   ThreadSettings: "formSheet",
   ThreadFind: "formSheet",
   NewThread: "formSheet",
