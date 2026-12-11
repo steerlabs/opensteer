@@ -132,20 +132,26 @@ try {
         animations: "disabled",
         path: path.join(directory, "host-computer-settled.png"),
       });
+      // The stretch folds to one sentence naming the app and its device; opened, it lists each
+      // of the device's steps under that place. The mock's computer.windows call (d29ab2922)
+      // is the tenth.
+      const stretch = page.locator(".trace-group", { hasText: "used Slack on Mac mini" }).first();
+      await stretch.locator(".trace-line__head").first().click();
       const observed = {
         status,
         chip,
         text,
         outerSteps: await page.getByText("Ran computer code", { exact: true }).count(),
+        deviceSteps: await stretch
+          .locator(".trace-list .trace-line", { hasText: "on Mac mini" })
+          .count(),
       };
       expectThat(
         observed,
-        // The folded row names the app and counts the device's steps; "N steps in App" went
-        // in 9a6f085e4, and the mock's computer.windows call (d29ab2922) is the tenth step.
         observed.outerSteps === 1 &&
           chip === "Slack" &&
-          text.includes("Used Slack") &&
-          text.includes("10 steps on Mac mini"),
+          text.includes("used Slack on Mac mini") &&
+          observed.deviceSteps === 10,
         "settled chip, outer computer code or operation counts are wrong",
       );
       return observed;

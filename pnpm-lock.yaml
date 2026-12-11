@@ -142,6 +142,8 @@ overrides:
   '@vitest/mocker@<4.1.12': 4.1.12
   vitest@>=2.1.0 <4.1.11: 4.1.12
 
+packageExtensionsChecksum: sha256-WwLDFfih7t8jIvMta7fb7eZK7kuUw/0XQaxO+gzQNcc=
+
 patchedDependencies:
   '@alchemy.run/cloudflare-runtime@2.0.0-beta.80':
     hash: bbb5281787d4ed0911280ad816761d50b70d6a56cc8e3ae809f7ebcad7c82583
@@ -1050,7 +1052,7 @@ importers:
         version: 15.0.2(expo@58.0.22(@babel/core@7.29.7)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2))
       '@expo/ui':
         specifier: ~58.0.23
-        version: 58.0.23(174de99d85da59afd63e4cb139ace574)
+        version: 58.0.23(a4e1c79b10c9c516553282929396be96)
       '@opensteer/apple-data':
         specifier: workspace:*
         version: link:../../packages/apple-data
@@ -4658,6 +4660,7 @@ packages:
     resolution: {integrity: sha512-BFloYirvUs8Ea/LW0oY5gJM/teZaZ8G/1xg1CiXWnTomwJp82sUYFgJarCuRDdpEymgpI+npaR6GHioYkkVmcA==}
     peerDependencies:
       '@babel/core': '*'
+      '@types/react': '*'
       expo: '*'
       react: '*'
       react-dom: '*'
@@ -4665,6 +4668,8 @@ packages:
       react-native-worklets: '*'
     peerDependenciesMeta:
       '@babel/core':
+        optional: true
+      '@types/react':
         optional: true
       react-dom:
         optional: true
@@ -12930,7 +12935,7 @@ snapshots:
 
   '@expo/sudo-prompt@9.3.2': {}
 
-  '@expo/ui@58.0.23(174de99d85da59afd63e4cb139ace574)':
+  '@expo/ui@58.0.23(a4e1c79b10c9c516553282929396be96)':
     dependencies:
       expo: 58.0.22(@babel/core@7.29.7)(react-dom@19.3.0(react@19.3.0))(react-native-webview@14.0.1(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)(typescript@7.0.2)
       react: 19.3.0
@@ -12938,6 +12943,7 @@ snapshots:
       sf-symbols-typescript: 2.2.0
     optionalDependencies:
       '@babel/core': 7.29.7
+      '@types/react': 19.3.0
       react-dom: 19.3.0(react@19.3.0)
       react-native-worklets: 0.13.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
 

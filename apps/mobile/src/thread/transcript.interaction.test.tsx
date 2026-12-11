@@ -1727,8 +1727,10 @@ describe("a turn's trace", () => {
       /^Cross-referencing invite attendees\..*Calling plugin tools$/u,
     );
     act(() => live!.click());
-    // Open, it is a group like any other: its sentence, then its rows.
+    // Open, it is a group like any other: its sentence, then its rows. It is the same button,
+    // so a screen reader's place stays on it.
     const [group] = expanders(container, "true");
+    expect(group).toBe(live);
     expect(group!.textContent).not.toContain("Cross-referencing");
     expect(container.textContent).toContain("Read calendar.md notes/calendar.md");
     expect(container.textContent).toContain("Calling plugin tools");
@@ -1737,6 +1739,32 @@ describe("a turn's trace", () => {
       expect.stringMatching(/^Working for /u),
       "Calling plugin tools",
     ]);
+  });
+
+  // A long stretch opens to its latest rows, and earlier ones a page at a time.
+  it("opens a long stretch to its latest forty steps, and shows earlier ones on request", () => {
+    const { container, render } = setup();
+    const reads = Array.from({ length: 90 }, (_, i) =>
+      recall(command, {
+        id: `tool:a:read-${i}`,
+        callId: `call-read-${i}`,
+        tool: { namespace: "antigravity", name: "read_file" },
+        arguments: { path: `notes/day-${i}.md` },
+      }),
+    );
+    render([settled, ...reads, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(container).click());
+    act(() => expanders(container, "false")[0]!.click());
+    const drawn = () => (container.textContent?.match(/notes\/day-\d+\.md/gu) ?? []).length;
+    expect(drawn()).toBe(40);
+    expect(container.textContent).toContain("notes/day-89.md");
+    expect(container.textContent).not.toContain("notes/day-49.md");
+    press(container, "Show 40 earlier steps");
+    expect(drawn()).toBe(80);
+    press(container, "Show 10 earlier steps");
+    expect(drawn()).toBe(90);
+    expect(container.textContent).toContain("notes/day-0.md");
+    expect(container.textContent).not.toContain("earlier step");
   });
 
   // Parallel calls: every call still running in an opened group shimmers as the live row

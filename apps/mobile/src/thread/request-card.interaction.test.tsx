@@ -453,15 +453,16 @@ describe("RequestCard", () => {
       { id: "req_00000000-0000-4000-8000-000000000004", originatingThreadId: null },
       { title: "Sign in to github.com?" },
     );
-    await render(surfaceOf(approval()), { waiting: [approval(), agentAsk, homeAsk] });
-    expect(text()).toContain("1 of 3");
-    await press("Run a script in Shopping?");
+    // This task's ask stands between them: back is the agent's, on is the Home's.
+    await render(surfaceOf(approval()), { waiting: [agentAsk, approval(), homeAsk] });
+    expect(text()).toContain("2/3");
+    await press("Previous request");
     expect(native.navigate).toHaveBeenLastCalledWith("AgentView", {
       deploymentId: "dep",
       connectionId: grok,
       requestId: agentAsk.id,
     });
-    await press("Sign in to github.com?");
+    await press("Next request");
     expect(native.navigate).toHaveBeenLastCalledWith("RequestSheet", {
       deploymentId: "dep",
       requestId: homeAsk.id,

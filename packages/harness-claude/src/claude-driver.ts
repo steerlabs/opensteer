@@ -3112,7 +3112,9 @@ class ClaudeHarnessSession implements HarnessSession {
       // Each text block was recorded as it ended; the result restates the
       // last one, and is the answer itself only when no block carried it.
       const text = message.result;
-      if (text.trim() && text.trim() !== lastTextSegment?.trim()) this.#publishTextSegment(text);
+      // Not a segment the next result could restate: a later turn in this Run that ends with
+      // the same words has said them again.
+      if (text.trim() && text.trim() !== lastTextSegment?.trim()) this.#publishText(text);
       // The turn answered. Work it started in the background keeps the Run,
       // and so does a steered message Claude runs as a turn of its own.
       if (
@@ -3486,6 +3488,10 @@ class ClaudeHarnessSession implements HarnessSession {
   /** One prose segment of the root turn, recorded in the order Claude wrote it. */
   #publishTextSegment(text: string): void {
     this.#lastTextSegment = text;
+    this.#publishText(text);
+  }
+
+  #publishText(text: string): void {
     this.#publish({
       data: { content: [{ text, type: "text" }], messageId: createId("message") },
       type: "assistant.message",

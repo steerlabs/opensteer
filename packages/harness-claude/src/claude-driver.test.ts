@@ -2498,6 +2498,40 @@ describe("Claude Agent SDK harness", () => {
     await adapter.close();
   });
 
+  it("keeps a steered turn's reply that says the same words as the turn before it", async () => {
+    // Each turn answers only in its result, and both say "Done.": the second is a reply of its
+    // own, not a restatement of the first.
+    const inputs: SDKUserMessage[] = [];
+    const steered = new Gate();
+    const sdk = new FakeSdk((parameters) => {
+      const sessionId = providerSessionId(parameters.options);
+      const reader = (async () => {
+        for await (const input of streamingPrompt(parameters)) {
+          inputs.push(input);
+          if (inputs.length === 2) steered.open();
+        }
+      })();
+      return generatedQuery(async function* () {
+        yield initMessage(sessionId);
+        await steered.reached;
+        yield turnResult(sessionId, "Done.", { consumed: [inputs[0]!], queued: 1 });
+        yield initMessage(sessionId);
+        yield turnResult(sessionId, "Done.", { consumed: [inputs[1]!], queued: 0 });
+        await reader;
+      });
+    });
+    const { adapter, session } = await openSession(sdk);
+    const observer = observe(session.events);
+    const running = send(session, "Rename the file");
+    await steering(session)({ input: humanInput("And the folder") });
+    await running;
+    await session.stop();
+    await observer.done;
+
+    expect(replies(observer.events)).toEqual(["Done.", "Done."]);
+    await adapter.close();
+  });
+
   it("tolerates the lifecycle frames Claude reports for each uuid-stamped message", async () => {
     // Recorded from claude-agent-sdk 0.3.295: these come before `init`.
     const inputs: SDKUserMessage[] = [];

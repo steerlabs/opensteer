@@ -1,5 +1,5 @@
 import { traceHolds, type StretchRow, type WorkGroup } from "@opensteer/client/host";
-import { memo, useContext, useEffect, type ReactNode } from "react";
+import { memo, useContext, useEffect, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import Animated from "react-native-reanimated";
 import { radius } from "../theme.js";
@@ -14,6 +14,9 @@ import { trace, traceHitSlop } from "./trace-styles.js";
 
 /** An opened group's list stops at this height, or half the screen on a short one. */
 const listCap = 288;
+
+/** An opened group draws this many of its latest rows; earlier ones come this many at a time. */
+const rowsPage = 40;
 
 /**
  * A stretch of work as one line: the sentence that says what it did, which
@@ -42,6 +45,15 @@ export const WorkGroupRow = memo(function WorkGroupRow(props: {
   useEffect(() => {
     if (holds) setOpen(true);
   }, [holds, setOpen]);
+  // Opened, a long stretch draws its latest rows, and earlier ones a page at a time: every row
+  // mounted at once would stall the screen. A row the reader was sent to is always drawn.
+  const [pages, setPages] = useState(1);
+  const sentTo =
+    props.reveal === null ? -1 : group.rows.findIndex((row) => row.entry.id === props.reveal);
+  const earlier = Math.max(
+    0,
+    Math.min(group.rows.length - rowsPage * pages, sentTo === -1 ? Infinity : sentTo),
+  );
   const height = useWindowDimensions().height;
   const ground = useContext(AgentGround);
   // Pages' marks need the tabs to draw from; without them the stretch's glyph stands.
@@ -55,60 +67,67 @@ export const WorkGroupRow = memo(function WorkGroupRow(props: {
         <AsleepActivityLine key={tool.id} tool={tool} />
       ));
 
-  if (!open && group.live !== null && props.live) {
-    const { head, thought } = group.live;
-    // One button for both lines, so the thought opens the group as the head does.
-    return (
-      <View>
-        <Pressable
-          accessibilityHint="Shows the steps under way"
-          accessibilityLabel={[thought, [head.label, head.detail].filter(Boolean).join(" ")]
-            .filter(Boolean)
-            .concat("in progress")
-            .join(", ")}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: false }}
-          {...(thought === null ? { hitSlop: traceHitSlop } : {})}
-          onPress={() => setOpen(true)}
-          style={({ pressed }) => [styles.live, pressed && trace.pressed]}
-        >
-          {/* The button reads for both lines, so neither is its own element. */}
-          {thought === null ? null : (
-            <TraceRow accessible={false} label={thought} mark={<TraceGlyph icon="asterisk" />} />
-          )}
-          <TraceRow
-            accessible={false}
-            chevron="right"
-            detail={head.detail}
-            detailKind={head.detailKind}
-            label={head.label}
-            lifted
-            live
-            mark={<TraceGlyph icon={head.icon} />}
-          />
-        </Pressable>
-        {sleeping}
-      </View>
-    );
-  }
+  // Under way, closed and in reach, the head is what the stretch is doing now.
+  const now = !open && props.live ? group.live : null;
+  const label = now
+    ? [now.thought, [now.head.label, now.head.detail].filter(Boolean).join(" "), "in progress"]
+        .filter(Boolean)
+        .join(", ")
+    : [group.summary, failed].filter(Boolean).join(", ");
   return (
     <View>
-      <TraceRow
-        accessibilityHint={open ? "Hides these steps" : "Shows these steps"}
-        chevron={open ? "down" : "right"}
-        expanded={open}
-        failed={failed}
-        label={group.summary}
-        // A group says what failed in its words; its glyph stays the stretch's own.
-        mark={
-          group.places.length > 0 && surfaces !== null ? (
-            <PlaceMarks places={group.places} />
-          ) : (
-            <TraceGlyph icon={group.icon} />
-          )
+      {/* One button in every state, so opening the group or the work settling keeps a screen
+          reader's place on it; what it draws changes, and reads for it, not as its own element. */}
+      <Pressable
+        accessibilityHint={
+          now ? "Shows the steps under way" : open ? "Hides these steps" : "Shows these steps"
         }
+        accessibilityLabel={label}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        {...(now?.thought == null ? { hitSlop: traceHitSlop } : {})}
         onPress={() => setOpen(!open)}
-      />
+        style={({ pressed }) => [styles.head, pressed && trace.pressed]}
+      >
+        {now ? (
+          <>
+            {/* The thought opens the group as the head does. */}
+            {now.thought === null ? null : (
+              <TraceRow
+                accessible={false}
+                label={now.thought}
+                mark={<TraceGlyph icon="asterisk" />}
+              />
+            )}
+            <TraceRow
+              accessible={false}
+              chevron="right"
+              detail={now.head.detail}
+              detailKind={now.head.detailKind}
+              label={now.head.label}
+              lifted
+              live
+              mark={<TraceGlyph icon={now.head.icon} />}
+            />
+          </>
+        ) : (
+          <TraceRow
+            accessible={false}
+            chevron={open ? "down" : "right"}
+            expanded={open}
+            failed={failed}
+            label={group.summary}
+            // A group says what failed in its words; its glyph stays the stretch's own.
+            mark={
+              group.places.length > 0 && surfaces !== null ? (
+                <PlaceMarks places={group.places} />
+              ) : (
+                <TraceGlyph icon={group.icon} />
+              )
+            }
+          />
+        )}
+      </Pressable>
       {sleeping}
       {open ? (
         <Animated.View entering={appear} exiting={exit}>
@@ -118,7 +137,19 @@ export const WorkGroupRow = memo(function WorkGroupRow(props: {
             maxHeight={Math.min(listCap, height / 2)}
           >
             <TracePacked value>
-              {group.rows.map((row) => (
+              {earlier > 0 ? (
+                <TraceRow
+                  accessibilityHint="Shows the steps before these"
+                  label={
+                    Math.min(earlier, rowsPage) === 1
+                      ? "Show 1 earlier step"
+                      : `Show ${Math.min(earlier, rowsPage)} earlier steps`
+                  }
+                  mark={<TraceGlyph icon="list" />}
+                  onPress={() => setPages(pages + 1)}
+                />
+              ) : null}
+              {group.rows.slice(earlier).map((row) => (
                 <View key={row.key}>{props.renderRow(row)}</View>
               ))}
             </TracePacked>
@@ -150,8 +181,8 @@ function PlaceMarks(props: { readonly places: WorkGroup["places"] }): ReactNode 
 }
 
 const styles = StyleSheet.create({
-  /** The live lines' one button, pressed as one pill around both. */
-  live: { borderRadius: radius.xs },
+  /** The head's one button, pressed as one pill around its line or lines. */
+  head: { borderRadius: radius.xs },
   /** Three 14-point marks reach a few points past the slot, into the gap beside it. */
   places: {
     alignItems: "center",
