@@ -1,4 +1,4 @@
-import { askTarget, type HostClient } from "@opensteer/client/host";
+import type { HostClient } from "@opensteer/client/host";
 import type { TabId } from "@opensteer/core";
 import { PluginIdSchema } from "@opensteer/protocol";
 import {
@@ -22,7 +22,7 @@ import {
 } from "@opensteer/shared/appSdk";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { composerDraftKeyFor, composerDrafts, homeDraftId } from "../composer-drafts.js";
-import { agentViewPath } from "../workspace/navigation.js";
+import { agentViewPath } from "../workspace/paths.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { noteAppPress, openAppLink, openAppOutside, type AppLinkPlaces } from "./app-links.js";
 
@@ -224,11 +224,11 @@ export function AppFrame({
         const threadId = found.presentation?.threadId ?? found.request.originatingThreadId;
         // An ask no task made opens where it is answered: a connected agent's in its view, the
         // Home's own (a plugin schedule's approval) on Home, above the composer.
-        const target = askTarget(found.request);
+        const connectionId = found.request.originatingConnectionId;
         const path = threadId
           ? ws.nav.threadPath(threadId)
-          : target.kind === "agent"
-            ? agentViewPath(target.connectionId)
+          : connectionId
+            ? agentViewPath(connectionId)
             : "/";
         ws.nav.openConversation(path, { focusRequest: action.requestId });
         return;

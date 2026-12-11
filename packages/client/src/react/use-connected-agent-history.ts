@@ -6,7 +6,7 @@ import { unwrapRpcResult } from "../host/host-session-client.js";
 /**
  * A connected agent's history (`connections.activity`), read by one `AgentHistoryReader` per
  * connection: the newest page when opened, again whenever `revision` (the agent's live
- * `epoch:activity`, `agentActivityRevision`) moves, and an earlier page when asked.
+ * `epoch:activity`, `agentActivityRevision`) moves or goes away, and an earlier page when asked.
  */
 export function useConnectedAgentHistory(
   client: Pick<ChatScreenHost, "rpc">,

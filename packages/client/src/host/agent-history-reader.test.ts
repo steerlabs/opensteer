@@ -105,15 +105,24 @@ describe("AgentHistoryReader", () => {
     expect(pending).toHaveLength(0);
   });
 
-  it("reads nothing for a revision that went away and came back unchanged", async () => {
-    const { reader, pending, answer } = harness();
+  it("reads once when the revision goes away, and nothing when it comes back unchanged", async () => {
+    const { reader, pending, answer, ids } = harness();
     reader.open();
     reader.moved("e:1");
     await answer(page(1, 1, null));
+    // The socket reattached: work that closed meanwhile is told by no record, so it reads once.
     reader.moved(null);
     reader.moved(undefined);
+    expect(pending).toHaveLength(1);
+    await answer(page(1, 2, null));
+    expect(ids()).toEqual(["aop_2", "aop_1"]);
+    // The Home tells the same revision again: nothing more to read.
     reader.moved("e:1");
     expect(pending).toHaveLength(0);
+    // Away again after it came back: once more.
+    reader.moved(null);
+    expect(pending).toHaveLength(1);
+    await answer(page(1, 2, null));
     // A first revision the Home had not yet said (null) is where reading began, too.
     const late = harness();
     late.reader.open();
@@ -141,6 +150,47 @@ describe("AgentHistoryReader", () => {
     await answer(page(1, 13, null));
     expect(ids()).toHaveLength(63);
     expect(reader.getSnapshot().page?.nextBefore).toBeNull();
+  });
+
+  it("rereads below the newest page down to an item held open, until it has settled", async () => {
+    const { reader, pending, answer } = harness();
+    const asking = { ...operation(2), state: "pending", outcome: null } as AgentOperationView;
+    const answered = { ...asking, state: "completed", outcome: "completed" } as AgentOperationView;
+    const pageWith = (from: number, to: number, nextBefore: string | null, held = asking) => {
+      const read = page(from, to, nextBefore);
+      return {
+        ...read,
+        operations: read.operations.map((item) => (item.id === held.id ? held : item)),
+      };
+    };
+    const stateOf = () =>
+      reader.getSnapshot().page?.operations.find(({ id }) => id === asking.id)?.state;
+    reader.open();
+    reader.moved("e:1");
+    await answer(pageWith(1, 4, null));
+    expect(stateOf()).toBe("pending");
+
+    // Many calls later the ask is answered: the newest page reaches what is held, not the ask.
+    reader.moved("e:2");
+    await answer(pageWith(4, 7, "c:4"));
+    expect(stateOf()).toBe("pending");
+    // So the pages below are read again, one at a time, down to it.
+    const first = pending[0]!;
+    expect(first.before).toBe("c:4");
+    reader.moved("e:3");
+    await answer(page(3, 3, "c:3"));
+    // A newest read wanted meanwhile lands between the pages.
+    expect(pending[0]!.before).toBeNull();
+    await answer(pageWith(5, 8, "c:5"));
+    expect(pending[0]!.before).toBe("c:3");
+    await answer(pageWith(1, 2, null, answered));
+    expect(stateOf()).toBe("completed");
+    expect(pending).toHaveLength(0);
+
+    // Nothing held open below the newest page: a move reads the newest page alone.
+    reader.moved("e:4");
+    await answer(pageWith(6, 9, "c:6"));
+    expect(pending).toHaveLength(0);
   });
 
   it("joins a newest page that reaches what is held, keeping the earlier pages read", () => {

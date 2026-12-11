@@ -69,6 +69,7 @@ function home() {
   const listeners = new Set<() => void>();
   let snapshot: HostSnapshot = base;
   const host = {
+    rpc: mock.rpc,
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -184,6 +185,33 @@ describe("Needs you, opened from a link or a notification", () => {
     scene.set({ waitingRequests: [] });
     await open(scene.host);
     expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP" });
+  });
+
+  it("opens where a named ask was asked once it is answered, never another ask", async () => {
+    const scene = home();
+    // The agent's ask was answered after the notification went out; a task still asks.
+    scene.set({ waitingRequests: [scene.taskAsk!] });
+    await open(scene.host, mockAgentOperationRequestId);
+    await vi.waitFor(() => expect(state.dispatch).toHaveBeenCalledOnce());
+    expect(state.dispatch).toHaveBeenCalledWith({
+      type: "REPLACE",
+      payload: {
+        name: "AgentView",
+        params: {
+          deploymentId: "deployment-a",
+          connectionId: mockAgentWorkAgents.waiting,
+          requestId: mockAgentOperationRequestId,
+        },
+      },
+    });
+  });
+
+  it("goes back to Home when the ask a link names is gone", async () => {
+    const scene = home();
+    scene.set({ waitingRequests: [scene.taskAsk!] });
+    await open(scene.host, "req_00000000-0000-4000-8000-0000000000ee");
+    await vi.waitFor(() => expect(state.dispatch).toHaveBeenCalledOnce());
+    expect(state.dispatch).toHaveBeenCalledWith({ type: "POP" });
   });
 
   it("waits for the task list before it chooses, then goes once", async () => {

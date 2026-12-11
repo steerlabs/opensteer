@@ -29,6 +29,8 @@ import {
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
+import { agentViewPath, taskPath } from "./paths.js";
+export { agentViewPath, taskPath } from "./paths.js";
 
 /**
  * The address has two axes and this module is the only thing that writes
@@ -397,16 +399,6 @@ export function useSettingsAddresses(): {
  * Not `/setup`, which is where a server's one-time owner link lands.
  */
 export const setupPath = "/get-started";
-
-/** A task's address. */
-export function taskPath(threadId: string): string {
-  return `/tasks/${encodeURIComponent(threadId)}`;
-}
-
-/** A connected agent's one view: everything it did here. */
-export function agentViewPath(connectionId: string): string {
-  return `/agents/${encodeURIComponent(connectionId)}`;
-}
 
 /** Where a task or a connected agent opens: its conversation, or its agent view. */
 export function ownerPath(owner: WorkOwner): string {

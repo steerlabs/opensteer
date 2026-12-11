@@ -14,7 +14,7 @@ import { useAgentView } from "./use-agent-view.js";
 
 /*
  * An agent's one view reads its history once, then again only when the Home says the agent did
- * more (its live `epoch:activity`), keeps the earlier pages the person opened, and sends Stop and
+ * more (its live `epoch:activity`) or stops saying anything of it (a reattach), keeps the earlier pages the person opened, and sends Stop and
  * Resume from its dock.
  */
 
@@ -98,16 +98,19 @@ describe("useAgentView", () => {
     // The same state said again, or acting stopped with nothing new done: no read.
     await act(async () => setLive({ ...live, [claude]: { ...record } }));
     await act(async () => setLive({ ...live, [claude]: { ...record, acting: false } }));
-    // A reattach drops the record and the Home says it again as it was: no read.
-    await act(async () => setLive({}));
-    await act(async () => setLive({ ...live, [claude]: record }));
     expect(reads).toHaveBeenCalledTimes(1);
+    // A reattach drops the record: work that closed meanwhile is told by none, so it reads once.
+    await act(async () => setLive({}));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    // The Home says it again as it was: no read.
+    await act(async () => setLive({ ...live, [claude]: record }));
+    expect(reads).toHaveBeenCalledTimes(2);
 
     // It did more.
     await act(async () =>
       setLive({ ...live, [claude]: { ...record, activity: record.activity + 1 } }),
     );
-    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
     // A restarted Home, whatever its count says.
     await act(async () =>
       setLive({
@@ -119,7 +122,7 @@ describe("useAgentView", () => {
         },
       }),
     );
-    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(4));
     // Another agent's change is not this one's.
     const grok = mockAgentWorkAgents.waiting;
     const restarted = getLive()[claude]!;
@@ -130,7 +133,7 @@ describe("useAgentView", () => {
         [grok]: { ...live[grok]!, activity: live[grok]!.activity + 5 },
       }),
     );
-    expect(reads).toHaveBeenCalledTimes(3);
+    expect(reads).toHaveBeenCalledTimes(4);
   });
 
   it("pages earlier work on Show earlier and keeps it when the newest page is read again", async () => {

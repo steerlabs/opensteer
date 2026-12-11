@@ -134,6 +134,7 @@ import {
   useSettingsOpen,
   useWorkspaceNavigation,
 } from "./workspace/navigation.js";
+import { needsYouSearchParam } from "./workspace/paths.js";
 import { DeploymentOperationBanner } from "./deployment-operation.js";
 import { StandardInterfaceNotice, WebInterfaceRefresh } from "./settings/sections/interface.js";
 import { DeviceRemovedScreen } from "./devices/device-removed.js";
@@ -296,8 +297,7 @@ const selectNothing = () => null;
 const selectAttentionCount = (snapshot: HostSnapshot) =>
   snapshot.needsYouCount ?? taskAttention(snapshot).length;
 
-/** Asks the shell to open the first task asking something, at its question, as the Mac menu bar does. */
-export const needsYouSearchParam = "needs-you";
+export { needsYouSearchParam };
 
 export function AppShell({
   children = <Outlet />,

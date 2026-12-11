@@ -1,4 +1,9 @@
-import { attentionKnown, attentionTarget, type HostClient } from "@opensteer/client/host";
+import {
+  attentionKnown,
+  attentionTarget,
+  readAskWithNoTask,
+  type HostClient,
+} from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
 import { useHeaderHeight } from "@react-navigation/elements";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -8,7 +13,7 @@ import { space } from "../theme.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { Screen } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { attentionRoute } from "./open-ask.js";
+import { askRoute, attentionRoute } from "./open-ask.js";
 
 export type NeedsYouScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -21,7 +26,9 @@ export type NeedsYouScreenProps = StaticScreenProps<{
  * names one. It stands over Home until its tasks and asks are read (`attentionKnown`), then gives
  * way to where that ask is answered
  * (`attentionTarget`): a task's in the task, a connected agent's in the agent's view, the Home's
- * own in its sheet. Answered since, with nothing else waiting: back to Home.
+ * own in its sheet. A named ask answered since opens where it was asked (`askRoute`), never
+ * another ask that happens to be waiting; one gone, or nothing named and nothing waiting: back to
+ * Home.
  */
 export function NeedsYouScreen(props: NeedsYouScreenProps): ReactNode {
   const { deploymentId, requestId } = props.route.params;
@@ -44,7 +51,18 @@ function ResolveAttention(props: {
   useEffect(() => {
     if (!read || resolved.current) return;
     resolved.current = true;
-    const target = attentionTarget(host.getSnapshot(), requestId);
+    const snapshot = host.getSnapshot();
+    if (requestId && !snapshot.waitingRequests.some(({ request }) => request.id === requestId)) {
+      void readAskWithNoTask(host, requestId)
+        .then((request) => {
+          if (request === null) return navigation.dispatch(StackActions.pop());
+          const route = askRoute(deploymentId, request);
+          navigation.dispatch(StackActions.replace(route.name, route.params));
+        })
+        .catch(() => navigation.dispatch(StackActions.pop()));
+      return;
+    }
+    const target = attentionTarget(snapshot, requestId);
     if (target === null) {
       navigation.dispatch(StackActions.pop());
       return;

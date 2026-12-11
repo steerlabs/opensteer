@@ -20,7 +20,7 @@ import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { deviceRoute } from "../devices/device-routes.js";
 import { useAreaNavigate } from "../workspace/area-link.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
-import { needsYouSearchParam } from "../app-shell.js";
+import { needsYouSearchParam } from "../workspace/paths.js";
 import { FileViewer } from "./file-viewer.js";
 
 /** Whose words a chip sits in, and how it opens what it names: the Home's tasks, Runs and files. */
