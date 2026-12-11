@@ -587,6 +587,115 @@ it("cancels chrome-extension: requests for connection-controlled webContents whi
   expect(workerAnswer).toHaveBeenCalledWith({ cancel: false });
 });
 
+it("shows a PDF with the browser's built-in viewer in every page, connection-controlled ones too, and loads the browser's own resources only into that viewer", async () => {
+  const { applyBrowserSessionPolicy, BrowserSessionRequestGate } =
+    await import("./browser-session-policy.js");
+  const { vi } = await import("vitest");
+  const viewer = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai";
+  const profileId = "abcdefghijklmnopabcdefghijklmnop";
+  // The viewer lists nothing as web-accessible: a page reaches it only by showing a PDF.
+  const getExtension = vi.fn((id: string) =>
+    id === "mhjfbmdgcfjbbpaeojofohoefgiehjai" || id === profileId
+      ? { manifest: { manifest_version: 2 } }
+      : null,
+  );
+  const session = {
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    getPreloadScripts: () => [],
+    registerPreloadScript: vi.fn(),
+    webRequest: { onHeadersReceived: vi.fn(), onBeforeRequest: vi.fn(), onBeforeRedirect: vi.fn() },
+    setUserAgent: vi.fn(),
+    getUserAgent: () => "Chrome/150",
+    extensions: { getExtension },
+  };
+  // Browser files load ahead of a profile still restoring, as extension files do.
+  const gate = new BrowserSessionRequestGate();
+  gate.dormant();
+  applyBrowserSessionPolicy(session as unknown as import("electron").Session, {
+    downloads: { accept: vi.fn() },
+    pagePolicyPreloadPath: "/policy.cjs",
+    isConnectionWebContents: (id: number) => id === 42,
+    requestGate: gate,
+  });
+  const before = session.webRequest.onBeforeRequest.mock.calls[0]![0];
+  const gone = {
+    get origin(): string {
+      throw new Error("Render frame was disposed before WebFrameMain could be accessed");
+    },
+  };
+  const cancelled = (
+    url: string,
+    webContentsId: number,
+    frame: object | null,
+    resourceType = "script",
+  ) => {
+    const answer = vi.fn();
+    before({ url, webContentsId, resourceType, frame, method: "GET" }, answer);
+    return answer.mock.calls[0]![0].cancel as boolean;
+  };
+  for (const webContentsId of [7, 42]) {
+    const who = webContentsId === 42 ? "connection-controlled" : "person";
+    const page = { origin: "https://site.test" };
+    const inViewer = { origin: viewer };
+    // The browser opens the viewer in the page that shows the PDF, and the viewer loads its own
+    // files and the browser's shared resources.
+    expect(cancelled(`${viewer}/index.html`, webContentsId, page, "subFrame"), who).toBe(false);
+    expect(cancelled(`${viewer}/main.js`, webContentsId, inViewer), who).toBe(false);
+    expect(cancelled(`blob:${viewer}/0b1c`, webContentsId, inViewer, "xhr"), who).toBe(false);
+    expect(cancelled("chrome://resources/js/assert.js", webContentsId, inViewer), who).toBe(false);
+    expect(
+      cancelled(
+        "chrome://resources/css/text_defaults_md.css",
+        webContentsId,
+        inViewer,
+        "stylesheet",
+      ),
+      who,
+    ).toBe(false);
+    // The page itself reaches neither the viewer's files nor the browser's resources, and
+    // neither does one of the profile's extensions.
+    expect(cancelled(`${viewer}/main.js`, webContentsId, page), who).toBe(true);
+    expect(cancelled("chrome://resources/js/assert.js", webContentsId, page), who).toBe(true);
+    expect(
+      cancelled("chrome://resources/js/assert.js", webContentsId, {
+        origin: `chrome-extension://${profileId}`,
+      }),
+      who,
+    ).toBe(true);
+    // A request the frame no longer stands behind, or no frame made, gets no browser resource.
+    expect(cancelled("chrome://resources/js/assert.js", webContentsId, gone), who).toBe(true);
+    expect(cancelled("chrome://resources/js/assert.js", webContentsId, null), who).toBe(true);
+    // Only the shared resources, only as subresources: no other browser address, and no
+    // navigation of the viewer's own frame either.
+    for (const url of ["chrome://gpu/", "chrome://settings/", "chrome://theme/colors.css"])
+      expect(cancelled(url, webContentsId, inViewer), `${who} ${url}`).toBe(true);
+    for (const resourceType of ["mainFrame", "subFrame"])
+      expect(
+        cancelled("chrome://resources/js/assert.js", webContentsId, inViewer, resourceType),
+        `${who} ${resourceType}`,
+      ).toBe(true);
+    expect(cancelled("chrome://settings/", webContentsId, page, "mainFrame"), who).toBe(true);
+  }
+  // A connected agent's page never opens an extension page as its own, the viewer's included:
+  // the viewer only ever shows in a frame of the page showing the PDF.
+  expect(cancelled(`${viewer}/index.html`, 42, null, "mainFrame")).toBe(true);
+  expect(cancelled(`${viewer}/index.html`, 7, null, "mainFrame")).toBe(false);
+  // A connected agent's page still reaches none of the profile's extensions, its own frames
+  // included (M1a), nor any extension address the policy cannot read as the viewer's.
+  expect(cancelled("chrome-extension://[/main.js", 42, { origin: viewer })).toBe(true);
+  expect(
+    cancelled(`chrome-extension://${profileId}/main.js`, 42, {
+      origin: `chrome-extension://${profileId}`,
+    }),
+  ).toBe(true);
+  expect(
+    cancelled(`chrome-extension://${profileId}/main.js`, 7, {
+      origin: `chrome-extension://${profileId}`,
+    }),
+  ).toBe(false);
+});
+
 it("loads a page's own request for an extension resource only when the extension lists it as web-accessible for the page", async () => {
   const { applyBrowserSessionPolicy } = await import("./browser-session-policy.js");
   const { vi } = await import("vitest");

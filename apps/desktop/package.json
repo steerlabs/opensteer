@@ -56,6 +56,8 @@
     "test:native-browser-journey": "node .electron-smoke/native-browser-journey.js",
     "build:native-browser-journey": "tsup --config scripts/tsup.electron-native-browser.config.ts",
     "test:electron-cdp-boundary:run": "electron .electron-smoke/electron-cdp-boundary-smoke.js",
+    "test:electron-pdf": "tsup --config scripts/tsup.electron-smoke.config.ts && electron .electron-smoke/electron-pdf-smoke.js",
+    "test:electron-pdf:run": "electron .electron-smoke/electron-pdf-smoke.js",
     "test:electron-extensions": "tsup --config scripts/tsup.electron-smoke.config.ts && electron .electron-smoke/electron-extensions-smoke.js",
     "test:electron-extensions:run": "electron .electron-smoke/electron-extensions-smoke.js",
     "test:electron-passwords:run": "electron .electron-smoke/electron-passwords-smoke.js",

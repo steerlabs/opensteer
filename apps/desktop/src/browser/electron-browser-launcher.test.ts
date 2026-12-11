@@ -5078,6 +5078,28 @@ describe("native page security formerly exercised by Sec01, I and C", () => {
         willFrameNavigate({ url: okSubframe, preventDefault: preventFrame });
         expect(preventFrame, `controlled will-frame-navigate ${okSubframe}`).not.toHaveBeenCalled();
       }
+      // The browser's built-in PDF viewer is not one of the profile's extensions: it still shows
+      // a PDF there, its frames navigating within itself, while the page itself still cannot
+      // frame it (it lists nothing as web-accessible).
+      const viewer = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai";
+      withExtensions(view.webContents, {
+        [extId]: warManifest,
+        mhjfbmdgcfjbbpaeojofohoefgiehjai: { manifest_version: 2 },
+      });
+      const viewerOwn = vi.fn();
+      willFrameNavigate({
+        url: `${viewer}/5c3d9b1e-0f6a-4f3e-9d1a-6b2f9c0e7a41`,
+        preventDefault: viewerOwn,
+        initiator: { origin: viewer },
+      });
+      expect(viewerOwn, "the viewer's own frame navigation").not.toHaveBeenCalled();
+      const pageFramesViewer = vi.fn();
+      willFrameNavigate({
+        url: `${viewer}/index.html`,
+        preventDefault: pageFramesViewer,
+        initiator,
+      });
+      expect(pageFramesViewer, "the page framing the viewer").toHaveBeenCalledOnce();
 
       // A popup opened by a connection-controlled page inherits connection control immediately.
       const beforeViews = electron.views.length;
