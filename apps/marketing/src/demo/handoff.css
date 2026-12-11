@@ -109,7 +109,10 @@
   font-weight: 550;
 }
 .lg__main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
   margin: 0 14px 14px 0;
   padding: 10px 22px;
@@ -502,7 +505,10 @@
   height: 18px;
 }
 .la__main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
   padding: 20px 26px;
 }
@@ -650,7 +656,9 @@
   display: flex;
   flex: 1;
   flex-direction: column;
+  gap: 12px;
   min-width: 0;
+  padding: 12px;
 }
 .ls__head {
   display: flex;

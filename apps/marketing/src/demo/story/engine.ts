@@ -282,6 +282,8 @@ export class Film {
   private chapterStart = 0;
   private visible = false;
   private userPaused = false;
+  /** On a still or held frame with nothing left to play, so the clock stays stopped. */
+  private resting = false;
   private shot: Shot;
   private running = false;
   /** Every loop and every seek moves the hand the same way. */
@@ -323,6 +325,11 @@ export class Film {
 
   setPaused(paused: boolean): void {
     this.userPaused = paused;
+    // A film paused onto a still frame picks up at the next chapter.
+    if (!paused && this.resting && !this.opts.reducedMotion && this.holdAt !== this.index) {
+      this.resting = false;
+      void this.play(this.index + 1);
+    }
     this.sync();
   }
 
@@ -333,6 +340,8 @@ export class Film {
     const token = ++this.seekToken;
     this.opts.viewport.classList.remove("is-rewinding");
     this.clock.cut();
+    this.resting = false;
+    this.drive();
     this.rng = seeded(7 + index);
     this.build();
     const ctx = this.ctx(true, token);
@@ -354,6 +363,7 @@ export class Film {
       void this.canvas.offsetWidth;
       this.canvas.classList.remove("is-snap");
       this.opts.onProgress?.(index, 1);
+      this.rest();
       return;
     }
     void this.play(index);
@@ -368,7 +378,12 @@ export class Film {
         this.chapterStart = this.clock.now;
         this.opts.onProgress?.(i, 0);
         await this.opts.chapters[i]!.run(ctx);
-        if (this.holdAt === i) return;
+        if (this.holdAt === i) {
+          if (gen !== this.clock.gen) return;
+          this.opts.onProgress?.(i, 1);
+          this.rest();
+          return;
+        }
       }
       await ctx.wait(2600);
       if (gen !== this.clock.gen) return;
@@ -384,15 +399,26 @@ export class Film {
 
   private sync(): void {
     const run = this.visible && !document.hidden && !this.userPaused;
-    if (run === this.running) return;
-    this.running = run;
-    if (run) {
-      this.clock.play();
-      for (const a of this.canvas?.getAnimations({ subtree: true }) ?? []) a.play();
-    } else {
-      this.clock.pause();
-      for (const a of this.canvas?.getAnimations({ subtree: true }) ?? []) a.pause();
+    if (run !== this.running) {
+      this.running = run;
+      for (const a of this.canvas?.getAnimations({ subtree: true }) ?? []) {
+        if (run) a.play();
+        else a.pause();
+      }
     }
+    this.drive();
+  }
+
+  /** The clock ticks only while the film is seen and has something left to play. */
+  private drive(): void {
+    if (this.running && !this.resting) this.clock.play();
+    else this.clock.pause();
+  }
+
+  /** Stops the clock on the frame the film ends on. Transitions already under way still finish. */
+  private rest(): void {
+    this.resting = true;
+    this.drive();
   }
 
   private build(): void {

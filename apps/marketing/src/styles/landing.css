@@ -20,7 +20,8 @@
 .home .nav {
   background: color-mix(in srgb, var(--page) 88%, transparent);
 }
-main {
+/* By id, so the windows drawn inside the films keep their own <main> layout. */
+#top {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -738,7 +739,7 @@ main {
 /* A phone gets its own measure, not the desktop one stacked: tighter tiles, a smaller lead, the
    films as wide as the screen allows, and the supporting points set as compact lists. */
 @media (max-width: 760px) {
-  main {
+  #top {
     gap: 8px;
     padding: 8px;
   }
