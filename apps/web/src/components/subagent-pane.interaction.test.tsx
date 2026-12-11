@@ -113,3 +113,57 @@ it("holds one node watch while a subagent is open and releases it on leaving", a
   expect(live()).toBe(0);
   expect(node.querySelector(".subagent-pane")).toBeNull();
 });
+
+// A subagent at work has one live line. Once it has steps, the end of its trace is that line,
+// so the pane's own progress line under the trace is not drawn as well.
+it("draws one live line for a subagent at work with steps", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    Object.assign(new EventTarget(), {
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+    }),
+  );
+  const client = new MockHostClient({ latencyMs: 0 });
+  clients.push(client);
+  const snapshot = client.getSnapshot();
+  const thread = snapshot.threads.find(({ title }) => title === "Subagents everywhere")!;
+  const working = snapshot.transcripts[thread.id]!.find(
+    (entry): entry is NodeEntry => entry.kind === "node" && entry.title === "Trace the client",
+  )!;
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  roots.push(root);
+  await act(async () =>
+    root.render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={[`/tasks/${thread.id}?subagent=${working.nodeId}`]}>
+          <Routes>
+            <Route element={<AppShell hostClient={client} />}>
+              <Route path="tasks/:threadId" element={<ThreadRoute />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>,
+    ),
+  );
+  const steps = () => node.querySelector('.subagent-pane section[aria-label="Steps"]');
+  await vi.waitFor(() => expect(steps()?.querySelector(".turn__content")).not.toBeNull(), {
+    timeout: 5_000,
+  });
+  expect(steps()?.querySelector('[aria-label="Subagent status"]')).toBeNull();
+  expect(
+    steps()?.querySelectorAll(".trace-line__label--live, .work--live .work__label"),
+  ).toHaveLength(1);
+});

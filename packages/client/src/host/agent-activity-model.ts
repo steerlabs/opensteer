@@ -38,9 +38,10 @@ import { isTerminalRunEntryStatus } from "./transcript.js";
 /**
  * How a Thread's transcript reads, decided once for every client.
  *
- * An agent's turn is a chronological stream of prose and compact tool rows.
- * Reasoning and messages always stand on their own; only adjacent tool steps
- * can fold into a digest. Web, desktop and mobile draw this structure with their own
+ * An agent's turn is a chronological stream: what the agent wrote, and one row
+ * for each thing it did. The work between two things it wrote is a stretch;
+ * a stretch of two or more rows reads as one line that sums it up and opens to
+ * list them. Web, desktop and mobile draw this structure with their own
  * controls; none of them decides what belongs together or what a step is
  * called.
  */
@@ -73,8 +74,9 @@ export type ActivityIcon =
  *
  * `error` is a step that reported failure — a command that exited non-zero, a
  * page that would not load. The agent reads that result and carries on, so it
- * is information, never alarm: only a Run that failed is drawn as a failure,
- * and that is the Run's outcome, not a step's tone.
+ * is information, not alarm: it is drawn quietly amber with the word "failed",
+ * never red. Only a Run that failed is drawn as a failure, and that is the
+ * Run's outcome, not a step's tone.
  *
  * `stopped` is a call that never returned, and also a Computer use step that
  * stopped before finishing: its result carries a fresh observation, so the
@@ -129,6 +131,13 @@ export interface Turn {
    * stretch says only what it did, and the reply in progress is the later one's.
    */
   readonly continued?: boolean;
+  /**
+   * When this stretch's work began: its Run's start for the stretch that opens
+   * the Run, when the message it follows joined the Run for one that carries it
+   * on, else its first entry. Fixed once the stretch exists, so "Working for"
+   * never jumps back when the first step lands.
+   */
+  readonly since?: string;
   readonly inputQueuePaused?: boolean;
   /** Why the Thread's queued work has not started, as `threadStartHold` words it. */
   readonly startHold?: string | null;
@@ -253,6 +262,8 @@ function computeGroupTranscriptEntries(
     | {
         /** The message that joined the Run this stretch carries on, if one opened it. */
         readonly after?: string;
+        /** When that message joined a Run already under way; absent for the Run's first stretch. */
+        readonly joinedAt?: string;
         readonly entries: TranscriptEntry[];
         readonly kind: "stretch";
         readonly runId: string | null;
@@ -302,7 +313,13 @@ function computeGroupTranscriptEntries(
         kind: "group",
       });
       if (entry.runId !== null) {
-        open = { after: entry.id, entries: [], kind: "stretch", runId: entry.runId };
+        open = {
+          after: entry.id,
+          entries: [],
+          ...(runsDrawn.has(entry.runId) ? { joinedAt: entry.createdAt } : {}),
+          kind: "stretch",
+          runId: entry.runId,
+        };
         slots.push(open);
       } else {
         open = null;
@@ -328,7 +345,13 @@ function computeGroupTranscriptEntries(
       // is answered by what that Run does next, so the Run carries on after
       // it even before it has done anything more.
       if (entry.messageKind === "input" && entry.runId !== null) {
-        open = { after: entry.id, entries: [], kind: "stretch", runId: entry.runId };
+        open = {
+          after: entry.id,
+          entries: [],
+          ...(joinedRun ? { joinedAt: entry.createdAt } : {}),
+          kind: "stretch",
+          runId: entry.runId,
+        };
         slots.push(open);
       }
       continue;
@@ -397,6 +420,12 @@ function computeGroupTranscriptEntries(
     const task = returnId ? assignmentsById.get(returnId) : undefined;
     const seed = inputs.find((entry) => entry.author.kind !== "human");
     const startedBy = runEntry?.startedBy;
+    const opensRun =
+      (slot.after !== undefined && slot.joinedAt === undefined) ||
+      slot.entries.some((entry) => entry.kind === "run");
+    const since =
+      slot.joinedAt ??
+      (opensRun ? (runEntry?.startedAt ?? runEntry?.createdAt) : slot.entries[0]?.createdAt);
     const turn = {
       ...(startedBy ? { startedBy } : {}),
       personWaiting:
@@ -414,6 +443,7 @@ function computeGroupTranscriptEntries(
         : {}),
       ...turnFrom(slot.entries, runId, run, replies),
       ...(continued ? { continued } : {}),
+      ...(since ? { since } : {}),
       inputQueuePaused,
       startHold,
     };
@@ -1070,14 +1100,29 @@ function isProducing(entry: WorkEntry): boolean {
 
 /**
  * A turn's status line, in words alone. What the work consisted of, and which
- * of its steps failed, is in the steps the line opens: the agent reads a
- * failed step and carries on, so a count of them beside the line would only
- * alarm. A Run that failed says so below the turn.
+ * of its steps failed, is in the groups and steps the line opens, each of
+ * which says its own failures. A Run that failed says so below the turn.
  */
 export interface WorkSummary {
-  /** While live, what the agent is doing now; once settled, how long it took. */
+  /**
+   * While live, "Working", or why the turn is not working (stopping, waiting
+   * for the person, queued, starting, running on in the background); once
+   * settled, how long it took.
+   */
   readonly label: string;
+  /**
+   * When the work under way began, set only while the turn is plainly working:
+   * the line reads "Working for" the time since, and ticks. What the agent is
+   * doing at that moment is the trace's live row, so the line never says it again.
+   */
+  readonly since?: string;
   readonly state: TurnState;
+  /**
+   * The agent is plainly at work, which a turn that is stopping, waiting,
+   * queued, starting or running on in the background is not: the one case in
+   * which the line is drawn as live.
+   */
+  readonly working?: true;
 }
 
 /**
@@ -1092,7 +1137,11 @@ export function workSummary(turn: Turn): WorkSummary | null {
   const silent = run?.status === "completed" && run.replyMessageId === null;
   if (state === "settled" && !turnFolds(turn) && !silent) return null;
   if (run?.status === "queued" && turn.inputQueuePaused) return { label: "Queued", state };
-  if (state !== "settled") return { label: liveLabel(turn, state), state };
+  if (state !== "settled") {
+    if (!turnWorking(turn)) return { label: liveLabel(turn, state), state };
+    const since = turn.since ?? run?.startedAt ?? run?.createdAt;
+    return { label: "Working", ...(since ? { since } : {}), state, working: true };
+  }
   // The work is what came before the reply: writing the answer is not more of it.
   const steps = stepsOf(turn);
   const duration = workDuration(steps, turn.deferredWork);
@@ -1192,6 +1241,21 @@ function liveLabel(turn: Turn, state: Exclude<TurnState, "settled">): string {
 }
 
 /**
+ * The turn is under way and only its own work holds it: it is not stopping,
+ * waiting on the person, queued, starting, or running on in the background
+ * after its turn ended. Each of those is said by the status line instead.
+ */
+function turnWorking(turn: Turn): boolean {
+  const status = turn.run?.status;
+  return (
+    turnState(turn) === "live" &&
+    turn.run?.background !== true &&
+    status !== "queued" &&
+    status !== "starting"
+  );
+}
+
+/**
  * From the first thing the agent did to the last, less what it waited on a
  * person for. A decision is the person's, so its receipt bounds no work: it
  * can come long after a durable Request let the Run finish.
@@ -1248,485 +1312,118 @@ function countNoun(count: number, noun: string): string {
   return `${count} ${count === 1 ? noun : plural}`;
 }
 
-/* ---- The digest ---- */
+/* ---- The trace ---- */
 
 /**
- * Prose interrupts a tool group. Keeping it as a sibling prevents a tool or
- * run-status disclosure from owning the visibility of something the agent said.
+ * One thing that happened in a turn, as its own row: something the agent
+ * wrote, a thought, a step (a tool call, or the receipt of a Request it made),
+ * a browser tab it entered, a background task, or a subagent. Every row but a
+ * note and a place carries the head it is drawn with.
+ *
+ * A row is named by its entry, so its key holds while the turn streams and a
+ * row a reader opened stays open.
  */
 export type WorkRow =
+  | { readonly entry: MessageEntry; readonly key: string; readonly kind: "note" }
   | {
-      readonly entries: readonly (RequestReceiptEntry | ToolEntry | PlaceEntry)[];
-      readonly places: readonly PlaceEntry[];
-      readonly currentPlace: PlaceEntry | null;
-      /** What the row's steps share, so a renderer can lay a Computer use row out as a timeline. */
-      readonly group: StepGroup | null;
+      readonly entry: ReasoningEntry;
       readonly head: ActivityStepHead;
       readonly key: string;
-      readonly kind: "steps";
+      readonly kind: "reasoning";
     }
-  | { readonly entry: MessageEntry; readonly key: string; readonly kind: "note" }
-  /** A helper card, or a background activity. */
+  | {
+      readonly entry: RequestReceiptEntry | ToolEntry;
+      readonly head: ActivityStepHead;
+      readonly key: string;
+      readonly kind: "step";
+    }
+  /** Where the Run began acting in a browser tab, an app or a phone: a point in the trace, not a span. */
+  | { readonly entry: PlaceEntry; readonly key: string; readonly kind: "place" }
+  /** A background task. */
   | {
       readonly entry: NodeEntry;
       readonly head: ActivityStepHead;
       readonly key: string;
-      readonly kind: "subagent" | "task";
+      readonly kind: "task";
     }
-  /** Where the Run began acting in a browser tab: a point in the trace, not a span. */
-  | { readonly entry: PlaceEntry; readonly key: string; readonly kind: "place" }
-  | { readonly entry: ReasoningEntry; readonly key: string; readonly kind: "reasoning" };
-
-export type StepGroup =
-  | "browser"
-  | "command"
-  | "computer"
-  | "edit"
-  | "explore"
-  | "integrations"
-  | "integration-call"
-  | "web";
-
-// Bounds what a long turn mounts and redraws on each streamed step on a phone.
-export const traceWindowRows = 30;
+  /** A subagent's card, standing where it started. */
+  | {
+      readonly entry: NodeEntry;
+      readonly head: ActivityStepHead;
+      readonly key: string;
+      readonly kind: "subagent";
+    };
 
 /**
- * The rows an open trace draws: its latest, where the story is, with how many
- * earlier ones wait behind one control. A kept entry extends the window back
- * to its row, including when it belongs to a digest. The last word stays drawn.
+ * A row that can be part of a stretch of work: everything but what the agent
+ * wrote and a subagent's card, which each stand between stretches.
  */
-export function traceWindow(
-  rows: readonly WorkRow[],
-  { showAll, keep }: { readonly showAll: boolean; readonly keep: string | null },
-): { rows: readonly WorkRow[]; hidden: number } {
-  let hidden = showAll ? 0 : Math.max(0, rows.length - traceWindowRows);
-  if (keep !== null && hidden > 0) {
-    const index = rows.findIndex((row) =>
-      row.kind === "steps" ? row.entries.some((entry) => entry.id === keep) : row.entry.id === keep,
-    );
-    if (index >= 0) hidden = Math.min(hidden, index);
-  }
-  return { rows: hidden === 0 ? rows : rows.slice(hidden), hidden };
-}
+export type StretchRow = Exclude<WorkRow, { kind: "note" | "subagent" }>;
 
 /**
- * Rows are only ever appended or grown, so a row's key — its first step — is
- * stable while the turn streams, and a row a reader opened stays open.
+ * A turn's work as rows, one for each entry, in the order it happened. A
+ * thought with nothing visible in it — a model that does not think aloud, or
+ * one whose thinking is redacted — leaves no row. `active` is whether the
+ * trace is still live: in one that is not, a call or a thought the Run left
+ * open reads as stopped short, not as under way.
  */
-export function workRows(work: readonly WorkEntry[]): WorkRow[] {
-  type Steps = {
-    entries: (RequestReceiptEntry | ToolEntry | PlaceEntry)[];
-    group: StepGroup | null;
-    /** Steps share a group and, for targeted calls, the same resource identity. */
-    joinKey: string | null;
-    key: string;
-    kind: "steps";
-  };
-  const result: (Exclude<WorkRow, { kind: "steps" }> | Steps)[] = [];
-
-  let pending: PlaceEntry[] = [];
-  // A tab is entered while a command runs, so it joins the browser row still
-  // open (reasoning doesn't close it), else the next browser command's row.
-  // Only a tab with no browser row before the next message, Request or
-  // subagent stands alone.
-  let open: Steps | null = null;
-  let browserRow: Steps | null = null;
-  const flushPlaces = () => {
-    for (const entry of pending) {
-      if (browserRow) browserRow.entries.push(entry);
-      else result.push({ entry, key: `place:${entry.id}`, kind: "place" });
-    }
-    pending = [];
-    open = null;
-    browserRow = null;
-  };
+export function workRows(
+  work: readonly WorkEntry[],
+  { active = true }: { readonly active?: boolean } = {},
+): WorkRow[] {
+  const rows: WorkRow[] = [];
   for (const entry of work) {
-    if (entry.kind === "place") {
-      // Only a page has a site; a window or phone place stands on its own row.
-      if (entry.site === null) {
-        flushPlaces();
-        result.push({ entry, key: `place:${entry.id}`, kind: "place" });
-        continue;
+    switch (entry.kind) {
+      case "message":
+        rows.push({ entry, key: `note:${entry.id}`, kind: "note" });
+        break;
+      case "reasoning":
+        // A thought with nothing to read draws no row, arriving or done: a
+        // model that hides its thinking leaves no blank line, and a stretch
+        // never loses the row its key was made from.
+        if (!hasVisibleReasoning(entry)) break;
+        rows.push({
+          entry,
+          head: activityStepHead(entry, { active }),
+          key: `reasoning:${entry.id}`,
+          kind: "reasoning",
+        });
+        break;
+      case "place":
+        rows.push({ entry, key: `place:${entry.id}`, kind: "place" });
+        break;
+      case "node": {
+        const row = { entry, head: nodeHead(entry), key: `subagent:${entry.id}` };
+        rows.push(
+          entry.nodeKind === "task" ? { ...row, kind: "task" } : { ...row, kind: "subagent" },
+        );
+        break;
       }
-      if (open) open.entries.push(entry);
-      else pending.push(entry);
-      continue;
+      case "request":
+        rows.push({ entry, head: activityStepHead(entry), key: `step:${entry.id}`, kind: "step" });
+        break;
+      case "tool":
+        rows.push({
+          entry,
+          head: toolRowHead(entry, active),
+          key: `step:${entry.id}`,
+          kind: "step",
+        });
+        break;
     }
-    if (entry.kind === "message" || entry.kind === "node" || entry.kind === "request")
-      flushPlaces();
-    const last = result.at(-1);
-    if (entry.kind === "message") {
-      result.push({ entry, key: `note:${entry.id}`, kind: "note" });
-      continue;
-    }
-    if (entry.kind === "reasoning") {
-      // Drop empty / redacted reasoning blocks that finished with no visible text so
-      // non-thinking or redacted-thinking models never leave blank "Thought" rows.
-      if (entry.state !== "streaming" && !hasVisibleReasoning(entry)) continue;
-      result.push({ entry, key: `reasoning:${entry.id}`, kind: "reasoning" });
-      continue;
-    }
-    if (entry.kind === "node") {
-      result.push({
-        entry,
-        head: nodeHead(entry),
-        key: `subagent:${entry.id}`,
-        kind: entry.nodeKind === "task" ? "task" : "subagent",
-      });
-      continue;
-    }
-    const presentation = entry.kind === "tool" ? toolPresentation(entry) : null;
-    const group =
-      presentation?.kind === "browser" && presentation.command === null
-        ? null
-        : presentation
-          ? stepGroup(presentation.kind)
-          : null;
-    const joinKey = entry.kind === "tool" && group !== null ? groupJoinKey(entry, group) : null;
-    const places = group === "browser" ? pending : [];
-    if (group === "browser") pending = [];
-    let row: Steps;
-    if (last?.kind === "steps" && joinKey !== null && last.joinKey === joinKey) {
-      row = last;
-      row.entries.push(...places, entry);
-    } else {
-      row = { entries: [...places, entry], group, joinKey, key: `row:${entry.id}`, kind: "steps" };
-      result.push(row);
-    }
-    open = group === "browser" ? row : null;
-    if (open) browserRow = open;
   }
-  flushPlaces();
-
-  return result.map((row) =>
-    row.kind !== "steps"
-      ? row
-      : {
-          entries: row.entries,
-          group: row.group,
-          head: browserRowHead(row.entries, row.group),
-          places: rowPlaces(row.entries),
-          currentPlace: row.entries.findLast((entry) => entry.kind === "place") ?? null,
-          key: row.key,
-          kind: "steps",
-        },
-  );
+  return rows;
 }
 
 /**
- * Computer use folds steps on one app or phone. Runner ids keep computers
- * apart even when they share a display name.
+ * A step's head as its row draws it. A Computer use step whose own words do
+ * not say where it happened names the app and the computer beside them, since
+ * nothing around the row does.
  */
-function groupJoinKey(tool: ToolEntry, group: StepGroup): string | null {
-  if (group === "integration-call") {
-    const subject = tool.integration;
-    if (!subject || subject.effect !== "read") return null;
-    return JSON.stringify([group, subject.integration, subject.account, subject.operation.name]);
-  }
-  if (group !== "computer") return group;
-  const place = computerPlace(tool);
-  return place
-    ? place.kind === "phone"
-      ? `phone:${place.runnerId}`
-      : `computer:${place.bundleId}\u0000${place.runnerId}`
-    : group;
-}
-
-function stepGroup(kind: StepKind): StepGroup | null {
-  switch (kind) {
-    case "browser":
-      return "browser";
-    case "command":
-      return "command";
-    case "list":
-    case "read":
-    case "search":
-      return "explore";
-    case "edit":
-      return "edit";
-    case "computer":
-      return "computer";
-    case "integration-call":
-      return "integration-call";
-    case "integration-lookup":
-      return "integrations";
-    case "web-page":
-    case "web-search":
-      return "web";
-    default:
-      return null;
-  }
-}
-
-function rowPlaces(
-  entries: readonly (RequestReceiptEntry | ToolEntry | PlaceEntry)[],
-): PlaceEntry[] {
-  const places = new Map<string, PlaceEntry>();
-  for (const entry of entries) {
-    if (entry.kind !== "place") continue;
-    if (!places.has(entry.tabId)) places.set(entry.tabId, entry);
-  }
-  return [...places.values()];
-}
-
-function browserRowHead(
-  entries: readonly (RequestReceiptEntry | ToolEntry | PlaceEntry)[],
-  group: StepGroup | null,
-): ActivityStepHead {
-  const steps = entries.filter((entry) => entry.kind !== "place");
-  const head = rowHead(steps, group);
-  const places = rowPlaces(entries);
-  if (group !== "browser") return head;
-  const labels = places.map(
-    (entry) => (entry.site ? pageSiteLabel(entry.site) : null) || entry.title || "Page",
-  );
-  const names =
-    labels.length > 2
-      ? `${labels.slice(0, 2).join(", ")} and ${labels.length - 2} more`
-      : labels.join(" and ");
-  const tools = steps.filter((entry) => entry.kind === "tool");
-  const running = tools.findLast((entry) => entry.state === "running");
-  return {
-    ...head,
-    label: `${running ? "Using" : "Used"} ${names || "the browser"}`,
-    detail: countNoun(tools.length, "step"),
-    detailKind: "prose",
-    icon: "browser",
-  };
-}
-
-function rowHead(
-  entries: readonly (RequestReceiptEntry | ToolEntry)[],
-  group: StepGroup | null,
-): ActivityStepHead {
-  const [first] = entries;
-  if (first === undefined) throw new Error("A tool group must contain a step");
-  if (group === "computer" && first.kind === "tool") return computerRowHead(entries, first);
-  if (entries.length === 1 || group === null) return activityStepHead(first);
-
-  const tools = entries.filter((entry): entry is ToolEntry => entry.kind === "tool");
-  const running = tools.findLast((entry) => entry.state === "running");
-  const errors = errorCount(tools);
-  const tone: ActivityTone = running
-    ? "running"
-    : tools.some((entry) => entry.state === "stopped" || entry.state === "declined")
-      ? "stopped"
-      : errors === tools.length
-        ? "error"
-        : "done";
-  const live = running ? toolPresentation(running) : null;
-  const liveDetail = live ? live.hint || live.activeLabel : null;
-  const presentations = tools.map(toolPresentation);
-
-  switch (group) {
-    case "browser":
-      return {
-        detail: countNoun(tools.length, "step"),
-        detailKind: "prose",
-        duration: null,
-        errors,
-        icon: "browser",
-        label: running ? "Using the browser" : "Used the browser",
-        tone,
-      };
-    case "command":
-      return {
-        detail: liveDetail ?? "",
-        detailKind: "code",
-        duration: null,
-        errors,
-        icon: "terminal",
-        label: running ? "Running commands" : `Ran ${tools.length} commands`,
-        tone,
-      };
-    case "explore":
-      return {
-        detail: liveDetail ?? exploreCounts(presentations),
-        detailKind: liveDetail ? "code" : "prose",
-        duration: null,
-        errors,
-        icon: "search",
-        label: running ? "Exploring" : "Explored",
-        tone,
-      };
-    case "edit": {
-      const paths = [...new Set(presentations.flatMap((presentation) => presentation.paths))];
-      return {
-        detail: paths.map(baseName).join(", "),
-        detailKind: "code",
-        duration: null,
-        errors,
-        icon: "pencil",
-        label: running
-          ? "Editing files"
-          : `Edited ${paths.length > 1 ? `${paths.length} files` : paths.length === 1 ? baseName(paths[0] ?? "") : `${tools.length} times`}`,
-        tone,
-      };
-    }
-    case "computer":
-      throw new Error("A Computer use row has its own head");
-    case "integration-call": {
-      const latest = tools.at(-1);
-      if (!latest) throw new Error("An integration group must contain a call");
-      const presentation = toolPresentation(running ?? latest);
-      return {
-        detail: `${presentation.hint} · ${countNoun(tools.length, "call")}`,
-        detailKind: "prose",
-        duration: null,
-        errors,
-        icon: "puzzle",
-        label: (running ?? latest).integration?.operation.title ?? presentation.label,
-        tone,
-      };
-    }
-    case "integrations": {
-      // Every search here was a Mac listing its apps, or some were integration lookups.
-      const listingApps = tools.every(listsAppsOnMac);
-      const searches = tools.filter(
-        (entry) =>
-          entry.step.kind === "tools" &&
-          (entry.step.action === "apps" ||
-            entry.step.action === "devices" ||
-            entry.step.action === "search"),
-      );
-      const looked = [...new Set(presentations.map((presentation) => presentation.hint))];
-      return {
-        detail:
-          liveDetail ??
-          (searches.length > 0
-            ? searchedFor(searches.map((entry) => entry.step.target))
-            : looked.filter(Boolean).join(", ")),
-        detailKind: "prose",
-        duration: null,
-        errors,
-        icon: "puzzle",
-        label: running
-          ? listingApps
-            ? "Listing apps on a Mac"
-            : "Looking up tools"
-          : listingApps
-            ? "Listed apps on a Mac"
-            : "Looked up tools",
-        tone,
-      };
-    }
-    case "web": {
-      const searches = presentations.filter(
-        (presentation) => presentation.kind === "web-search",
-      ).length;
-      const pages = presentations.length - searches;
-      return {
-        detail:
-          liveDetail ??
-          [
-            searches > 0 ? countNoun(searches, "search") : "",
-            pages > 0 ? countNoun(pages, "page") : "",
-          ]
-            .filter(Boolean)
-            .join(", "),
-        detailKind: liveDetail ? "code" : "prose",
-        duration: null,
-        errors,
-        icon: "globe",
-        label: running
-          ? "Browsing the web"
-          : pages === 0
-            ? "Searched the web"
-            : searches === 0
-              ? `Read ${pages} pages`
-              : "Browsed the web",
-        tone,
-      };
-    }
-  }
-}
-
-/**
- * One app or phone, however many steps it took. A Mac row names the app and
- * the Mac; a phone row names the phone once. Reading how to act stays in the
- * row but is not counted as a step taken on the computer. A step that stopped before finishing only paints the row while
- * it is the latest thing that happened, so a stop the agent recovered from
- * reads as done.
- */
-function computerRowHead(
-  entries: readonly (RequestReceiptEntry | ToolEntry)[],
-  first: ToolEntry,
-): ActivityStepHead {
-  const place = computerPlace(first);
-  const tools = entries.filter((entry): entry is ToolEntry => entry.kind === "tool");
-  const errors = errorCount(tools);
-  if (tools.length === 1) {
-    const head = activityStepHead(first);
-    return {
-      ...head,
-      detail:
-        head.detail ||
-        (first.state === "running" && place?.kind !== "phone" ? "" : computerStepPlace(first)),
-      detailKind: "prose",
-    };
-  }
-  const app = place?.kind === "phone" ? place.computer : (place?.app ?? "an app");
-  const running = tools.findLast((entry) => entry.state === "running");
-  if (running) {
-    return {
-      detail:
-        place?.kind === "phone" &&
-        running.integration?.effect === "read" &&
-        isComputerUseCall(running)
-          ? "Looking"
-          : toolPresentation(running).activeLabel,
-      detailKind: "prose",
-      duration: null,
-      errors,
-      icon: "laptop",
-      label: `Using ${app}`,
-      tone: "running",
-    };
-  }
-  const calls = tools.filter(isComputerUseCall).length;
-  const latest = tools.at(-1);
-  return {
-    detail: [
-      calls > 0 ? countNoun(calls, "step") : "",
-      place?.kind === "app" ? `on ${place.computer}` : "",
-    ]
-      .filter(Boolean)
-      .join(" "),
-    detailKind: "prose",
-    duration: null,
-    errors,
-    icon: "laptop",
-    label: `Used ${app}`,
-    tone: latest ? toolTone(latest) : "done",
-  };
-}
-
-/**
- * Where a Computer use step happened outside its row. A phone is named only
- * when the step itself does not already name it.
- */
-function computerStepPlace(tool: ToolEntry): string {
-  const place = computerPlace(tool);
-  if (!place) return "";
-  if (place.kind === "phone") return computerStepNamesPlace(tool) ? "" : place.computer;
-  return computerStepNamesPlace(tool)
-    ? `on ${place.computer}`
-    : `${place.app} on ${place.computer}`;
-}
-
-function listsAppsOnMac(tool: ToolEntry): boolean {
-  return tool.step.kind === "tools" && tool.step.action === "apps";
-}
-
-function exploreCounts(presentations: readonly ToolPresentation[]): string {
-  const reads = presentations.filter((presentation) => presentation.kind === "read").length;
-  const searches = presentations.length - reads;
-  return [
-    reads > 0 ? `${reads} ${reads === 1 ? "file" : "files"}` : "",
-    searches > 0 ? countNoun(searches, "search") : "",
-  ]
-    .filter(Boolean)
-    .join(", ");
+function toolRowHead(tool: ToolEntry, active: boolean): ActivityStepHead {
+  const head = activityStepHead(tool, { active });
+  if (head.detail || computerPlace(tool) === null) return head;
+  return { ...head, detail: computerStepPlace(tool), detailKind: "prose" };
 }
 
 /** Whether a reasoning entry carries text worth showing (or truncated text to fetch on open). */
@@ -1737,293 +1434,504 @@ export function hasVisibleReasoning(
 }
 
 /**
- * One collapsible stretch of non-prose work (`reasoning`, `steps`, `place`, `task`)
- * between visible assistant messages or subagent cards. Folding heterogeneous stretches
- * keeps streaming and settled turns scannable across every harness and screen size.
+ * A stretch of two or more rows of work, drawn as one line: a sentence that
+ * says what the stretch did, which opens to list its rows. A stretch is what
+ * lies between two things the agent wrote, or a subagent's card.
  */
-export interface WorkTraceGroup {
-  readonly duration: string | null;
-  readonly errors: number;
-  readonly icon: ActivityIcon;
+export interface WorkGroup {
+  /** `group:` and its first row's key, so it holds as the stretch grows. */
   readonly key: string;
-  readonly live: boolean;
-  readonly liveLabel: string;
-  readonly liveThought: string | null;
-  readonly onlyThinking: boolean;
+  readonly rows: readonly StretchRow[];
+  /** "Read 2 files and ran 2 commands": what the stretch did, in one sentence. */
+  readonly summary: string;
+  /** The glyph of the kind of work that says most of it; `asterisk` for a stretch that only thought. */
+  readonly icon: ActivityIcon;
+  /** The first three tabs, apps or phones it worked in, for the marks beside its sentence. */
   readonly places: readonly PlaceEntry[];
-  readonly rows: readonly WorkRow[];
-  readonly settledLabel: string;
-  readonly stepCount: number;
-  readonly thoughtCount: number;
-  readonly tone: ActivityTone;
+  /** How many of its steps reported an error, which the line says beside its sentence. */
+  readonly errors: number;
+  /**
+   * Set on the stretch under way in a live turn: the head of what it is doing
+   * now, and the line of its latest thought when that says something more. A
+   * live stretch draws as that head until it is opened.
+   */
+  readonly live: {
+    readonly head: ActivityStepHead;
+    readonly thought: string | null;
+  } | null;
 }
 
-export type WorkTraceItem =
+/**
+ * One item of a trace as it is drawn: a row on its own, a stretch folded into
+ * a group, or, at the end of a live turn that is doing nothing visible, the
+ * line that says it is thinking.
+ */
+export type TraceItem =
   | { readonly key: string; readonly kind: "row"; readonly row: WorkRow }
-  | { readonly group: WorkTraceGroup; readonly key: string; readonly kind: "work-group" };
+  | { readonly group: WorkGroup; readonly key: string; readonly kind: "group" }
+  | { readonly key: string; readonly kind: "thinking"; readonly label: string };
+
+const thinkingHead: ActivityStepHead = {
+  detail: "",
+  detailKind: "prose",
+  duration: null,
+  errors: 0,
+  icon: "asterisk",
+  label: "Thinking",
+  tone: "running",
+};
 
 /**
- * Groups consecutive non-prose `WorkRow` items (thoughts, mixed tool calls, places,
- * background tasks) between visible assistant messages (`note`) and subagent cards.
- * Single-row stretches stay unnested; stretches with 2+ rows fold into one `WorkTraceGroup`.
+ * How a trace is drawn, the same way wherever it is: a turn under its status
+ * line, a subagent's steps, a reply's Activity.
+ *
+ * What the agent wrote and a subagent's card each stand alone. Between them,
+ * a stretch of one row is that row, and a stretch of two or more is a group.
+ * While the agent is at work the trace's last stretch is a group whatever its
+ * length, so its key holds as it grows, and it carries what it is doing now.
+ * A trace at work that ends anywhere else — on something written, a
+ * subagent's card, or nothing yet — ends with a line that says it is
+ * thinking, or that it is waiting on its subagents when they are all that is
+ * at work.
+ *
+ * `turn` is the turn the rows are from, or null for rows drawn without one;
+ * `active` is whether they are still live, which a turn says for itself. A
+ * turn that is stopping, waiting on the person, queued, starting or running on
+ * in the background is not at work: its status line says why, and its trace
+ * reads as what it has done so far. Neither is a turn whose latest word is
+ * not among the rows, as when a reply's Activity leaves the reply out: what
+ * the agent is doing now is writing it, somewhere else. `waitingOn` counts
+ * subagents still running that are drawn beside the trace rather than as its
+ * rows.
  */
-export function workTraceGroups(
+export function turnTrace(
   rows: readonly WorkRow[],
-  options: { readonly active?: boolean; readonly minGroupSize?: number } = {},
-): WorkTraceItem[] {
-  const active = options.active === true;
-  const minGroupSize = Math.max(2, options.minGroupSize ?? 2);
-  const segments: (
-    | { readonly kind: "single"; readonly row: WorkRow }
-    | { readonly kind: "stretch"; readonly rows: WorkRow[] }
-  )[] = [];
-  let stretch: WorkRow[] = [];
-  const flush = () => {
-    if (stretch.length === 0) return;
-    if (stretch.length < minGroupSize) {
-      for (const row of stretch) segments.push({ kind: "single", row });
-    } else {
-      segments.push({ kind: "stretch", rows: stretch });
-    }
+  turn: Turn | null,
+  {
+    active = turn !== null && turnState(turn) !== "settled",
+    waitingOn = 0,
+  }: { readonly active?: boolean; readonly waitingOn?: number } = {},
+): TraceItem[] {
+  const latest = turn?.work.at(-1);
+  const writingElsewhere = latest?.kind === "message" && rows.at(-1)?.entry !== latest;
+  const working = active && (turn === null || turnWorking(turn)) && !writingElsewhere;
+  const idle = working ? thinkingLabel(rows, waitingOn) : null;
+  const items: TraceItem[] = [];
+  let stretch: StretchRow[] = [];
+  const flush = (live: boolean) => {
+    const [only] = stretch;
+    if (only === undefined) return;
+    // A group's item takes its first row's key, which no other item in the
+    // trace carries: a live stretch of one step settling into that step's row
+    // stays the same item, and its place in the list does not redraw.
+    if (stretch.length === 1 && !live) items.push({ key: only.key, kind: "row", row: only });
+    else
+      items.push({ group: workGroup(stretch, live ? idle : null), key: only.key, kind: "group" });
     stretch = [];
   };
   for (const row of rows) {
     if (row.kind === "note" || row.kind === "subagent") {
-      flush();
-      segments.push({ kind: "single", row });
+      flush(false);
+      items.push({ key: row.key, kind: "row", row });
     } else {
       stretch.push(row);
     }
   }
-  flush();
-
-  const lastStretchIndex = segments.findLastIndex((segment) => segment.kind === "stretch");
-  return segments.map((segment, index): WorkTraceItem => {
-    if (segment.kind === "single") {
-      return { key: segment.row.key, kind: "row", row: segment.row };
-    }
-    const group = buildWorkTraceGroup(segment.rows, {
-      active,
-      trailing: index === lastStretchIndex,
-    });
-    return { group, key: group.key, kind: "work-group" };
-  });
+  flush(working);
+  const last = items.at(-1);
+  const underWay =
+    last?.kind === "group"
+      ? last.group.live !== null
+      : last?.kind === "row" && last.row.kind === "note" && last.row.entry.streaming === true;
+  if (idle !== null && !underWay) items.push({ key: "thinking", kind: "thinking", label: idle });
+  return items;
 }
 
-function buildWorkTraceGroup(
-  rows: readonly WorkRow[],
-  { active, trailing }: { readonly active: boolean; readonly trailing: boolean },
-): WorkTraceGroup {
-  const first = rows[0]!;
-  const thoughts: ReasoningEntry[] = [];
-  const placesByTab = new Map<string, PlaceEntry>();
-  let stepCount = 0;
-  let errors = 0;
-  let anyRunning = false;
-  let anyStopped = false;
-  let activeHead: ActivityStepHead | null = null;
-  let latestStepHead: ActivityStepHead | null = null;
-  let latestThought: ReasoningEntry | null = null;
-  const timestamps: { start: number; end: number }[] = [];
+/** What a trace at work with nothing under way at its end is doing: thinking, or waiting on its subagents. */
+function thinkingLabel(rows: readonly WorkRow[], waitingOn: number): string {
+  const subagents =
+    waitingOn +
+    rows.filter((row) => row.kind === "subagent" && row.entry.status === "running").length;
+  // A background task runs on by itself: it is not the agent doing something.
+  const producing = rows.some(
+    (row) => row.kind !== "subagent" && row.kind !== "task" && isProducing(row.entry),
+  );
+  return subagents > 0 && !producing
+    ? `Waiting on ${countNoun(subagents, "subagent")}`
+    : "Thinking";
+}
 
-  for (const row of rows) {
-    if (row.kind === "reasoning") {
-      thoughts.push(row.entry);
-      latestThought = row.entry;
-      if (active && row.entry.state === "streaming") anyRunning = true;
-      const start = Date.parse(row.entry.createdAt);
-      const end = Date.parse(row.entry.completedAt ?? row.entry.createdAt);
-      if (Number.isFinite(start) && Number.isFinite(end)) timestamps.push({ start, end });
-      continue;
-    }
-    if (row.kind === "place") {
-      stepCount += 1;
-      placesByTab.set(row.entry.tabId, row.entry);
-      continue;
-    }
-    if (row.kind === "task") {
-      stepCount += 1;
-      latestStepHead = row.head;
-      if (active && row.head.tone === "running") {
-        anyRunning = true;
-        activeHead = row.head;
-      }
-      if (row.head.tone === "error") errors += 1;
-      if (row.head.tone === "stopped") anyStopped = true;
-      continue;
-    }
-    if (row.kind === "steps") {
-      for (const place of row.places) placesByTab.set(place.tabId, place);
-      const concrete = row.entries.filter((entry) => entry.kind !== "place");
-      stepCount += Math.max(1, concrete.length);
-      errors += row.head.errors;
-      latestStepHead = row.head;
-      if (active && row.head.tone === "running") {
-        anyRunning = true;
-        activeHead = row.head;
-      }
-      if (row.head.tone === "stopped") anyStopped = true;
-      for (const entry of concrete) {
-        if (entry.kind === "tool") {
-          const start = Date.parse(entry.createdAt);
-          const end = Date.parse(entry.completedAt ?? entry.createdAt);
-          if (Number.isFinite(start) && Number.isFinite(end)) timestamps.push({ start, end });
-        }
-      }
-    }
-  }
-
-  const onlyThinking = stepCount === 0 && thoughts.length > 0;
-  const live = active && (anyRunning || trailing);
-  const places = [...placesByTab.values()];
-  const started = timestamps.length > 0 ? Math.min(...timestamps.map((t) => t.start)) : null;
-  const completed = timestamps.length > 0 ? Math.max(...timestamps.map((t) => t.end)) : null;
-  const elapsed =
-    started !== null && completed !== null && completed >= started ? completed - started : null;
-  const duration = elapsed !== null && elapsed >= 1_000 ? formatDuration(elapsed) : null;
-
-  const latestThoughtText = latestThought ? liveThoughtLine(latestThought.text) : "";
-  const liveLabel = activeHead
-    ? activeHead.label
-    : live && latestThought?.state === "streaming"
-      ? "Thinking"
-      : latestStepHead
-        ? latestStepHead.label
-        : onlyThinking
-          ? "Thinking"
-          : "Working";
-  const liveThought =
-    live && latestThoughtText && latestThoughtText !== liveLabel ? latestThoughtText : null;
-
-  const siteLabels = places
-    .map((entry) => (entry.site ? pageSiteLabel(entry.site) : null) || entry.title)
-    .filter((label): label is string => Boolean(label));
-  const settledLabel = onlyThinking
-    ? duration
-      ? `Thought for ${duration}`
-      : "Thought"
-    : buildWorkGroupSettledLabel({
-        duration,
-        siteLabels,
-        stepCount,
-        thoughtCount: thoughts.length,
-      });
-
-  const icon: ActivityIcon = activeHead
-    ? activeHead.icon
-    : onlyThinking
-      ? "asterisk"
-      : places.length > 0
-        ? "browser"
-        : (latestStepHead?.icon ?? "sparkles");
-
-  const tone: ActivityTone = live
-    ? "running"
-    : errors > 0 && errors >= stepCount && stepCount > 0
-      ? "error"
-      : anyStopped
-        ? "stopped"
-        : "done";
-
+/** `idle` is set for the stretch under way: what it is doing when no step of it is going. */
+function workGroup(rows: readonly StretchRow[], idle: string | null): WorkGroup {
+  const [first] = rows;
+  if (first === undefined) throw new Error("A stretch of work has at least one row");
+  const errors = rows.filter(isStep).reduce((sum, row) => sum + row.head.errors, 0);
+  const places = new Map<string, PlaceEntry>();
+  for (const row of rows) if (row.kind === "place") places.set(row.entry.tabId, row.entry);
+  const { icon, summary } = stretchSummary(rows);
   return {
-    duration,
     errors,
     icon,
     key: `group:${first.key}`,
-    live,
-    liveLabel,
-    liveThought,
-    onlyThinking,
-    places: places.slice(0, 3),
+    live: idle === null ? null : stretchLive(rows, idle),
+    places: [...places.values()].slice(0, 3),
     rows,
-    settledLabel,
-    stepCount,
-    thoughtCount: thoughts.length,
-    tone,
+    summary,
   };
 }
 
 /**
- * Turn-aware trace layout shared by Web and Mobile.
- *
- * A turn with its own `WorkStatus` header already folds a single contiguous stretch
- * of work behind that header, so wrapping a single-stretch turn inside another closed
- * `WorkGroup` would create double-folding. `turnTraceItems` therefore folds stretches
- * into `WorkGroup`s when:
- *   - there is no outer turn status line (`hasTurnStatus === false`, e.g. Chat Activity), or
- *   - intermediate prose precedes work (multiple interleaved stretches around prose).
- *
- * Single-stretch turns stay unnested directly under `WorkStatus` (and callers may cap
- * long live stretches inside a bounded auto-following scroll viewport).
+ * What a stretch under way is doing now: the newest thing still going, a tool
+ * call running or a thought arriving; else `idle`, thinking or waiting on its
+ * subagents, never a step it already finished. A background task runs on by
+ * itself, so it is never what the agent is doing now. A thought arriving is
+ * the head itself, in its own words. Otherwise the latest thought's line
+ * stands above the head, saying why.
  */
-export function turnTraceItems(
-  rows: readonly WorkRow[],
-  options?: {
-    readonly active?: boolean;
-    readonly folded?: boolean;
-    readonly hasTurnStatus?: boolean;
-  },
-): WorkTraceItem[] {
-  const active = options?.active ?? false;
-  const folded = options?.folded ?? false;
-  const hasTurnStatus = options?.hasTurnStatus ?? true;
-  if (folded) {
-    return rows.map((row) => ({ key: row.key, kind: "row", row }));
-  }
-  const hasProseBeforeWork = rows.some(
-    (row, index) =>
-      row.kind === "note" &&
-      rows.slice(index + 1).some((after) => after.kind !== "note" && after.kind !== "subagent"),
+function stretchLive(rows: readonly StretchRow[], idle: string): NonNullable<WorkGroup["live"]> {
+  const going = rows.findLast(
+    (row) =>
+      (row.kind === "step" && row.head.tone === "running") ||
+      (row.kind === "reasoning" && row.entry.state === "streaming"),
   );
-  if (!hasTurnStatus || hasProseBeforeWork) {
-    return workTraceGroups(rows, { active, minGroupSize: 3 });
-  }
-  return rows.map((row) => ({ key: row.key, kind: "row", row }));
+  if (going?.kind === "reasoning") return { head: going.head, thought: null };
+  const head =
+    going?.kind === "step"
+      ? going.head
+      : idle === thinkingHead.label
+        ? thinkingHead
+        : { ...thinkingHead, label: idle };
+  const thought = rows.findLast(
+    (row): row is Extract<StretchRow, { kind: "reasoning" }> => row.kind === "reasoning",
+  );
+  const line = thought ? liveThoughtLine(thought.entry.text) : "";
+  return { head, thought: line && line !== head.label ? line : null };
 }
 
-function buildWorkGroupSettledLabel({
-  duration,
-  siteLabels,
-  stepCount,
-  thoughtCount,
-}: {
-  readonly duration: string | null;
-  readonly siteLabels: readonly string[];
-  readonly stepCount: number;
-  readonly thoughtCount: number;
-}): string {
-  const parts: string[] = [];
-  if (siteLabels.length > 0) {
-    const names =
-      siteLabels.length > 2
-        ? `${siteLabels.slice(0, 2).join(", ")} +${siteLabels.length - 2}`
-        : siteLabels.join(" & ");
-    parts.push(`Used ${names}`);
-  } else if (thoughtCount > 0) {
-    parts.push("Thought");
-  }
-  if (stepCount > 0) parts.push(countNoun(stepCount, "step"));
-  if (parts.length === 0) return duration ? `Worked for ${duration}` : "Worked";
-  return parts.join(" · ");
+/** A step the agent took: a tool call, a Request's receipt, or a background task. */
+function isStep(row: StretchRow): row is Extract<StretchRow, { kind: "step" | "task" }> {
+  return row.kind === "step" || row.kind === "task";
 }
 
-function thoughtHead(thoughts: readonly ReasoningEntry[], active = true): ActivityStepHead {
-  const streaming = active && thoughts.some((entry) => entry.state === "streaming");
-  const last = thoughts.at(-1);
-  const elapsed = thoughts.reduce((sum, entry) => sum + (elapsedMilliseconds(entry) ?? 0), 0);
-  return {
-    detail: last ? liveThoughtLine(last.text) : "",
-    detailKind: "prose",
-    duration: null,
-    errors: 0,
-    icon: "asterisk",
-    label: streaming
-      ? "Thinking"
-      : elapsed >= 1_000
-        ? `Thought for ${formatDuration(elapsed)}`
-        : "Thought",
-    tone: streaming ? "running" : "done",
-  };
+/* ---- What a stretch did, in one sentence ---- */
+
+/**
+ * The kinds of step a stretch's sentence counts together. Everything that is
+ * not one of the named kinds — Opensteer's own tools, an MCP server's, a
+ * Request's receipt, a background task — is one more action. Finding tools,
+ * like those, is said only when there is little else to say.
+ */
+type StretchAction =
+  | "browser"
+  | "command"
+  | "computer"
+  | "delegate"
+  | "edit"
+  | "integration"
+  | "lookup"
+  | "other"
+  | "read"
+  | "search"
+  | "web-page"
+  | "web-search";
+
+function stretchAction(row: StretchRow): StretchAction | null {
+  if (row.kind === "reasoning") return null;
+  // A page is where browser work happened; a window or a phone, Computer use.
+  if (row.kind === "place") return row.entry.site === null ? "computer" : "browser";
+  if (row.kind === "task" || row.entry.kind === "request") return "other";
+  switch (toolPresentation(row.entry).kind) {
+    case "browser":
+      return "browser";
+    case "command":
+      return "command";
+    case "computer":
+      return "computer";
+    case "delegate":
+      return "delegate";
+    case "edit":
+      return "edit";
+    case "integration-call":
+      return "integration";
+    case "integration-lookup":
+      return "lookup";
+    case "list":
+    case "search":
+      return "search";
+    case "read":
+      return "read";
+    case "web-page":
+      return "web-page";
+    case "web-search":
+      return "web-search";
+    default:
+      return "other";
+  }
+}
+
+/** What leads a sentence: what changed things first, what looked around next, the rest last. */
+function stretchActionPriority(action: StretchAction): number {
+  switch (action) {
+    case "browser":
+    case "command":
+    case "computer":
+    case "delegate":
+    case "edit":
+      return 0;
+    case "lookup":
+    case "other":
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+/** One clause of a stretch's sentence, and the glyph it would lead the line with. */
+interface StretchClause {
+  /** How many of the stretch's steps the clause speaks for; a place is no step. */
+  readonly count: number;
+  readonly icon: ActivityIcon;
+  readonly label: string;
+}
+
+/**
+ * A stretch in one sentence. Its steps are counted by kind, and the two kinds
+ * that say most lead, in the order they first happened: "Read 2 files and ran
+ * 2 commands". Whatever else it did is a count at the end — "and took 3 other
+ * actions" — so the line stays one line however long the stretch. Thoughts
+ * are said only for a stretch that did nothing else: "Thought for 12s".
+ */
+function stretchSummary(rows: readonly StretchRow[]): {
+  readonly icon: ActivityIcon;
+  readonly summary: string;
+} {
+  const byAction = new Map<StretchAction, StretchRow[]>();
+  for (const row of rows) {
+    const action = stretchAction(row);
+    if (action === null) continue;
+    const members = byAction.get(action);
+    if (members) members.push(row);
+    else byAction.set(action, [row]);
+  }
+  if (byAction.size === 0) {
+    const thought = rows.reduce(
+      (sum, row) => sum + (row.kind === "reasoning" ? (elapsedMilliseconds(row.entry) ?? 0) : 0),
+      0,
+    );
+    const duration = significant(thought);
+    return { icon: "asterisk", summary: duration ? `Thought for ${duration}` : "Thought" };
+  }
+  const clauses = [...byAction].map(([action, members], index) => ({
+    ...stretchClause(action, members),
+    index,
+    priority: stretchActionPriority(action),
+  }));
+  const leading = [...clauses]
+    .sort((left, right) => left.priority - right.priority || left.index - right.index)
+    .slice(0, 2);
+  const said = [...leading].sort((left, right) => left.index - right.index);
+  const steps = rows.filter((row) => row.kind !== "reasoning" && row.kind !== "place").length;
+  const rest = steps - said.reduce((sum, clause) => sum + clause.count, 0);
+  const labels = said.map((clause) => clause.label);
+  if (rest > 0) labels.push(`Took ${countNoun(rest, "other action")}`);
+  return { icon: leading[0]?.icon ?? "sparkles", summary: joinClauses(labels) };
+}
+
+function stretchClause(action: StretchAction, members: readonly StretchRow[]): StretchClause {
+  const tools = members.flatMap((row) =>
+    row.kind === "step" && row.entry.kind === "tool" ? [row.entry] : [],
+  );
+  const count = members.filter((row) => row.kind !== "place").length;
+  switch (action) {
+    case "read":
+      return { count, icon: "file", label: `Read ${countNoun(fileCount(tools), "file")}` };
+    case "edit":
+      return { count, icon: "pencil", label: `Edited ${countNoun(fileCount(tools), "file")}` };
+    case "search":
+      return { count, icon: "search", label: `Searched code ${times(count)}` };
+    case "command":
+      return { count, icon: "terminal", label: `Ran ${countNoun(count, "command")}` };
+    case "web-search":
+      return { count, icon: "globe", label: `Searched the web ${times(count)}` };
+    case "web-page":
+      return { count, icon: "globe", label: `Read ${countNoun(count, "web page")}` };
+    case "delegate":
+      return { count, icon: "share", label: `Ran ${countNoun(count, "subagent")}` };
+    case "lookup":
+      return { count, icon: "puzzle", label: `Looked up tools ${times(count)}` };
+    case "browser": {
+      const sites = [
+        ...new Set(
+          members.flatMap((row) =>
+            row.kind === "place"
+              ? [
+                  (row.entry.site ? pageSiteLabel(row.entry.site) : null) ||
+                    row.entry.title ||
+                    "Page",
+                ]
+              : [],
+          ),
+        ),
+      ];
+      return {
+        count,
+        icon: "browser",
+        label: `Used ${sites.length ? namesList(sites) : "the browser"}`,
+      };
+    }
+    case "computer":
+      return { count, icon: "laptop", label: `Used ${computerNames(members, tools)}` };
+    case "integration": {
+      const names = [
+        ...new Set(
+          tools.flatMap((tool) => (tool.integration ? [tool.integration.integration] : [])),
+        ),
+      ];
+      return {
+        count,
+        icon: "puzzle",
+        label: names.length
+          ? `Used ${namesList(names)}`
+          : `Called ${countNoun(count, "plugin tool")}`,
+      };
+    }
+    case "other": {
+      const heads = members.flatMap((row) => (row.kind === "place" ? [] : [row.head]));
+      const [head] = heads;
+      const [only] = members;
+      // One tool call says itself: "Sent a message". A task's title or a
+      // Request's is a name, not a thing done, so those are counted.
+      if (
+        members.length === 1 &&
+        head !== undefined &&
+        only?.kind === "step" &&
+        only.entry.kind === "tool"
+      )
+        return { count, icon: head.icon, label: head.label };
+      const label = members.every((row) => row.kind === "task")
+        ? `Ran ${countNoun(count, "background task")}`
+        : members.every((row) => row.kind === "step" && row.entry.kind === "request")
+          ? `Answered ${countNoun(count, "request")}`
+          : `Took ${countNoun(count, "action")}`;
+      return { count, icon: head?.icon ?? "sparkles", label };
+    }
+  }
+}
+
+/**
+ * The apps and phones a Computer use stretch worked in. Apps on one Mac name
+ * that Mac once: "Slack and Notes on Alex's MacBook Pro". A window or phone
+ * the Run entered names it when no step does.
+ */
+function computerNames(members: readonly StretchRow[], tools: readonly ToolEntry[]): string {
+  const places = new Map<string, ComputerPlace>();
+  for (const tool of tools) {
+    const place = computerPlace(tool);
+    if (place === null) continue;
+    places.set(
+      place.kind === "phone"
+        ? `phone:${place.runnerId}`
+        : `${place.bundleId}\u0000${place.runnerId}`,
+      place,
+    );
+  }
+  const found = [...places.values()];
+  if (found.length === 0) {
+    const titles = [
+      ...new Set(members.flatMap((row) => (row.kind === "place" ? [row.entry.title] : []))),
+    ].filter(Boolean);
+    return titles.length ? namesList(titles) : "a computer";
+  }
+  const [first] = found;
+  if (
+    first?.kind === "app" &&
+    found.every((place) => place.kind === "app" && place.runnerId === first.runnerId)
+  )
+    return `${namesList(found.map((place) => (place.kind === "app" ? place.app : "")))} on ${first.computer}`;
+  return namesList([
+    ...new Set(
+      found.map((place) =>
+        place.kind === "phone" ? place.computer : `${place.app} on ${place.computer}`,
+      ),
+    ),
+  ]);
+}
+
+/** Files a stretch's reads or edits touched, each once; a step that names none counts as one. */
+function fileCount(tools: readonly ToolEntry[]): number {
+  const paths = new Set<string>();
+  let unnamed = 0;
+  for (const tool of tools) {
+    const touched = toolPresentation(tool).paths;
+    if (touched.length === 0) unnamed += 1;
+    for (const path of touched) paths.add(path);
+  }
+  return paths.size + unnamed;
+}
+
+function times(count: number): string {
+  return count === 1 ? "once" : `${count} times`;
+}
+
+/** Two names joined; more as the first two and how many others. */
+function namesList(names: readonly string[]): string {
+  return names.length > 2
+    ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`
+    : names.join(" and ");
+}
+
+/**
+ * Clauses as one sentence: the first keeps its capital, the rest continue it.
+ * A clause that opens on a name — "GitHub", "PR" — keeps the name's case. When
+ * a clause joins names of its own, a comma before the last "and" keeps the
+ * clauses apart: "Used westelm.com and ikea.com, and ran 2 commands".
+ */
+function joinClauses(labels: readonly string[]): string {
+  const clauses = labels.map((label, index) =>
+    index === 0 ? label : label.replace(/^[A-Z][a-z]*\b/u, (word) => word.toLowerCase()),
+  );
+  const last = clauses.pop();
+  if (last === undefined) return "";
+  if (clauses.length === 0) return last;
+  const serial = [...clauses, last].some((clause) => clause.includes(" and "));
+  return `${clauses.join(", ")}${serial ? "," : ""} and ${last}`;
+}
+
+/**
+ * The items an open trace draws: its latest, where the story is, with how
+ * many earlier ones wait behind one control. A group is one item. A kept entry
+ * extends the window back to the item that holds it, inside a group or not.
+ * The last word stays drawn.
+ */
+export function traceWindow(
+  items: readonly TraceItem[],
+  { showAll, keep }: { readonly showAll: boolean; readonly keep: string | null },
+): { items: readonly TraceItem[]; hidden: number } {
+  let hidden = showAll ? 0 : Math.max(0, items.length - traceWindowItems);
+  if (keep !== null && hidden > 0) {
+    const index = items.findIndex((item) => traceHolds(item, keep));
+    if (index >= 0) hidden = Math.min(hidden, index);
+  }
+  return { items: hidden === 0 ? items : items.slice(hidden), hidden };
+}
+
+// Bounds what a long turn mounts and redraws on each streamed step on a phone.
+export const traceWindowItems = 30;
+
+/**
+ * Whether a trace item, or a group, draws the entry `entryId`: what a reveal
+ * — a search hit, a link to a step — opens to show it.
+ */
+export function traceHolds(item: TraceItem | WorkGroup, entryId: string): boolean {
+  if (!("kind" in item)) return item.rows.some((row) => row.entry.id === entryId);
+  switch (item.kind) {
+    case "row":
+      return item.row.entry.id === entryId;
+    case "group":
+      return traceHolds(item.group, entryId);
+    case "thinking":
+      return false;
+  }
 }
 
 /* ---- Steps ---- */
@@ -2068,7 +1976,7 @@ export function activityStepHead(
         tone: entry.declined || entry.succeeded === false ? "stopped" : "decided",
       };
     case "reasoning":
-      return thoughtHead([entry], options?.active ?? true);
+      return reasoningHead(entry, options?.active ?? true);
     case "tool": {
       const presentation = toolPresentation(entry);
       const tone = toolTone(entry);
@@ -2099,12 +2007,10 @@ function nodeHead(node: NodeEntry): ActivityStepHead {
         : node.status === "failed"
           ? "error"
           : "stopped";
-  const ran =
-    node.completedAt === null ? null : Date.parse(node.completedAt) - Date.parse(node.createdAt);
   return {
     detail: node.model ?? "",
     detailKind: "prose",
-    duration: ran !== null && ran >= 1_000 ? formatDuration(ran) : null,
+    duration: significantDuration(node),
     errors: node.status === "failed" ? 1 : 0,
     icon: node.nodeKind === "task" ? "terminal" : "sparkles",
     label: node.nodeKind === "task" ? node.title : `Subagent: ${node.title}`,
@@ -2132,10 +2038,6 @@ function toolTone(tool: ToolEntry): ActivityTone {
     default:
       return tool.state;
   }
-}
-
-function errorCount(tools: readonly ToolEntry[]): number {
-  return tools.filter((tool) => toolTone(tool) === "error").length;
 }
 
 function delegationHead(entry: DelegationEntry): ActivityStepHead {
@@ -2185,6 +2087,37 @@ function delegationHead(entry: DelegationEntry): ActivityStepHead {
 }
 
 /**
+ * A delegate call's words. Only a call that starts a subagent is a `delegate`
+ * step a stretch counts as running one; one that waits on, writes to, reads or
+ * stops a subagent is one more action. A step recorded before calls carried an
+ * action started one.
+ */
+function delegateWords(action: string | undefined): {
+  readonly activeLabel: string;
+  readonly kind: "delegate" | "tool";
+  readonly label: string;
+} {
+  switch (action) {
+    case "wait":
+      return { activeLabel: "Waiting on subagents", kind: "tool", label: "Waited on subagents" };
+    case "message":
+      return { activeLabel: "Messaging a subagent", kind: "tool", label: "Messaged a subagent" };
+    case "resume":
+      return { activeLabel: "Resuming a subagent", kind: "tool", label: "Resumed a subagent" };
+    case "stop":
+      return { activeLabel: "Stopping a subagent", kind: "tool", label: "Stopped a subagent" };
+    case "output":
+      return {
+        activeLabel: "Checking background output",
+        kind: "tool",
+        label: "Checked background output",
+      };
+    default:
+      return { activeLabel: "Running a subagent", kind: "delegate", label: "Ran a subagent" };
+  }
+}
+
+/**
  * A reasoning trace's single-line preview across every model and harness:
  * extracts a leading bold `**Heading**` (Codex, Gemini/Antigravity, Muse) when
  * present, otherwise strips Markdown markup and returns the first clean sentence
@@ -2193,7 +2126,13 @@ function delegationHead(entry: DelegationEntry): ActivityStepHead {
 export function liveThoughtLine(markdown: string): string {
   const cleaned = markdown.replace(/<\/?thought>/giu, "");
   const heading = /^\s*\*\*([^*\r\n]+)\*\*[ \t]*\r?(?:\n|$)/u.exec(cleaned)?.[1];
-  const text = (heading ?? cleaned)
+  // The first block only: lines wrapped inside a paragraph read on as one, but
+  // a blank line, a list item or a heading starts something else.
+  const lead = cleaned.trimStart();
+  const first = /^#{1,6}[ \t]/u.test(lead)
+    ? (lead.split(/\r?\n/u)[0] ?? "")
+    : (lead.split(/\r?\n(?:[ \t]*\r?\n|(?=[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]))/u)[0] ?? "");
+  const text = (heading ?? first)
     .replace(/!?\[([^\]]*)\]\([^)]*\)/gu, "$1")
     .replace(/^[ \t]*(?:#{1,6}|[-*+]|\d+\.)[ \t]+/gmu, "")
     .replace(/`+|\*\*|__|~~/gu, "")
@@ -2207,21 +2146,55 @@ export function liveThoughtLine(markdown: string): string {
   return end ? text.slice(0, end.index + end[0].length) : text;
 }
 
-/** A reasoning summary's first line, without the Markdown that dresses it as a heading. */
-export function reasoningHeadline(text: string): string {
-  return liveThoughtLine(text);
+/**
+ * A thought's row says the thought: its line, else that it is thinking or
+ * thought. How long it took is its duration, and its title once opened.
+ */
+function reasoningHead(entry: ReasoningEntry, active: boolean): ActivityStepHead {
+  const streaming = active && entry.state === "streaming";
+  return {
+    detail: "",
+    detailKind: "prose",
+    duration: streaming ? null : significantDuration(entry),
+    errors: 0,
+    icon: "asterisk",
+    label: liveThoughtLine(entry.text) || (streaming ? "Thinking" : "Thought"),
+    tone: streaming ? "running" : "done",
+  };
 }
 
 /**
- * The trace carries a duration only when it says something. Sub-second calls
- * are the common case and their timing is noise.
+ * What an opened thought is titled, its text being below it: "Thinking" while
+ * it streams in a live trace, then "Thought for 6s", or "Thought" when that
+ * was too quick to say.
  */
-function significantDuration(entry: ReasoningEntry | ToolEntry): string | null {
-  const elapsed = elapsedMilliseconds(entry);
-  return elapsed === null || elapsed < 1_000 ? null : formatDuration(elapsed);
+export function thoughtTitle(
+  entry: ReasoningEntry,
+  options?: { readonly active?: boolean },
+): string {
+  if ((options?.active ?? true) && entry.state === "streaming") return "Thinking";
+  const duration = significantDuration(entry);
+  return duration ? `Thought for ${duration}` : "Thought";
 }
 
-function elapsedMilliseconds(entry: ReasoningEntry | ToolEntry): number | null {
+/**
+ * The trace carries a duration only when it says something: a step of a few
+ * seconds is the common case, and its timing is noise.
+ */
+function significantDuration(entry: TimedEntry): string | null {
+  return significant(elapsedMilliseconds(entry) ?? 0);
+}
+
+function significant(milliseconds: number): string | null {
+  return milliseconds >= 5_000 ? formatDuration(milliseconds) : null;
+}
+
+interface TimedEntry {
+  readonly completedAt?: string | null | undefined;
+  readonly createdAt: string;
+}
+
+function elapsedMilliseconds(entry: TimedEntry): number | null {
   if (!entry.completedAt) return null;
   const started = Date.parse(entry.createdAt);
   const completed = Date.parse(entry.completedAt);
@@ -2297,24 +2270,30 @@ export function toolPresentation(tool: ToolEntry): ToolPresentation {
   switch (step.kind) {
     case "command":
       return commandPresentation(step);
-    case "read":
+    case "read": {
+      const file = paths.length === 1 ? baseName(paths[0] ?? "") : "";
       return present({
         activeLabel: step.subject
           ? `Reading ${step.subject}`
           : paths.length > 1
             ? "Reading files"
-            : "Reading a file",
+            : file
+              ? `Reading ${file}`
+              : "Reading a file",
         command,
-        hint: paths.join(", ") || (step.target ?? ""),
+        hint: pathsHint(paths) || (paths.length === 0 ? (step.target ?? "") : ""),
         icon: "file",
         kind: "read",
         label: step.subject
           ? `Read ${step.subject}`
           : paths.length > 1
             ? `Read ${paths.length} files`
-            : "Read a file",
+            : file
+              ? `Read ${file}`
+              : "Read a file",
         paths,
       });
+    }
     case "search":
       return present({
         activeLabel: step.subject ? `Searching for ${step.subject}` : "Searching the code",
@@ -2333,15 +2312,17 @@ export function toolPresentation(tool: ToolEntry): ToolPresentation {
         kind: "list",
         label: "Listed files",
       });
-    case "edit":
+    case "edit": {
+      const file = paths.length === 1 ? baseName(paths[0] ?? "") : "";
       return present({
-        activeLabel: "Editing files",
-        hint: paths.join(", "),
+        activeLabel: file ? `Editing ${file}` : "Editing files",
+        hint: pathsHint(paths),
         icon: "pencil",
         kind: "edit",
-        label: paths.length === 1 ? `Edited ${baseName(paths[0] ?? "")}` : "Edited files",
+        label: file ? `Edited ${file}` : "Edited files",
         paths,
       });
+    }
     case "web-search":
       return present({
         activeLabel: "Searching the web",
@@ -2367,13 +2348,7 @@ export function toolPresentation(tool: ToolEntry): ToolPresentation {
         label: "Updated the plan",
       });
     case "delegate":
-      return present({
-        activeLabel: "Running a subagent",
-        hint: step.target ?? "",
-        icon: "share",
-        kind: "delegate",
-        label: "Ran a subagent",
-      });
+      return present({ hint: step.target ?? "", icon: "share", ...delegateWords(step.action) });
     case "image":
       return present({
         activeLabel: "Generating an image",
@@ -2581,8 +2556,7 @@ function computerStepPresentation(tool: ToolEntry, step: ToolStep): ToolPresenta
  * act opens with the Home's own sentence for it, even when it stopped short;
  * a failure that never reached the app has no such sentence, so it says which
  * app it could not use and keeps the reason as its detail. An act's headline
- * names only its actions, because the row it sits in names the app, so a step
- * shown outside that row names the app beside it.
+ * names only its actions, so the line that draws it names the app beside it.
  */
 function computerPresentation(tool: ToolEntry, place: ComputerPlace): ToolPresentation {
   const looks = tool.integration?.effect === "read";
@@ -2646,6 +2620,19 @@ const phoneActingVerbs: Partial<Record<string, string>> = {
 };
 
 /**
+ * Where a Computer use step happened, for a line that does not otherwise say
+ * so. A phone is named only when the step itself does not already name it.
+ */
+function computerStepPlace(tool: ToolEntry): string {
+  const place = computerPlace(tool);
+  if (!place) return "";
+  if (place.kind === "phone") return computerStepNamesPlace(tool) ? "" : place.computer;
+  return computerStepNamesPlace(tool)
+    ? `on ${place.computer}`
+    : `${place.app} on ${place.computer}`;
+}
+
+/**
  * Whether a Computer use step's own words name its place: an act's headline
  * names only its actions, and a lookup names the operation.
  */
@@ -2678,9 +2665,16 @@ const accessAsks = new Map<string, readonly [StepWords, ActivityIcon]>([
   ["browser-profile", [["Asking for a browser profile", "Asked for a browser profile"], "browser"]],
 ]);
 
-/** A step that reads the same whatever it was given. */
-function said([activeLabel, label]: StepWords, icon: ActivityIcon): HomeStep {
-  return () => present({ activeLabel, hint: "", icon, kind: "tool", label });
+/**
+ * A step that reads the same whatever it was given. `kind` is what a stretch
+ * counts it as: a tool that drives a page is browser work.
+ */
+function said(
+  [activeLabel, label]: StepWords,
+  icon: ActivityIcon,
+  kind: StepKind = "tool",
+): HomeStep {
+  return () => present({ activeLabel, hint: "", icon, kind, label });
 }
 
 /**
@@ -2722,6 +2716,14 @@ const unknownHomeStep: HomeStep = (tool, step) => {
 /** Transcripts outlive their tool inventory, so removed names stay readable. */
 const homeSteps = new Map<string, HomeStep>([
   ["tool_search", said(["Finding tools", "Found tools"], "list")],
+  [
+    "background_wait",
+    saidByAction(
+      { clear: ["Clearing background waits", "Cleared background waits"] },
+      ["Waiting on background commands", "Waited on background commands"],
+      "terminal",
+    ),
+  ],
   ["opensteer_task_list", said(["Looking up tasks", "Looked up tasks"], "list")],
   ["opensteer_task_read", said(["Reading a task", "Read a task"], "list")],
   ["opensteer_task_create", startedTask(["Starting a task", "Started a task"])],
@@ -3017,12 +3019,15 @@ const homeSteps = new Map<string, HomeStep>([
     "browser_profile_save",
     said(["Saving the browser profile", "Saved the browser profile"], "browser"),
   ],
-  ["browser_use", said(["Running a browser script", "Ran a browser script"], "browser")],
+  ["browser_use", said(["Running a browser script", "Ran a browser script"], "browser", "browser")],
   [
     "browser_connect",
-    said(["Opening direct browser control", "Opened direct browser control"], "browser"),
+    said(["Opening direct browser control", "Opened direct browser control"], "browser", "browser"),
   ],
-  ["browser_session_close", said(["Closing the browser", "Closed the browser"], "browser")],
+  [
+    "browser_session_close",
+    said(["Closing the browser", "Closed the browser"], "browser", "browser"),
+  ],
   ["browser_session_list", said(["Looking up browsers", "Looked up browsers"], "browser")],
   [
     "browser_session_open",
@@ -3103,6 +3108,17 @@ function searchedFor(queries: readonly (string | null | undefined)[]): string {
   if (quoted.length === 0) return "";
   const last = quoted.pop();
   return `for ${quoted.length > 0 ? `${quoted.join(", ")} and ${last}` : last}`;
+}
+
+/**
+ * The paths beside a label that already names the file: nothing for a bare
+ * file name, which the label has said, and the path that places it otherwise.
+ */
+function pathsHint(paths: readonly string[]): string {
+  const [only] = paths;
+  return paths.length === 1 && only !== undefined && baseName(only) === only
+    ? ""
+    : paths.join(", ");
 }
 
 function baseName(path: string): string {

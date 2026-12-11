@@ -1,12 +1,11 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { useSearchParams } from "react-router";
 import { RequestIdSchema, type AnsweredQuestion, type Request } from "@opensteer/core";
-import { requestReceipt, type HostClient } from "@opensteer/client/host";
+import { pluginReceiptOutcome, requestReceipt, type HostClient } from "@opensteer/client/host";
 import { classifyClientFailure, isMissingClientResource } from "@opensteer/client/connections";
 import { AnsweredQuestionView } from "../answered-question.js";
 import { Dialog } from "../dialog.js";
 import { Icon } from "../icon.js";
-import { pluginReceiptOutcome } from "../plugins/plugin-request-receipt.js";
 import { Unavailable } from "./unavailable.js";
 
 type Shown = Request | { readonly state: "unavailable" | "unloaded"; readonly id: string };

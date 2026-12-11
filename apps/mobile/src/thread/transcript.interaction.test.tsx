@@ -38,11 +38,12 @@ import {
   type TranscriptAppTabs,
   type TranscriptSurfaces,
 } from "./surface-chips.js";
-import { TranscriptGroupRow, replyActivityKeys } from "./transcript.js";
+import { SubagentSteps, TranscriptGroupRow, replyActivityKeys } from "./transcript.js";
 import { AgentMemoryContext } from "./subagent-rows.js";
 import { TaskScopeContext } from "./task-line.js";
 import { AppCard } from "./app-card.js";
 import { AppFrame } from "./app-frame.js";
+import { color } from "../theme.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
 
 // Exercise the actual native renderer's state and hierarchy with DOM hosts.
@@ -195,7 +196,15 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({
-  Symbol: ({ name }: { name: string }) => <i data-symbol={name} />,
+  Symbol: ({ name, tint }: { name: string; tint?: string }) => (
+    <i data-symbol={name} data-tint={tint} />
+  ),
+}));
+// The live words' one motion, marked so a test can tell what shimmers.
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
 }));
 vi.mock("../ui/agent-orb.js", () => ({ AgentOrb: () => <i data-chat-orb /> }));
 vi.mock("./settings/engine-mark.js", () => ({
@@ -304,33 +313,45 @@ function setup(conversation = false, surfaces: TranscriptSurfaces | null = null)
   const onOpenStep = vi.fn();
   const onOpenActivity = vi.fn();
   const onOpenThread = vi.fn();
+  // The pane's memory of what the reader opened, its own for each pane.
+  const memory = new Map<string, boolean>();
   return {
     container,
+    memory,
     onOpenActivity,
     onOpenThread,
     onOpenStep,
+    /** Draws nothing, as a list does a row it scrolled out of its mounted window. */
+    clear() {
+      void act(() => root.render(null));
+    },
     render(
       entries: TranscriptEntry[],
       grouping: Parameters<typeof groupTranscriptEntries>[1] = {},
+      /** Whether the Host is in reach. */
+      live = true,
     ) {
       const groups = groupTranscriptEntries(entries, grouping);
       const group = groups[0];
       if (!group) throw new Error("Missing turn");
       void act(() =>
         root.render(
-          <TranscriptSurfacesContext value={surfaces}>
-            <PaneRow
-              activityKey={replyActivityKeys(groups).get(group.key) ?? null}
-              conversation={conversation}
-              group={group}
-              highlightRequestId={null}
-              onOpenActivity={onOpenActivity}
-              onOpenStep={onOpenStep}
-              onOpenThread={onOpenThread}
-              spacingTop={0}
-              viewerUserId={null}
-            />
-          </TranscriptSurfacesContext>,
+          <AgentMemoryContext value={memory}>
+            <TranscriptSurfacesContext value={surfaces}>
+              <PaneRow
+                activityKey={replyActivityKeys(groups).get(group.key) ?? null}
+                conversation={conversation}
+                group={group}
+                highlightRequestId={null}
+                live={live}
+                onOpenActivity={onOpenActivity}
+                onOpenStep={onOpenStep}
+                onOpenThread={onOpenThread}
+                spacingTop={0}
+                viewerUserId={null}
+              />
+            </TranscriptSurfacesContext>
+          </AgentMemoryContext>,
         ),
       );
     },
@@ -353,7 +374,10 @@ function recall(
   return withToolStep({ ...entry, ...changes });
 }
 
-it("marks a failed step by its glyph's tint and its read-out, never a word in the line", () => {
+// Failure is information, read the same on web and mobile: a failed step's glyph
+// turns amber and its row says "failed"; its group keeps its own glyph and counts
+// what failed in words. Never the run's red, which only a failed Run wears.
+it("says a failed step failed, with an amber glyph, and counts it on its group's line", () => {
   const failedCommand = recall(command, {
     id: "tool:a:2",
     callId: "call-2",
@@ -363,12 +387,23 @@ it("marks a failed step by its glyph's tint and its read-out, never a word in th
     output: { text: "exit 1" },
   });
   const { container, render } = setup(false);
-  render([run, command, failedCommand]);
-  expect(container.textContent).not.toMatch(/\bfailed\b/u);
-  const labels = [...container.querySelectorAll("[aria-label]")].map((item) =>
-    item.getAttribute("aria-label"),
+  render([{ ...run, status: "completed" }, command, failedCommand]);
+  act(() => statusLine(container).click());
+  const group = [...container.querySelectorAll("button")].find(
+    (item) => item.getAttribute("aria-expanded") === "false",
+  )!;
+  expect(group.textContent).toMatch(/1 failed$/u);
+  expect(group.querySelector("[data-tint]")?.getAttribute("data-tint")).toBe(color.mutedDim);
+  act(() => group.click());
+  const steps = [...container.querySelectorAll("button")].filter((item) =>
+    item.textContent?.startsWith("Ran"),
   );
-  expect(labels.some((label) => label?.endsWith("1 failed"))).toBe(true);
+  const [ok, failed] = steps.slice(-2);
+  expect(failed!.textContent).toMatch(/second-command ?failed$/u);
+  expect(failed!.querySelector("[data-tint]")?.getAttribute("data-tint")).toBe(color.amber);
+  expect(ok!.textContent).not.toContain("failed");
+  expect(ok!.querySelector("[data-tint]")?.getAttribute("data-tint")).toBe(color.mutedDim);
+  expect(container.innerHTML).not.toContain(color.red);
 });
 
 describe("a step the Home refused because its Device is asleep", () => {
@@ -396,6 +431,16 @@ describe("a step the Home refused because its Device is asleep", () => {
     render([run, refused("computer_offline")]);
     expect(container.textContent).not.toContain("asleep");
   });
+
+  // A closed group says so of each step refused, not only its first; opened, each says it
+  // under its own row.
+  it("says it under a closed group once for every step refused", () => {
+    const { container, render } = setup(false);
+    const again = recall(refused("computer_asleep"), { id: "tool:a:again", callId: "call-again" });
+    render([run, refused("computer_asleep"), command, again]);
+    const lines = (text: string) => text.split("Couldn’t reach a device: asleep").length - 1;
+    expect(lines(container.textContent ?? "")).toBe(2);
+  });
 });
 
 describe("native transcript prose", () => {
@@ -418,13 +463,15 @@ describe("native transcript prose", () => {
       body: `Trace note ${i}.`,
     }));
     render([run, ...notes]);
-    expect(container.querySelectorAll("p")).toHaveLength(30);
-    expect(container.textContent).not.toContain("Trace note 0.");
+    // Thirty items stand: the Thinking line the live turn ends on, and the latest notes.
+    expect(container.querySelectorAll("p")).toHaveLength(29);
+    expect(container.textContent).not.toContain("Trace note 2.");
     expect(container.textContent).toContain("Trace note 31.");
-    press(container, "Show 2 earlier steps");
+    expect(container.textContent).toMatch(/Thinking$/u);
+    press(container, "Show earlier work");
     expect(container.querySelectorAll("p")).toHaveLength(32);
     expect(container.textContent).toContain("Trace note 0.");
-    expect(container.textContent).not.toContain("earlier steps");
+    expect(container.textContent).not.toContain("earlier");
   });
 
   it("draws an incoming report in a task from its bounded excerpt until opened in place", () => {
@@ -683,7 +730,7 @@ describe("native transcript prose", () => {
     const status = statusLine(container);
     const message = container.querySelectorAll("p")[1];
     const phases: readonly [RunEntry, string][] = [
-      [run, "Writing"],
+      [run, "Working for"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, stopping: true }, "Stopping"],
     ];
@@ -949,34 +996,45 @@ describe("a Computer use row", () => {
     ...mockComputerUseTurn({ agent: note.author, runId: run.runId ?? "a", state }),
   ];
 
-  it("folds one app's steps into one row and lists them as a timeline", () => {
+  // Each Computer use step is a step row like any other, saying where it happened;
+  // the stretch's sentence names the app and the computer once.
+  it("draws one stretch of Computer use as a group naming the app, each step a row of its own", () => {
     const { container, render, onOpenStep } = setup();
     render(slack("settled"));
     expect(statusLine(container).textContent).toBe("Worked for 1m 27s");
     act(() => statusLine(container).click());
+    const group = [...container.querySelectorAll("button")].find((item) =>
+      item.textContent?.includes("used Slack on Alex's MacBook Pro"),
+    )!;
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(group.textContent).toMatch(/2 failed$/u);
+    expect(group.querySelector('[data-symbol="laptopcomputer"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Clicked");
+
+    act(() => group.click());
+    expect(group.getAttribute("aria-expanded")).toBe("true");
+    const steps = [...container.querySelectorAll("button")].filter(
+      (item) => item !== group && item.getAttribute("aria-expanded") === null,
+    );
+    expect(steps.length).toBeGreaterThan(10);
+    expect(
+      steps.filter((step) => step.textContent?.includes("Slack on Alex's MacBook Pro")).length,
+    ).toBeGreaterThan(5);
     const text = container.textContent ?? "";
-    expect(text).toContain("Listed apps on a Mac");
-    expect(text).toContain("Used Slack");
-    expect(text).toContain("10 steps on Alex's MacBook Pro");
+    expect(text).toContain('Clicked "Opensteer 2", then waited 2000 ms');
     expect(text).not.toContain("Integration call");
     for (const reference of mockComputerUseToolRefs) expect(text).not.toContain(reference);
-    expect(container.querySelector('[data-symbol="laptopcomputer"]')).not.toBeNull();
-
-    press(container, "Used Slack");
-    const row = [...container.querySelectorAll("button")].find((item) =>
-      item.textContent?.includes("Used Slack"),
-    );
-    expect(row?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.textContent).toContain(
-      "Stopped. Another window of this app came to the front.",
-    );
-    expect(container.textContent).toContain('Clicked "Opensteer 2", then waited 2000 ms');
-    // A step that stopped and looked again is marked as a stop, not an error.
-    const stop = [...container.querySelectorAll("button")].find((item) =>
+    // A step that stopped and looked again is not a failure.
+    const stop = steps.find((item) =>
       item.textContent?.includes("Stopped. Another window of this app came to the front."),
+    )!;
+    // Its row says what happened, with its own glyph in the trace's dim ink: no amber, no "failed".
+    expect(stop.textContent).toBe(
+      "Stopped. Another window of this app came to the front. Slack on Alex's MacBook Pro",
     );
-    expect(stop?.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("stop.circle");
-    press(container, "Stopped. Another window of this app came to the front.");
+    expect(stop.querySelector("[data-symbol]")?.getAttribute("data-symbol")).toBe("laptopcomputer");
+    expect(stop.querySelector("[data-tint]")?.getAttribute("data-tint")).toBe(color.mutedDim);
+    act(() => stop.click());
     expect(onOpenStep).toHaveBeenCalledWith(`tool:${run.runId}:call_cu_7`);
   });
 });
@@ -1075,7 +1133,7 @@ describe("native page rail", () => {
     const open = vi.fn();
     return { client, tab, stop, open, surfaces: { hostClient: client, threadId, open } };
   }
-  it("presses the exact destination, marks only the newest stop live, and disables an ended stop", async () => {
+  it("presses the exact destination, and names an ended page without opening it", async () => {
     const f = fixture();
     const container = document.createElement("div");
     document.body.append(container);
@@ -1085,39 +1143,41 @@ describe("native page rail", () => {
       act(() =>
         root.render(
           <TranscriptSurfacesContext value={f.surfaces}>
-            <TracePlace entry={f.stop} latest={false} />
-            <TracePlace entry={{ ...f.stop, id: "newest" }} latest />
+            <TracePlace entry={f.stop} />
+            <TracePlace entry={{ ...f.stop, id: "newest" }} />
           </TranscriptSurfacesContext>,
         ),
       );
     try {
       draw();
       const stops = container.querySelectorAll("button");
-      expect(stops[0]!.getAttribute("aria-label")).not.toContain("agent working");
-      expect(stops[1]!.getAttribute("aria-label")).toContain("agent working");
+      expect(stops).toHaveLength(2);
+      expect(stops[1]!.textContent).toContain(f.tab.title);
       act(() => stops[1]!.click());
       expect(f.open).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: f.tab.key });
       await act(async () => void (await f.client.closeTabs([f.tab.key])));
-      expect(container.querySelectorAll("button:disabled")).toHaveLength(2);
-      act(() => container.querySelector<HTMLButtonElement>("button")!.click());
+      expect(container.querySelectorAll("button")).toHaveLength(0);
+      expect(container.querySelector('[aria-label$=", closed"]')).not.toBeNull();
       expect(f.open).toHaveBeenCalledTimes(1);
     } finally {
       f.client.dispose();
     }
   });
-  it("removes the live stop mark when a completed task is reopened", () => {
+  // The trace has two live marks, and a page is neither: no dot says the agent is there.
+  it("never marks a page in the trace as where the agent is acting", () => {
     const f = fixture();
     try {
       const view = setup(false, f.surfaces);
       view.render([run, f.stop]);
-      expect(
-        view.container.querySelector(`[aria-label^="${f.tab.title}"]`)?.getAttribute("aria-label"),
-      ).toContain("agent working");
+      expect(view.container.innerHTML).not.toContain("agent working");
+      press(view.container, "Thinking");
+      const page = view.container.querySelector(`[aria-label^="${f.tab.title}"]`);
+      expect(page).not.toBeNull();
+      expect(view.container.innerHTML).not.toContain("agent working");
       view.render([{ ...run, status: "completed" }, f.stop]);
       press(view.container, "Worked");
-      expect(
-        view.container.querySelector(`[aria-label^="${f.tab.title}"]`)?.getAttribute("aria-label"),
-      ).not.toContain("agent working");
+      expect(view.container.querySelector(`[aria-label^="${f.tab.title}"]`)).not.toBeNull();
+      expect(view.container.innerHTML).not.toContain("agent working");
     } finally {
       f.client.dispose();
     }
@@ -1580,76 +1640,507 @@ it("shows Check again on an unproven stop and calls recheckThreadStop without an
   client.dispose();
 });
 
-describe("mobile compact trace and work-group disclosures", () => {
-  it("starts active reasoning collapsed and drops its preview sentence when opened so it never duplicates", () => {
-    const { container, render } = setup();
-    const firstSentence = "Tab list reveals an open session with a Cal.com subject.";
-    const fullText = `${firstSentence} Work Gmail requires inspection next.`;
-    render([
-      run,
-      {
-        ...thought,
-        state: "streaming",
-        completedAt: null,
-        text: fullText,
-      },
-    ]);
-    // Starts collapsed showing the 1-line preview only, not the full paragraph.
-    expect(container.textContent).toContain(firstSentence);
-    expect(container.textContent).not.toContain("Work Gmail requires inspection next.");
-    const toggle = [...container.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes(firstSentence),
+// The reading model's rules, as a phone draws them (the spec's rules 1–9).
+describe("a turn's trace", () => {
+  const read = recall(command, {
+    id: "tool:a:read",
+    callId: "call-read",
+    tool: { namespace: "antigravity", name: "read_file" },
+    arguments: { path: "notes/calendar.md" },
+  });
+  const plugin = recall(command, {
+    id: "tool:a:plugin",
+    callId: "call-plugin",
+    tool: { namespace: "antigravity", name: "mcp_opensteer_plugin_call" },
+    arguments: { calls: { path: "gmail.messages_list" } },
+  });
+  const settled = { ...run, status: "completed" } satisfies RunEntry;
+  const expanders = (container: HTMLElement, expanded: "true" | "false") =>
+    [...container.querySelectorAll("button")].filter(
+      (item) => item.getAttribute("aria-expanded") === expanded && item !== statusLine(container),
     );
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  const shimmering = (container: HTMLElement) =>
+    [...container.querySelectorAll('[data-shimmer="true"]')].map((item) => item.textContent);
 
-    act(() => toggle!.click());
-    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
-    // Preview sentence is dropped from the header when open so it appears exactly once in the body.
-    expect(container.textContent?.split(firstSentence).length).toBe(2);
-    expect(container.textContent).toContain("Work Gmail requires inspection next.");
+  // Rules 1 and 2: a stretch of two or more rows is one group, whether or not prose came
+  // before it; a stretch of one is that row; opened, a group lists its rows flat.
+  it.each([
+    ["with prose before it", [note]],
+    ["with nothing before it", []],
+  ])("folds a stretch of two steps into one group %s, and leaves one step a row", (_, before) => {
+    const { container, render } = setup();
+    render([settled, ...before, read, plugin, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(container).click());
+    const [group] = expanders(container, "false");
+    expect(group).toBeDefined();
+    expect(container.textContent).not.toContain("notes/calendar.md");
+    act(() => group!.click());
+    expect(group!.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Read calendar.md notes/calendar.md");
+    expect(container.textContent).toContain("Called gmail.messages_list");
+    expect(container.textContent).not.toContain("Mcp opensteer plugin call");
+
+    render([settled, ...before, read, { ...note, id: "answer", body: "Done." }]);
+    expect(expanders(container, "false")).toHaveLength(0);
+    expect(container.textContent).toContain("Read calendar.md notes/calendar.md");
   });
 
-  it("folds multi-step stretches after prose into a collapsible WorkGroupRow with normalized tool labels", () => {
+  // Rule 3: the stretch under way draws as what it is doing now, its latest thought above it.
+  it("draws the stretch under way as its live row, with the latest thought's line above it", () => {
     const { container, render } = setup();
-    const antigravityRead = recall(command, {
-      id: "tool:a:read",
-      callId: "call-read",
-      tool: { namespace: "antigravity", name: "read_file" },
-      arguments: { path: "notes/calendar.md" },
-    });
-    const antigravityPlugin = recall(command, {
-      id: "tool:a:plugin",
-      callId: "call-plugin",
-      tool: { namespace: "antigravity", name: "mcp_opensteer_plugin_call" },
-      arguments: { calls: { path: "gmail.messages_list" } },
-    });
+    const arriving = {
+      ...thought,
+      id: "reasoning:a:mid",
+      state: "streaming" as const,
+      completedAt: null,
+      text: "Cross-referencing invite attendees. Then the calendar.",
+    };
+    // A thought arriving is the live row itself, in its own words.
+    render([run, note, read, arriving]);
+    expect(container.textContent).not.toContain("Then the calendar.");
+    expect(container.textContent).not.toContain("Thinking");
+    expect(shimmering(container)).toEqual([
+      expect.stringMatching(/^Working for /u),
+      "Cross-referencing invite attendees.",
+    ]);
+    // Once a step runs after it, the thought's line stands above the step, and only the step shimmers.
     render([
       run,
       note,
-      antigravityRead,
-      antigravityPlugin,
-      {
-        ...thought,
-        id: "reasoning:a:mid",
-        state: "streaming",
-        completedAt: null,
-        text: "Cross-referencing invite attendees.",
-      },
+      read,
+      { ...arriving, completedAt: run.createdAt, state: "done" },
+      { ...plugin, completedAt: null, output: undefined, state: "running" },
     ]);
-    // Collapsed group surfaces live thought preview before expansion.
-    expect(container.textContent).toContain("Cross-referencing invite attendees.");
-    expect(container.textContent).not.toContain("notes/calendar.md");
-
-    const groupToggle = [...container.querySelectorAll("button")].find(
-      (node) => node.getAttribute("aria-expanded") === "false",
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("notes/calendar.md");
+    expect(text.indexOf("Cross-referencing")).toBeLessThan(
+      text.lastIndexOf("Calling plugin tools"),
     );
-    expect(groupToggle).toBeDefined();
-    act(() => groupToggle!.click());
-    expect(groupToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.textContent).toContain("Read a file");
-    expect(container.textContent).toContain("notes/calendar.md");
+    expect(shimmering(container)).toEqual([
+      expect.stringMatching(/^Working for /u),
+      "Calling plugin tools",
+    ]);
+    // The thought's line and the live head are one button: tapping either opens the group.
+    const [live] = expanders(container, "false");
+    expect(expanders(container, "false")).toHaveLength(1);
+    expect(live!.textContent).toMatch(
+      /^Cross-referencing invite attendees\..*Calling plugin tools$/u,
+    );
+    act(() => live!.click());
+    // Open, it is a group like any other: its sentence, then its rows.
+    const [group] = expanders(container, "true");
+    expect(group!.textContent).not.toContain("Cross-referencing");
+    expect(container.textContent).toContain("Read calendar.md notes/calendar.md");
+    expect(container.textContent).toContain("Calling plugin tools");
+    // The call still running shimmers in its own row; what finished is still.
+    expect(shimmering(container)).toEqual([
+      expect.stringMatching(/^Working for /u),
+      "Calling plugin tools",
+    ]);
+  });
+
+  // Parallel calls: every call still running in an opened group shimmers as the live row
+  // does, while the Host is in reach; out of reach nothing moves.
+  it("shimmers each call still running in an opened live group, and only while in reach", () => {
+    const { container, render } = setup();
+    const entries = [
+      run,
+      note,
+      { ...read, completedAt: null, output: undefined, state: "running" as const },
+      { ...plugin, completedAt: null, output: undefined, state: "running" as const },
+    ];
+    render(entries);
+    act(() => expanders(container, "false")[0]!.click());
+    expect(shimmering(container)).toEqual([
+      expect.stringMatching(/^Working for /u),
+      expect.stringMatching(/^Reading/u),
+      "Calling plugin tools",
+    ]);
+    render(entries, {}, false);
+    expect(shimmering(container)).toEqual([]);
+  });
+
+  // A step stopped part way says so in a muted word, never as a failure.
+  it("says a stopped step stopped, muted, where a failed one says failed", () => {
+    const { container, render } = setup();
+    const stopped = recall(command, {
+      id: "tool:a:stopped",
+      callId: "call-stopped",
+      state: "stopped",
+    });
+    render([settled, note, stopped, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(container).click());
+    const row = [...container.querySelectorAll("button")].find((item) =>
+      item.textContent?.startsWith("Ran"),
+    )!;
+    expect(row.textContent).toMatch(/stopped$/u);
+    expect(row.textContent).not.toContain("failed");
+    expect(row.getAttribute("aria-label")).toContain("stopped");
+    expect(row.querySelector("[data-tint]")?.getAttribute("data-tint")).toBe(color.mutedDim);
+  });
+
+  // Rule 4: a live trace that ends on nothing under way ends on one Thinking line.
+  it("ends a live trace on a Thinking line, and leaves it to the status line while it waits", () => {
+    const { container, render } = setup();
+    render([run, read, note]);
+    expect(container.textContent).toMatch(/Thinking$/u);
+    expect(shimmering(container)).toContain("Thinking");
+    render([{ ...run, status: "waiting" }, read, note]);
+    expect(container.textContent).not.toContain("Thinking");
+    expect(statusLine(container).textContent).toContain("Waiting for you");
+    // Only plain work shimmers: a turn waiting on the person is still.
+    expect(shimmering(container)).toEqual([]);
+    render([settled, read, note]);
+    expect(container.textContent).not.toContain("Thinking");
+  });
+
+  // Rule 5: plainly working, the status line says for how long, and ticks.
+  it("says how long it has been working, ticking each second", () => {
+    vi.useFakeTimers({ now: Date.parse(run.createdAt) + 12_000, toFake: ["Date", "setInterval"] });
+    try {
+      const { container, render } = setup();
+      render([run, read]);
+      expect(statusLine(container).textContent).toBe("Working for 12s");
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(statusLine(container).textContent).toBe("Working for 13s");
+      expect(statusLine(container).getAttribute("aria-expanded")).toBe("true");
+      render([{ ...run, status: "completed", endedAt: new Date(Date.now()).toISOString() }, read]);
+      expect(statusLine(container).textContent).toMatch(/^Worked/u);
+      expect(shimmering(container)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The first second already has its clock, so the line holds its width as it starts.
+  it("reads Working for 0s in its first second", () => {
+    vi.useFakeTimers({ now: Date.parse(run.createdAt) + 400, toFake: ["Date", "setInterval"] });
+    try {
+      const { container, render } = setup();
+      render([run, read]);
+      expect(statusLine(container).textContent).toBe("Working for 0s");
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(statusLine(container).textContent).toBe("Working for 1s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Out of the Host's reach nothing moves: no clock stopped at a time, no shimmer, and
+  // the stretch under way reads as its sentence until the Host is back.
+  it("says only Working out of the Host's reach, and draws the stretch under way as its sentence", () => {
+    vi.useFakeTimers({ now: Date.parse(run.createdAt) + 12_000, toFake: ["Date", "setInterval"] });
+    try {
+      const { container, render } = setup();
+      const entries = [run, note, read, plugin];
+      render(entries, {}, false);
+      expect(statusLine(container).textContent).toBe("Working");
+      expect(shimmering(container)).toEqual([]);
+      const [group] = expanders(container, "false");
+      expect(group!.textContent).toBe("Read 1 file and called 1 plugin tool");
+      render(entries);
+      expect(statusLine(container).textContent).toBe("Working for 12s");
+      expect(shimmering(container)).toContain("Working for 12s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // A trace that is not live reads what the Run left open as done: a thought cut off
+  // by the Run's end is its own words, and opened it is a Thought, never Thinking.
+  it("reads a thought the Run left open in a settled turn as a thought, not as Thinking", () => {
+    const { container, render } = setup();
+    const cut = { ...thought, state: "streaming" as const, completedAt: null };
+    render([settled, read, cut, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(container).click());
+    const [group] = expanders(container, "false");
+    act(() => group!.click());
+    const row = expanders(container, "false").find((item) =>
+      item.querySelector('[data-symbol="asterisk"]'),
+    )!;
+    expect(row.textContent).toBe(thought.text);
+    act(() => row.click());
+    expect(row.textContent).toBe("Thought");
+    expect(container.textContent).not.toContain("Thinking");
+  });
+
+  // A thought opened in a group reads at its full length, since the group's list scrolls;
+  // standing alone it reads in its own bounded box.
+  it("bounds an opened thought only where it stands alone", () => {
+    // The bounded boxes the thought's text stands in, innermost first.
+    const bounded = (container: HTMLElement) => {
+      const body = [...container.querySelectorAll("p")].find(
+        (p) => p.textContent === thought.text,
+      )!;
+      const boxes: string[] = [];
+      for (let node = body.parentElement; node !== null; node = node.parentElement)
+        if (node.getAttribute("data-style")?.includes('"maxHeight"'))
+          boxes.push(node.getAttribute("data-style")!);
+      return boxes;
+    };
+    const { container, render } = setup();
+    render([settled, thought, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(container).click());
+    act(() => expanders(container, "false")[0]!.click());
+    expect(bounded(container)).toEqual([expect.stringContaining('"maxHeight":260')]);
+
+    const inGroup = setup();
+    inGroup.render([settled, read, thought, { ...note, id: "answer", body: "Done." }]);
+    act(() => statusLine(inGroup.container).click());
+    act(() => expanders(inGroup.container, "false")[0]!.click());
+    const row = expanders(inGroup.container, "false").find((item) =>
+      item.querySelector('[data-symbol="asterisk"]'),
+    )!;
+    act(() => row.click());
+    const boxes = bounded(inGroup.container);
+    // Only the group's own list bounds it.
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]).not.toContain('"maxHeight":260');
+  });
+
+  // What the reader opened stays open when the list unmounts the row and draws it
+  // again, and a thought opened in the live stretch stays open once it is a row alone.
+  it("remembers an opened group and an opened thought across the row leaving the list", () => {
+    const { container, clear, render } = setup();
+    const entries = [run, read, plugin, note];
+    render(entries);
+    const [group] = expanders(container, "false");
+    act(() => group!.click());
+    clear();
+    render(entries);
+    expect(expanders(container, "true")).toHaveLength(1);
     expect(container.textContent).toContain("Called gmail.messages_list");
-    expect(container.textContent).not.toContain("Mcp opensteer plugin call");
+
+    const later = setup();
+    const streaming = { ...thought, state: "streaming" as const, completedAt: null };
+    later.render([run, note, streaming]);
+    // The stretch under way is one thought: a live group of one row.
+    act(() => expanders(later.container, "false")[0]!.click());
+    const row = expanders(later.container, "false")[0]!;
+    act(() => row.click());
+    expect(row.textContent).toBe("Thinking");
+    later.render([settled, note, thought]);
+    act(() => statusLine(later.container).click());
+    const [alone] = expanders(later.container, "true");
+    expect(alone!.textContent).toBe("Thought");
+    expect(alone!.querySelector('[data-symbol="asterisk"]')).not.toBeNull();
+  });
+
+  // A conversation's turn keeps its reply and what stands with it close; a task's turn
+  // gives a stretch of work air from the prose around it.
+  it("keeps a conversation's turn close and gives a task's turn its trace's air", () => {
+    // The turn's own box, inside the row's spacing.
+    const gap = (container: HTMLElement) =>
+      JSON.parse(
+        container.firstElementChild?.firstElementChild?.getAttribute("data-style") ?? "null",
+      ) as unknown;
+    const task = setup();
+    task.render([settled, read, note]);
+    expect(gap(task.container)).toEqual({ gap: 6 });
+    const chat = setup(true);
+    chat.render([settled, read, note]);
+    expect(gap(chat.container)).toEqual({ gap: 2 });
+  });
+
+  // Rule 6: a thought's row is the thought; opened, it is titled and reads as Markdown.
+  it("labels a thought by its own words, and opens to its title and its whole text", () => {
+    const { container, render } = setup();
+    const firstSentence = "The draft must be checked against the calendar first.";
+    const full = `**${firstSentence}**\n\nWork Gmail requires inspection next.`;
+    render([
+      settled,
+      { ...thought, completedAt: "2026-08-16T10:00:06.000Z", text: full },
+      { ...note, id: "answer", body: "Done." },
+    ]);
+    act(() => statusLine(container).click());
+    const [row] = expanders(container, "false");
+    expect(row!.textContent).toBe(`${firstSentence}6s`);
+    expect(row!.querySelector('[data-symbol="asterisk"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Work Gmail requires inspection next.");
+    act(() => row!.click());
+    expect(row!.getAttribute("aria-expanded")).toBe("true");
+    expect(row!.textContent).toBe("Thought for 6s");
+    // The whole thought, as Markdown, under its title.
+    const body = [...container.querySelectorAll("p")].find((p) => p.textContent === full);
+    expect(body).toBeDefined();
+  });
+
+  it("titles an opened thought Thinking while it arrives", () => {
+    const { container, render } = setup();
+    render([run, read, note, { ...thought, state: "streaming", completedAt: null }]);
+    const [live] = expanders(container, "false");
+    act(() => live!.click());
+    const [row] = expanders(container, "false");
+    expect(row!.textContent).toBe(thought.text);
+    act(() => row!.click());
+    expect(row!.textContent).toBe("Thinking");
+  });
+
+  // A subagent's own steps read by the same rules: what it wrote parts its stretches,
+  // and only the stretch at the end is under way.
+  it("draws a subagent's steps as a turn's trace: groups between its words, the end live", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const said = {
+      kind: "message" as const,
+      id: "node-message",
+      createdAt: run.createdAt,
+      text: "Found it.",
+    };
+    const thinking = { ...thought, state: "streaming" as const, completedAt: null };
+    const draw = (active: boolean) =>
+      act(() =>
+        root.render(
+          <SubagentSteps
+            active={active}
+            agentScope={{ onOpen: vi.fn() }}
+            entries={[read, plugin, said, thinking]}
+            live
+            onOpenStep={vi.fn()}
+          />,
+        ),
+      );
+    draw(true);
+    const text = () => container.textContent ?? "";
+    expect(text()).not.toContain("notes/calendar.md");
+    // The thought arriving after its words is the live row, and the only thing that shimmers.
+    expect(text().indexOf("Found it.")).toBeLessThan(text().lastIndexOf(thought.text));
+    expect(shimmering(container)).toEqual([thought.text]);
+    // Settled, the thought it ended on is a row of its own words, and nothing is live.
+    draw(false);
+    expect(shimmering(container)).toEqual([]);
+    expect(text()).toMatch(new RegExp(`${thought.text}$`, "u"));
+  });
+
+  // Before a subagent has steps, the screen's own line says what it is doing; its trace
+  // draws nothing, not even a Thinking line.
+  it("draws nothing for a subagent with no steps yet", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() =>
+      root.render(
+        <SubagentSteps
+          active
+          agentScope={{ onOpen: vi.fn() }}
+          entries={[]}
+          live
+          onOpenStep={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.textContent).toBe("");
+  });
+
+  // The subagents it started stand beside its trace as cards; while one of them still
+  // runs and it does nothing else, its trace ends waiting on them.
+  const child = (key: string, endedAt: string | null) => ({
+    kind: "agent" as const,
+    card: {
+      key,
+      origin: "subagent" as const,
+      kind: "subagent" as const,
+      noun: "Subagent" as const,
+      nodeId: key,
+      parentNodeId: null,
+      title: `Child ${key}`,
+      tone: endedAt === null ? ("working" as const) : ("finished" as const),
+      word: endedAt === null ? "Working" : "Done",
+      moving: endedAt === null,
+      lastKnown: false,
+      stopSupported: false,
+      stopping: false,
+      detail: [],
+      children: [],
+      line: null,
+      modelLabel: null,
+      startedAt: run.createdAt,
+      endedAt,
+      opens: null,
+      requestId: null,
+      announcement: "",
+      workflow: null,
+      task: null,
+    },
+  });
+
+  it("ends a subagent's trace waiting on the subagents it started that still run", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() =>
+      root.render(
+        <SubagentSteps
+          active
+          agentScope={{ onOpen: vi.fn() }}
+          entries={[read, child("a", null), child("b", null), child("c", run.createdAt)]}
+          live
+          onOpenStep={vi.fn()}
+        />,
+      ),
+    );
+    expect(shimmering(container)).toEqual(["Waiting on 2 subagents"]);
+    expect(container.textContent).toMatch(/Waiting on 2 subagents$/u);
+  });
+
+  // What a stretch under way is doing can change with none of its rows changing: once the
+  // subagent it waits on finishes, the same stretch is thinking.
+  it("says the stretch under way is thinking once the subagent it waited on finishes", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const draw = (endedAt: string | null) =>
+      act(() =>
+        root.render(
+          <SubagentSteps
+            active
+            agentScope={{ onOpen: vi.fn() }}
+            entries={[child("a", endedAt), read]}
+            live
+            onOpenStep={vi.fn()}
+          />,
+        ),
+      );
+    draw(null);
+    expect(shimmering(container)).toEqual(["Waiting on 1 subagent"]);
+    draw(run.createdAt);
+    expect(shimmering(container)).toEqual(["Thinking"]);
+    expect(container.textContent).not.toContain("Waiting on");
+  });
+
+  // Reveal: a step a link or a search names opens the group holding it.
+  it("opens the group holding a revealed step", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const [group] = groupTranscriptEntries([settled, read, plugin, note]);
+    act(() =>
+      root.render(
+        <TranscriptGroupRow
+          group={group!}
+          highlightRequestId={null}
+          onOpenStep={vi.fn()}
+          onOpenThread={vi.fn()}
+          onToggleOpen={vi.fn()}
+          open
+          reveal={plugin.id}
+          spacingTop={0}
+          viewerUserId={null}
+        />,
+      ),
+    );
+    expect(expanders(container, "true")).toHaveLength(1);
+    expect(container.textContent).toContain("Called gmail.messages_list");
   });
 });
 

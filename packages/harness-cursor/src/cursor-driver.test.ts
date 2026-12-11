@@ -580,6 +580,29 @@ describe("Cursor turns", () => {
     }
   });
 
+  it.each(["empty-thought", "blank-thought"])(
+    "records no reasoning for a thought that carried no words (%s)",
+    async (scenario) => {
+      const fixture = await setup({ scenario });
+      const session = await fixture.adapter.startSession(fixture.context);
+      const observer = observe(session.events);
+      await session.execute(fixture.turn("Say hello"));
+      await session.stop();
+      expect(
+        observer.events.flatMap((event) =>
+          event.type === "reasoning.delta" || event.type === "reasoning.completed"
+            ? [[event.type, event.data.blockId, event.data.text]]
+            : [],
+        ),
+      ).toEqual([
+        ["reasoning.delta", "cursor-reasoning-1", "Thinking "],
+        ["reasoning.delta", "cursor-reasoning-1", "about it."],
+        ["reasoning.completed", "cursor-reasoning-1", "Thinking about it."],
+      ]);
+      await fixture.adapter.close();
+    },
+  );
+
   it("publishes one ordered lifecycle with usage before the terminal event", async () => {
     const fixture = await setup({});
     const session = await fixture.adapter.startSession(fixture.context);
@@ -1113,6 +1136,27 @@ describe("Cursor interruption and lifetime", () => {
       ["run.completed", "run.failed", "run.interrupted"].includes(event.type),
     );
     expect(terminal.map((event) => event.type)).toEqual(["run.interrupted"]);
+    await fixture.adapter.close();
+  });
+
+  it("leaves a thought the interrupted Run left open out of the next Run", async () => {
+    const fixture = await setup({ scenario: "slow" });
+    const session = await fixture.adapter.startSession(fixture.context);
+    const observer = observe(session.events);
+    const interrupted = session.execute(fixture.turn("Sleep for a while"));
+    await observer.waitFor("reasoning.delta");
+    await session.interrupt();
+    await interrupted;
+    const firstRun = observer.events.length;
+    (fixture.context.environment as Record<string, string>).FAKE_CURSOR_SCENARIO = "happy";
+    await session.execute(fixture.turn("Say hello"));
+    await session.stop();
+
+    expect(
+      observer.events
+        .slice(firstRun)
+        .flatMap((event) => (event.type === "reasoning.completed" ? [event.data.text] : [])),
+    ).toEqual(["Thinking about it."]);
     await fixture.adapter.close();
   });
 

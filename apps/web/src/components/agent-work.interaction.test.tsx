@@ -8,9 +8,11 @@ import {
 } from "@opensteer/client/mock";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "./app-shell.js";
+import { Icon } from "./icon.js";
 import type { SettingsView } from "./settings/primitives.js";
 import { ExternalAgentsSection } from "./settings/sections/external-agents.js";
 import { placeList } from "@opensteer/client/host";
@@ -195,6 +197,9 @@ describe("a direct operation that needs the person", () => {
     );
     expect(card.querySelector(".operation-request__says")?.textContent).toContain("“Grok” says:");
     expect(card.querySelector(".operation-request__code")).toBeNull();
+    // The step waiting on the person's Allow reads as under way, never as already approved.
+    const asking = document.querySelector(".agent-view .work-step--asking .trace-line__icon");
+    expect(asking?.innerHTML).toBe(renderToStaticMarkup(<Icon name="dot" />));
     await act(async () => button("Show exactly what it will run")!.click());
     expect(card.querySelector(".operation-request__code")?.textContent).toContain("Place order");
     expect(card.textContent).toContain("Allowing this once doesn’t give it any more access.");

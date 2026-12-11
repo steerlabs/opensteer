@@ -87,11 +87,7 @@ function TaskLine({
         <AreaLink aria-label={label} className="task-line__open" title={tooltip} to={to}>
           <TaskMark size={20} mark={mark} />
           <span className="task-line__title">{title}</span>
-          <TaskLineState
-            moving={presentation.moving}
-            tone={presentation.tone}
-            word={presentation.word}
-          />
+          <TaskLineState tone={presentation.tone} word={presentation.word} />
         </AreaLink>
         <Icon className="task-line__chevron" name="chevron-right" />
       </div>
@@ -105,33 +101,18 @@ function TaskLine({
 }
 
 /** Where a task stands, as its line says it: the dot, and the word. */
-export function TaskLineState({
-  moving,
-  tone,
-  word,
-}: {
-  moving: boolean;
-  tone: AssignmentTone;
-  word: string;
-}) {
+export function TaskLineState({ tone, word }: { tone: AssignmentTone; word: string }) {
   return (
     <span className="task-line__state">
-      <TaskDot moving={moving} tone={tone} />
+      <TaskDot tone={tone} />
       {word}
     </span>
   );
 }
 
-/** A task's state at a glance: the colour says its tone, and only work under way now pulses. */
-function TaskDot({ moving, tone }: { moving: boolean; tone: AssignmentTone }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="task-dot"
-      data-moving={moving ? "true" : undefined}
-      data-tone={tone}
-    />
-  );
+/** A task's state at a glance: the colour says its tone. It is a state, so it never moves. */
+function TaskDot({ tone }: { tone: AssignmentTone }) {
+  return <span aria-hidden="true" className="task-dot" data-tone={tone} />;
 }
 
 /**

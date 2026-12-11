@@ -47,7 +47,8 @@ export function normalizeToolIdentity(tool: ToolIdentity): ToolIdentity {
   if (
     namespace === opensteerToolNamespace ||
     namespace === "mcp:opensteer" ||
-    namespace === "mcp:opensteer-direct"
+    namespace === "mcp:opensteer-direct" ||
+    namespace === "mcp:opensteer-local"
   ) {
     const name = stripped ?? trimmedName;
     return namespace === opensteerToolNamespace && name === tool.name

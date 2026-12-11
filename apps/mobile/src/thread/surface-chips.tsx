@@ -1,5 +1,6 @@
 import {
   messagePages,
+  pageSiteLabel,
   placePage,
   replyPlaces,
   type HostClient,
@@ -33,6 +34,8 @@ import { Symbol } from "../ui/symbol.js";
 import { ActingDot, agentWorkingLabel } from "../browser/acting-dot.js";
 import { opensteerAppGlyph, type SurfaceGlyph } from "../browser/agent-surface.js";
 import { HostLine } from "../ui/address-text.js";
+import { TraceRow } from "./trace-row.js";
+import { traceRow } from "./trace-styles.js";
 
 /**
  * How transcript rows reach the pages and apps they name. Rows are memoized
@@ -287,95 +290,69 @@ function RunSurfaces(props: {
 }
 
 /**
- * Where the Run began acting in a browser tab: a stop on the trace's line, not
- * a step. It names the page as it was then and opens that exact tab while it
- * is open; a closed one stays, dimmed, and opens nothing. `latest` is whether
- * it is the turn's newest stop, the only one its agent can be acting at now.
+ * Where the Run began acting in a browser tab: a row of the trace, its page's
+ * mark in the glyph's slot, the page as it was then for its label and the
+ * site after it. It opens that exact tab while it is open; a closed one stays,
+ * dimmed, and opens nothing. `markOnly` is the mark alone, for a group's line.
  */
 export function TracePlace(props: {
   readonly entry: PlaceEntry;
   readonly markOnly?: boolean;
-  readonly latest: boolean;
 }): ReactNode {
   const surfaces = useContext(TranscriptSurfacesContext);
-  if (surfaces === null) return null;
-  return (
-    <PlaceStop
-      entry={props.entry}
-      latest={props.latest}
-      markOnly={props.markOnly === true}
-      surfaces={surfaces}
-    />
-  );
+  if (surfaces === null)
+    return <RecordedPlace entry={props.entry} markOnly={props.markOnly === true} />;
+  return <PlaceStop entry={props.entry} markOnly={props.markOnly === true} surfaces={surfaces} />;
+}
+
+/**
+ * A page where nothing reaches the tabs: named as the Run saw it, with the
+ * page glyph in its slot, and opening nothing, so its line or mark still stands.
+ */
+function RecordedPlace(props: {
+  readonly entry: PlaceEntry;
+  readonly markOnly: boolean;
+}): ReactNode {
+  const mark = <Symbol name="globe" size={traceRow.glyph} tint={color.mutedDim} />;
+  if (props.markOnly) return mark;
+  const site = props.entry.site ? pageSiteLabel(props.entry.site) : null;
+  const title = props.entry.title.trim() || site || "Tab";
+  return <TraceRow host={site === null || site === title ? "" : site} label={title} mark={mark} />;
 }
 
 function PlaceStop(props: {
   readonly entry: PlaceEntry;
-  readonly markOnly?: boolean;
-  readonly latest: boolean;
+  readonly markOnly: boolean;
   readonly surfaces: TranscriptSurfaces;
 }): ReactNode {
   const { surfaces } = props;
   const source = useTabSource(surfaces.hostClient);
   const page = useMemo(() => placePage(props.entry, source), [props.entry, source]);
-  if (page === null) return null;
-  // An agent is in one tab at a time: the live turn's latest stop, while its tab is listed.
-  const acting = props.latest && !page.ended;
-  if (props.markOnly)
-    return (
-      <View style={{ flexDirection: "row" }}>
-        {page.favicon !== null ? (
-          <FaviconImage favicon={page.favicon} style={styles.favicon} />
-        ) : (
-          <Symbol name="globe" size={12} tint={color.muted} />
-        )}
-        {acting ? <ActingDot grouped /> : null}
-      </View>
+  const mark =
+    page.favicon !== null ? (
+      <FaviconImage favicon={page.favicon} style={styles.favicon} />
+    ) : (
+      <Symbol name="globe" size={traceRow.glyph} tint={color.mutedDim} />
     );
-  const site = page.site;
-  return (
-    <Pressable
-      accessibilityHint={page.ended ? "This page was closed" : "Opens this page"}
-      accessibilityLabel={[
-        page.title,
-        site,
-        page.ended ? "closed" : acting ? agentWorkingLabel.toLowerCase() : null,
-      ]
-        .filter((part): part is string => part !== null && part !== "")
-        .join(", ")}
-      accessibilityRole="button"
-      accessibilityState={{ disabled: page.ended }}
-      disabled={page.ended}
-      hitSlop={stopSlop}
+  if (props.markOnly) return mark;
+  const site = page.site === null || page.site === page.title ? "" : page.site;
+  return page.ended ? (
+    <View style={styles.ended}>
+      <TraceRow
+        accessibilityLabel={[page.title, site, "closed"].filter(Boolean).join(", ")}
+        host={site}
+        label={page.title}
+        mark={mark}
+      />
+    </View>
+  ) : (
+    <TraceRow
+      accessibilityHint="Opens this page"
+      host={site}
+      label={page.title}
+      mark={mark}
       onPress={() => surfaces.open(page.destination)}
-      style={({ pressed }) => [
-        styles.stop,
-        pressed && styles.stopPressed,
-        page.ended && styles.ended,
-      ]}
-    >
-      <View style={styles.stopMark}>
-        <View style={[styles.stopLine, styles.stopLineAbove]} />
-        {page.favicon !== null ? (
-          <FaviconImage favicon={page.favicon} style={styles.favicon} />
-        ) : (
-          <Symbol name="globe" size={12} tint={color.muted} />
-        )}
-        <View style={[styles.stopLine, styles.stopLineBelow]} />
-      </View>
-      <AppText numberOfLines={1} role="caption" style={styles.title} tone="soft">
-        {page.title}
-      </AppText>
-      {site === null || site === page.title ? null : (
-        <>
-          <AppText numberOfLines={1} role="caption" tone="muted">
-            ·
-          </AppText>
-          <HostLine host={site} oneLine role="caption" style={styles.site} tone="muted" />
-        </>
-      )}
-      {acting ? <ActingDot grouped /> : null}
-    </Pressable>
+    />
   );
 }
 
@@ -514,7 +491,6 @@ const linkSlop = {
   right: space[6],
   top: (touchTarget - linkHeight) / 2,
 };
-const stopSlop = { bottom: 6, top: 6 } as const;
 
 /** The Mac apps a Run is holding now, one per app per Mac. */
 const selectBrowserUses = (snapshot: HostSnapshot) => snapshot.browserUses;
@@ -549,27 +525,6 @@ const styles = StyleSheet.create({
   },
   linkEnded: { opacity: 0.8 },
   linkPressed: { opacity: 0.6 },
-  /** A stop sits in the step icons' column, on a hairline that fades both ways. */
-  stop: {
-    alignItems: "center",
-    alignSelf: "flex-start",
-    borderRadius: radius.xs,
-    flexDirection: "row",
-    gap: space[6],
-    maxWidth: "100%",
-    minHeight: 28,
-    paddingHorizontal: space[2],
-    paddingVertical: 2,
-  },
-  stopLine: {
-    backgroundColor: color.lineStrong,
-    flex: 1,
-    width: StyleSheet.hairlineWidth,
-  },
-  stopLineAbove: { marginBottom: 3, opacity: 0.6 },
-  stopLineBelow: { marginTop: 3, opacity: 0.6 },
-  stopMark: { alignItems: "center", alignSelf: "stretch", width: 24 },
-  stopPressed: { ...material.platePressed },
   // The message's column places these, so a person's own page stands at the end with their bubble.
   pages: {
     flexDirection: "row",

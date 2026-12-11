@@ -2,7 +2,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { HttpHostClient } from "@opensteer/client/host";
 import { PersonalDetailSnapshotSchema } from "@opensteer/protocol/personal-sync";
 import { TranscriptItemSchema } from "@opensteer/protocol/transcript";
 import type {
+  AgentCard,
   HostClient,
   MessageEntry,
   PlaceEntry,
@@ -42,11 +43,8 @@ import {
   initializeMessageOutbox,
 } from "@opensteer/client/host";
 import { mcpPresentationScenarios, mcpPresentationTool } from "@opensteer/client/test-support";
-import {
-  AgentTranscript,
-  ConversationActivity,
-  type TranscriptTabSource,
-} from "./agent-activity.js";
+import { AgentTranscript, ConversationActivity, SubagentSteps } from "./agent-activity.js";
+import type { TranscriptTabSource } from "./transcript-context.js";
 import type { WorkspaceNavigation } from "./workspace/navigation.js";
 import { useWorkspaceNavigation } from "./workspace/navigation.js";
 import { WorkspaceProvider } from "./workspace/workspace-context.js";
@@ -178,7 +176,7 @@ describe("AgentTranscript work", () => {
       for (const running of [true, false]) {
         const container = mount([mcpPresentationTool(name, args, running)]);
         if (!running) click(status(container));
-        expect(container.querySelector(".trace-step__label")?.textContent).toBe(
+        expect(container.querySelector(".trace-line__label")?.textContent).toBe(
           running ? active : done,
         );
       }
@@ -206,15 +204,16 @@ describe("AgentTranscript work", () => {
     expect(head.textContent).toBe("Worked for 3s");
     expect(head.tagName).toBe("BUTTON");
     expect(head.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector(".trace-errors")).toBeNull();
+    expect(container.querySelector(".trace-line__failed")).toBeNull();
     expect(container.textContent).not.toContain("public page");
     expect(container.textContent).toContain("open-source coding agent");
-    expect(container.querySelector(".trace-step")).toBeNull();
+    expect(container.querySelector(".trace-line")).toBeNull();
 
-    // Two commands fold into a row; the agent's note sits between rows.
+    // Two commands are one stretch, a group that says what it did and what failed; the agent's
+    // note stands between it and the browser step, which is a stretch of one row.
     click(head);
     const commands = button(container, "Ran 2 commands");
-    expect(commands).toBeDefined();
+    expect(commands?.textContent).toBe("Ran 2 commands1 failed");
     expect(button(container, "Opened a browser")).toBeDefined();
     expect(container.querySelector('a[href="/tasks/thread-1?panel=browser"]')).toBeNull();
     const text = container.textContent!;
@@ -222,9 +221,12 @@ describe("AgentTranscript work", () => {
     expect(text.indexOf("public page")).toBeLessThan(text.indexOf("Opened a browser"));
 
     click(commands);
-    const lines = container.querySelectorAll(".trace-step__lines .trace-step__head");
+    const lines = container.querySelectorAll(".trace-list .trace-line__head");
     expect(lines).toHaveLength(2);
-    expect(container.querySelector(".trace-step__icon--error")).not.toBeNull();
+    // The failed step says so in words, and its glyph turns amber; the one that passed says nothing.
+    expect(lines[0]?.querySelector(".trace-line__failed")).toBeNull();
+    expect(lines[1]?.querySelector(".trace-line__failed")?.textContent).toBe("failed");
+    expect(container.querySelectorAll(".trace-list .trace-line--failed")).toHaveLength(1);
 
     click(lines[1]);
     expect(container.querySelector(".trace-code--command")?.textContent).toBe("pnpm test");
@@ -233,13 +235,14 @@ describe("AgentTranscript work", () => {
     click(commands);
     expect(container.textContent).not.toContain("lint failed");
     click(head);
-    expect(container.querySelector(".trace-step")).toBeNull();
+    expect(container.querySelector(".trace-line")).toBeNull();
     expect(container.textContent).not.toContain("public page");
     expect(container.textContent).toContain("open-source coding agent");
   });
 
-  // The reader's opened steps and the thought's node survive completion.
-  it("says what a live turn is doing on its status line and keeps opened steps through completion", () => {
+  // The live stretch is one live row: what runs now, shimmering, under the latest thought's line.
+  // The reader's opened rows and the thought's node survive completion.
+  it("draws the work under way as one live row and keeps opened steps through completion", () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -255,24 +258,29 @@ describe("AgentTranscript work", () => {
 
     render(root, [{ ...run, status: "running" }, first, thought, second]);
 
-    expect(status(container).textContent).toBe("Running a command");
-    expect(container.querySelector(".trace-thought")).not.toBeNull();
-    // Active thoughts start collapsed with their 1-line preview so raw CoT does not flood the view.
-    expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector(".trace-step__thought")).toBeNull();
-    click(button(container, "Thinking"));
-    expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("true");
-    // Opening drops the preview detail so the first sentence is never duplicated above the body.
-    expect(container.querySelector(".trace-thought .trace-step__detail")).toBeNull();
-    expect(container.querySelector(".trace-step__thought")?.textContent).toContain(
-      "live rendering path",
+    // The status line ticks; what is under way is the live row's to say.
+    expect(status(container).textContent).toMatch(/^Working for \d+/u);
+    const live = container.querySelector<HTMLButtonElement>(".trace-live");
+    expect(live?.getAttribute("aria-expanded")).toBe("false");
+    expect(live?.querySelector(".trace-live__thought")?.textContent).toBe(
+      "I am tracing the live rendering path.",
     );
+    expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Running a command");
+    expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
+
+    // Opened, the stretch lists its rows; a thought's row is its own line, closed until asked.
+    click(live);
+    expect(container.querySelector(".trace-live")).toBeNull();
+    const thoughtRow = button(container, "I am tracing the live rendering path.");
+    expect(thoughtRow?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector(".trace-thought")).toBeNull();
+    click(thoughtRow);
+    // Opened, the row is titled for the thinking and the whole of it reads below.
+    expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector(".trace-thought")?.textContent).toContain("live rendering path");
     click(status(container));
     click(status(container));
     expect(button(container, "Thinking")?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelector(".trace-thought")?.parentElement?.className).toBe(
-      "turn__content",
-    );
     const thoughtNode = container.querySelector(".trace-thought");
 
     render(root, [
@@ -284,24 +292,23 @@ describe("AgentTranscript work", () => {
 
     expect(status(container).textContent).toBe("Worked for 4s");
     expect(container.querySelector(".trace-thought")).toBe(thoughtNode);
-    expect(container.querySelector(".trace-step__thought")?.textContent).toContain(
-      "live rendering path",
-    );
+    expect(container.querySelector(".trace-thought")?.textContent).toContain("live rendering path");
 
     click(button(container, "Thought"));
-    expect(container.querySelector(".trace-step__thought")).toBeNull();
+    expect(container.querySelector(".trace-thought")).toBeNull();
   });
 
-  it("starts active reasoning collapsed and keeps manual expansion local per thought", () => {
+  it("starts thoughts collapsed and keeps manual expansion local per thought", () => {
     const container = mount([
       { ...run, status: "running" },
       reasoning({ state: "done", text: "Snapshot thought" }),
     ]);
     const root = roots.at(-1)!;
-    expect(container.querySelector(".trace-step__thought")).toBeNull();
-    expect(button(container, "Thought")?.getAttribute("aria-expanded")).toBe("false");
-    click(button(container, "Thought"));
-    expect(container.querySelector(".trace-step__thought")?.textContent).toBe("Snapshot thought");
+    click(container.querySelector(".trace-live"));
+    expect(container.querySelector(".trace-thought")).toBeNull();
+    expect(button(container, "Snapshot thought")?.getAttribute("aria-expanded")).toBe("false");
+    click(button(container, "Snapshot thought"));
+    expect(container.querySelector(".trace-thought")?.textContent).toBe("Snapshot thought");
     render(root, [
       { ...run, status: "running" },
       reasoning({ state: "done", text: "Snapshot thought" }),
@@ -309,15 +316,13 @@ describe("AgentTranscript work", () => {
       reasoning({ id: "new-thought", text: "New visible thought" }),
     ]);
     // The manually opened thought stays open; newly arriving thoughts start collapsed.
-    expect(container.querySelectorAll(".trace-step__thought")).toHaveLength(1);
-    expect(container.querySelector(".trace-step__thought")?.textContent).toBe("Snapshot thought");
-    const thoughtHeads = [...container.querySelectorAll(".trace-thought .trace-step__head")];
-    expect(thoughtHeads).toHaveLength(2);
-    expect(thoughtHeads[0]?.getAttribute("aria-expanded")).toBe("true");
-    expect(thoughtHeads[1]?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelectorAll(".trace-thought")).toHaveLength(1);
+    expect(container.querySelector(".trace-thought")?.textContent).toBe("Snapshot thought");
+    expect(button(container, "Thought")?.getAttribute("aria-expanded")).toBe("true");
+    expect(button(container, "New visible thought")?.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("folds multi-step work stretches interleaved with prose into collapsible work groups", () => {
+  it("draws a stretch of two or more rows as one group, live or not, prose before it or not", () => {
     const firstNote = { ...note, id: "note-intro", body: "Checking the calendar first." };
     const finalNote = { ...note, id: "note-final", body: "Found the meeting." };
     const antigravityRead = tool({
@@ -332,41 +337,77 @@ describe("AgentTranscript work", () => {
       tool: { namespace: "antigravity", name: "mcp_opensteer_plugin_call" },
       arguments: { calls: { path: "gmail.messages_list" } },
     });
-    const container = mount([
-      { ...run, status: "running" },
-      firstNote,
-      antigravityRead,
-      antigravityPlugin,
-      reasoning({ id: "r-mid", state: "streaming", text: "Cross-referencing invite details." }),
-      finalNote,
-    ]);
+    for (const entries of [
+      [
+        { ...run, status: "running" as const },
+        firstNote,
+        antigravityRead,
+        antigravityPlugin,
+        reasoning({ id: "r-mid", state: "streaming", text: "Cross-referencing invite details." }),
+        finalNote,
+      ],
+      [
+        run,
+        antigravityRead,
+        antigravityPlugin,
+        reasoning({ id: "r-mid", state: "done", text: "Cross-referencing invite details." }),
+        finalNote,
+      ],
+    ] satisfies TranscriptEntry[][]) {
+      const container = mount(entries);
+      if (entries[0]?.kind === "run" && entries[0].status === "completed") click(status(container));
+      const groups = container.querySelectorAll(".trace-group");
+      expect(groups).toHaveLength(1);
+      // Settled by the note after it, the stretch is not the work under way.
+      expect(container.querySelector(".trace-live")).toBeNull();
+      const groupHead = groups[0]!.querySelector<HTMLButtonElement>(".trace-line__head");
+      expect(groupHead?.getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelector(".trace-list")).toBeNull();
 
-    expect(container.textContent).toContain("Checking the calendar first.");
-    const groupHead = container.querySelector<HTMLButtonElement>(".work-group__head");
-    expect(groupHead).not.toBeNull();
-    expect(groupHead?.getAttribute("aria-expanded")).toBe("false");
-    expect(container.querySelector(".work-group__thought-text")?.textContent).toBe(
-      "Cross-referencing invite details.",
-    );
-
-    click(groupHead);
-    expect(groupHead?.getAttribute("aria-expanded")).toBe("true");
-    const listText = container.querySelector(".work-group__list")?.textContent ?? "";
-    expect(listText).toContain("Read a file");
-    expect(listText).toContain("notes/calendar.md");
-    expect(listText).not.toContain("Mcp opensteer plugin call");
-    expect(listText).toContain("Called gmail.messages_list");
+      click(groupHead);
+      expect(groupHead?.getAttribute("aria-expanded")).toBe("true");
+      const listText = container.querySelector(".trace-list")?.textContent ?? "";
+      expect(listText).toContain("Read calendar.md");
+      expect(listText).toContain("notes/calendar.md");
+      expect(listText).not.toContain("Mcp opensteer plugin call");
+      expect(listText).toContain("Called gmail.messages_list");
+      expect(listText).toContain("Cross-referencing invite details.");
+      act(() => roots.pop()!.unmount());
+      container.remove();
+    }
   });
 
-  it("starts historical thoughts compact with their own disclosure", () => {
+  // A live turn that wrote its last word and has not begun its next step is thinking: one tail
+  // row says so, until the turn waits on the person, or is done.
+  it("ends a live trace that is doing nothing visible with the thinking tail", () => {
+    const container = mount([{ ...run, status: "running" }, tool(), note]);
+    const root = roots.at(-1)!;
+    // The tail is the trace's last line, and it says the turn is thinking.
+    const tail = () => {
+      const last = container.querySelector(".turn__content")?.lastElementChild;
+      return last?.matches(".trace-line") && last.textContent === "Thinking" ? last : null;
+    };
+    expect(tail()?.querySelector(".trace-line__label--live")).not.toBeNull();
+    render(root, [{ ...run, status: "waiting" }, tool(), note]);
+    expect(tail()).toBeNull();
+    render(root, [{ ...run, status: "running" }, tool(), { ...note, streaming: true }]);
+    expect(tail()).toBeNull();
+    render(root, [run, tool(), note]);
+    expect(tail()).toBeNull();
+  });
+
+  it("starts historical thoughts compact, titled by what they thought", () => {
     const container = mount([run, reasoning({ state: "done" }), note]);
     expect(container.textContent).toContain(note.body);
     click(status(container));
-    expect(container.querySelector(".trace-step__thought")).toBeNull();
-    click(button(container, "Thought"));
-    expect(container.querySelector(".trace-step__thought")?.textContent).toContain(
-      "live rendering path",
+    expect(container.querySelector(".trace-thought")).toBeNull();
+    const row = button(container, "I am tracing the live rendering path.");
+    expect(row?.querySelector(".trace-line__label")?.textContent).toBe(
+      "I am tracing the live rendering path.",
     );
+    click(row);
+    expect(row?.querySelector(".trace-line__label")?.textContent).toBe("Thought");
+    expect(container.querySelector(".trace-thought")?.textContent).toContain("live rendering path");
   });
 
   it("tells a live turn in order, then keeps only its last word mounted", () => {
@@ -495,13 +536,15 @@ describe("AgentTranscript work", () => {
       body: `Trace note ${i}.`,
     }));
     const container = mount([{ ...run, status: "running" }, ...notes]);
-    expect(container.querySelectorAll(".msg--assistant__body")).toHaveLength(30);
-    expect(container.textContent).not.toContain("Trace note 0.");
+    // Thirty items: twenty-nine notes and the thinking tail.
+    expect(container.querySelectorAll(".msg--assistant__body")).toHaveLength(29);
+    expect(container.textContent).not.toContain("Trace note 2.");
     expect(container.textContent).toContain("Trace note 31.");
-    click(button(container, "Show 2 earlier steps"));
+    // The control names what it shows, not a count of items a reader never sees.
+    click(button(container, "Show earlier work"));
     expect(container.querySelectorAll(".msg--assistant__body")).toHaveLength(32);
     expect(container.textContent).toContain("Trace note 0.");
-    expect(button(container, "earlier steps")).toBeUndefined();
+    expect(button(container, "Show earlier work")).toBeUndefined();
   });
 
   it("keeps the same status line above the reply through writing, waiting, stopping and completion", () => {
@@ -517,7 +560,7 @@ describe("AgentTranscript work", () => {
     const statusNode = container.querySelector('[aria-label="Agent status"]');
     const message = container.querySelectorAll(".msg--assistant__body")[1];
     const phases: readonly [RunEntry, string][] = [
-      [{ ...run, status: "running" }, "Writing"],
+      [{ ...run, status: "running" }, "Working for"],
       [{ ...run, status: "waiting" }, "Waiting for you"],
       [{ ...run, status: "running", stopping: true }, "Stopping"],
       [run, "Worked"],
@@ -528,6 +571,138 @@ describe("AgentTranscript work", () => {
       expect(container.querySelector(".turn__content")?.firstElementChild).toBe(statusNode);
       expect(statusNode?.textContent).toContain(label);
     }
+  });
+
+  // The clock is written into its own text each second: the transcript around it never redraws.
+  it("ticks its Working for clock each second without drawing the transcript again", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-08-16T10:00:13.000Z"));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    let commits = 0;
+    const draw = (entries: TranscriptEntry[]) =>
+      act(() =>
+        root.render(
+          <Profiler id="transcript" onRender={() => (commits += 1)}>
+            <MemoryRouter>
+              <AgentTranscript entries={entries} />
+            </MemoryRouter>
+          </Profiler>,
+        ),
+      );
+    const running = tool({ completedAt: null, state: "running" });
+    draw([{ ...run, status: "running" }, running]);
+    // Counted from the Run's start, which opens the stretch.
+    const label = container.querySelector(".work__label")!;
+    expect(label.textContent).toBe("Working for 13s");
+    // The line is in the transcript's live region: the ticking words are hidden from a screen
+    // reader, which hears "Working" once.
+    expect(label.getAttribute("aria-hidden")).toBe("true");
+    const spoken = status(container).querySelector(".visually-hidden");
+    expect(spoken?.textContent).toBe("Working");
+    const drawn = commits;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(label.textContent).toBe("Working for 16s");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(label.textContent).toBe("Working for 1m 16s");
+    expect(status(container).querySelector(".visually-hidden")).toBe(spoken);
+    expect(spoken?.textContent).toBe("Working");
+    expect(commits).toBe(drawn);
+    draw([run, { ...running, completedAt: "2026-08-16T10:00:04.000Z", state: "done" }]);
+    expect(container.querySelector(".work__label")?.textContent).toBe("Worked for 3s");
+  });
+
+  // A search hit or a link to a step inside a group opens that group, and only that one.
+  it("opens the group that holds a revealed step", () => {
+    const first = tool({ callId: "call-a", id: "tool:run-a:call-a" });
+    const target = tool({ callId: "call-b", id: "tool:run-a:call-b" });
+    const later = [
+      tool({ callId: "call-c", id: "tool:run-a:call-c" }),
+      tool({ callId: "call-d", id: "tool:run-a:call-d" }),
+    ];
+    const entries: TranscriptEntry[] = [
+      { ...run, status: "running" },
+      first,
+      target,
+      note,
+      ...later,
+      { ...note, id: "message-last", body: "Still at it." },
+    ];
+    const container = mount(entries);
+    expect(container.querySelectorAll(".trace-group")).toHaveLength(2);
+    expect(container.querySelector(".trace-list")).toBeNull();
+    act(() =>
+      roots.at(-1)!.render(
+        <MemoryRouter>
+          <AgentTranscript entries={entries} revealMessage={{ id: target.id }} />
+        </MemoryRouter>,
+      ),
+    );
+    const [held, other] = container.querySelectorAll(".trace-group");
+    expect(held?.querySelector(".trace-line__head")?.getAttribute("aria-expanded")).toBe("true");
+    expect(held?.querySelectorAll(".trace-list .trace-line")).toHaveLength(2);
+    expect(other?.querySelector(".trace-list")).toBeNull();
+  });
+
+  // A step that never came back says so, quietly and not as a failure; a call still running that
+  // is not the live row's (one of parallel calls) shimmers as the live row does.
+  it("says a stopped step stopped, and shimmers each step still running", () => {
+    const settled = mount([
+      run,
+      tool({ completedAt: "2026-08-16T10:00:04.000Z", state: "stopped" }),
+      { ...note, id: "message-after", body: "It did not come back." },
+    ]);
+    click(status(settled));
+    const stopped = settled.querySelector(".trace-line__stopped");
+    expect(stopped?.textContent).toBe("stopped");
+    expect(stopped?.closest(".trace-line")?.querySelector(".trace-line__failed")).toBeNull();
+    expect(settled.querySelector(".trace-line--failed")).toBeNull();
+
+    const live = mount([
+      { ...run, status: "running" },
+      tool({ callId: "call-done", id: "tool:run-a:call-done" }),
+      tool({ callId: "call-a", completedAt: null, id: "tool:run-a:call-a", state: "running" }),
+      tool({ callId: "call-b", completedAt: null, id: "tool:run-a:call-b", state: "running" }),
+    ]);
+    click(live.querySelector(".trace-live"));
+    const rows = [...live.querySelectorAll(".trace-list .trace-line__label")];
+    expect(rows).toHaveLength(3);
+    expect(rows.map((row) => row.classList.contains("trace-line__label--live"))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(live.querySelector(".trace-line__stopped")).toBeNull();
+  });
+
+  // Opening the live row keeps the reader on the same button.
+  it("keeps keyboard focus on the live row as it opens and closes", () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const first = tool({ callId: "call-a", id: "tool:run-a:call-a" });
+    const running = tool({
+      callId: "call-b",
+      completedAt: null,
+      id: "tool:run-a:call-b",
+      state: "running",
+    });
+    render(root, [{ ...run, status: "running" }, first, running]);
+    const live = container.querySelector<HTMLButtonElement>(".trace-live")!;
+    act(() => live.focus());
+    click(live);
+    expect(document.activeElement).toBe(live);
+    expect(live.getAttribute("aria-expanded")).toBe("true");
+    click(live);
+    expect(document.activeElement).toBe(live);
+    expect(live.classList.contains("trace-live")).toBe(true);
   });
 
   it("ends a turn that only answered at its answer", () => {
@@ -544,44 +719,36 @@ describe("a Computer use row", () => {
     ...mockComputerUseTurn({ agent: note.author, runId: "run-a", state }),
   ];
 
-  it("reads as one Slack row that opens into a timeline of steps", () => {
+  // Computer use steps are rows like any other: the stretch is one group that names the app and
+  // the Mac, and each step says where it happened.
+  it("reads as one Slack stretch that opens to its steps", () => {
     const container = mount(slack("settled"));
     expect(status(container).textContent).toBe("Worked for 1m 27s");
     click(status(container));
-    const heads = [...container.querySelectorAll(".turn__content > .trace-step")].map(
-      (row) => row.querySelector(".trace-step__head")?.textContent,
+    const group = container.querySelector<HTMLButtonElement>(".trace-group .trace-line__head");
+    expect(group?.textContent).toBe(
+      "Looked up tools 3 times and used Slack on Alex's MacBook Pro2 failed",
     );
-    expect(heads).toEqual([
-      'Listed apps on a Macfor "Computer use" and "Slack"· 1 failed',
-      "Used Slack10 steps on Alex's MacBook Pro· 1 failed",
-    ]);
     for (const reference of mockComputerUseToolRefs) {
       expect(container.innerHTML).not.toContain(reference);
     }
 
-    const row = button(container, "Used Slack");
-    click(row);
-    expect(row?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelector(".trace-step__place")?.textContent).toBe(
-      "on Alex's MacBook Pro",
-    );
-    const timeline = container.querySelector(".trace-step__lines--timeline");
-    expect(timeline?.children).toHaveLength(10);
+    click(group);
+    expect(group?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll(".trace-list .trace-line")).toHaveLength(13);
     const stop = button(container, "Stopped. Another window of this app came to the front.");
-    expect(stop?.querySelector("title")?.textContent).toBe("Stopped");
-    expect(stop?.querySelector(".trace-errors")).toBeNull();
-    // The row counts the error once; the step's own mark says which one it was.
+    expect(stop?.textContent).toContain("Slack on Alex's MacBook Pro");
+    expect(stop?.querySelector(".trace-line__failed")).toBeNull();
+    // A step that failed says so on its own row; the group counts it once.
     const broken = button(
       container,
       "Invalid Act arguments at $.actions[0]: must match exactly one allowed schema",
     );
-    expect(broken?.querySelector("title")?.textContent).toBe("Returned an error");
-    expect(broken?.querySelector(".trace-errors")).toBeNull();
-    expect(timeline?.querySelectorAll(".trace-errors")).toHaveLength(0);
+    expect(broken?.querySelector(".trace-line__failed")?.textContent).toBe("failed");
     expect(button(container, 'Clicked "Opensteer 2", then waited 2000 ms')).toBeDefined();
 
     click(stop);
-    const detail = stop?.closest(".trace-step")?.querySelector(".trace-step__body");
+    const detail = stop?.closest(".trace-line")?.querySelector(".trace-detail");
     const observation = button(detail as HTMLElement, "Output");
     const input = button(detail as HTMLElement, "Input");
     expect(observation?.getAttribute("aria-expanded")).toBe("false");
@@ -591,28 +758,21 @@ describe("a Computer use row", () => {
     expect(detail?.querySelector("pre")?.textContent).toMatch(
       /^Observation 612db06195afcd8b[\s\S]*Nothing was done\. Act on this fresh observation\.$/u,
     );
-    // A failure that never reached the app says why in prose, with nothing verbatim open.
+    // A failure that never reached the app says why in prose, as its row's label.
     click(broken);
-    const reason = broken?.querySelector(".trace-step__label");
-    expect(reason?.textContent).toBe(
+    expect(broken?.querySelector(".trace-line__label")?.textContent).toBe(
       "Invalid Act arguments at $.actions[0]: must match exactly one allowed schema",
     );
   });
 
-  it("updates the row's live step in place while it runs", () => {
+  it("updates the live row in place while it runs", () => {
     const container = mount(slack("running"));
-    expect(container.querySelector(".work__label")?.textContent).toBe(
-      "Clicking in Slack on Alex's MacBook Pro",
-    );
-    const head = button(container, "Using Slack");
-    expect(head?.querySelector(".trace-step__detail--live")?.textContent).toBe("Clicking in Slack");
-    click(head);
-    expect(container.querySelector(".trace-step__place")?.textContent).toBe(
-      "on Alex's MacBook Pro",
-    );
-    const steps = [
-      ...container.querySelectorAll(".trace-step__lines--timeline .trace-step__label"),
-    ];
+    expect(container.querySelector(".work__label")?.textContent).toMatch(/^Working for /u);
+    const live = container.querySelector<HTMLButtonElement>(".trace-live");
+    expect(live?.querySelector(".trace-line__label--live")?.textContent).toBe("Clicking in Slack");
+    expect(live?.querySelector(".trace-line__detail")?.textContent).toBe("on Alex's MacBook Pro");
+    click(live);
+    const steps = [...container.querySelectorAll(".trace-list .trace-line__label")];
     expect(steps.at(-1)?.textContent).toBe("Clicking in Slack");
     expect(steps.at(-2)?.textContent).toBe('Clicked "Opensteer", then waited 500 ms');
   });
@@ -620,10 +780,11 @@ describe("a Computer use row", () => {
   it("keeps installed-app output closed until asked for", () => {
     const container = mount(slack("settled"));
     click(status(container));
-    click(button(container, "Listed apps on a Mac"));
-    const [, , found] = container.querySelectorAll(".trace-step__lines .trace-step__head");
+    click(container.querySelector(".trace-group .trace-line__head"));
+    const [, , found] = container.querySelectorAll(".trace-list .trace-line__head");
+    expect(found?.textContent).toContain('Listed installed apps for "Slack"');
     click(found);
-    const detail = found?.closest(".trace-step")?.querySelector(".trace-step__body");
+    const detail = found?.closest(".trace-line")?.querySelector(".trace-detail");
     const output = button(detail as HTMLElement, "Output");
     expect(output?.getAttribute("aria-expanded")).toBe("false");
     expect(detail?.querySelector("pre")).toBeNull();
@@ -691,10 +852,10 @@ it("opens the exact phone from its conversation chip and keeps Stop and the step
   // The live trace starts open; its disclosure stays beside Stop on the phone.
   const steps = container.querySelector<HTMLButtonElement>("button.computer-now__where");
   expect(steps?.getAttribute("aria-expanded")).toBe("true");
-  expect(container.querySelector(".trace-step")).not.toBeNull();
+  expect(container.querySelector(".trace-live")).not.toBeNull();
   click(steps);
   expect(steps?.getAttribute("aria-expanded")).toBe("false");
-  expect(container.querySelector(".trace-step")).toBeNull();
+  expect(container.querySelector(".trace-live, .trace-line")).toBeNull();
   expect(container.querySelector(".surface-chip")).toBeNull();
   act(() =>
     root.render(
@@ -891,7 +1052,9 @@ describe("page rail", () => {
     const f = fixture();
     try {
       f.draw([{ ...run, status: "running" }, f.stop]);
-      const link = f.container.querySelector<HTMLAnchorElement>("a.trace-place")!;
+      // The stop is a row of the stretch under way, listed once the live row is opened.
+      click(f.container.querySelector(".trace-live"));
+      const link = f.container.querySelector<HTMLAnchorElement>("a.trace-line__head")!;
       expect(link.textContent).toContain("Recorded page");
       expect(link.textContent).toContain("recorded.example");
       for (const modifier of ["metaKey", "ctrlKey", "shiftKey"]) {
@@ -907,8 +1070,8 @@ describe("page rail", () => {
       click(link);
       expect(f.show).toHaveBeenCalledExactlyOnceWith({ kind: "tab", tabId: f.stop.tabId });
       f.draw([{ ...run, status: "running" }, f.stop], f.closed);
-      expect(f.container.querySelector("a.trace-place")).toBeNull();
-      expect(f.container.querySelector('.trace-place--ended[role="img"]')).not.toBeNull();
+      expect(f.container.querySelector("a.trace-line__head")).toBeNull();
+      expect(f.container.querySelector('.trace-line--ended [role="img"]')).not.toBeNull();
     } finally {
       f.client.dispose();
     }
@@ -942,7 +1105,8 @@ describe("page rail", () => {
         tabId: phoneTab.tabId,
       };
       f.draw([{ ...run, status: "running" }, app, phone], native, false, []);
-      const stops = f.container.querySelectorAll(".trace-place");
+      click(f.container.querySelector(".trace-live"));
+      const stops = f.container.querySelectorAll(".trace-list .trace-line");
       expect(stops).toHaveLength(2);
       expect(stops[0]!.textContent).toContain("Notes");
       expect(stops[1]!.textContent).toContain("Pixel 7");
@@ -954,20 +1118,24 @@ describe("page rail", () => {
       f.client.dispose();
     }
   });
-  it("lights only the latest stop while its turn is live, and folds historical stops", () => {
+  // In progress is said once, by the live row: no stop in the trace pulses.
+  it("marks no stop as live, and folds historical stops into their stretch", () => {
     const f = fixture();
     try {
       const newer = { ...f.stop, id: "newest" };
       f.draw([{ ...run, status: "running" }, f.stop, newer]);
-      const stops = f.container.querySelectorAll(".trace-place");
-      expect(stops).toHaveLength(2);
-      expect(stops[0]!.querySelector(".live-dot")).toBeNull();
-      expect(stops[1]!.querySelector(".live-dot")).not.toBeNull();
+      click(f.container.querySelector(".trace-live"));
+      expect(f.container.querySelectorAll(".trace-list .trace-line")).toHaveLength(2);
+      expect(f.container.querySelector(".live-dot")).toBeNull();
       f.draw([run, f.stop, newer]);
-      expect(f.container.querySelector(".trace-place")).toBeNull();
+      expect(f.container.querySelector(".trace-line")).toBeNull();
       click(status(f.container));
-      expect(f.container.querySelectorAll(".trace-place")).toHaveLength(2);
-      expect(f.container.querySelector(".trace-place .live-dot")).toBeNull();
+      // Settled, the stretch reads as one group that names the site, its tab's mark beside it.
+      const group = f.container.querySelector(".trace-group .trace-line__head");
+      expect(group?.textContent).toBe("Used recorded.example");
+      expect(group?.querySelectorAll(".trace-line__marks > *")).toHaveLength(1);
+      expect(f.container.querySelectorAll(".trace-list .trace-line")).toHaveLength(2);
+      expect(f.container.querySelector(".live-dot")).toBeNull();
     } finally {
       f.client.dispose();
     }
@@ -989,7 +1157,7 @@ describe("page rail", () => {
           note,
         ]);
         const outcome = f.container.querySelector(
-          status === "failed" ? ".run-failure" : ".run-note",
+          status === "failed" ? ".turn-notice--failed" : ".turn-notice",
         )!;
         expect(outcome).not.toBeNull();
         expect(outcome.nextElementSibling?.classList.contains("surface-chips")).toBe(true);
@@ -1191,7 +1359,7 @@ it("loads output only on expansion, retries a failure, and reuses it when reopen
     expect(read).not.toHaveBeenCalled();
     click(status(container));
     expect(read).not.toHaveBeenCalled();
-    await act(async () => click(container.querySelector(".trace-step__head")));
+    await act(async () => click(container.querySelector(".trace-line__head")));
     expect(read).toHaveBeenCalledTimes(1);
     const route = new URL(String(read.mock.calls[0]?.[0]));
     expect(JSON.parse(route.searchParams.get("input")!)).toMatchObject({
@@ -1201,8 +1369,8 @@ it("loads output only on expansion, retries a failure, and reuses it when reopen
     expect(container.textContent).toContain("Couldn't load this output.");
     await act(async () => click(button(container, "Try again")));
     expect(container.textContent).toContain("whole lazy output");
-    click(container.querySelector(".trace-step__head"));
-    await act(async () => click(container.querySelector(".trace-step__head")));
+    click(container.querySelector(".trace-line__head"));
+    await act(async () => click(container.querySelector(".trace-line__head")));
     expect(container.textContent).toContain("whole lazy output");
     expect(read).toHaveBeenCalledTimes(2);
   } finally {
@@ -1995,5 +2163,236 @@ describe("deferred turn work hydration", () => {
       retry!.click();
     });
     expect(loadDeferredWork).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the trace's live marks", () => {
+  // Only an agent at work shimmers: a turn waiting on the person, stopping, running on in the
+  // background or queued says so, still.
+  it("shimmers the status line only while the agent is at work", () => {
+    const container = mount([{ ...run, status: "running" }, tool()]);
+    const root = roots.at(-1)!;
+    const shimmers = () => container.querySelector(".work")?.classList.contains("work--live");
+    expect(shimmers()).toBe(true);
+    for (const phase of [
+      { ...run, status: "waiting" as const },
+      { ...run, status: "running" as const, stopping: true },
+      { ...run, status: "running" as const, background: true },
+      { ...run, status: "queued" as const },
+      run,
+    ]) {
+      render(root, [phase, tool()]);
+      expect(shimmers()).toBe(false);
+    }
+  });
+
+  // The hairline sets off what the status line opened; a line that opens nothing has none.
+  it("draws the hairline under the status line only while it is an open toggle", () => {
+    const words = mount([{ ...run, status: "running" }, note]);
+    expect(words.querySelector(".work__toggle")).toBeNull();
+    expect(words.querySelector(".work--open")).toBeNull();
+
+    const steps = mount([run, tool(), note]);
+    expect(steps.querySelector(".work--open")).toBeNull();
+    click(status(steps));
+    expect(steps.querySelector(".work--open")).not.toBeNull();
+    click(status(steps));
+    expect(steps.querySelector(".work--open")).toBeNull();
+  });
+
+  // A thought the Run left open when it ended is over: it reads as what it thought, never "Thinking".
+  it("reads a thought an interrupted Run left open as done", () => {
+    const container = mount([
+      { ...run, status: "interrupted" },
+      reasoning({ state: "streaming" }),
+      note,
+    ]);
+    click(status(container));
+    const row = button(container, "I am tracing the live rendering path.");
+    expect(row).toBeDefined();
+    expect(row?.querySelector(".trace-line__label--live")).toBeNull();
+    click(row);
+    expect(row?.querySelector(".trace-line__label")?.textContent).toBe("Thought");
+    expect(container.textContent).not.toContain("Thinking");
+  });
+});
+
+describe("Run details", () => {
+  function details(entries: TranscriptEntry[], live: boolean): void {
+    const anchor = document.createElement("div");
+    document.body.append(anchor);
+    const root = createRoot(anchor);
+    roots.push(root);
+    act(() =>
+      root.render(
+        <MemoryRouter>
+          <ConversationActivity
+            anchor={anchor}
+            entries={entries}
+            live={live}
+            onClose={() => undefined}
+            selection={{ kind: "latest" }}
+          />
+        </MemoryRouter>,
+      ),
+    );
+  }
+  const body = () => document.querySelector(".activity__body");
+
+  // Its steps leave the reply out, so while the reply is written they are not what the Run is
+  // doing: no thinking line after them, and no live row.
+  it("ends its steps with nothing live while the reply is being written", () => {
+    // With no step running, the live row says the agent is thinking, never a finished step.
+    details([{ ...run, status: "running" }, tool()], true);
+    expect(body()?.querySelector(".trace-live .trace-line__label--live")?.textContent).toBe(
+      "Thinking",
+    );
+    act(() => roots.pop()!.unmount());
+    document.body.replaceChildren();
+
+    const reply = { ...note, id: "reply", body: "Here is the answer", streaming: true };
+    details([{ ...run, status: "running" }, tool(), note, reply], true);
+    expect(body()?.textContent).toContain(note.body);
+    expect(body()?.textContent).not.toContain(reply.body);
+    expect(body()?.textContent).not.toContain("Thinking");
+    expect(body()?.querySelector(".trace-line__label--live")).toBeNull();
+  });
+
+  it("keeps a step open when it is drawn again", () => {
+    const step = tool();
+    const anchor = document.createElement("div");
+    document.body.append(anchor);
+    const root = createRoot(anchor);
+    roots.push(root);
+    const draw = (entries: TranscriptEntry[]) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <ConversationActivity
+              anchor={anchor}
+              entries={entries}
+              live={false}
+              onClose={() => undefined}
+              selection={{ kind: "latest" }}
+            />
+          </MemoryRouter>,
+        ),
+      );
+    draw([run, step, note]);
+    click(button(document.body, "Ran a command"));
+    expect(document.querySelector(".trace-code--command")).not.toBeNull();
+    // Gone from the list and back, as a step is when a long list scrolls it away and back.
+    draw([run, note]);
+    expect(document.querySelector(".trace-code--command")).toBeNull();
+    draw([run, step, note]);
+    expect(document.querySelector(".trace-code--command")?.textContent).toBe("pnpm test");
+  });
+});
+
+describe("a subagent's steps", () => {
+  function card(overrides: Partial<AgentCard> = {}): AgentCard {
+    return {
+      announcement: "",
+      children: [],
+      detail: [],
+      endedAt: null,
+      key: "node:child",
+      kind: "subagent",
+      lastKnown: false,
+      line: null,
+      modelLabel: null,
+      moving: true,
+      nodeId: "child",
+      noun: "Subagent",
+      opens: null,
+      origin: "subagent",
+      parentNodeId: null,
+      requestId: null,
+      startedAt: "2026-08-16T10:00:01.000Z",
+      stopSupported: false,
+      stopping: false,
+      task: null,
+      title: "Check the tool output",
+      tone: "working",
+      word: "Working",
+      workflow: null,
+      ...overrides,
+    };
+  }
+  const said = (body: string) => ({
+    createdAt: "2026-08-16T10:00:03.000Z",
+    id: `said-${body}`,
+    kind: "message" as const,
+    nodeId: "node-a",
+    text: body,
+  });
+  function steps(
+    entries: Parameters<typeof SubagentSteps>[0]["entries"],
+    active = true,
+  ): { container: HTMLElement; draw: (next: typeof entries) => void } {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const draw = (next: typeof entries) =>
+      act(() =>
+        root.render(
+          <MemoryRouter>
+            <SubagentSteps active={active} entries={next} live />
+          </MemoryRouter>,
+        ),
+      );
+    draw(entries);
+    return { container, draw };
+  }
+  const lastLine = (container: HTMLElement) =>
+    container.querySelector(".turn__content")?.lastElementChild ?? null;
+
+  // With no steps yet the pane's own progress line says what it is doing: the trace draws nothing.
+  it("draws nothing before its first step", () => {
+    expect(steps([]).container.childElementCount).toBe(0);
+  });
+
+  // A subagent at work whose trace ends in what it said is still at work: the tail says so.
+  it("ends a trace at work in its thinking line, whatever came last", () => {
+    const { container } = steps([tool(), said("Found the client.")]);
+    expect(lastLine(container)?.textContent).toBe("Thinking");
+    expect(lastLine(container)?.querySelector(".trace-line__label--live")).not.toBeNull();
+    expect(steps([tool(), said("Done.")], false).container.textContent).not.toContain("Thinking");
+  });
+
+  it("says it is waiting on the subagents it started when they are all that is at work", () => {
+    const { container } = steps([
+      tool(),
+      { kind: "agent", card: card() },
+      {
+        kind: "agent",
+        card: card({ endedAt: "2026-08-16T10:00:05.000Z", key: "node:done", tone: "finished" }),
+      },
+    ]);
+    expect(lastLine(container)?.textContent).toBe("Waiting on 1 subagent");
+  });
+
+  // Only the end of its trace can be the work under way: one live line, never two.
+  it("draws only its last stretch as live", () => {
+    const { container } = steps([
+      tool(),
+      tool(),
+      said("Now the client."),
+      tool({ completedAt: null, state: "running" }),
+    ]);
+    expect(container.querySelectorAll(".trace-line__label--live")).toHaveLength(1);
+    expect(container.querySelectorAll(".trace-live")).toHaveLength(1);
+    expect(button(container, "Ran 2 commands")).toBeDefined();
+  });
+
+  it("keeps a step open when it is drawn again", () => {
+    const step = tool();
+    const { container, draw } = steps([step], false);
+    click(button(container, "Ran a command"));
+    expect(container.querySelector(".trace-code--command")).not.toBeNull();
+    draw([]);
+    draw([step]);
+    expect(container.querySelector(".trace-code--command")?.textContent).toBe("pnpm test");
   });
 });

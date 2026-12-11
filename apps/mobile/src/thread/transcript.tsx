@@ -15,10 +15,10 @@ import { presentMessageDelivery } from "@opensteer/client/feedback";
 import { useClientConnectionName, useMainComputerAway } from "@opensteer/client/react";
 import {
   incomingMessageAction,
-  activityStepHead,
   conversationActivities,
   conversationTurn,
   formatClockTime,
+  formatDuration,
   hasRunOutcome,
   isRunEngineRetired,
   isRunTerminationUnproven,
@@ -30,40 +30,53 @@ import {
   incomingMessagePreview,
   messageAuthorName,
   messageFoldLines,
+  pluginReceiptOutcome,
+  thoughtTitle,
   turnFolds,
   turnOpen,
   turnState,
-  turnTraceItems,
+  turnTrace,
   turnWords,
   workRows,
   traceWindow,
   workSummary,
   type ActivityStepHead,
   type AnsweredQuestionEntry,
-  type ActivityTone,
   type AgentCard,
   type AgentGroup,
   type MessageDeliveryAction,
   type MessageEntry,
   type ReasoningEntry,
   type RunEntry,
+  type StretchRow,
   type SubagentDetailEntry,
   type ToolEntry,
   type ThreadActivityIndicator,
+  type TraceItem,
   type TranscriptGroup,
   type TranscriptVoice,
   type Turn,
   type TurnAgents,
   type TurnDeferredWork,
   type WorkEntry,
+  type WorkGroup,
   type WorkRow,
   type WorkSummary,
-  type WorkTraceGroup,
 } from "@opensteer/client/host";
 import { voiceCallSeed } from "@opensteer/core";
 import { replyParts, type ReplyPart } from "@opensteer/shared/markdown";
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AsleepActivityLine, asleepToolOf } from "./asleep-activity-line.js";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { AsleepActivityLine, asleepToolsOf } from "./asleep-activity-line.js";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { CodeLines, Markdown, PlainProse } from "../markdown/markdown.js";
@@ -73,17 +86,19 @@ import { useScreenAction } from "../ui/client-feedback.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { CopyMark } from "../ui/copy-mark.js";
 import { appear, bubblePop, bubbleRise, exit } from "../ui/motion.js";
-import { AppText, StatusDot, TypingDots, monoFontFamily } from "../ui/primitives.js";
+import { AppText, TypingDots } from "../ui/primitives.js";
+import { AgentGround } from "./agent-mark.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { MessageFold } from "./message-fold.js";
-import { activitySymbol } from "../ui/activity-symbol.js";
-import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { Shimmer } from "../ui/shimmer.js";
+import { Symbol } from "../ui/symbol.js";
 import {
   AgentGroupRow,
   AgentNews,
   AgentRow,
   AgentScopeProvider,
   AgentsLive,
+  useRemembered,
   WorkflowRow,
   type AgentScope,
 } from "./subagent-rows.js";
@@ -117,8 +132,8 @@ import {
   TracePlace,
   type SurfaceLook,
 } from "./surface-chips.js";
-import { failedInk, stepHitSlop, trace as traceStyle } from "./trace-styles.js";
-import { TraceTrail } from "./trace-trail.js";
+import { StepHead, TraceGlyph, TracePacked, TraceRow } from "./trace-row.js";
+import { trace, traceHitSlop } from "./trace-styles.js";
 import { WorkGroupRow } from "./work-group.js";
 import { BoundedScroll } from "../ui/edge-fade.js";
 
@@ -267,7 +282,7 @@ function TurnView(props: {
   )
     return <CompactionDivider run={turn.run} />;
   return (
-    <View style={styles.turn}>
+    <View style={styles.taskTurn}>
       {turn.run?.compaction ? <CompactionDivider run={turn.run} /> : null}
       {turn.run?.retry?.status === "retrying" ? <ProviderRetryNotice run={turn.run} /> : null}
       <TurnContent
@@ -296,6 +311,12 @@ function TurnView(props: {
   );
 }
 
+/**
+ * A turn's status line, the turn's one disclosure. While it plainly works it
+ * reads "Working for" the time since it began, ticking each second; other
+ * states and the settled line keep the model's words. On the reader's Mac the
+ * Computer use line, with its Stop, stands in its place and still opens the steps.
+ */
 function WorkStatus(props: {
   readonly summary: WorkSummary;
   readonly turn: Turn;
@@ -306,60 +327,90 @@ function WorkStatus(props: {
 }): ReactNode {
   const { summary, turn } = props;
   const line = useComputerLine(turn, props.live !== false);
-  const unsettled = summary.state !== "settled";
-  const live = props.live !== false && unsettled;
-  const label = summary.state === "live" && restarting(turn.run) ? restartingLabel : summary.label;
-  // On the reader's Mac the line says where the agent is, and still opens its steps.
+  const working = props.live !== false && summary.working === true;
+  const restart = summary.state === "live" && restarting(turn.run);
   const toggle =
     props.onToggle === undefined ? null : { onToggle: props.onToggle, open: props.open === true };
   if (line?.kind === "now")
     return <ComputerUseLine key={line.now.session.sessionId} now={line.now} toggle={toggle} />;
   if (line?.kind === "kept")
     return <KeptComputerStopLine key={line.stop.sessionId} stop={line.stop} toggle={toggle} />;
-  const content = (
-    <>
-      {unsettled ? (
-        <StatusDot live={live} tone={summary.state === "waiting" ? "amber" : "muted"} />
-      ) : null}
-      <AppText
-        {...(live ? { accessibilityLabel: `${label}, in progress` } : {})}
-        numberOfLines={1}
-        role="secondaryMedium"
-        style={[traceStyle.label, styles.headLabel]}
-        tone={unsettled ? "soft" : "muted"}
-      >
-        {label}
-      </AppText>
-      {props.onToggle === undefined ? null : (
-        <Symbol
-          name={props.open === true ? "chevron.down" : "chevron.right"}
-          size={11}
-          tint={color.muted}
-        />
-      )}
-    </>
+  const words = (
+    <StatusWords
+      label={restart ? restartingLabel : summary.label}
+      live={working}
+      // A clock that cannot tick says nothing true: out of the Host's reach the line is just "Working".
+      since={working && !restart ? summary.since : undefined}
+    />
   );
-  if (props.onToggle === undefined) {
+  if (toggle === null)
     return (
-      <View>
-        <View accessibilityLabel="Agent status" style={styles.head}>
-          {content}
-        </View>
+      <View accessibilityLabel="Agent status" style={[trace.row, styles.status]}>
+        {words}
       </View>
     );
-  }
   return (
     <Pressable
-      accessibilityHint={
-        props.open === true ? "Hides this reply's steps" : "Shows this reply's steps"
-      }
+      accessibilityHint={toggle.open ? "Hides this reply's steps" : "Shows this reply's steps"}
       accessibilityRole="button"
-      accessibilityState={{ expanded: props.open === true }}
-      onPress={props.onToggle}
-      style={({ pressed }) => [styles.head, styles.fold, pressed && styles.foldPressed]}
+      accessibilityState={{ expanded: toggle.open }}
+      hitSlop={toggle.open ? statusOpenSlop : traceHitSlop}
+      onPress={toggle.onToggle}
+      style={({ pressed }) => [
+        trace.row,
+        styles.status,
+        toggle.open && styles.statusOpen,
+        pressed && trace.pressed,
+      ]}
     >
-      {content}
+      {words}
+      <Symbol
+        name={toggle.open ? "chevron.down" : "chevron.right"}
+        size={11}
+        tint={color.mutedDim}
+      />
     </Pressable>
+  );
+}
+
+/** An open status line reaches up past itself, and down only to the rule under it. */
+const statusOpenSlop = { bottom: space[6], top: traceHitSlop.top } as const;
+
+/**
+ * The status line's words. Given `since`, they say how long the work has gone
+ * on, and only this line redraws as that ticks.
+ */
+function StatusWords(props: {
+  readonly label: string;
+  readonly live: boolean;
+  readonly since: string | undefined;
+}): ReactNode {
+  const { label, since } = props;
+  const ticking = props.live && since !== undefined;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  const start = since === undefined ? Number.NaN : Date.parse(since);
+  const elapsed = Math.max(0, now - start);
+  // The first second reads "0s", so the line holds its width as the clock starts.
+  const text = Number.isNaN(start)
+    ? label
+    : `${label} for ${elapsed < 1_000 ? "0s" : formatDuration(elapsed)}`;
+  return (
+    <Shimmer active={props.live}>
+      <AppText
+        {...(props.live ? { accessibilityLabel: `${text}, in progress` } : {})}
+        numberOfLines={1}
+        role="secondary"
+        style={[trace.label, trace.figures]}
+      >
+        {text}
+      </AppText>
+    </Shimmer>
   );
 }
 
@@ -793,7 +844,7 @@ function TurnRows(
     readonly focused: boolean;
   },
 ): ReactNode {
-  const { agents, agentScope, fold, turn } = props;
+  const { agents, agentScope, fold, highlightRequestId, onOpenStep, turn } = props;
   const scope = useContext(TaskScopeContext);
   const [showAll, setShowAll] = useState(false);
   const active = turnState(turn) !== "settled";
@@ -809,32 +860,29 @@ function TurnRows(
     !closed,
   );
   // Rebuilt whenever the turn changes, which a helper's progress does each
-  // second; a row standing on the same entries is handed back as the same
-  // object, so only what changed draws again.
-  const held = useRef<ReadonlyMap<string, WorkRow>>(new Map());
-  const rows = useMemo(() => {
-    const next = workRows(
-      closed
-        ? turnWords(turn).filter((entry) => entry.kind !== "node" || entry.nodeKind === "task")
-        : (props.entries ?? turn.work),
-    ).map((row) => {
-      const prior = held.current.get(row.key);
-      return prior !== undefined && sameWorkRow(prior, row) ? prior : row;
-    });
-    held.current = new Map(next.map((row) => [row.key, row]));
-    return next;
-  }, [closed, props.entries, turn]);
-  const trace = traceWindow(rows, { showAll: closed || showAll, keep: props.reveal ?? null });
-  const groupedItems = useMemo(
-    () =>
-      turnTraceItems(trace.rows, {
-        active,
-        folded: closed,
-        hasTurnStatus: summary !== null,
-      }),
-    [active, closed, summary, trace.rows],
+  // second; a row or group standing on the same entries is handed back as the
+  // same object, so only what changed draws again.
+  const held = useRef<HeldTrace>(emptyHeld);
+  const items = useMemo(() => {
+    const work = closed
+      ? turnWords(turn).filter((entry) => entry.kind !== "node" || entry.nodeKind === "task")
+      : (props.entries ?? turn.work);
+    const next = newHeld(active);
+    const rows = holdRows(held.current, workRows(work, { active }), next);
+    // The turn says what of its trace is live; folded, it is its last word alone.
+    const drawn = holdGroups(
+      held.current,
+      closed ? turnTrace(rows, null) : turnTrace(rows, turn),
+      next,
+    );
+    held.current = next;
+    return drawn;
+  }, [active, closed, props.entries, turn]);
+  const shown = useMemo(
+    () => traceWindow(items, { showAll: closed || showAll, keep: props.reveal ?? null }),
+    [closed, items, props.reveal, showAll],
   );
-  const drawnItems = useMemo(() => withAgentsInTrace(groupedItems, agents), [agents, groupedItems]);
+  const drawnItems = useMemo(() => withAgentsInTrace(shown.items, agents), [agents, shown.items]);
   const cards = useMemo(
     () =>
       agents?.rows.flatMap((row) =>
@@ -846,12 +894,25 @@ function TurnRows(
       ) ?? [],
     [agents],
   );
-  const latestPlaceId = active
-    ? (turn.work.findLast((entry) => entry.kind === "place")?.id ?? null)
-    : null;
+  const live = props.live;
+  const renderRow = useCallback(
+    (row: StretchRow) => (
+      <WorkRowView
+        active={active}
+        highlightRequestId={highlightRequestId}
+        live={live}
+        onOpenStep={onOpenStep}
+        row={row}
+      />
+    ),
+    [active, highlightRequestId, live, onOpenStep],
+  );
   const lastWord = active
     ? null
-    : trace.rows.findLast((row): row is WorkRow => row.kind === "note");
+    : shown.items.findLast(
+        (item): item is Extract<TraceItem, { kind: "row" }> =>
+          item.kind === "row" && item.row.kind === "note",
+      )?.row;
   // What the reply still opens trails its last word's actions, wherever the word is
   // drawn as a row of its own; otherwise it ends the turn.
   const surfacesInReply =
@@ -883,14 +944,14 @@ function TurnRows(
           </AppText>
         </Pressable>
       ) : null}
-      {trace.hidden > 0 ? (
+      {shown.hidden > 0 ? (
         <Pressable
           accessibilityRole="button"
           onPress={() => setShowAll(true)}
-          style={styles.earlierSteps}
+          style={styles.earlier}
         >
-          <AppText role="secondaryMedium" tone="muted">
-            Show {trace.hidden} earlier {trace.hidden === 1 ? "step" : "steps"}
+          <AppText role="secondary" style={trace.label}>
+            Show earlier work
           </AppText>
         </Pressable>
       ) : null}
@@ -898,55 +959,55 @@ function TurnRows(
           unanimated when a streamed message receives its durable id. */}
       <LayoutAnimationConfig skipEntering>
         {drawnItems.map((item) => {
-          if (item.kind === "agents" || item.kind === "workflow") {
-            if (agentScope === null) return null;
-            return item.kind === "agents" ? (
-              <AgentGroupRow group={item.group} key={item.key} />
-            ) : (
-              <WorkflowRow card={item.card} key={item.key} />
-            );
-          }
-          if (item.kind === "work-group") {
-            return (
-              <Animated.View entering={appear} exiting={exit} key={item.key}>
-                <WorkGroupRow
-                  group={item.group}
-                  latestPlaceId={latestPlaceId}
+          switch (item.kind) {
+            case "agents":
+              return agentScope === null ? null : (
+                <AgentGroupRow group={item.group} key={item.key} />
+              );
+            case "workflow":
+              return agentScope === null ? null : <WorkflowRow card={item.card} key={item.key} />;
+            case "group":
+              return (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  <WorkGroupRow
+                    group={item.group}
+                    live={props.live}
+                    renderRow={renderRow}
+                    reveal={props.reveal ?? null}
+                  />
+                </Animated.View>
+              );
+            case "thinking":
+              return (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  <ThinkingRow label={item.label} live={props.live} />
+                </Animated.View>
+              );
+            case "row": {
+              const { row } = item;
+              const content = (
+                <WorkRowView
+                  active={active}
+                  answer={row === lastWord}
+                  {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
+                  highlightRequestId={highlightRequestId}
                   live={props.live}
-                  reveal={props.reveal ?? null}
-                  renderRow={(inner) => (
-                    <WorkRowView
-                      active={active}
-                      highlightRequestId={props.highlightRequestId}
-                      latestPlaceId={latestPlaceId}
-                      onOpenStep={props.onOpenStep}
-                      row={inner}
-                    />
-                  )}
+                  onOpenStep={onOpenStep}
+                  row={row}
+                  key={item.key}
                 />
-              </Animated.View>
-            );
+              );
+              // A row and the group it settled from share the item's key and this
+              // wrapper, so a live stretch of one step settling into its row stays put.
+              return row.kind === "note" ? (
+                content
+              ) : (
+                <Animated.View entering={appear} exiting={exit} key={item.key}>
+                  {content}
+                </Animated.View>
+              );
+            }
           }
-          const { row } = item;
-          const content = (
-            <WorkRowView
-              active={active}
-              answer={row === lastWord}
-              {...(surfacesInReply && row === lastWord ? { surfaces: props.surfaces } : {})}
-              highlightRequestId={props.highlightRequestId}
-              latestPlaceId={latestPlaceId}
-              onOpenStep={props.onOpenStep}
-              row={row}
-              key={row.key}
-            />
-          );
-          return row.kind === "note" ? (
-            content
-          ) : (
-            <Animated.View entering={appear} exiting={exit} key={row.key}>
-              {content}
-            </Animated.View>
-          );
         })}
       </LayoutAnimationConfig>
       {surfacesInReply ? null : props.surfaces?.("pill")}
@@ -968,36 +1029,79 @@ function AgentRowsScope(props: {
   );
 }
 
+/**
+ * The rows and groups a trace drew last time, by key, to hand back unchanged,
+ * and whether that trace was live: a row reads its entry differently once its
+ * trace is not, so none is handed across that change.
+ */
+interface HeldTrace {
+  readonly active: boolean;
+  readonly groups: Map<string, WorkGroup>;
+  readonly rows: Map<string, WorkRow>;
+}
+
+const emptyHeld: HeldTrace = { active: true, groups: new Map(), rows: new Map() };
+
+function newHeld(active: boolean): HeldTrace {
+  return { active, groups: new Map(), rows: new Map() };
+}
+
+/** A row stands on one entry; while that entry is the same object, so is everything drawn from it. */
 function sameWorkRow(left: WorkRow, right: WorkRow): boolean {
-  if (left.kind === "steps" || right.kind === "steps")
-    return (
-      left.kind === "steps" &&
-      right.kind === "steps" &&
-      left.currentPlace === right.currentPlace &&
-      sameItems(left.entries, right.entries) &&
-      sameItems(left.places, right.places)
-    );
   return left.kind === right.kind && left.entry === right.entry;
 }
 
-function sameItems(left: readonly unknown[], right: readonly unknown[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
+function holdRows(prior: HeldTrace, rows: readonly WorkRow[], next: HeldTrace): WorkRow[] {
+  return rows.map((row) => {
+    const held = prior.active === next.active ? prior.rows.get(row.key) : undefined;
+    const kept = held !== undefined && sameWorkRow(held, row) ? held : row;
+    next.rows.set(kept.key, kept);
+    return kept;
+  });
 }
 
-type DrawnTraceItem =
-  | { readonly key: string; readonly kind: "row"; readonly row: WorkRow }
-  | { readonly group: WorkTraceGroup; readonly key: string; readonly kind: "work-group" }
-  | AgentTraceRow;
+/**
+ * A group is drawn from its rows and, while it is under way, what it is doing
+ * now, so one standing on the same rows and saying the same of itself is the
+ * same group. What it is doing can change with no row changing: once the
+ * subagents it waits on finish, "Waiting on 2 subagents" becomes "Thinking".
+ */
+function holdGroups(prior: HeldTrace, items: readonly TraceItem[], next: HeldTrace): TraceItem[] {
+  return items.map((item) => {
+    if (item.kind !== "group") return item;
+    const held = prior.groups.get(item.key);
+    const same =
+      held !== undefined &&
+      sameLive(held.live, item.group.live) &&
+      held.rows.length === item.group.rows.length &&
+      held.rows.every((row, index) => row === item.group.rows[index]);
+    const group = same ? held : item.group;
+    next.groups.set(item.key, group);
+    return same ? { ...item, group } : item;
+  });
+}
+
+/** Whether a group under way says the same of what it is doing now: its head, and its thought's line. */
+function sameLive(left: WorkGroup["live"], right: WorkGroup["live"]): boolean {
+  if (left === null || right === null) return left === right;
+  return (
+    left.thought === right.thought &&
+    left.head.label === right.head.label &&
+    left.head.detail === right.head.detail &&
+    left.head.detailKind === right.head.detailKind &&
+    left.head.icon === right.head.icon &&
+    left.head.tone === right.head.tone
+  );
+}
+
+type DrawnTraceItem = TraceItem | AgentTraceRow;
 
 /**
- * Places each run of helper cards at the spot its first visible card started,
- * preserving grouped work stretches alongside assistant notes.
+ * Places each run of helper cards at the spot its first visible card started;
+ * everything else in the trace stands as it is.
  */
 function withAgentsInTrace(
-  items: readonly (
-    | { readonly key: string; readonly kind: "row"; readonly row: WorkRow }
-    | { readonly group: WorkTraceGroup; readonly key: string; readonly kind: "work-group" }
-  )[],
+  items: readonly TraceItem[],
   agents: TurnAgents | null,
 ): readonly DrawnTraceItem[] {
   const homes = new Map<string, AgentTraceRow>();
@@ -1014,7 +1118,7 @@ function withAgentsInTrace(
   }
   const drawn = new Set<string>();
   return items.flatMap((item): DrawnTraceItem[] => {
-    if (item.kind === "work-group" || item.row.kind !== "subagent") return [item];
+    if (item.kind !== "row" || item.row.kind !== "subagent") return [item];
     const home = homes.get(`node:${item.row.entry.nodeId}`);
     if (home === undefined || drawn.has(home.key)) return [];
     drawn.add(home.key);
@@ -1071,9 +1175,35 @@ function HeldConversationAgents(props: {
 }
 
 /**
- * A subagent's own steps, drawn with the transcript's rows: what it said as
- * prose, what it thought, the tools it called (a run of them as one row, as
- * in a turn), and the subagents it started as their rows.
+ * Where an opened thought reads its whole text from: the conversation on
+ * screen, or, in a subagent's own steps, that subagent.
+ */
+interface ThoughtSource {
+  readonly client: HostClient | undefined;
+  readonly threadId: string | undefined;
+  readonly nodeId: string | undefined;
+  readonly generation: number | undefined;
+}
+
+const ThoughtSourceContext = createContext<ThoughtSource | null>(null);
+
+/** A subagent's own steps: what it wrote, a helper it started, or its trace between them. */
+type SubagentPart =
+  | TraceItem
+  | {
+      readonly entry: Extract<SubagentDetailEntry, { kind: "message" }>;
+      readonly key: string;
+      readonly kind: "message";
+    }
+  | { readonly card: AgentCard; readonly key: string; readonly kind: "agent" };
+
+/**
+ * A subagent's own steps, drawn as a turn's trace is: what it said as prose,
+ * the subagents it started as their cards, and between them its thoughts and
+ * tool calls as rows and groups, the stretch under way live while it works.
+ * Only its end can be under way: while it works, that is its live stretch, or
+ * the Thinking line, which says so when it waits on the subagents it started.
+ * With no steps yet it draws nothing; the screen's own line says what it is doing.
  */
 export function SubagentSteps(props: {
   readonly active: boolean;
@@ -1085,77 +1215,128 @@ export function SubagentSteps(props: {
   readonly entries: readonly SubagentDetailEntry[];
   readonly onOpenStep: (entryId: string) => void;
 }): ReactNode {
-  const rows = useMemo(() => {
-    const drawn: (
-      | { readonly kind: "entry"; readonly entry: Exclude<SubagentDetailEntry, ToolEntry> }
-      | { readonly kind: "work"; readonly row: WorkRow }
-    )[] = [];
-    let tools: ToolEntry[] = [];
-    const flush = () => {
-      for (const row of workRows(tools)) drawn.push({ kind: "work", row });
-      tools = [];
+  const { active, onOpenStep } = props;
+  const held = useRef<HeldTrace>(emptyHeld);
+  const parts = useMemo(() => {
+    const next = newHeld(active);
+    const drawn: SubagentPart[] = [];
+    if (props.entries.length === 0) {
+      held.current = next;
+      return drawn;
+    }
+    let work: (ReasoningEntry | ToolEntry)[] = [];
+    // The subagents it started that still run stand beside its trace, as cards.
+    const waitingOn = props.entries.filter(
+      (entry) => entry.kind === "agent" && entry.card.endedAt === null,
+    ).length;
+    // Only the trace's end can be under way; one that ends on what the
+    // subagent wrote or started ends on its Thinking line while it works.
+    const flush = (end: boolean) => {
+      const rows = holdRows(held.current, workRows(work, { active }), next);
+      drawn.push(
+        ...holdGroups(
+          held.current,
+          turnTrace(rows, null, { active: active && end, waitingOn: end ? waitingOn : 0 }),
+          next,
+        ),
+      );
+      work = [];
     };
     for (const entry of props.entries) {
-      if (entry.kind === "tool") tools.push(entry);
-      else {
-        flush();
-        drawn.push({ entry, kind: "entry" });
+      if (entry.kind === "reasoning" || entry.kind === "tool") {
+        work.push(entry);
+        continue;
       }
+      flush(false);
+      drawn.push(
+        entry.kind === "message"
+          ? { entry, key: `message:${entry.id}`, kind: "message" }
+          : { card: entry.card, key: `agent:${entry.card.key}`, kind: "agent" },
+      );
     }
-    flush();
+    flush(true);
+    held.current = next;
     return drawn;
-  }, [props.entries]);
+  }, [active, props.entries]);
+  const source = useMemo(
+    () => ({
+      client: props.agentScope.hostClient,
+      generation: props.generation,
+      nodeId: props.nodeId,
+      threadId: props.threadId,
+    }),
+    [props.agentScope.hostClient, props.generation, props.nodeId, props.threadId],
+  );
+  const live = props.live;
+  const renderRow = useCallback(
+    (row: StretchRow) => (
+      <WorkRowView
+        active={active}
+        highlightRequestId={null}
+        live={live}
+        onOpenStep={onOpenStep}
+        row={row}
+      />
+    ),
+    [active, live, onOpenStep],
+  );
   return (
-    <AgentRowsScope live={props.live} scope={props.agentScope}>
-      <LayoutAnimationConfig skipEntering>
-        {rows.map((item) => {
-          if (item.kind === "work")
-            return (
-              <Animated.View entering={appear} exiting={exit} key={item.row.key}>
-                <WorkRowView
-                  active={props.active}
-                  highlightRequestId={null}
-                  latestPlaceId={null}
-                  onOpenStep={props.onOpenStep}
-                  row={item.row}
-                />
-              </Animated.View>
-            );
-          const { entry } = item;
-          switch (entry.kind) {
-            case "message":
-              return (
-                <NodeMessage
-                  key={entry.id}
-                  entry={entry}
-                  client={props.agentScope.hostClient}
-                  threadId={props.threadId}
-                  nodeId={props.nodeId}
-                  generation={props.generation}
-                />
-              );
-            case "reasoning":
-              return (
-                <ReasoningRow
-                  active={false}
-                  key={entry.id}
-                  reasoning={entry}
-                  client={props.agentScope.hostClient}
-                  threadId={props.threadId}
-                  nodeId={props.nodeId}
-                  generation={props.generation}
-                />
-              );
-            case "agent":
-              return entry.card.workflow ? (
-                <WorkflowRow card={entry.card} key={entry.card.key} />
-              ) : (
-                <AgentRow card={entry.card} key={entry.card.key} noun />
-              );
-          }
-        })}
-      </LayoutAnimationConfig>
-    </AgentRowsScope>
+    <ThoughtSourceContext value={source}>
+      <AgentRowsScope live={props.live} scope={props.agentScope}>
+        <LayoutAnimationConfig skipEntering>
+          {parts.map((part) => {
+            switch (part.kind) {
+              case "message":
+                return (
+                  <NodeMessage
+                    key={part.key}
+                    entry={part.entry}
+                    client={props.agentScope.hostClient}
+                    threadId={props.threadId}
+                    nodeId={props.nodeId}
+                    generation={props.generation}
+                  />
+                );
+              case "agent":
+                return part.card.workflow ? (
+                  <WorkflowRow card={part.card} key={part.key} />
+                ) : (
+                  <AgentRow card={part.card} key={part.key} noun />
+                );
+              case "group":
+                return (
+                  <Animated.View entering={appear} exiting={exit} key={part.key}>
+                    <WorkGroupRow
+                      group={part.group}
+                      live={props.live}
+                      renderRow={renderRow}
+                      reveal={null}
+                    />
+                  </Animated.View>
+                );
+              case "thinking":
+                return (
+                  <Animated.View entering={appear} exiting={exit} key={part.key}>
+                    <ThinkingRow label={part.label} live={props.live} />
+                  </Animated.View>
+                );
+              case "row":
+                return (
+                  <Animated.View entering={appear} exiting={exit} key={part.key}>
+                    <WorkRowView
+                      active={active}
+                      highlightRequestId={null}
+                      live={props.live}
+                      onOpenStep={onOpenStep}
+                      row={part.row}
+                    />
+                  </Animated.View>
+                );
+            }
+          })}
+        </LayoutAnimationConfig>
+      </AgentRowsScope>
+    </ThoughtSourceContext>
   );
 }
 
@@ -1164,8 +1345,8 @@ const WorkRowView = memo(function WorkRowView(props: {
   readonly active: boolean;
   readonly answer?: boolean;
   readonly highlightRequestId: string | null;
-  /** The turn's newest stop in a tab, the only one its agent can be acting at now. */
-  readonly latestPlaceId: string | null;
+  /** Whether what is under way still moves: the Host is in reach. */
+  readonly live: boolean;
   readonly onOpenStep: (entryId: string) => void;
   readonly row: WorkRow;
   /** For the turn's last word: what the reply still opens, trailing its actions. */
@@ -1182,110 +1363,75 @@ const WorkRowView = memo(function WorkRowView(props: {
         />
       );
     case "reasoning":
-      return <ReasoningRow active={props.active} reasoning={row.entry} />;
-    // A subagent is drawn as its row, by the turn; a background task is one step.
+      return (
+        <ThoughtRow active={props.active} head={row.head} reasoning={row.entry} rowKey={row.key} />
+      );
+    // A subagent is drawn as its card, by the turn; a background task is one step.
     case "subagent":
       return null;
     case "task":
-      return <StepHead head={row.head} highlighted={false} />;
-    case "steps":
+      return <StepHead head={row.head} />;
+    case "step":
       return (
-        <StepsRow
-          latestPlaceId={props.latestPlaceId}
+        <StepRow
           highlightRequestId={props.highlightRequestId}
+          live={props.live}
           onOpenStep={props.onOpenStep}
           row={row}
         />
       );
     case "place":
-      return <TracePlace entry={row.entry} latest={row.entry.id === props.latestPlaceId} />;
+      return <TracePlace entry={row.entry} />;
   }
 });
 
-function StepsRow(props: {
-  readonly latestPlaceId: string | null;
+/**
+ * One tool call, or the receipt of a Request the agent made. A call opens its
+ * own screen; a receipt has nothing more to show and says all of itself here.
+ * A call still running beside the live row, as parallel calls in an opened
+ * group are, shimmers as that row does while the Host is in reach.
+ */
+function StepRow(props: {
   readonly highlightRequestId: string | null;
+  readonly live: boolean;
   readonly onOpenStep: (entryId: string) => void;
-  readonly row: Extract<WorkRow, { kind: "steps" }>;
+  readonly row: Extract<WorkRow, { kind: "step" }>;
 }): ReactNode {
-  const { row } = props;
-  const [only] = row.entries;
-  const single = row.entries.length === 1 ? only : undefined;
-  const highlighted = row.entries.some(
-    (entry) => entry.kind === "request" && entry.requestId === props.highlightRequestId,
-  );
-  const [open, setOpen] = useState(false);
-  const asleep = asleepToolOf(row.entries);
-
-  if (single !== undefined) {
+  const { entry, head } = props.row;
+  if (entry.kind === "request")
     return (
-      <View>
-        <StepHead
-          head={row.head}
-          highlighted={highlighted}
-          {...(single.kind === "request" ? {} : { onPress: () => props.onOpenStep(single.id) })}
-        />
-        {asleep === null ? null : <AsleepActivityLine tool={asleep} />}
-      </View>
+      <TraceRow
+        detail={pluginReceiptOutcome(entry)}
+        highlighted={entry.requestId === props.highlightRequestId}
+        label={head.label}
+        lines={2}
+        mark={<TraceGlyph icon={head.icon} />}
+      />
     );
-  }
+  const asleep = asleepToolsOf([entry]).length > 0;
   return (
     <View>
       <StepHead
-        expanded={open}
-        head={row.head}
-        places={
-          row.places.length > 0 ? (
-            <View style={{ flexDirection: "row" }}>
-              {row.places.slice(0, 3).map((entry) => {
-                const place =
-                  row.currentPlace && row.currentPlace.tabId === entry.tabId
-                    ? row.currentPlace
-                    : entry;
-                return (
-                  <TracePlace
-                    entry={place}
-                    latest={place.id === props.latestPlaceId}
-                    markOnly
-                    key={entry.id}
-                  />
-                );
-              })}
-            </View>
-          ) : null
-        }
-        highlighted={false}
-        onPress={() => setOpen(!open)}
+        head={head}
+        onPress={() => props.onOpenStep(entry.id)}
+        {...(head.tone === "running" ? { live: props.live } : {})}
       />
-      {open ? (
-        <Animated.View entering={appear} exiting={exit} style={traceStyle.lines}>
-          {row.entries.map((entry) =>
-            entry.kind === "place" ? (
-              <TracePlace entry={entry} latest={entry.id === props.latestPlaceId} key={entry.id} />
-            ) : (
-              <StepHead
-                compact
-                head={activityStepHead(entry)}
-                highlighted={
-                  entry.kind === "request" && entry.requestId === props.highlightRequestId
-                }
-                key={entry.id}
-                {...(entry.kind === "request" ? {} : { onPress: () => props.onOpenStep(entry.id) })}
-              />
-            ),
-          )}
-        </Animated.View>
-      ) : null}
-      {asleep === null ? null : <AsleepActivityLine tool={asleep} />}
+      {asleep ? <AsleepActivityLine tool={entry} /> : null}
     </View>
   );
 }
 
 /**
- * Reasoning is prose, so the live text belongs in the conversation rather
- * than in a sheet that would cover it. A thought first seen in an active turn stays
- * open when it completes; historical thoughts remain one-line disclosures.
+ * The line a live trace ends on while it does nothing it can show: thinking,
+ * or waiting on its subagents.
  */
+function ThinkingRow(props: { readonly label: string; readonly live: boolean }): ReactNode {
+  return (
+    <TraceRow lifted label={props.label} live={props.live} mark={<TraceGlyph icon="asterisk" />} />
+  );
+}
+
+/** What a subagent wrote, as prose, read whole from it when its preview was cut. */
 function NodeMessage(props: {
   entry: Extract<SubagentDetailEntry, { kind: "message" }>;
   client?: HostClient | undefined;
@@ -1311,198 +1457,70 @@ function NodeMessage(props: {
   );
 }
 
-function ReasoningRow(props: {
+/**
+ * A thought: its row says the thought, in one line. Opened, the row says
+ * "Thinking" or how long it thought, and the whole thought reads as Markdown
+ * under it, at the trace's size. Standing alone it reads in a bounded box that
+ * follows it while it arrives; inside an opened group it runs at its full
+ * length, since the group's list is the one that scrolls (a scroller inside a
+ * scroller cannot hand the drag on). Every thought starts closed, so a long
+ * chain of thought never floods the reading column, and the pane remembers
+ * one the reader opened, by its row's key.
+ */
+function ThoughtRow(props: {
   readonly active: boolean;
+  readonly head: ActivityStepHead;
   readonly reasoning: ReasoningEntry;
-  readonly client?: HostClient | undefined;
-  readonly threadId?: string | undefined;
-  readonly nodeId?: string | undefined;
-  readonly generation?: number | undefined;
+  readonly rowKey: string;
 }): ReactNode {
-  // Always start collapsed so long raw CoT (Claude, Pi, OpenCode, Antigravity)
-  // never floods mobile viewports; opening drops the 1-line preview in StepHead
-  // so the first sentence is never duplicated above the body.
-  const [open, setOpen] = useState(false);
+  const { reasoning } = props;
+  const [open, setOpen] = useRemembered(`thought:${props.rowKey}`, false);
+  const inGroup = useContext(TracePacked);
   const scope = useContext(TaskScopeContext);
-  const client = props.client ?? scope?.hostClient;
-  const threadId = props.threadId ?? scope?.threadId;
+  const source = useContext(ThoughtSourceContext);
   const text = useTranscriptText({
-    client,
-    threadId,
-    nodeId: props.nodeId,
-    generation: props.generation,
-    itemId: props.reasoning.itemId,
-    revision: props.reasoning.itemRevision,
-    expanded: open && props.reasoning.previewTruncated === true,
-    preview: props.reasoning.text,
+    client: source?.client ?? scope?.hostClient,
+    threadId: source?.threadId ?? scope?.threadId,
+    nodeId: source?.nodeId,
+    generation: source?.generation,
+    itemId: reasoning.itemId,
+    revision: reasoning.itemRevision,
+    expanded: open && reasoning.previewTruncated === true,
+    preview: reasoning.text,
   });
-  const streaming = props.active && props.reasoning.state === "streaming";
+  const streaming = props.active && reasoning.state === "streaming";
+  const ground = useContext(AgentGround);
   return (
     <View>
-      <StepHead
+      <TraceRow
+        accessibilityHint={open ? "Hides this thought" : "Shows this thought"}
+        chevron={open ? "down" : "right"}
+        duration={open ? null : props.head.duration}
         expanded={open}
-        head={activityStepHead(props.reasoning, { active: props.active })}
-        highlighted={false}
+        label={open ? thoughtTitle(reasoning, { active: props.active }) : props.head.label}
+        mark={<TraceGlyph icon="asterisk" />}
         onPress={() => setOpen(!open)}
       />
       {open ? (
-        <Animated.View entering={appear} exiting={exit} style={styles.thought}>
-          <BoundedScroll
-            contentContainerStyle={styles.thoughtScroll}
-            followLive={streaming}
-            maxHeight={260}
-          >
-            <AppText selectable role="secondary" tone="muted">
-              {text.text}
-            </AppText>
-          </BoundedScroll>
+        <Animated.View entering={appear} exiting={exit} style={trace.nested}>
+          {inGroup ? (
+            <View style={styles.thoughtScroll}>
+              <Markdown look="trace" streaming={streaming} text={text.text} />
+            </View>
+          ) : (
+            <BoundedScroll
+              contentContainerStyle={styles.thoughtScroll}
+              fadeTint={ground}
+              followLive={streaming}
+              maxHeight={260}
+            >
+              <Markdown look="trace" streaming={streaming} text={text.text} />
+            </BoundedScroll>
+          )}
         </Animated.View>
       ) : null}
     </View>
   );
-}
-
-/**
- * The one row shape a row and each step inside it share: what kind of step,
- * what happened, what it happened to. `expanded` marks a row that opens in
- * place; a row without it opens its step's sheet.
- */
-export function StepHead(props: {
-  readonly compact?: boolean;
-  readonly places?: ReactNode;
-  readonly expanded?: boolean;
-  readonly head: ActivityStepHead;
-  readonly highlighted: boolean;
-  readonly onPress?: () => void;
-  /** The mark's ink where the step's own tone doesn't say it, such as a step waiting on the reader. */
-  readonly tint?: string;
-}): ReactNode {
-  const { head } = props;
-  const showDetail = head.detail !== "" && props.expanded !== true;
-  const failed = head.errors > 0 && props.compact !== true;
-  const content = (
-    <>
-      {props.places ? (
-        props.places
-      ) : (
-        <View style={traceStyle.icon}>
-          <Symbol
-            name={props.compact === true ? toneSymbol(head) : activitySymbol[head.icon]}
-            size={props.compact === true ? 12 : 14}
-            tint={props.tint ?? (failed ? failedInk : toneColor(head.tone))}
-            weight="medium"
-          />
-        </View>
-      )}
-      <View style={traceStyle.stepText}>
-        {/* One quiet line per step in one ink, like a work log: the trace is
-            the work under the reply, not a second voice beside it. Its detail and its
-            time trail the label inside the line. A step with nothing to open — a
-            Request's receipt, or a computer-use headline that is the whole step — has
-            nowhere else to say all of itself, so it may take a second line. */}
-        <AppText
-          numberOfLines={props.onPress === undefined ? 2 : 1}
-          role="secondary"
-          style={traceStyle.label}
-          tone={head.tone === "running" ? "soft" : "muted"}
-        >
-          {head.label}
-          {showDetail ? (
-            <AppText
-              role="secondary"
-              style={[traceStyle.detail, head.detailKind === "code" ? styles.code : null]}
-              tone="muted"
-            >
-              {` ${head.detail}`}
-            </AppText>
-          ) : null}
-          {head.duration === null ? null : (
-            <AppText role="secondary" style={[traceStyle.detail, traceStyle.figures]} tone="muted">
-              {` · ${head.duration}`}
-            </AppText>
-          )}
-        </AppText>
-      </View>
-      <TraceTrail
-        chevron={props.onPress === undefined ? null : props.expanded === true ? "down" : "right"}
-      />
-    </>
-  );
-  const style = [traceStyle.step, props.highlighted && styles.highlighted];
-  // A failure is a tint, never a word in the line: the reply says how the work went,
-  // and a read-out names the count for whoever cannot see the tint.
-  const label = failed ? traceLabel(head) : undefined;
-  if (props.onPress === undefined)
-    return (
-      <View
-        {...(label === undefined ? {} : { accessibilityLabel: label, accessible: true })}
-        style={style}
-      >
-        {content}
-      </View>
-    );
-  return (
-    <Pressable
-      {...(label === undefined ? {} : { accessibilityLabel: label })}
-      accessibilityHint={
-        props.expanded === undefined
-          ? "Shows this step's detail"
-          : props.expanded
-            ? "Hides these steps"
-            : "Shows these steps"
-      }
-      accessibilityRole="button"
-      {...(props.expanded === undefined
-        ? {}
-        : { accessibilityState: { expanded: props.expanded } })}
-      hitSlop={stepHitSlop}
-      onPress={props.onPress}
-      style={({ pressed }) => [...style, pressed && traceStyle.pressed]}
-    >
-      {content}
-    </Pressable>
-  );
-}
-
-/** What a read-out says for a step whose tint carries a failure. */
-function traceLabel(head: ActivityStepHead): string {
-  return [
-    [head.label, head.detail].filter((part) => part !== "").join(" "),
-    head.duration,
-    `${head.errors} failed`,
-  ]
-    .filter((part): part is string => part !== null && part !== "")
-    .join(", ");
-}
-
-/** A step inside a row already sits under its kind's glyph; its own mark says how it went. */
-function toneSymbol(head: ActivityStepHead): SFSymbolName {
-  switch (head.tone) {
-    case "error":
-      return "exclamationmark.circle";
-    case "stopped":
-      return "stop.circle";
-    case "running":
-      return "circle.dotted";
-    case "decided":
-      return "checkmark.circle";
-    case "done":
-      return head.icon === "asterisk" ? "lightbulb" : "checkmark";
-  }
-}
-
-function toneColor(tone: ActivityTone): string {
-  switch (tone) {
-    case "running":
-      return color.ember;
-    case "error":
-      return failedInk;
-    case "decided":
-      return color.green;
-    case "done":
-    case "stopped":
-      return color.muted;
-  }
 }
 
 /* ---- Messages ---- */
@@ -1966,7 +1984,7 @@ function RecoveryNote(props: {
           <AppText role="caption" tone="muted">
             {said}
           </AppText>
-          <AppText role="caption" style={traceStyle.figures} tone="muted">
+          <AppText role="caption" style={trace.figures} tone="muted">
             {formatClockTime(message.createdAt)}
           </AppText>
           <Symbol name={open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
@@ -2075,10 +2093,11 @@ function RunOutcome(props: {
     const threadId = scope?.threadId ?? null;
     return (
       <>
-        <View accessibilityRole="alert" style={styles.failure}>
-          <AppText role="secondaryMedium" tone="danger">
-            {runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
-          </AppText>
+        <TurnNotice
+          role="alert"
+          title={runOutcomeTitle(run, { conversation: props.conversation === true, mobile: true })}
+          tone="danger"
+        >
           {message === null ? null : (
             <AppText role="secondary" selectable tone="soft">
               {message}
@@ -2123,7 +2142,7 @@ function RunOutcome(props: {
               This looks temporary. Sending again may work.
             </AppText>
           ) : null}
-        </View>
+        </TurnNotice>
         {footer}
       </>
     );
@@ -2134,17 +2153,18 @@ function RunOutcome(props: {
     if (retired && message !== null) {
       return (
         <>
-          <View accessibilityRole="summary" style={styles.failure}>
-            <AppText role="secondaryMedium" tone="soft">
-              {runInterruptedTitle(run, {
-                conversation: props.conversation === true,
-                mobile: true,
-              })}
-            </AppText>
+          <TurnNotice
+            role="summary"
+            title={runInterruptedTitle(run, {
+              conversation: props.conversation === true,
+              mobile: true,
+            })}
+            tone="quiet"
+          >
             <AppText role="secondary" selectable tone="soft">
               {message}
             </AppText>
-          </View>
+          </TurnNotice>
           {footer}
         </>
       );
@@ -2154,10 +2174,10 @@ function RunOutcome(props: {
       : "";
     return (
       <>
-        <AppText role="secondary" tone="muted">
-          {runInterruptedTitle(run, { conversation: props.conversation === true, mobile: true })}
-          {confirmedLabel}
-        </AppText>
+        <TurnNotice
+          title={`${runInterruptedTitle(run, { conversation: props.conversation === true, mobile: true })}${confirmedLabel}`}
+          tone="quiet"
+        />
         {footer}
       </>
     );
@@ -2177,6 +2197,35 @@ function RunOutcome(props: {
 }
 
 /**
+ * What a turn says under its work when the Run did not simply end: it failed,
+ * it stopped, it is retrying, it summarized the conversation. One shape for
+ * all of them; only a failed Run is red.
+ */
+function TurnNotice(props: {
+  readonly children?: ReactNode;
+  readonly role?: "alert" | "summary";
+  readonly title: ReactNode;
+  readonly tone: "danger" | "quiet";
+}): ReactNode {
+  const danger = props.tone === "danger";
+  return (
+    <View
+      {...(props.role === undefined ? {} : { accessibilityRole: props.role })}
+      style={[styles.notice, danger && styles.noticeDanger]}
+    >
+      {typeof props.title === "string" ? (
+        <AppText role="secondaryMedium" tone={danger ? "danger" : "soft"}>
+          {props.title}
+        </AppText>
+      ) : (
+        props.title
+      )}
+      {props.children}
+    </View>
+  );
+}
+
+/**
  * A Thread at work before its Run has said anything: the message was taken,
  * and the Run that answers it has not reported in yet.
  */
@@ -2190,21 +2239,21 @@ export function WorkingIndicator({
   // Through an outage the words stay and only the motion stops: it is no longer seen happening.
   // No turn has begun, so there is no Activity to open yet.
   if (indicator.kind === "typing") return <Typing still={!live} />;
+  // Its words alone say it, shimmering as the status line's do; no dot beside them.
   return (
     <Animated.View accessibilityLiveRegion="polite" entering={appear} style={styles.working}>
-      <StatusDot live={live} tone="muted" />
-      <AppText role="secondaryMedium" tone="soft">
-        {indicator.label}
-      </AppText>
+      <StatusWords label={indicator.label} live={live} since={undefined} />
     </Animated.View>
   );
 }
+
+/** A notice's own controls reach a full touch target past their words. */
+const noticeSlop = { bottom: space[12], top: space[12] } as const;
 
 /** How far a reply mark's 16-point glyph sits inside its touch target. */
 const markEdge = (touchTarget - 16) / 2;
 
 const styles = StyleSheet.create({
-  earlierSteps: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
   call: {
     alignItems: "center",
     flexDirection: "row",
@@ -2248,7 +2297,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
     width: 22,
   },
-  steps: { gap: 1 },
+  /** Between the trace's items, which a note, a card or a stretch's edge always parts. */
+  steps: { gap: space[6] },
   chatAgents: { alignSelf: "stretch" },
   /** A turn's outcome and the way to its Activity, on one line. */
   outcomeRow: {
@@ -2296,14 +2346,6 @@ const styles = StyleSheet.create({
   bubbleQueuedOther: { borderColor: color.lineStrong },
   steerMarker: { flexDirection: "row", alignItems: "center", gap: space[4] },
   bubbleInput: { ...material.plate },
-  /** Another Thread's result is the one framed thing among the agent's rows: it came from elsewhere. */
-  card: {
-    ...material.plate,
-    borderRadius: radius.md,
-    paddingHorizontal: space[8] - 1,
-  },
-  cardBody: { gap: space[4], paddingBottom: space[4], paddingLeft: space[32] },
-  code: { fontFamily: monoFontFamily, fontSize: 12 },
   failure: {
     backgroundColor: color.redWash,
     borderColor: color.redLine,
@@ -2312,39 +2354,6 @@ const styles = StyleSheet.create({
     gap: space[4],
     padding: space[12],
   },
-  // `scroll`, not `hidden`: layout leaves a scrolling box's words their whole
-  // height, so they measure all they hold, and the box still clips them.
-  /** The work's one line: no ground of its own, so the reply below stays the loudest thing in the turn. */
-  head: {
-    alignItems: "center",
-    alignSelf: "flex-start",
-    borderRadius: radius.sm,
-    flexDirection: "row",
-    gap: space[6],
-    marginHorizontal: -space[6],
-    maxWidth: "100%",
-    minHeight: 30,
-    paddingHorizontal: space[6],
-    paddingVertical: 2,
-  },
-  headLabel: { flexShrink: 1 },
-  /**
-   * A turn's fold: the full column's width and a touch target tall,
-   * ruled off from what it folds by a hairline, so the work and the reply read as two
-   * blocks rather than one run of mixed lines.
-   */
-  fold: {
-    alignSelf: "stretch",
-    borderBottomColor: color.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderRadius: 0,
-    marginBottom: space[6],
-    marginHorizontal: 0,
-    minHeight: 40,
-    paddingHorizontal: 0,
-  },
-  foldPressed: { opacity: 0.6 },
-  highlighted: { backgroundColor: color.emberWash },
   inputColumn: { alignItems: "flex-end", alignSelf: "flex-end", gap: space[4], maxWidth: "82%" },
   mineColumn: {
     alignItems: "flex-end",
@@ -2380,19 +2389,31 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
   },
   inputFrom: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
-  openThread: { justifyContent: "center", minHeight: touchTarget, paddingLeft: space[28] },
-  pressed: { ...material.quiet },
-  thought: {
-    borderLeftColor: color.lineStrong,
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    marginBottom: space[6],
-    marginLeft: 9,
-    paddingLeft: space[12],
-    paddingRight: space[4],
-  },
   thoughtScroll: { paddingBottom: space[4], paddingTop: 2 },
+  /** A task's turn: the air between a stretch of work and the prose around it. */
+  taskTurn: { gap: space[6] },
+  /** A conversation's turn: its reply and what stands with it, close as one message. */
   turn: { gap: space[2] },
   working: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
+  /** The "Show earlier work" control: a row's words, a full touch target tall. */
+  earlier: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
+  /**
+   * The status line: the full column's width, words then a small chevron. Open,
+   * a hairline rules it off from the trace it opened.
+   */
+  status: { alignSelf: "stretch", gap: space[4] },
+  statusOpen: { borderBottomColor: color.line, borderBottomWidth: StyleSheet.hairlineWidth },
+  /** A thought's own words, in the trace's quieter ink: the work, not the reply. */
+  notice: {
+    borderColor: color.line,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: space[4],
+    paddingHorizontal: space[12],
+    paddingVertical: space[10],
+  },
+  noticeDanger: { backgroundColor: color.redWash, borderColor: color.redLine },
+  noticeAction: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
 });
 
 function CompactionDivider({ run }: { readonly run: RunEntry }): ReactNode {
@@ -2406,24 +2427,22 @@ function CompactionDivider({ run }: { readonly run: RunEntry }): ReactNode {
   });
   if (!run.compaction) return null;
   return (
-    <View
-      style={{
-        paddingVertical: space[10],
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderColor: color.lineStrong,
-      }}
+    <TurnNotice
+      title={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityHint={compactionDisclosure}
+          hitSlop={noticeSlop}
+          onPress={() => setOpen(!open)}
+        >
+          <AppText role="secondaryMedium" tone="soft">
+            {compactionLabel(run.compaction)}
+          </AppText>
+        </Pressable>
+      }
+      tone="quiet"
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityHint={compactionDisclosure}
-        onPress={() => setOpen(!open)}
-        style={{ minHeight: touchTarget, justifyContent: "center" }}
-      >
-        <AppText role="caption" tone="muted">
-          {compactionLabel(run.compaction)}
-        </AppText>
-      </Pressable>
       {open ? (
         <AppText role="caption" tone="muted">
           {compactionDisclosure}
@@ -2435,15 +2454,15 @@ function CompactionDivider({ run }: { readonly run: RunEntry }): ReactNode {
           accessibilityLabel="Stop summarizing conversation"
           disabled={stop.running}
           onPress={() => void stop.run(undefined)}
-          style={{ minHeight: touchTarget, justifyContent: "center" }}
+          style={styles.noticeAction}
         >
-          <AppText role="caption">Stop</AppText>
+          <AppText role="secondaryMedium">Stop</AppText>
         </Pressable>
       ) : null}
       {stop.line === null || run.compaction.status !== "running" ? null : (
         <ActionLine line={stop.line} onDismiss={stop.dismiss} />
       )}
-    </View>
+    </TurnNotice>
   );
 }
 
@@ -2460,32 +2479,30 @@ function ProviderRetryNotice({ run }: { readonly run: RunEntry }): ReactNode {
   if (!retry || retry.status !== "retrying") return null;
   const active = !isTerminalRunEntryStatus(run.status);
   return (
-    <View
-      accessibilityLiveRegion="polite"
-      style={{
-        paddingVertical: space[10],
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderColor: color.lineStrong,
-        gap: space[4],
-      }}
+    <TurnNotice
+      title={
+        <View accessibilityLiveRegion="polite">
+          <AppText role="secondaryMedium" tone="soft">
+            {providerRetryLabel(retry)} — {providerRetryDetail(retry)}
+          </AppText>
+        </View>
+      }
+      tone="quiet"
     >
-      <AppText role="caption" tone="muted">
-        {providerRetryLabel(retry)} — {providerRetryDetail(retry)}
-      </AppText>
       {active && scope ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Stop retrying run"
           disabled={stop.running}
           onPress={() => void stop.run(undefined)}
-          style={{ minHeight: touchTarget, justifyContent: "center" }}
+          style={styles.noticeAction}
         >
-          <AppText role="caption">Stop</AppText>
+          <AppText role="secondaryMedium">Stop</AppText>
         </Pressable>
       ) : null}
       {stop.line === null || !active ? null : (
         <ActionLine line={stop.line} onDismiss={stop.dismiss} />
       )}
-    </View>
+    </TurnNotice>
   );
 }

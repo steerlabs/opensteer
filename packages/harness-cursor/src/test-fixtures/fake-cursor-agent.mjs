@@ -285,6 +285,14 @@ async function main() {
     return;
   }
 
+  // A thought Cursor opens and closes without a word.
+  if (scenario === "empty-thought")
+    emit({ timestamp_ms: Date.now(), type: "thinking", subtype: "completed" });
+  // A thought of only whitespace.
+  if (scenario === "blank-thought") {
+    emit({ text: "\n ", timestamp_ms: Date.now(), type: "thinking", subtype: "delta" });
+    emit({ timestamp_ms: Date.now(), type: "thinking", subtype: "completed" });
+  }
   emit({ text: "Thinking ", timestamp_ms: Date.now(), type: "thinking", subtype: "delta" });
   emit({ text: "about it.", timestamp_ms: Date.now(), type: "thinking", subtype: "delta" });
   emit({ timestamp_ms: Date.now(), type: "thinking", subtype: "completed" });

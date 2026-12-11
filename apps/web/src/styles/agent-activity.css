@@ -871,731 +871,17 @@ a.input-card__sender:focus-visible {
   animation: breathe 1s ease-in-out infinite;
 }
 
-/* ---- Work ---- */
-
-.work {
-  display: flex;
-  flex-direction: column;
-}
-
-/* Status accompanies the transcript without owning its contents. */
-.work__head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-6);
-  align-self: flex-start;
-  max-width: 100%;
-  min-height: 28px;
-  padding: var(--space-4) var(--space-6) var(--space-4) 0;
-  color: var(--muted-dim);
-  font-size: var(--text-md);
-  text-align: left;
-}
-
-.work__label {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-weight: var(--weight-strong);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-/* While the agent works, its current step reads as live: a slow light passes
-   across the words. */
-.work--live .work__label {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
-    100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: work-shimmer 2.4s linear infinite;
-}
-
-@keyframes work-shimmer {
-  from {
-    background-position: 120% 0;
-  }
-
-  to {
-    background-position: -100% 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .work--live .work__label {
-    background: none;
-    color: var(--text-soft);
-    animation: none;
-  }
-}
-
-.trace-errors {
-  flex: none;
-  color: var(--amber-text);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-/* Prose and compact tool groups stay in arrival order as peers. */
-.turn__content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-/* ---- Collapsible multi-step work group ---- */
-
-.work-group {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  animation: trace-step-in var(--duration-med) var(--ease-out) backwards;
-}
-
-.work-group__thought-preview {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  min-height: 22px;
-  padding: 1px var(--space-6) 1px 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: none;
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-  text-align: left;
-  cursor: pointer;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.work-group__thought-preview:hover,
-.work-group__thought-preview:focus-visible {
-  color: var(--muted);
-}
-
-.work-group__thought-text {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.work-group__head .site-mark {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-}
-
-.work-group__head .site-mark svg {
-  width: 9px;
-  height: 9px;
-}
-
-.work-group__label {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.work-group__label--live {
-  background: linear-gradient(90deg, var(--muted) 0%, var(--text) 45%, var(--muted) 90%) 0 0 / 220%
-    100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: work-shimmer 2.4s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .work-group__label--live {
-    background: none;
-    color: var(--text-soft);
-    animation: none;
-  }
-}
-
-.work-group__head:hover .work-group__label:not(.work-group__label--live) {
-  color: var(--text);
-}
-
-.work-group__head .trace-step__chevron {
-  opacity: 0.55;
-}
-
-.work-group--open > .trace-step__row .trace-step__chevron {
-  opacity: 1;
-  transform: rotate(90deg);
-}
-
-.work-group__list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  max-height: 256px;
-  margin: var(--space-2) 0 var(--space-6) 7px;
-  padding: 2px 0 2px var(--space-12);
-  border-left: 1px solid var(--line-strong);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
-.work-group__list[data-fade-top],
-.trace-step__thought[data-fade-top] {
-  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
-  mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
-}
-
-.work-group__list[data-fade-bottom],
-.trace-step__thought[data-fade-bottom] {
-  -webkit-mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
-  mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
-}
-
-.work-group__list[data-fade-top][data-fade-bottom],
-.trace-step__thought[data-fade-top][data-fade-bottom] {
-  -webkit-mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    var(--mask-ink) 18px,
-    var(--mask-ink) calc(100% - 22px),
-    transparent
-  );
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    var(--mask-ink) 18px,
-    var(--mask-ink) calc(100% - 22px),
-    transparent
-  );
-}
-
-.trace-step {
-  position: relative;
-  min-width: 0;
-  animation: trace-step-in var(--duration-med) var(--ease-out) backwards;
-}
-
-/* The row is the head plus, for a step that opened a surface, the way there.
-   The link lives outside the head so the head stays one button. */
-.trace-step__row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-}
-
-.trace-step__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  flex: 1;
-  min-width: 0;
-  min-height: 24px;
-  padding: 2px var(--space-6) 2px 0;
-  border-radius: var(--radius-xs);
-  color: var(--muted);
-  font-size: var(--text-md);
-  text-align: left;
-  transition: background-color var(--duration-fast) var(--ease-out);
-}
-
-button.trace-step__head:hover {
-  background-color: var(--fill-quiet);
-}
-
-.trace-step__surface {
-  flex: none;
-  padding: var(--space-2) var(--space-8);
-  border-radius: var(--radius-full);
-  color: var(--muted);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__surface:hover {
-  color: var(--text);
-  text-decoration: none;
-  background-color: var(--fill-quiet);
-}
-
-.trace-step__icon {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  flex: none;
-  color: var(--muted-dim);
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__icon svg {
-  width: 13.5px;
-  height: 13.5px;
-}
-
-.trace-step__icon--running {
-  color: var(--ember);
-  animation: breathe 1.6s ease-in-out infinite;
-}
-
-.trace-step__icon--decided {
-  color: var(--green);
-}
-
-.trace-step__icon--error {
-  color: var(--amber);
-}
-
-.trace-step__label {
-  flex: 0 1 auto;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-weight: var(--weight-strong);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-/* The target of the step. Plain text — its own typeface is the only thing
-   that sets it apart from the verb. */
-.trace-step__detail {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  color: var(--muted-dim);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__detail--code {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-
-.trace-step__detail--prose {
-  font-family: var(--font-sans);
-  font-size: var(--text-sm);
-  font-style: normal;
-}
-
-.trace-step__spacer {
-  flex: 1;
-}
-
-.trace-step__place {
-  margin: 0 0 var(--space-2);
-  padding-left: var(--space-24);
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-}
-
-/* Where the Run began acting in a browser tab: a stop on the trace's line. The
-   hairline through its mark fades both ways because the trace knows where the
-   Run arrived, not how long it stayed. */
-.trace-place {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  width: fit-content;
-  max-width: 100%;
-  min-height: 24px;
-  padding: 2px var(--space-8) 2px 0;
-  border-radius: var(--radius-xs);
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-  text-decoration: none;
-  animation: trace-step-in var(--duration-med) var(--ease-out) backwards;
-}
-
-a.trace-place:hover {
-  text-decoration: none;
-}
-
-a.trace-place:hover .trace-place__title {
-  color: var(--text);
-}
-
-.trace-place__stop {
-  position: relative;
-  display: grid;
-  place-items: center;
-  align-self: stretch;
-  width: 16px;
-  flex: none;
-}
-
-.trace-place__stop::before,
-.trace-place__stop::after {
-  position: absolute;
-  left: 50%;
-  width: 1px;
-  height: calc(50% - 7px);
-  translate: -50% 0;
-  content: "";
-}
-
-.trace-place__stop::before {
-  top: calc(var(--space-2) * -1);
-  background: linear-gradient(to bottom, transparent, var(--line-strong));
-}
-
-.trace-place__stop::after {
-  bottom: calc(var(--space-2) * -1);
-  background: linear-gradient(to top, transparent, var(--line-strong));
-}
-
-.trace-place__stop .site-mark {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-}
-
-.trace-place__stop .site-mark svg {
-  width: 9px;
-  height: 9px;
-}
-
-.trace-place__title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.trace-place__site {
-  flex: none;
-  white-space: nowrap;
-}
-
-.trace-place__site::before {
-  margin-right: var(--space-6);
-  content: "·";
-}
-
-.trace-place > .live-dot {
-  flex: none;
-}
-
-.trace-place--ended {
-  opacity: 0.6;
-}
-
-.trace-place--ended .site-mark {
-  filter: grayscale(1);
-}
-
-.trace-step__duration {
-  flex: none;
-  color: var(--muted-dim);
-  font-family: var(--font-mono);
-  font-size: var(--text-3xs);
-  font-variant-numeric: tabular-nums;
-  opacity: 0.7;
-}
-
-.trace-step__chevron {
-  display: grid;
-  place-items: center;
-  width: 12px;
-  flex: none;
-  color: var(--muted-dim);
-  opacity: 0;
-  transition:
-    opacity var(--duration-fast) var(--ease-out),
-    transform var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__chevron svg {
-  width: 11px;
-  height: 11px;
-}
-
-button.trace-step__head:hover .trace-step__label {
-  color: var(--text);
-}
-
-button.trace-step__head:hover .trace-step__detail {
-  color: var(--muted);
-}
-
-button.trace-step__head:hover .trace-step__icon {
-  color: var(--muted);
-}
-
-button.trace-step__head:hover .trace-step__chevron,
-button.trace-step__head:focus-visible .trace-step__chevron {
-  opacity: 1;
-}
-
-/* Only the step that is open turns its chevron; the steps listed under it keep theirs. */
-.trace-step--open > .trace-step__row .trace-step__chevron,
-.trace-thought--open > .trace-step__row .trace-step__chevron {
-  opacity: 1;
-  transform: rotate(90deg);
-}
-
-/* A label shares the row with its detail only up to a share of it; a label
-   with no detail beside it has the row to itself. */
-.trace-step__label--beside {
-  max-width: 44%;
-  flex: none;
-}
-
-/* An open step drops its detail, so its label can say all of itself. */
-.trace-step--open > .trace-step__row .trace-step__label,
-.trace-thought--open > .trace-step__row .trace-step__label {
-  white-space: normal;
-}
-
-/* A step with nothing to open, such as a Request's receipt, has nowhere else
-   to say all of itself, so it wraps rather than cutting off. */
-div.trace-step__head .trace-step__label,
-div.trace-step__head .trace-step__detail {
-  white-space: normal;
-}
-
-/* Expanded detail hangs off the same guide the row sits on. */
-.trace-step__body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  margin: 1px 0 var(--space-10);
-  padding-left: var(--space-24);
-  animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__thought {
-  max-height: 320px;
-  margin: var(--space-2) 0 var(--space-8) 7px;
-  padding: 2px 0 4px var(--space-14);
-  border-left: 1px solid var(--line-strong);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  color: var(--muted);
-  font-size: var(--text-md);
-  animation: fade-in var(--duration-fast) var(--ease-out);
-}
-
-.trace-step__thought .md-prose {
-  color: inherit;
-  font-size: inherit;
-}
-
-.trace-code {
-  max-height: 300px;
-  margin: 0;
-  padding: var(--space-8) var(--space-12);
-  overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text-soft);
-  font-size: var(--text-xs);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.trace-code--command {
-  color: var(--text);
-}
-
-.trace-code--command::before {
-  content: "$ ";
-  color: var(--ember);
-  user-select: none;
-}
-
-/* A row's own steps hang one step in, under the row's glyph. */
-.trace-step__lines {
-  display: flex;
-  flex-direction: column;
-  margin: 0 0 var(--space-6) var(--space-24);
-}
-
-.trace-step__lines--virtual {
-  max-height: 420px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.trace-step__spacer {
-  flex-shrink: 0;
-  pointer-events: none;
-  contain: strict;
-}
-
-.trace-step--compact .trace-step__head {
-  min-height: 25px;
-}
-
-.trace-step--compact .trace-step__label {
-  font-weight: var(--weight-medium);
-}
-
-/* One app's steps in order: each mark sits on a guide that runs down to the
-   next, and through a step's detail when it is open. */
-.trace-step__lines--timeline > .trace-step:not(:last-child)::before {
-  position: absolute;
-  top: 19px;
-  bottom: -6px;
-  left: 7.5px;
-  width: 1px;
-  background: var(--line-strong);
-  content: "";
-}
-
-.trace-step__icon--mark svg {
-  width: 11px;
-  height: 11px;
-}
-
-.trace-step__icon--mark.trace-step__icon--running {
-  animation: none;
-}
-
-.trace-step__icon--mark.trace-step__icon--running svg {
-  width: 9px;
-  height: 9px;
-  animation: breathe 1.6s ease-in-out infinite;
-}
-
-/* A running step's detail is the work in progress; each new value fades in. */
-.trace-step__detail--live {
-  animation: fade-in var(--duration-med) var(--ease-out);
-}
-
-/* What the step did, before anything verbatim. */
-.trace-step__summary {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: var(--text-md);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.trace-disclosure {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-}
-
-.trace-disclosure__toggle {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: var(--space-4);
-  min-height: 22px;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-/* Closed, a toggle keeps the eyebrow's ink; asked for or open, it lifts. */
-.trace-disclosure__toggle:hover,
-.trace-disclosure__toggle:focus-visible,
-.trace-disclosure--open .trace-disclosure__toggle {
-  color: var(--text-soft);
-}
-
-.trace-disclosure__chevron {
-  display: grid;
-  place-items: center;
-  width: 10px;
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.trace-disclosure__chevron svg {
-  width: 10px;
-  height: 10px;
-}
-
-.trace-disclosure--open .trace-disclosure__chevron {
-  transform: rotate(90deg);
-}
-
-.trace-step__empty {
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-}
-
-.trace-step__task {
-  margin: 0;
-  color: var(--text-soft);
-  white-space: pre-wrap;
-}
-
-.trace__earlier {
-  align-self: flex-start;
-  color: var(--muted);
-  font-size: var(--text-xs);
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.trace__earlier:hover,
-.trace__earlier:focus-visible {
-  color: var(--text-soft);
-}
-
-/* ---- Home's folded trace ---- */
-
-/* The status line is the disclosure; it keeps the plain line's measure and
-   only gains a chevron, so a folded reply reads exactly like a settled one. */
-.work__toggle {
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.work__toggle:hover .work__label,
-.work__toggle:focus-visible .work__label {
-  color: var(--text-soft);
-}
-
-.work__chevron {
-  display: grid;
-  place-items: center;
-  align-self: center;
-  width: 12px;
-  flex: none;
-  color: var(--muted-dim);
-  transition: transform var(--duration-fast) var(--ease-out);
-}
-
-.work__chevron svg {
-  width: 11px;
-  height: 11px;
-}
-
-.work__toggle--open .work__chevron {
-  transform: rotate(90deg);
-}
-
 /* ---- On the reader's Mac ----
-   A live turn working on the reader's Mac says so where its status goes: the
-   Mac as a round mark in the agent's ember, what it is doing, then where. It
-   arrives once and holds still, so a step changing its words is the only
-   news. Its Stop is quiet and names what it ends, because the composer's Stop
-   ends the whole reply. */
+   A live turn working on the reader's Mac says so where its status line goes,
+   on the status line's own row: the Mac in the agent's ember in the glyph's
+   slot, what it is doing, then where, and a quiet Stop that names what it
+   ends, because the composer's Stop ends the whole reply. */
 .computer-now {
   display: flex;
   align-items: center;
-  gap: var(--space-12);
-  max-width: min(100%, 520px);
-  min-height: 44px;
-  padding: var(--space-2) 0;
-  animation: rise-in var(--duration-med) var(--ease-out);
+  gap: var(--space-8);
+  min-width: 0;
+  min-height: var(--trace-row);
 }
 
 /* Where the agent is; in a task, also the way into the turn's folded steps. */
@@ -1603,24 +889,26 @@ div.trace-step__head .trace-step__detail {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: var(--space-12);
+  gap: var(--trace-gap);
   min-width: 0;
+  min-height: var(--trace-row);
+  padding: 2px var(--space-4) 2px 0;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-lg);
+  line-height: 20px;
   text-align: left;
 }
 
 button.computer-now__where {
-  margin: calc(-1 * var(--space-2)) 0;
-  padding: var(--space-2) var(--space-6) var(--space-2) 0;
-  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
-button.computer-now__where:hover .work__chevron,
-button.computer-now__where:focus-visible .work__chevron {
-  color: var(--text-soft);
+button.computer-now__where:hover .computer-now__action,
+button.computer-now__where:focus-visible .computer-now__action {
+  color: var(--text);
 }
 
-.computer-now__where[aria-expanded="true"] .work__chevron {
+.computer-now__where[aria-expanded="true"] .work__chevron svg {
   transform: rotate(90deg);
 }
 
@@ -1628,59 +916,54 @@ button.computer-now__where:focus-visible .work__chevron {
   display: grid;
   flex: none;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: var(--ember-wash);
+  width: var(--trace-slot);
+  height: 20px;
   color: var(--ember);
 }
 
 .computer-now__glyph .icon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .computer-now__text {
   display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-6);
   min-width: 0;
 }
 
 .computer-now__action,
 .computer-now__place {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .computer-now__action {
-  color: var(--text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  line-height: 1.35;
+  color: var(--text-soft);
 }
 
 .computer-now__place {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.35;
+  color: var(--muted-dim);
 }
 
 .computer-now__failure {
   color: var(--red-text);
-  font-size: var(--text-sm);
-  line-height: 1.35;
+  font-size: var(--text-md);
   overflow-wrap: anywhere;
 }
 
 .computer-now__stop {
   flex: none;
-  min-height: var(--control-height);
-  padding: 0 var(--space-12);
+  min-height: var(--trace-row);
+  padding: 0 var(--space-10);
   border: 1px solid var(--rim-plate);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--sheen) var(--fill-plate);
   color: var(--text-soft);
   font-size: var(--text-sm);
@@ -1700,15 +983,10 @@ button.computer-now__where:focus-visible .work__chevron {
   color: var(--muted);
 }
 
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
+  .computer-now__where,
   .computer-now__stop {
     min-height: var(--touch-target);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .computer-now {
-    animation: none;
   }
 }
 
@@ -1806,7 +1084,7 @@ button.computer-now__where:focus-visible .work__chevron {
   align-items: center;
   gap: var(--space-6);
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   line-height: 1.35;
   white-space: nowrap;
 }
@@ -1832,7 +1110,7 @@ button.computer-now__where:focus-visible .work__chevron {
   /* Under the title: past the mark's 20px column and the gap after it. */
   margin: var(--space-2) 0 var(--space-2) var(--space-28);
   color: var(--muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -1842,7 +1120,7 @@ button.computer-now__where:focus-visible .work__chevron {
   font-size: var(--text-lg);
 }
 
-/* Only the dot changes colour; a task working now breathes. */
+/* Only the dot changes colour: its colour is the task's state. */
 .task-dot {
   flex: none;
   width: 6px;
@@ -1859,10 +1137,6 @@ button.computer-now__where:focus-visible .work__chevron {
   background: var(--ember);
 }
 
-.task-dot[data-tone="working"][data-moving="true"] {
-  animation: task-dot-pulse 1.9s ease-out infinite;
-}
-
 .task-dot[data-tone="waiting"] {
   background: var(--amber);
 }
@@ -1876,16 +1150,6 @@ button.computer-now__where:focus-visible .work__chevron {
 .task-dot[data-tone="paused"] {
   background: transparent;
   box-shadow: inset 0 0 0 1.5px var(--muted);
-}
-
-@keyframes task-dot-pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ember) 55%, transparent);
-  }
-  70%,
-  100% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--ember) 0%, transparent);
-  }
 }
 
 .task-menu {
@@ -1919,115 +1183,93 @@ button.computer-now__where:focus-visible .work__chevron {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .task-dot[data-tone="working"][data-moving="true"] {
-    animation: none;
-  }
-
   .task-line__chevron {
     transition: none;
   }
 }
 
-/* ---- A task, beside the conversation that handed it out ---- */
+/* ---- What happened to a turn's Run ----
+   One notice shape under a turn for every outcome: a glyph in the trace's
+   slot, what happened, and what it means or what can be done. A quiet notice
+   reads as a line of the trace; only a failed Run is set apart, in red. */
 
-@keyframes trace-step-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-/* ---- Run outcome and liveness ---- */
-
-.run-note {
+.turn-notice {
   display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  margin: var(--space-6) 0;
-  padding: var(--space-6) var(--space-8);
-  color: var(--muted-dim);
-  font-size: var(--text-md);
-}
-
-.run-restart {
-  display: flex;
-  align-items: center;
-  gap: var(--space-6);
-  margin: var(--space-6) 0;
-  padding: 0 var(--space-8);
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-}
-
-.run-restart svg.icon {
-  width: 13px;
-  height: 13px;
-}
-
-.run-failure {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  margin: var(--space-8) 0;
-  padding: var(--space-12) var(--space-14);
-  border: 1px solid var(--red-line);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-plate);
+  align-items: flex-start;
+  gap: var(--trace-gap);
+  min-width: 0;
+  color: var(--muted);
   font-size: var(--text-lg);
-  border-color: var(--rim-attention);
-  box-shadow: var(--edge-attention);
+  line-height: 20px;
 }
 
-.run-failure__title {
+.turn-notice__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--trace-slot);
+  height: 24px;
+  color: var(--muted-dim);
+}
+
+.turn-notice__icon .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.turn-notice__body {
   display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  color: var(--red);
-  font-weight: var(--weight-bold);
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-block: 2px;
 }
 
-.run-failure__message {
-  color: var(--text-soft);
-  white-space: pre-wrap;
-}
-
-.working {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  padding: var(--space-8);
+.turn-notice__message {
+  margin: 0;
   color: var(--muted);
   font-size: var(--text-md);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
-.working__orb {
-  width: 14px;
-  height: 14px;
-  border-radius: var(--radius-full);
-  background: radial-gradient(circle at 34% 30%, var(--ember-bright), var(--orb-core));
-  animation: breathe 1.5s ease-in-out infinite;
+.turn-notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  margin-top: var(--space-4);
 }
 
-.working__label::after {
-  content: "…";
+.turn-notice--failed {
+  padding: var(--space-8) var(--space-10) var(--space-8) var(--space-4);
+  border: 1px solid var(--red-line);
+  border-radius: var(--radius-md);
+  background: var(--red-wash);
+}
+
+.turn-notice--failed .turn-notice__icon {
+  color: var(--red);
+}
+
+.turn-notice--failed .turn-notice__title {
+  color: var(--red-text);
+  font-weight: var(--weight-medium);
+}
+
+.turn-notice--failed .turn-notice__message {
+  color: var(--text-soft);
+}
+
+.turn-notice__body .action-note {
+  margin: 0;
 }
 
 /* Through an outage the work is still said, but no longer moves. */
-.working--still .working__orb,
 .typing--still .typing__dots i {
   animation: none;
-}
-
-/* Touch has no hover, so the expand affordance stays permanently legible. */
-@media (hover: none) {
-  .trace-step__chevron {
-    opacity: 0.5;
-  }
 }
 
 @media (max-width: 680px) {
@@ -2039,49 +1281,6 @@ button.computer-now__where:focus-visible .work__chevron {
   .msg--input {
     width: 92%;
   }
-
-  .trace-step__label--beside {
-    max-width: 52%;
-  }
-
-  .trace-step__lines--timeline .trace-step__label {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
-  }
-
-  .trace-step__body,
-  .trace-step__thought {
-    padding-left: var(--space-18);
-  }
-
-  .trace-step__place {
-    padding-left: var(--space-18);
-  }
-
-  .trace-step__lines {
-    margin-left: var(--space-18);
-  }
-}
-
-/* The silent turn's line opens its Activity, so it is a button drawn as text. */
-.run-note--worked {
-  gap: var(--space-2);
-  border: 0;
-  background: none;
-  font: inherit;
-  font-size: var(--text-md);
-  color: var(--muted-dim);
-  cursor: pointer;
-}
-
-.run-note--worked:hover {
-  color: var(--text-soft);
-}
-
-.run-note--worked .icon {
-  width: 13px;
-  height: 13px;
 }
 
 .turn-source,

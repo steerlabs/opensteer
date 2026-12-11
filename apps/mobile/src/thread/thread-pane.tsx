@@ -2168,6 +2168,7 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
       left.turn.source?.task === right.turn.source?.task &&
       left.turn.source?.createdAt === right.turn.source?.createdAt &&
       left.turn.continued === right.turn.continued &&
+      left.turn.since === right.turn.since &&
       left.turn.inputQueuePaused === right.turn.inputQueuePaused &&
       left.turn.startHold === right.turn.startHold &&
       sameEntries(left.turn.work, right.turn.work) &&

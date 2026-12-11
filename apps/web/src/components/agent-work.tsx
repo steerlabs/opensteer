@@ -19,9 +19,9 @@ import { useConnectedAgents } from "@opensteer/client/react";
 import { type Request, type RequestResponse } from "@opensteer/core";
 import { useState } from "react";
 import { ActionLine } from "./action-line.js";
-import { StepHead } from "./agent-activity.js";
+import { TraceLine } from "./trace.js";
 import { useShell } from "./app-shell.js";
-import { Icon } from "./icon.js";
+import { Icon, type IconName } from "./icon.js";
 import { SentenceText } from "../ui/address-text.js";
 import { AgentMark } from "./settings/agent-mark.js";
 import { requestAnswer, useAction } from "./use-action.js";
@@ -43,23 +43,18 @@ export function TaskOriginLine({ parts }: { readonly parts: readonly SentencePar
   ) : null;
 }
 
-/** Where a stretch of its work happened, then its steps in order on one guide. */
+/** Where a stretch of its work happened, then its steps in order under it. */
 export function TraceStretch({ stretch }: { readonly stretch: WorkTraceStretch }) {
   return (
     <div className="work-trace__stretch">
-      <div className="trace-place work-trace__place">
-        <span className="trace-place__stop">
-          <Icon name={stretch.place.icon} />
-        </span>
-        <span className="trace-place__title">
-          <SentenceText parts={stretch.place.parts} quoteNames={false} />
-        </span>
-      </div>
-      <div className="trace-step__lines trace-step__lines--timeline work-trace__steps">
-        {stretch.steps.map((step) => (
-          <SessionStep key={step.id} step={step} />
-        ))}
-      </div>
+      <TraceLine
+        className="work-trace__place"
+        icon={<Icon name={stretch.place.icon} />}
+        label={<SentenceText parts={stretch.place.parts} quoteNames={false} />}
+      />
+      {stretch.steps.map((step) => (
+        <WorkStep key={step.id} step={step} />
+      ))}
     </div>
   );
 }
@@ -67,18 +62,43 @@ export function TraceStretch({ stretch }: { readonly stretch: WorkTraceStretch }
 /** A step that did not go as asked says why on the line under it, not squeezed beside it. */
 const saysWhyBelow: ReadonlySet<WorkStepState> = new Set(["failed", "refused", "unknown"]);
 
-function SessionStep({ step }: { readonly step: WorkTraceStep }) {
+/** How a step went, in its icon slot: an agent's steps read as a sequence of outcomes. */
+function stepMark(state: WorkStepState): IconName {
+  switch (state) {
+    case "failed":
+      return "alert-circle";
+    case "refused":
+    case "unknown":
+      return "stop";
+    // Waiting on the person's Allow is not yet approved: it reads as under way.
+    case "asking":
+    case "active":
+      return "dot";
+    case "done":
+      return "check";
+  }
+}
+
+function WorkStep({ step }: { readonly step: WorkTraceStep }) {
   const below = saysWhyBelow.has(step.state) && step.detailParts !== null;
   const times = step.count > 1 ? workWords("op.times", { count: step.count }) : "";
+  const head = below ? { ...step.head, detail: times } : step.head;
   return (
-    <div className={`trace-step trace-step--compact work-step work-step--${step.state}`}>
-      <StepHead head={below ? { ...step.head, detail: times } : step.head} listed mark />
+    <TraceLine
+      className={`work-step work-step--${step.state}`}
+      detail={head.detail}
+      detailKind={head.detailKind}
+      failed={step.state === "failed"}
+      icon={<Icon name={stepMark(step.state)} />}
+      label={head.label}
+      live={step.state === "active"}
+    >
       {below ? (
         <p className="work-step__why">
           {step.explanation ?? <SentenceText parts={step.detailParts!} quoteNames={false} />}
         </p>
       ) : null}
-    </div>
+    </TraceLine>
   );
 }
 

@@ -244,6 +244,16 @@ export function classifyToolCall(call: ToolCallFacts): ToolStep {
       subject: stringField(args, "server", "serverName"),
     });
 
+  // Claude's Monitor watches a WebSocket instead of a command when it has one.
+  if (namespace === "claude" && name === "Monitor" && commandFrom(args) === null)
+    return step({
+      kind: "other",
+      effect: "write",
+      name,
+      target: isRecord(args) ? stringField(args.ws, "url") : null,
+      description: stringField(args, "description"),
+    });
+
   switch (toolKinds.get(`${namespace}/${name}`)) {
     case "command":
       return commandStep(args);
@@ -282,6 +292,7 @@ export function classifyToolCall(call: ToolCallFacts): ToolStep {
       return step({
         kind: "delegate",
         effect: "write",
+        action: delegateActions.get(`${namespace}/${name}`) ?? "spawn",
         target:
           stringField(args, "description", "role", "Role") ??
           stringField(args, "prompt", "Prompt", "message"),
@@ -637,6 +648,8 @@ function homeAction(name: string, args: unknown): string | null {
       return record.done === true ? "done" : record.done === false ? "reopen" : "rename";
     case "opensteer_messaging_bridge_update":
       return record.paused === false ? "resume" : "pause";
+    case "background_wait":
+      return record.waiting === false ? "clear" : "wait";
     case "browser_session_open":
       return stringField(args, "sessionId")
         ? "existing"
@@ -760,7 +773,7 @@ function pathsFrom(args: unknown): string[] {
 function planSummary(args: unknown): string | null {
   if (!isRecord(args)) return null;
   const steps = args.plan ?? args.todos ?? args.steps;
-  if (!Array.isArray(steps)) return stringField(args, "explanation", "plan");
+  if (!Array.isArray(steps)) return stringField(args, "explanation", "plan", "subject");
   const active = steps.find(
     (candidate) =>
       isRecord(candidate) && (candidate.status === "in_progress" || candidate.status === "pending"),
@@ -795,6 +808,22 @@ function firstLine(text: string): string {
 }
 
 /** Every engine's name for each kind of act it shares with the others. */
+/**
+ * What a delegate call does to its subagent, for the calls that do not start
+ * one: a call that waits on, writes to, reads or stops a subagent is not
+ * another subagent run. Every other delegate call starts one, `spawn`.
+ */
+const delegateActions = new Map<string, string>([
+  ["codex.collaboration/resume_agent", "resume"],
+  ["codex.collaboration/send_input", "message"],
+  ["codex.collaboration/wait", "wait"],
+  ["codex.collaboration/close_agent", "stop"],
+  ["claude/TaskOutput", "output"],
+  ["claude/TaskStop", "stop"],
+  ["acp/get_command_or_subagent_output", "output"],
+  ["acp/wait_commands_or_subagents", "wait"],
+]);
+
 const toolKinds = new Map<string, ToolStepKind>(
   (
     [
@@ -810,6 +839,7 @@ const toolKinds = new Map<string, ToolStepKind>(
           "functions/write_stdin",
           "claude/Bash",
           "claude/PowerShell",
+          "claude/Monitor",
           "cursor/shell",
           "cursor/run_terminal_cmd",
           "pi/bash",
@@ -956,6 +986,10 @@ const toolKinds = new Map<string, ToolStepKind>(
         [
           "codex.dynamic/update_plan",
           "claude/TodoWrite",
+          "claude/TaskCreate",
+          "claude/TaskUpdate",
+          "claude/TaskList",
+          "claude/TaskGet",
           "claude/EnterPlanMode",
           "claude/ExitPlanMode",
           "opencode/todowrite",

@@ -410,10 +410,16 @@ async function turnState(turn: Locator) {
       toggle: toggle
         ? { expanded: toggle.getAttribute("aria-expanded"), text: toggle.textContent?.trim() }
         : null,
-      steps: node.querySelectorAll(".trace-step").length,
+      steps: node.querySelectorAll(".trace-line, .trace-live").length,
       reply: node.querySelector(".msg--assistant__body")?.textContent?.trim() ?? null,
       byline: node.querySelector(".msg--assistant__author") !== null,
-      failure: node.querySelector(".run-failure, .run-note")?.textContent?.trim() ?? null,
+      // How the turn ended: the failed Run's notice, or the one that says it stopped. A restart or
+      // a provider retry is a notice too, and is neither.
+      failure: node.querySelector(".turn-notice--failed")?.textContent?.trim() ?? null,
+      stopped:
+        [...node.querySelectorAll(".turn-notice:not(.turn-notice--failed) .turn-notice__title")]
+          .find((title) => /\b(stopped|cut short)\b/iu.test(title.textContent ?? ""))
+          ?.textContent?.trim() ?? null,
     };
   });
 }
@@ -642,7 +648,11 @@ try {
               observed.steps === 0,
             `a ${name} turn does not fold to its status line`,
           );
-          expectThat(observed, observed.failure !== null, `a ${name} turn hides how it ended`);
+          expectThat(
+            observed,
+            (name === "failed" ? observed.failure : observed.stopped) !== null,
+            `a ${name} turn hides how it ended`,
+          );
           await turn.locator("button.work__toggle").click();
           const opened = await turnState(turn);
           expectThat(opened, opened.steps > 0, `a ${name} turn does not open to its steps`);

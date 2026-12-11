@@ -37,11 +37,11 @@ import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { color, space } from "../theme.js";
 import { appear, exit } from "../ui/motion.js";
 import { AppText, monoFontFamily } from "../ui/primitives.js";
-import { Symbol } from "../ui/symbol.js";
 import { AgentMark } from "./agent-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { SubagentStop, useSubagentStopLine } from "./subagent-stop.js";
-import { trace } from "./trace-styles.js";
+import { TraceTrail } from "./trace-row.js";
+import { trace, traceHitSlop } from "./trace-styles.js";
 
 /**
  * A helper an agent started, drawn as a step of the trace: a subagent, a
@@ -91,7 +91,7 @@ export function Elapsed(props: {
   const now = useClock(live && props.endedAt === null);
   const end = props.endedAt === null ? now : Date.parse(props.endedAt);
   return (
-    <AppText role="caption" style={[trace.figures, styles.time, props.style]} tone="muted">
+    <AppText role="caption" style={[trace.cardClock, styles.time, props.style]}>
       {formatDuration(Math.max(0, end - Date.parse(props.startedAt)))}
     </AppText>
   );
@@ -127,7 +127,8 @@ export const AgentMemoryContext = createContext<Map<string, boolean>>(new Map())
 /** Set where the rows stand inside a virtualized list, so a long group can window with it. */
 export const AgentListNestedContext = createContext(false);
 
-function useRemembered(
+/** A disclosure's open state, held in the pane's memory by `key`, else `fallback`. */
+export function useRemembered(
   key: string,
   fallback: boolean,
 ): readonly [boolean, (open: boolean) => void] {
@@ -178,7 +179,7 @@ export function AgentPhrases(props: {
 }): ReactNode {
   const noun = props.noun ?? null;
   return (
-    <AppText numberOfLines={props.lines ?? 1} role="caption" tone="muted">
+    <AppText numberOfLines={props.lines ?? 1} role="caption" style={trace.cardLine}>
       {noun === null ? null : (
         <AppText role="caption" style={styles.noun} tone="muted">
           {noun}
@@ -283,15 +284,15 @@ export function AgentStep(props: AgentRowProps): ReactNode {
       disabled={card.opens === null}
       onAccessibilityAction={({ nativeEvent }) => onAction?.(nativeEvent.actionName)}
       onPress={() => scope.onOpen(card)}
-      style={({ pressed }) => [trace.step, pressed && trace.pressed]}
+      style={({ pressed }) => [trace.row, pressed && trace.pressed]}
     >
-      <View style={[trace.icon, styles.iconTop]}>
+      <View style={[trace.slot, trace.cardMark]}>
         <AgentMark card={card} />
       </View>
       {compact && line === null ? (
-        <View style={trace.stepText}>
-          <AppText numberOfLines={lines} role="caption" tone="muted">
-            <AppText role="caption" style={styles.compactTitle} tone="soft">
+        <View style={trace.words}>
+          <AppText numberOfLines={lines} role="caption" style={trace.cardLine}>
+            <AppText inline style={trace.cardTitle}>
               {card.title}
             </AppText>
             {"  "}
@@ -304,8 +305,8 @@ export function AgentStep(props: AgentRowProps): ReactNode {
           </AppText>
         </View>
       ) : (
-        <View style={trace.stepText}>
-          <AppText numberOfLines={lines} role="secondary" tone="soft">
+        <View style={trace.words}>
+          <AppText numberOfLines={lines} role="secondary" style={trace.cardTitle}>
             {card.title}
           </AppText>
           {line === null ? (
@@ -320,7 +321,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
         </View>
       )}
       <Elapsed endedAt={card.endedAt} startedAt={card.startedAt} />
-      {card.opens === null ? null : <Symbol name="chevron.right" size={11} tint={color.muted} />}
+      <TraceTrail chevron={card.opens === null ? null : "right"} />
     </Pressable>
   );
   return (
@@ -345,7 +346,7 @@ export function AgentStep(props: AgentRowProps): ReactNode {
         </SubagentStop>
       )}
       {children.length > 0 ? (
-        <View style={trace.lines}>
+        <View style={trace.nested}>
           <Members cards={children} compact={agentsCompact(children.length)} memoryKey={card.key} />
         </View>
       ) : null}
@@ -373,20 +374,20 @@ function FoldRow(props: {
         accessibilityRole="button"
         accessibilityState={{ expanded: props.open }}
         onPress={props.onToggle}
-        style={({ pressed }) => [trace.step, pressed && trace.pressed]}
+        style={({ pressed }) => [trace.row, pressed && trace.pressed]}
       >
-        <View style={[trace.icon, styles.iconTop]}>{props.mark}</View>
-        <View style={trace.stepText}>
-          <AppText numberOfLines={lines} role="secondary" tone="soft">
+        <View style={[trace.slot, trace.cardMark]}>{props.mark}</View>
+        <View style={trace.words}>
+          <AppText numberOfLines={lines} role="secondary" style={trace.cardTitle}>
             {props.label}
           </AppText>
           <AgentPhrases lines={lines} noun={props.noun ?? null} phrases={props.detail} />
         </View>
         {props.time ?? null}
-        <Symbol name={props.open ? "chevron.down" : "chevron.right"} size={11} tint={color.muted} />
+        <TraceTrail chevron={props.open ? "down" : "right"} />
       </Pressable>
       {props.open ? (
-        <Animated.View entering={appear} exiting={exit} style={trace.lines}>
+        <Animated.View entering={appear} exiting={exit} style={trace.nested}>
           {props.children}
         </Animated.View>
       ) : null}
@@ -457,11 +458,12 @@ function Members(props: {
       {remaining === 0 ? null : (
         <Pressable
           accessibilityRole="button"
+          hitSlop={traceHitSlop}
           onPress={() => setAll(true)}
-          style={({ pressed }) => [trace.step, pressed && trace.pressed]}
+          style={({ pressed }) => [trace.row, pressed && trace.pressed]}
         >
-          <View style={trace.icon} />
-          <AppText role="caption" tone="muted">
+          <View style={trace.slot} />
+          <AppText role="secondary" style={trace.label}>
             Show {remaining} more
           </AppText>
         </Pressable>
@@ -493,11 +495,12 @@ export const WorkflowRow = memo(function WorkflowRow(props: {
       {scope && card.opens ? (
         <Pressable
           accessibilityRole="button"
+          hitSlop={traceHitSlop}
           onPress={() => scope.onOpen(card)}
-          style={({ pressed }) => [trace.step, pressed && trace.pressed]}
+          style={({ pressed }) => [trace.row, pressed && trace.pressed]}
         >
-          <View style={trace.icon} />
-          <AppText role="caption" tone="muted">
+          <View style={trace.slot} />
+          <AppText role="secondary" style={trace.label}>
             Open workflow
           </AppText>
         </Pressable>
@@ -530,17 +533,17 @@ function PhaseRow(props: {
   const { phase, position } = props;
   const [open, setOpen] = useRemembered(`phase:${props.cardKey}:${phase.index}`, props.open);
   const number = (
-    <AppText role="caption" style={[trace.figures, styles.number]} tone="muted">
+    <AppText role="caption" style={[trace.cardClock, styles.number]}>
       {position}
     </AppText>
   );
   if (phase.members.length === 0)
     return (
-      <View accessibilityLabel={agentPhaseLabel(phase, position)} accessible style={trace.step}>
-        <View style={trace.icon}>{number}</View>
-        <View style={trace.stepText}>
-          <AppText numberOfLines={1} role="caption" tone="muted">
-            <AppText role="secondary" tone="muted">
+      <View accessibilityLabel={agentPhaseLabel(phase, position)} accessible style={trace.row}>
+        <View style={trace.slot}>{number}</View>
+        <View style={trace.words}>
+          <AppText numberOfLines={1} role="caption" style={trace.cardLine}>
+            <AppText inline style={trace.label}>
               {phase.title}
             </AppText>
             {"  "}
@@ -569,9 +572,7 @@ function PhaseRow(props: {
 
 const styles = StyleSheet.create({
   attention: { color: color.amber },
-  compactTitle: { fontWeight: "500" },
   failed: { color: color.red },
-  iconTop: { alignSelf: "flex-start", paddingTop: space[2] },
   live: { color: color.textSoft },
   noun: { fontWeight: "500" },
   number: { fontFamily: monoFontFamily, fontSize: 11 },

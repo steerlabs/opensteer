@@ -11,8 +11,10 @@ import Animated from "react-native-reanimated";
 import { color, space } from "../theme.js";
 import { appear, exit } from "../ui/motion.js";
 import { AppText } from "../ui/primitives.js";
-import { trace as traceStyle } from "./trace-styles.js";
-import { StepHead } from "./transcript.js";
+import { activitySymbol } from "../ui/activity-symbol.js";
+import { Symbol } from "../ui/symbol.js";
+import { StepHead } from "./trace-row.js";
+import { traceIndent, traceRow } from "./trace-styles.js";
 
 const settled = (step: WorkTraceStep) => step.state !== "active" && step.state !== "asking";
 
@@ -28,7 +30,7 @@ export function TraceStretchView(props: {
   readonly stretch: WorkTraceStretch;
 }): ReactNode {
   return (
-    <View style={traceStyle.lines}>
+    <View style={styles.stretch}>
       <Stretch latest={props.latest} stretch={props.stretch} />
     </View>
   );
@@ -58,12 +60,12 @@ function Stretch(props: {
       {finished ? (
         <StepHead
           expanded={open}
+          group
           head={place}
-          highlighted={false}
           onPress={() => setOpen((current) => !current)}
         />
       ) : (
-        <StepHead head={{ ...place, detail: "" }} highlighted={false} />
+        <StepHead group head={{ ...place, detail: "" }} />
       )}
       {open
         ? stretch.steps.map((step) => (
@@ -92,10 +94,14 @@ function Step(props: { readonly step: WorkTraceStep }): ReactNode {
   return (
     <View testID={`work-step:${step.id}`}>
       <StepHead
-        compact
         head={head}
-        highlighted={false}
-        {...(step.state === "asking" ? { tint: color.amber } : {})}
+        {...(step.state === "asking"
+          ? {
+              mark: (
+                <Symbol name={activitySymbol[head.icon]} size={traceRow.glyph} tint={color.amber} />
+              ),
+            }
+          : {})}
       />
       {reason === null ? null : (
         <AppText role="caption" style={styles.reason} tone="muted">
@@ -108,5 +114,6 @@ function Step(props: { readonly step: WorkTraceStep }): ReactNode {
 
 const styles = StyleSheet.create({
   // Under the step's words, past its mark's slot and the row's gap, as a second line of the row.
-  reason: { marginBottom: space[2], marginStart: space[2] + 24 + space[6] },
+  reason: { marginBottom: space[2], marginStart: traceIndent },
+  stretch: { gap: 1 },
 });

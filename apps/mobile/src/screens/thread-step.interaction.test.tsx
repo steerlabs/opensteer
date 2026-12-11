@@ -111,6 +111,36 @@ describe("a step's sheet", () => {
     expect(state.goBack).toHaveBeenCalledOnce();
   });
 
+  // Titled as the trace titles it opened: a thought its Run left open is a thought.
+  it("titles a thought Thinking while its Run is live, and Thought once the Run has ended", () => {
+    const left = {
+      createdAt: "2026-11-14T12:00:00.000Z",
+      id: "step",
+      kind: "reasoning",
+      runId: "run",
+      state: "streaming",
+      text: "Comparing the two ferry timetables before booking",
+    };
+    const runEntry = (status: string) => ({
+      createdAt: left.createdAt,
+      error: null,
+      id: "run:run",
+      kind: "run",
+      replyMessageId: null,
+      runId: "run",
+      status,
+    });
+    const title = (container: HTMLElement) =>
+      [...container.querySelectorAll("span")].find((each) =>
+        /^Thinking$|^Thought/u.test(each.textContent ?? ""),
+      )?.textContent;
+    state.entries = [runEntry("running"), left];
+    expect(title(render())).toBe("Thinking");
+    document.body.replaceChildren();
+    state.entries = [runEntry("interrupted"), left];
+    expect(title(render())).toBe("Thought");
+  });
+
   it("says a step it can't show under the same bar, with one Close", () => {
     state.selection = { deploymentId: "other", hostClient: null };
     const container = render();

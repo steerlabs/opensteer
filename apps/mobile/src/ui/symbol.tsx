@@ -34,6 +34,7 @@ export type SFSymbolName =
   | "arrow.up"
   | "arrow.up.left.and.arrow.down.right"
   | "arrowshape.turn.up.left"
+  | "asterisk"
   | "at"
   | "bell"
   | "bolt"
@@ -263,6 +264,7 @@ const glyph: Record<SFSymbolName, string> = {
   "arrow.up": "↑",
   "arrow.up.left.and.arrow.down.right": "⤢",
   "arrowshape.turn.up.left": "↩\uFE0E",
+  asterisk: "✱",
   at: "@",
   bell: "◔",
   bolt: "ϟ",

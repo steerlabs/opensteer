@@ -98,7 +98,7 @@ export const RunningNowCapsule = memo(function RunningNowCapsule(props: {
         style={({ pressed }) => [styles.target, pressed && styles.pressed]}
       >
         <GlassSurface interactive shape="capsule" style={styles.capsule} tint={color.floatTint}>
-          <View style={trace.icon}>
+          <View style={trace.slot}>
             {model.lead === null ? (
               <Symbol name="terminal" size={13} tint={color.mutedDim} />
             ) : (
@@ -163,11 +163,11 @@ export const RunningRowView = memo(function RunningRowView(props: {
         onPress={props.onOpen}
         style={({ pressed }) => [styles.open, pressed && trace.pressed]}
       >
-        <View style={[trace.icon, styles.iconTop]}>
+        <View style={[trace.slot, trace.cardMark]}>
           <AgentMark card={card} />
         </View>
-        <View style={trace.stepText}>
-          <AppText numberOfLines={1} role="secondaryMedium" tone="soft">
+        <View style={trace.words}>
+          <AppText numberOfLines={1} role="secondary" style={trace.cardTitle}>
             {card.title}
             {within === null ? null : (
               <AppText role="caption" tone="muted">{`  in ${within}`}</AppText>
@@ -195,17 +195,17 @@ export function RunningCommandView(props: {
       style={styles.row}
     >
       <View style={styles.open}>
-        <View style={[trace.icon, styles.iconTop]}>
+        <View style={[trace.slot, trace.cardMark]}>
           <Symbol name="terminal" size={13} tint={color.mutedDim} />
         </View>
-        <View style={trace.stepText}>
-          <AppText numberOfLines={1} role="secondaryMedium" tone="soft">
+        <View style={trace.words}>
+          <AppText numberOfLines={1} role="secondary" style={trace.cardTitle}>
             Command{"  "}
             <AppText role="caption" style={styles.code} tone="muted">
               {props.command.command}
             </AppText>
           </AppText>
-          <AppText numberOfLines={1} role="caption" tone="muted">
+          <AppText numberOfLines={1} role="caption" style={trace.cardLine}>
             Running in the background
           </AppText>
         </View>
@@ -229,7 +229,6 @@ const styles = StyleSheet.create({
   },
   code: { fontFamily: monoFontFamily, fontSize: 12 },
   count: { fontWeight: "600" },
-  iconTop: { alignSelf: "flex-start", paddingTop: space[2] },
   open: {
     alignItems: "center",
     borderRadius: 9,

@@ -70,7 +70,7 @@ function MarkDot(props: { readonly card: AgentCard }): ReactNode {
     case "working":
       return (
         <Dot>
-          <StatusDot live={props.card.moving} size={6} tone="ember" />
+          <StatusDot size={6} tone="ember" />
         </Dot>
       );
     case "needs":

@@ -110,6 +110,11 @@ vi.mock("../ui/mobile-client-context.js", () => ({
 vi.mock("../ui/screen.js", () => ({ useGutter: () => 16 }));
 vi.mock("../ui/motion.js", () => ({ appear: undefined, exit: undefined }));
 vi.mock("../ui/glass.js", () => ({ useLiquidGlass: () => false }));
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/primitives.js", () => ({
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
   Notice: (props: {
@@ -482,7 +487,8 @@ describe("Run details", () => {
     expect(sheet.textContent).toContain("Now");
     expect(sheet.querySelector('[role="alert"]')).toBeNull();
 
-    const compared = command(runC, "compare hotels");
+    // The step under way is what the live row says.
+    const compared = command(runC, "compare hotels", true);
     host.move(snapshotWith([...joined, compared]));
     expect(sheet.querySelector('[role="alert"]')).toBeNull();
     expect(sheet.textContent).toContain("Now");

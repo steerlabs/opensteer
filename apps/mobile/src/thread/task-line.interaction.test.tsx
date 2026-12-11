@@ -240,11 +240,11 @@ const card = (node: HTMLElement) =>
   node.querySelector<HTMLButtonElement>('button[aria-label$="Open the task"]')!;
 
 // Ways a task's row can fail on a phone: two states read alike or by colour
-// alone, a working task stops breathing (or a settled one keeps on), a lone
-// row stops saying it is a task, or a tap no longer opens the task.
+// alone, its dot moves (a dot is state; only live words move in a transcript),
+// a lone row stops saying it is a task, or a tap no longer opens the task.
 describe("a task's row on a phone", () => {
   it.each([
-    ["working", { currentRunStatus: "running" as const }, "Working", "ember", true],
+    ["working", { currentRunStatus: "running" as const }, "Working", "ember", false],
     ["done", settled("completed"), "Finished", null, false],
     ["failed", settled("failed"), "Couldn’t finish", "red", false],
     ["stopped", settled("cancelled"), "Stopped", null, false],

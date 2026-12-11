@@ -139,11 +139,7 @@ function FamilyPanel({
       </span>
       {settled ? null : (
         <span className="task-family__state" data-needs-you={task.needsYou || undefined}>
-          <TaskLineState
-            moving={task.moving}
-            tone={task.tone}
-            word={task.needsYou ? "Asking" : task.word}
-          />
+          <TaskLineState tone={task.tone} word={task.needsYou ? "Asking" : task.word} />
         </span>
       )}
     </button>

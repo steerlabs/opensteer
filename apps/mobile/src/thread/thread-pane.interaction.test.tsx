@@ -191,9 +191,12 @@ vi.mock("react-native", async () => {
   type Children = { readonly children?: ReactNode };
   return {
     AccessibilityInfo: {
+      addEventListener: () => ({ remove: () => undefined }),
       announceForAccessibility: vi.fn(),
       setAccessibilityFocus: vi.fn(),
       announceForAccessibilityWithOptions: vi.fn(),
+      // As the reanimated mock reads it: nothing in these panes moves.
+      isReduceMotionEnabled: async () => true,
     },
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },

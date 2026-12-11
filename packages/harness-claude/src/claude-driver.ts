@@ -63,6 +63,7 @@ import {
   harnessUsageLimitFailureCode,
   heldToolCallTimeoutMs,
   normalizeToolOutput,
+  opensteerToolNamespace,
   type HarnessInstanceId,
   type PendingRequest,
   type RequestFormAnswers,
@@ -395,9 +396,16 @@ interface ParsedQuestion {
   readonly question: RequestFormField;
 }
 
-interface StreamThinkingBlock {
+/**
+ * A root text or thinking block while Claude streams it. Claude restates each
+ * finished block as an `assistant` message, which can come before or after the
+ * block's `content_block_stop`; `restated` records that it already has.
+ */
+interface StreamContentBlock {
+  readonly kind: "text" | "thinking";
   readonly blockId: string;
   text: string;
+  restated: boolean;
 }
 
 type TaskFrame = SDKTaskNotificationMessage | SDKTaskProgressMessage;
@@ -1582,8 +1590,29 @@ class ClaudeHarnessSession implements HarnessSession {
    */
   readonly #streamedArgumentToolCalls = new Set<string>();
   readonly #streamToolCalls = new Map<number, string>();
-  readonly #streamThinkingBlocks = new Map<number, StreamThinkingBlock>();
-  readonly #completedThinkingBlocks = new Set<string>();
+  readonly #streamBlocks = new Map<number, StreamContentBlock>();
+  /** Streamed blocks that ended before their `assistant` restatement arrived, by kind. */
+  readonly #unrestatedBlocks = { text: 0, thinking: 0 };
+  /**
+   * The id of the API message Claude is streaming at the root, from its
+   * `message_start`: an `assistant` message with another id restates none
+   * of its blocks.
+   */
+  #streamMessageId: string | undefined;
+  /**
+   * The text of this Claude turn's newest `assistant.message`: its result
+   * restates the last text block, which is already recorded.
+   */
+  #lastTextSegment: string | undefined;
+  /**
+   * A text segment held until the turn goes on past it. Text Claude delivered
+   * whole, without streaming it, may be an API failure's detail rather than
+   * something the agent said. A streamed block that ended waits for what
+   * follows it in its API message: the next block records it, ahead of that
+   * block's steps, and so does a message that ends normally; a message that
+   * ends refused, or that the CLI abandoned, records nothing of it.
+   */
+  #heldText: { readonly text: string; readonly streamed: boolean } | undefined;
   #live:
     | {
         query: ClaudeQueryHandle;
@@ -1598,7 +1627,6 @@ class ClaudeHarnessSession implements HarnessSession {
   #reusable = true;
   #sessionApprovalGranted = false;
   #activeTurn: ActiveTurn | undefined;
-  #assistantThinkingBlocksSeen = 0;
   #thinkingBlockCounter = 0;
   #closed = false;
   #hasProviderTranscript: boolean;
@@ -1786,9 +1814,12 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#openRootToolCalls.clear();
     this.#streamedArgumentToolCalls.clear();
     this.#streamToolCalls.clear();
-    this.#streamThinkingBlocks.clear();
-    this.#completedThinkingBlocks.clear();
-    this.#assistantThinkingBlocksSeen = 0;
+    this.#streamBlocks.clear();
+    this.#unrestatedBlocks.text = 0;
+    this.#unrestatedBlocks.thinking = 0;
+    this.#streamMessageId = undefined;
+    this.#lastTextSegment = undefined;
+    this.#heldText = undefined;
     this.#activeTurn = active;
     this.#settled = new Deferred<void>();
     const abort = () => {
@@ -1867,7 +1898,7 @@ class ClaudeHarnessSession implements HarnessSession {
       !active.wakePending &&
       active.unanswered.size === 0 &&
       !active.queuedTurns &&
-      this.#streamThinkingBlocks.size === 0 &&
+      this.#streamBlocks.size === 0 &&
       this.#streamToolCalls.size === 0 &&
       this.#streamedArgumentToolCalls.size === 0
     );
@@ -2993,7 +3024,11 @@ class ClaudeHarnessSession implements HarnessSession {
     if (message.type === "assistant") {
       this.#ensureRunStarted(active);
       if (!message.error && message.message.content.length > 0) active.retry.recover();
-      const detail = this.#handleAssistantContent(message.message.content);
+      // A message the stream did not carry, such as the CLI's non-streaming
+      // retry of a stream that failed, ends whatever that stream left open.
+      if (this.#streamMessageId !== undefined && message.message.id !== this.#streamMessageId)
+        this.#endStreamMessage();
+      const detail = this.#handleAssistantContent(message.message.content, !!message.error);
       this.#lastAssistantError = message.error ? { code: message.error, detail } : undefined;
       await this.#openSubagents(message.message.content, null, active);
       return;
@@ -3052,10 +3087,16 @@ class ClaudeHarnessSession implements HarnessSession {
         this.#planRejection,
       );
       if (failure) {
+        // Whole text held here is the failure's detail; streamed text is
+        // still the reader's live tail, which the Runner keeps on its own.
+        this.#heldText = undefined;
         this.#publishFailure(active, failure);
         return;
       }
       if (message.subtype !== "success") return;
+      this.#releaseHeldText();
+      const lastTextSegment = this.#lastTextSegment;
+      this.#lastTextSegment = undefined;
       // Claude's receipt for context sent ahead of the message that asks.
       if (consumed.length > 0 && consumed.every((uuid) => active.contextOnly.has(uuid))) return;
       if (active.maintenance && active.compactionFailed) {
@@ -3068,11 +3109,10 @@ class ClaudeHarnessSession implements HarnessSession {
         );
         return;
       }
-      const text = message.result || this.#latestAssistantText;
-      this.#publish({
-        data: { content: [{ text, type: "text" }], messageId: createId("message") },
-        type: "assistant.message",
-      });
+      // Each text block was recorded as it ended; the result restates the
+      // last one, and is the answer itself only when no block carried it.
+      const text = message.result;
+      if (text.trim() && text.trim() !== lastTextSegment?.trim()) this.#publishTextSegment(text);
       // The turn answered. Work it started in the background keeps the Run,
       // and so does a steered message Claude runs as a turn of its own.
       if (
@@ -3222,7 +3262,26 @@ class ClaudeHarnessSession implements HarnessSession {
 
   #handleStreamEvent(event: SDKMessage extends never ? never : unknown): void {
     if (!isRecord(event) || typeof event.type !== "string") return;
+    if (event.type === "message_start") {
+      // Block indices start again in each API message, so what the previous
+      // one left open can never stop.
+      this.#endStreamMessage();
+      const message = isRecord(event.message) ? event.message : undefined;
+      this.#streamMessageId = typeof message?.id === "string" ? message.id : undefined;
+      return;
+    }
+    if (event.type === "message_delta") {
+      // An API message ends with its stop reason. One the model refused, or
+      // one the CLI closes with none because it abandoned the attempt, is
+      // replaced by a retry: its last text is not what the agent said.
+      const stopReason = isRecord(event.delta) ? event.delta.stop_reason : undefined;
+      if (this.#heldText?.streamed && (stopReason === null || stopReason === "refusal"))
+        this.#heldText = undefined;
+      else this.#releaseHeldText();
+      return;
+    }
     if (event.type === "content_block_start") {
+      this.#releaseHeldText();
       const contentBlock = isRecord(event.content_block) ? event.content_block : undefined;
       if (contentBlock?.type === "tool_use") {
         const callId = requireNonEmptyString(contentBlock.id, "Claude tool call id");
@@ -3243,10 +3302,15 @@ class ClaudeHarnessSession implements HarnessSession {
           });
         }
       }
-      if (contentBlock?.type === "thinking" && typeof event.index === "number") {
-        this.#streamThinkingBlocks.set(event.index, {
-          blockId: this.#nextThinkingBlockId(),
+      if (
+        (contentBlock?.type === "thinking" || contentBlock?.type === "text") &&
+        typeof event.index === "number"
+      ) {
+        this.#streamBlocks.set(event.index, {
+          kind: contentBlock.type,
+          blockId: contentBlock.type === "thinking" ? this.#nextThinkingBlockId() : "",
           text: "",
+          restated: false,
         });
       }
       return;
@@ -3255,37 +3319,33 @@ class ClaudeHarnessSession implements HarnessSession {
       const index = typeof event.index === "number" ? event.index : undefined;
       if (index === undefined) return;
       this.#streamToolCalls.delete(index);
-      const block = this.#streamThinkingBlocks.get(index);
-      if (block) {
-        this.#streamThinkingBlocks.delete(index);
-        this.#completedThinkingBlocks.add(block.blockId);
+      const block = this.#streamBlocks.get(index);
+      if (!block) return;
+      this.#streamBlocks.delete(index);
+      if (!block.restated) this.#unrestatedBlocks[block.kind] += 1;
+      if (!block.text.trim()) return;
+      if (block.kind === "text") this.#holdText(block.text, true);
+      else
         this.#publish({
           data: { blockId: block.blockId, text: truncateThinkingText(block.text) },
           type: "reasoning.completed",
         });
-      }
       return;
     }
     if (event.type !== "content_block_delta") return;
     const delta = isRecord(event.delta) ? event.delta : undefined;
+    const index = typeof event.index === "number" ? event.index : undefined;
+    const block = index === undefined ? undefined : this.#streamBlocks.get(index);
     if (delta?.type === "text_delta" && typeof delta.text === "string") {
-      this.#publish({ data: { text: delta.text }, type: "assistant.delta" }, "disposable");
+      if (block?.kind === "text") this.#appendStreamBlock(block, delta.text);
+      else this.#publish({ data: { text: delta.text }, type: "assistant.delta" }, "disposable");
       return;
     }
     if (delta?.type === "thinking_delta" && typeof delta.thinking === "string") {
-      const index = typeof event.index === "number" ? event.index : undefined;
-      const block = index === undefined ? undefined : this.#streamThinkingBlocks.get(index);
-      if (block) {
-        block.text += delta.thinking;
-        this.#publish(
-          { data: { blockId: block.blockId, text: delta.thinking }, type: "reasoning.delta" },
-          "disposable",
-        );
-      }
+      if (block?.kind === "thinking") this.#appendStreamBlock(block, delta.thinking);
       return;
     }
     if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
-      const index = typeof event.index === "number" ? event.index : undefined;
       const callId = index === undefined ? undefined : this.#toolCallIdAtIndex(index);
       if (callId) {
         this.#publish(
@@ -3299,12 +3359,41 @@ class ClaudeHarnessSession implements HarnessSession {
     }
   }
 
-  #handleAssistantContent(content: unknown): string {
+  /**
+   * A block's live text starts at its first visible character, so a block of
+   * only whitespace never opens a live row that nothing would complete.
+   */
+  #appendStreamBlock(block: StreamContentBlock, text: string): void {
+    const visibleBefore = block.text.trim() !== "";
+    block.text += text;
+    if (!block.text.trim()) return;
+    const live = visibleBefore ? text : block.text;
+    this.#publish(
+      block.kind === "text"
+        ? { data: { text: live }, type: "assistant.delta" }
+        : { data: { blockId: block.blockId, text: live }, type: "reasoning.delta" },
+      "disposable",
+    );
+  }
+
+  /**
+   * A root `assistant` message: Claude's restatement of finished blocks it
+   * streamed, or blocks it never streamed. An error is the CLI's own message:
+   * it restates nothing, and its text is the failure's detail, never a
+   * message of the turn.
+   */
+  #handleAssistantContent(content: unknown, error: boolean): string {
     if (!Array.isArray(content)) return "";
     let text = "";
     for (const block of content) {
       if (!isRecord(block) || typeof block.type !== "string") continue;
-      if (block.type === "text" && typeof block.text === "string") text += block.text;
+      if (block.type === "text" && typeof block.text === "string") {
+        text += block.text;
+        if (!error && !this.#restatesStreamedBlock("text") && block.text.trim())
+          this.#holdText(block.text, false);
+        continue;
+      }
+      this.#releaseHeldText();
       if (block.type === "tool_use") {
         const callId = requireNonEmptyString(block.id, "Claude tool call id");
         const name = requireNonEmptyString(block.name, "Claude tool name");
@@ -3323,24 +3412,89 @@ class ClaudeHarnessSession implements HarnessSession {
           });
         }
       }
-      if (block.type === "thinking" && typeof block.thinking === "string") {
-        this.#assistantThinkingBlocksSeen += 1;
-        if (this.#assistantThinkingBlocksSeen > this.#completedThinkingBlocks.size) {
-          const blockId = this.#nextThinkingBlockId();
-          this.#completedThinkingBlocks.add(blockId);
-          this.#publish({
-            data: { blockId, text: truncateThinkingText(block.thinking) },
-            type: "reasoning.completed",
-          });
-        }
+      if (
+        !error &&
+        block.type === "thinking" &&
+        typeof block.thinking === "string" &&
+        !this.#restatesStreamedBlock("thinking") &&
+        block.thinking.trim()
+      ) {
+        this.#publish({
+          data: {
+            blockId: this.#nextThinkingBlockId(),
+            text: truncateThinkingText(block.thinking),
+          },
+          type: "reasoning.completed",
+        });
       }
     }
     if (text) this.#latestAssistantText = text;
     return text;
   }
 
+  /**
+   * Whether an `assistant` block of this kind restates one the stream already
+   * carries: the open block, or one that ended before its restatement came.
+   */
+  #restatesStreamedBlock(kind: StreamContentBlock["kind"]): boolean {
+    for (const block of this.#streamBlocks.values()) {
+      if (block.kind !== kind || block.restated) continue;
+      block.restated = true;
+      return true;
+    }
+    if (this.#unrestatedBlocks[kind] === 0) return false;
+    this.#unrestatedBlocks[kind] -= 1;
+    return true;
+  }
+
+  /**
+   * The root API message Claude was streaming can stream nothing more: a new
+   * one started, or a message the stream did not carry arrived. Its streamed
+   * text that waited for the message's end, and a text block it left open,
+   * are an attempt the retry restates; the reader's live text of them stays
+   * until the retry's segment completes it. A thought it left open completes
+   * on what it streamed, so its live row does not outlast the Run's reply.
+   */
+  #endStreamMessage(): void {
+    if (this.#heldText?.streamed) this.#heldText = undefined;
+    else this.#releaseHeldText();
+    for (const block of this.#streamBlocks.values()) {
+      if (block.kind !== "thinking" || !block.text.trim()) continue;
+      this.#publish({
+        data: { blockId: block.blockId, text: truncateThinkingText(block.text) },
+        type: "reasoning.completed",
+      });
+    }
+    this.#streamBlocks.clear();
+    this.#streamToolCalls.clear();
+    this.#unrestatedBlocks.text = 0;
+    this.#unrestatedBlocks.thinking = 0;
+    this.#streamMessageId = undefined;
+  }
+
+  #holdText(text: string, streamed: boolean): void {
+    this.#releaseHeldText();
+    this.#heldText = { streamed, text };
+  }
+
+  #releaseHeldText(): void {
+    const held = this.#heldText;
+    this.#heldText = undefined;
+    if (held) this.#publishTextSegment(held.text);
+  }
+
+  /** One prose segment of the root turn, recorded in the order Claude wrote it. */
+  #publishTextSegment(text: string): void {
+    this.#lastTextSegment = text;
+    this.#publish({
+      data: { content: [{ text, type: "text" }], messageId: createId("message") },
+      type: "assistant.message",
+    });
+  }
+
   #handleUserContent(content: unknown, workflowLaunch = false): void {
     if (!Array.isArray(content)) return;
+    this.#releaseHeldText();
     for (const block of content) {
       if (!isRecord(block) || block.type !== "tool_result") continue;
       const callId = requireNonEmptyString(block.tool_use_id, "Claude tool result id");
@@ -3704,6 +3858,7 @@ class ClaudeHarnessSession implements HarnessSession {
   #publishInterrupted(active: ActiveTurn): void {
     active.retry.dispose();
     if (!this.#publisher.claimTerminal(active)) return;
+    this.#releaseHeldText();
     this.#reusable = false;
     this.#cancelPendingRequests("Claude Run was interrupted", "run-ended");
     active.nodes.endAll();
@@ -4199,10 +4354,12 @@ function claudeToolIdentity(name: string): ToolIdentity {
   if (name.startsWith(mcpPrefix)) {
     const separator = name.indexOf("__", mcpPrefix.length);
     if (separator > mcpPrefix.length && separator + 2 < name.length) {
-      return opensteerToolIdentity(
-        name.slice(mcpPrefix.length, separator),
-        name.slice(separator + 2),
-      );
+      const server = name.slice(mcpPrefix.length, separator);
+      const tool = name.slice(separator + 2);
+      // The driver's own local server is Opensteer's too, not another app's.
+      return server === localMcpServerName
+        ? { name: tool, namespace: opensteerToolNamespace }
+        : opensteerToolIdentity(server, tool);
     }
   }
   return { name, namespace: "claude" };

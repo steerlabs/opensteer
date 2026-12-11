@@ -4,7 +4,7 @@ import { useRunningNow } from "@opensteer/client/react";
 import { useShell } from "./app-shell.js";
 import { Icon } from "./icon.js";
 import { SubagentStop } from "./subagent-stop.js";
-import { AgentMark, AgentPhrases, Elapsed, useOpenAgent } from "./subagent-rows.js";
+import { AgentElapsed, AgentMark, AgentPhrases, useOpenAgent } from "./subagent-rows.js";
 
 /**
  * What runs in this conversation now, pinned between the transcript and the
@@ -74,7 +74,7 @@ export const RunningNow = memo(function RunningNow({
         onClick={() => onOpenChange(!open)}
         type="button"
       >
-        <span className="trace-step__icon">
+        <span className="trace-line__icon">
           {model.lead ? (
             <AgentMark card={model.lead} />
           ) : (
@@ -117,20 +117,20 @@ function RunningList({ id, model }: { id: string; model: RunningNowModel }) {
             onClick={() => open(card)}
             type="button"
           >
-            <span className="trace-step__icon">
+            <span className="trace-line__icon">
               <AgentMark card={card} />
             </span>
             <span className="agent-step__text">
               <span className="running-now__title">
-                <span className="trace-step__label">{card.title}</span>
+                <span className="trace-line__label">{card.title}</span>
                 {within ? <span className="running-now__within">in {within}</span> : null}
               </span>
               <span className="agent-step__l2">
                 <AgentPhrases phrases={card.detail} />
               </span>
             </span>
-            <Elapsed
-              className="trace-step__duration agent-step__time"
+            <AgentElapsed
+              className="trace-line__duration agent-step__time"
               endedAt={card.endedAt}
               startedAt={card.startedAt}
             />
@@ -151,20 +151,20 @@ function RunningList({ id, model }: { id: string; model: RunningNowModel }) {
       {model.commands.map((command) => (
         <li className="running-now__row running-now__row--command" key={command.key}>
           <span className="running-now__open">
-            <span className="trace-step__icon running-now__command-glyph">
+            <span className="trace-line__icon running-now__command-glyph">
               <Icon name="terminal" />
             </span>
             <span className="agent-step__text">
               <span className="running-now__title">
-                <span className="trace-step__label">Command</span>
-                <span className="trace-step__detail trace-step__detail--code">
+                <span className="trace-line__label">Command</span>
+                <span className="trace-line__detail trace-line__detail--code">
                   {command.command}
                 </span>
               </span>
               <span className="agent-step__l2">Running in the background</span>
             </span>
-            <Elapsed
-              className="trace-step__duration agent-step__time"
+            <AgentElapsed
+              className="trace-line__duration agent-step__time"
               endedAt={null}
               startedAt={command.startedAt}
             />
@@ -199,7 +199,7 @@ function useRowOnScreen(scroller: RefObject<HTMLElement | null>, key: string | n
     );
     const find = () => {
       const row = root.querySelector(
-        `[data-agent-key="${CSS.escape(key)}"] > .trace-step__row .agent-step__live`,
+        `[data-agent-key="${CSS.escape(key)}"] > .agent-step__row .agent-step__live`,
       );
       if (row === watched) return;
       if (watched) intersection.unobserve(watched);

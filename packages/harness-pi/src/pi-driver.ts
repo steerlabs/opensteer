@@ -623,6 +623,11 @@ class PiHarnessAdapter implements HarnessAdapter {
 
 interface ActiveTurn {
   /**
+   * Assistant messages Pi has ended in this Run. A thought's block id names
+   * the message it belongs to, because Pi counts content from zero in each.
+   */
+  assistantMessages: number;
+  /**
    * Pi's latest message in this run was a final answer. When Pi then starts
    * on a steered message, that answer was the reply of a turn of its own.
    */
@@ -643,6 +648,8 @@ interface ActiveTurn {
   readonly runId: HarnessRunInput["runId"];
   started: boolean;
   terminal: boolean;
+  /** Thinking Pi has streamed in its current assistant message, by content index. */
+  readonly thinking: Map<number, string>;
   readonly toolLifetime: AbortController;
   /**
    * Prompts of messages steered into the Run that Pi has not yet started on.
@@ -768,6 +775,7 @@ class PiHarnessSession implements HarnessSession {
     const images = await piImages("prompt", run.inputs, message, run.attachments);
     const active: ActiveTurn = {
       answered: false,
+      assistantMessages: 0,
       awaitingSteeredTurn: false,
       completion: new Deferred<void>(),
       interruptRequested: run.signal.aborted,
@@ -803,6 +811,7 @@ class PiHarnessSession implements HarnessSession {
       runId: run.runId,
       started: false,
       terminal: false,
+      thinking: new Map(),
       toolLifetime: new AbortController(),
       unansweredSteers: [],
       usage: emptyUsage(),
@@ -1512,25 +1521,26 @@ class PiHarnessSession implements HarnessSession {
       this.#publish({ data: { text }, type: "assistant.delta" });
       return;
     }
+    const blockId = piThinkingBlockId(active, contentIndex);
     if (type === "thinking_delta") {
       const text = optionalString(delta.delta) ?? "";
       if (text.length > 0) {
         delete active.pendingError;
         active.retry.recover();
       }
-      this.#publish({
-        data: { blockId: `thinking-${contentIndex}`, text },
-        type: "reasoning.delta",
-      });
+      active.thinking.set(contentIndex, (active.thinking.get(contentIndex) ?? "") + text);
+      this.#publish({ data: { blockId, text }, type: "reasoning.delta" });
       return;
     }
     if (type === "thinking_end") {
-      const content = optionalString(delta.content) ?? "";
+      // The streamed text completes a thought Pi ends without restating it.
+      const content = optionalString(delta.content) || (active.thinking.get(contentIndex) ?? "");
+      active.thinking.delete(contentIndex);
       if (!content) return;
       delete active.pendingError;
       active.retry.recover();
       this.#publish({
-        data: { blockId: `thinking-${contentIndex}`, text: content.slice(0, 250_000) },
+        data: { blockId, text: content.slice(0, 250_000) },
         type: "reasoning.completed",
       });
     }
@@ -1539,6 +1549,18 @@ class PiHarnessSession implements HarnessSession {
   #publishMessageEnd(active: ActiveTurn, event: PiMessage): void {
     const message = requireObject(event.message, "Pi message_end message");
     if (message.role !== "assistant") return;
+    // A thought the message ended without ending, as a failed attempt does
+    // before Pi retries, completes here on what it streamed, ahead of the
+    // retry's own thoughts and reply.
+    for (const [contentIndex, text] of active.thinking) {
+      if (!text) continue;
+      this.#publish({
+        data: { blockId: piThinkingBlockId(active, contentIndex), text: text.slice(0, 250_000) },
+        type: "reasoning.completed",
+      });
+    }
+    active.assistantMessages += 1;
+    active.thinking.clear();
     accumulateUsage(active.usage, message.usage);
     if (message.stopReason === "error") {
       // Pi emits the failed assistant `message_end` before `auto_retry_start`
@@ -1989,6 +2011,11 @@ export const piRetryablePattern = new RegExp(
 );
 
 const piUsageLimitDetailKey = "piUsageLimit";
+
+/** A thought's block id: the assistant message it belongs to, then its place in that message. */
+function piThinkingBlockId(active: ActiveTurn, contentIndex: number): string {
+  return `thinking-${active.assistantMessages}-${contentIndex}`;
+}
 
 function piTurnError(errorMessage: string | undefined): OpensteerError {
   const message = errorMessage?.trim() || "Pi reported a provider error";

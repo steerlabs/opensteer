@@ -36,7 +36,7 @@ const days = () => [...(log()?.querySelectorAll<HTMLElement>(".agent-view__day")
 const dayLabels = () =>
   days().map((day) => day.querySelector(".agent-view__day-label")?.textContent);
 const stepsOf = (parent: ParentNode | null | undefined) =>
-  [...(parent?.querySelectorAll(".work-step .trace-step__label") ?? [])].map(
+  [...(parent?.querySelectorAll(".work-step .trace-line__label") ?? [])].map(
     (label) => label.textContent,
   );
 const button = (name: string | RegExp, parent: ParentNode = document) =>
@@ -126,7 +126,7 @@ describe("a connected agent's view", () => {
     await act(async () => client.mockAgentWork({ livePanel: "three" }));
     // The step under way, live, at the bottom of today.
     await vi.waitFor(() =>
-      expect(log()?.querySelector(".work-step--active .trace-step__label")?.textContent).toBe(
+      expect(log()?.querySelector(".work-step--active .trace-line__label")?.textContent).toBe(
         "Running a script on Shopping",
       ),
     );
@@ -245,7 +245,7 @@ describe("a connected agent's view", () => {
     await mount(agentView(claude), { mock: seededAgents, hostClient: withWork() });
     const live = () => log()?.querySelectorAll(".work-step--active").length ?? 0;
     await vi.waitFor(() => expect(live()).toBe(1));
-    expect(log()!.querySelector(".work-step--active .trace-step__label")?.textContent).toBe(
+    expect(log()!.querySelector(".work-step--active .trace-line__label")?.textContent).toBe(
       "Running a script on Travel",
     );
     // Another agent's work is never in this one's view.
@@ -257,7 +257,7 @@ describe("a connected agent's view", () => {
     await vi.waitFor(() => expect(live()).toBe(0));
     const steps = [...log()!.querySelectorAll(".work-step")];
     expect(steps.at(-1)?.classList.contains("work-step--failed")).toBe(true);
-    expect(steps.at(-1)?.querySelector(".trace-step__label")?.textContent).toBe(
+    expect(steps.at(-1)?.querySelector(".trace-line__label")?.textContent).toBe(
       "Couldn’t run a script on Travel",
     );
   });

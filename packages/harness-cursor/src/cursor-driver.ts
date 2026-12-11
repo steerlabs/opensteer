@@ -499,6 +499,11 @@ interface ActiveTurn {
   readonly onWorking?: () => void;
   interruptRequested: boolean;
   diagnosticSecrets: readonly string[];
+  /**
+   * The open reasoning block's text, which Cursor's completion frame omits.
+   * A thought this Run left open ends with it, never in the next Run.
+   */
+  reasoningText: string;
   started: boolean;
   terminal: boolean;
   usageReported: boolean;
@@ -538,8 +543,6 @@ class CursorHarnessSession implements HarnessSession {
   #hookEndpoint: CursorHookEndpoint | undefined;
   #skillCatalog: string | undefined;
   #reasoningBlocks = 0;
-  /** The open reasoning block's text, which Cursor's completion frame omits. */
-  #reasoningText = "";
   #stopPromise: Promise<void> | undefined;
 
   private constructor(
@@ -602,6 +605,7 @@ class CursorHarnessSession implements HarnessSession {
       startedToolArguments: new Map(),
       interruptRequested: run.signal.aborted,
       diagnosticSecrets: [],
+      reasoningText: "",
       requestedBy: run.requestedBy,
       runId: run.runId,
       ...(run.onWorking ? { onWorking: run.onWorking } : {}),
@@ -889,16 +893,19 @@ class CursorHarnessSession implements HarnessSession {
           // Cursor's completion frame carries no text of its own, so the block
           // is closed on the text its deltas delivered, kept here because the
           // completion is the only durable record of it.
-          const text = truncateCursorReasoning(this.#reasoningText);
-          this.#reasoningText = "";
-          this.#publish({ data: { blockId, text }, type: "reasoning.completed" });
+          const text = truncateCursorReasoning(active.reasoningText);
+          active.reasoningText = "";
+          if (text.trim()) this.#publish({ data: { blockId, text }, type: "reasoning.completed" });
           return;
         }
+        // A thought's live text starts at its first visible character, so a
+        // thought of only whitespace opens no live row and records nothing.
         const text = typeof frame.text === "string" ? frame.text : "";
-        if (text) {
-          this.#reasoningText += text;
-          this.#publish({ data: { blockId, text }, type: "reasoning.delta" });
-        }
+        const visibleBefore = active.reasoningText.trim() !== "";
+        active.reasoningText += text;
+        if (!active.reasoningText.trim()) return;
+        const live = visibleBefore ? text : active.reasoningText;
+        if (live) this.#publish({ data: { blockId, text: live }, type: "reasoning.delta" });
         return;
       }
       case "tool_call": {

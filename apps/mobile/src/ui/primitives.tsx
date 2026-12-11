@@ -17,7 +17,6 @@ import Animated, {
   cancelAnimation,
   Easing,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withDelay,
   withRepeat,
@@ -37,6 +36,7 @@ import {
 } from "../theme.js";
 import { AddressSentence } from "./address-text.js";
 import { useCopy } from "./copy-mark.js";
+import { useReduceMotion } from "./reduce-motion.js";
 import type { SentencePart } from "./sentence-parts.js";
 
 /**
@@ -382,7 +382,7 @@ export function StatusDot(props: {
   /** How strongly the fill reads; a settled subagent's dot is the muted one at 70%. */
   readonly opacity?: number;
 }): ReactNode {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReduceMotion();
   const breathing = props.live === true && !reduceMotion;
   const opacity = useSharedValue(1);
 
@@ -448,7 +448,7 @@ function TypingDot(props: {
   readonly inline: boolean;
   readonly still: boolean;
 }): ReactNode {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReduceMotion();
   const opacity = useSharedValue(props.still ? 1 : reduceMotion ? 0.6 : 0.3);
   useEffect(() => {
     if (props.still) {
@@ -456,7 +456,10 @@ function TypingDot(props: {
       opacity.value = 1;
       return;
     }
-    if (reduceMotion) return;
+    if (reduceMotion) {
+      opacity.value = 0.6;
+      return;
+    }
     opacity.value = withDelay(
       props.delay,
       withRepeat(

@@ -44,7 +44,7 @@ describe("AgentTranscript", () => {
     expect(stale).not.toContain("stream-caret");
     expect(
       renderToStaticMarkup(<AgentTranscript activity="working" entries={[]} live={false} />),
-    ).not.toContain("working__orb");
+    ).not.toContain("work--live");
   });
 
   it("positions only the viewing human as the user and labels every other author", () => {
@@ -192,7 +192,7 @@ describe("AgentTranscript", () => {
     );
     expect(markup).toContain("Worked for");
     expect(markup).not.toContain("error");
-    expect(markup).not.toContain("run-failure");
+    expect(markup).not.toContain("turn-notice--failed");
   });
 
   it("never puts what a Run consumed under its turn, whatever the engine stated", () => {
@@ -223,7 +223,7 @@ describe("AgentTranscript", () => {
         ]}
       />,
     );
-    expect(markup.indexOf("All tests pass.")).toBeLessThan(markup.indexOf("run-failure"));
+    expect(markup.indexOf("All tests pass.")).toBeLessThan(markup.indexOf("turn-notice--failed"));
     expect(markup).toContain("The Runner disconnected.");
   });
 

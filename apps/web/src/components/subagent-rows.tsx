@@ -3,7 +3,6 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -19,7 +18,6 @@ import {
   assignmentSubagentCard,
   currentAssignment,
   taskOwner,
-  formatDuration,
   subagentGroup,
   type AgentCard,
   type AgentDot,
@@ -35,6 +33,7 @@ import {
   useWorkerTranscripts,
 } from "@opensteer/client/react";
 import { useOptionalShell, useShell } from "./app-shell.js";
+import { Elapsed } from "./trace.js";
 import { Icon } from "./icon.js";
 import { EngineMark } from "./model-picker.js";
 import { LifecycleNews, ObservedWorker, TaskMenu } from "./task-line.js";
@@ -80,18 +79,10 @@ function useAgentFold(key: string, initial: boolean): [boolean, (open: boolean) 
   return [chosen ?? initial, set];
 }
 
-/* ---- Elapsed time: one clock for every label on screen ---- */
+/* ---- Elapsed time ---- */
 
-const ticking = new Map<HTMLElement, number>();
-let clock: number | null = null;
-
-function tick() {
-  const now = Date.now();
-  for (const [element, start] of ticking) element.textContent = formatDuration(now - start);
-}
-
-/** Time since `startedAt`, written in place by one shared clock: ticking never re-renders. */
-export function Elapsed({
+/** A subagent's time since `startedAt`, on the trace's one clock: it ticks while the Host is heard. */
+export function AgentElapsed({
   className,
   endedAt,
   startedAt,
@@ -100,27 +91,13 @@ export function Elapsed({
   endedAt: string | null;
   startedAt: string;
 }) {
-  const live = useContext(AgentsLive);
-  const ref = useRef<HTMLSpanElement | null>(null);
-  const start = Date.parse(startedAt);
-  const running = endedAt === null && live;
-  useEffect(() => {
-    const element = ref.current;
-    if (!running || !element) return;
-    ticking.set(element, start);
-    clock ??= window.setInterval(tick, 1_000);
-    return () => {
-      ticking.delete(element);
-      if (ticking.size === 0 && clock !== null) {
-        window.clearInterval(clock);
-        clock = null;
-      }
-    };
-  }, [running, start]);
   return (
-    <span aria-hidden className={className} ref={ref}>
-      {formatDuration((endedAt ? Date.parse(endedAt) : Date.now()) - start)}
-    </span>
+    <Elapsed
+      className={className}
+      live={useContext(AgentsLive)}
+      since={startedAt}
+      until={endedAt}
+    />
   );
 }
 
@@ -165,12 +142,12 @@ export function returnToAgentRow(scope: ParentNode | null) {
   opener = null;
   if (!key || !scope) return;
   const row = scope.querySelector<HTMLElement>(
-    `[data-agent-key="${CSS.escape(key)}"] > .trace-step__row > .trace-step__head`,
+    `[data-agent-key="${CSS.escape(key)}"] > .agent-step__row > .trace-line__head`,
   );
   const target =
     row ??
     scope.querySelector<HTMLElement>(
-      `[data-agent-members~="${CSS.escape(key)}"] > .trace-step__row > .trace-step__head`,
+      `[data-agent-members~="${CSS.escape(key)}"] > .agent-step__row > .trace-line__head`,
     );
   target?.focus({ preventScroll: !isOffscreen(target) });
 }
@@ -285,7 +262,7 @@ export const AgentRow = memo(function AgentRow({
       : null;
   return (
     <div
-      className={compact ? "trace-step trace-step--compact agent-step" : "trace-step agent-step"}
+      className="agent-step"
       data-agent-key={card.key}
       data-tone={card.tone}
       onContextMenu={
@@ -298,37 +275,37 @@ export const AgentRow = memo(function AgentRow({
       }
     >
       {card.origin === "subagent" ? <LifecycleNews text={card.announcement} /> : null}
-      <div className="trace-step__row">
+      <div className="agent-step__row">
         <RowHead
           label={label}
           onOpen={() => open(card)}
           title={task?.owner ? `${card.title} · ${task.owner}` : card.title}
           to={taskPath}
         >
-          <span className="trace-step__icon">
+          <span className="trace-line__icon">
             <AgentMark card={card} />
           </span>
           {compact ? (
             <span className="agent-step__text agent-step__text--one">
-              <span className="trace-step__label agent-step__title">{card.title}</span>
-              <span className="trace-step__detail agent-step__inline">
+              <span className="trace-line__label agent-step__title">{card.title}</span>
+              <span className="trace-line__detail agent-step__inline">
                 <AgentPhrases phrases={compactAgentPhrases(card)} />
               </span>
             </span>
           ) : (
             <span className="agent-step__text">
-              <span className="trace-step__label agent-step__title">{card.title}</span>
+              <span className="trace-line__label agent-step__title">{card.title}</span>
               <span className="agent-step__l2">
                 <AgentPhrases noun={noun ? card.noun : null} phrases={card.detail} />
               </span>
             </span>
           )}
-          <Elapsed
-            className="trace-step__duration agent-step__time"
+          <AgentElapsed
+            className="trace-line__duration agent-step__time"
             endedAt={card.endedAt}
             startedAt={card.startedAt}
           />
-          <span aria-hidden className="trace-step__chevron">
+          <span aria-hidden className="trace-line__chevron">
             <Icon name="chevron-right" />
           </span>
         </RowHead>
@@ -343,7 +320,7 @@ export const AgentRow = memo(function AgentRow({
         ) : null}
       </div>
       {children.length > 0 ? (
-        <div className="trace-step__lines trace-step__lines--timeline agent-step__lines">
+        <div className="agent-step__lines">
           {children.map((child) => (
             <AgentRow card={child} compact={agentsCompact(children.length)} key={child.key} />
           ))}
@@ -370,7 +347,7 @@ function RowHead({
   return to ? (
     <AreaLink
       aria-label={label}
-      className="trace-step__head agent-step__head"
+      className="trace-line__head agent-step__head"
       title={title}
       to={to}
     >
@@ -379,7 +356,7 @@ function RowHead({
   ) : (
     <button
       aria-label={label}
-      className="trace-step__head agent-step__head"
+      className="trace-line__head agent-step__head"
       onClick={onOpen}
       title={title}
       type="button"
@@ -460,35 +437,31 @@ function FoldRow({
 }) {
   return (
     <div
-      className={open ? "trace-step trace-step--open agent-step" : "trace-step agent-step"}
+      className={open ? "agent-step agent-step--open" : "agent-step"}
       data-agent-members={members}
     >
-      <div className="trace-step__row">
+      <div className="agent-step__row">
         <button
           aria-expanded={open}
           aria-label={name}
-          className="trace-step__head agent-step__head"
+          className="trace-line__head agent-step__head"
           onClick={onToggle}
           type="button"
         >
-          <span className="trace-step__icon">{mark}</span>
+          <span className="trace-line__icon">{mark}</span>
           <span className="agent-step__text">
-            <span className="trace-step__label agent-step__title">{label}</span>
+            <span className="trace-line__label agent-step__title">{label}</span>
             <span className="agent-step__l2">
               <AgentPhrases noun={noun} phrases={detail} />
             </span>
           </span>
-          {time ?? <span className="trace-step__duration agent-step__time" />}
-          <span aria-hidden className="trace-step__chevron">
+          {time ?? <span className="trace-line__duration agent-step__time" />}
+          <span aria-hidden className="trace-line__chevron">
             <Icon name="chevron-right" />
           </span>
         </button>
       </div>
-      {open ? (
-        <div className="trace-step__lines trace-step__lines--timeline agent-step__lines">
-          {children}
-        </div>
-      ) : null}
+      {open ? <div className="agent-step__lines">{children}</div> : null}
     </div>
   );
 }
@@ -513,8 +486,8 @@ export const AgentGroupRow = memo(function AgentGroupRow({ group }: { group: Age
       onToggle={() => setOpen(!open)}
       open={open}
       time={
-        <Elapsed
-          className="trace-step__duration agent-step__time"
+        <AgentElapsed
+          className="trace-line__duration agent-step__time"
           endedAt={group.endedAt}
           startedAt={group.startedAt}
         />
@@ -548,8 +521,8 @@ export const WorkflowRow = memo(function WorkflowRow({ card }: { card: AgentCard
       onToggle={() => setOpen(!open)}
       open={open}
       time={
-        <Elapsed
-          className="trace-step__duration agent-step__time"
+        <AgentElapsed
+          className="trace-line__duration agent-step__time"
           endedAt={card.endedAt}
           startedAt={card.startedAt}
         />
@@ -557,11 +530,11 @@ export const WorkflowRow = memo(function WorkflowRow({ card }: { card: AgentCard
     >
       <WorkflowPhases card={card} />
       {card.opens ? (
-        <div className="trace-step trace-step--compact agent-step">
-          <div className="trace-step__row">
-            <button className="trace-step__head" onClick={() => openAgent(card)} type="button">
-              <span aria-hidden className="trace-step__icon" />
-              <span className="trace-step__label">Open workflow</span>
+        <div className="agent-step">
+          <div className="agent-step__row">
+            <button className="trace-line__head" onClick={() => openAgent(card)} type="button">
+              <span aria-hidden className="trace-line__icon" />
+              <span className="trace-line__label">Open workflow</span>
             </button>
           </div>
         </div>
@@ -604,19 +577,22 @@ function PhaseRow({
   const number = <span className="agent-step__number">{position}</span>;
   if (phase.members.length === 0)
     return (
-      <div className="trace-step trace-step--compact agent-step agent-step--pending">
-        <div className="trace-step__row">
+      <div className="agent-step agent-step--pending">
+        <div className="agent-step__row">
           <div
             aria-label={agentPhaseLabel(phase, position)}
-            className="trace-step__head"
+            className="trace-line__head"
             role="note"
           >
-            <span aria-hidden className="trace-step__icon">
+            <span aria-hidden className="trace-line__icon">
               {number}
             </span>
-            <span className="trace-step__label agent-step__title">{phase.title}</span>
-            <span className="trace-step__detail">
-              <AgentPhrases phrases={phase.detail} />
+            {/* One line that ends in one ellipsis, as every row's label and detail do. */}
+            <span className="trace-line__text">
+              <span className="trace-line__label agent-step__title">{phase.title}</span>{" "}
+              <span className="trace-line__detail">
+                <AgentPhrases phrases={phase.detail} />
+              </span>
             </span>
           </div>
         </div>

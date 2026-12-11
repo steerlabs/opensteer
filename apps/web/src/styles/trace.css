@@ -1,0 +1,593 @@
+/* ---- The trace ----
+   How an agent's turn reads: its status line, then what it wrote and what it
+   did, in order. Every line of work is one row — a glyph in a 20px slot, a
+   label and its detail on one line, then what failed, how long it took and a
+   chevron — so a step, a thought, a group, the live row, the thinking tail and
+   a place all share one height, one ink and one indent. Rows of one stretch
+   pack with no gap between them; prose stands apart from them.
+
+   The numbers every surface that draws a trace matches:
+     row 24px (44px at a coarse pointer), slot 20px, glyph 15px, gap 6px,
+     label 13px regular in --trace-ink, detail --muted-dim (code 11.5px mono),
+     body indent 26px, an open list at most min(18rem, 50dvh). */
+
+:root {
+  /* The label's ink: --muted lifted a step toward --text-soft, which it reaches on hover or open. */
+  --trace-ink: color-mix(in srgb, var(--muted) 60%, var(--text-soft));
+  --trace-slot: 20px;
+  --trace-gap: 6px;
+  --trace-indent: calc(var(--trace-slot) + var(--trace-gap));
+  --trace-row: 24px;
+  --trace-list-height: min(18rem, 50dvh);
+}
+
+.trace-line {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.trace-line__head {
+  display: flex;
+  align-items: center;
+  gap: var(--trace-gap);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--trace-row);
+  padding: 2px var(--space-2) 2px 0;
+  border-radius: var(--radius-xs);
+  color: var(--trace-ink);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-normal);
+  line-height: 20px;
+  text-align: left;
+  text-decoration: none;
+}
+
+button.trace-line__head,
+a.trace-line__head,
+.trace-live {
+  cursor: pointer;
+}
+
+a.trace-line__head:hover {
+  text-decoration: none;
+}
+
+.trace-line__head:focus-visible,
+.trace-live:focus-visible {
+  outline: 2px solid var(--ember);
+  outline-offset: -2px;
+}
+
+.trace-line__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--trace-slot);
+  height: 20px;
+  color: var(--muted-dim);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.trace-line__icon > svg,
+.trace-line__icon > .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.trace-line__icon .site-mark {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+}
+
+.trace-line__icon .site-mark svg {
+  width: 10px;
+  height: 10px;
+}
+
+/* A browser stretch shows up to three of its tabs, overlapping a little, in the glyph's place. */
+.trace-line__icon:has(> .trace-line__marks) {
+  width: auto;
+  min-width: var(--trace-slot);
+}
+
+.trace-line__marks {
+  display: flex;
+  align-items: center;
+}
+
+.trace-line__marks > * + * {
+  margin-inline-start: -3px;
+  box-shadow: 0 0 0 1.5px var(--ground);
+}
+
+/* The label and its detail are one line that ends in one ellipsis. */
+.trace-line__text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-line__label {
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.trace-line__detail {
+  color: var(--muted-dim);
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.trace-line__detail--code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.trace-line__failed {
+  flex: none;
+  color: var(--amber-text);
+}
+
+/* A step that never came back, or whose turn was stopped: said, quietly, not as a failure. */
+.trace-line__stopped {
+  flex: none;
+  color: var(--muted-dim);
+}
+
+.trace-line--failed > .trace-line__head .trace-line__icon {
+  color: var(--amber);
+}
+
+.trace-line__duration {
+  flex: none;
+  color: var(--muted-dim);
+  font-size: var(--text-md);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The chevron says a row opens: it shows on hover, on focus and while open. */
+.trace-line__chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  color: var(--muted-dim);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.trace-line__chevron svg {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.trace-line__head:hover .trace-line__chevron,
+.trace-line__head:focus-visible .trace-line__chevron,
+.trace-live:hover .trace-line__chevron,
+.trace-live:focus-visible .trace-line__chevron,
+.trace-line--open > .trace-line__head .trace-line__chevron {
+  opacity: 1;
+}
+
+.trace-line--open > .trace-line__head .trace-line__chevron svg {
+  transform: rotate(90deg);
+}
+
+button.trace-line__head:hover,
+a.trace-line__head:hover,
+.trace-line--open > .trace-line__head {
+  color: var(--text-soft);
+}
+
+button.trace-line__head:hover .trace-line__icon,
+a.trace-line__head:hover .trace-line__icon,
+button.trace-line__head:hover .trace-line__detail,
+a.trace-line__head:hover .trace-line__detail {
+  color: var(--muted);
+}
+
+/* A row with nothing to open, a Request's receipt, says all of itself on as many lines as it takes. */
+.trace-line--wrap > .trace-line__head {
+  align-items: flex-start;
+}
+
+.trace-line--wrap .trace-line__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A tab that has since closed stays, quieter, and opens nothing. */
+.trace-line--ended {
+  opacity: 0.6;
+}
+
+.trace-line--ended .site-mark {
+  filter: grayscale(1);
+}
+
+/* The work under way: a slow light passes across its words. */
+.trace-line__label--live,
+.work--live .work__label {
+  background: linear-gradient(90deg, var(--trace-ink) 0%, var(--text) 45%, var(--trace-ink) 90%) 0
+    0 / 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: work-shimmer 2.4s linear infinite;
+}
+
+@keyframes work-shimmer {
+  from {
+    background-position: 120% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
+}
+
+/* The live row: what the stretch under way is doing, with its latest thought above it. One button
+   opens the stretch. */
+.trace-live {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-xs);
+  text-align: left;
+}
+
+.trace-live__thought {
+  color: var(--muted-dim);
+}
+
+/* A group: its line, a sleeping Device's line under it while it is closed, and its rows once open. */
+.trace-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* What is under a row once it opens hangs from the label, not the glyph. */
+.trace-line__body {
+  margin: var(--space-2) 0 var(--space-8) var(--trace-indent);
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+/* An open group's rows, flat, in a list that scrolls past its height. */
+.trace-list {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--trace-list-height);
+  margin-bottom: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  animation: fade-in var(--duration-fast) var(--ease-out);
+}
+
+/* A step refused because its Device sleeps says so under its row, or its group's, from the label. */
+.trace-line > .asleep-moment,
+.trace-group > .asleep-moment {
+  margin: var(--space-2) 0 var(--space-4) var(--trace-indent);
+}
+
+.trace-list__spacer {
+  flex-shrink: 0;
+  pointer-events: none;
+  contain: strict;
+}
+
+.trace-thought {
+  max-height: var(--trace-list-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  color: var(--text-soft);
+  font-size: var(--text-lg);
+}
+
+.trace-thought .md-prose {
+  color: inherit;
+  font-size: inherit;
+}
+
+.trace-list[data-fade-top],
+.trace-thought[data-fade-top] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
+  mask-image: linear-gradient(to bottom, transparent, var(--mask-ink) 18px);
+}
+
+.trace-list[data-fade-bottom],
+.trace-thought[data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
+  mask-image: linear-gradient(to bottom, var(--mask-ink) calc(100% - 22px), transparent);
+}
+
+.trace-list[data-fade-top][data-fade-bottom],
+.trace-thought[data-fade-top][data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--mask-ink) 18px,
+    var(--mask-ink) calc(100% - 22px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--mask-ink) 18px,
+    var(--mask-ink) calc(100% - 22px),
+    transparent
+  );
+}
+
+/* ---- An open step ---- */
+
+.trace-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.trace-detail__summary {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.trace-detail__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.trace-detail__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: 20px;
+  color: var(--muted-dim);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.trace-detail__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: inherit;
+  font: inherit;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.trace-detail__toggle .trace-line__chevron {
+  opacity: 1;
+}
+
+.trace-detail__toggle:hover,
+.trace-detail__toggle[aria-expanded="true"] {
+  color: var(--text-soft);
+}
+
+.trace-detail__toggle[aria-expanded="true"] .trace-line__chevron svg {
+  transform: rotate(90deg);
+}
+
+.trace-detail__label .mark {
+  opacity: 1;
+}
+
+.trace-code {
+  max-height: var(--trace-list-height);
+  margin: 0;
+  padding: var(--space-8) var(--space-10);
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--fill-quiet);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: thin;
+}
+
+.trace-code--command {
+  color: var(--text-soft);
+}
+
+.trace-code--command::before {
+  content: "$ ";
+  color: var(--muted-dim);
+  user-select: none;
+}
+
+.trace-detail__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--amber-text);
+  font-size: var(--text-md);
+}
+
+.trace-detail__empty {
+  color: var(--muted-dim);
+  font-size: var(--text-md);
+}
+
+/* ---- The status line ----
+   The turn's one disclosure, on a row of the trace's own height. While the
+   trace under it is shown, a hairline sets it off from what it opened. */
+
+.work {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.work--open {
+  margin-bottom: var(--space-6);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+
+.work__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: var(--trace-row);
+  padding: 2px var(--space-4) 2px 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  text-align: left;
+}
+
+.work__label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+.trace-elapsed {
+  font-variant-numeric: tabular-nums;
+}
+
+.work__toggle {
+  cursor: pointer;
+}
+
+.work__toggle:hover .work__label,
+.work__toggle:focus-visible .work__label {
+  color: var(--text-soft);
+}
+
+.work__chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  color: var(--muted-dim);
+}
+
+.work__chevron svg {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.work__toggle[aria-expanded="true"] .work__chevron svg {
+  transform: rotate(90deg);
+}
+
+/* ---- A turn's order ----
+   Its rows of work pack; what it wrote, and the cards of what it started,
+   stand a little apart from them. */
+
+.turn__content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.turn__content > .msg--assistant__body {
+  margin-block: var(--space-6);
+}
+
+.turn__content > .msg--assistant__body:first-child {
+  margin-top: 0;
+}
+
+.turn__content > .msg--assistant__body:last-child {
+  margin-bottom: 0;
+}
+
+.turn__content > .agent-step {
+  margin-block: var(--space-4);
+}
+
+/* What the window leaves out, and work still loading: a quiet line where the rows start. */
+.trace__earlier {
+  align-self: flex-start;
+  min-height: var(--trace-row);
+  padding-inline-start: var(--trace-indent);
+  color: var(--muted-dim);
+  font-size: var(--text-md);
+  line-height: 20px;
+  text-align: left;
+  transition: color var(--duration-fast) var(--ease-out);
+}
+
+button.trace__earlier:hover,
+button.trace__earlier:focus-visible {
+  color: var(--text-soft);
+}
+
+/* Touch has no hover, so a row's chevron stays in sight. */
+@media (hover: none) {
+  .trace-line__chevron {
+    opacity: 0.5;
+  }
+}
+
+/* A finger needs a 44px target: each row that opens or links grows by padding, never by bigger
+   text. A row with nothing to press keeps its height. `:where` keeps the rows' own specificity, so a
+   subagent's card still sets its own. */
+@media (pointer: coarse) {
+  .trace-line__head:where(button, a),
+  .work__head:where(button) {
+    min-height: var(--touch-target);
+    padding-block: var(--space-12);
+  }
+
+  .trace-live > .trace-line__head {
+    min-height: 34px;
+    padding-block: var(--space-6);
+  }
+
+  .trace-live > .trace-line__head:last-child {
+    padding-bottom: var(--space-12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-line__label--live,
+  .work--live .work__label {
+    background: none;
+    color: var(--text-soft);
+    animation: none;
+  }
+
+  .trace-line__body,
+  .trace-list {
+    animation: none;
+  }
+}
+
+/* A summary the Run is writing, or wrote, with the Stop for it beside its line. */
+.turn-compaction {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.turn-compaction > .trace-line {
+  flex: 1;
+}
