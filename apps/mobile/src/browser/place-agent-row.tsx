@@ -2,7 +2,7 @@ import {
   canRespondToRequests,
   connectedAgentDistinctions,
   phoneSentence,
-  sessionActionParts,
+  agentActionParts,
   taskWorkView,
   threadActivity,
   threadStopTarget,
@@ -10,115 +10,103 @@ import {
   type HostSnapshot,
 } from "@opensteer/client/host";
 import { useConnectedAgents, useHostSelector, useThreadTranscript } from "@opensteer/client/react";
+import type { AgentConnectionId, WorkOwner } from "@opensteer/core";
 import * as Haptics from "expo-haptics";
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, space, touchTarget } from "../theme.js";
-import { useAgentSessionStop } from "../thread/agent-session-hooks.js";
-import { placeSessionLine } from "../thread/agent-session-model.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { AgentMarks } from "./agent-marks.js";
 import { standingWords, type StandingAgent } from "./place-agents.js";
 
-const selectThreads = (snapshot: HostSnapshot) => snapshot.threads;
-
 /**
- * One agent in the tab: its mark, its task and what it is doing here, which open its task, and
- * the Stop its task has. A connected agent's own work has no Run, so its Stop ends its session.
+ * One task or connected agent in the tab: its mark, its name and what it is doing here, which
+ * open its conversation or the agent's own view, and its Stop. A connected agent's Stop refuses
+ * everything it asks until the person resumes it, as Stop in its own view does.
  */
 export const PlaceAgentRow = memo(function PlaceAgentRow(props: {
   readonly agent: StandingAgent;
   readonly hostClient: HostClient;
-  readonly onOpen: (threadId: string) => void;
+  readonly onOpen: (owner: WorkOwner) => void;
   readonly tabId: string;
 }): ReactNode {
-  const { agent, hostClient, tabId } = props;
-  const threads = useHostSelector(hostClient, selectThreads);
-  const session = useMemo(
-    () =>
-      placeSessionLine(
-        { threads },
-        {
-          occupants: [{ threadId: agent.threadId, title: agent.title }],
-          tabId,
-        },
-      ),
-    [agent.threadId, agent.title, tabId, threads],
-  );
-  // Two connected agents with one name are told apart by the word the list of agents uses.
-  const { connections } = useConnectedAgents(hostClient);
-  const connectionId = threads.find(({ id }) => id === agent.threadId)?.externalWork?.connection.id;
-  const distinction = useMemo(
-    () =>
-      connectionId === undefined
-        ? undefined
-        : connectedAgentDistinctions(connections ?? []).get(connectionId),
-    [connectionId, connections],
-  );
+  const { agent, hostClient } = props;
   const [failed, setFailed] = useState(false);
   const said = failed ? "Couldn’t stop" : standingWords(agent.standing);
-  const who =
-    agent.connectedAgentName === undefined
-      ? undefined
-      : [agent.connectedAgentName, distinction].filter(Boolean).join(" · ");
-  const words = who === undefined ? said : `${who} · ${said}`;
+  // Two connected agents with one name are told apart by the word the list of agents uses.
+  const { connections } = useConnectedAgents(agent.kind === "agent" ? hostClient : null);
+  const distinction =
+    agent.kind === "agent"
+      ? (connectedAgentDistinctions(connections ?? []).get(agent.owner.connectionId) ?? null)
+      : null;
+  const title = distinction === null ? agent.title : `${agent.title} · ${distinction}`;
   return (
     <View style={styles.row}>
       <Pressable
-        accessibilityHint="Opens its task"
-        accessibilityLabel={`${agent.title}, ${words}`}
+        accessibilityHint={agent.kind === "task" ? "Opens its task" : "Opens this agent"}
+        accessibilityLabel={`${title}, ${said}`}
         accessibilityRole="button"
-        onPress={() => props.onOpen(agent.threadId)}
+        onPress={() => props.onOpen(agent.owner)}
         style={({ pressed }) => [styles.open, pressed && styles.pressed]}
       >
         <AgentMarks agents={[agent]} />
         <View style={styles.words}>
           <AppText numberOfLines={2} role="bodyMedium">
-            {agent.title}
+            {title}
           </AppText>
           <AppText
             role="secondary"
             style={agent.standing === "needs-you" && !failed ? styles.needsYou : null}
             tone={failed ? "danger" : agent.standing === "acting" ? "soft" : "muted"}
           >
-            {words}
+            {said}
           </AppText>
         </View>
       </Pressable>
-      {session === null ? (
-        <TaskStop hostClient={hostClient} onFailed={setFailed} threadId={agent.threadId} />
-      ) : session.stop === null ? null : (
-        <SessionStop
+      {agent.kind === "task" ? (
+        <TaskStop hostClient={hostClient} onFailed={setFailed} threadId={agent.owner.threadId} />
+      ) : agent.standing === "holding" ? null : (
+        <AgentStop
+          agent={agent}
+          connectionId={agent.owner.connectionId}
+          distinction={distinction}
           hostClient={hostClient}
-          label={phoneSentence(
-            distinction
-              ? sessionActionParts("work.stop", session.agent, distinction)
-              : session.stopLabelParts,
-          )}
-          sessionId={session.stop.sessionId}
-          threadId={session.threadId}
+          onFailed={setFailed}
         />
       )}
     </View>
   );
 });
 
-/** A connected agent's session, ended by the same Stop its task has. */
-function SessionStop(props: {
+/** A connected agent at work here, stopped as its own view's Stop does. */
+function AgentStop(props: {
+  readonly agent: Extract<StandingAgent, { kind: "agent" }>;
+  readonly connectionId: AgentConnectionId;
+  readonly distinction: string | null;
   readonly hostClient: HostClient;
-  readonly label: string;
-  readonly sessionId: string;
-  readonly threadId: string;
+  readonly onFailed: (failed: boolean) => void;
 }): ReactNode {
-  const stop = useAgentSessionStop(props.hostClient, props.threadId, props.sessionId);
+  const { agent, connectionId, onFailed } = props;
+  const agents = useConnectedAgents(props.hostClient);
+  const connection = agents.connections?.find(({ id }) => id === connectionId);
+  const busy = agents.pending === connectionId && agents.pendingAction === "stop";
+  // A stopped agent does nothing until resumed, in its own view.
+  if (connection?.stoppedAt || agents.stop === undefined) return null;
+  const stop = agents.stop;
   return (
     <ComposerAction
-      busy={stop.running}
+      busy={busy}
       disabled={false}
       kind="stop"
-      label={props.label}
-      onPress={() => void stop.run()}
+      label={phoneSentence(
+        agentActionParts("work.stop", agent.agent, props.distinction ?? undefined),
+      )}
+      onPress={() => {
+        onFailed(false);
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+        void stop(connectionId).then((stopped) => onFailed(!stopped));
+      }}
     />
   );
 }

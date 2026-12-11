@@ -37,6 +37,7 @@ import {
   type TabId,
   type TabTarget,
   type TabUnavailableCode,
+  type WorkOwner,
 } from "@opensteer/core";
 import { computerAppIdentityKey, type TabViewer } from "@opensteer/protocol";
 import { isRecord } from "@opensteer/shared/isRecord";
@@ -551,12 +552,17 @@ function Focused(
     readonly threadId: string;
   } | null>(null);
 
-  // Who is here: the tasks the Host says use this tab, working while they act in it, and nothing nearby.
+  // Who is here: the tasks and connected agents the Host says use this tab, working while they
+  // act in it, and nothing nearby. Only a task's conversation can stand beside the page.
   const agents = usePlaceAgents(hostClient, tab.tabId);
+  const tasksHere = useMemo(
+    () => agents.agents.flatMap((agent) => (agent.kind === "task" ? [agent] : [])),
+    [agents],
+  );
 
   const [chosen, setChosen] = useState<Companion | null>(null);
   const [remembered, setRemembered] = useState<string | null | undefined>(undefined);
-  const firstAgent = agents.agents[0]?.threadId ?? null;
+  const firstAgent = tasksHere[0]?.owner.threadId ?? null;
   if (remembered === undefined && firstAgent !== null) setRemembered(firstAgent);
   const automatic = remembered === undefined ? firstAgent : remembered;
   const companion: Companion | null =
@@ -765,7 +771,22 @@ function Focused(
     [appId, appThreadId, closing.close, closing.closing, openAppThread, reloadApp, reportApp],
   );
   const onAsk = paired ? askBeside : askAway;
-  const onOpenAgent = paired ? showBeside : openThread;
+  // A task opens its conversation (beside the page while paired); a connected agent its own view.
+  const openOwner = useCallback(
+    (owner: WorkOwner, beside: boolean) => {
+      if (owner.kind === "task") (beside ? showBeside : openThread)(owner.threadId);
+      else
+        navigation.dispatch(
+          StackActions.push("AgentView", { deploymentId, connectionId: owner.connectionId }),
+        );
+    },
+    [deploymentId, navigation, openThread, showBeside],
+  );
+  const onOpenAgent = useCallback(
+    (owner: WorkOwner) => openOwner(owner, paired),
+    [openOwner, paired],
+  );
+  const onAnswer = useCallback((owner: WorkOwner) => openOwner(owner, false), [openOwner]);
   // A choice made in a sheet over this tab, handed back as it closed: done as the bar does it.
   const handed = route.chosen ?? null;
   const latestChoice = useRef({ navigation, onAsk, onOpenAgent });
@@ -775,7 +796,7 @@ function Focused(
     const act = latestChoice.current;
     act.navigation.setParams({ chosen: undefined });
     if (handed.kind === "ask") act.onAsk("task");
-    else act.onOpenAgent(handed.threadId);
+    else act.onOpenAgent(handed.owner);
   }, [handed]);
   const verticalBar = useVerticalBar();
   const companionShown = companion !== null;
@@ -816,15 +837,15 @@ function Focused(
         : null,
     [appMenu, appPaired, appThreadId, askBeside],
   );
-  const others = agents.agents.some(({ threadId }) => threadId !== besideId);
+  const others = tasksHere.some(({ owner }) => owner.threadId !== besideId);
   const pairMenu: NativeMenuSection[] = [
     askChoices({ asksThread: false, onAsk: askBeside }),
     others
-      ? agents.agents.map((agent) => ({
-          id: `beside:${agent.threadId}`,
+      ? tasksHere.map((agent) => ({
+          id: `beside:${agent.owner.threadId}`,
           label: `${agent.title} · ${placeAgentState(agent)}`,
-          onPress: () => showBeside(agent.threadId),
-          selected: agent.threadId === besideId,
+          onPress: () => showBeside(agent.owner.threadId),
+          selected: agent.owner.threadId === besideId,
         }))
       : [],
   ];
@@ -962,7 +983,7 @@ function Focused(
                 <CompanionCapsule
                   actions={companionActions(companion.threadId)}
                   title={
-                    agents.agents.find(({ threadId }) => threadId === companion.threadId)?.title ??
+                    tasksHere.find(({ owner }) => owner.threadId === companion.threadId)?.title ??
                     ""
                   }
                 />
@@ -978,7 +999,7 @@ function Focused(
   return (
     <PlaceBarProvider
       action={placeAction}
-      onAnswer={openThread}
+      onAnswer={onAnswer}
       onShowTabs={onShowTabs}
       tabs={tabsButton}
       verticalBar={verticalBar}

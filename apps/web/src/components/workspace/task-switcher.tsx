@@ -130,7 +130,7 @@ function personTasks(): (snapshot: HostSnapshot) => Pick<TaskList, "working" | "
   return (snapshot) => {
     if (source === null || !sameTaskListSource(source, snapshot)) {
       source = snapshot;
-      const next = taskList(snapshot, { personTasksOnly: true });
+      const next = taskList(snapshot);
       list = { working: next.working, ready: next.ready };
     }
     return list;

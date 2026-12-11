@@ -2,7 +2,6 @@ import { clientSendKeyWireReserve } from "@opensteer/protocol/transcript";
 import type { DatabaseSchema } from "./schema.js";
 import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
 import type {
-  AgentSessionId,
   DeploymentId,
   DeviceId,
   EnvironmentId,
@@ -112,8 +111,6 @@ export interface CommitNotice {
   readonly resourceKinds: ReadonlySet<DurablePersonalResourceKind>;
   /** The catalog tabs this commit changed, so a listener can tell whose they are. */
   readonly changedTabs: ReadonlySet<string>;
-  /** Clear the in-memory places of sessions ended by Done before waking the task's readers. */
-  readonly doneAgentSessions?: readonly AgentSessionId[];
 }
 
 export type PersonalCommitReaction =
@@ -143,7 +140,8 @@ export type PersonalCommitReaction =
       readonly kind: DatabaseSchema["requests"]["kind"];
       readonly status: DatabaseSchema["requests"]["status"];
       readonly opened: boolean;
-      readonly threadId: ThreadId;
+      /** Null for a Request with no task (an agent's own ask, or a Home ask). */
+      readonly threadId: ThreadId | null;
       readonly runId: RunId | null;
     }
   | {
@@ -231,7 +229,6 @@ export interface PersonalCommit {
     readonly changedScopes: readonly string[];
     readonly resourceKinds: readonly DurablePersonalResourceKind[];
     readonly changedTabs: readonly string[];
-    readonly doneAgentSessions?: readonly AgentSessionId[];
   };
   readonly reactions: readonly PersonalCommitReaction[];
 }
@@ -255,7 +252,6 @@ export function collectPersonalCommits(database: TargetDb) {
           changedScopes: [...notice.changedScopes],
           resourceKinds: [...notice.resourceKinds],
           changedTabs: [...notice.changedTabs],
-          ...(notice.doneAgentSessions ? { doneAgentSessions: notice.doneAgentSessions } : {}),
         },
         reactions: [],
       });
@@ -330,7 +326,6 @@ class Mutation {
   readonly #resetScopes = new Set<PersonalScopeKey>();
   readonly #reactions = new Set<() => void | Promise<unknown>>();
   readonly #ownerReactions: PersonalCommitReaction[] = [];
-  #doneAgentSessions?: readonly AgentSessionId[];
   readonly #transcript = new Map<
     string,
     { placement?: TranscriptPlacement; writes: ProjectionWrite[] }
@@ -518,9 +513,6 @@ class Mutation {
 
   reaction(dispatch: () => void | Promise<unknown>) {
     this.#reactions.add(dispatch);
-  }
-  sessionsEndedByDone(ids: readonly AgentSessionId[]) {
-    if (ids.length) this.#doneAgentSessions = [...(this.#doneAgentSessions ?? []), ...ids];
   }
   react(reaction: PersonalCommitReaction) {
     if (
@@ -716,7 +708,6 @@ class Mutation {
       floor,
       resourceKinds: this.resourceKinds,
       changedTabs: this.changedTabs,
-      ...(this.#doneAgentSessions ? { doneAgentSessions: this.#doneAgentSessions } : {}),
       changedScopes: new Set([
         ...this.#scopes.keys(),
         ...[...this.changedTabs].map((id) => `tab:${id}`),
@@ -758,7 +749,6 @@ export type PersonalMutation = Pick<
   | "pendingRequestsChanged"
   | "bumpResource"
   | "changeTabs"
-  | "sessionsEndedByDone"
   | "purge"
   | "fence"
   | "receipt"
@@ -924,7 +914,7 @@ export async function commitPersonalMutation<Result>(
 }
 
 /** The Requests that wait on the person. */
-export const threadPendingRequestsCount = sql<number>`(
+const threadPendingRequestsCount = sql<number>`(
     (select count(*) from requests
       where originating_thread_id = threads.id and status = 'pending')
   )::integer`;

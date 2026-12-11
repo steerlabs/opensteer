@@ -3,17 +3,11 @@ import { ThreadIdSchema } from "@opensteer/core";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import {
-  agentWords,
-  HostClientRequestError,
-  mutationIdempotencyKey,
-  unwrapRpcResult,
-} from "@opensteer/client/host";
+import { agentWords, HostClientRequestError, mutationIdempotencyKey } from "@opensteer/client/host";
 import { HostTransportError } from "@opensteer/client/connections";
 import {
   MockHostClient,
-  mockAgentOperationRequestId,
-  mockAgentWorkThreads,
+  mockAgentWorkAgents,
   mockConnectedAgents,
   mockCoveringDevices,
 } from "@opensteer/client/mock";
@@ -82,6 +76,7 @@ async function mount(client: MockHostClient, at = base) {
               }
             />
             <Route path="/tasks/:threadId" element={<Where />} />
+            <Route path="/agents/:connectionId" element={<Where />} />
           </Routes>
         </ShellContext>
       </MemoryRouter>,
@@ -163,7 +158,7 @@ describe("Connected agents list", () => {
     expect(page.querySelectorAll(".agent-mark .provider-logo")).toHaveLength(2);
   });
 
-  it("marks each active connection by its sessions and clears the mark when work ends", async () => {
+  it("marks each active connection by what it does now and clears the mark when work ends", async () => {
     host = seeded();
     const page = await mount(host);
     const row = (id: string) => page.querySelector(`a[href="${base}/${id}"]`);
@@ -179,9 +174,8 @@ describe("Connected agents list", () => {
     expect(dot(claude)).toBe("asking");
     expect(row(claude)?.querySelector(".agent-row__line--asking")).not.toBeNull();
     expect(dot(shopHelper)).toBeNull();
-    const threadId = mockAgentWorkThreads.shopping;
-    const sessionId = host.getSnapshot().threads.find(({ id }) => id === threadId)!.agentSessionId!;
-    await act(async () => expect(host!.stopAgentSession(threadId, sessionId)).toBe(true));
+    // ChatGPT's work closes, as the Home says when it does.
+    await act(async () => host!.mockAgentLive(mockAgentWorkAgents.quiet, null));
     expect(dot(chatgpt)).toBeNull();
     expect(row(chatgpt)?.querySelector(".working-ring")).toBeNull();
     expect(dot(claude)).toBe("asking");
@@ -246,7 +240,7 @@ describe("Connected agents list", () => {
 });
 
 describe("one connected agent", () => {
-  it("shows the working task, hides Watch when it ends, and opens the task from Watch", async () => {
+  it("keeps to its access and connection, and opens everything it did as its one view", async () => {
     const client = seeded();
     host = client;
     const activity = vi.fn(client.rpc["connections.activity"]);
@@ -255,230 +249,24 @@ describe("one connected agent", () => {
       configurable: true,
     });
     const page = await mount(client, `${base}/${claude}`);
-    const watch = () =>
-      page.querySelector<HTMLButtonElement>(
-        '[aria-labelledby="connected-agent-now"] button[aria-label="Watch Claude"]',
-      );
-    expect(status(page)).toBe("");
-    expect(watch()).toBeNull();
+    await vi.waitFor(() => expect(page.textContent).toContain("Claude"));
+    // Working or not, its work is never drawn here: no trace, no Watch, no activity read.
     await act(async () => client.mockAgentWork());
     expect(status(page)).toBe("");
-    expect(page.querySelector(".connected-agent__header a")).toBeNull();
-    expect(page.querySelector(".connected-agent__session-title")?.textContent).toBe(
-      "Find flights to Lisbon",
+    expect(page.querySelector(".work-trace, .work-step")).toBeNull();
+    expect(page.querySelector('button[aria-label="Watch Claude"]')).toBeNull();
+    expect(page.textContent).not.toContain("Find flights to Lisbon");
+    expect(activity).not.toHaveBeenCalled();
+    // One row says where its work is, and opens it.
+    expect(page.textContent).toContain(
+      "ActivityEverything Claude did here, what it asks, and Stop or Resume.Open",
     );
-    expect(activity).toHaveBeenCalledWith(
-      { connectionId: claude },
-      { signal: expect.any(AbortSignal) },
-    );
-    const threadId = mockAgentWorkThreads.working;
-    const sessionId = client.getSnapshot().activeTasks.find(({ thread }) => thread.id === threadId)
-      ?.thread.agentSessionId;
-    expect(sessionId).toBeTruthy();
-    await act(async () => expect(client.stopAgentSession(threadId, sessionId!)).toBe(true));
-    expect(status(page)).toBe("");
-    expect(watch()).toBeNull();
-    await act(async () => client.mockAgentWork());
-    expect(activity).toHaveBeenCalledTimes(1);
-    expect(watch()?.textContent).toBe("Watch");
-    await act(async () => watch()!.click());
-    expect(path).toBe(`/tasks/${threadId}`);
-  });
-
-  it("shows Now only during this agent's session, with the task's operation rows and Stop", async () => {
-    host = seeded();
-    const page = await mount(host, `${base}/${chatgpt}`);
-    const now = () => page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-now"]');
-    expect(now()).toBeNull();
-    await act(async () => host!.mockAgentWork({ livePanel: "three" }));
-    const section = now()!;
-    expect(section.querySelector("h2")?.textContent).toBe("Now");
-    expect(section.querySelectorAll(".connected-agent__session")).toHaveLength(1);
-    expect(section.querySelector(".connected-agent__session-place")?.textContent).toBe(
-      "Shopping · Studio Mac",
-    );
-    // Its trace, as the session's own thread draws it: the step under way, live.
-    await vi.waitFor(() =>
-      expect(section.querySelector(".session-step--active .trace-step__label")?.textContent).toBe(
-        "Running a script on Shopping",
-      ),
-    );
-    expect(buttonNamed(section, "Watch ChatGPT")).toBeTruthy();
-
-    const threadId = mockAgentWorkThreads.shopping;
-    const sessionId = host.getSnapshot().threads.find(({ id }) => id === threadId)!.agentSessionId!;
-    const dispatch = vi.spyOn(host, "dispatch");
-    await act(async () => buttonNamed(section, "Stop ChatGPT").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "agent.session.stop",
-        threadId,
-        agentSessionId: sessionId,
-        idempotencyKey: expect.stringMatching(`^agent-session-stop:${sessionId}:`),
-      }),
-    );
-    expect(now()).toBeNull();
-  });
-
-  it("opens the session's task from Watch inside Now", async () => {
-    host = seeded();
-    const page = await mount(host, `${base}/${chatgpt}`);
-    await act(async () => host!.mockAgentWork({ livePanel: "one" }));
-    const now = page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-now"]')!;
-    await act(async () => buttonNamed(now, "Watch ChatGPT").click());
-    expect(path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
-  });
-
-  it("names a device only once when it is the session's place", async () => {
-    const client = seeded();
-    host = client;
-    const page = await mount(client, `${base}/${chatgpt}`);
-    await act(async () => {
-      client.mockAgentWork({ livePanel: "one" });
-      // What runs now is work on the device itself, which the Home names by the device's name.
-      const thread = mockAgentWorkThreads.shopping;
-      const work = client.getSnapshot().agentLiveWork![thread]!;
-      const studio = work.lastTarget!.device!;
-      const device = { grant: { kind: "device" as const }, name: studio.name, device: studio };
-      client.mockAgentLiveWork(thread, {
-        operations: (work.operations ?? []).map((operation) => ({ ...operation, target: device })),
-        lastTarget: device,
-      });
-    });
-    expect(page.querySelector(".connected-agent__session-place")?.textContent).toBe("Studio Mac");
-  });
-
-  it("quotes and isolates self-declared names in Now’s action labels", async () => {
-    host = seeded();
-    const page = await mount(host, `${base}/${grok}`);
-    await act(async () => {
-      host!.mockAgentWork({ livePanel: "long-one" });
-    });
-    const now = page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-now"]')!;
-    const name = "“\u2068Grok research assistant for the entire household\u2069”";
-    expect(buttonNamed(now, `Watch ${name}`)).toBeTruthy();
-    expect(buttonNamed(now, `Stop ${name}`)).toBeTruthy();
-  });
-
-  it("answers the existing task Request card inline in Now", async () => {
-    host = seeded();
-    const page = await mount(host, `${base}/${claude}`);
-    await act(async () => host!.mockAgentWork({ livePanel: "needs-you" }));
-    expect(status(page)).toBe("");
-    const now = page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-now"]')!;
-    const heading = now.querySelector(".connected-agent__session-head")!;
-    expect(heading.querySelector(".chip--warn")?.textContent).toBe("Asking");
-    expect(heading.querySelector('button[aria-label="Watch Claude"]')).toBeNull();
-    const card = now.querySelector<HTMLElement>(".request-card .operation-request")!;
-    expect(card.dataset.requestId).toBe(mockAgentOperationRequestId);
-    expect(card.textContent).toContain("Run a script in Travel?");
-    const waiting = host
-      .getSnapshot()
-      .waitingRequests.find(({ request }) => request.id === mockAgentOperationRequestId)!.request;
-    expect(waiting.reviewedRevision).toBeDefined();
-    const dispatch = vi.spyOn(host, "dispatch");
-    await act(async () => buttonNamed(card, "Allow once").click());
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "request.respond",
-        requestId: mockAgentOperationRequestId,
-        expectedRevision: waiting.reviewedRevision,
-        response: { kind: "form", answers: { "operation-decision": ["allow"] } },
-        idempotencyKey: expect.stringMatching(`^request:${mockAgentOperationRequestId}:`),
-      }),
-    );
-    await vi.waitFor(() => expect(page.querySelector(".request-card")).toBeNull());
-  });
-
-  it("paginates Earlier once per click, completes the counts, and opens the selected past task", async () => {
-    const client = seeded();
-    host = client;
-    await client.load();
-    client.mockAgentWork({ livePanel: "one-history" });
-    const original = client.rpc["connections.activity"];
-    const all = unwrapRpcResult(await original({ connectionId: chatgpt }));
-    const activity = vi.fn(async ({ before }: Parameters<typeof original>[0]) => ({
-      ok: true as const,
-      data: before
-        ? { ...all, operations: all.operations.slice(5) }
-        : { ...all, operations: all.operations.slice(0, 5), nextBefore: "page-2" },
-    }));
-    Object.defineProperty(client.rpc, "connections.activity", {
-      value: activity,
-      configurable: true,
-    });
-    const page = await mount(client, `${base}/${chatgpt}`);
-    const earlier = page.querySelector<HTMLElement>('[aria-labelledby="connected-agent-earlier"]')!;
-    const rowTitles = () =>
-      [...earlier.querySelectorAll(".card__row-title")].map((row) => row.textContent);
-    expect([...earlier.querySelectorAll("h3")].map((heading) => heading.textContent)).toEqual([
-      "Today",
-      "Yesterday",
-    ]);
-    expect(rowTitles()).toEqual(["Shopping", "Travel", "Work"]);
-    expect(earlier.textContent).toContain("Opened a tab in Shopping · Done");
-    expect(earlier.textContent).not.toContain("Run a script on Shopping");
-    expect(activity).toHaveBeenCalledTimes(1);
-    expect(activity).toHaveBeenNthCalledWith(
-      1,
-      { connectionId: chatgpt },
-      { signal: expect.any(AbortSignal) },
-    );
-
-    await act(async () => buttonNamed(earlier, "Show earlier").click());
-    expect(activity).toHaveBeenCalledTimes(2);
-    expect(activity).toHaveBeenNthCalledWith(
-      2,
-      { connectionId: chatgpt, before: "page-2" },
-      { signal: expect.any(AbortSignal) },
-    );
-    expect(rowTitles()).toEqual([
-      "Shopping · 1 action",
-      "Travel · 1 action",
-      "2 places · 3 actions",
-    ]);
-    expect(earlier.querySelector(".connected-agent__show-earlier")).toBeNull();
-    await act(async () =>
-      earlier.querySelector<HTMLButtonElement>(".connected-agent__history-row")!.click(),
-    );
-    expect(path).toBe(`/tasks/${mockAgentWorkThreads.pastShopping}`);
-  });
-
-  it("puts Show earlier under its heading when the first page contains only current work", async () => {
-    const client = seeded();
-    host = client;
-    await client.load();
-    client.mockAgentWork({ livePanel: "one-history" });
-    const original = client.rpc["connections.activity"];
-    const all = unwrapRpcResult(await original({ connectionId: chatgpt }));
-    const activity = vi.fn(async ({ before }: Parameters<typeof original>[0]) => ({
-      ok: true as const,
-      data: before
-        ? { ...all, nextBefore: null }
-        : {
-            ...all,
-            operations: all.operations.filter(
-              ({ taskId }) => taskId === mockAgentWorkThreads.shopping,
-            ),
-            nextBefore: "past-sessions",
-          },
-    }));
-    Object.defineProperty(client.rpc, "connections.activity", {
-      value: activity,
-      configurable: true,
-    });
-    const page = await mount(client, `${base}/${chatgpt}`);
-    const earlier = page.querySelector<HTMLElement>(
-      'section[aria-labelledby="connected-agent-earlier"]',
+    const open = [...page.querySelectorAll<HTMLAnchorElement>("a")].find(
+      (link) => link.textContent === "Open",
     )!;
-    expect(earlier.querySelector("h2")?.textContent).toBe("Earlier");
-    expect(earlier.querySelector(".connected-agent__history-row")).toBeNull();
-    expect(activity).toHaveBeenCalledTimes(1);
-    await act(async () =>
-      earlier.querySelector<HTMLButtonElement>(".connected-agent__show-earlier")!.click(),
-    );
-    expect(activity).toHaveBeenCalledTimes(2);
-    expect(earlier.querySelector(".connected-agent__history-row")).not.toBeNull();
+    expect(open.getAttribute("href")).toBe(`/agents/${claude}`);
+    await act(async () => open.click());
+    expect(path).toBe(`/agents/${claude}`);
   });
 
   it("shows what it can use, who it says it is, and the honest empty activity", async () => {
@@ -489,8 +277,6 @@ describe("one connected agent", () => {
     expect(page.textContent).toContain("Calls itself");
     expect(page.textContent).toContain("TravelBot Agent");
     expect(page.textContent).toContain("trips.example");
-    expect(page.querySelector('[aria-labelledby="connected-agent-earlier"]')).toBeNull();
-    expect(page.querySelector('[aria-labelledby="connected-agent-activity"]')).toBeNull();
     expect(page.textContent).not.toContain("doesn’t keep a list");
     // What it can use and how freely read as one line each until Edit.
     expect(page.textContent).toContain("Can useTasksEdit");
@@ -754,6 +540,8 @@ describe("a chat, as a connected agent", () => {
       ),
     ).toBeNull();
     expect(text).toContain("Summarize my week");
+    // A chat's work is its own conversation: no agent view to open from here.
+    expect(page.querySelector('a[href^="/agents/"]')).toBeNull();
     // The Home takes the Stop of the Run at work; that Run ends when its device answers, later.
     const real = host.dispatch.bind(host);
     const dispatch = vi

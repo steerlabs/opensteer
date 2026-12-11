@@ -55,6 +55,9 @@ vi.mock("./open-task.js", () => ({ useOpenTask: () => ({}) }));
 vi.mock("../computers/computer-use-block.js", () => ({
   ComputerUseBlock: () => null,
   ComputerUseSessionRow: () => null,
+  computerSessionOwnerTitle: (session: { threadTitle: string | null }) =>
+    session.threadTitle ?? "Untitled thread",
+  useComputerSessionOwners: () => null,
 }));
 vi.mock("../computers/computer-app-approval.js", () => ({ ComputerSetupApprovals: () => null }));
 vi.mock("../iphone-apps/iphone-apps-block.js", () => ({ IphoneAppsBlock: () => null }));

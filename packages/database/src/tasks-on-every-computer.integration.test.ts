@@ -1364,7 +1364,7 @@ describeStore("a task runs on its own environment's computer", (it) => {
     const elsewhere = { environmentId: away.environmentId };
     const onLaptop = await away.createTask(`paused-${connectionId}`);
     const standing = (computer: typeof home) =>
-      readConnectionRowStanding(database, userId, connectionId, false, { computer });
+      readConnectionRowStanding(database, userId, connectionId, false, { acting: false, computer });
     // Live, the computer term decides: held on the Home's computer, not found elsewhere.
     await expect(standing(home)).resolves.toMatchObject({ waiting: false, chat: true });
     await expect(standing(elsewhere)).rejects.toMatchObject({ code: "not_found" });
@@ -1395,7 +1395,12 @@ describeStore("a task runs on its own environment's computer", (it) => {
         await waits(liveDelegatingConnection(database, userId, connectionId, { computer })),
       ).toBe(true);
       expect(
-        await waits(assertSendEligible(database, userId, connectionId, connectionId, computer)),
+        await waits(
+          assertSendEligible(database, userId, connectionId, connectionId, {
+            acting: true,
+            computer,
+          }),
+        ),
       ).toBe(true);
       expect(
         await waits(

@@ -1,4 +1,4 @@
-import { AppIdSchema, createId, OpensteerError } from "@opensteer/core";
+import { AgentConnectionIdSchema, AppIdSchema, createId, OpensteerError } from "@opensteer/core";
 import { AgentConnectionStore, PluginStore } from "@opensteer/database";
 import { RealtimeHub } from "@opensteer/orchestration";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import { AppBridgeService, type AppBridgeServiceOptions } from "./plugin-bridge.
 
 const userId = createId("user");
 const appId = AppIdSchema.parse("app_00000000-0000-4000-8000-000000000001");
-const connectionId = "mcn_00000000-0000-4000-8000-000000000001";
+const connectionId = AgentConnectionIdSchema.parse("mcn_00000000-0000-4000-8000-000000000001");
 const toolInput = { name: "opensteer_state", input: { area: "requests" } };
 
 function fixture(grant: ConnectionCaller["grant"] = { scope: "everything" }) {

@@ -3,12 +3,11 @@ import {
   RequestSchema,
   requestOutcomeText,
   utf8Prefix,
-  type EnvironmentId,
   type Request,
   type RequestId,
   type ThreadId,
 } from "@opensteer/core";
-import type { Kysely, Transaction } from "kysely";
+import type { Transaction } from "kysely";
 import type { DatabaseSchema, RequestRow } from "./schema.js";
 import { jsonValue } from "./store-primitives.js";
 import { refreshRequestAttention } from "./personal-attention-store.js";
@@ -38,13 +37,15 @@ export function describeTranscriptRequest(request: Request) {
 
 export async function lockRequestThreads(
   tx: Transaction<DatabaseSchema>,
-  threadIds: readonly ThreadId[],
+  /** The Requests' tasks; a Request of no task (an agent's own, a Home ask) holds none. */
+  threadIds: readonly (ThreadId | null)[],
 ): Promise<void> {
-  if (!threadIds.length) return;
+  const ids = [...new Set(threadIds.filter((id): id is ThreadId => id !== null))];
+  if (!ids.length) return;
   await tx
     .selectFrom("threads")
     .select("id")
-    .where("id", "in", [...new Set(threadIds)])
+    .where("id", "in", ids)
     .orderBy("id")
     .forNoKeyUpdate()
     .execute();
@@ -66,87 +67,90 @@ export function refreshRequestState(
       originatingNodeId: nodeId,
       originatingRunId: runId,
     } = row;
-    const scopeKey = nodeId ? (`node:${nodeId}` as const) : (`thread:${threadId}` as const);
     const id = `request:${requestId}`;
     const title = utf8Prefix(row.presentation.title, 240);
     const request = requestFromRow(row);
-    if (request.status !== "pending") {
-      const view = describeTranscriptRequest(request);
-      const prior =
-        mutation.transcriptPlacement(id) ??
-        (await tx
-          .selectFrom("transcriptItems")
-          .select("position")
-          .where("id", "=", id)
-          .executeTakeFirst());
-      const node = nodeId
-        ? await tx
-            .selectFrom("executionNodes")
-            .select("attemptId")
-            .where("id", "=", nodeId)
-            .executeTakeFirstOrThrow()
-        : null;
-      const position = prior?.position ?? (await allocateTranscriptPosition(tx, threadId));
-      const fields = {
-        position,
-        revision: mutation.sequence,
-        view,
-        visible: true,
-        createdAt: request.resolvedAt,
-      };
-      mutation.stageTranscript(
-        id,
-        { position, visible: true, nodeId, isTurnStart: false },
-        async () => {
-          const item = await tx
-            .insertInto("transcriptItems")
-            .values({
-              id,
-              threadId,
-              runId,
-              attemptId: node?.attemptId ?? null,
-              nodeId,
-              requestId,
-              kind: "request",
-              isTurnStart: false,
-              ...fields,
-            })
-            .onConflict((conflict) => conflict.column("id").doUpdateSet(fields))
-            .returningAll()
-            .executeTakeFirstOrThrow();
-          // The receipt is drawn where `itemView` places it, which may be the task for a node's ask.
-          const shown = itemView({ ...item, question: request });
-          mutation.change(
-            {
-              scopeKey: shown.nodeId ? `node:${shown.nodeId}` : `thread:${threadId}`,
-              entityKind: "item",
-              entityId: id,
-              operation: "upsert",
-            },
-            () => shown,
-          );
-        },
-      );
+    // A Request of no task (an agent's own, a Home ask) is in no transcript and no task's state:
+    // the person reaches it through Needs You, which its attention keeps.
+    if (threadId !== null) {
+      const scopeKey = nodeId ? (`node:${nodeId}` as const) : (`thread:${threadId}` as const);
+      if (request.status !== "pending") {
+        const view = describeTranscriptRequest(request);
+        const prior =
+          mutation.transcriptPlacement(id) ??
+          (await tx
+            .selectFrom("transcriptItems")
+            .select("position")
+            .where("id", "=", id)
+            .executeTakeFirst());
+        const node = nodeId
+          ? await tx
+              .selectFrom("executionNodes")
+              .select("attemptId")
+              .where("id", "=", nodeId)
+              .executeTakeFirstOrThrow()
+          : null;
+        const position = prior?.position ?? (await allocateTranscriptPosition(tx, threadId));
+        const fields = {
+          position,
+          revision: mutation.sequence,
+          view,
+          visible: true,
+          createdAt: request.resolvedAt,
+        };
+        mutation.stageTranscript(
+          id,
+          { position, visible: true, nodeId, isTurnStart: false },
+          async () => {
+            const item = await tx
+              .insertInto("transcriptItems")
+              .values({
+                id,
+                threadId,
+                runId,
+                attemptId: node?.attemptId ?? null,
+                nodeId,
+                requestId,
+                kind: "request",
+                isTurnStart: false,
+                ...fields,
+              })
+              .onConflict((conflict) => conflict.column("id").doUpdateSet(fields))
+              .returningAll()
+              .executeTakeFirstOrThrow();
+            // The receipt is drawn where `itemView` places it, which may be the task for a node's ask.
+            const shown = itemView({ ...item, question: request });
+            mutation.change(
+              {
+                scopeKey: shown.nodeId ? `node:${shown.nodeId}` : `thread:${threadId}`,
+                entityKind: "item",
+                entityId: id,
+                operation: "upsert",
+              },
+              () => shown,
+            );
+          },
+        );
+      }
+      // A subagent's Request is answered from its task as well as its own view.
+      for (const requestScope of new Set([scopeKey, `thread:${threadId}` as const]))
+        mutation.change(
+          {
+            scopeKey: requestScope,
+            entityKind: "request",
+            entityId: requestId,
+            operation: row.status === "pending" ? "upsert" : "remove",
+          },
+          () => ({
+            id: requestId,
+            revision: row.revision,
+            status: row.status,
+            kind: row.kind,
+            title,
+            threadId,
+          }),
+        );
     }
-    // A subagent's Request is answered from its task as well as its own view.
-    for (const requestScope of new Set([scopeKey, `thread:${threadId}` as const]))
-      mutation.change(
-        {
-          scopeKey: requestScope,
-          entityKind: "request",
-          entityId: requestId,
-          operation: row.status === "pending" ? "upsert" : "remove",
-        },
-        () => ({
-          id: requestId,
-          revision: row.revision,
-          status: row.status,
-          kind: row.kind,
-          title,
-          threadId,
-        }),
-      );
-
     await refreshRequestAttention(tx, mutation, requestId);
     if (row.kind === "browser.password-sign-in" || row.kind === "computer.app.access")
       mutation.react({ type: "deadlinesChanged" });
@@ -154,62 +158,6 @@ export function refreshRequestState(
   });
 }
 
-export async function requestOriginEnvironment(
-  database: Kysely<DatabaseSchema> | Transaction<DatabaseSchema>,
-  request: Pick<
-    Request,
-    | "originatingOccurrenceId"
-    | "originatingRunId"
-    | "originatingWatchActivationId"
-    | "originatingAgentSessionId"
-    | "originatingHomeKey"
-    | "originatingThreadId"
-  >,
-): Promise<EnvironmentId> {
-  if (request.originatingHomeKey) {
-    return (
-      await database
-        .selectFrom("threads")
-        .select("environmentId")
-        .where("id", "=", request.originatingThreadId)
-        .executeTakeFirstOrThrow()
-    ).environmentId;
-  }
-  if (request.originatingAgentSessionId)
-    return (
-      await database
-        .selectFrom("agentSessions")
-        .innerJoin("threads", "threads.id", "agentSessions.threadId")
-        .select("threads.environmentId")
-        .where("agentSessions.id", "=", request.originatingAgentSessionId)
-        .executeTakeFirstOrThrow()
-    ).environmentId;
-  if (request.originatingRunId !== null) {
-    const run = await database
-      .selectFrom("runs")
-      .select("environmentId")
-      .where("id", "=", request.originatingRunId)
-      .executeTakeFirstOrThrow();
-    return run.environmentId;
-  }
-  if (request.originatingWatchActivationId)
-    return (
-      await database
-        .selectFrom("triggerWatchActivations")
-        .select("environmentId")
-        .where("id", "=", request.originatingWatchActivationId)
-        .executeTakeFirstOrThrow()
-    ).environmentId;
-  if (request.originatingOccurrenceId === null) {
-    throw new Error("Request has no origin to read its environment from");
-  }
-  const occurrence = await database
-    .selectFrom("triggerOccurrences")
-    .select("environmentId")
-    .where("id", "=", request.originatingOccurrenceId)
-    .executeTakeFirstOrThrow();
-  return occurrence.environmentId;
-}
 export function requestFromRow(row: RequestRow): Request {
   return RequestSchema.parse({
     callId: row.callId,
@@ -225,8 +173,8 @@ export function requestFromRow(row: RequestRow): Request {
       : {}),
     originatingOccurrenceId: row.originatingOccurrenceId,
     originatingWatchActivationId: row.originatingWatchActivationId,
-    ...(row.originatingAgentSessionId
-      ? { originatingAgentSessionId: row.originatingAgentSessionId }
+    ...(row.originatingConnectionId
+      ? { originatingConnectionId: row.originatingConnectionId }
       : {}),
     ...(row.originatingHomeKey ? { originatingHomeKey: row.originatingHomeKey } : {}),
     ...(row.settlement ? { settlement: row.settlement as never } : {}),
@@ -256,7 +204,9 @@ export function requestInsert(request: Request) {
     originatingNodeId: request.originatingNodeId ?? null,
     originatingOccurrenceId: request.originatingOccurrenceId,
     originatingWatchActivationId: request.originatingWatchActivationId ?? null,
-    originatingAgentSessionId: request.originatingAgentSessionId ?? null,
+    ...(request.originatingConnectionId
+      ? { originatingConnectionId: request.originatingConnectionId }
+      : {}),
     originatingHomeKey: request.originatingHomeKey ?? null,
     settlement: request.settlement ? jsonValue(request.settlement) : null,
     originatingRunId: request.originatingRunId,

@@ -2,6 +2,7 @@ import {
   TabPlaceActivityNoticeSchema,
   type TabPlaceActivity as WireActivity,
 } from "@opensteer/protocol";
+import type { WorkOwner } from "@opensteer/core";
 import type { BrowserPictureGeometry } from "./client.js";
 export interface PlaceActivity extends WireActivity {
   readonly placeKey: string;
@@ -188,9 +189,12 @@ export function placeActivityPoint(
   return x <= 1 && y <= 1 ? { kind: "point", x, y } : hiddenPoint;
 }
 
-/** A tab's occupants, each marked acting while the Host reports its Run acting there now. */
+/**
+ * A tab's occupants, each task marked acting while the Host reports its Run acting there now. A
+ * connected agent has no Run: whether it acts is its live record's word (`placeAgents`).
+ */
 export function actingOccupants<
-  Occupant extends { readonly threadId: string; readonly acting: boolean },
+  Occupant extends { readonly owner: WorkOwner; readonly acting: boolean },
 >(
   occupants: readonly Occupant[],
   activity: readonly Pick<PlaceActivity, "threadId">[],
@@ -198,6 +202,8 @@ export function actingOccupants<
   if (activity.length === 0) return occupants;
   const acting = new Set(activity.map((record) => record.threadId as string));
   return occupants.map((occupant) =>
-    acting.has(occupant.threadId) && !occupant.acting ? { ...occupant, acting: true } : occupant,
+    occupant.owner.kind === "task" && acting.has(occupant.owner.threadId) && !occupant.acting
+      ? { ...occupant, acting: true }
+      : occupant,
   );
 }

@@ -53,7 +53,7 @@ export * from "./memory-pass-store.js";
 
 export * from "./agent-connection-store.js";
 export * from "./agent-connection-tokens.js";
-export * from "./agent-session-store.js";
+export * from "./agent-work-store.js";
 
 export * from "./thread-caller.js";
 
@@ -155,7 +155,7 @@ export { executionNodeFromRow } from "./thread-row-mappers.js";
 export { isEligibleBrowserRunner } from "./browser-home-store.js";
 export { decorateQueueEntries, readQueueLeaseHolders } from "./personal-queue-view.js";
 export { republishThreads } from "./thread-status.js";
-export { externalWorkView, returnHintResources } from "./personal-snapshot-store.js";
+export { returnHintResources } from "./personal-snapshot-store.js";
 
 export {
   acquireBrowserStandardCdpLease,
@@ -168,6 +168,8 @@ export {
   listBrowserProfiles,
   type BrowserSessionCut,
   type BrowserBindingRefusal,
+  type BrowserUsageCredit,
+  type PlaceActor,
 } from "./browser-session-store.js";
 export * from "./browser-pool-store.js";
 export * from "./command-request-store.js";

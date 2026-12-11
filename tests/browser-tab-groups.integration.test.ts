@@ -1,4 +1,10 @@
-import { createId, DeviceIdSchema, WindowIdSchema, type App } from "../packages/core/src/index.js";
+import {
+  createId,
+  DeviceIdSchema,
+  WindowIdSchema,
+  workOwnerKey,
+  type App,
+} from "../packages/core/src/index.js";
 import { createBrowserSessionId } from "../packages/protocol/src/index.js";
 import { tabDatabaseFixture } from "../apps/host/src/tabs/tab-service.integration.test-support.js";
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
@@ -105,7 +111,7 @@ integration("mixed workspace layout", () => {
             : actor.kind === "browser-binding"
               ? actor.authority.ownerId
               : actor.caller.userId),
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: async () => {},
       authorizeMembership: async () => {},
       onError: (error) => {

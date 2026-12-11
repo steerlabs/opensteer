@@ -4,12 +4,13 @@ import type { ConnectionCaller } from "./agent-caller.js";
 import { toolAccess } from "./tool-access.js";
 
 function authority() {
+  const connectionId = createId("agentConnection");
   const caller: ConnectionCaller = {
     kind: "connection",
     grant: { scope: "everything" },
     grantRevision: 1,
-    key: "connection:test",
-    connectionId: "test",
+    key: `connection:${connectionId}`,
+    connectionId,
     userId: createId("user"),
     accessMode: "auto",
   };

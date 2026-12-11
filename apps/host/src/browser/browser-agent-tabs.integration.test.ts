@@ -1,4 +1,4 @@
-import { createId } from "@opensteer/core";
+import { createId, workOwnerKey, type Tab } from "@opensteer/core";
 import { BrowserRuntime, type BrowserAttachment } from "@opensteer/browser-runtime-core";
 import {
   FakeIsolatingLauncher,
@@ -7,7 +7,7 @@ import {
 } from "@opensteer/browser-runtime-core/test-support";
 import {
   AgentConnectionStore,
-  beginAgentSession,
+  openAgentWork,
   TabStore,
   withoutDatabaseOperationSignal,
   type DatabaseSchema,
@@ -31,7 +31,7 @@ import { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import { BrowserService, type BrowserRuntimeConnection } from "./browser-service.js";
 import { BrowserAttachTicketSigner } from "./browser-ticket.js";
 import type { RunToolScope } from "../agents/run-tool-tokens.js";
-import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
+import { AgentWorkService } from "../agent-work/agent-work-service.js";
 
 class RuntimeConnection extends EventEmitter implements BrowserRuntimeConnection {
   readyState = 1;
@@ -389,11 +389,12 @@ integration("page tab adapter", () => {
       expiresAt: new Date(Date.now() + 60_000),
     });
     expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
-    const { session } = await beginAgentSession(database as unknown as Kysely<DatabaseSchema>, {
+    // The agent's own work, open as its first call opens it: what it holds is the agent's.
+    const work = await openAgentWork(database as unknown as Kysely<DatabaseSchema>, {
       userId: f.userId,
-      agentConnectionId: connection.id,
+      connectionId: connection.id,
     });
-    const sessionBinding = `session:${session.id}`;
+    const agent = { kind: "agent", connectionId: connection.id } as const;
     const tabsStore = new TabStore(database as unknown as Kysely<DatabaseSchema>);
     const launcher = Object.assign(new FakeIsolatingLauncher(), {
       localProfiles: {
@@ -419,7 +420,7 @@ integration("page tab adapter", () => {
     const computerId = await store.requireSelfDeviceId(f.runnerId);
     let tabService: TabService | undefined;
     let closing = false;
-    const seenFirstUsedBy = new Map<string, { taskId: string; since?: string | undefined }[]>();
+    const seenFirstUsedBy = new Map<string, Tab["usedBy"]>();
     const observePublish = async () => {
       if (!tabService || closing) return;
       const state = await tabService.bootstrap(f.userId, 240 * 1024);
@@ -518,7 +519,7 @@ integration("page tab adapter", () => {
         selfRunnerId: f.runnerId,
       }),
       canRead: async () => true,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: async () => {
         if (faults.rejectAuthorize) throw new Error("tab admission refused");
       },
@@ -537,8 +538,8 @@ integration("page tab adapter", () => {
     }));
     const agentActor = {
       kind: "browser-binding" as const,
-      authority: { ownerId: f.userId, agentBindingId: sessionBinding },
-      threadId: session.threadId,
+      authority: { ownerId: f.userId, agentBindingId: work.bindingId },
+      owner: agent,
     };
     return {
       f,
@@ -547,8 +548,7 @@ integration("page tab adapter", () => {
       connection,
       profile,
       personProfile,
-      session,
-      sessionBinding,
+      work,
       tabsStore,
       launcher,
       browser,
@@ -569,7 +569,6 @@ integration("page tab adapter", () => {
       connections,
       connection,
       profile,
-      session,
       browser,
       tabService,
       agentActor,
@@ -577,7 +576,7 @@ integration("page tab adapter", () => {
     } = await createConnectedTabFixture("standalone-narrowed-holder");
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const sessions = new AgentSessionService({
+    const sessions = new AgentWorkService({
       store,
       pruneBindingTabs: (...args) => browser.pruneBindingTabs(...args),
     });
@@ -594,7 +593,6 @@ integration("page tab adapter", () => {
     const running = sessions.run({
       ownerUserId: f.userId,
       agentConnectionId: connection.id,
-      taskId: session.threadId,
       operationKey: "retained-standalone-bind",
       tool: "browser_use",
       input: {},
@@ -622,7 +620,7 @@ integration("page tab adapter", () => {
           throw new Error("The standalone call returned before binding.");
         }),
       ]);
-      expect(await holder()).toEqual([{ taskId: session.threadId, since: expect.any(String) }]);
+      expect(await holder()).toEqual([{ connectionId: connection.id, since: expect.any(String) }]);
       const current = (await connections.list(f.userId)).find(({ id }) => id === connection.id)!;
       if (current.grantRevision === undefined)
         throw new Error("The test agent has no grant revision.");
@@ -645,17 +643,17 @@ integration("page tab adapter", () => {
     } finally {
       release.resolve();
       await settled;
-      sessions.stop();
+      sessions.shutdown();
     }
   });
 
-  it("carries a connected agent session's holder on the very first tabs.state publish of a new page", async () => {
+  it("carries a connected agent's holder on the very first tabs.state publish of a new page", async () => {
     const {
       f,
       profile,
       personProfile,
-      session,
-      sessionBinding,
+      connection,
+      work,
       browser,
       tabService,
       agentActor,
@@ -664,11 +662,12 @@ integration("page tab adapter", () => {
       observations,
       errors,
     } = await createConnectedTabFixture("connected-holder-first-publish");
+    const held = { connectionId: connection.id, since: expect.any(String) };
 
     // Warm the person's tabs.state catalog before the connected agent opens anything.
     expect((await tabService.bootstrap(f.userId, 240 * 1024)).tabs).toEqual([]);
 
-    // 1) New agent session: the very first publish after tabs.open (before bindBrowserScript) carries usedBy.
+    // 1) A new browser: the very first publish after tabs.open (before bindBrowserScript) carries usedBy.
     const openedNewSession = await tabService.open(
       agentActor,
       { kind: "page", profileId: profile.id, url: "https://example.com/new-session" },
@@ -677,13 +676,9 @@ integration("page tab adapter", () => {
     await Promise.all(observations.splice(0));
     const afterNewSession = await tabService.bootstrap(f.userId, 240 * 1024);
     const firstTab = afterNewSession.tabs.find((tab) => tab.tabId === openedNewSession.tab.tabId);
-    expect(openedNewSession.tab.usedBy).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
-    expect(firstTab?.usedBy).toEqual([{ taskId: session.threadId, since: expect.any(String) }]);
-    expect(seenFirstUsedBy.get(openedNewSession.tab.tabId)).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
+    expect(openedNewSession.tab.usedBy).toEqual([held]);
+    expect(firstTab?.usedBy).toEqual([held]);
+    expect(seenFirstUsedBy.get(openedNewSession.tab.tabId)).toEqual([held]);
 
     // 2) Reused person session: #flushTabDescriptors writes the tab row inside openTab; first publish still carries usedBy.
     const personOpened = await tabService.open(
@@ -705,16 +700,12 @@ integration("page tab adapter", () => {
     const secondTab = afterPersonSession.tabs.find(
       (tab) => tab.tabId === openedInPersonSession.tab.tabId,
     );
-    expect(openedInPersonSession.tab.usedBy).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
-    expect(secondTab?.usedBy).toEqual([{ taskId: session.threadId, since: expect.any(String) }]);
-    expect(seenFirstUsedBy.get(openedInPersonSession.tab.tabId)).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
+    expect(openedInPersonSession.tab.usedBy).toEqual([held]);
+    expect(secondTab?.usedBy).toEqual([held]);
+    expect(seenFirstUsedBy.get(openedInPersonSession.tab.tabId)).toEqual([held]);
 
     // 3) Releasing holds clears usedBy again.
-    browser.releaseHolds(sessionBinding);
+    browser.releaseHolds(work.bindingId);
     const afterRelease = await tabService.bootstrap(f.userId, 240 * 1024);
     expect(
       afterRelease.tabs.find((tab) => tab.tabId === openedNewSession.tab.tabId)?.usedBy,
@@ -730,13 +721,14 @@ integration("page tab adapter", () => {
       f,
       profile,
       personProfile,
-      session,
+      connection,
       tabService,
       agentActor,
       observations,
       faults,
       errors,
     } = await createConnectedTabFixture("connected-holder-rollback");
+    const held = { connectionId: connection.id, since: expect.any(String) };
 
     // Seed a live person browser and a held agent tab on another profile.
     const personBase = await tabService.open(
@@ -789,7 +781,7 @@ integration("page tab adapter", () => {
     );
     expect(unadmittedTab?.usedBy ?? []).toEqual([]);
     expect(afterUnadmitted.tabs.find((tab) => tab.tabId === heldTab.tab.tabId)?.usedBy).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
+      held,
     ]);
     expect(errors).toEqual([]);
   });
@@ -799,8 +791,8 @@ integration("page tab adapter", () => {
       f,
       profile,
       personProfile,
-      session,
-      sessionBinding,
+      connection,
+      work,
       tabsStore,
       launcher,
       browser,
@@ -810,6 +802,7 @@ integration("page tab adapter", () => {
       observations,
       errors,
     } = await createConnectedTabFixture("connected-holder-popups");
+    const held = { connectionId: connection.id, since: expect.any(String) };
 
     await tabService.open(
       agentActor,
@@ -852,12 +845,8 @@ integration("page tab adapter", () => {
     const agentPopupTab = afterAgentPopup.tabs.find(
       (tab) => tab.kind === "page" && tab.url === "https://example.com/connected-popup",
     );
-    expect(agentPopupTab?.usedBy).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
-    expect(seenFirstUsedBy.get(agentPopupTab!.tabId)).toEqual([
-      { taskId: session.threadId, since: expect.any(String) },
-    ]);
+    expect(agentPopupTab?.usedBy).toEqual([held]);
+    expect(seenFirstUsedBy.get(agentPopupTab!.tabId)).toEqual([held]);
 
     const personContext = allContexts[1]!;
     const personOpener = personContext.pages()[0] as FakePage;
@@ -887,7 +876,7 @@ integration("page tab adapter", () => {
     expect(personPopupTab?.usedBy).toEqual([]);
     expect(seenFirstUsedBy.get(personPopupTab!.tabId)).toEqual([]);
 
-    browser.releaseHolds(sessionBinding);
+    browser.releaseHolds(work.bindingId);
     const afterRelease = await tabService.bootstrap(f.userId, 240 * 1024);
     expect(afterRelease.tabs.find((tab) => tab.tabId === agentPopupTab!.tabId)?.usedBy).toEqual([]);
     expect(errors).toEqual([]);

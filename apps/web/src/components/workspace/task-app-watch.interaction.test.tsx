@@ -2,19 +2,25 @@
 import { act } from "react";
 import { expect, it, vi, type MockInstance } from "vitest";
 import {
-  mockAgentWorkThreads,
+  mockAgentWorkAgents,
   mockConnectedAgents,
   type MockHostClient,
 } from "@opensteer/client/mock";
 import type { WebSocketClient } from "@opensteer/client/host";
+import type { AgentConnectionId } from "@opensteer/core";
 import { client, goTo, history, mount } from "./workspace.interaction.test-support.js";
+import {
+  agentHoldsNotes,
+  computerPlace,
+  taskSessionOf,
+  usingNotes,
+} from "./agent-watch.test-support.js";
 
 /*
- * Watch on a task whose agent is using a Mac app: the person sees that app's live picture where
- * the launcher shows otherwise, view only, with Stop and their own view as the way to take over.
- * The preview Home's task "Build the new architecture" holds Notes on the Home's Mac.
+ * Watch on a task or a connected agent using a Mac app: the person sees that app's live picture
+ * where the launcher shows otherwise, view only, with Stop and their own view as the way to take
+ * over. The preview Home's task "Build the new architecture" holds Notes on the Home's Mac.
  */
-const usingNotes = "thr_00000000-0000-4000-8000-000000000001";
 
 /** WebCodecs, as a browser that can show the picture has it; happy-dom has none. */
 class FakeVideoDecoder extends EventTarget {
@@ -46,11 +52,15 @@ Object.assign(globalThis, {
 const notes = { bundleId: "com.apple.Notes", displayName: "Notes", teamId: null };
 const numbers = { bundleId: "com.apple.iWork.Numbers", displayName: "Numbers", teamId: null };
 
-function sessionOf(source: MockHostClient, threadId: string) {
-  for (const machine of source.getSnapshot().machines)
-    for (const session of machine.computerUse?.sessions ?? [])
-      if (session.threadId === threadId) return { machine, session };
-  return null;
+const sessionOf = taskSessionOf;
+
+/** A connected agent holding the preview's Notes session, and at work in it now. */
+function agentUsesNotes(source: MockHostClient, connectionId: AgentConnectionId) {
+  const { machine } = agentHoldsNotes(source, connectionId);
+  source.mockAgentLive(connectionId, {
+    acting: true,
+    place: computerPlace(machine.id, machine.name, notes),
+  });
 }
 
 /** The display connections the page asked of the Home, with whether each is still open. */
@@ -87,37 +97,43 @@ const button = (label: string, parent: ParentNode = document) =>
   [...parent.querySelectorAll("button")].find(
     (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
   );
-/** A connected agent's page in Settings, where its sessions offer Watch and Stop. */
-const agentPage = (label: string) => {
-  const connection = mockConnectedAgents("seeded").connections.find(
-    (entry) => entry.label === label,
-  );
-  return `/settings/external-agents/${encodeURIComponent(connection!.id)}`;
-};
-/** Watch from the agent's own page, as the person does once it works somewhere. */
-async function watchFromAgentPage(label: string) {
-  await act(async () => goTo!(agentPage(label)));
-  await vi.waitFor(() => expect(button(`Watch ${label}`)).toBeDefined());
-  await act(async () => button(`Watch ${label}`)!.click());
+/** A connected agent's view, whose dock offers Watch while it works somewhere. */
+const agentView = (connectionId: string) => `/agents/${encodeURIComponent(connectionId)}`;
+const dock = () => document.querySelector<HTMLElement>(".agent-view .composer-dock");
+const chatgpt = mockAgentWorkAgents.quiet;
+/** Watch from the agent's view, as the person does once it works somewhere. */
+async function watchFromAgentView(connectionId: string, label: string) {
+  await act(async () => goTo!(agentView(connectionId)));
+  await vi.waitFor(() => expect(button(`Watch ${label}`, dock()!)).toBeDefined());
+  await act(async () => button(`Watch ${label}`, dock()!)!.click());
 }
+/** ChatGPT, a connected agent, at work in Notes on the Home's Mac. */
+const agentAtNotes = {
+  mock: mockConnectedAgents("seeded"),
+  prepare(source: MockHostClient) {
+    source.mockAgentWork({ livePanel: "three" });
+    agentUsesNotes(source, chatgpt);
+  },
+};
 const taskSessionAsks = (connect: MockInstance<MockHostClient["connectComputerDisplay"]>) =>
   connect.mock.calls.map(([source]) => source).filter((source) => source.kind === "task-session");
 
-it("lands Watch in On your computer now on the live picture of the app the agent is using", async () => {
-  const { connect, sockets } = await opened(() => "/", {
-    mock: mockConnectedAgents("seeded"),
-    prepare(source) {
-      source.mockAgentWork({ livePanel: "three" });
-      source.mockComputerUseSessionTask(mockAgentWorkThreads.shopping);
-    },
-  });
-  const { session, machine } = sessionOf(client, mockAgentWorkThreads.shopping)!;
-  await watchFromAgentPage("ChatGPT");
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
+it("lands a connected agent's Watch on the live picture of the Mac app it is using", async () => {
+  const { connect, sockets } = await opened(() => "/", agentAtNotes);
+  const { session, machine } = (() => {
+    for (const entry of client.getSnapshot().machines)
+      for (const candidate of entry.computerUse?.sessions ?? [])
+        if (candidate.owner.kind === "agent") return { machine: entry, session: candidate };
+    throw new Error("The agent holds no Mac session");
+  })();
+  await watchFromAgentView(chatgpt, "ChatGPT");
+  expect(history.at(-1)?.path).toBe(agentView(chatgpt));
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   expect(launcher()).toBeNull();
-  expect(pane()!.textContent).toContain(
-    `“ChatGPT” is using Notes on ${machine.name}. You are watching it.`,
+  await vi.waitFor(() =>
+    expect(pane()!.textContent).toContain(
+      `“ChatGPT” is using Notes on ${machine.name}. You are watching it.`,
+    ),
   );
   await vi.waitFor(() =>
     expect(taskSessionAsks(connect)).toContainEqual({
@@ -127,56 +143,40 @@ it("lands Watch in On your computer now on the live picture of the app the agent
     }),
   );
   expect(sockets.some(({ closed }) => !closed)).toBe(true);
-  // View only, with Stop.
+  // View only, with the agent's Stop.
   expect(pane()!.querySelector(".computer-watch__stage")).not.toBeNull();
-  expect(button("Stop this task", pane()!)).toBeDefined();
+  expect(button("Stop this agent", pane()!)).toBeDefined();
 });
 
-it("lands Watch on the picture again after the person opened New tab in the same task", async () => {
-  await opened(() => "/", {
-    mock: mockConnectedAgents("seeded"),
-    prepare(source) {
-      source.mockAgentWork({ livePanel: "three" });
-      source.mockComputerUseSessionTask(mockAgentWorkThreads.shopping);
-    },
-  });
-  const watchAgain = () => watchFromAgentPage("ChatGPT");
+it("lands an agent's Watch on the picture again after the person opened New tab", async () => {
+  await opened(() => "/", agentAtNotes);
+  const watchAgain = () => watchFromAgentView(chatgpt, "ChatGPT");
   await watchAgain();
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   await act(async () =>
     document.querySelector<HTMLButtonElement>(".side-section--tabs .side-new__main")!.click(),
   );
   await vi.waitFor(() => expect(launcher()).not.toBeNull());
-  // The same task, its start page open: the person's Watch click lands on the picture.
+  // The same view, its start page open: the person's Watch click lands on the picture.
   await watchAgain();
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   expect(launcher()).toBeNull();
-  expect(history.at(-1)?.path).toBe(`/tasks/${mockAgentWorkThreads.shopping}`);
+  expect(history.at(-1)?.path).toBe(agentView(chatgpt));
 });
 
-it("stops a connected agent's task from its Watch pane with the task's own Stop, not the Mac's", async () => {
-  await opened(() => "/", {
-    mock: mockConnectedAgents("seeded"),
-    prepare(source) {
-      source.mockAgentWork({ livePanel: "three" });
-      source.mockComputerUseSessionTask(mockAgentWorkThreads.shopping);
-    },
-  });
+it("stops a connected agent from its Watch pane with the agent's own Stop, not the Mac's", async () => {
+  await opened(() => "/", agentAtNotes);
   const dispatch = vi.spyOn(client, "dispatch");
-  await watchFromAgentPage("ChatGPT");
+  await watchFromAgentView(chatgpt, "ChatGPT");
   await vi.waitFor(() => expect(pane()).not.toBeNull());
   dispatch.mockClear();
-  // One Stop in the pane, and it is the task's.
+  // One Stop in the pane, and it is the agent's: every call refused until the person resumes it.
   expect(pane()!.querySelectorAll(".computer-watch__stop")).toHaveLength(1);
-  await act(async () => button("Stop this task", pane()!)!.click());
+  await act(async () => button("Stop this agent", pane()!)!.click());
   await vi.waitFor(() =>
-    expect(dispatch.mock.calls.map(([command]) => command.type)).toContain("agent.session.stop"),
-  );
-  expect(dispatch.mock.calls.map(([command]) => command)).toContainEqual(
-    expect.objectContaining({
-      type: "agent.session.stop",
-      threadId: mockAgentWorkThreads.shopping,
-    }),
+    expect(dispatch.mock.calls.map(([command]) => command)).toContainEqual(
+      expect.objectContaining({ type: "agent.stop", connectionId: chatgpt }),
+    ),
   );
   expect(dispatch.mock.calls.map(([command]) => command.type)).not.toContain(
     "integration.computer.session.stop",
@@ -212,7 +212,7 @@ it("offers the person's own view of the same app as the way to take over", async
 it("shows the app it used last, and lets the person pick another it holds", async () => {
   const { connect } = await opened(() => middle(usingNotes), {
     prepare: (source) =>
-      source.mockComputerUseSessionTask(usingNotes, {
+      source.mockComputerUseSession({
         apps: [numbers, notes],
         actingAppKeys: ["com.apple.notes"],
       }),

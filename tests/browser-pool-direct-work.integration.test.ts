@@ -2,11 +2,11 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, it, vi } from "vitest";
-import { type PooledBrowserUseTrace } from "../apps/host/src/agent-sessions/agent-session-service.js";
-import { threadAgentPage } from "../packages/client/src/host/agent-place-links.js";
+import { type PooledBrowserUseTrace } from "../apps/host/src/agent-work/agent-work-service.js";
+import { workPage } from "../packages/client/src/host/agent-place-links.js";
 
 import { commands } from "../apps/host/src/mcp/connection-caller.test-support.js";
-import { TabSchema, type RequestId } from "../packages/core/src/index.js";
+import { AgentConnectionIdSchema, TabSchema, type RequestId } from "../packages/core/src/index.js";
 
 import {
   listBrowserPoolDocumentLosses,
@@ -19,13 +19,14 @@ import { TabSleeper } from "../packages/browser-runtime-core/src/browser/tab-sle
 
 import {
   directWork,
+  holdersOf,
+  type Home,
+  type Journey,
   parkedAfterWork,
   parkedEffects,
   row,
   text,
   unansweredAtChannelLoss,
-  type Home,
-  type Journey,
 } from "./browser-pool-direct-work.test-support.js";
 
 it("makes a tab a pooled browser_use script binds the agent's at the bind, before any input (V5)", async () => {
@@ -100,7 +101,10 @@ it.each([
                   async (tab) =>
                     [
                       tab.id,
-                      (await home!.service.pageTabs.state!(j.task.userId, tab, j.database)).usedBy,
+                      holdersOf(
+                        (await home!.service.pageTabs.state!(j.task.userId, tab, j.database))
+                          .usedBy,
+                      ),
                     ] as const,
                 ),
               ),
@@ -133,11 +137,7 @@ it.each([
         .finally(() => {
           done = true;
         });
-      const { threadId } = await j.database
-        .selectFrom("agentSessions")
-        .select("threadId")
-        .where("userId", "=", j.task.userId)
-        .executeTakeFirstOrThrow();
+      const connectionId = work.agent.id;
       await vi.waitFor(
         async () => {
           expect(done).toBe(false);
@@ -146,10 +146,10 @@ it.each([
             await row(j, tabId),
             j.database,
           );
-          expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
-          // And the person's row says so: the last time it was published, it named the task.
+          expect(holdersOf(state.usedBy)).toEqual([{ connectionId, since: expect.any(String) }]);
+          // And the person's row says so: the last time it was published, it named the agent.
           const last = (await Promise.all(published)).filter((rows) => rows.has(tabId)).at(-1);
-          expect(last?.get(tabId)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+          expect(last?.get(tabId)).toEqual([{ connectionId, since: expect.any(String) }]);
         },
         { timeout: 4_000 },
       );
@@ -162,7 +162,7 @@ it.each([
   },
 );
 
-it("names a second connection's task as the holder of its tab, after the person disconnected the first", async () => {
+it("names a second connection as the holder of its tab, after the person disconnected the first", async () => {
   // Tester run 14, its second cloud trial: the first connection worked in a tab and was
   // disconnected; a new connection opened a tab with newPage, and its next call worked in it.
   const site = createServer((_request, response) => {
@@ -188,7 +188,9 @@ it("names a second connection's task as the holder of its tab, after the person 
                 async (tab) =>
                   [
                     tab.id,
-                    (await home!.service.pageTabs.state!(j.task.userId, tab, j.database)).usedBy,
+                    holdersOf(
+                      (await home!.service.pageTabs.state!(j.task.userId, tab, j.database)).usedBy,
+                    ),
                   ] as const,
               ),
             ),
@@ -217,7 +219,8 @@ it("names a second connection's task as the holder of its tab, after the person 
     );
     expect(firstWork.isError, text(firstWork)).not.toBe(true);
     const connection = commands(j.fixture, j.task.userId, {
-      afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+      afterStop: (id, reason) =>
+        work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), reason === "disconnect"),
     });
     await connection.revoke(work.agent.id);
     await j.store.driveConnectionCleanups();
@@ -237,12 +240,7 @@ it("names a second connection's task as the holder of its tab, after the person 
       .finally(() => {
         done = true;
       });
-    const { threadId } = await j.database
-      .selectFrom("agentSessions")
-      .innerJoin("agentConnections", "agentConnections.id", "agentSessions.connectionId")
-      .select("agentSessions.threadId")
-      .where("agentSessions.connectionId", "=", other.id)
-      .executeTakeFirstOrThrow();
+    const connectionId = other.id;
     await vi.waitFor(
       async () => {
         expect(done).toBe(false);
@@ -251,9 +249,9 @@ it("names a second connection's task as the holder of its tab, after the person 
           await row(j, second),
           j.database,
         );
-        expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+        expect(holdersOf(state.usedBy)).toEqual([{ connectionId, since: expect.any(String) }]);
         const last = (await Promise.all(published)).filter((rows) => rows.has(second)).at(-1);
-        expect(last?.get(second)).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+        expect(last?.get(second)).toEqual([{ connectionId, since: expect.any(String) }]);
       },
       { timeout: 4_000 },
     );
@@ -265,8 +263,8 @@ it("names a second connection's task as the holder of its tab, after the person 
   }
 });
 
-it("says which of a task's tabs its work took up last, and tells the person when that changes", async () => {
-  // Tester run 15, trial 4: the task holds two tabs; its call works in the first again. Watch
+it("says which of an agent's tabs its work took up last, and tells the person when that changes", async () => {
+  // Tester run 15, trial 4: the agent holds two tabs; its call works in the first again. Watch
   // takes the tab whose holder says the latest `since`.
   const site = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
@@ -294,8 +292,9 @@ it("says which of a task's tabs its work took up last, and tells the person when
     const first = await open("one");
     const second = await open("two");
     const since = async (tabId: string) =>
-      (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy[0]
-        ?.since;
+      holdersOf(
+        (await home.service.pageTabs.state!(j.task.userId, await row(j, tabId), j.database)).usedBy,
+      )[0]?.since;
     expect(await since(second)).toBeDefined();
     expect((await since(second))! > (await since(first))!).toBe(true);
     const before = published.length;
@@ -328,9 +327,9 @@ it("says which of a task's tabs its work took up last, and tells the person when
   }
 });
 
-it("names a connected agent's task as the holder of the tab its script binds, so the person's Watch lands on it", async () => {
+it("names a connected agent as the holder of the tab its script binds, so the person's Watch lands on it", async () => {
   // Tester run 12: a connected agent's script working in a tab of the pooled browser; the
-  // person's Watch found no page of its task (threadAgentPage) and stayed on the launcher.
+  // person's Watch found no page of its work (workPage) and stayed on the launcher.
   const j = await journey("direct-script-holder", { profile: true });
   try {
     const home = await j.startHome();
@@ -352,16 +351,8 @@ it("names a connected agent's task as the holder of the tab its script binds, so
       .finally(() => {
         done = true;
       });
-    const { threadId } = await vi.waitFor(
-      () =>
-        j.database
-          .selectFrom("agentSessions")
-          .select("threadId")
-          .where("userId", "=", j.task.userId)
-          .executeTakeFirstOrThrow(),
-      { timeout: 10_000 },
-    );
-    // While it works, the Home names its task as the tab's holder, and Watch picks that tab.
+    const connectionId = work.agent.id;
+    // While it works, the Home names the agent as the tab's holder, and Watch picks that tab.
     await vi.waitFor(
       async () => {
         expect(done).toBe(false);
@@ -370,7 +361,7 @@ it("names a connected agent's task as the holder of the tab its script binds, so
           await row(j, tab.id),
           j.database,
         );
-        expect(state.usedBy).toEqual([{ taskId: threadId, since: expect.any(String) }]);
+        expect(holdersOf(state.usedBy)).toEqual([{ connectionId, since: expect.any(String) }]);
       },
       { timeout: 4_000 },
     );
@@ -381,7 +372,7 @@ it("names a connected agent's task as the holder of the tab its script binds, so
       computer: { computerId: j.task.runnerId, name: "Main computer" },
       groupId: null,
       state: "open",
-      usedBy: [{ taskId: threadId }],
+      usedBy: [{ connectionId }],
       openedBy: "person",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -389,7 +380,10 @@ it("names a connected agent's task as the holder of the tab its script binds, so
       profile: { profileId: j.profile!.id, name: "Work" },
     });
     expect(
-      threadAgentPage({ tabs: { rows: new Map([[tab.id, listed]]) } } as never, threadId),
+      workPage({ tabs: { rows: new Map([[tab.id, listed]]) } } as never, {
+        kind: "agent",
+        connectionId,
+      }),
     ).toEqual({ tabId: tab.id });
     const result = await working;
     expect(result.isError, text(result)).not.toBe(true);
@@ -994,7 +988,7 @@ it("honours a grant cut that arrives while the browser is parked, refusing befor
       grant: { scope: "selected", tasks: false, resources: [] },
     });
     // A connection names only what it holds: with no browser profile left, the tool is gone, and
-    // a name the session does not offer reads as not found.
+    // a name the connection does not offer reads as not found.
     const refused = await p.work.use(p.read);
     expect(refused.isError).toBe(true);
     expect(text(refused)).toMatch(/not found/iu);
@@ -1008,12 +1002,8 @@ it("honours a grant cut that arrives while the browser is parked, refusing befor
 it("honours a mode cut that arrives while the browser is parked: the call waits for the person, not for a wake", async () => {
   const p = await parkedAfterWork("parked-mode");
   try {
-    await p.j.store.updateThreadAccessMode({
-      threadId: p.taskId,
-      requestedBy: p.j.task.userId,
-      accessMode: "approval-required",
-    });
-    await p.work.sessions.lowerTaskMode(p.taskId, "approval-required");
+    // The person lowers the agent's access mode: a narrowing of its connection.
+    await p.connection.update(p.work.agent.id, { accessMode: "approval-required" });
     const after = await p.work.use(p.read);
     expect(after.structuredContent).toMatchObject({ status: "pending" });
     expect(p.j.controller.effects).toEqual(parkedEffects);
@@ -1027,19 +1017,14 @@ it("never wakes a parked browser for an approved call whose grant was cut before
   const p = await parkedAfterWork("parked-grant-after-approval");
   try {
     const ownerId = p.j.task.userId;
-    await p.j.store.updateThreadAccessMode({
-      threadId: p.taskId,
-      requestedBy: ownerId,
-      accessMode: "approval-required",
-    });
-    await p.work.sessions.lowerTaskMode(p.taskId, "approval-required");
+    await p.connection.update(p.work.agent.id, { accessMode: "approval-required" });
     const pending = (await p.work.use(p.read)).structuredContent as {
       status: string;
       requestId: RequestId;
       operationId: string;
     };
     expect(pending.status).toBe("pending");
-    await p.work.sessions.respond({
+    await p.work.agentWork.respond({
       requestId: pending.requestId,
       expectedRevision: (await p.j.store.requests.revision(pending.requestId))!,
       resolvedBy: ownerId,
@@ -1054,7 +1039,9 @@ it("never wakes a parked browser for an approved call whose grant was cut before
         homeRunnerId: p.j.task.runnerId,
         idempotencyKey: "other-profile",
       });
+      // The mode change above was the connection's first revision since.
       await p.connection.update(p.work.agent.id, {
+        expectedRevision: 2,
         grant: {
           scope: "selected",
           tasks: false,

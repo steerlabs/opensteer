@@ -6,13 +6,13 @@ import { presentedFrom } from "./navigation-presentations.js";
 /**
  * How a Home's one stack is shaped: `[Home, root?, ...drill-ins]`.
  *
- * A root is anything the sidebar opens: Home itself, always mounted at the bottom, a task, Done,
- * Search, Automations, or the Home's own page. Roots are beside one another, never one deeper
- * than another: entering one replaces whichever root stood over Home (`openTopLevel`), so there
- * is nothing behind a root to go back to. Its bar leads with the Menu, its swipe from the leading
- * side opens the sidebar where every other root is, switching between roots fades, and the
- * sidebar marks the root in front. Android's system Back from a root over Home returns to Home,
- * the start of the app.
+ * A root is anything the sidebar opens: Home itself, always mounted at the bottom, a task, a
+ * connected agent's view, Done, Search, Automations, or the Home's own page. Roots are beside one
+ * another, never one deeper than another: entering one replaces whichever root stood over Home
+ * (`openTopLevel`), so there is nothing behind a root to go back to. Its bar leads with the Menu,
+ * its swipe from the leading side opens the sidebar where every other root is, switching between
+ * roots fades, and the sidebar marks the root in front. Android's system Back from a root over
+ * Home returns to Home, the start of the app.
  *
  * Home is two places, which the tab dock switches between: a new task's composer, holding its
  * one unsent draft, and Tabs (`HomePlace`). Both are Home's own, kept by its own navigator
@@ -67,6 +67,7 @@ export interface TopLevelTarget {
  * automations from its menu. Enter one as a root through `openTopLevel`, never a push.
  */
 export const rootNames: ReadonlySet<string> = new Set([
+  "AgentView",
   "Deployment",
   "DoneTasks",
   "Schedules",

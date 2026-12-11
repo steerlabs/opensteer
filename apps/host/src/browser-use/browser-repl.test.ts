@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { OpensteerError, createId, refused } from "@opensteer/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   computerReplLimits as limits,
   FromWorkerSchema,

@@ -151,10 +151,12 @@ describe("DeviceAskReconciler", () => {
     const settledId = createId("request");
     const pendingId = createId("request");
     const settledRequest = { id: settledId } as Request;
+    // An ask in a task: the panel names the task that asks.
     const stillPendingRequest = {
       id: pendingId,
       kind: "person.question",
       mode: "durable",
+      originatingThreadId: createId("thread"),
       payload: { kind: "person.question" },
       presentation: {
         kind: "external",
@@ -365,7 +367,7 @@ describe("DeviceAskReconciler", () => {
         originatingRunId: null,
         originatingOccurrenceId: null,
         originatingWatchActivationId: null,
-        originatingAgentSessionId: undefined,
+        originatingConnectionId: null,
         payload: { kind: "person.question" },
         presentation: {
           kind: "external",
@@ -397,8 +399,10 @@ describe("DeviceAskReconciler", () => {
       originatingThreadId: ownerThreadId,
       originatingRunId: lineageRunId,
     });
-    const directSessionAsk = makeAsk({
-      originatingAgentSessionId: createId("agentSession"),
+    // A connected agent's own ask: no task holds it.
+    const directAgentAsk = makeAsk({
+      originatingThreadId: null,
+      originatingConnectionId: createId("agentConnection"),
     });
 
     const database = {
@@ -440,7 +444,7 @@ describe("DeviceAskReconciler", () => {
           listPendingDeviceAsksForDevice: vi.fn(async () => [
             lineageThreadAsk,
             lineageRunAsk,
-            directSessionAsk,
+            directAgentAsk,
           ]),
         },
       },
@@ -456,7 +460,7 @@ describe("DeviceAskReconciler", () => {
 
     await reconciler.pushDeviceAsk(deviceId, lineageThreadAsk);
     await reconciler.pushDeviceAsk(deviceId, lineageRunAsk);
-    await reconciler.pushDeviceAsk(deviceId, directSessionAsk);
+    await reconciler.pushDeviceAsk(deviceId, directAgentAsk);
     await reconciler.onRunnerRegistered(runnerId);
 
     expect(sendDeviceAsk).not.toHaveBeenCalled();

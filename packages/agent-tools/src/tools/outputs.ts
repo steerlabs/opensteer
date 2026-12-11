@@ -318,8 +318,11 @@ export const RequestListOutputSchema = z.object({
   window: WindowSchema,
 });
 export const RequestWithdrawOutputSchema = z.object({ request: RequestOutputSchema });
-export const SessionPersonOutputSchema = z.object({
-  taskId: ThreadIdSchema,
+/**
+ * What a connected agent's ask_person, saved_login_request or card_request reports: its operation,
+ * not a task.
+ */
+export const AgentPersonOutputSchema = z.object({
   operationId: AgentOperationIdSchema,
   requestId: RequestIdSchema.nullable().optional(),
   status: z.enum(["pending", "completed", "failed", "unknown"]),

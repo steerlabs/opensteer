@@ -4,9 +4,9 @@ import {
   TabStore,
   TriggerStore,
   admitAgentOperation,
-  beginAgentSession,
   decideAgentOperation,
   handOffAgentOperation,
+  openAgentWork,
 } from "@opensteer/database";
 import { createPersonalRunFixturePort } from "@opensteer/database/test-support/personal-run";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -14,7 +14,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { createHttpHostApiClient } from "@opensteer/client/host-api";
-import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
+import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { ServerPart } from "../plugins/parts/server-part.js";
 import {
   CommandService,
@@ -109,48 +109,45 @@ it.skipIf(Boolean(reportPath))(
   },
 );
 
-it.skipIf(Boolean(reportPath))(
-  "marks a task without an agent session Done within its query budget",
-  async () => {
-    const database = await cloneTestDatabase("host");
-    const own = new AsyncLocalStorage<string[]>();
-    const trace = traceQueries((statement) => own.getStore()?.push(statement));
-    let host: Awaited<ReturnType<typeof startPrivateMachineHost>> | undefined;
-    try {
-      const personal = await startPrivateMachineHost(database.url, { logger: false });
-      host = personal;
-      const { threadId } = await createPersonalRunFixturePort(personal.store).createTask({
-        ownerId: personal.ownerId,
-        suffix: "done-budget",
-      });
-      const statements: string[] = [];
-      const commands = new CommandService({
-        store: personal.store,
-        admission: new KeyedAdmissionQueue({
-          maxInFlight: 2,
-          maxQueuedBytes: 64_000,
-          maxQueuedCommands: 8,
-        }),
-        onExecutionQueued: () => undefined,
-      });
-      const result = await own.run(statements, () =>
-        commands.setThreadDone({
-          threadId,
-          done: true,
-          requestedBy: personal.ownerId,
-          idempotencyKey: "done-budget",
-        }),
-      );
-      expect(result.thread.doneAt).not.toBeNull();
-      // One work derivation and one final summary read publish the task's state at commit.
-      expect(statements).toHaveLength(39);
-    } finally {
-      trace.mockRestore();
-      await host?.close();
-      await database.drop();
-    }
-  },
-);
+it.skipIf(Boolean(reportPath))("marks a task Done within its query budget", async () => {
+  const database = await cloneTestDatabase("host");
+  const own = new AsyncLocalStorage<string[]>();
+  const trace = traceQueries((statement) => own.getStore()?.push(statement));
+  let host: Awaited<ReturnType<typeof startPrivateMachineHost>> | undefined;
+  try {
+    const personal = await startPrivateMachineHost(database.url, { logger: false });
+    host = personal;
+    const { threadId } = await createPersonalRunFixturePort(personal.store).createTask({
+      ownerId: personal.ownerId,
+      suffix: "done-budget",
+    });
+    const statements: string[] = [];
+    const commands = new CommandService({
+      store: personal.store,
+      admission: new KeyedAdmissionQueue({
+        maxInFlight: 2,
+        maxQueuedBytes: 64_000,
+        maxQueuedCommands: 8,
+      }),
+      onExecutionQueued: () => undefined,
+    });
+    const result = await own.run(statements, () =>
+      commands.setThreadDone({
+        threadId,
+        done: true,
+        requestedBy: personal.ownerId,
+        idempotencyKey: "done-budget",
+      }),
+    );
+    expect(result.thread.doneAt).not.toBeNull();
+    // One work derivation and one final summary read publish the task's state at commit.
+    expect(statements).toHaveLength(39);
+  } finally {
+    trace.mockRestore();
+    await host?.close();
+    await database.drop();
+  }
+});
 
 it.skipIf(Boolean(reportPath))(
   "keeps a person's own Run's MCP call to the same statements while connected agents' activity is witnessed",
@@ -318,9 +315,11 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
  * One Opensteer on one main computer adds single-row reads of `main_computer`: a direct operation
  * reads it where it admits work (held while paused or moving) and, with a shared lock, where it
- * mints a session and an operation (the seal for a move waits for them); issuing a CDP endpoint
+ * opens an agent's work and records an operation (the seal for a move waits for them); issuing a CDP endpoint
  * reads it once; Home startup reads it, its predecessors' keys and addresses and the token
- * derivation salt. A statement added, removed or changed on any of these paths fails it. Two paths
+ * derivation salt. A connected agent's direct work is its own, in no task: its operation reads
+ * and holds its open work (`agent_work`) and the agent's Stop where a session and its task were,
+ * and writes no task. A statement added, removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",
  * a Trigger program's, each one MCP call over its own open session. To record the fixture again,
@@ -644,7 +643,7 @@ it.skipIf(Boolean(reportPath))(
         environmentId: runner.environmentId,
       };
       const own = await host.runtime.browser.openAgentTab(
-        { ...authority, threadId: run.threadId },
+        { ...authority, owner: { kind: "task", threadId: run.threadId } },
         { identity: { kind: "guest", computer: runner.runnerId }, operationKey: "parity-run" },
       );
       const issued = await record("standard CDP issue", () =>
@@ -685,10 +684,13 @@ it.skipIf(Boolean(reportPath))(
         homeRunnerId: runner.runnerId,
         idempotencyKey: "parity-profile",
       });
-      const { session } = await beginAgentSession(host.store.database, lineage);
+      const { generation } = await openAgentWork(host.store.database, {
+        userId: host.ownerId,
+        connectionId: connection.id,
+      });
       const { operation } = await admitAgentOperation(host.store.database, {
         ...lineage,
-        sessionId: session.id,
+        generation,
         operationKey: "parity",
         tool: "browser_use",
         argumentDigest: "parity",
@@ -708,13 +710,13 @@ it.skipIf(Boolean(reportPath))(
         by: "full-access",
       });
       const handed = await record("direct hand-off", () =>
-        handOffAgentOperation(host.store.database, { ...lineage, reviewed }),
+        handOffAgentOperation(host.store.database, { ...lineage, generation, reviewed }),
       );
       expect(handed?.state).toBe("handed-off");
       // The hand-off's real caller: a connected agent's direct operation through the one door.
-      const sessions = new AgentSessionService({ store: host.store, holdMs: 0 });
+      const agentWork = new AgentWorkService({ store: host.store, holdMs: 0 });
       const ran = await record("direct operation run", () =>
-        sessions.run({
+        agentWork.run({
           ownerUserId: host.ownerId,
           agentConnectionId: connection.id,
           operationKey: "parity-run-operation",

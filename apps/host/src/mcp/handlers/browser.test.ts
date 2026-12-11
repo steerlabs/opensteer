@@ -2,21 +2,22 @@ import {
   createId,
   OpensteerError,
   requestOperationCallsMaxLength,
+  type AgentConnectionId,
   type AgentGrant,
   type BrowserProfileId,
   type DeviceId,
   type RunnerId,
   type TabId,
-  type ThreadId,
   type UserId,
 } from "@opensteer/core";
+import { agentWorkBinding } from "@opensteer/database";
 import { describe, expect, it, vi } from "vitest";
 import {
   OperationOutcomeUnknown,
-  type AgentSessionService,
+  type AgentWorkService,
   type DirectOperation,
   type DirectOperationContext,
-} from "../../agent-sessions/agent-session-service.js";
+} from "../../agent-work/agent-work-service.js";
 import { BrowserCdpConnectionEnded } from "../../browser/browser-service.js";
 import type { BrowserBindingTabActor } from "../../tabs/ports.js";
 import type { ConnectionCaller } from "../agent-caller.js";
@@ -36,13 +37,14 @@ const signIn = createId("browserProfile") as BrowserProfileId;
 const myTab = createId("tab") as TabId;
 const theirTab = createId("tab") as TabId;
 const guestTab = createId("tab") as TabId;
-const task = createId("thread") as ThreadId;
+const agent = createId("agentConnection") as AgentConnectionId;
+const work = agentWorkBinding(agent, 1);
 
 function connection(grant: AgentGrant): ConnectionCaller {
   return {
     kind: "connection",
     userId: owner,
-    connectionId: "mcn_00000000-0000-4000-8000-000000000000",
+    connectionId: agent,
     grant,
     grantRevision: 1,
     accessMode: "approval-required",
@@ -56,12 +58,13 @@ const selected = (...profiles: BrowserProfileId[]): AgentGrant => ({
 
 function context(signal = new AbortController().signal): DirectOperationContext {
   return {
-    sessionId: createId("agentSession"),
-    taskId: task,
+    connectionId: agent,
+    generation: 1,
     operationId: createId("agentOperation"),
     requestId: null,
     grantRevision: 1,
-    bindingId: "session:ags_test",
+    mode: "approval-required",
+    bindingId: work,
     ownerUserId: owner,
     signal,
     deadline: Date.now() + 60_000,
@@ -77,14 +80,13 @@ function fixture(overrides: Partial<BrowserToolPorts> = {}) {
     profile: profileId ? { profileId, name: "p" } : null,
   });
   const ports: BrowserToolPorts = {
-    sessions: {
+    agentWork: {
       run: async (operation: DirectOperation<unknown>) => {
         operations.push(operation);
         const result = await operation.execute(context());
-        return { status: "completed", taskId: task, operationId: "op", result };
+        return { status: "completed", operationId: "op", result };
       },
-      workingIn: { note: vi.fn() },
-    } as unknown as AgentSessionService,
+    } as unknown as AgentWorkService,
     tabs: {
       list: vi.fn(async () => ({
         tabs: [page(myTab, mine), page(guestTab, null)],
@@ -164,12 +166,12 @@ describe("browser_use and browser_connect targets", () => {
     expect(ports.scripts.runBrowserScript).toHaveBeenCalledWith(
       expect.objectContaining({
         code: "print(1)",
-        authority: { agentBindingId: "session:ags_test", ownerId: owner },
+        authority: { agentBindingId: work, ownerId: owner },
       }),
     );
     expect(result).toMatchObject({
       content: [{ type: "text", text: "ran" }],
-      structuredContent: { status: "completed", taskId: task, profileId: mine },
+      structuredContent: { status: "completed", profileId: mine },
     });
   });
 
@@ -276,21 +278,24 @@ describe("browser_use and browser_connect targets", () => {
 });
 
 describe("browser_connect", () => {
-  it("hands out an endpoint on the Home's own origin, bound to the session for one interval", async () => {
+  it("hands out an endpoint on the Home's own origin, bound to the agent's work for one interval", async () => {
     const { handlers, operations, ports } = fixture();
     const before = Date.now();
     const result = await handlers.browser_connect(call(connection(selected(mine)), {}) as never);
     expect(operations[0]?.calls).toBe(
-      'Control of the agent\'s own pages in the browser profile "Shopping" on Studio Mac for up to 10 minutes, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop this task, or when you disconnect the agent.',
+      'Control of the agent\'s own pages in the browser profile "Shopping" on Studio Mac for up to 10 minutes, through a raw browser connection (CDP), with access to every cookie and signed-in site in that profile. It ends when the time runs out, when you stop the agent, or when you disconnect it.',
     );
     expect(ports.tabs.open).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "browser-binding", threadId: task }),
+      expect.objectContaining({
+        kind: "browser-binding",
+        owner: { kind: "agent", connectionId: agent },
+      }),
       { kind: "page", profileId: mine, url: "about:blank" },
       expect.stringMatching(/^operation:/u),
     );
     const issued = vi.mocked(ports.issueTicket).mock.calls[0]![0];
     expect(issued).toMatchObject({
-      authority: { agentBindingId: "session:ags_test", ownerId: owner },
+      authority: { agentBindingId: work, ownerId: owner },
       browserSessionId: "bss_1",
       seedTabId: myTab,
       mode: "whole-context",
@@ -348,10 +353,10 @@ describe("browser_connect", () => {
 });
 
 describe("BrowserScriptConfinement", () => {
-  const actor = (bindingId = "session:ags_test"): BrowserBindingTabActor => ({
+  const actor = (bindingId: string = work): BrowserBindingTabActor => ({
     kind: "browser-binding",
     authority: { agentBindingId: bindingId, ownerId: owner },
-    threadId: task,
+    owner: { kind: "agent", connectionId: agent },
   });
   function tabs() {
     return {
@@ -372,7 +377,7 @@ describe("BrowserScriptConfinement", () => {
     const confinement = new BrowserScriptConfinement();
     const inner = tabs();
     const narrowed = confinement.tabs(inner);
-    await confinement.run("session:ags_test", mine, async () => {
+    await confinement.run(work, mine, async () => {
       const listed: unknown[] = [];
       for await (const row of narrowed.browserScriptPages(actor())) listed.push(row);
       expect(listed).toEqual([{ id: myTab, profileId: mine }]);
@@ -384,10 +389,10 @@ describe("BrowserScriptConfinement", () => {
         narrowed.open(actor(), { kind: "page", profileId: theirs, url: "about:blank" }, "k"),
       ).rejects.toMatchObject({ code: "forbidden" });
       await narrowed.open(actor(), { kind: "page", profileId: mine, url: "about:blank" }, "k");
-      // A second script of the same task may not run in another profile at the same time.
-      await expect(
-        confinement.run("session:ags_test", theirs, async () => {}),
-      ).rejects.toMatchObject({ code: "conflict" });
+      // A second script of the same work may not run in another profile at the same time.
+      await expect(confinement.run(work, theirs, async () => {})).rejects.toMatchObject({
+        code: "conflict",
+      });
     });
     expect(inner.bindBrowserScript).toHaveBeenCalledTimes(1);
     expect(inner.open).toHaveBeenCalledTimes(1);

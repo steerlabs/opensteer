@@ -1,16 +1,16 @@
 import type { MobileNotificationPort, OpenedNotification } from "./notification-port.js";
-import { shouldPresentNotification, type VisibleThread } from "./notification-routing.js";
+import { sameView, shouldPresentNotification, type VisibleView } from "./notification-routing.js";
 import type { NotificationsIntro } from "./notifications-intro.js";
 import type { PushRegistration } from "./push-registration.js";
 
 /**
  * Notifications as the rest of the app sees them: one registration, and the
- * Thread currently on screen.
+ * view currently on screen.
  *
  * The screen a person is looking at is the only thing that changes how an
  * arriving notification behaves, and it is not React state — the presentation
  * handler runs outside the tree, before any render — so it is held here and
- * the Thread screen reports its own comings and goings.
+ * a task or an agent's view reports its own comings and goings.
  */
 export class MobileNotifications {
   /** The one-time ask, where this build offers it. */
@@ -18,8 +18,8 @@ export class MobileNotifications {
   readonly registration: PushRegistration;
 
   readonly #port: MobileNotificationPort;
-  #visible: VisibleThread | null = null;
-  /** Whether the open Thread is showing its latest activity, not older history. */
+  #visible: VisibleView | null = null;
+  /** Whether the open view is showing its latest activity, not older history. */
   #atLatest = false;
 
   constructor(options: {
@@ -54,16 +54,16 @@ export class MobileNotifications {
   }
 
   /**
-   * Called by the Thread screen while it is on screen. Opening a Thread answers
-   * everything already delivered about it, so those are cleared; while it stays
-   * open, a new one for the same Thread arrives without interrupting.
+   * Called by a task or an agent's view while it is on screen. Opening a view
+   * answers everything already delivered about it, so those are cleared; while
+   * it stays open, a new one about it arrives without interrupting.
    */
-  enterThread(visible: VisibleThread): () => void {
+  enterView(visible: VisibleView): () => void {
     this.#visible = visible;
-    // Where in the conversation they are is not known until the transcript
-    // says so, and until then an arriving alert is worth showing.
+    // Where in the view they are is not known until it says so, and until then
+    // an arriving alert is worth showing.
     this.#atLatest = false;
-    void this.#port.clearThread(visible);
+    void this.#port.clearView(visible);
     return () => {
       if (this.#visible === visible) {
         this.#visible = null;
@@ -73,27 +73,20 @@ export class MobileNotifications {
   }
 
   /**
-   * Reported by the open Thread as the reader moves through it. Somebody
+   * Reported by the open view as the reader moves through it. Somebody
    * scrolled back into older history is not watching new work arrive, so an
    * alert about it is still worth showing.
    *
-   * The report names its own Thread: a pane that has since left the screen can
+   * The report names its own view: a pane that has since left the screen can
    * still report its last position, and it is not what the reader is looking at.
    */
-  readingLatest(thread: VisibleThread, atLatest: boolean): void {
-    const visible = this.#visible;
-    if (
-      visible === null ||
-      visible.deploymentId !== thread.deploymentId ||
-      visible.threadId !== thread.threadId
-    ) {
-      return;
-    }
+  readingLatest(view: VisibleView, atLatest: boolean): void {
+    if (this.#visible === null || !sameView(this.#visible, view)) return;
     this.#atLatest = atLatest;
   }
 
   /** What the person is looking at, for the presentation rule. */
-  visibleThread(): VisibleThread | null {
+  visibleView(): VisibleView | null {
     return this.#visible;
   }
 

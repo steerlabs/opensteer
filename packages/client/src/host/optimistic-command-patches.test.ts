@@ -277,6 +277,7 @@ function baseSnapshot(): TranscriptFixtureSnapshot {
     assignments: {},
     threadAutomations: {},
     waitingRequests: [],
+    waitingRequestsCurrent: true,
     browserAvailable: false,
     browserPlacements: [],
 

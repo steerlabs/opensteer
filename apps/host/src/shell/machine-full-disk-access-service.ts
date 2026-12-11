@@ -76,12 +76,18 @@ export class MachineFullDiskAccessService {
     const kind = "machine.full-disk-access";
     const origin: RequestOriginInput =
       "runId" in claims
-        ? { originatingRunId: claims.runId }
+        ? { originatingRunId: claims.runId, originatingThreadId: claims.threadId }
         : claims.originatingRunId !== undefined
-          ? { originatingRunId: claims.originatingRunId }
+          ? { originatingRunId: claims.originatingRunId, originatingThreadId: claims.threadId }
           : claims.originatingOccurrenceId !== undefined
-            ? { originatingOccurrenceId: claims.originatingOccurrenceId }
-            : { originatingWatchActivationId: claims.originatingWatchActivationId! };
+            ? {
+                originatingOccurrenceId: claims.originatingOccurrenceId,
+                originatingThreadId: claims.threadId,
+              }
+            : {
+                originatingWatchActivationId: claims.originatingWatchActivationId!,
+                originatingThreadId: claims.threadId,
+              };
     const created = await this.#store.requests.create({
       callId: input.callId,
       kind,
@@ -99,7 +105,6 @@ export class MachineFullDiskAccessService {
         title: `Allow macOS Full Disk Access on ${machine.name}`,
         detail: input.reason,
       },
-      originatingThreadId: claims.threadId,
       ...origin,
       requestedBy: claims.requestedBy,
     });

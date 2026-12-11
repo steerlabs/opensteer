@@ -1,4 +1,4 @@
-import type { Request } from "@opensteer/core";
+import { requestOrigin, type Request } from "@opensteer/core";
 import { useCallback } from "react";
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { requestAsker, type RequestAsker } from "../host/subagent-now.js";
@@ -10,16 +10,18 @@ import { useThreadTranscript } from "./use-thread-transcript.js";
  * subagent it runs inside are cards in the asking thread's transcript, never in the snapshot.
  */
 export function useRequestAsker(hostClient: HostClient, request: Request): RequestAsker | null {
-  const { entries } = useThreadTranscript(hostClient, request.originatingThreadId, false);
+  // Only a task's ask can come from a subagent: an agent's or the Home's reads no transcript.
+  const origin = requestOrigin(request);
+  const threadId = origin.kind === "task" ? origin.threadId : null;
+  const { entries } = useThreadTranscript(hostClient, threadId, false);
   return useHostSelector(
     hostClient,
     useCallback(
       (snapshot: HostSnapshot) =>
-        requestAsker(
-          { ...snapshot, transcripts: { [request.originatingThreadId]: entries } },
-          request,
-        ),
-      [entries, request],
+        threadId === null
+          ? null
+          : requestAsker({ ...snapshot, transcripts: { [threadId]: entries } }, request),
+      [entries, request, threadId],
     ),
     sameAsker,
   );

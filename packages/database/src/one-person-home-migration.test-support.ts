@@ -4,7 +4,6 @@ export const workHomeMigrationName = "0105_work_home";
 
 const auditTables = [
   ["agent_connections", "insert or update"],
-  ["agent_sessions", "insert or update"],
   ["agent_operations", "insert or update"],
   ["requests", "insert or update"],
   ["devices", "insert or update"],
@@ -133,16 +132,6 @@ export async function applyWorkHome(db: Kysely<unknown>): Promise<void> {
           event := connection_fields || jsonb_build_object('kind','connection.expired');
         elsif new."grant" is distinct from old."grant" or new.access_mode is distinct from old.access_mode then
           event := connection_fields || jsonb_build_object('kind','connection.grant_changed','ownerId',new.user_id);
-        end if;
-      when 'agent_sessions' then
-        if tg_op = 'INSERT' or (old.status <> 'ended' and new.status = 'ended') then
-          event := jsonb_build_object(
-            'kind', case when tg_op = 'INSERT' then 'agent_session.started' else 'agent_session.ended' end,
-            'connectionId', new.connection_id, 'agentSessionId', new.id
-          );
-          if tg_op = 'UPDATE' and new.end_reason = 'stopped' then
-            perform work_audit_append(jsonb_build_object('kind','stop','ownerId',new.user_id), changed_at);
-          end if;
         end if;
       when 'agent_operations' then
         if (new.outcome is not null and (tg_op = 'INSERT' or old.outcome is null)) or

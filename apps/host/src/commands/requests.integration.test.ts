@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { sql, type Kysely } from "kysely";
 import { commitPersonalMutation } from "@opensteer/database/personal-mutation";
 import {
+  agentWorkIdleMs,
   isRaisedBeforeEffect,
   OpensteerError,
   raisedBeforeEffect,
@@ -13,9 +14,11 @@ import {
 import {
   AgentConnectionStore,
   admitCommand,
-  beginAgentSession,
+  agentOperationRequestLifetimeMs,
+  closeAgentWork,
   CommandRequestStore,
-  endAgentSessions,
+  openAgentWork,
+  stopAgent,
   pauseTriggerInTransaction,
   type DatabaseSchema,
   standingSubject,
@@ -143,8 +146,7 @@ describeStore("command Requests at the Home", (it) => {
             taskTitle: "Tidy up",
             key: `task:${f.threadId}` as ProposerLineageKey,
           },
-          origin: { runId: f.run.id },
-          originatingThreadId: f.threadId,
+          origin: { runId: f.run.id, threadId: f.threadId },
           callKey: (command as { idempotencyKey: string }).idempotencyKey,
           ...(reason ? { reason } : {}),
         }),
@@ -348,8 +350,7 @@ describeStore("command Requests at the Home", (it) => {
           taskTitle: "Tidy up",
           key: `task:${homeKind}-${randomUUID()}` as ProposerLineageKey,
         },
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         callKey: randomUUID(),
       })) as { requestId: string };
       return (await store.requests.get(proposed.requestId as never))!.command!.gives;
@@ -486,8 +487,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     });
     const row = await database
@@ -561,8 +561,7 @@ describeStore("command Requests at the Home", (it) => {
             taskTitle: null,
             key: `task:${f.threadId}` as ProposerLineageKey,
           },
-          origin: { runId: f.run.id },
-          originatingThreadId: f.threadId,
+          origin: { runId: f.run.id, threadId: f.threadId },
           callKey: randomUUID(),
         })
         .then(async (proposed) => {
@@ -694,8 +693,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: "t".repeat(240),
         key: `connection:conn_${randomUUID()}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     });
     const request = (await store.requests.get(
@@ -760,8 +758,7 @@ describeStore("command Requests at the Home", (it) => {
           taskTitle: null,
           key: `task:${f.threadId}` as ProposerLineageKey,
         },
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         callKey,
       });
     const revision = async (id: string) => (await store.requests.revision(id as never))!;
@@ -850,8 +847,7 @@ describeStore("command Requests at the Home", (it) => {
         ask: { status: "ask", reason: "mode" },
         face: 0,
         proposer: { kind: "run", name: "Claude Code", taskTitle: "Child", key: childKey },
-        origin: { runId: f.run.id },
-        originatingThreadId: child.thread.id,
+        origin: { runId: f.run.id, threadId: child.thread.id },
         callKey: randomUUID(),
       }),
     ).toMatchObject({ status: "pending", requestId: proposed.requestId, existing: true });
@@ -919,10 +915,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -942,8 +936,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     // The person narrows the grant just as the approval begins: after any check made before it.
@@ -986,10 +979,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -1009,8 +1000,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     expect(
@@ -1053,10 +1043,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -1076,8 +1064,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     const command = (await store.requests.get(proposed.requestId as never))!.command!.command;
@@ -1126,7 +1113,6 @@ describeStore("command Requests at the Home", (it) => {
       return connection;
     };
     const other = await connect({ scope: "selected", tasks: true, resources: [] });
-    await beginAgentSession(database, { userId: f.userId, agentConnectionId: other.id });
     for (const type of ["request.respond", "request.command.approve"] as const)
       expect(
         (
@@ -1196,8 +1182,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `connection:${connection.id}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
       reason: "I need your work profile.",
     });
@@ -1432,8 +1417,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     });
     const requestId = (proposed as { requestId: string }).requestId as never;
@@ -1582,8 +1566,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `automation:${created.trigger.id}` as ProposerLineageKey,
       },
-      origin: { occurrenceId: occurrence.id },
-      originatingThreadId: f.threadId,
+      origin: { occurrenceId: occurrence.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     const asked = (await store.requests.get(proposed.requestId as never))!;
@@ -1722,8 +1705,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     const read = (await store.requests.get(proposed.requestId as never))!;
@@ -1790,8 +1772,7 @@ describeStore("command Requests at the Home", (it) => {
           taskTitle: null,
           key: `task:${f.threadId}` as ProposerLineageKey,
         },
-        origin: { runId: f.run.id },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.run.id, threadId: f.threadId },
         callKey,
       }) as Promise<{ status: string; requestId: string }>;
     const mineKey = randomUUID();
@@ -1841,8 +1822,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: "Task\u202Eevil",
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     const request = (await store.requests.get(proposed.requestId as never))!;
@@ -1866,11 +1846,6 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await new AgentConnectionStore(database).connect(connection.id, { accessHash: randomUUID() });
-    // It asks from its direct session, as a connected agent does.
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
     const count = async () =>
       (
         await database
@@ -1886,6 +1861,8 @@ describeStore("command Requests at the Home", (it) => {
       .set({ grant: { scope: "selected", tasks: false, resources: [] } as never, grantRevision: 2 })
       .where("id", "=", connection.id)
       .execute();
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     await expect(
       service.propose({
         ownerUserId: f.userId,
@@ -1900,8 +1877,7 @@ describeStore("command Requests at the Home", (it) => {
           connectionId: connection.id,
           grantRevision: 1,
         },
-        origin: { agentSessionId: session.id },
-        originatingThreadId: session.threadId,
+        origin: { connectionId: connection.id },
         callKey: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "not_found", message: "That item is unavailable." });
@@ -1941,8 +1917,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     // A label edit (no grant revision moves) lands as the approval begins, after any check
@@ -2039,10 +2014,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -2060,8 +2033,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     const begin = commandStore.beginApproval.bind(commandStore);
@@ -2221,8 +2193,7 @@ describeStore("command Requests at the Home", (it) => {
       ask: { status: "ask", reason: "approval" },
       face: undefined,
       proposer: proposer("run", agent.id),
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { status: string; requestId: string };
     expect(fromRun.status).toBe("pending");
@@ -2286,8 +2257,7 @@ describeStore("command Requests at the Home", (it) => {
       ask: { status: "ask", reason: "approval" },
       face: undefined,
       proposer: proposer("program", other.id),
-      origin: { occurrenceId: occurrence.id },
-      originatingThreadId: f.threadId,
+      origin: { occurrenceId: occurrence.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { status: string; requestId: string };
     expect(fromAutomation.status).toBe("pending");
@@ -2303,7 +2273,7 @@ describeStore("command Requests at the Home", (it) => {
     });
   });
 
-  it("keeps a connected agent's ask after its direct session ends on its own, and ends it on the person's Stop of the session", async ({
+  it("keeps a connected agent's proposal after its work goes quiet, and ends it on the person's Stop", async ({
     storeFixture,
   }) => {
     const { f, database, store, service, ran, rename, approve } = await setup(storeFixture);
@@ -2319,10 +2289,8 @@ describeStore("command Requests at the Home", (it) => {
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
     const askIn = async (id: string) => {
-      const { session } = await beginAgentSession(database, {
-        userId: f.userId,
-        agentConnectionId: connection.id,
-      });
+      // At work, as an agent is when it asks.
+      await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
       const asked = (await service.propose({
         ownerUserId: f.userId,
         command: rename("Work", id),
@@ -2336,34 +2304,33 @@ describeStore("command Requests at the Home", (it) => {
           connectionId: connection.id,
           grantRevision: 1,
         },
-        origin: { agentSessionId: session.id },
-        originatingThreadId: session.threadId,
+        origin: { connectionId: connection.id },
         callKey: randomUUID(),
       })) as { status: string; requestId: string };
       expect(asked.status).toBe("pending");
-      return { session, requestId: asked.requestId };
+      return asked.requestId;
     };
-    // Its session ends on its own: the connection still stands, and the ask waits.
+    // Its work goes quiet, past the time its own ask holds the work open: the connection still
+    // stands, and the proposal, which is the connection's, waits.
     const quiet = await askIn("hin_00000000-0000-4000-8000-000000003101");
-    await endAgentSessions(database, {
-      userId: f.userId,
-      sessionIds: [quiet.session.id],
-      reason: "expired",
+    const closing = await closeAgentWork(database, {
+      connectionIds: [connection.id],
+      reason: "idle",
+      idleAt: new Date(Date.now() + agentOperationRequestLifetimeMs + agentWorkIdleMs),
     });
-    expect((await store.requests.get(quiet.requestId as never))!.status).toBe("pending");
-    const asked = (await store.requests.get(quiet.requestId as never))!;
-    expect(await approve(quiet.requestId, asked.command!.command)).toMatchObject({
+    expect(closing.closed).toHaveLength(1);
+    expect((await store.requests.get(quiet as never))!.status).toBe("pending");
+    const asked = (await store.requests.get(quiet as never))!;
+    expect(await approve(quiet, asked.command!.command)).toMatchObject({
       status: "done",
     });
     expect(ran).toHaveLength(1);
-    // The person's Stop of the session ends it.
+    // The person's Stop ends every ask of the agent's, its proposals too.
     const stopped = await askIn("hin_00000000-0000-4000-8000-000000003102");
-    await endAgentSessions(database, {
-      userId: f.userId,
-      sessionIds: [stopped.session.id],
-      reason: "stopped",
-    });
-    expect((await store.requests.get(stopped.requestId as never))!.status).toBe("cancelled");
+    expect(
+      await stopAgent(database, { userId: f.userId, connectionId: connection.id }),
+    ).toMatchObject({ stopped: true });
+    expect((await store.requests.get(stopped as never))!.status).toBe("cancelled");
   });
 
   it("closes the asks of the Runs an automation's firings started when the automation is paused", async ({
@@ -2513,8 +2480,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `automation:${shot.trigger.id}` as ProposerLineageKey,
       },
-      origin: { occurrenceId: shot.occurrence.id },
-      originatingThreadId: f.threadId,
+      origin: { occurrenceId: shot.occurrence.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { status: string; requestId: string };
     expect(fromFiring.status).toBe("pending");
@@ -2617,8 +2583,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     const output = await dispatchCommand(
@@ -2736,10 +2701,8 @@ describeStore("command Requests at the Home", (it) => {
       },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const asked = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -2758,8 +2721,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { status: string; requestId: string };
     expect(asked.status).toBe("pending");
@@ -2812,10 +2774,6 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
     const secretTypes = types.filter((type) => commandTable[type].secretFields?.length);
     expect(secretTypes.length).toBeGreaterThanOrEqual(10);
     const subject = { kind: "connection", agentConnectionId: connection.id } as const;
@@ -2842,6 +2800,8 @@ describeStore("command Requests at the Home", (it) => {
         delete command.remove;
         command.names = ["API_KEY"];
       }
+      // The agent asks from its own open work.
+      await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
       const ask = (asConnection: boolean) =>
         service.propose({
           ownerUserId: f.userId,
@@ -2863,8 +2823,9 @@ describeStore("command Requests at the Home", (it) => {
                 taskTitle: null,
                 key: `task:${f.threadId}` as ProposerLineageKey,
               },
-          origin: asConnection ? { agentSessionId: session.id } : { runId: f.run.id },
-          originatingThreadId: asConnection ? session.threadId : f.threadId,
+          origin: asConnection
+            ? { connectionId: connection.id }
+            : { runId: f.run.id, threadId: f.threadId },
           callKey: randomUUID(),
         }) as Promise<{ status: string; requestId: string }>;
       // A type no connection holds is asked by your own agent instead.
@@ -2893,11 +2854,7 @@ describeStore("command Requests at the Home", (it) => {
       else {
         const standing = standingSubject(
           asConnection
-            ? {
-                originatingAgentSessionId: session.id,
-                originatingThreadId: session.threadId,
-                connectionId: connection.id,
-              }
+            ? { originatingConnectionId: connection.id, connectionId: connection.id }
             : { originatingThreadId: f.threadId },
         )!;
         // Re-admitted as it was asked: a connection's ask passed that check as it was written (an
@@ -2936,10 +2893,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const proposed = (await service.propose({
       ownerUserId: f.userId,
       command: {
@@ -2957,8 +2912,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     const asked = (await store.requests.get(proposed.requestId as never))!;
@@ -3021,8 +2975,7 @@ describeStore("command Requests at the Home", (it) => {
         taskTitle: null,
         key: `task:${f.threadId}` as ProposerLineageKey,
       },
-      origin: { runId: f.run.id },
-      originatingThreadId: f.threadId,
+      origin: { runId: f.run.id, threadId: f.threadId },
       callKey: randomUUID(),
     })) as { requestId: string };
     await service.decline({
@@ -3109,8 +3062,7 @@ describeStore("command Requests at the Home", (it) => {
         ask: { status: "ask", reason: "approval" },
         face: undefined,
         proposer: proposer as never,
-        origin: origin as never,
-        originatingThreadId: f.threadId,
+        origin: { ...origin, threadId: f.threadId } as never,
         callKey: randomUUID(),
       }) as Promise<{ requestId: string }>;
     // A connection narrowed below the ask, then widened again.
@@ -3125,10 +3077,8 @@ describeStore("command Requests at the Home", (it) => {
       grant: { scope: "everything" },
     });
     await connections.connect(connection.id, { accessHash: `hash-${randomUUID()}` });
-    const { session } = await beginAgentSession(database, {
-      userId: f.userId,
-      agentConnectionId: connection.id,
-    });
+    // The agent asks from its own open work.
+    await openAgentWork(database, { userId: f.userId, connectionId: connection.id });
     const asked = (await service.propose({
       ownerUserId: f.userId,
       command: rename("Work", "hin_00000000-0000-4000-8000-000000002001"),
@@ -3142,8 +3092,7 @@ describeStore("command Requests at the Home", (it) => {
         connectionId: connection.id,
         grantRevision: 1,
       },
-      origin: { agentSessionId: session.id },
-      originatingThreadId: session.threadId,
+      origin: { connectionId: connection.id },
       callKey: randomUUID(),
     })) as { requestId: string };
     await connections.update(f.userId, {

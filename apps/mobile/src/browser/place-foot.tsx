@@ -1,5 +1,6 @@
 import type { HostClient, PlaceAgent } from "@opensteer/client/host";
 import type { VoiceSnapshot } from "@opensteer/client/voice";
+import type { WorkOwner } from "@opensteer/core";
 import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import { StyleSheet, useWindowDimensions, View, type LayoutChangeEvent } from "react-native";
 import Animated, { useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
@@ -16,13 +17,13 @@ import { useNeedsYouAgent } from "./place-agents.js";
 import { usePlaceAnswer } from "./place-bar.js";
 
 /**
- * An agent in this tab waits on the person: its mark, that its task needs them, and Answer,
- * which goes to that task to answer it there. It stands at the foot of the place, next to its
+ * A task or connected agent in this tab waits on the person: its mark, that it asks, and Answer,
+ * which goes where it is answered (a task's conversation, an agent's own view). It stands at the foot of the place, next to its
  * bar, only while there is a question; the row is no taller than Answer unless its words wrap.
  */
 export const NeedsYouBanner = memo(function NeedsYouBanner(props: {
   readonly agent: PlaceAgent;
-  readonly onAnswer: (threadId: string) => void;
+  readonly onAnswer: (owner: WorkOwner) => void;
 }): ReactNode {
   const { agent, onAnswer } = props;
   const stacked = useStackedLayout();
@@ -46,9 +47,13 @@ export const NeedsYouBanner = memo(function NeedsYouBanner(props: {
       </View>
       <View style={styles.controls}>
         <AnswerPill
-          accessibilityHint="Goes to the task, where you answer it"
+          accessibilityHint={
+            agent.kind === "task"
+              ? "Goes to the task, where you answer it"
+              : "Goes to the agent, where you answer it"
+          }
           label="Answer"
-          onPress={() => onAnswer(agent.threadId)}
+          onPress={() => onAnswer(agent.owner)}
           tone="primary"
         />
       </View>

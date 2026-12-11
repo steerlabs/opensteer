@@ -29,6 +29,7 @@ export async function taskQuestionNoticeSource(
       "delegations.resultRunId",
       "runs.id as runId",
       "runs.status as runStatus",
+      "worker.id as workerThreadId",
       "worker.title as workerTitle",
     ])
     .where("requests.id", "=", requestId)
@@ -44,6 +45,7 @@ export async function taskQuestionNoticeSource(
     request,
     parentRunId: row.parentRunId,
     parentThreadId: row.parentThreadId,
+    workerThreadId: row.workerThreadId,
     workerTitle: row.workerTitle,
   };
 }

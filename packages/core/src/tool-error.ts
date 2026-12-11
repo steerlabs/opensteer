@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentOperationEndingSchema } from "./agent-operation-endings.js";
-import { AgentOperationIdSchema, ThreadIdSchema } from "./ids.js";
+import { AgentOperationIdSchema } from "./ids.js";
 export const ToolErrorSchema = z.strictObject({
   code: z.string().min(1).max(100),
   message: z.string().min(1).max(2000),
@@ -18,15 +18,15 @@ export const ToolErrorViewSchema = z.object({
   device: z.object(ToolErrorSchema.shape.device.unwrap().shape).optional(),
 });
 export type ToolError = z.infer<typeof ToolErrorSchema>;
+/** A refused or failed call; a connected agent's operation adds its receipt (`operationId`, …). */
 export const ToolFailureSchema = z.strictObject({
   error: ToolErrorSchema,
-  taskId: ThreadIdSchema.optional(),
   operationId: AgentOperationIdSchema.optional(),
   status: z.enum(["refused", "failed", "unknown"]).optional(),
   ending: AgentOperationEndingSchema.optional(),
 });
 export type ToolFailure = z.infer<typeof ToolFailureSchema>;
-export type ToolFailureReceipt = Required<Pick<ToolFailure, "taskId" | "operationId">> &
+export type ToolFailureReceipt = Required<Pick<ToolFailure, "operationId">> &
   Pick<ToolFailure, "status" | "ending">;
 /** Why a visible target can't be used now, in a tool failure's shape; `next` is never empty. */
 export const BlockedSchema = z.strictObject({

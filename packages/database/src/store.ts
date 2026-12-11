@@ -1,4 +1,4 @@
-import { endAgentSessions, refuseUnsentAgentOperation } from "./agent-session-store.js";
+import { closeAgentWork, refuseUnsentAgentOperation } from "./agent-work-store.js";
 import { delegationAbove, delegationDepth } from "./thread-lineage.js";
 import { closeLostConnectionProposals } from "./command-proposal-reach.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
@@ -89,6 +89,7 @@ import {
   type ThreadId,
   type TriggerId,
   type UserId,
+  type WorkOwner,
 } from "@opensteer/core";
 import {
   type BrowserSessionId,
@@ -848,7 +849,7 @@ export class OpensteerStore {
   }
   async recordBrowserSessionUse(input: {
     readonly sessionId: BrowserSessionId;
-    readonly threadId: ThreadId;
+    readonly owner: WorkOwner;
     readonly ownerId: UserId;
     readonly tabId?: string | null;
     readonly page?: browserSessionStore.BrowserUsePage | null;
@@ -1077,26 +1078,26 @@ export class OpensteerStore {
       const cleanup = await claimConnectionCleanup(this.#database, connectionId);
       if (!cleanup) continue;
       const { userId, token, reason } = cleanup;
-      const sessionStops: Promise<void>[] = [];
+      const workStops: Promise<void>[] = [];
       try {
         const attempts = outstandingAttempts(
           await connectionAttempts(this.#database, connectionId),
         );
         for (const attempt of attempts) {
-          if (attempt.kind !== "session") continue;
+          if (attempt.kind !== "agent-work") continue;
           const end = () =>
             commitPersonalMutation(this.#database, async (tx) => {
               if (await renewConnectionCleanupClaim(tx, cleanup))
-                await endAgentSessions(tx, { userId, sessionIds: [attempt.id], reason });
+                await closeAgentWork(tx, { connectionIds: [attempt.id], reason });
             });
-          const stopSession = options.stopper?.stopAgentSession;
-          if (attempt.handedOff && stopSession) {
+          const stopWork = options.stopper?.stopAgentWork;
+          if (attempt.handedOff && stopWork) {
             // Close the device without holding database locks or making the rest of the
-            // connection wait for its receipt. The session stays in the set until it answers.
-            sessionStops.push(
+            // connection wait for its receipt. The work stays in the set until it answers.
+            workStops.push(
               step(async () => {
                 if (!(await renewConnectionCleanupClaim(this.#database, cleanup))) return;
-                await stopSession(attempt, cleanup, end);
+                await stopWork(attempt, cleanup, end);
               }),
             );
           } else {
@@ -1120,7 +1121,7 @@ export class OpensteerStore {
         if ((attempts.length || cleanup.pending) && options.onCleanup)
           await step(() => options.onCleanup!(cleanup));
         for (const attempt of attempts) {
-          if (attempt.kind === "session") continue;
+          if (attempt.kind === "agent-work") continue;
           if (!(await renewConnectionCleanupClaim(this.#database, cleanup))) break;
           const key = `connection-stop:${connectionId}:${attempt.kind}:${attempt.id}:${attempt.generation ?? "local"}`;
           const mutate = (
@@ -1251,10 +1252,10 @@ export class OpensteerStore {
               break;
           }
         }
-        await Promise.all(sessionStops);
+        await Promise.all(workStops);
         if (await completeCleanupIfSettled(this.#database, cleanup)) settled.push(connectionId);
       } finally {
-        await Promise.all(sessionStops);
+        await Promise.all(workStops);
         await releaseConnectionCleanupClaim(this.#database, connectionId, token);
       }
     }
@@ -1534,7 +1535,6 @@ export class OpensteerStore {
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
     readonly changedSince?: Date;
-    readonly nativeOnly?: boolean;
     readonly reader: TaskReader;
     readonly done?: boolean;
     readonly hasPendingRequests?: boolean;
@@ -1551,7 +1551,6 @@ export class OpensteerStore {
     threadId: ThreadId,
     ownerId: UserId,
     lineageConnectionId?: string,
-    nativeOnly?: boolean,
     connectionAuthority?: Extract<
       import("./thread-caller.js").ThreadCallerAuthority,
       { kind: "connection" }
@@ -1562,7 +1561,6 @@ export class OpensteerStore {
       threadId,
       ownerId,
       lineageConnectionId,
-      nativeOnly,
       connectionAuthority,
     );
   }

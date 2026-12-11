@@ -76,14 +76,13 @@ import {
   outstandingAttempts,
 } from "./connection-disconnect.js";
 import {
-  createExternalWorkTask,
   listAgentOperations,
   operationAllow,
   operationDecisionFieldId,
   operationDeny,
-} from "./agent-session-store.js";
+} from "./agent-work-store.js";
 import { BrowserSourceStore } from "./browser-source-store.js";
-import { RequestStore, requestInsert } from "./request-store.js";
+import { RequestStore } from "./request-store.js";
 import { removeChromeTabsMigrationName } from "./remove-chrome-tabs-migration.js";
 import { removePersonalPairingCodesMigrationName } from "./remove-personal-pairing-codes-migration.js";
 import { AgentConnectionStore } from "./agent-connection-store.js";
@@ -291,6 +290,29 @@ async function legacyTask(
       ${owner.userId},id,${origin?.teamId ?? null},${origin?.channelId ?? null},${origin?.threadRootId ?? null}::bigint
     from principals where user_id=${owner.userId}`.execute(database);
   return { id };
+}
+
+/**
+ * A task a connected agent's session worked in, as a Home before 0201_agent_entity_contract made one: an
+ * external worker's task in the connection's lineage, on the Home's reserved engine.
+ */
+async function legacySessionTask(
+  owner: Awaited<ReturnType<typeof seedPersonalFixture>>,
+  connectionId: string,
+  title: string,
+) {
+  const id = createId("thread");
+  const harnessInstanceId = createId("harnessInstance");
+  await sql`insert into harness_instances (id,environment_id,driver_kind,name,config,runtime_revision,state_kind,enabled,is_default,source_id,removed_at)
+    values (${harnessInstanceId},${owner.environmentId},'external-agent','Connected agent','{}',1,'isolated',false,false,'external-agent',now())`.execute(
+    database,
+  );
+  await sql`insert into threads (id,lineage_root_thread_id,purpose,title,icon_source,color,environment_id,
+    harness_instance_id,model_selection,created_by,created_by_principal_id,origin_connection_id,worker)
+    select ${id},${id},'task',${title},'default','blue',${owner.environmentId},${harnessInstanceId},
+      '{"providerId":"external","modelId":"external","options":{}}'::jsonb,${owner.userId},id,${connectionId},'external'
+    from principals where user_id=${owner.userId}`.execute(database);
+  return id;
 }
 
 async function legacyQueuedInput(input: {
@@ -748,19 +770,15 @@ describe("fresh personal/team lineage", () => {
       .execute();
     expect(await pluginAttempts()).toEqual([]);
   });
-  it("adds agent sessions without touching existing tasks, and keeps their invariants in the database", async () => {
+  it("added agent sessions without touching existing tasks, and 0201_agent_entity_contract took them away", async () => {
     await startBefore(agentSessionsMigrationName);
     const owner = await seedPersonalFixture(database, "/tmp/fixture-agent-home");
     const existing = await legacyTask(owner, "Existing");
-    await migrateToLatest(database);
+    await migrateToLatest(database, migrationsBefore("0102_chrome_live_tabs_source"));
     expect(
-      await database
-        .selectFrom("threads")
-        .select("worker")
-        .where("id", "=", existing.id as never)
-        .executeTakeFirstOrThrow(),
-    ).toEqual({ worker: "native" });
-    // A task worked by an external agent always belongs to a connection's lineage.
+      (await sql`select worker from threads where id = ${existing.id}`.execute(database)).rows,
+    ).toEqual([{ worker: "native" }]);
+    // A task worked by an external agent always belonged to a connection's lineage.
     await expect(
       sql`update threads set worker = 'external' where id = ${existing.id}`.execute(database),
     ).rejects.toMatchObject({ constraint: "threads_external_worker_lineage" });
@@ -772,6 +790,26 @@ describe("fresh personal/team lineage", () => {
     await expect(reserved()).rejects.toMatchObject({
       constraint: "harness_instances_external_agent",
     });
+    await migrateToLatest(database);
+    // An agent works with no task now: no worker, and no engine reserved for one.
+    expect(
+      (
+        await sql`select column_name from information_schema.columns
+          where table_schema = 'public' and table_name = 'threads' and column_name = 'worker'`.execute(
+          database,
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (
+        await sql`select id from harness_instances where driver_kind = 'external-agent'`.execute(
+          database,
+        )
+      ).rows,
+    ).toEqual([]);
+    expect(
+      (await sql`select id from threads where id = ${existing.id}`.execute(database)).rows,
+    ).toEqual([{ id: existing.id }]);
     const profile = createId("browserProfile");
     await sql`insert into browser_profiles (id,owner_id,name) values (${profile},${owner.userId},'Work')`.execute(
       database,
@@ -1379,7 +1417,8 @@ describe("fresh personal/team lineage", () => {
     expect(constraints).toEqual([
       {
         name: "browser_session_uses_identity",
-        definition: "UNIQUE NULLS NOT DISTINCT (session_id, thread_id, run_id, tab_id)",
+        definition:
+          "UNIQUE NULLS NOT DISTINCT (session_id, thread_id, connection_id, run_id, tab_id)",
       },
     ]);
     const indexes = await catalog();
@@ -2942,7 +2981,8 @@ it("normalizes nonterminal runs.background_deadline_at on upgrade while leaving 
 
 it("migrates Chrome tab sharing data and preserves sign-ins and remaining authority", async () => {
   await startBefore(removeChromeTabsMigrationName);
-  const { userId, deploymentId } = await seedPersonalFixture(database, "/fixture/agent-home");
+  const owner = await seedPersonalFixture(database, "/fixture/agent-home");
+  const { userId, deploymentId } = owner;
   const sources = new BrowserSourceStore(database);
   const connections = new AgentConnectionStore(database);
   const requests = new RequestStore(database);
@@ -2972,23 +3012,10 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const acknowledged = await connection("Already checked");
   const unrelated = await connection("All access");
 
-  const threadId = await database
-    .transaction()
-    .execute((tx) => createExternalWorkTask(tx, userId, mixed.id, "full-access", "Mixed grant"));
-  const session = { id: createId("agentSession"), threadId };
-  await database
-    .insertInto("agentSessions")
-    .values({
-      id: session.id,
-      userId,
-      threadId,
-      connectionId: mixed.id,
-      status: "active",
-      endedAt: null,
-      endReason: null,
-      stopNoticeDeliveredAt: null,
-    })
-    .execute();
+  const threadId = await legacySessionTask(owner, mixed.id, "Mixed grant");
+  const session = { id: `ags_${crypto.randomUUID()}`, threadId };
+  await sql`insert into agent_sessions (id, connection_id, user_id, thread_id, status)
+    values (${session.id}, ${mixed.id}, ${userId}, ${threadId}, 'active')`.execute(database);
   const { grantRevision } = await database
     .selectFrom("agentConnections")
     .select("grantRevision")
@@ -2997,90 +3024,51 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const operationTarget = { grant: profile, name: "Work browser", device: null };
   const operation = async (key: string) => {
     const id = createId("agentOperation");
-    await database
-      .insertInto("agentOperations")
-      .values({
-        id,
-        userId,
-        connectionId: mixed.id,
-        sessionId: session.id,
-        operationKey: key,
-        tool: "browser_use",
-        argumentDigest: crypto.randomUUID(),
-        target: sql`${JSON.stringify(operationTarget)}::jsonb`,
-        targetGeneration: null,
-        grantRevision,
-        mode: "full-access",
-        effect: "write",
-        calls: "print(1)",
-        agentReason: null,
-        state: "admitted",
-        decision: null,
-        requestId: null,
-        handedOffAt: null,
-        completedAt: null,
-        outcome: null,
-        resultSummary: null,
-      })
-      .execute();
+    await sql`insert into agent_operations
+      (id, session_id, connection_id, user_id, operation_key, tool, argument_digest, target,
+       grant_revision, mode, effect, state, calls)
+      values (${id}, ${session.id}, ${mixed.id}, ${userId}, ${key}, 'browser_use',
+        ${crypto.randomUUID()}, ${JSON.stringify(operationTarget)}::jsonb, ${grantRevision},
+        'full-access', 'write', 'admitted', 'print(1)')`.execute(database);
     return { id };
   };
   const pending = await operation("pending");
-  const nowIso = new Date().toISOString();
   const requestId = createId("request");
-  await database
-    .insertInto("requests")
-    .values({
-      ...requestInsert({
-        id: requestId,
-        callId: `operation:${pending.id}:${crypto.randomUUID()}`,
-        kind: "person.question",
-        mode: "durable",
-        status: "pending",
-        createdAt: nowIso,
-        resolvedAt: null,
-        resolvedBy: null,
-        cancellationReason: null,
-        response: null,
-        originatingRunId: null,
-        originatingOccurrenceId: null,
-        originatingWatchActivationId: null,
-        originatingAgentSessionId: session.id,
-        originatingThreadId: session.threadId,
-        requestedBy: userId,
-        requiredActor: "requester",
-        payload: { kind: "person.question" },
-        presentation: {
-          kind: "form",
-          title: "Run a script?",
-          detail: "Run a script in Chrome",
-          detailFormat: "plain",
-          fields: [
-            {
-              id: operationDecisionFieldId,
-              prompt: "Allow this once?",
-              choices: [
-                { label: "Allow once", value: operationAllow },
-                { label: "Don't allow", value: operationDeny },
-              ],
-              custom: false,
-              multiSelect: false,
-              secret: false,
-            },
-          ],
-        },
-      } as never),
-      agentOperation: sql`${JSON.stringify({
-        operationId: pending.id,
-        connectionId: mixed.id,
-        summary: "Run a script in Chrome",
-        calls: "print(1)",
-        agentReason: null,
-        target: operationTarget,
-        decisionFieldId: operationDecisionFieldId,
-      })}::jsonb`,
-    })
-    .execute();
+  const operationAsk = {
+    kind: "form",
+    title: "Run a script?",
+    detail: "Run a script in Chrome",
+    detailFormat: "plain",
+    fields: [
+      {
+        id: operationDecisionFieldId,
+        prompt: "Allow this once?",
+        choices: [
+          { label: "Allow once", value: operationAllow },
+          { label: "Don't allow", value: operationDeny },
+        ],
+        custom: false,
+        multiSelect: false,
+        secret: false,
+      },
+    ],
+  };
+  const operationCopy = {
+    operationId: pending.id,
+    connectionId: mixed.id,
+    summary: "Run a script in Chrome",
+    calls: "print(1)",
+    agentReason: null,
+    target: operationTarget,
+    decisionFieldId: operationDecisionFieldId,
+  };
+  await sql`insert into requests
+    (id, kind, status, mode, originating_thread_id, originating_agent_session_id, call_id,
+     requested_by, required_actor, presentation, payload, agent_operation)
+    values (${requestId}, 'person.question', 'pending', 'durable', ${session.threadId}, ${session.id},
+      ${`operation:${pending.id}:${crypto.randomUUID()}`}, ${userId}, 'requester',
+      ${JSON.stringify(operationAsk)}::jsonb, '{"kind":"person.question"}',
+      ${JSON.stringify(operationCopy)}::jsonb)`.execute(database);
   await database
     .updateTable("agentOperations")
     .set({ state: "pending", requestId })
@@ -3089,46 +3077,27 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
   const handedOff = await operation("handed-off");
   const remaining = await operation("remaining");
   const proposal = { request: { id: createId("request") } };
-  await database
-    .insertInto("requests")
-    .values(
-      requestInsert({
-        id: proposal.request.id,
-        callId: "legacy-proposal",
-        kind: "person.question",
-        mode: "durable",
-        status: "pending",
-        createdAt: nowIso,
-        resolvedAt: null,
-        resolvedBy: null,
-        cancellationReason: null,
-        response: null,
-        originatingRunId: null,
-        originatingOccurrenceId: null,
-        originatingWatchActivationId: null,
-        originatingAgentSessionId: session.id,
-        originatingThreadId: session.threadId,
-        requestedBy: userId,
-        requiredActor: "owner",
-        payload: { kind: "person.question" },
-        presentation: {
-          kind: "form",
-          title: "Update access?",
-          detail: "",
-          fields: [
-            {
-              id: "decision",
-              prompt: "Update access?",
-              choices: [{ label: "Decline", value: "decline" }],
-              custom: false,
-              multiSelect: false,
-              secret: false,
-            },
-          ],
-        },
-      } as never),
-    )
-    .execute();
+  const proposalAsk = {
+    kind: "form",
+    title: "Update access?",
+    detail: "",
+    fields: [
+      {
+        id: "decision",
+        prompt: "Update access?",
+        choices: [{ label: "Decline", value: "decline" }],
+        custom: false,
+        multiSelect: false,
+        secret: false,
+      },
+    ],
+  };
+  await sql`insert into requests
+    (id, kind, status, mode, originating_thread_id, originating_agent_session_id, call_id,
+     requested_by, required_actor, presentation, payload)
+    values (${proposal.request.id}, 'person.question', 'pending', 'durable', ${session.threadId},
+      ${session.id}, 'legacy-proposal', ${userId}, 'owner', ${JSON.stringify(proposalAsk)}::jsonb,
+      '{"kind":"person.question"}')`.execute(database);
   const retainedTarget = { grant: chrome, name: "Browser on Work Mac", device: null };
   const attemptId = crypto.randomUUID();
   const confirmedAt = "2026-01-01T00:00:00.000Z";
@@ -3245,8 +3214,10 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     cleanupCompletedAt: null,
     cleanupClaimToken: null,
     lastActionUncertainAt: expect.any(Date),
-    lastActionUncertain: { attemptId, taskId: session.threadId },
+    lastActionUncertain: { attemptId },
   });
+  // The session's task is gone with the session: what was uncertain no longer names it.
+  expect(view(stopping.id).lastActionUncertain).not.toHaveProperty("taskId");
   const claim = await claimConnectionCleanup(database, stopping.id);
   expect(await completeCleanupIfSettled(database, claim!)).toBe(true);
   const stopped = await database
@@ -3279,7 +3250,11 @@ it("migrates Chrome tab sharing data and preserves sign-ins and remaining author
     .where("requestId", "in", [proposal.request.id, ownProposalId])
     .execute();
   expect(continuations).toEqual([{ requestId: ownProposalId, status: "waiting" }]);
-  const activity = await listAgentOperations(database, { userId, limit: 20 });
+  const activity = await listAgentOperations(database, {
+    userId,
+    connectionId: mixed.id,
+    limit: 20,
+  });
   expect(activity.operations.map((item) => AgentOperationViewSchema.parse(item).id)).toEqual([
     remaining.id,
   ]);

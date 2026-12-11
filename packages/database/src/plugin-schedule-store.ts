@@ -1,7 +1,6 @@
 import { currentTaskMode } from "./plugin-workflow-authority-store.js";
 import { OpensteerError, minThreadAccessMode, type UserId } from "@opensteer/core";
 import { sql, type Kysely, type Transaction } from "kysely";
-import { createExternalWorkTask } from "./agent-session-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { RequestStore } from "./request-store.js";
 import {
@@ -240,15 +239,8 @@ export function admitPluginSchedule(
             .where("removedAt", "is", null)
             .where("status", "!=", "archived")
             .executeTakeFirst());
-        const threadId =
-          anchor?.id ??
-          (await createExternalWorkTask(
-            tx,
-            ownerId,
-            authority.enablerConnectionId,
-            mode,
-            `${plugin.name}: ${input.schedule}`.slice(0, 240),
-          ));
+        // A schedule a live task enabled asks in that task; any other asks the Home's owner.
+        const threadId = anchor?.id ?? null;
         await lockRequestThreads(tx, [threadId]);
         await holdSchedule();
         const approval = await new RequestStore(tx).create(

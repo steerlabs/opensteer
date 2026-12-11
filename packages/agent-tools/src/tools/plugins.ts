@@ -31,7 +31,6 @@ const directExecutionOutput = z
   .object({
     ...executionOutput.partial().shape,
     ...directOutput,
-    taskId: directOutput.taskId.unwrap(),
     operationId: directOutput.operationId.unwrap(),
     status: executionOutput.shape.status.or(z.literal("unknown")),
     next: executionOutput.shape.next.optional(),
@@ -39,7 +38,7 @@ const directExecutionOutput = z
   .or(executionOutput);
 
 export const pluginResumeConnectionOutput = executionOutput
-  .extend({ status: z.literal("pending"), taskId: directOutput.taskId.unwrap() })
+  .extend({ status: z.literal("pending") })
   .or(directExecutionOutput);
 export const plugin_search = defineAgentTool({
   name: "plugin_search",
@@ -122,7 +121,7 @@ export const plugin_resume = defineAgentTool({
   access: "write",
   callers: executionCallers,
   description:
-    "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task or program that started it. Connected agents include the originating taskId. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
+    "Collect or continue an execution by executionId after the person answers in Needs you. Pass no approval or input answer; only the person can provide those. An id belongs to the task, program or connected agent that started it. Pending means wait, without polling. Interrupted or expired means check current state before starting any new work; never rerun blindly.",
   input: z.strictObject({ ...directInput, executionId: id }),
   output: directExecutionOutput,
 });

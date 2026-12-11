@@ -1,0 +1,558 @@
+import {
+  accessModeOptions,
+  agentQuestionShare,
+  agentQuestionTitleParts,
+  agentWords,
+  canRespondToRequests,
+  connectedAgentNamePart,
+  deriveSurface,
+  formatClockTime,
+  formatTimeAgo,
+  mutationIdempotencyKey,
+  operationRequestView,
+  phoneSentence,
+  requestAgentId,
+  requestDecision,
+  agentActionParts,
+  workClock,
+  type AgentDock,
+  type AgentStatusTone,
+  type HostClient,
+  type HostSnapshot,
+  type OperationRequestView,
+  type OperationRow,
+  type RequestView,
+} from "@opensteer/client/host";
+import type { AgentConnection } from "@opensteer/protocol";
+import { useEffect, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import { ExternalAgentMark } from "../screens/external-agent-mark.js";
+import { bottomBarHeight } from "../shell/bottom-bar.js";
+import { useShowTab } from "../tabs/viewer-open.js";
+import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
+import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
+import { useScreenAction } from "../ui/client-feedback.js";
+import { GlassSurface } from "../ui/glass.js";
+import { useHostValue, useMobileClient } from "../ui/mobile-client-context.js";
+import { AppText, StatusDot } from "../ui/primitives.js";
+import { useStackedLayout } from "../ui/stacked-layout.js";
+import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { RequestPageLink } from "./request-page-link.js";
+import { QuestionCard } from "./waiting-questions.js";
+
+const selectUser = (snapshot: HostSnapshot) => snapshot.user;
+
+/** One direct operation's Request, with what the card shows of it. */
+export interface OperationRequestItem {
+  readonly request: RequestView;
+  readonly view: OperationRequestView;
+}
+
+/**
+ * One thing a connected agent asks, in its view: a direct operation's Allow once or Don't allow
+ * on the operation's own card; anything else (its own question, access it wants) on the card
+ * the same Request has everywhere, under the agent's name.
+ */
+export function AgentAsk(props: {
+  readonly connections: readonly AgentConnection[] | null;
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly request: RequestView;
+}): ReactNode {
+  const { connections, request } = props;
+  const connectionId = requestAgentId(request);
+  const connection = connections?.find(({ id }) => id === connectionId) ?? null;
+  const view = operationRequestView({ request, connection });
+  return (
+    <View testID={`agent-ask:${request.id}`}>
+      {view === null ? (
+        <AgentQuestionCard
+          connection={connection}
+          connections={connections}
+          deploymentId={props.deploymentId}
+          hostClient={props.hostClient}
+          request={request}
+        />
+      ) : (
+        <OperationRequestCard hostClient={props.hostClient} item={{ request, view }} />
+      )}
+    </View>
+  );
+}
+
+/** A connected agent's own question, or any other ask of its but an operation's. */
+export function AgentQuestionCard(props: {
+  readonly connection: AgentConnection | null;
+  readonly connections: readonly AgentConnection[] | null;
+  readonly deploymentId: string;
+  readonly hostClient: HostClient;
+  readonly request: RequestView;
+}): ReactNode {
+  const { deploymentId, hostClient, request } = props;
+  const titleParts = agentQuestionTitleParts(request, props.connection);
+  const user = useHostValue(hostClient, selectUser, null);
+  const canRespond = useHostValue(hostClient, canRespondToRequests, false);
+  const { drafts } = useMobileClient();
+  const showTab = useShowTab(deploymentId);
+  // A connected agent may ask for something it was not given: its page is one step away.
+  const share = agentQuestionShare(request, props.connections);
+  if (user === null) return null;
+  const surface = deriveSurface([request], user);
+  if (surface === null) return null;
+  return (
+    <View style={styles.question} testID={`agent-question:${request.id}`}>
+      <RequestPageLink hostClient={hostClient} onOpen={showTab} request={request} />
+      <QuestionCard
+        canRespond={canRespond}
+        deploymentId={deploymentId}
+        drafts={drafts}
+        hostClient={hostClient}
+        surface={surface}
+        title={titleParts ? phoneSentence(titleParts) : undefined}
+        userId={user.id}
+      />
+      {share === null ? null : (
+        <Pressable
+          accessibilityRole="link"
+          onPress={() =>
+            // Loaded when used: the card itself needs no navigator to show.
+            void import("../navigation-ref.js").then(({ navigationRef }) => {
+              if (navigationRef.isReady())
+                navigationRef.navigate("ConnectedAgent", {
+                  deploymentId,
+                  connectionId: share.connectionId,
+                });
+            })
+          }
+          style={styles.link}
+          testID={`agent-question-share:${request.id}`}
+        >
+          <AppText role="secondaryMedium" tone="ember">
+            {phoneSentence(share.labelParts)}
+          </AppText>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+const glyphs: Readonly<Record<OperationRow["glyph"], SFSymbolName>> = {
+  globe: "globe",
+  app: "square.grid.2x2",
+  plugin: "puzzlepiece.extension",
+  list: "list.bullet",
+};
+const tones: Readonly<Record<OperationRow["outcome"]["tone"], string>> = {
+  ok: color.green,
+  bad: color.red,
+  warn: color.amber,
+  muted: color.muted,
+  busy: color.textSoft,
+};
+
+/** One operation: what it did, who allowed it, and how it ended, stated plainly. */
+export function OperationRowView({
+  row,
+  showModeAndTime,
+}: {
+  readonly row: OperationRow;
+  readonly showModeAndTime?: boolean;
+}): ReactNode {
+  const stacked = useStackedLayout();
+  const glyph = <Symbol name={glyphs[row.glyph]} size={15} tint={color.textSoft} />;
+  const mode = showModeAndTime
+    ? accessModeOptions.find((option) => option.mode === row.mode)?.label
+    : null;
+  const words = (
+    <View style={stacked ? undefined : styles.grow}>
+      <AppText role="secondary">
+        {phoneSentence(row.actionParts ?? [row.action], { quoteNames: false })}
+      </AppText>
+      <AppText role="caption" tone="muted">
+        {[mode, row.allowedBy !== mode ? row.allowedBy : null, row.outcome.label]
+          .filter(Boolean)
+          .join(" · ")}
+      </AppText>
+      {showModeAndTime ? (
+        <AppText role="caption" tone="muted">
+          {formatClockTime(row.at)}
+        </AppText>
+      ) : null}
+      {row.detail === null ? null : (
+        <AppText role="caption" tone="muted">
+          {row.detail}
+        </AppText>
+      )}
+    </View>
+  );
+  const chip = (
+    <View style={[styles.chip, { borderColor: tones[row.outcome.tone] }]}>
+      <AppText role="caption" style={{ color: tones[row.outcome.tone] }}>
+        {row.outcome.label}
+      </AppText>
+    </View>
+  );
+  // At an accessibility text size the mark and the outcome take the top line and the words the
+  // full width under them: beside both, every word of a sentence broke inside itself.
+  if (stacked)
+    return (
+      <View style={styles.operationStacked} testID={`operation:${row.id}`}>
+        <View style={styles.operationTop}>
+          {glyph}
+          {chip}
+        </View>
+        {words}
+      </View>
+    );
+  return (
+    <View style={styles.operation} testID={`operation:${row.id}`}>
+      {glyph}
+      {words}
+      {chip}
+    </View>
+  );
+}
+
+const answerSpec = {
+  label: "send your answer",
+  done: "sent",
+  happened: "your answer was sent",
+} as const;
+
+/**
+ * The Request a direct operation opened: the Home's question and summary, the agent's own
+ * words kept apart and labelled, the exact calls behind one tap, and Allow once or Don't
+ * allow. Once settled, only what happened.
+ */
+export function OperationRequestCard(props: {
+  readonly hostClient: HostClient;
+  readonly item: OperationRequestItem;
+}): ReactNode {
+  const { hostClient, item } = props;
+  const { request, view } = item;
+  const [showCalls, setShowCalls] = useState(false);
+  const answer = useScreenAction<string, void>(hostClient, `request:${request.id}`, {
+    ...answerSpec,
+    execute: async (value) => {
+      if (view.answers === null) return;
+      await hostClient.dispatch({
+        type: "request.respond",
+        ...requestDecision(request),
+        response: { kind: "form", answers: { [view.answers.fieldId]: [value] } },
+        idempotencyKey: mutationIdempotencyKey(`request:${request.id}`),
+      });
+    },
+  });
+  return (
+    <View style={styles.card} testID={`operation-request:${request.id}`}>
+      <View style={styles.row}>
+        <ExternalAgentMark
+          initial={view.agent.initial}
+          providerId={view.agent.providerId}
+          size={20}
+        />
+        <AppText role="secondaryMedium" tone="muted">
+          {phoneSentence([connectedAgentNamePart(view.agent)], { quoteNames: true })}
+        </AppText>
+      </View>
+      <AppText role="bodyMedium">{view.question}</AppText>
+      {(view.context ?? view.summary) ? (
+        <AppText role="secondary">
+          {view.contextParts
+            ? phoneSentence(view.contextParts, { quoteNames: false })
+            : view.summary}
+        </AppText>
+      ) : null}
+      {view.agentWords === null ? null : (
+        <View style={styles.agentWords}>
+          <AppText role="caption" tone="muted">
+            {phoneSentence(view.agentWords.labelParts)}
+          </AppText>
+          <AppText role="secondary" style={styles.italic} tone="soft">
+            {view.agentWords.text}
+          </AppText>
+        </View>
+      )}
+      {view.calls === null ? null : (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowCalls((shown) => !shown)}
+            style={styles.link}
+          >
+            <AppText role="secondaryMedium" tone="ember">
+              {showCalls ? view.calls.hide : view.calls.show}
+            </AppText>
+          </Pressable>
+          {showCalls ? (
+            <AppText role="caption" style={styles.calls}>
+              {view.calls.text}
+            </AppText>
+          ) : null}
+        </>
+      )}
+      {view.answers === null ? (
+        <AppText role="secondary" tone="muted">
+          {view.settledParts ? phoneSentence(view.settledParts) : null}
+        </AppText>
+      ) : (
+        <>
+          <View style={styles.answers}>
+            <AnswerButton
+              busy={answer.running}
+              label={view.answers.deny.label}
+              onPress={() => void answer.run(view.answers!.deny.value)}
+            />
+            <AnswerButton
+              busy={answer.running}
+              label={view.answers.allow.label}
+              onPress={() => void answer.run(view.answers!.allow.value)}
+              primary
+            />
+          </View>
+          <AppText role="caption" tone="muted">
+            {phoneSentence(view.afterParts)}
+          </AppText>
+        </>
+      )}
+      {answer.line === null ? null : <ActionLine line={answer.line} onDismiss={answer.dismiss} />}
+    </View>
+  );
+}
+
+function AnswerButton(props: {
+  readonly busy: boolean;
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly primary?: boolean;
+}): ReactNode {
+  return (
+    <Pressable
+      accessibilityLabel={props.label}
+      accessibilityRole="button"
+      accessibilityState={{ busy: props.busy, disabled: props.busy }}
+      disabled={props.busy}
+      onPress={props.onPress}
+      style={[styles.answer, props.primary === true && styles.primary]}
+    >
+      <AppText role="secondaryMedium" tone={props.primary === true ? "default" : "soft"}>
+        {props.label}
+      </AppText>
+    </Pressable>
+  );
+}
+
+const statusDot: Readonly<
+  Record<
+    AgentStatusTone,
+    { readonly tone: "green" | "amber" | "red" | "muted"; readonly live: boolean }
+  >
+> = {
+  working: { tone: "green", live: true },
+  asking: { tone: "amber", live: false },
+  failed: { tone: "red", live: false },
+  quiet: { tone: "muted", live: false },
+  ended: { tone: "muted", live: false },
+};
+
+/**
+ * Where a composer would be: one thin glass bar with how the agent stands (a dot and one line),
+ * its time, Watch while its work holds a place this phone can show, and Stop whenever it is
+ * connected and not stopped, Resume while stopped (`agentDock`). That nobody types here is said
+ * to a screen reader, not drawn.
+ */
+export function AgentDockBar(props: {
+  readonly busy: boolean;
+  readonly dock: AgentDock;
+  readonly distinction: string | null;
+  readonly issue: ActionLineValue | null;
+  /** When its history last saw it work, for a quiet line with no time of its own. */
+  readonly lastAt: string | null;
+  readonly onControl: () => void;
+  readonly onWatch: (() => void) | null;
+}): ReactNode {
+  const { dock } = props;
+  const { status, control } = dock;
+  const dot = statusDot[status.tone];
+  const distinction = props.distinction ?? undefined;
+  return (
+    <View style={styles.barStack} testID="agent-dock">
+      {props.issue === null ? null : <ActionLine line={props.issue} />}
+      <GlassSurface shape="capsule" style={styles.bar}>
+        <View
+          accessibilityHint={dock.noComposer}
+          accessibilityLiveRegion="polite"
+          accessible
+          style={styles.barStatus}
+          testID="agent-dock-status"
+        >
+          <StatusDot live={dot.live} size={8} tone={dot.tone} />
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="secondaryMedium"
+            style={styles.barWords}
+            tone={status.tone === "ended" || status.tone === "quiet" ? "muted" : "default"}
+          >
+            {phoneSentence(status.parts, status.plainNames ? { quoteNames: false } : {})}
+          </AppText>
+          <AgentTime
+            at={status.at ?? (dock.state === "quiet" ? props.lastAt : null)}
+            since={status.since}
+          />
+        </View>
+        {props.onWatch === null ? null : (
+          <DockButton
+            label={phoneSentence(agentActionParts("work.watch", dock.agent, distinction))}
+            onPress={props.onWatch}
+            testID="agent-dock-watch"
+            word={agentWords("agent.watch")}
+          />
+        )}
+        {control === null ? null : (
+          <DockButton
+            busy={props.busy}
+            hint={control.detail}
+            label={phoneSentence(
+              agentActionParts(
+                control.kind === "stop" ? "work.stop" : "work.resume",
+                dock.agent,
+                distinction,
+              ),
+            )}
+            onPress={props.onControl}
+            testID={`agent-dock-${control.kind}`}
+            tone={control.kind === "stop" ? "danger" : "ember"}
+            word={control.word}
+          />
+        )}
+      </GlassSurface>
+    </View>
+  );
+}
+
+function DockButton(props: {
+  readonly busy?: boolean;
+  readonly hint?: string;
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly testID: string;
+  readonly tone?: "danger" | "ember";
+  readonly word: string;
+}): ReactNode {
+  const busy = props.busy === true;
+  return (
+    <Pressable
+      accessibilityHint={props.hint}
+      accessibilityLabel={props.label}
+      accessibilityRole="button"
+      accessibilityState={{ busy, disabled: busy }}
+      disabled={busy}
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.dockButton, pressed && styles.dockButtonPressed]}
+      testID={props.testID}
+    >
+      <AppText
+        maxFontSizeMultiplier={controlFontScaleLimit}
+        role="secondaryMedium"
+        tone={busy ? "muted" : props.tone === "danger" ? "danger" : props.tone ? "ember" : "soft"}
+      >
+        {props.word}
+      </AppText>
+    </Pressable>
+  );
+}
+
+/** The step's running clock while it works or asks, else when it last moved. */
+function AgentTime(props: {
+  readonly since: string | null;
+  readonly at: string | null;
+}): ReactNode {
+  const { since, at } = props;
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (since === null) return;
+    setNow(new Date());
+    const timer = setInterval(() => setNow(new Date()), 1_000);
+    return () => clearInterval(timer);
+  }, [since]);
+  const text = since !== null ? workClock(since, now) : at !== null ? formatTimeAgo(at) : null;
+  if (!text) return null;
+  return (
+    <AppText
+      maxFontSizeMultiplier={controlFontScaleLimit}
+      numberOfLines={1}
+      role="caption"
+      style={styles.figures}
+      tone="muted"
+    >
+      {text}
+    </AppText>
+  );
+}
+
+const styles = StyleSheet.create({
+  agentWords: {
+    borderStartColor: color.lineStrong,
+    borderStartWidth: 2,
+    gap: space[4],
+    paddingStart: space[8],
+  },
+  answer: {
+    alignItems: "center",
+    borderColor: color.lineControl,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    flex: 1,
+    justifyContent: "center",
+    minHeight: touchTarget,
+  },
+  answers: { flexDirection: "row", gap: space[8] },
+  // As tall as the composer's resting capsule, so the screen keeps a task's rhythm.
+  bar: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[4],
+    minHeight: bottomBarHeight,
+    paddingEnd: space[4],
+    paddingStart: space[16],
+  },
+  barStack: { gap: space[8] },
+  barStatus: { alignItems: "center", flex: 1, flexDirection: "row", gap: space[8], minWidth: 0 },
+  barWords: { flexShrink: 1 },
+  calls: { backgroundColor: color.surfaceCode, fontFamily: "Menlo", padding: space[8] },
+  card: {
+    backgroundColor: color.surfaceRaised,
+    borderRadius: radius.md,
+    gap: space[8],
+    padding: space[12],
+  },
+  chip: {
+    borderRadius: radius.xs,
+    borderWidth: 1,
+    paddingHorizontal: space[6],
+    paddingVertical: 2,
+  },
+  dockButton: {
+    alignItems: "center",
+    borderRadius: radius.full,
+    justifyContent: "center",
+    minHeight: touchTarget,
+    paddingHorizontal: space[12],
+  },
+  dockButtonPressed: { backgroundColor: color.surfaceRaised },
+  figures: { fontVariant: ["tabular-nums"] },
+  grow: { flex: 1, minWidth: 0 },
+  italic: { fontStyle: "italic" },
+  link: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
+  operation: { alignItems: "flex-start", flexDirection: "row", gap: space[8] },
+  operationStacked: { gap: space[4] },
+  operationTop: {
+    alignItems: "center",
+    flexDirection: "row",
+    justifyContent: "space-between",
+  },
+  primary: { backgroundColor: color.emberWash, borderColor: color.emberLine },
+  question: { gap: space[4] },
+  row: { alignItems: "center", flexDirection: "row", gap: space[8] },
+});

@@ -1,5 +1,5 @@
-import type { AgentOperationTarget, AgentOperationView } from "@opensteer/core";
-import type { AgentConnection } from "@opensteer/protocol";
+import type { AgentConnectionId, AgentOperationTarget, AgentOperationView } from "@opensteer/core";
+import type { AgentConnectionListing } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import {
@@ -8,7 +8,7 @@ import {
   connectedAgentRosterName,
   renameConnectedAgent,
 } from "./connected-agent-roster.js";
-import { sessionAgent } from "./agent-work.js";
+import { namedAgent } from "./agent-work.js";
 import type { ConnectedAgentNow } from "./connected-agents-now.js";
 import { plainSentence } from "./sentence-parts.js";
 
@@ -17,8 +17,11 @@ const { connections } = mockConnectedAgents("seeded", now);
 const chatgpt = connections.find(({ label }) => label === "ChatGPT")!;
 
 let n = 100;
-/** A connected agent with no identity the Home vouches for: its name is its label. */
-function connection(patch: Partial<AgentConnection> = {}): AgentConnection {
+/**
+ * A connected agent with no identity the Home vouches for, as the Home lists it: its name is its
+ * label, and it has made no step unless given one.
+ */
+function connection(patch: Partial<AgentConnectionListing> = {}): AgentConnectionListing {
   n += 1;
   return {
     id: `mcn_00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
@@ -32,13 +35,14 @@ function connection(patch: Partial<AgentConnection> = {}): AgentConnection {
     createdAt: "2026-12-03T09:00:00.000Z",
     lastUsedAt: null,
     expiresAt: null,
+    latestOperation: null,
     ...patch,
-  } as AgentConnection;
+  } as AgentConnectionListing;
 }
 
 describe("a name in the person's own list", () => {
   it("is plain, never in quotation marks, and still a name part", () => {
-    const name = connectedAgentRosterName(sessionAgent(chatgpt));
+    const name = connectedAgentRosterName(namedAgent(chatgpt));
     expect(name).toEqual({ text: "ChatGPT", parts: [{ name: "ChatGPT" }] });
     expect(connectedAgentRosterName({ name: "Say “hi”" }).text).toBe("Say ‘hi’");
   });
@@ -55,8 +59,8 @@ describe("two agents with the same name", () => {
   });
 
   it("tells them apart by the person's own name for one, where that is not already its name", () => {
-    const personal = { ...chatgpt, id: "mcn_a", label: "Personal" };
-    const work = { ...chatgpt, id: "mcn_b", label: "Work" };
+    const personal = { ...chatgpt, id: "mcn_a" as AgentConnectionId, label: "Personal" };
+    const work = { ...chatgpt, id: "mcn_b" as AgentConnectionId, label: "Work" };
     expect([...connectedAgentDistinctions([personal, work])]).toEqual([
       ["mcn_a", "Personal"],
       ["mcn_b", "Work"],
@@ -135,8 +139,6 @@ describe("the roster", () => {
   ): AgentOperationView =>
     ({
       id: "aop_1",
-      sessionId: "ags_old",
-      taskId: "thr_old",
       tool: "computer_use",
       target: helium,
       mode: "auto",
@@ -151,10 +153,18 @@ describe("the roster", () => {
       ...patch,
     }) as AgentOperationView;
 
-  it("puts who asks first, then who works, then a failure, then the rest, newest first", () => {
+  it("puts who asks first, then who works, then who was stopped, then a failure, then the rest, newest first", () => {
     const asking = connection({ label: "Asker", clientName: "Asker" });
     const working = connection({ label: "Worker", clientName: "Worker" });
-    const failed = connection({ label: "Claude Code", clientName: "Claude Code" });
+    const failed = connection({
+      label: "Claude Code",
+      clientName: "Claude Code",
+      latestOperation: settled({
+        state: "failed",
+        outcome: "failed",
+        failure: { from: "work", words: "Couldn’t click “Export PDF”" },
+      }),
+    });
     const quiet = connection({ lastUsedAt: "2026-12-09T11:00:00.000Z" });
     const older = connection({
       label: "Cursor",
@@ -162,13 +172,17 @@ describe("the roster", () => {
       lastUsedAt: "2026-12-08T11:00:00.000Z",
     });
     const gone = connection({ label: "Gone", clientName: "Gone", state: "stopped" });
+    // Stopped by the person: whatever it was doing, it says so, and Resume is on its view.
+    const stopped = connection({
+      label: "Errand",
+      clientName: "Errand",
+      stoppedAt: "2026-12-09T11:40:00.000Z",
+      latestOperation: settled({}, "2026-12-09T11:30:00.000Z"),
+    });
     const chat = { ...connection({ label: "Slack", clientName: "Slack" }), bridge: {} } as never;
     const live = (connectionId: string, state: ConnectedAgentNow["state"]): ConnectedAgentNow =>
       ({
-        agent: sessionAgent({ label: "x", clientName: "x" }),
         connectionId,
-        threadId: `thr_${connectionId}`,
-        sessionId: `ags_${connectionId}`,
         state,
         places: [helium],
         action: state === "needs-you" ? "Send the reply?" : "Using Helium",
@@ -177,37 +191,22 @@ describe("the roster", () => {
         lastActivityAt: "2026-12-09T11:59:30.000Z",
       }) as ConnectedAgentNow;
     const roster = connectedAgentRoster({
-      connections: [older, quiet, failed, working, asking, gone, chat],
-      now: [live(asking.id, "needs-you"), live(working.id, "working")],
-      latest: new Map([
-        [
-          failed.id,
-          {
-            threadId: "thr_old",
-            sessionId: "ags_old",
-            operations: [
-              settled({
-                state: "failed",
-                outcome: "failed",
-                failure: { from: "work", words: "Couldn’t click “Export PDF”" },
-              }),
-            ],
-          },
-        ],
-      ]),
+      connections: [older, quiet, failed, working, asking, gone, chat, stopped],
+      now: [live(asking.id, "needs-you"), live(working.id, "working"), live(stopped.id, "working")],
       clock: now,
     });
     expect(roster.map(({ name, state }) => [name, state])).toEqual([
       ["Asker", "asking"],
       ["Worker", "working"],
+      ["Errand", "stopped"],
       ["Claude Code", "failed"],
       ["Codex", "quiet"],
       ["Cursor", "quiet"],
     ]);
     expect(roster[0]).toMatchObject({
+      connectionId: asking.id,
       headline: "Send the reply?",
       place: "Helium",
-      threadId: `thr_${asking.id}`,
       distinction: null,
     });
     expect(roster[1]).toMatchObject({
@@ -215,23 +214,28 @@ describe("the roster", () => {
       lastUsedAt: "2026-12-09T11:59:30.000Z",
     });
     expect(roster[2]).toMatchObject({
+      headline: "Stopped by you",
+      detailParts: null,
+      place: "Helium",
+      lastUsedAt: "2026-12-09T11:30:00.000Z",
+    });
+    expect(roster[3]).toMatchObject({
       headline: "Couldn’t use Helium",
       detailParts: [{ name: "Couldn’t click “Export PDF”" }],
       place: "Helium",
-      threadId: "thr_old",
       lastUsedAt: "2026-12-09T11:48:00.000Z",
     });
-    expect(plainSentence(roster[2]!.placeParts, { quoteNames: false })).toBe("Helium · Studio Mac");
-    expect(roster[3]).toMatchObject({ headline: null, threadId: null, place: null });
+    expect(plainSentence(roster[3]!.placeParts, { quoteNames: false })).toBe("Helium · Studio Mac");
+    expect(roster[4]).toMatchObject({ headline: null, place: null });
   });
 
   it("tells two same-named agents apart on their lines", () => {
-    const personal = { ...chatgpt, id: "mcn_a", label: "Personal" };
-    const work = { ...chatgpt, id: "mcn_b", label: "Work" };
+    const listed = { ...chatgpt, latestOperation: null };
+    const personal = { ...listed, id: "mcn_a" as AgentConnectionId, label: "Personal" };
+    const work = { ...listed, id: "mcn_b" as AgentConnectionId, label: "Work" };
     const roster = connectedAgentRoster({
       connections: [personal, work],
       now: [],
-      latest: new Map(),
       clock: now,
     });
     expect(roster.map(({ name, distinction }) => `${name} · ${distinction}`).sort()).toEqual([

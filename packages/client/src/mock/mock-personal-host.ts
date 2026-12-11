@@ -11,7 +11,7 @@ import {
   type ScopedHostMessage,
 } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
-import type { AgentLiveWork } from "@opensteer/core";
+import type { AgentLive } from "@opensteer/core";
 import { scopeKey } from "../host/scoped-personal-stream.js";
 import type { WebSocketClient } from "../host/host-session-client.js";
 import { MockHostClient } from "./mock-host-client.js";
@@ -68,25 +68,21 @@ interface SocketState {
   /** The socket has attached: it is told what each connected agent does now. */
   attached?: boolean;
 }
-type LiveWorkByTask = Readonly<Record<string, AgentLiveWork>>;
+type LiveByAgent = Readonly<Record<string, AgentLive>>;
 
-/** The live-work notices that take a socket from `before` to `after`, as the Home sends them. */
-function tellLiveWork(socket: MockPersonalSocket, before: LiveWorkByTask, after: LiveWorkByTask) {
-  for (const [threadId, work] of Object.entries(after))
-    if (before[threadId] !== work) socket.deliver({ type: "host.agent-working-in", ...work });
-  for (const [threadId, work] of Object.entries(before))
-    if (!after[threadId] || after[threadId].sessionId !== work.sessionId)
-      socket.deliver({
-        type: "host.agent-working-in",
-        threadId: work.threadId,
-        sessionId: work.sessionId,
-        tabId: null,
-        acting: false,
-        operations: [],
-        connections: 0,
-        ...(work.lastActivityAt ? { lastActivityAt: work.lastActivityAt } : {}),
-        ended: true,
-      });
+/** Whether an agent has open work: what the Home tells a socket as it attaches. */
+const open = (live: AgentLive) =>
+  live.acting || live.operations.length > 0 || live.connections > 0 || live.place !== null;
+
+/**
+ * The live notices that take a socket from `before` to `after`, as the Home sends them: each
+ * agent's whole state whenever any of it changed. On attach (`before` empty) only those with
+ * open work.
+ */
+function tellLive(socket: MockPersonalSocket, before: LiveByAgent, after: LiveByAgent) {
+  for (const [connectionId, live] of Object.entries(after))
+    if (before[connectionId] !== live && (connectionId in before || open(live)))
+      socket.deliver({ type: "host.agent-live", ...live });
 }
 
 export class MockPersonalHost {
@@ -95,21 +91,21 @@ export class MockPersonalHost {
   readonly #states = new Map<MockPersonalSocket, SocketState>();
   readonly #release: () => void;
   #through = "0";
-  /** What each session is doing now, as last told to every attached socket. */
-  #liveWork: LiveWorkByTask;
+  /** What each connected agent is doing now, as last told to every attached socket. */
+  #agentLive: LiveByAgent;
 
   constructor(client = new MockHostClient({ latencyMs: 0 })) {
     this.client = client;
     this.#through = String(client.getSnapshot().revision);
-    this.#liveWork = client.getSnapshot().agentLiveWork ?? {};
+    this.#agentLive = client.getSnapshot().agentLive ?? {};
     this.#release = client.subscribe(() => {
-      // As the Home: each session's whole state to every attached socket when it changes.
-      const live = client.getSnapshot().agentLiveWork ?? {};
-      if (live !== this.#liveWork) {
-        const before = this.#liveWork;
-        this.#liveWork = live;
+      // As the Home: each agent's whole state to every attached socket when it changes.
+      const live = client.getSnapshot().agentLive ?? {};
+      if (live !== this.#agentLive) {
+        const before = this.#agentLive;
+        this.#agentLive = live;
         for (const [socket, state] of this.#states)
-          if (state.attached) tellLiveWork(socket, before, live);
+          if (state.attached) tellLive(socket, before, live);
       }
       const revision = String(client.getSnapshot().revision);
       if (BigInt(revision) <= BigInt(this.#through)) return;
@@ -252,7 +248,7 @@ export class MockPersonalHost {
           });
         // As the Home: each session's state again on this socket as it attaches.
         state.attached = true;
-        tellLiveWork(socket, {}, this.#liveWork);
+        tellLive(socket, {}, this.#agentLive);
         break;
       }
       case "client.subscribe":

@@ -4,6 +4,7 @@ import {
   type Thread,
   type ThreadAccessMode,
   type UserId,
+  type AgentConnectionId,
 } from "@opensteer/core";
 import type {
   AgentConnectionAuthority,
@@ -42,7 +43,7 @@ export interface ProgramCaller extends AgentCallerBase {
 }
 export interface ConnectionCaller extends AgentCallerBase {
   readonly kind: "connection";
-  readonly connectionId: string;
+  readonly connectionId: AgentConnectionId;
   readonly grant: AgentGrant;
   readonly grantRevision: number;
   /** When the credential stops working, in epoch milliseconds. */
@@ -51,6 +52,11 @@ export interface ConnectionCaller extends AgentCallerBase {
   readonly clientName?: string;
   readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
   readonly verifiedProviderId?: string | null;
+  /**
+   * The person's Stop, as the read that signed this call in with its credential found it. Absent
+   * for a caller resolved any other way, whose standing each call reads again.
+   */
+  readonly stopped?: boolean;
   /**
    * Set only by the Home for a messaging bridge: the conversation a message came from and who
    * wrote it. Never taken from a tool's input.
@@ -62,7 +68,7 @@ export type AgentCaller = RunCaller | ProgramCaller | ConnectionCaller;
 /** Connected agents' MCP-only credentials; browser and Runner credentials are never tried. */
 export interface ConnectionAuthenticator {
   authenticate(bearer: string): Promise<{
-    readonly connectionId: string;
+    readonly connectionId: AgentConnectionId;
     readonly userId: UserId;
     readonly accessMode: ThreadAccessMode;
     readonly grant: AgentGrant;
@@ -73,6 +79,7 @@ export interface ConnectionAuthenticator {
     readonly clientName?: string;
     readonly verificationStatus?: "verified" | "unverified" | "withdrawn";
     readonly verifiedProviderId?: string | null;
+    readonly stopped: boolean;
   }>;
 }
 
@@ -158,6 +165,7 @@ export class AgentCallerResolver {
         accessMode: connection.accessMode,
         grant: connection.grant,
         grantRevision: connection.grantRevision,
+        stopped: connection.stopped,
         ...(connection.expiresAt !== undefined ? { expiresAt: connection.expiresAt } : {}),
         ...(connection.label !== undefined ? { label: connection.label } : {}),
         ...(connection.clientName !== undefined ? { clientName: connection.clientName } : {}),
@@ -181,7 +189,7 @@ export class AgentCallerResolver {
   }
 
   /** Only the Home's page bridge can supply a connection ID obtained from a plugin binding. */
-  async plugin(userId: UserId, connectionId: string): Promise<ConnectionCaller> {
+  async plugin(userId: UserId, connectionId: AgentConnectionId): Promise<ConnectionCaller> {
     const { agentConnection } = await this.options.store.admitExecution({
       ownerUserId: userId,
       subject: { kind: "connection", agentConnectionId: connectionId },

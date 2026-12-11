@@ -1,4 +1,4 @@
-import { createId, UserIdSchema, type AgentGrant } from "@opensteer/core";
+import { AgentConnectionIdSchema, UserIdSchema, type AgentGrant } from "@opensteer/core";
 import { outsideName } from "@opensteer/shared/outsideName";
 import { hostApi, type AgentConnection, type PluginsInstalledView } from "@opensteer/protocol";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
@@ -17,8 +17,6 @@ import {
   connectedAgentPhase,
   connectedAgentRow,
   connectedAgentIdentity,
-  connectedAgentLive,
-  connectedAgentWorkingTasks,
   connectedAgentsView,
   draftChoosesSomething,
   draftFromGrant,
@@ -32,7 +30,6 @@ import {
   taskOriginLabels,
   type AgentGrantDraft,
 } from "./connected-agent-view.js";
-import type { ThreadSummary } from "./client.js";
 import {
   anyoneChatModeDescriptions,
   connectionModeDescriptions,
@@ -45,9 +42,13 @@ const names = { profiles: [{ id: profile, name: "Shopping" }] };
 const appApproval = "con_00000000-0000-4000-8000-0000000000aa";
 const device = "dev_00000000-0000-4000-8000-0000000000d1";
 
-function connection(patch: Partial<AgentConnection> = {}): AgentConnection {
+/** A connection as the Home lists it; `id` in the patch is the connection's own, as written. */
+function connection(
+  patch: Partial<Omit<AgentConnection, "id">> & { readonly id?: string } = {},
+): AgentConnection {
+  const { id = "mcn_00000000-0000-4000-8000-000000000001", ...rest } = patch;
   return {
-    id: "mcn_00000000-0000-4000-8000-000000000001",
+    id: AgentConnectionIdSchema.parse(id),
     userId: UserIdSchema.parse("usr_0192f4a1-0000-4000-8000-000000000001"),
     label: "Grok",
     clientName: "Grok",
@@ -62,10 +63,11 @@ function connection(patch: Partial<AgentConnection> = {}): AgentConnection {
     state: "active",
     lastActionUncertain: false,
     revokedAt: null,
+    stoppedAt: null,
     createdAt: "2026-11-02T10:00:00Z",
     lastUsedAt: "2026-11-19T10:00:00Z",
     expiresAt: "2026-12-02T10:00:00Z",
-    ...patch,
+    ...rest,
   };
 }
 
@@ -422,53 +424,31 @@ describe("connected agent identity", () => {
 });
 
 describe("connected agent detail", () => {
-  it("shows the current task and ignores operations from past sessions or other connections", () => {
-    const agent = connection();
-    const sessionId = createId("agentSession");
-    const otherSessionId = createId("agentSession");
-    const task = (
-      title: string,
-      work: NonNullable<ThreadSummary["externalWork"]>,
-      status: ThreadSummary["status"] = "running",
-    ) => ({
-      thread: { id: createId("thread"), title, status, externalWork: work },
+  it("says Stopped while the person has stopped it, and how it stands once resumed", () => {
+    const stoppedAt = "2026-11-19T11:30:00.000Z";
+    const stopped = connectedAgentDetail(connection({ stoppedAt }), names, {
+      grantsAvailable: true,
+      now,
     });
-    const work = { sessionId, connection: agent, status: "active", endReason: null } as const;
-    const first = task("Prepare the itinerary", work);
-    const current = task("Check the booking", { ...work, sessionId: otherSessionId });
-    const waiting = task("Wait for approval", work, "waiting");
-    const ended = task("Finished work", { ...work, status: "ended", endReason: "stopped" });
-    const other = task("Someone else’s task", {
-      ...work,
-      connection: { ...agent, id: `${agent.id}-other` },
+    expect(stopped.status).toEqual({
+      label: "Stopped",
+      detail: "You stopped it. It can’t do anything until you resume it.",
+      tone: "attention",
+      steps: [],
     });
-    const tasks = connectedAgentWorkingTasks(agent.id, [waiting, ended, other, first, current]);
-    expect(tasks).toEqual([first, current]);
-    const live = connectedAgentLive(tasks, [
-      { taskId: other.thread.id, sessionId },
-      { taskId: first.thread.id, sessionId: createId("agentSession") },
-      { taskId: current.thread.id, sessionId: otherSessionId },
-    ]);
-    expect(live).toEqual({ what: "Check the booking", threadId: current.thread.id });
-    expect(connectedAgentDetail(agent, names, { grantsAvailable: true, now, live }).status).toEqual(
-      {
-        label: "Working now",
-        detail: "Check the booking",
-        tone: "good",
-        steps: [],
-      },
-    );
+    // Its access can still be changed while it is stopped.
+    expect(stopped.editable).toBe(true);
     expect(
-      connectedAgentDetail(agent, names, {
+      connectedAgentDetail(connection(), names, { grantsAvailable: true, now }).status.label,
+    ).toBe("Not doing anything");
+    // Disconnected outranks stopped.
+    expect(
+      connectedAgentDetail(connection({ stoppedAt }), names, {
         grantsAvailable: true,
         now,
-        live,
-        revoked: new Set([agent.id]),
-      }).live,
-    ).toBeNull();
-    expect(
-      connectedAgentLive(connectedAgentWorkingTasks(agent.id, [waiting, ended, other])),
-    ).toBeNull();
+        revoked: new Set([connection().id]),
+      }).status.label,
+    ).not.toBe("Stopped");
   });
 
   it("is idle and editable while active", () => {
@@ -477,7 +457,7 @@ describe("connected agent detail", () => {
       label: "Not doing anything",
       detail: "Last used 2h ago.",
     });
-    expect(detail).toMatchObject({ editable: true, revision: 3, uncertain: null, live: null });
+    expect(detail).toMatchObject({ editable: true, revision: 3, uncertain: null });
     expect(detail.activity).toEqual({ kind: "unavailable" });
     expect(detail.about.map((row) => row.label)).toEqual([
       "Address it uses",
@@ -811,7 +791,10 @@ describe("a list from a newer Home", () => {
     const scene = mockConnectedAgents("chats");
     const [ordinary, live] = [scene.connections[0]!, scene.connections[1]!];
     const read = hostApi["connections.list"].success.safeParse({
-      connections: [{ ...ordinary, state: "resting" }, live],
+      connections: [
+        { ...ordinary, state: "resting", latestOperation: null },
+        { ...live, latestOperation: null },
+      ],
       endedConnections: [],
     });
     expect(read.success).toBe(true);

@@ -10,7 +10,7 @@ import {
   phoneDisplayDefinitionIds,
   iphoneScreenDefinitionId,
   type PhoneDisplayDefinitionId,
-  type AgentSessionId,
+  type AgentConnectionId,
   type DeviceId,
   type DeviceDriverIdentity,
   OpensteerError,
@@ -20,7 +20,13 @@ import {
   type UserId,
   type WindowId,
   type DeploymentId,
+  tabHolder,
+  workOwnerKey,
+  type TabHolder,
+  type WorkOwner,
+  type WorkOwnerKey,
 } from "@opensteer/core";
+
 import { getDeviceDefinition } from "@opensteer/integration-catalog/devices";
 import {
   computerAppIdentityKey,
@@ -84,9 +90,9 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import type { PasswordSignInService } from "../browser/password-sign-in-service.js";
 import {
-  reserveAgentSessionDeviceHold,
-  settleAgentSessionDeviceHold,
-  settleOrphanedAgentSessionDeviceHolds,
+  reserveAgentDeviceHold,
+  settleAgentDeviceHold,
+  settleOrphanedAgentDeviceHolds,
   type RevokedRunGrant,
 } from "@opensteer/database";
 import type {
@@ -270,18 +276,20 @@ export interface ComputerUseLease {
 }
 
 /**
- * A connected agent's session driving the one app or phone screen it was granted, through
- * `computer_use`. It is no Run: `runId` is only the key this service and the frame keep their
- * bookkeeping under, derived from the session the way Mac-wide operations use a runless one.
- * Its authority is the session binding, which `assertActive` resolves on every check.
+ * A caller driving apps or phone screens through `computer_use` under a binding rather than a
+ * Run's claims: a connected agent's direct work on the one target it was granted, or an
+ * automation script. It is no Run: `runId` is only the key this service and the frame keep their
+ * bookkeeping under, derived from the binding the way Mac-wide operations use a runless one. Its
+ * authority is the binding, which `assertActive` resolves on every check.
  */
 export interface ComputerUseSessionAuthority {
-  readonly kind: "agent-session";
+  readonly kind: "binding";
   readonly runId: RunId;
   readonly bindingGeneration: 0;
-  readonly threadId: ThreadId;
-  readonly sessionId?: AgentSessionId;
-  /** Throws a `forbidden` refusal once the session ended or no longer reaches this target. */
+  readonly owner: WorkOwner;
+  /** A connected agent's open work, under whose fences its device holds are reserved. */
+  readonly work?: { readonly connectionId: AgentConnectionId; readonly generation: number };
+  /** Throws a `forbidden` refusal once the binding ended or no longer reaches this target. */
   readonly assertActive: () => Promise<void>;
   readonly assertDispatch?: () => Promise<void>;
   readonly submitted?: (mayHaveEffect?: boolean) => void;
@@ -291,10 +299,18 @@ export interface ComputerUseSessionAuthority {
 /** The authenticated attempt, including the executing Runner distinct from the target computer. */
 export type ComputerUseContext = RunCapabilityClaims<string> | ComputerUseSessionAuthority;
 
-function agentSessionAuthority(
-  context: ComputerUseContext,
-): ComputerUseSessionAuthority | undefined {
-  return "kind" in context && context.kind === "agent-session" ? context : undefined;
+function bindingAuthority(context: ComputerUseContext): ComputerUseSessionAuthority | undefined {
+  return "kind" in context && context.kind === "binding" ? context : undefined;
+}
+
+/** The work a session is for: a binding's owner, or the Run's task. */
+function contextOwner(context: ComputerUseContext): WorkOwner {
+  return (
+    bindingAuthority(context)?.owner ?? {
+      kind: "task",
+      threadId: (context as RunCapabilityClaims<string>).threadId,
+    }
+  );
 }
 
 /**
@@ -458,7 +474,8 @@ export interface ComputerUseServiceOptions {
     }[],
   ) => void;
   readonly actingWindowMs?: number;
-  readonly resolveActor?: (runId: RunId, ownerId: UserId) => Promise<{ threadId: ThreadId } | null>;
+  /** Who a Run's work acts for: its task, while the Run is still attached and live. */
+  readonly resolveActor?: (runId: RunId, ownerId: UserId) => Promise<WorkOwner | null>;
   /**
    * The Thread's own name, for the card and for the sentence a second Run gets
    * when this Mac is in use. It is read as the person running the task, who is
@@ -475,7 +492,7 @@ export interface ComputerUseServiceOptions {
   readonly expireSetupRequests?: () => Promise<void>;
   /** Where a person's Stops are kept so that they outlive this Host. */
   readonly stops: ComputerUseStopLedger;
-  readonly agentSessionDatabase?: Parameters<typeof reserveAgentSessionDeviceHold>[0];
+  readonly agentWorkDatabase?: Parameters<typeof reserveAgentDeviceHold>[0];
   readonly activityNotifyIntervalMs?: number;
   readonly idleMs?: { readonly app: number; readonly display: number };
   readonly now?: () => number;
@@ -488,7 +505,8 @@ interface Session {
   route?: DeviceDriverRoute | undefined;
   readonly cancellation: AbortController;
   readonly pending: Map<string, ComputerUseTarget>;
-  actor: { threadId: ThreadId } | null;
+  /** Who acts in it: its owner's task for a Run (as resolved), or its binding's owner. */
+  actor: WorkOwner | null;
   readonly authority: ComputerUseContext;
   actionCount: number;
   /** When the session's agent last observed or acted in each app, by app key. */
@@ -543,7 +561,8 @@ interface Session {
   readonly deviceId: ComputerTargetId;
   readonly deviceName: string;
   readonly sessionId: ComputerUseSessionId;
-  readonly threadId: ThreadId;
+  readonly owner: WorkOwner;
+  /** The task's title; null for a connected agent, whose label clients read from its connection. */
   threadTitle: string | null;
   /** Settles once the Thread's name has been read, which the first call waits for. */
   readonly titleReady: Promise<void>;
@@ -621,7 +640,7 @@ export class ComputerUseService {
   readonly #stopped: Set<string>;
   readonly #removedDevices = new Set<ComputerTargetId>();
   readonly #stops: ComputerUseStopLedger;
-  readonly #agentSessionDatabase: ComputerUseServiceOptions["agentSessionDatabase"];
+  readonly #agentWorkDatabase: ComputerUseServiceOptions["agentWorkDatabase"];
   readonly #homeProcessId = randomUUID();
   /** A Runner chooses reported IDs; only an exact Run/Runner/session tuple may share a write. */
   readonly #unrecordedStops = new Map<string, HeldStop>();
@@ -663,7 +682,7 @@ export class ComputerUseService {
     this.#actingWindowMs = options.actingWindowMs ?? computerUseActingWindowMs;
     this.#authorizer = options.authorizer;
     this.#stops = options.stops;
-    this.#agentSessionDatabase = options.agentSessionDatabase;
+    this.#agentWorkDatabase = options.agentWorkDatabase;
     this.#stopped = new Set(
       options.stops.initial.map((stop) =>
         stopKey(stop.runId, "deviceId" in stop ? stop.deviceId : stop.runnerId),
@@ -1091,7 +1110,7 @@ export class ComputerUseService {
         );
       }
       sent = await admit(async () => {
-        const connected = agentSessionAuthority(authority);
+        const connected = bindingAuthority(authority);
         await this.#authorizeSession(session, authority);
         checkSession();
         checkSaved();
@@ -1120,10 +1139,12 @@ export class ComputerUseService {
         }
         if (connected?.assertDispatch) await connected.assertDispatch();
         checkSession();
-        if (connected?.sessionId && this.#agentSessionDatabase && !session.agentHold) {
-          await reserveAgentSessionDeviceHold(this.#agentSessionDatabase, {
+        if (connected?.work && this.#agentWorkDatabase && !session.agentHold) {
+          await reserveAgentDeviceHold(this.#agentWorkDatabase, {
             id: session.sessionId,
-            sessionId: connected.sessionId,
+            userId: session.ownerUserId,
+            connectionId: connected.work.connectionId,
+            generation: connected.work.generation,
             deviceName: session.deviceName,
             homeProcessId: this.#homeProcessId,
           });
@@ -1413,6 +1434,7 @@ export class ComputerUseService {
     const existing = this.#sessions.get(key);
     if (existing) return existing;
     const now = this.#now();
+    const owner = contextOwner(context);
     const session: Session = {
       cancellation: new AbortController(),
       pending: new Map(),
@@ -1440,17 +1462,20 @@ export class ComputerUseService {
       deviceId: machine.deviceId,
       deviceName: machine.deviceName,
       sessionId: mintComputerUseSessionId(),
-      threadId: context.threadId,
+      owner,
       threadTitle: null,
-      titleReady: this.#threadTitle(context.threadId, machine.ownerUserId)
+      titleReady: (owner.kind === "task"
+        ? this.#threadTitle(owner.threadId, machine.ownerUserId)
+        : Promise.resolve(null)
+      )
         .then(
           async (title) => {
             session.threadTitle = title;
-            // A connected agent's session works for its own task; there is no Run to look up.
-            const actor = agentSessionAuthority(context)
-              ? { threadId: context.threadId }
-              : await this.#resolveActor?.(context.runId, machine.ownerUserId);
-            session.actor = actor ? { threadId: actor.threadId } : null;
+            // A binding's work acts for its own owner; there is no Run to look up.
+            const binding = bindingAuthority(context);
+            session.actor = binding
+              ? binding.owner
+              : ((await this.#resolveActor?.(context.runId, machine.ownerUserId)) ?? null);
           },
           () => undefined,
         )
@@ -1743,29 +1768,20 @@ export class ComputerUseService {
     return this.#threadTitle(threadId, ownerUserId);
   }
 
-  nativeTargetUsers(
-    ownerId: UserId,
-    deviceId: ComputerTargetId,
-    windowId?: WindowId,
-  ): Array<{ taskId: ThreadId }> {
-    return [
-      ...new Set(
-        this.#snapshot()
-          .filter(
-            (session) =>
-              session.ownerUserId === ownerId &&
-              session.deviceId === deviceId &&
-              session.confirmed &&
-              this.#holds(session) &&
-              (windowId === undefined
-                ? session.display !== null
-                : [...session.acquiredWindows.values()].some((windows) => windows.has(windowId))),
-          )
-          .map((session) => session.threadId),
-      ),
-    ]
-      .sort()
-      .map((taskId) => ({ taskId }));
+  nativeTargetUsers(ownerId: UserId, deviceId: ComputerTargetId, windowId?: WindowId): TabHolder[] {
+    const users = new Map<WorkOwnerKey, WorkOwner>();
+    for (const session of this.#snapshot())
+      if (
+        session.ownerUserId === ownerId &&
+        session.deviceId === deviceId &&
+        session.confirmed &&
+        this.#holds(session) &&
+        (windowId === undefined
+          ? session.display !== null
+          : [...session.acquiredWindows.values()].some((windows) => windows.has(windowId)))
+      )
+        users.set(workOwnerKey(session.owner), session.owner);
+    return [...users.keys()].sort().map((key) => tabHolder(users.get(key)!));
   }
 
   /** The Run holding each app, or the display, on this computer, keyed by `computerUseHolderKey`. */
@@ -1803,7 +1819,7 @@ export class ComputerUseService {
     // Do not wait for an admission turn from inside the turn releasing it.
     void this.#forget(session, {
       close: true,
-      submitted: agentSessionAuthority(authority)?.submitted,
+      submitted: bindingAuthority(authority)?.submitted,
     });
     return true;
   }
@@ -1845,11 +1861,7 @@ export class ComputerUseService {
       if (hold) {
         // A failed database write may retry its receipt, never the device call.
         hold.outcome ??= await this.#close(session, submitted);
-        await settleAgentSessionDeviceHold(
-          this.#agentSessionDatabase!,
-          session.sessionId,
-          hold.outcome,
-        );
+        await settleAgentDeviceHold(this.#agentWorkDatabase!, session.sessionId, hold.outcome);
       } else await this.#close(session, submitted);
       this.#undeliveredCloses.delete(session);
     } catch (error) {
@@ -1918,7 +1930,7 @@ export class ComputerUseService {
   }
 
   /** Disconnect waits for the device's close or loss of its route, including idle holds. */
-  async closeForAgentSession(runId: RunId, sessionId: AgentSessionId): Promise<void> {
+  async closeForAgent(runId: RunId, connectionId: AgentConnectionId): Promise<void> {
     this.#clearStopsForRun(runId);
     const sessions = new Set(
       [...this.#snapshot(), ...this.#closingSessions.keys(), ...this.#undeliveredCloses].filter(
@@ -1929,12 +1941,8 @@ export class ComputerUseService {
     // independently, including holds left by a previous Home process.
     await Promise.all([
       ...[...sessions].map((session) => this.#closeSession(session)),
-      this.#agentSessionDatabase
-        ? settleOrphanedAgentSessionDeviceHolds(
-            this.#agentSessionDatabase,
-            sessionId,
-            this.#homeProcessId,
-          )
+      this.#agentWorkDatabase
+        ? settleOrphanedAgentDeviceHolds(this.#agentWorkDatabase, connectionId, this.#homeProcessId)
         : undefined,
     ]);
     for (const session of sessions)
@@ -2265,7 +2273,7 @@ export class ComputerUseService {
 
   /** A Run's renewable live grant, or a connected agent's session binding. */
   #assertAuthority(authority: ComputerUseContext): Promise<unknown> {
-    const session = agentSessionAuthority(authority);
+    const session = bindingAuthority(authority);
     return session
       ? session.assertActive()
       : this.#authorizer.assertActiveGrant(authority as RunCapabilityClaims<string>);
@@ -2512,7 +2520,8 @@ export class ComputerUseService {
    * exists is told when a bind names the tab (`placeTabBound`).
    */
   #publishPlaceActivity(session: Session, key: string, ended: boolean): void {
-    if (!session.actor) return;
+    // Place activity is a task's; a connected agent's is in its live notice.
+    if (session.actor?.kind !== "task") return;
     const known = session.placeTabs.get(key);
     const now = this.#now();
     if (ended) {
@@ -2558,10 +2567,10 @@ export class ComputerUseService {
   }
 
   #tellPlaceActivity(session: Session, place: PlaceTab, ended: boolean, at: number): void {
-    if (!session.actor || !place.tabId) return;
+    if (session.actor?.kind !== "task" || !place.tabId) return;
     this.#onPlaceActivity?.({
       ownerId: session.ownerUserId,
-      ...session.actor,
+      threadId: session.actor.threadId,
       runId: session.runId,
       generation: session.authority.bindingGeneration,
       tabId: place.tabId,
@@ -2674,9 +2683,10 @@ function summarize(
       .map(([appKey, window]) => ({ appKey, windowId: window.windowId, title: window.title })),
     display: session.display !== null,
     openedAt: session.openedAt,
-    runId: session.runId,
+    owner: session.owner,
+    // A connected agent works with no Run; its key here is only bookkeeping.
+    runId: session.owner.kind === "agent" ? null : session.runId,
     sessionId: session.sessionId,
-    threadId: session.threadId,
     threadTitle: session.threadTitle,
   };
 }

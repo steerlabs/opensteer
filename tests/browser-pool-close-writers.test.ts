@@ -46,6 +46,9 @@ it("counts every write of a session row, raw SQL included, file by file", () => 
     "packages/database/src/runner-store.ts": 2,
   });
   expect(counts(/update\s+browser_sessions\b/giu)).toEqual({
+    // The agent-entity migration renames an agent session's task opener to its agent, never a
+    // state.
+    "packages/database/src/agent-entity-migration.ts": 1,
     // Standard CDP attempts on disconnect, never a state.
     "packages/database/src/connection-disconnect.ts": 1,
   });

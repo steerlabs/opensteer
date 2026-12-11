@@ -57,6 +57,8 @@ import {
 import { SettingsMessagingScreen } from "./screens/settings-messaging.js";
 import { SettingsSetupScreen } from "./screens/settings-setup.js";
 import { AgentAuthorizationScreen } from "./screens/agent-authorization.js";
+import { AgentViewScreen } from "./screens/agent-view.js";
+import { NeedsYouScreen } from "./screens/needs-you.js";
 import { ConnectedAgentScreen } from "./screens/connected-agent.js";
 import { CloudComputerScreen } from "./screens/cloud-computer.js";
 import { PluginCatalogScreen, PluginSkillsScreen, PluginsScreen } from "./screens/plugins.js";
@@ -276,6 +278,11 @@ const RootStack = createNativeStackNavigator({
     // new task rather than deeper (`top-level.ts`); opened from inside another root it is a
     // drill-in, and Back returns there.
     Thread: { screen: ThreadScreen, options: { title: "Thread" } },
+    // A connected agent's one view: everything it did here, what it asks, Stop or Resume.
+    AgentView: { screen: AgentViewScreen, options: { title: "" } },
+    // A Needs you link: stands until the Home is read, then gives way to where the ask is
+    // answered (a task, an agent's view, or the Home's own ask in its sheet).
+    NeedsYou: { screen: NeedsYouScreen, options: { title: "" } },
     // A subagent's own read-only conversation, pushed over the one that started
     // it; its own header names it, and Back returns to the parent.
     Subagent: { screen: SubagentScreen, options: { title: "Subagent" } },
@@ -550,6 +557,14 @@ type OpensteerRootParamList = {
   readonly SettingsMessaging: { readonly deploymentId: string };
   readonly SettingsExternalAgents: { readonly deploymentId: string };
   readonly ConnectedAgent: { readonly deploymentId: string; readonly connectionId: string };
+  readonly AgentView: {
+    readonly deploymentId: string;
+    readonly connectionId: string;
+    /** The ask a notification or Needs you opened the view for. */
+    readonly requestId?: string;
+  };
+  /** Where whatever waits on the person is answered, found once the Home has been read. */
+  readonly NeedsYou: { readonly deploymentId: string; readonly requestId?: string };
   readonly CloudComputer: undefined;
   readonly SettingsAI: { readonly deploymentId: string };
   readonly SettingsPlugins: { readonly deploymentId: string };
@@ -601,7 +616,8 @@ type OpensteerRootParamList = {
     readonly full?: boolean;
     readonly reason?: boolean;
     readonly requestId: string;
-    readonly threadId: string;
+    /** The task that asked; absent for an ask no task made (a connected agent's, the Home's). */
+    readonly threadId?: string;
   };
   readonly ThreadFind: { readonly deploymentId: string; readonly threadId: string };
   readonly ThreadSettings: { readonly deploymentId: string; readonly threadId: string };

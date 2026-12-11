@@ -5,7 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AgentGrant } from "@opensteer/core";
+import { AgentConnectionIdSchema, type AgentGrant } from "@opensteer/core";
 import { AgentConnectionStore } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
 import { hostApiVersion, interfaceEpoch } from "@opensteer/deployment-authority";
@@ -1225,7 +1225,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
       const operations = await database
         .selectFrom("agentOperations")
         .select("id")
-        .where("connectionId", "=", binding.id)
+        .where("connectionId", "=", AgentConnectionIdSchema.parse(binding.id))
         .where("tool", "=", "plugin_call")
         .where("createdAt", ">=", started)
         .execute();

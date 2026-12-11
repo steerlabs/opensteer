@@ -1,5 +1,6 @@
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import {
+  AgentConnectionIdSchema,
   agentGrantAllows,
   commandAgentStatus,
   CommandRequestPartSchema,
@@ -10,7 +11,6 @@ import {
   type ThreadId,
 } from "@opensteer/core";
 import {
-  beginAgentSession,
   chatWaitingError,
   readConnectionRowStanding,
   commandHolds,
@@ -73,7 +73,7 @@ const notFound = () => new OpensteerError({ code: "not_found", message: commandN
 /**
  * The three tools for Home commands. What a caller may change is listed from the one rule, cut
  * to what it holds; a command goes through the one door, and a connection's call is one recorded
- * operation of its session (`AgentSessionService.run`).
+ * operation of its session (`AgentWorkService.run`).
  */
 export class CommandTools {
   readonly #database: Kysely<DatabaseSchema>;
@@ -208,18 +208,8 @@ export class CommandTools {
     } as unknown as CommandRegistry;
     const door =
       caller.kind === "connection"
-        ? this.#connectionDoor(caller, undefined, undefined, registry)
-        : this.#door(
-            caller,
-            caller.kind === "run"
-              ? { runId: caller.claims.runId }
-              : caller.program.kind === "watch"
-                ? { watchActivationId: caller.program.activationId }
-                : { occurrenceId: caller.program.occurrenceId },
-            caller.kind === "run" ? caller.thread.id : caller.anchor.id,
-            undefined,
-            registry,
-          );
+        ? this.#connectionDoor(caller, undefined, registry)
+        : this.#door(caller, taskOrigin(caller), undefined, registry);
     let outcome: AgentCommandOutcome;
     try {
       outcome = await dispatchCommand(caller, command, door);
@@ -231,8 +221,16 @@ export class CommandTools {
         caller.chat &&
         error instanceof OpensteerError &&
         error.code === "not_found" &&
-        (await readConnectionRowStanding(this.#database, caller.userId, caller.connectionId))
-          .waiting
+        (
+          await readConnectionRowStanding(
+            this.#database,
+            caller.userId,
+            caller.connectionId,
+            false,
+            // Only which refusal it gets: the call itself was already refused.
+            { acting: false },
+          )
+        ).waiting
       )
         throw chatWaitingError();
       throw error;
@@ -288,16 +286,9 @@ export class CommandTools {
     } as unknown as HostApiCommand;
     const reason = input.reason;
     if (caller.kind !== "connection") {
-      const origin: CommandRequestOrigin =
-        caller.kind === "run"
-          ? { runId: caller.claims.runId }
-          : caller.program.kind === "watch"
-            ? { watchActivationId: caller.program.activationId }
-            : { occurrenceId: caller.program.occurrenceId };
-      const task = caller.kind === "run" ? caller.thread : caller.anchor;
       return tooled(
         await dispatchCommand(caller, command, {
-          ...this.#door(caller, origin, task.id, reason),
+          ...this.#door(caller, taskOrigin(caller), reason),
           observeEffect: observeCommandEffect,
           signal,
         }),
@@ -308,50 +299,20 @@ export class CommandTools {
     // the door's own Request, recorded by the store as the connection's.
     return tooled(
       await dispatchCommand(caller, command, {
-        ...this.#connectionDoor(caller, input.taskId, reason),
+        ...this.#connectionDoor(caller, reason),
         observeEffect: observeCommandEffect,
         signal,
       }),
     );
   }
 
-  /** A connection's door: what asks opens in its direct-work session's task, begun if needed. */
+  /** A connection's door: what it asks comes from the agent itself, in no task. */
   #connectionDoor(
     caller: Extract<AgentCaller, { readonly kind: "connection" }>,
-    taskId: string | undefined,
     reason: string | undefined,
     registry: CommandRegistry = this.#registry,
   ) {
-    const requests = this.#requests();
-    return agentCommandDoor({
-      database: this.#database,
-      registry,
-      secretDigestKey: this.#secretDigestKey,
-      ...(this.#counted ? { counted: this.#counted } : {}),
-      ...(taskId ? { taskId } : {}),
-      ...(requests
-        ? {
-            propose: async (agent, command, ask, face) => {
-              const { session } = await beginAgentSession(this.#database, {
-                userId: caller.userId,
-                agentConnectionId: caller.connectionId,
-                ...(taskId ? { taskId: taskId as ThreadId } : {}),
-              });
-              return requests.propose({
-                ownerUserId: agent.userId,
-                command,
-                ask,
-                face,
-                proposer: await this.#proposer(caller, session.threadId),
-                origin: { agentSessionId: session.id },
-                originatingThreadId: session.threadId,
-                callKey: (command as { idempotencyKey: string }).idempotencyKey,
-                ...(reason ? { reason } : {}),
-              });
-            },
-          }
-        : {}),
-    });
+    return this.#door(caller, { connectionId: caller.connectionId }, reason, registry);
   }
 
   /** The Agents directory, admitted like every other area and cut by who reads it (X13). */
@@ -633,7 +594,14 @@ export class CommandTools {
                   : (caller as Extract<AgentCaller, { kind: "program" }>).anchor.id,
             };
         const activity = { userId: caller.userId, ...of };
-        const operations = await listAgentOperations(this.#database, { ...activity, limit: 50 });
+        // Direct operations are a connected agent's own: a task's work has none.
+        const operations = connectionId
+          ? await listAgentOperations(this.#database, {
+              userId: caller.userId,
+              connectionId: AgentConnectionIdSchema.parse(connectionId),
+              limit: 50,
+            })
+          : { operations: [], nextBefore: null };
         // The door's commands as an agent reads them: no Home sentence or looked-up name, and,
         // under a connection's grant, only what it still reaches now, read in one transaction.
         const subject = commandSubject(caller.key);
@@ -664,7 +632,6 @@ export class CommandTools {
   #door(
     caller: AgentCaller,
     origin: CommandRequestOrigin,
-    originatingThreadId: ThreadId,
     reason: string | undefined,
     registry: CommandRegistry = this.#registry,
   ) {
@@ -682,10 +649,12 @@ export class CommandTools {
                 command,
                 ask,
                 face,
-                proposer: await this.#proposer(caller, originatingThreadId),
+                proposer: await this.#proposer(
+                  caller,
+                  "threadId" in origin ? origin.threadId : null,
+                ),
                 proposerCallerKey: agent.key,
                 origin,
-                originatingThreadId,
                 callKey: (command as { idempotencyKey: string }).idempotencyKey,
                 ...(reason ? { reason } : {}),
               }),
@@ -695,13 +664,15 @@ export class CommandTools {
   }
 
   /** Who asks, as the person knows them, and the root of its lineage. */
-  async #proposer(caller: AgentCaller, taskId: ThreadId): Promise<CommandProposer> {
+  async #proposer(caller: AgentCaller, taskId: ThreadId | null): Promise<CommandProposer> {
     const database = this.#database;
-    const task = await database
-      .selectFrom("threads")
-      .select(["title", "harnessInstanceId"])
-      .where("id", "=", taskId)
-      .executeTakeFirst();
+    const task = taskId
+      ? await database
+          .selectFrom("threads")
+          .select(["title", "harnessInstanceId"])
+          .where("id", "=", taskId)
+          .executeTakeFirst()
+      : undefined;
     const connectionId =
       caller.kind === "connection"
         ? caller.connectionId
@@ -924,3 +895,13 @@ type AgentReadRequest = {
 
 /** The most Requests an agent reads in one look at its waiting ones. */
 const stateRequestsLimit = 50;
+
+/** Where a task's work asks from: its Run, or the automation running in it. */
+function taskOrigin(
+  caller: Exclude<AgentCaller, { readonly kind: "connection" }>,
+): CommandRequestOrigin {
+  if (caller.kind === "run") return { runId: caller.claims.runId, threadId: caller.thread.id };
+  return caller.program.kind === "watch"
+    ? { watchActivationId: caller.program.activationId, threadId: caller.anchor.id }
+    : { occurrenceId: caller.program.occurrenceId, threadId: caller.anchor.id };
+}

@@ -18,11 +18,14 @@ import {
   TabOrganizeInputSchema,
   TabOrganizeResultSchema,
 } from "@opensteer/protocol";
-/** A connected agent's direct call: which of its tasks it belongs to, and why it is made. */
+/**
+ * A connected agent's direct call: its receipt and why it is made. Direct work belongs to no task;
+ * a taskId is accepted and ignored.
+ */
 export const directInput = {
   operationId: AgentOperationIdSchema.optional().describe("Connected agents only."),
   operationKey: z.string().trim().min(1).max(200).optional().describe("Connected agents only."),
-  taskId: ThreadIdSchema.optional().describe("Connected agents only."),
+  taskId: ThreadIdSchema.optional().describe("Ignored. Kept so older prompts still work."),
   reason: z
     .string()
     .trim()
@@ -33,7 +36,6 @@ export const directInput = {
 };
 /** What a connected agent's direct call reports beside the tool's own result. */
 export const directOutput = {
-  taskId: ThreadIdSchema.optional(),
   operationId: AgentOperationIdSchema.optional(),
   status: z.enum(["completed", "pending", "failed", "unknown"]).optional(),
   requestId: RequestIdSchema.nullable().optional(),

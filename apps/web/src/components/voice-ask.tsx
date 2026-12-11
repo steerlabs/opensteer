@@ -47,7 +47,7 @@ function VoiceRequests({ threadId }: { readonly threadId: string }) {
       items={dock.items}
       onOpen={dock.setOpenId}
       openId={dock.openId}
-      threadId={threadId}
+      scope={threadId}
     />
   );
 }
@@ -58,6 +58,6 @@ function VoiceFollowUps() {
 }
 
 function VoiceFollowUpCards({ threadId }: { readonly threadId: string }) {
-  const followUps = useDeviceGrantFollowUps({ threadId });
+  const followUps = useDeviceGrantFollowUps({ scope: threadId });
   return followUps ? <div className="request-stack">{followUps}</div> : null;
 }

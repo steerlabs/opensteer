@@ -51,7 +51,7 @@ vi.mock("@opensteer/client/react", () => ({
 }));
 vi.mock("@opensteer/client/host", async (load) => ({
   ...(await load<typeof import("@opensteer/client/host")>()),
-  personDoneTaskList: () => null,
+  doneTaskList: () => null,
   quietlyMoved: () => [{ color: null, icon: null, threadId: "thr_quiet", title: "Old task" }],
   quietSeenScope: () => null,
   seenThroughOf: () => null,

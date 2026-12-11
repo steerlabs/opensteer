@@ -86,15 +86,15 @@ export interface CommandFace {
    */
   readonly readWrite?: true;
   /**
-   * What it starts goes on after the command returns. True uses the governed thing's lineage.
-   * "person" means the effect has no connection lineage that can Stop or Disconnect it.
-   */
-  /**
    * The person's alone: no agent runs it or asks to, not at Full access and not through a
    * proposal the person approves. Every agent reads it as not there (moving Opensteer to another
    * computer, or backing it up to the Opensteer account).
    */
   readonly personOnly?: true;
+  /**
+   * What it starts goes on after the command returns. True uses the governed thing's lineage.
+   * "person" means the effect has no connection lineage that can Stop or Disconnect it.
+   */
   readonly lineage?: true | "person";
 }
 
@@ -115,7 +115,6 @@ export const commandResourceKinds = [
   "enrollment",
   "session",
   "connection",
-  "agent-session",
   "browser-profile",
   "browser-session",
   "chrome",
@@ -479,13 +478,6 @@ export const commandTable: CommandTable = {
     governsKinds: ["request"],
     governs: (c) => resource("request", c.requestId),
     editor: null,
-  },
-  "agent.session.stop": {
-    family: "tasks",
-    scope: "connection",
-    faces: one("narrow"),
-    governsKinds: ["agent-session"],
-    governs: (c) => ({ ...resource("agent-session", c.agentSessionId), task: c.threadId }),
   },
   "attachment.upload.create": {
     family: "tasks",
@@ -1014,6 +1006,23 @@ export const commandTable: CommandTable = {
     faces: one("narrow"),
     governsKinds: ["connection"],
     governs: (c) => resource("connection", c.connectionId),
+  },
+  "agent.stop": {
+    family: "connections",
+    scope: "connection",
+    // The person's control over an agent's work, as Resume is: an agent never stops itself.
+    faces: one("narrow", { personOnly: true }),
+    governsKinds: ["connection"],
+    governs: (c) => resource("connection", c.connectionId),
+  },
+  "agent.resume": {
+    family: "connections",
+    scope: "connection",
+    // Only the person lifts their own Stop: never an agent, its own or another, not even to ask.
+    faces: one("widen-other", { personOnly: true }),
+    governsKinds: ["connection"],
+    governs: (c) => resource("connection", c.connectionId),
+    effect: "database",
   },
   "connection.remove": {
     family: "connections",

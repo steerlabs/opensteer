@@ -9,7 +9,6 @@ import { z } from "zod";
 import {
   AgentGrantResourceSchema,
   AgentGrantSchema,
-  AgentSessionIdSchema,
   RunIdSchema,
   threadAccessModeAtMost,
   ThreadIdSchema,
@@ -18,6 +17,7 @@ import {
   agentEndedForPersonMessage,
   agentGrantAccess,
   agentGrantAllowsTasks,
+  AgentConnectionIdSchema,
   agentGrantHolds,
   agentGrantNarrowed,
   agentGrantResourceKey,
@@ -32,6 +32,7 @@ import {
   minThreadAccessMode,
   OpensteerError,
   raisedBeforeEffect,
+  type AgentConnectionId,
   type AgentGrant,
   type AgentGrantResource,
   type RequestId,
@@ -44,6 +45,7 @@ import {
   type ThreadAccessMode,
   type ThreadId,
   type UserId,
+  type WorkOwner,
 } from "@opensteer/core";
 import {
   commandFace,
@@ -68,10 +70,11 @@ import { HomeWorkWaiting, mainComputerStanding, readMainComputer } from "./main-
 import { readerSees, type TaskReader } from "./task-reader.js";
 import { assertBridgeChatSender, type BridgeSenderContext } from "./bridge-admission.js";
 import { cancelledAssignmentLineage } from "./work-predicates.js";
+import { agentWorkBinding, isAgentWorkBinding, parseAgentWorkBinding } from "./agent-work-store.js";
 
 /**
  * Who an effect is for. A binding names an execution the Home issued (`run:`, `trigger:`,
- * `watch:`, `thread:`; agent sessions add `session:`). Its facts are read here, never taken from
+ * `watch:`, `thread:`; a connected agent's open work adds `agent:`). Its facts are read here, never taken from
  * the caller.
  */
 export type AuthoritySubject =
@@ -421,6 +424,22 @@ export interface ExecutionAuthority {
   readonly mode: ThreadAccessMode;
 }
 
+/**
+ * Whom an execution works for: its task, the connected agent working directly (no task), or
+ * nobody for the person's own work outside a task.
+ */
+export function executionOwner(
+  execution: Pick<ExecutionAuthority, "threadId" | "agentConnection">,
+): WorkOwner | null {
+  if (execution.threadId) return { kind: "task", threadId: execution.threadId };
+  return execution.agentConnection
+    ? {
+        kind: "agent",
+        connectionId: AgentConnectionIdSchema.parse(execution.agentConnection.agentConnectionId),
+      }
+    : null;
+}
+
 const activeRunStatuses = ["queued", "starting", "running", "waiting"] as const;
 
 function activeThreadRuns(database: Kysely<DatabaseSchema>, threadId: ThreadId, ownerId: UserId) {
@@ -443,7 +462,8 @@ export const tasksWithdrawnMessage = "This connected agent may no longer start t
 /** The same refusal for a chat; it is recorded with the message the chat sent. */
 export const chatTasksWithdrawnMessage = "This chat may no longer start tasks.";
 
-interface ConnectionTargetCheck {
+/** What a connection's standing read also checks, in the same statement. */
+interface ConnectionTarget {
   readonly grantTarget?: ExecutionGrantTarget | undefined;
   readonly writeTargetName?: string | undefined;
   /**
@@ -451,6 +471,31 @@ interface ConnectionTargetCheck {
    * lineage (`lineageHoldsComputer`), read in the same statement. Not held reads as not found.
    */
   readonly computer?: ComputerTarget | undefined;
+}
+
+interface ConnectionTargetCheck extends ConnectionTarget {
+  /**
+   * Whose read this is, chosen by every caller: the connection acting itself (its own call, its
+   * open work) is refused while the person has it stopped (`AgentStopped`). Work it delegated
+   * (its tasks' Runs and automations) goes on, as Stop does not reach the person's tasks, and so
+   * does the Home or the person reading where the connection stands.
+   */
+  readonly acting: boolean;
+}
+
+/** What a stopped connected agent is told on every call until the person resumes it. */
+export const agentStoppedMessage =
+  "The person stopped this agent in Opensteer. Nothing will run until they press Resume there. Tell them, and ask them to press Resume.";
+
+/**
+ * The person stopped this connected agent: every call it makes is refused until they press
+ * Resume. Raised only by a standing read made for the connection acting itself (`acting`), the
+ * one place Stop is enforced.
+ */
+export class AgentStopped extends OpensteerError {
+  constructor() {
+    super({ code: "forbidden", reason: "agent-stopped", message: agentStoppedMessage });
+  }
 }
 
 /** Whether a browser profile still exists, belongs to this owner, and is not archived. */
@@ -484,12 +529,18 @@ async function readConnectionStanding(
   ownerUserId: UserId,
   agentConnectionId: string,
   lock: boolean,
-  /** Also why its work ended (its cleanup's reason): read only by a refusal that names it. */
-  withCause = false,
-  /** Concrete browser profile being admitted: active and owned, read in the same statement. */
-  browserProfileId?: string,
-  /** The computer the work would run on: whether the lineage holds it, in the same statement. */
-  computer?: ComputerTarget,
+  {
+    withCause = false,
+    browserProfileId,
+    computer,
+  }: {
+    /** Also why its work ended (its cleanup's reason): read only by a refusal that names it. */
+    readonly withCause?: boolean;
+    /** Concrete browser profile being admitted: active and owned, read in the same statement. */
+    readonly browserProfileId?: string | undefined;
+    /** The computer the work would run on: whether the lineage holds it, in the same statement. */
+    readonly computer?: ComputerTarget | undefined;
+  } = {},
 ) {
   const now = new Date();
   const query = database
@@ -511,6 +562,8 @@ async function readConnectionStanding(
       "agentConnections.bridgeSenders",
       "agentConnections.bridgeAccountId",
       "agentConnections.principalKind",
+      // Whether the person stopped it: every reader decides what that means for it (`acting`).
+      "agentConnections.stoppedAt",
       "parent.grant as parentGrant",
       "parent.accessMode as parentMode",
       "parent.consentVersion as parentConsentVersion",
@@ -581,10 +634,11 @@ async function readConnectionStanding(
 
 /**
  * Whether a connection acting itself still stands exactly as an admission read it, in the one
- * statement of its standing: live, with the same grant revision, mode, consent and sender rule.
+ * statement of its standing: live and not stopped, with the same grant revision, mode, consent
+ * and sender rule.
  * That row is the whole of such an admission, so it may be kept on this. Every other subject is
- * admitted again in full: a session's admission is also its session and its task (stopped, ended,
- * its mode lowered), and delegated work's is its task and Run.
+ * admitted again in full: an agent's open work's admission is also that work (closed, stopped),
+ * and delegated work's is its task and Run.
  */
 export async function connectionStandsAsAdmitted(
   database: Kysely<DatabaseSchema>,
@@ -600,6 +654,7 @@ export async function connectionStandsAsAdmitted(
   );
   return (
     read?.state === "live" &&
+    !read.connection.stoppedAt &&
     read.connection.grantRevision === admitted.grantRevision &&
     read.connection.accessMode === admitted.accessMode &&
     read.connection.consentVersion === admitted.consentVersion &&
@@ -626,26 +681,22 @@ export function connectionIsWaiting(error: unknown): boolean {
 
 /**
  * A live connection's row, or, from the same statement, whether one that is not live is a chat
- * that waits: live, waiting or ended, answered once.
+ * that waits: live, waiting or ended, answered once. Read for the connection acting itself, a
+ * stopped one is refused.
  */
 export async function readConnectionRowStanding(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionId: string,
-  lock = false,
-  { grantTarget, writeTargetName, computer }: ConnectionTargetCheck = {},
+  lock: boolean,
+  { grantTarget, writeTargetName, computer, acting }: ConnectionTargetCheck,
 ) {
   const browserProfileId =
     grantTarget?.kind === "browser-profile" ? grantTarget.profileId : undefined;
-  const read = await readConnectionStanding(
-    database,
-    ownerUserId,
-    agentConnectionId,
-    lock,
-    false,
+  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, lock, {
     browserProfileId,
     computer,
-  );
+  });
   if (!read || read.state !== "live")
     return {
       row: undefined,
@@ -653,6 +704,7 @@ export async function readConnectionRowStanding(
       // A chat is a connection with a sender rule; what it says when it has ended is a chat's.
       chat: read !== undefined && read.connection.bridgeSenders !== null,
     };
+  if (acting && read.connection.stoppedAt) throw new AgentStopped();
   // The effective grant, from this one place (G1, K6): nothing past it reads the stored one. A
   // chat anyone may speak in is narrowed here (its row cannot store more: agent_connections_bridge).
   const grant = effectiveConnectionGrant(read.connection.grant, read.connection.bridgeSenders);
@@ -673,8 +725,8 @@ export async function readLiveAgentConnectionRow(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionId: string,
-  lock = false,
-  target: ConnectionTargetCheck = {},
+  lock: boolean,
+  target: ConnectionTargetCheck,
 ) {
   return (await readConnectionRowStanding(database, ownerUserId, agentConnectionId, lock, target))
     .row;
@@ -685,7 +737,7 @@ export async function liveAgentConnection(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionId: string,
-  target?: ConnectionTargetCheck,
+  target: ConnectionTargetCheck,
 ): Promise<
   AgentConnectionAuthority & {
     readonly cleanupMinimumGrantRevision: number | null;
@@ -730,10 +782,12 @@ export async function connectionTaskReadScope(
   },
   refusal = "Task is unavailable",
 ): Promise<"everything" | "selected"> {
+  // The connection reading for itself: refused while the person has it stopped.
   const { grant, accessMode } = await liveAgentConnection(
     database,
     input.userId,
     input.connectionId,
+    { acting: true },
   );
   if (!agentGrantAllowsTasks(grant) || !threadAccessModeAtMost(input.accessMode, accessMode))
     throw forbidden(refusal);
@@ -760,15 +814,9 @@ export async function delegatingConnectionStanding(
   /** The computer its work runs on: work there ends once the lineage no longer holds it. */
   computer?: ComputerTarget,
 ): Promise<"live" | "waiting" | "ended"> {
-  const read = await readConnectionStanding(
-    database,
-    ownerUserId,
-    agentConnectionId,
-    false,
-    false,
-    undefined,
+  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, {
     computer,
-  );
+  });
   if (!read || read.state !== "live") return read?.state ?? "ended";
   return agentGrantAllowsTasks(read.connection.grant) &&
     (computer === undefined || read.holdsComputer === true)
@@ -831,7 +879,9 @@ export async function connectionEndReason(
   ownerUserId: UserId,
   agentConnectionId: string,
 ): Promise<"revoked" | "expired" | "narrowed" | null> {
-  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, true);
+  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, {
+    withCause: true,
+  });
   if (!read) return null;
   return read.connection.cleanupReason ?? (read.state === "ended" ? "expired" : null);
 }
@@ -847,7 +897,9 @@ export async function connectionAfterChange(
   ownerUserId: UserId,
   agentConnectionId: string,
 ): Promise<"live" | "revoked" | "expired" | "ended" | null> {
-  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, true);
+  const read = await readConnectionStanding(database, ownerUserId, agentConnectionId, false, {
+    withCause: true,
+  });
   if (!read) return null;
   if (read.state === "live") return "live";
   // The Home itself ended it on a reused refresh token: the person did not disconnect it.
@@ -858,14 +910,20 @@ export async function connectionAfterChange(
   return "expired";
 }
 
-/** The connection delegated work may still run for: live, and still granted Tasks. */
+/**
+ * The connection delegated work may still run for: live, and still granted Tasks. Its work is the
+ * person's tasks', which Stop does not reach.
+ */
 export async function liveDelegatingConnection(
   database: Kysely<DatabaseSchema>,
   ownerUserId: UserId,
   agentConnectionId: string,
-  target?: ConnectionTargetCheck,
+  target?: ConnectionTarget,
 ) {
-  const connection = await liveAgentConnection(database, ownerUserId, agentConnectionId, target);
+  const connection = await liveAgentConnection(database, ownerUserId, agentConnectionId, {
+    ...target,
+    acting: false,
+  });
   if (!agentGrantAllowsTasks(connection.grant)) throw forbidden(tasksWithdrawnMessage);
   return connection;
 }
@@ -914,7 +972,14 @@ export async function assertPersonMayContinue(
   taskOriginConnectionId: string | null,
 ): Promise<void> {
   if (taskOriginConnectionId === null) return;
-  const standing = await readConnectionRowStanding(database, ownerUserId, taskOriginConnectionId);
+  // The person's message goes on into a task whose agent they stopped: Stop is not the task's.
+  const standing = await readConnectionRowStanding(
+    database,
+    ownerUserId,
+    taskOriginConnectionId,
+    false,
+    { acting: false },
+  );
   if (standing.row || standing.waiting) return;
   throw forbidden(standing.chat ? chatEndedMessage : agentEndedForPersonMessage);
 }
@@ -947,23 +1012,21 @@ export async function assertSendEligible(
   ownerUserId: UserId,
   taskOriginConnectionId: string | null,
   agentConnectionId: string | null,
-  /** The computer the work would run on, read in the connection's standing statement. */
-  computer?: ComputerTarget,
+  /**
+   * Whether the connection itself sends (refused while stopped) or work it delegated does, and
+   * the computer the work would run on, read in the connection's standing statement.
+   */
+  check: Pick<ConnectionTargetCheck, "acting" | "computer">,
 ): Promise<AgentConnectionAuthority | null> {
   if (!agentConnectionId) return null;
-  const connection = await liveAgentConnection(
-    database,
-    ownerUserId,
-    agentConnectionId,
-    computer ? { computer } : undefined,
-  );
+  const connection = await liveAgentConnection(database, ownerUserId, agentConnectionId, check);
   if (!sendEligible(connection, taskOriginConnectionId)) throw forbidden("Task is unavailable");
   return connection;
 }
 
 /**
  * A binding's immutable connection, read before any lock is taken: a Run's own, a task's origin,
- * an automation's origin or a session's. Null only for a native execution of the person; a binding
+ * an automation's origin or an agent's own work's. Null only for a native execution of the person; a binding
  * that names nothing, or whose Run and task disagree, is refused rather than read as the person's.
  */
 export async function bindingAgentConnectionId(
@@ -979,7 +1042,7 @@ export async function bindingAgentConnectionId(
 
 /**
  * The connection a subject acts for, read in the caller's transaction: its own, or its binding's
- * lineage (a connection's Run, session or automation). Null for the person and their own Runs.
+ * lineage (a connection's Run, its own work or automation). Null for the person and their own Runs.
  */
 export async function subjectAgentConnectionId(
   database: Kysely<DatabaseSchema>,
@@ -991,7 +1054,8 @@ export async function subjectAgentConnectionId(
 }
 
 interface BindingFacts {
-  readonly threadId: ThreadId;
+  /** Null for a connected agent's own work (`agent:`), which is no task's. */
+  readonly threadId: ThreadId | null;
   readonly runId: RunId | null;
   readonly agentConnectionId: string | null;
   /** The execution is still non-terminal and its own authority still stands. */
@@ -1001,7 +1065,7 @@ interface BindingFacts {
   /** Its own lineage and its task's disagree: neither may be assumed. */
   readonly inconsistent: boolean;
   readonly createdBy: UserId;
-  readonly taskMode: ThreadAccessMode;
+  readonly taskMode: ThreadAccessMode | null;
   /** A Run binding's own snapshot, from the same read. */
   readonly runMode: ThreadAccessMode | null;
   readonly admittedGrantRevision?: number | null;
@@ -1088,28 +1152,30 @@ async function bindingFacts(
         }
       : null;
   }
-  if (bindingId.startsWith("session:")) {
+  const agentWork = parseAgentWorkBinding(bindingId);
+  if (agentWork) {
     const row = await database
-      .selectFrom("agentSessions")
-      .innerJoin("threads", "threads.id", "agentSessions.threadId")
+      .selectFrom("agentWork")
+      .innerJoin("agentConnections", "agentConnections.id", "agentWork.connectionId")
       .select([
-        ...task,
-        "agentSessions.threadId",
-        "agentSessions.connectionId",
-        "agentSessions.status",
+        "agentWork.userId",
+        sql<boolean>`(agent_work.generation = ${agentWork.generation}
+          and agent_work.active_at is not null)`.as("open"),
+        sql<boolean>`agent_connections.stopped_at is not null`.as("stopped"),
       ])
-      .where("agentSessions.id", "=", AgentSessionIdSchema.parse(bindingId.slice(8)))
+      .where("agentWork.connectionId", "=", agentWork.connectionId)
       .executeTakeFirst();
     return row
       ? {
-          threadId: row.threadId,
+          threadId: null,
           runId: null,
-          agentConnectionId: row.connectionId,
-          live: row.status === "active",
-          active: row.status === "active",
+          agentConnectionId: agentWork.connectionId,
+          // Its generation still open, and the person has not stopped the agent.
+          live: row.open && !row.stopped,
+          active: row.open,
           inconsistent: false,
-          createdBy: row.createdBy,
-          taskMode: row.taskMode,
+          createdBy: row.userId,
+          taskMode: null,
           runMode: null,
         }
       : null;
@@ -1247,7 +1313,7 @@ export async function homeWorkHeldAtClaim(transaction: Kysely<DatabaseSchema>): 
 
 /**
  * A change that does not come through the Host's HTTP edge (a message from a chat, a Runner
- * redeeming its enrollment over its own connection, an agent's call minting a session or an
+ * redeeming its enrollment over its own connection, an agent's call opening its work or an
  * operation) is refused before it is kept while this Home is sealed for a move or has moved:
  * the other computer adopts the snapshot, which would not have it. The row is held shared, in the
  * transaction that writes, so a seal waits for the change being kept and every change after it
@@ -1279,7 +1345,7 @@ export async function assertHomeMayStartWork(database: Kysely<DatabaseSchema>): 
  */
 export async function admitExecution(
   database: Kysely<DatabaseSchema>,
-  input: ConnectionTargetCheck & {
+  input: ConnectionTarget & {
     readonly ownerUserId: UserId;
     readonly subject: AuthoritySubject;
     readonly threadId?: ThreadId | undefined;
@@ -1323,7 +1389,10 @@ async function admitExecutionWith(
   if (subject.kind === "connection") {
     const connection = subject.delegated
       ? await liveDelegatingConnection(database, ownerUserId, subject.agentConnectionId, input)
-      : await liveAgentConnection(database, ownerUserId, subject.agentConnectionId, input);
+      : await liveAgentConnection(database, ownerUserId, subject.agentConnectionId, {
+          ...input,
+          acting: true,
+        });
     const threadId = subject.threadId ?? input.threadId;
     if (input.threadId && threadId !== input.threadId)
       throw forbidden("Task authority is no longer available");
@@ -1386,15 +1455,18 @@ async function admitExecutionWith(
       agentConnection: null,
       mode: subject.bindingId.startsWith("thread:")
         ? minThreadAccessMode(facts.taskMode, facts.runMode)
-        : (facts.runMode ?? facts.taskMode),
+        : minThreadAccessMode(facts.runMode ?? facts.taskMode),
     };
   }
-  // A session acts directly and needs no Tasks switch; delegated work needs it.
-  const session = subject.bindingId.startsWith("session:");
-  const connection = session
-    ? await liveAgentConnection(database, ownerUserId, facts.agentConnectionId, input)
+  // An agent's own work acts directly and needs no Tasks switch; delegated work needs it.
+  const direct = isAgentWorkBinding(subject.bindingId);
+  const connection = direct
+    ? await liveAgentConnection(database, ownerUserId, facts.agentConnectionId, {
+        ...input,
+        acting: true,
+      })
     : await liveDelegatingConnection(database, ownerUserId, facts.agentConnectionId, input);
-  if (session && !directOperationsAllowed(connection))
+  if (direct && !directOperationsAllowed(connection))
     throw forbidden("This connected agent was approved before direct work.");
   if (
     !allowNarrowing &&
@@ -1936,7 +2008,7 @@ export async function reachesTarget(
 
 /**
  * May this admitted execution know of a browser page at this address? Two rules, one answer:
- * - A page on an extension's address does not exist to a connection's work (its own sessions and
+ * - A page on an extension's address does not exist to a connection's work (its own work and
  *   the Runs of its tasks).
  * - A page on an address of this Home (`ThisHomeAddressSet`: its canonical origin, its remote
  *   route, loopback on its own ports) does not exist to any agent's work, a connected agent's
@@ -2110,8 +2182,8 @@ export function executionAccess(
 /**
  * What an execution may be offered and may attempt, before its grant and the target's approval.
  *
- * A connected agent acting itself (its session, or the connection before it has opened one) gets
- * "read-write": every effect it attempts is one operation of `AgentSessionService.run()`, which
+ * A connected agent acting itself (its open work, or the connection before it has opened any) gets
+ * "read-write": every effect it attempts is one operation of `AgentWorkService.run()`, which
  * admits it, asks the person when the connection's mode says so, and decides it before hand-off
  * (and its changes to the Home go through the command door, which does the same). So its mode
  * decides only whether the person is asked, never whether a write exists; what it may reach is its
@@ -2121,7 +2193,7 @@ export function executionAccess(
 function executionAccessCeiling(execution: Pick<ExecutionAuthority, "mode" | "subject">) {
   const { subject } = execution;
   if (
-    (subject.kind === "binding" && subject.bindingId.startsWith("session:")) ||
+    (subject.kind === "binding" && isAgentWorkBinding(subject.bindingId)) ||
     (subject.kind === "connection" && !subject.delegated)
   )
     return "read-write";
@@ -2220,7 +2292,7 @@ function actsAsPersonOnHome(
   if (subject.kind === "binding") {
     const kind = subject.bindingId.slice(0, subject.bindingId.indexOf(":") + 1);
     if (kind === "thread:") return { answer: "ask", reason: "mode" };
-    if (kind !== "run:" && kind !== "session:") return { answer: "not_found" };
+    if (kind !== "run:" && !isAgentWorkBinding(subject.bindingId)) return { answer: "not_found" };
   }
   return caller.mode === "full-access" ? { answer: "now" } : { answer: "ask", reason: "mode" };
 }
@@ -2297,24 +2369,22 @@ export interface CommandStoredFace {
 }
 
 /**
- * The subject a connection is admitted as: its direct session when it has one live (the one its
- * `taskId` names, or its active one), so what it does in that task is its own work and its own
- * asks are its own; otherwise the connection itself. Reads only for a connection.
+ * The subject a connection is admitted as: its open work when it has some, so what it does there
+ * and the asks it opens are that work's own; otherwise the connection itself. One read of its work
+ * row, by its key.
  */
 export async function connectionAdmissionSubject(
   database: Kysely<DatabaseSchema>,
-  connectionId: string,
-  taskId?: string | null,
+  connectionId: AgentConnectionId,
 ): Promise<AuthoritySubject> {
-  let query = database
-    .selectFrom("agentSessions")
-    .select("id")
+  const open = await database
+    .selectFrom("agentWork")
+    .select("generation")
     .where("connectionId", "=", connectionId)
-    .where("status", "=", "active");
-  if (taskId) query = query.where("threadId", "=", taskId as ThreadId);
-  const session = await query.orderBy("id").executeTakeFirst();
-  return session
-    ? { kind: "binding", bindingId: `session:${session.id}` }
+    .where("activeAt", "is not", null)
+    .executeTakeFirst();
+  return open
+    ? { kind: "binding", bindingId: agentWorkBinding(connectionId, open.generation) }
     : { kind: "connection", agentConnectionId: connectionId };
 }
 
@@ -2331,7 +2401,7 @@ export function commandSubject(callerKey: string): AuthoritySubject {
  * connection row's `FOR SHARE`: its execution as `admitExecution` reads it (binding, every mode
  * in its lineage, and the effective grant read in the same statement), then the
  * governed thing itself (the task it belongs to and that task's lineage and mode, a profile in
- * the grant, its own session), then the rule.
+ * the grant, its own connection), then the rule.
  *
  * The face is the input's, or the store's when it reports one (`stored`). With `awaitingStore`,
  * at commit before the store has looked, a command only the store can tell passes if some face of
@@ -2588,8 +2658,6 @@ export interface CommandHolder {
   readonly mode: ThreadAccessMode;
   /** A chat anyone in its conversation may message: it may have no automation (X15). */
   readonly anyoneChat?: boolean;
-  /** A connection with no active direct session: it has no session's Requests or session. */
-  readonly withoutSession?: boolean;
   /** The execution this was read from, for the admission that follows it. */
   readonly execution?: ExecutionAuthority;
 }
@@ -2634,14 +2702,7 @@ export function commandHolds(type: CommandType, holder: CommandHolder): boolean 
   // A new thing has nothing to be outside of: admission reaches it, and a selected grant asks.
   if (row.scope === "new") return true;
   // Otherwise what it governs must be a kind this grant reaches some thing of.
-  // Without Tasks, a connection reaches Requests and a session only through its own active
-  // direct session (D9); with none yet, it holds neither.
-  const sessionOnly = holder.withoutSession && !agentGrantAllowsTasks(grant);
-  return commandGovernedKinds(type).some(
-    (kind) =>
-      !(sessionOnly && (kind === "request" || kind === "agent-session")) &&
-      selectedHoldsKind(kind, grant),
-  );
+  return commandGovernedKinds(type).some((kind) => selectedHoldsKind(kind, grant));
 }
 
 function principalHoldsCommand(
@@ -2661,8 +2722,8 @@ function principalHoldsCommand(
 /**
  * Whether a selected grant reaches any thing of this kind, by the rule `commandReach` applies to
  * the thing itself: a kind it names through `grantNamed` (or through one, as a profile's tabs),
- * task work through Tasks, and its own session's Requests, its sessions and its own connection
- * (D9). A kind with no reach rule for a selected grant is not held.
+ * task work through Tasks, and its own Requests and its own connection (D9). A kind with no reach
+ * rule for a selected grant is not held.
  */
 function selectedHoldsKind(
   kind: CommandResourceKind,
@@ -2676,7 +2737,6 @@ function selectedHoldsKind(
     case "automation":
       return agentGrantAllowsTasks(grant);
     case "request":
-    case "agent-session":
     case "connection":
       return true;
     default:
@@ -2706,7 +2766,6 @@ export async function commandCallerHolder(
       grant: connection?.grant ?? null,
       mode: execution.mode,
       ...(connection && !lineageAllowsPersonalContext(connection) ? { anyoneChat: true } : {}),
-      ...(subject.kind === "connection" ? { withoutSession: true } : {}),
       execution,
     };
   } catch (error) {
@@ -2797,7 +2856,8 @@ function commandCallerKey(execution: ExecutionAuthority): string | null {
   if (execution.subject.kind === "connection")
     return `connection:${execution.subject.agentConnectionId}`;
   if (execution.subject.kind === "binding") {
-    if (execution.subject.bindingId.startsWith("session:"))
+    // An agent's commands are its connection's, whichever generation of its work sent them.
+    if (isAgentWorkBinding(execution.subject.bindingId))
       return execution.agentConnection
         ? `connection:${execution.agentConnection.agentConnectionId}`
         : null;
@@ -2869,7 +2929,7 @@ function commandTaskReach(
   if (thread.createdBy !== execution.ownerUserId || !thread.visible) return outOfReach;
   const connection = execution.agentConnection;
   const lineage = origin === undefined ? thread.originConnectionId : origin;
-  // A connection's direct session is its own task, even without Tasks in the grant.
+  // The task the work runs in is its own, even without Tasks in the grant.
   if (connection && thread.id !== execution.threadId) {
     if (!agentGrantAllowsTasks(connection.grant) || !sendEligible(connection, lineage))
       return outOfReach;
@@ -2890,8 +2950,9 @@ function commandTaskReach(
 /**
  * Whether the governed thing exists and is within this agent's reach, and whether a task row's
  * task is its own work. A task is reached in its lineage (a connection's own, or the person's
- * with `everything`) and only with Tasks in the grant; its mode decides own work. A Request,
- * a delegation, an automation and a direct session are reached through the task they belong to.
+ * with `everything`) and only with Tasks in the grant; its mode decides own work. A Request, a
+ * delegation and an automation are reached through the task they belong to; a Request of no task
+ * through the connection that opened it, or, the person's own, the whole Home.
  * A selected grant reaches a nameable thing only when the input names it the way the grant does;
  * one the Home cannot name from the input (a device app, a device-data grant, a plugin account,
  * a tab without a profile) is outside until its family's store resolves it. Agents only: the
@@ -2909,8 +2970,15 @@ async function commandReach(
   const scope = effectiveGrantScope(execution);
   const selected = scope === "selected";
   const owner = execution.ownerUserId;
-  /** The task this caller works in: what it opens is its own work, and only that. */
+  /**
+   * Who this caller works for: the task it works in, or the agent working directly in its open
+   * work. What it opens is its own work, and only that.
+   */
   const ownTask = execution.threadId;
+  const ownAgent =
+    execution.subject.kind === "binding"
+      ? (parseAgentWorkBinding(execution.subject.bindingId)?.connectionId ?? null)
+      : null;
   const hosted =
     command.type === "plugins.hosted.deploy" ||
     command.type === "plugins.hosted.cancel" ||
@@ -3167,16 +3235,13 @@ async function commandReach(
       )
     )
       return outOfReach;
-    // Its own work is what its own task opened; the person's tabs, and anything that records
-    // no opener, are not.
+    // Its own work is what its own task, or the agent itself, opened; the person's tabs, and
+    // anything that records no opener, are not.
     const opened = (tab: (typeof tabs)[number]) => {
       const by = tab.openedBy as unknown;
-      return (
-        ownTask !== null &&
-        typeof by === "object" &&
-        by !== null &&
-        (by as { taskId?: unknown }).taskId === ownTask
-      );
+      if (typeof by !== "object" || by === null) return false;
+      const { taskId, connectionId } = by as { taskId?: unknown; connectionId?: unknown };
+      return ownTask !== null ? taskId === ownTask : ownAgent !== null && connectionId === ownAgent;
     };
     return { reach: true, ownWork: tabs.every(opened) };
   };
@@ -3202,11 +3267,29 @@ async function commandReach(
     case "request": {
       const request = await database
         .selectFrom("requests")
-        .select(["originatingThreadId", "requestedBy", "kind", "presentation", "command"])
+        .select([
+          "originatingThreadId",
+          "originatingConnectionId",
+          "requestedBy",
+          "kind",
+          "presentation",
+          "command",
+        ])
         .where("id", "=", resource.id as RequestId)
         .executeTakeFirst();
       if (!request || request.requestedBy !== owner) return outOfReach;
-      const reach = await task(request.originatingThreadId);
+      const reach =
+        request.originatingThreadId !== null
+          ? await task(request.originatingThreadId)
+          : request.originatingConnectionId !== null
+            ? // A connected agent's own: only it, and the person's agents, reach it.
+              !connection || request.originatingConnectionId === connection.agentConnectionId
+              ? { ...inReach, ownLineage: connection !== null }
+              : outOfReach
+            : // The person's own, of no task: reached as the whole Home is.
+              !connection || connection.grant.scope === "everything"
+              ? { ...inReach, ownLineage: connection === null }
+              : outOfReach;
       // The face is read from the Request only once it is in reach: outside reads like missing.
       return reach.reach && command.type === "request.respond"
         ? { ...reach, face: answerFace(request, command) }
@@ -3229,26 +3312,14 @@ async function commandReach(
       if (!trigger || trigger.createdBy !== owner) return outOfReach;
       return task(trigger.anchorThreadId, trigger.originConnectionId);
     }
-    case "agent-session": {
-      const session = await database
-        .selectFrom("agentSessions")
-        .select(["connectionId", "threadId", "userId"])
-        .where("id", "=", resource.id as never)
-        .executeTakeFirst();
-      if (!session || session.userId !== owner) return outOfReach;
-      if (resource.task !== undefined && resource.task !== session.threadId) return outOfReach;
-      // A connected agent stops only its own session.
-      return connection && session.connectionId !== connection.agentConnectionId
-        ? outOfReach
-        : inReach;
-    }
     case "connection":
       return !connection || resource.id === connection.agentConnectionId ? inReach : outOfReach;
     case "tabs": {
       const ids = resource.ids ?? [];
       // Opening a tab with no profile (a Guest page, a window, an app): no selected grant names
-      // it; it is the caller's own work only from a task of its own.
-      if (ids.length === 0) return { reach: !selected, ownWork: !selected && ownTask !== null };
+      // it; it is the caller's own work only from a task of its own, or an agent's own work.
+      if (ids.length === 0)
+        return { reach: !selected, ownWork: !selected && (ownTask !== null || ownAgent !== null) };
       return tabsReach(ids);
     }
     case "tab-group": {
@@ -3314,12 +3385,13 @@ async function commandReach(
       )
         return outOfReach;
       const used =
-        ownTask !== null &&
+        (ownTask !== null || ownAgent !== null) &&
         (await database
           .selectFrom("browserSessionUses")
           .select("id")
           .where("sessionId", "=", resource.id as never)
-          .where("threadId", "=", ownTask)
+          .$if(ownTask !== null, (query) => query.where("threadId", "=", ownTask!))
+          .$if(ownTask === null, (query) => query.where("connectionId", "=", ownAgent!))
           .executeTakeFirst()) !== undefined;
       return { reach: true, ownWork: used };
     }
@@ -3330,8 +3402,12 @@ async function commandReach(
       const reach = resource.id === null ? !selected : await profile(resource.id);
       if (!reach) return outOfReach;
       if (resource.task !== undefined) return task(resource.task);
-      // A tab its own task opens is its own work; a browser not started for a task is not.
-      return { reach: true, ownWork: command.type === "tab.open" && ownTask !== null };
+      // A tab its own task, or the agent itself, opens is its own work; a browser not started
+      // for either is not.
+      return {
+        reach: true,
+        ownWork: command.type === "tab.open" && (ownTask !== null || ownAgent !== null),
+      };
     }
     case "device-setup": {
       if (selected) return outOfReach;

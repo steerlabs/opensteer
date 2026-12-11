@@ -22,6 +22,7 @@ import {
   directMessagesMigrationName,
   plannedRunnerStopsMigrationName,
   answerAttachmentsMigrationName,
+  agentEntityMigrationName,
 } from "./migrations.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
@@ -261,7 +262,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
       );
     },
   });
-  const connectionId = `agc_${randomUUID()}`;
+  const connectionId = `mcn_${randomUUID()}`;
   await new AgentConnectionStore(database).createToken({
     userId: home.userId,
     connectionId,
@@ -311,6 +312,7 @@ it("upgrades shipped 0157 before recording native and approved server starts", a
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
     { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(
     await database
@@ -362,6 +364,7 @@ it("moves a Stage 5 estate forward, boots again, and decrypts every retained ser
     { migrationName: directMessagesMigrationName, direction: "Up", status: "Success" },
     { migrationName: plannedRunnerStopsMigrationName, direction: "Up", status: "Success" },
     { migrationName: answerAttachmentsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
   ]);
   expect((await migrateToLatest(database)).results).toEqual([]);
   expect(
@@ -447,7 +450,7 @@ it.each([
   const { estate, staging } = await oldEstate();
   const stdio = [...estate].find(([, entry]) => entry.kind === "stdio")![0];
   if (defect === "attempt" || defect === "grant") {
-    const connectionId = `agc_${randomUUID()}`;
+    const connectionId = `mcn_${randomUUID()}`;
     await new AgentConnectionStore(database).createToken({
       userId: home.userId,
       connectionId,

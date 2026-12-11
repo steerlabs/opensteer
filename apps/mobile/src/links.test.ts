@@ -40,6 +40,11 @@ describe("resolveApplicationLink", () => {
       kind: "ignore",
     });
   });
+  it("keeps the ask a link to what is waiting names", () => {
+    expect(
+      resolveApplicationLink(buildMobileNeedsYouDeepLink(deploymentId, requestId), [deploymentId]),
+    ).toEqual({ kind: "needs-you", deploymentId, requestId });
+  });
   it("opens a thread on a deployment this phone has", () => {
     expect(resolveApplicationLink(link(), [deploymentId])).toEqual({
       deploymentId,

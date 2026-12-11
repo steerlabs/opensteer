@@ -1,4 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
+import type { WorkOwner } from "@opensteer/core";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useCallback, useMemo } from "react";
 import { newTaskDraftKey } from "../client/thread-drafts.js";
@@ -9,13 +10,16 @@ import { useMobileClient } from "../ui/mobile-client-context.js";
 /**
  * A Deployment's task, from a page about something it works on. One of its Threads is pushed,
  * or popped back to when it is already beneath, so Back never leads into the same task twice. A
- * new task is Home's: its words become Home's one draft and the stack returns to Home.
+ * new task is Home's: its words become Home's one draft and the stack returns to Home. Work a
+ * connected agent does is its own (`openOwner`): it opens that agent's view, never a task.
  */
 export function useOpenTask(
   deploymentId: string | null,
   hostClient: HostClient | null,
 ): {
   readonly openThread: (threadId: string) => void;
+  /** A task's conversation, or a connected agent's own view. */
+  readonly openOwner: (owner: WorkOwner) => void;
   /** Home, with `text` as its new task's words. */
   readonly openNewTask: (text: string) => Promise<void>;
 } {
@@ -43,5 +47,18 @@ export function useOpenTask(
     },
     [deploymentId, drafts, hostClient, navigation],
   );
-  return useMemo(() => ({ openNewTask, openThread }), [openNewTask, openThread]);
+  const openOwner = useCallback(
+    (owner: WorkOwner) => {
+      if (owner.kind === "task") openThread(owner.threadId);
+      else if (deploymentId !== null)
+        navigation.dispatch(
+          StackActions.push("AgentView", { deploymentId, connectionId: owner.connectionId }),
+        );
+    },
+    [deploymentId, navigation, openThread],
+  );
+  return useMemo(
+    () => ({ openNewTask, openOwner, openThread }),
+    [openNewTask, openOwner, openThread],
+  );
 }

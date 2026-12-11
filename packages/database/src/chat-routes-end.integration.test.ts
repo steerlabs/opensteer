@@ -354,6 +354,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       authoritySource: { kind: "user-session", userId: fixture.userId },
       connectionId: null,
     });
+    // The Home that starts after the update has every migration: its live code reads that schema.
+    await migrateToLatest(database);
+    const updated = storeFixture.store;
     // The queued Run the route's message seeded names the ended row, and the ordinary claim
     // refuses it in a chat's words.
     const run = await database
@@ -368,9 +371,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       .where("runId", "=", run.id)
       .where("type", "=", "run.execute")
       .executeTakeFirstOrThrow();
-    const claimed = await store.claimCommand(command.id, "after-the-update");
+    const claimed = await updated.claimCommand(command.id, "after-the-update");
     expect(claimed?.terminalFailure).toBe(chatEndedMessage);
-    await store.failCommand(
+    await updated.failCommand(
       command.id,
       claimed!.terminalFailure!,
       claimed!.terminalFailureInput ?? "authority-cohort",
@@ -378,7 +381,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     // Start recovery, as at any start: what waits for the ended chat is cancelled with its
     // queue by the code that cancels any waiting message of an ended connection; the person's
     // own waiting message goes on as theirs; the unknown stays unknown, history stays history.
-    await store.recoverThreadWorkQueues();
+    await updated.recoverThreadWorkQueues();
     expect((await input(fromChannel)).state).toBe("cancelled");
     expect((await input(behind)).state).toBe("cancelled");
     expect((await input(unknown)).state).toBe("unknown");
@@ -387,7 +390,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
 
     // The task that ran without personal context takes no new work, and says why.
     await expect(
-      store.enqueueThreadInput({
+      updated.enqueueThreadInput({
         requestedBy: fixture.userId,
         threadId: anyone,
         content: [{ type: "text", text: "More" }],
@@ -398,7 +401,7 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).rejects.toMatchObject({ code: "forbidden", message: chatEndedMessage });
     // The person's own task goes on.
     await expect(
-      store.enqueueThreadInput({
+      updated.enqueueThreadInput({
         requestedBy: fixture.userId,
         threadId: own.id,
         content: [{ type: "text", text: "More" }],
@@ -409,10 +412,10 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).resolves.toBeDefined();
     // And the person still reads all of them.
     for (const id of [anyone, under.id, own.id])
-      expect(await store.getThreadForOwner(id as never, fixture.userId), id).not.toBeNull();
+      expect(await updated.getThreadForOwner(id as never, fixture.userId), id).not.toBeNull();
 
     // A chat is added again as on a Home that never had routes.
-    const chat = await new AgentConnectionStore(historical).createBridge({
+    const chat = await new AgentConnectionStore(database).createBridge({
       userId: fixture.userId,
       accountId: configured.account.id,
       senders: "owner",
@@ -642,6 +645,8 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
     ).toEqual(
       [running.run.id, humanQueued.run!.id].sort().map((id) => ({ id, connectionId: ended })),
     );
+    // The Home that starts after the update has every migration: its live code reads that schema.
+    await migrateToLatest(database);
     // Claiming the human-seeded queued Run refuses it with the chat's sentence (never authority mismatch).
     const humanCommand = await database
       .selectFrom("commands")
@@ -649,9 +654,12 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
       .where("runId", "=", humanQueued.run!.id)
       .where("type", "=", "run.execute")
       .executeTakeFirstOrThrow();
-    const claimed = await store.claimCommand(humanCommand.id, "after-update-human-seeded");
+    const claimed = await storeFixture.store.claimCommand(
+      humanCommand.id,
+      "after-update-human-seeded",
+    );
     expect(claimed?.terminalFailure).toBe(chatEndedMessage);
-    await store.failCommand(
+    await storeFixture.store.failCommand(
       humanCommand.id,
       claimed!.terminalFailure!,
       claimed!.terminalFailureInput ?? "authority-cohort",
@@ -659,9 +667,9 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
 
     // Even before cleanup finishes, answering the tied task's pending Request is refused.
     await expect(
-      store.requests.answerPersonQuestion({
+      storeFixture.store.requests.answerPersonQuestion({
         requestId: pendingQuestion.id,
-        expectedRevision: (await store.requests.revision(pendingQuestion.id))!,
+        expectedRevision: (await storeFixture.store.requests.revision(pendingQuestion.id))!,
         resolvedBy: running.userId,
         response: { kind: "form", answers: { q1: ["Yes"] } },
       }),
@@ -669,7 +677,6 @@ describeHistory("the update ends chat routes, and the work they ran keeps what i
 
     // Ordinary Disconnect cleanup sweeps the hidden row: interrupts the running Run with evidence
     // and cancels the pending Request.
-    await migrateToLatest(database);
     const stoppedAttempts: LineageAttempt[] = [];
     const driven = await storeFixture.store.driveConnectionCleanups({
       stopper: {

@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { BrowserSurfaceIdSchema, RunnerIdSchema, ThreadIdSchema } from "@opensteer/core";
+import {
+  AgentConnectionIdSchema,
+  BrowserSurfaceIdSchema,
+  RunnerIdSchema,
+  ThreadIdSchema,
+} from "@opensteer/core";
 
 import { keyedStreamSchema } from "./keyed-stream.js";
 export const browserPersonalTabUrlMaxLength = 16_384;
@@ -41,6 +46,7 @@ export const BrowserTabIconRefSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/
 export const BrowserSessionOpenerSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("you") }),
   z.object({ kind: z.literal("task"), threadId: ThreadIdSchema }),
+  z.object({ kind: z.literal("agent"), connectionId: AgentConnectionIdSchema }),
   z.object({ kind: z.literal("opensteer") }),
   z.object({ kind: z.literal("automation") }),
   z.object({ kind: z.literal("unknown") }),

@@ -1,7 +1,7 @@
 import { createId } from "@opensteer/core";
 import { expect, it } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
-import { mockAgentWorkThreads, mockConnectedAgents } from "../mock/index.js";
+import { mockConnectedAgents } from "../mock/index.js";
 import {
   SavedHostViewSchema,
   SavedTaskSchema,
@@ -100,18 +100,15 @@ it("binds saved rows to the expected Host, epoch and login", () => {
   ).toBe(false);
 });
 
-it("leaves connected agents' direct tasks out of the saved Tasks list", () => {
+it("saves no task for a connected agent's work: an agent is never a task", () => {
   const seed = mockConnectedAgents("seeded");
   const client = new MockHostClient({ ...seed, latencyMs: 0 });
   try {
+    const before = projectSavedTasks(client.getSnapshot());
+    expect(before.length).toBeGreaterThan(0);
     client.mockAgentWork({ livePanel: "three" });
-    const snapshot = client.getSnapshot();
-    expect(
-      snapshot.activeTasks.some(({ thread }) => thread.id === mockAgentWorkThreads.working),
-    ).toBe(true);
-    const ids = projectSavedTasks(snapshot).map(({ id }) => id);
-    expect(ids.length).toBeGreaterThan(0);
-    expect(ids).not.toContain(mockAgentWorkThreads.working);
+    expect(Object.keys(client.getSnapshot().agentLive ?? {})).not.toEqual([]);
+    expect(projectSavedTasks(client.getSnapshot())).toEqual(before);
   } finally {
     client.dispose();
   }

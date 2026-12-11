@@ -2,8 +2,10 @@ import { createId } from "@opensteer/core";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "../mock/mock-host-client.js";
 import { MockPersonalHost } from "../mock/mock-personal-host.js";
+import { mockPendingRequestsRevision } from "../mock/mock-scoped-personal.js";
 import type { HostSnapshot } from "./client.js";
 import { HttpHostClient } from "./host-session-client.js";
+import { requestScope } from "./waiting-requests.js";
 import type { ClientLifecycle } from "./lifecycle.js";
 
 /*
@@ -101,9 +103,12 @@ async function harness() {
         data: {
           requests: unknown[];
           window: { hasMore: boolean; nextBefore?: string | null };
+          pendingRequestsRevision: string;
         };
       };
       answer.data.requests = [...host.pending];
+      // Read at the revision its shell states for the same list, as a Home reads it.
+      answer.data.pendingRequestsRevision = mockPendingRequestsRevision(host.pending);
       if (control.pageSize !== undefined) {
         // The Host pages the list: `before` is the index the next page starts at.
         const before = JSON.parse(url.searchParams.get("input") ?? "{}").before as
@@ -147,6 +152,36 @@ async function harness() {
     background: () => background(),
   };
 }
+
+it("says the list is current only once it is read at the pending revision the shell states", async () => {
+  const f = await harness();
+  f.control.holdLists = true;
+  await f.client.load();
+  const current = () => f.client.getSnapshot().waitingRequestsCurrent;
+  // Lets every read the client makes answer, until the list it holds is the Home's.
+  const readThrough = () =>
+    vi.waitFor(() => {
+      for (const list of f.lists.splice(0)) list.release();
+      expect(current()).toBe(true);
+    });
+  await vi.waitFor(() => expect(f.lists.length).toBeGreaterThan(0));
+  // The shell, and the tasks with it, are here; the asks are still being read.
+  expect(current()).toBe(false);
+  await readThrough();
+  expect(f.ids()).toHaveLength(f.all.length);
+  // One is answered elsewhere: the shell's stamp moves, and the list held is behind until read.
+  f.host.pending = f.all.slice(1);
+  f.personal.repairShell();
+  await vi.waitFor(() => expect(f.lists.length).toBeGreaterThan(0));
+  expect(current()).toBe(false);
+  await readThrough();
+  expect(f.ids()).toHaveLength(f.all.length - 1);
+  // None left: nothing to read, and the empty list is the Home's.
+  f.host.pending = [];
+  f.personal.repairShell();
+  await vi.waitFor(() => expect(f.ids()).toEqual([]));
+  expect(current()).toBe(true);
+});
 
 it("never installs a list read before the last Request was answered elsewhere", async () => {
   const f = await harness();
@@ -362,4 +397,20 @@ it("shows again on reattach a Request hidden only by an answer that never came b
   expect(f.ids()).not.toContain(target);
   for (const socket of f.personal.sockets) socket.close();
   await vi.waitFor(() => expect(f.ids()).toContain(target), { timeout: 3_000 });
+});
+
+it("keeps the asks of a task, a connected agent and the Home each in a view of its own", () => {
+  const threadId = createId("thread");
+  const connectionId = createId("agentConnection");
+  const task = requestScope({ kind: "task", threadId });
+  const agent = requestScope({ kind: "agent", connectionId });
+  const home = requestScope({ kind: "home" });
+  // A task's asks are answered in the task, as its messages are.
+  expect(task).toBe(threadId);
+  expect(new Set([task, agent, home]).size).toBe(3);
+  // Each agent's view is its own; the same agent's asks always meet in one.
+  expect(requestScope({ kind: "agent", connectionId: createId("agentConnection") })).not.toBe(
+    agent,
+  );
+  expect(requestScope({ kind: "agent", connectionId })).toBe(agent);
 });

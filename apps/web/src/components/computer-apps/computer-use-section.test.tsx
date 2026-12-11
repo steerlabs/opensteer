@@ -780,7 +780,7 @@ function session(
     openedAt: "2026-09-21T00:00:00.000Z",
     runId: "run_00000000-0000-4000-8000-000000000001",
     sessionId,
-    threadId: "thr_00000000-0000-4000-8000-000000000001",
+    owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
     threadTitle,
   } as unknown as ComputerUseSessionSummary;
 }

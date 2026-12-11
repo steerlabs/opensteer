@@ -73,3 +73,18 @@ nothing there is usable, and `access_request` refuses rather than asks (the gran
 is unchanged and works again when the switch is on). With it on, an agent may ask for a capability
 the device reports but the person has not allowed yet (`browser`, `apps`, `files`, `commands`);
 the person answers Allow or Not now. Apps on a device are asked for with the same tool.
+
+## Stop and Resume
+
+A connected agent is its own entry in Opensteer, beside the tasks. Its direct work (browser,
+apps, devices, plugins) runs under the connection itself, and the person watches it on the
+agent's own view; a `taskId` it still sends is ignored. After the agent has been quiet for 15
+minutes, the Home lets go of the tabs and devices it was holding, unless a raw browser connection
+is still open; a Home restart lets go of them at once. Its next call picks the work up again.
+
+Only the person can press **Stop**. At once, the Home refuses what the agent had not yet sent,
+withdraws its open asks (proposed commands too) and cuts what it is running: browser scripts and
+raw browser connections, app and device work, and plugin runs. From then on, every call the
+agent makes, including its own tasks' tools, is refused with `stopped_by_person`, until the
+person presses **Resume**. An agent cannot stop or resume itself, and neither change asks the
+agent anything. Stop does not disconnect the agent: its access is unchanged when it resumes.

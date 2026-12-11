@@ -11,7 +11,7 @@ import type { FastifyInstance } from "fastify";
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { unversionedRoute } from "../server/unversioned-route.js";
-import { browserGrantKey, type AgentLiveWork } from "../agent-sessions/agent-live-work.js";
+import { browserGrantKey, type AgentLiveWork } from "../agent-work/agent-live-work.js";
 import {
   cdpCommandRefusal,
   connectionAutoAttachParameters,

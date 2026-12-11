@@ -6,7 +6,8 @@ import {
   accountsForRequirement,
   computerAccessUpgrade,
   catalogInstallDefinition,
-  integrationRequestStillPending,
+  requestStillPending,
+  readRequestNow,
   loadAccessRequest,
   matchingInstallationForManifest,
   type LoadedAccessRequest,
@@ -60,21 +61,43 @@ it("keeps the request body paired with its revision through the install step", (
   });
 });
 
-describe("integrationRequestStillPending", () => {
-  it("finds a pending Request across durable pages", async () => {
+const agentAsk = createId("request");
+const homeAsk = createId("request");
+const goneAsk = createId("request");
+const ask = (id: string, threadId: string | null, connectionId: string | null = null) =>
+  ({ id, originatingThreadId: threadId, originatingConnectionId: connectionId }) as never;
+/** The Home's `requests.read`: each ask by id, whatever its status, and none it does not hold. */
+const readById = (asks: Readonly<Record<string, "pending" | "fulfilled">>) =>
+  vi.fn(async ({ requestId }: { readonly requestId: string }) => {
+    const status = asks[requestId];
+    if (!status)
+      return {
+        ok: false as const,
+        error: { code: "not_found", message: "Request not found", retryable: false },
+      };
+    return {
+      ok: true as const,
+      data: {
+        request: { id: requestId, status },
+        revision: status === "pending" ? "7" : null,
+      },
+    };
+  });
+
+describe("requestStillPending", () => {
+  const host = (list: unknown, read: unknown = vi.fn()) =>
+    ({ rpc: { "thread.requests.list": list, "requests.read": read } }) as never;
+
+  it("finds a task's pending Request across durable pages", async () => {
     const rpc = vi.fn(async (input: { readonly before?: string }) =>
       input.before
         ? requestPage(["request-target"], false, null)
         : requestPage(["request-newer"], true, "older"),
     );
 
-    await expect(
-      integrationRequestStillPending(
-        { rpc: { "thread.requests.list": rpc } } as never,
-        "thread-one",
-        "request-target",
-      ),
-    ).resolves.toBe(true);
+    await expect(requestStillPending(host(rpc), ask("request-target", "thread-one"))).resolves.toBe(
+      true,
+    );
     expect(rpc).toHaveBeenCalledTimes(2);
   });
 
@@ -82,12 +105,55 @@ describe("integrationRequestStillPending", () => {
     const rpc = vi.fn(async () => requestPage([], false, null));
 
     await expect(
-      integrationRequestStillPending(
-        { rpc: { "thread.requests.list": rpc } } as never,
-        "thread-one",
-        "request-settled",
-      ),
+      requestStillPending(host(rpc), ask("request-settled", "thread-one")),
     ).resolves.toBe(false);
+  });
+
+  it("reads an ask with no task (an agent's, the Home's) by itself, and no task's list", async () => {
+    const list = vi.fn();
+    const read = readById({ [agentAsk]: "pending", [homeAsk]: "fulfilled" });
+
+    await expect(
+      requestStillPending(host(list, read), ask(agentAsk, null, "connection-one")),
+    ).resolves.toBe(true);
+    await expect(requestStillPending(host(list, read), ask(homeAsk, null))).resolves.toBe(false);
+    await expect(requestStillPending(host(list, read), ask(goneAsk, null))).resolves.toBe(false);
+    expect(read.mock.calls.map(([input]) => input)).toEqual([
+      { requestId: agentAsk },
+      { requestId: homeAsk },
+      { requestId: goneAsk },
+    ]);
+    expect(list).not.toHaveBeenCalled();
+  });
+});
+
+describe("readRequestNow", () => {
+  const host = (readRequest: unknown, read: unknown = vi.fn()) =>
+    ({ readRequest, rpc: { "requests.read": read } }) as never;
+
+  it("reads a task's Request from its task", async () => {
+    const readRequest = vi.fn(async () => ({ id: "request-task" }));
+
+    await expect(
+      readRequestNow(host(readRequest), ask("request-task", "thread-one")),
+    ).resolves.toEqual({ id: "request-task" });
+    expect(readRequest).toHaveBeenCalledWith("thread-one", "request-task");
+  });
+
+  it("reads an agent's or the Home's by itself, with the revision an answer names, answered too", async () => {
+    const readRequest = vi.fn();
+    const read = readById({ [agentAsk]: "pending", [homeAsk]: "fulfilled" });
+
+    await expect(
+      readRequestNow(host(readRequest, read), ask(agentAsk, null, "connection-one")),
+    ).resolves.toEqual({ id: agentAsk, status: "pending", reviewedRevision: "7" });
+    await expect(readRequestNow(host(readRequest, read), ask(homeAsk, null))).resolves.toEqual({
+      id: homeAsk,
+      status: "fulfilled",
+      reviewedRevision: undefined,
+    });
+    await expect(readRequestNow(host(readRequest, read), ask(goneAsk, null))).resolves.toBeNull();
+    expect(readRequest).not.toHaveBeenCalled();
   });
 });
 

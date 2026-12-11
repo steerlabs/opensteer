@@ -509,18 +509,21 @@ export class ProductToolHandlers {
 
   async ask_person({ caller, input, operationKey }: ToolCall<"ask_person">) {
     const activeCaller = caller.kind === "connection" ? requireRun(caller) : caller;
+    const originatingThreadId = callerThread(activeCaller).id;
     const origin: RequestOriginInput =
       activeCaller.kind === "run"
-        ? { originatingRunId: activeCaller.claims.runId }
+        ? { originatingRunId: activeCaller.claims.runId, originatingThreadId }
         : activeCaller.program.kind === "trigger"
-          ? { originatingOccurrenceId: activeCaller.program.occurrenceId }
-          : { originatingWatchActivationId: activeCaller.program.activationId };
+          ? { originatingOccurrenceId: activeCaller.program.occurrenceId, originatingThreadId }
+          : {
+              originatingWatchActivationId: activeCaller.program.activationId,
+              originatingThreadId,
+            };
     const created = await this.#store.requests.create({
       callId: operationId(caller, operationKey, "ask_person"),
       kind: "person.question",
       mode: "durable",
       ...origin,
-      originatingThreadId: callerThread(caller).id,
       payload: { kind: "person.question" },
       presentation: {
         ...(input.detail === undefined ? {} : { detail: input.detail }),
@@ -630,7 +633,6 @@ export class ProductToolHandlers {
       reader: callerReader(caller),
       ...lineageOption(caller),
       ...(connectionAuthority ? { connectionAuthority } : {}),
-      nativeOnly: caller.kind === "connection",
     });
   }
 
@@ -675,7 +677,6 @@ export class ProductToolHandlers {
       ...(connectionAuthority ? { connectionAuthority } : {}),
       ...(caller.kind === "connection" && !plugin ? { omitPendingRequests: true } : {}),
       scope,
-      ...(caller.kind === "connection" ? { nativeOnly: true } : {}),
       reader: callerReader(caller),
       scopeId: caller.kind === "connection" ? caller.key : callerThread(caller).id,
     });
@@ -741,10 +742,12 @@ export class ProductToolHandlers {
     const threadId = !input.taskId ? this.#targetThreadId(caller) : input.taskId;
     const thread =
       caller.kind === "connection"
-        ? await this.#store.readTask(callerReader(caller), threadId, claims.requestedBy, {
-            ...lineageOption(caller),
-            nativeOnly: true,
-          })
+        ? await this.#store.readTask(
+            callerReader(caller),
+            threadId,
+            claims.requestedBy,
+            lineageOption(caller),
+          )
         : await this.#store.readTask(
             callerReader(caller),
             threadId,
@@ -1294,7 +1297,8 @@ export class ProductToolHandlers {
     if (!requestIsAgentAnswerable(request))
       throw forbidden("This Request needs the person to answer");
     if (!this.#requestResponseVault) throw conflict("Request answers are unavailable on this Host");
-    if (!request.originatingRunId) throw conflict("This Request has no waiting Run");
+    const threadId = request.originatingThreadId;
+    if (!request.originatingRunId || !threadId) throw conflict("This Request has no waiting Run");
     const parsedResponder = AgentRequestResponderSchema.parse({
       authority: threadCallerAuthority(caller),
       expectedRevision: command.expectedRevision,
@@ -1309,7 +1313,7 @@ export class ProductToolHandlers {
     const sealedResponse = await sealRequestResponse(this.#requestResponseVault, command.response, {
       requestId: request.id,
       runId: request.originatingRunId,
-      threadId: request.originatingThreadId,
+      threadId,
     });
     await this.#commands.sendControl({
       type: "request.respond",
@@ -1319,7 +1323,7 @@ export class ProductToolHandlers {
       sealedResponse,
       requestedBy: caller.userId,
       runId: request.originatingRunId,
-      threadId: request.originatingThreadId,
+      threadId,
       idempotencyKey: command.idempotencyKey,
       agentResponder,
     });
@@ -1379,10 +1383,12 @@ export class ProductToolHandlers {
     const connectionAuthority = connectionAuthorityForLineage(caller);
     const reader = callerReader(caller);
     if (input.taskId) {
-      const target = await this.#store.readTask(reader, input.taskId, caller.userId, {
-        ...lineageOption(caller),
-        nativeOnly: caller.kind === "connection",
-      });
+      const target = await this.#store.readTask(
+        reader,
+        input.taskId,
+        caller.userId,
+        lineageOption(caller),
+      );
       if (!target) throw forbidden("Task is unavailable");
     }
     const page = await this.#store.requests.agentPage({
@@ -1399,30 +1405,15 @@ export class ProductToolHandlers {
     const reached: Request[] = [];
     for (const request of page.requests)
       if (await this.#reaches(caller, request)) reached.push(request);
-    const sessionIds = reached.flatMap((request) =>
-      request.originatingAgentSessionId ? [request.originatingAgentSessionId] : [],
-    );
+    // A plugin's own asks come from its connection, in no task: it reads them as its own.
     const pluginConnectionId =
       caller.kind === "connection" && caller.agentConnection?.principalKind === "plugin"
         ? caller.connectionId
         : undefined;
-    const ownSessions = new Set(
-      pluginConnectionId && sessionIds.length
-        ? (
-            await this.#store.database
-              .selectFrom("agentSessions")
-              .select("id")
-              .where("userId", "=", caller.userId)
-              .where("connectionId", "=", pluginConnectionId)
-              .where("id", "in", sessionIds)
-              .execute()
-          ).map(({ id }) => id)
-        : [],
-    );
     const projected = reached.map((request) => ({
       ...agentRequest(request, "list"),
-      ...(request.originatingAgentSessionId && ownSessions.has(request.originatingAgentSessionId)
-        ? { connectionId: pluginConnectionId, originatingThreadId: null }
+      ...(pluginConnectionId && request.originatingConnectionId === pluginConnectionId
+        ? { connectionId: pluginConnectionId }
         : {}),
     }));
     return {

@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import type { TabId } from "@opensteer/core";
+import type { TabId, WorkOwner } from "@opensteer/core";
 import { CommonActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useCallback, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
@@ -51,10 +51,7 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
     },
     [navigation],
   );
-  const openAgent = useCallback(
-    (threadId: string) => choose({ kind: "agent", threadId }),
-    [choose],
-  );
+  const openAgent = useCallback((owner: WorkOwner) => choose({ kind: "agent", owner }), [choose]);
   return (
     <ScrollView
       contentContainerStyle={{ paddingBottom: insets.bottom + space[16] }}
@@ -69,7 +66,7 @@ function PlaceAgentsSheet(props: { readonly hostClient: HostClient; readonly tab
           <PlaceAgentRow
             agent={agent}
             hostClient={hostClient}
-            key={agent.threadId}
+            key={agent.key}
             onOpen={openAgent}
             tabId={tabId}
           />

@@ -169,29 +169,40 @@ export function parseMobileOpenDeepLink(value: string): {
   }
 }
 
-export function buildMobileNeedsYouDeepLink(deploymentId: DeploymentId): string {
-  return `${mobileDeepLinkScheme}:/deployments/${DeploymentIdSchema.parse(deploymentId)}/needs-you`;
+/** Needs you, opened on one ask when the alert was about one (an ask outside any task). */
+export function buildMobileNeedsYouDeepLink(
+  deploymentId: DeploymentId,
+  requestId: RequestId | null = null,
+): string {
+  const link = `${mobileDeepLinkScheme}:/deployments/${DeploymentIdSchema.parse(deploymentId)}/needs-you`;
+  return requestId === null ? link : `${link}?requestId=${RequestIdSchema.parse(requestId)}`;
 }
 
 export function parseMobileNeedsYouDeepLink(
   value: string,
-): { readonly deploymentId: DeploymentId } | null {
+): { readonly deploymentId: DeploymentId; readonly requestId?: RequestId } | null {
   if (!value.startsWith(`${mobileDeepLinkScheme}:/deployments/`)) return null;
   try {
     const url = new URL(value);
     const segments = url.pathname.split("/");
+    const parameters = [...url.searchParams.keys()];
     if (
       url.host ||
       url.username ||
       url.password ||
-      url.search ||
       url.hash ||
       segments.length !== 4 ||
-      segments[3] !== "needs-you"
+      segments[3] !== "needs-you" ||
+      parameters.some((name) => name !== "requestId") ||
+      parameters.length > 1
     )
       return null;
     const id = DeploymentIdSchema.safeParse(segments[2]);
-    return id.success ? { deploymentId: id.data } : null;
+    if (!id.success) return null;
+    const asked = url.searchParams.get("requestId");
+    if (asked === null) return { deploymentId: id.data };
+    const requestId = RequestIdSchema.safeParse(asked);
+    return requestId.success ? { deploymentId: id.data, requestId: requestId.data } : null;
   } catch {
     return null;
   }

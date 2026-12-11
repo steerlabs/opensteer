@@ -93,7 +93,7 @@ export async function overlayPage(
   if (kind === "requests") {
     let query = tx
       .selectFrom("requests")
-      .select(["id", "kind", "status", "revision", "originatingThreadId as threadId"])
+      .select(["id", "kind", "status", "revision"])
       .select(sql<string>`left(presentation->>'title',192)`.as("title"))
       .where("originatingThreadId", "=", scope.threadId)
       .where(sql<boolean>`status='pending'`);
@@ -104,7 +104,8 @@ export async function overlayPage(
     const selected = boundedSerializedPrefix(
       rows.map((row) => ({
         id: row.id,
-        value: { ...row, title: utf8Prefix(row.title || "Request", 240) },
+        // Listed under its task: the task it was asked in is the one read.
+        value: { ...row, threadId: scope.threadId, title: utf8Prefix(row.title || "Request", 240) },
       })),
       limit,
       budget,

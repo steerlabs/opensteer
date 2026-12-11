@@ -65,7 +65,7 @@ function useLeadSaid(ranked: RankedPlaceAgents): string | null {
   const reduceMotion = useReducedMotion();
   const lead = ranked.agents[0] ?? null;
   const sentence = lead === null ? null : standingSentence(lead);
-  const key = sentence === null || lead === null ? null : `${lead.threadId}:${lead.standing}`;
+  const key = sentence === null || lead === null ? null : `${lead.key}:${lead.standing}`;
   const latest = useRef({ reduceMotion, sentence });
   latest.current = { reduceMotion, sentence };
   const [said, setSaid] = useState<{ readonly key: string; readonly sentence: string } | null>(

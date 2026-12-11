@@ -653,7 +653,7 @@ describe("NewTaskPane drawn as Home", () => {
   it("is a new task whatever is open: Home's question, ways to begin and no list", async () => {
     const { container, host, render } = await loadHome();
     const { taskList } = await import("@opensteer/client/host");
-    const shared = taskList(host.getSnapshot(), { personTasksOnly: true });
+    const shared = taskList(host.getSnapshot());
     expect(
       shared.working.length + shared.ready.length,
       "the mock Home has open tasks",

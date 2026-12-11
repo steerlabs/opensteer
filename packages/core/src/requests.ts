@@ -5,12 +5,12 @@ import {
 } from "./devices.js";
 import { DeviceCapabilitySwitchSchema, DeviceNeedSchema } from "./device-facts.js";
 import { z } from "zod";
-import { AgentOperationTargetViewSchema } from "./agent-sessions.js";
+import { AgentOperationTargetViewSchema } from "./agent-work.js";
 import { BrowserSiteSchema } from "./browser-sources.js";
 import { ComputerAppIdentitySchema } from "./computer-app.js";
 import {
+  AgentConnectionIdSchema,
   AgentOperationIdSchema,
-  AgentSessionIdSchema,
   AssignmentIdSchema,
   BrowserProfileIdSchema,
   BrowserSurfaceIdSchema,
@@ -890,14 +890,15 @@ const requestBaseShape = {
   kind: RequestKindSchema,
   mode: RequestModeSchema,
   /**
-   * A Request originates from exactly one execution: an agent Run, or a Trigger
-   * Occurrence, which produces no Run row at all. Both columns are therefore
-   * nullable and the pair carries the invariant instead.
+   * A Request originates from exactly one of: an agent Run, a Trigger Occurrence (which produces
+   * no Run row at all), a Watch activation, a connected agent working directly, or the Home. Each
+   * column is therefore nullable and `validateRequestInvariants` carries the invariant instead;
+   * `requestOrigin` reads them.
    */
   originatingOccurrenceId: TriggerOccurrenceIdSchema.nullable(),
   originatingWatchActivationId: TriggerWatchActivationIdSchema.nullable().optional(),
-  /** An external agent's session, for a Request about its direct work. */
-  originatingAgentSessionId: AgentSessionIdSchema.nullable().optional(),
+  /** A connected agent, for a Request about its direct work: it has no task. */
+  originatingConnectionId: AgentConnectionIdSchema.nullable().optional(),
   /** Home-originated Request key (e.g. signed-out AI, usage limit, Home Mac permission). */
   originatingHomeKey: z.string().min(1).max(255).nullable().optional(),
   /** Unified settlement descriptor governing how this Request settles. */
@@ -925,7 +926,12 @@ const requestBaseShape = {
   /** The subagent of the originating Run that asked; absent for the Run's own agent. */
   originatingNodeId: ExecutionNodeIdSchema.optional(),
   originatingRunId: RunIdSchema.nullable(),
-  originatingThreadId: ThreadIdSchema,
+  /**
+   * The task it was asked in: always for a Run, an Occurrence or a Watch; never for a connected
+   * agent; for the Home, when it asks inside a task (an engine's sign-in) and not otherwise (a
+   * plugin schedule's approval).
+   */
+  originatingThreadId: ThreadIdSchema.nullable(),
   payload: RequestPayloadSchema,
   presentation: RequestPresentationSchema,
   requestedBy: UserIdSchema,
@@ -944,9 +950,10 @@ function validateRequestInvariants(
     readonly mode: RequestMode;
     readonly originatingOccurrenceId: string | null;
     readonly originatingWatchActivationId?: string | null | undefined;
-    readonly originatingAgentSessionId?: string | null | undefined;
+    readonly originatingConnectionId?: string | null | undefined;
     readonly originatingHomeKey?: string | null | undefined;
     readonly originatingRunId: string | null;
+    readonly originatingThreadId: string | null;
     readonly payload: RequestPayload;
     readonly resolvedBy?: UserId | null;
     readonly status?: string;
@@ -975,15 +982,35 @@ function validateRequestInvariants(
       request.originatingRunId,
       request.originatingOccurrenceId,
       request.originatingWatchActivationId,
-      request.originatingAgentSessionId,
+      request.originatingConnectionId,
       request.originatingHomeKey,
     ].filter((id) => id != null).length !== 1
   ) {
     context.addIssue({
       code: "custom",
       message:
-        "A Request originates from exactly one of a Run, a Trigger Occurrence, a Watch activation, an agent session, or the Home",
+        "A Request originates from exactly one of a Run, a Trigger Occurrence, a Watch activation, a connected agent, or the Home",
       path: ["originatingRunId"],
+    });
+  }
+  // A connected agent's direct work has no task; a Run's, an Occurrence's and a Watch's always
+  // has one. Only the Home may ask with or without one.
+  if (request.originatingConnectionId != null && request.originatingThreadId !== null) {
+    context.addIssue({
+      code: "custom",
+      message: "A connected agent's Request has no task",
+      path: ["originatingThreadId"],
+    });
+  }
+  if (
+    request.originatingThreadId === null &&
+    request.originatingConnectionId == null &&
+    request.originatingHomeKey == null
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "A Run's, a Trigger Occurrence's and a Watch's Request is asked in a task",
+      path: ["originatingThreadId"],
     });
   }
   // A live Request is answered back into the process that opened it, and only a

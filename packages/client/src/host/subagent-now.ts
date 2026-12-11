@@ -1,4 +1,4 @@
-import type { Request } from "@opensteer/core";
+import { requestOrigin, type Request } from "@opensteer/core";
 import { groupTranscriptEntries, type Turn } from "./agent-activity-model.js";
 import { currentAssignment } from "./assignment-presentation.js";
 import type { NodeEntry } from "./client.js";
@@ -217,8 +217,10 @@ export function requestAsker(
   request: Request,
 ): RequestAsker | null {
   const nodeId = request.originatingNodeId;
-  if (nodeId === undefined || nodeId === null) return null;
-  const nodes = transcriptNodes(reader.transcripts?.[request.originatingThreadId] ?? []);
+  // A subagent asks only inside its task.
+  const origin = requestOrigin(request);
+  if (nodeId === undefined || nodeId === null || origin.kind !== "task") return null;
+  const nodes = transcriptNodes(reader.transcripts?.[origin.threadId] ?? []);
   const node = nodes.find((candidate) => candidate.nodeId === nodeId);
   const waiting = reader.waitingRequests.find((entry) => entry.request.id === request.id);
   const title = waiting?.subagent?.title ?? node?.title;
@@ -229,7 +231,7 @@ export function requestAsker(
       ? nodes.find((candidate) => candidate.nodeId === node.parentNodeId)?.title
       : undefined) ?? waiting?.subagent?.within?.title;
   return {
-    threadId: request.originatingThreadId,
+    threadId: origin.threadId,
     nodeId,
     title: subagentTitle(title),
     byline: parent ? `in ${subagentTitle(parent)}` : "subagent",

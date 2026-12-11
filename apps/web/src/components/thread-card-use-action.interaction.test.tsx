@@ -13,7 +13,7 @@ it("allows the offered card with Return and settles through the shared Host comm
   document.body.append(container);
   const root = createRoot(container);
   try {
-    const reviewed = await client.readRequest(request.originatingThreadId, request.id);
+    const reviewed = await client.readRequest(request.originatingThreadId!, request.id);
     if (!reviewed) throw new Error("The offered card request never appeared");
     await act(async () =>
       root.render(<CardUseRequestBody client={client} disabled={false} request={reviewed} />),
@@ -24,7 +24,7 @@ it("allows the offered card with Return and settles through the shared Host comm
     await act(async () =>
       radio.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
-    expect(client.getSnapshot().requests[request.originatingThreadId]).not.toContainEqual(
+    expect(client.getSnapshot().requests[request.originatingThreadId!]).not.toContainEqual(
       expect.objectContaining({ id: request.id }),
     );
     expect(JSON.stringify(client.getSnapshot())).not.toContain("Preview card");
@@ -42,7 +42,7 @@ it("says a card use the Home ended is no longer running, never beside the time i
   document.body.append(container);
   const root = createRoot(container);
   try {
-    const reviewed = await client.readRequest(request.originatingThreadId, request.id);
+    const reviewed = await client.readRequest(request.originatingThreadId!, request.id);
     if (!reviewed) throw new Error("The card request never appeared");
     client.cardUseMockStates.set(request.id, "gone");
     await act(async () =>

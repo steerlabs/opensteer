@@ -13,10 +13,15 @@ import {
   type TabGroupId,
   type TabId,
   type TabLayout,
-  type TabOpenedBy,
   type TabTarget,
   type UserId,
   type WindowId,
+  type WorkOwner,
+  type WorkOwnerKey,
+  tabHolder,
+  tabOpenedBy,
+  tabWorkOwner,
+  workOwnerKey,
 } from "@opensteer/core";
 import {
   TabCloseInputSchema,
@@ -90,16 +95,12 @@ export interface TabServiceOptions {
     ids: DeviceId[],
     database: TabDatabase,
   ): Promise<Map<DeviceId, TabComputerFact>>;
-  readableTasks?(
+  /** Of the work named, what this actor may see as a tab's user: tasks and connected agents. */
+  readableWork(
     actor: TabActor,
-    ids: RunToolScope["threadId"][],
+    owners: readonly WorkOwner[],
     database: TabDatabase,
-  ): Promise<Set<RunToolScope["threadId"]>>;
-  canReadTask(
-    actor: TabActor,
-    taskId: RunToolScope["threadId"],
-    database: TabDatabase,
-  ): Promise<boolean>;
+  ): Promise<ReadonlySet<WorkOwnerKey>>;
   /** Rechecks the Run/connection and current grants. Called again inside membership commits. */
   authorize(actor: TabActor, target: TabTarget | TabWrite, database: TabDatabase): Promise<void>;
   authorizeMembership(actor: TabActor, database: TabDatabase): Promise<void>;
@@ -667,21 +668,22 @@ export class TabService implements TabServicePort {
         return tab;
       }),
     );
-    const taskIds = [...new Set(tabs.flatMap((tab) => tab.usedBy.map((holder) => holder.taskId)))];
-    const readable = this.options.readableTasks
-      ? await this.options.readableTasks(actor, taskIds, database)
-      : new Set(
-          (
-            await Promise.all(
-              taskIds.map(async (id) =>
-                (await this.options.canReadTask(actor, id, database)) ? id : null,
-              ),
-            )
-          ).filter((id): id is RunToolScope["threadId"] => id !== null),
-        );
+    const holders = new Map(
+      tabs.flatMap((tab) =>
+        tab.usedBy.map((holder) => {
+          const work = tabWorkOwner(holder);
+          return [workOwnerKey(work), work] as const;
+        }),
+      ),
+    );
+    const readable = holders.size
+      ? await this.options.readableWork(actor, [...holders.values()], database)
+      : new Set<WorkOwnerKey>();
     tabs = tabs.map((tab) => ({
       ...tab,
-      usedBy: tab.usedBy.filter(({ taskId }) => readable.has(taskId)).slice(0, 128),
+      usedBy: tab.usedBy
+        .filter((holder) => readable.has(workOwnerKey(tabWorkOwner(holder))))
+        .slice(0, 128),
     }));
     const windowIds = new Map(
       shown.flatMap((row) =>
@@ -776,18 +778,26 @@ export class TabService implements TabServicePort {
                       : "This plugin's server failed to start.",
             };
     }
-    // Each task once, with the latest time its work took the tab up.
-    const since = new Map<Tab["usedBy"][number]["taskId"], string | undefined>();
-    for (const { taskId, since: at } of live.usedBy) {
-      const known = since.get(taskId);
-      since.set(taskId, known === undefined || (at !== undefined && at > known) ? at : known);
+    // Each task or agent once, with the latest time its work took the tab up.
+    const since = new Map<WorkOwnerKey, { owner: WorkOwner; at: string | undefined }>();
+    for (const holder of live.usedBy) {
+      const work = tabWorkOwner(holder);
+      const key = workOwnerKey(work);
+      const known = since.get(key)?.at;
+      since.set(key, {
+        owner: work,
+        at:
+          known === undefined || (holder.since !== undefined && holder.since > known)
+            ? holder.since
+            : known,
+      });
     }
     const usedBy = [...since.keys()]
       .sort()
       .slice(0, 128)
-      .map((taskId) => {
-        const at = since.get(taskId);
-        return at === undefined ? { taskId } : { taskId, since: at };
+      .map((key) => {
+        const { owner: work, at } = since.get(key)!;
+        return tabHolder(work, at);
       });
     return TabSchema.parse({
       tabId: row.id,
@@ -937,12 +947,13 @@ export class TabService implements TabServicePort {
       database = this.options.store.database;
     await this.options.authorize(actor, target, database);
     const initialRevision = membershipRevision ?? (await this.#layoutRevision(ownerId));
-    const openedBy: TabOpenedBy =
+    const openedBy = tabOpenedBy(
       actor.kind === "run"
-        ? { taskId: actor.claims.threadId }
+        ? { kind: "task", threadId: actor.claims.threadId }
         : actor.kind === "browser-binding"
-          ? { taskId: actor.threadId }
-          : "person";
+          ? actor.owner
+          : null,
+    );
     const hash = operationKey(actor, key);
     const id = TabIdSchema.parse(
       `tab_${hash.slice(0, 8)}-${hash.slice(8, 12)}-${hash.slice(12, 16)}-${hash.slice(16, 20)}-${hash.slice(20, 32)}`,

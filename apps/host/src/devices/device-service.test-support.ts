@@ -34,7 +34,6 @@ import type { RunToolContext, ToolCaller } from "../agents/tool-caller.js";
 /** A call with no Run behind it, as a Trigger occurrence makes. */
 export const caller: ToolCaller = {
   run: null,
-  threadId: createId("thread"),
   agentBindingId: `trigger:${createId("triggerOccurrence")}`,
 };
 export const runCaller = (run: RunToolContext): ToolCaller => ({
@@ -53,7 +52,6 @@ export const runCaller = (run: RunToolContext): ToolCaller => ({
     runnerBootId: "boot",
     runnerId: createId("runner"),
   },
-  threadId: run.threadId,
 });
 
 export const now = "2026-08-13T12:00:00.000Z";

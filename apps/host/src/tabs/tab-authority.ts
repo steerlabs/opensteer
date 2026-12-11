@@ -7,9 +7,13 @@ import {
   type DeviceId,
   DeviceTabTargetSchema,
   ThreadIdSchema,
-  type ThreadId,
   type TabTarget,
   type UserId,
+  type WorkOwner,
+  type WorkOwnerKey,
+  sameOwner,
+  tabWorkOwner,
+  workOwnerKey,
 } from "@opensteer/core";
 import {
   OpensteerStore,
@@ -118,7 +122,9 @@ async function admitTabActor(
   const execution = await admitExecution(database, {
     ownerUserId: tabOwner(actor),
     subject: authoritySubject(scope(actor)),
-    ...(actor.kind === "browser-binding" ? { threadId: actor.threadId } : {}),
+    ...(actor.kind === "browser-binding" && actor.owner.kind === "task"
+      ? { threadId: actor.owner.threadId }
+      : {}),
     allowWhileHomeHeld: required === "read",
   });
   // Work from a bridge anyone may speak to never sees the person's tabs; it is read from the
@@ -141,8 +147,7 @@ function tabTargetAuthority(
 ) {
   const selected = lineage?.grant.scope === "selected" ? lineage : null;
   const lineageTasks = new Map<string, Promise<boolean>>();
-  // A task of this same connection (its lineage): what a selected grant sees, and what a
-  // connection's browser script may reach across its own direct-work tasks.
+  // A task of this same connection (its lineage): what a selected grant sees.
   const inLineage = (taskId: string) => {
     let held = lineageTasks.get(taskId);
     if (!held) {
@@ -156,6 +161,11 @@ function tabTargetAuthority(
     }
     return held;
   };
+  /** Whether work is this connection's: its own direct work, or a task it started. */
+  const ofConnection = async (owner: WorkOwner) =>
+    owner.kind === "agent"
+      ? lineage?.agentConnectionId === owner.connectionId
+      : inLineage(owner.threadId);
   const ownerId = tabOwner(actor);
   const computers = new Map<DeviceId, Promise<boolean>>();
   const resources = new Map<string, Promise<boolean>>();
@@ -234,21 +244,26 @@ function tabTargetAuthority(
       if (!(await allowed)) return false;
     }
     if (actor.kind === "person") return true;
-    // A browser script reaches the tabs its own task opened, and a connection's, the tabs any of
-    // its own tasks opened: its agent session ends idle and the next call runs in a new task,
-    // and the tabs it left are still its own.
+    const opener =
+      "openedBy" in target && target.openedBy && target.openedBy !== "person"
+        ? tabWorkOwner(target.openedBy)
+        : null;
+    // A browser script reaches the person's tabs and the tabs its own work opened, and a
+    // connection's, the tabs any of its work opened: its direct work closes idle and the next
+    // call opens it again, and the tabs it left are still its own, as are those of the tasks it
+    // started.
     if (
       actor.kind === "browser-binding" &&
       "id" in target &&
       target.openedBy !== "person" &&
-      target.openedBy?.taskId !== actor.threadId &&
-      !(lineage && target.openedBy && (await inLineage(target.openedBy.taskId)))
+      !(opener && sameOwner(opener, actor.owner)) &&
+      !(lineage && opener && (await ofConnection(opener)))
     )
       return false;
     if (selected) {
       if (!("openedBy" in target) || target.openedBy === "person") {
         if ("id" in target) return false;
-      } else if (target.openedBy && !(await inLineage(target.openedBy.taskId))) return false;
+      } else if (opener && !(await ofConnection(opener))) return false;
     }
     if (!computerId && !(target.kind === "page" && "guest" in target)) return false;
     if (computerId) {
@@ -388,36 +403,47 @@ export async function deniedTabRows(
 }
 
 /**
- * The tasks an actor may see as a tab's opener or user: the person's own, and for work in a
- * selected connection's lineage only that lineage's.
+ * The work an actor may see as a tab's user: the person's own tasks and connected agents, and
+ * for work in a selected connection's lineage only that lineage's (its tasks and its own direct
+ * work).
  */
-export async function readableTabTasks(
+export async function readableTabWork(
   actor: TabActor,
-  ids: readonly ThreadId[],
+  owners: readonly WorkOwner[],
   database: TabDatabase,
-): Promise<Set<ThreadId>> {
-  if (!ids.length) return new Set();
+): Promise<Set<WorkOwnerKey>> {
+  if (!owners.length) return new Set();
+  const ids = owners.flatMap((owner) => (owner.kind === "task" ? [owner.threadId] : []));
   const agentConnectionId =
     actor.kind === "person"
       ? null
       : actor.kind === "connection"
         ? actor.caller.connectionId
         : await bindingAgentConnectionId(database, scope(actor).agentBindingId!);
-  const rows = await database
-    .selectFrom("threads")
-    .select(["id", "originConnectionId"])
-    .where("id", "in", [...ids])
-    .where("createdBy", "=", tabOwner(actor))
-    .execute();
-  if (!agentConnectionId) return new Set(rows.map((row) => row.id));
+  const rows = ids.length
+    ? await database
+        .selectFrom("threads")
+        .select(["id", "originConnectionId"])
+        .where("id", "in", ids)
+        .where("createdBy", "=", tabOwner(actor))
+        .execute()
+    : [];
+  // Every connected agent named is the owner's: a tab's holders are read from the owner's tabs.
+  const agents = owners.flatMap((owner) => (owner.kind === "agent" ? [owner] : []));
+  const readable = (connectionId: string | null) =>
+    new Set<WorkOwnerKey>([
+      ...rows
+        .filter((row) => connectionId === null || row.originConnectionId === connectionId)
+        .map((row) => workOwnerKey({ kind: "task", threadId: row.id })),
+      ...agents
+        .filter((agent) => connectionId === null || agent.connectionId === connectionId)
+        .map(workOwnerKey),
+    ]);
+  if (!agentConnectionId) return readable(null);
   // What it may see is authority: read through the one standing statement, as the last read
-  // before it is used. A connection with no standing sees no task at all; a selected grant sees
+  // before it is used. A connection with no standing sees no work at all; a selected grant sees
   // its own lineage's.
   const grant = await standingGrant(database, tabOwner(actor), agentConnectionId);
   if (grant === null) return new Set();
-  return new Set(
-    rows
-      .filter((row) => grant.scope !== "selected" || row.originConnectionId === agentConnectionId)
-      .map((row) => row.id),
-  );
+  return readable(grant.scope === "selected" ? agentConnectionId : null);
 }

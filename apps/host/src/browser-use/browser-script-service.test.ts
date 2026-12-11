@@ -1,5 +1,5 @@
 import { createId, refused } from "@opensteer/core";
-import type { TabRecord } from "@opensteer/database";
+import { agentWorkBinding, type TabRecord } from "@opensteer/database";
 import { expect, it, vi } from "vitest";
 import { BrowserScriptService } from "./browser-script-service.js";
 
@@ -11,7 +11,7 @@ it("does not tell the owner about a page whose bind returns after abort", async 
   const bound = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   const workingIn = vi.fn();
-  const threadId = createId("thread");
+  const connectionId = createId("agentConnection");
   const attach = vi.fn(async () => ({
     dispatch: async ({ method }: { method: string }) => {
       if (method === "Target.attachToTarget") {
@@ -36,10 +36,10 @@ it("does not tell the owner about a page whose bind returns after abort", async 
         ConstructorParameters<typeof BrowserScriptService>[0]["store"]["admitExecution"]
       >[0]) => ({
         subject,
-        threadId,
-        taskMode: "full-access",
+        threadId: null,
+        taskMode: null,
         mode: "full-access",
-        agentConnection: { grantRevision: 1 },
+        agentConnection: { agentConnectionId: connectionId, grantRevision: 1 },
       }),
     },
     tabs: {
@@ -53,7 +53,7 @@ it("does not tell the owner about a page whose bind returns after abort", async 
   } as unknown as ConstructorParameters<typeof BrowserScriptService>[0]);
   const result = service
     .runBrowserScript({
-      authority: { ownerId, agentBindingId: `session:${createId("agentSession")}` },
+      authority: { ownerId, agentBindingId: agentWorkBinding(connectionId, 1) },
       contextKey: "returning-bind",
       code: `await openPage(${JSON.stringify(tabId)});`,
       signal: abort.signal,

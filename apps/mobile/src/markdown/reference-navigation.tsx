@@ -113,7 +113,7 @@ export function PersonalReferenceProvider(props: {
               deploymentId,
               opened: "reference",
               requestId: destination.requestId,
-              threadId: destination.threadId,
+              ...(destination.threadId ? { threadId: destination.threadId } : {}),
             });
             return;
           case "run":

@@ -3,6 +3,7 @@
 import { act } from "react";
 import { readAsDrawn } from "./read-as-drawn.test-support.js";
 import { createRoot, type Root } from "react-dom/client";
+import { AgentConnectionIdSchema } from "@opensteer/core";
 import { HostClientRequestError, remoteAccessStallMs } from "@opensteer/client/host";
 import { MockHostClient, mockConnectedAgents } from "@opensteer/client/mock";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -127,7 +128,7 @@ describe("Connected agents on the phone", () => {
     const claude = seeded.find(({ label }) => label === "Claude")!;
     const twin = {
       ...claude,
-      id: "mcn_00000000-0000-4000-8000-0000000000f1",
+      id: AgentConnectionIdSchema.parse("mcn_00000000-0000-4000-8000-0000000000f1"),
       credential: "token" as const,
     };
     const client = new MockHostClient({ latencyMs: 0, connections: [...seeded, twin] });

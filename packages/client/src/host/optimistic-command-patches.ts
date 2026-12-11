@@ -383,8 +383,9 @@ function resolveRequest(
   const request = Object.values(snapshot.requests)
     .flat()
     .find((candidate) => candidate.id === requestId);
-  if (!request) return { ...snapshot, waitingRequests };
-  const threadId = request.originatingThreadId;
+  // Only a task's asks are held by task; an agent's or the Home's is in the waiting list alone.
+  const threadId = request?.originatingThreadId;
+  if (!threadId) return { ...snapshot, waitingRequests };
   return {
     ...snapshot,
     waitingRequests,

@@ -6,6 +6,7 @@ import { requirePersonalOwner } from "./personal-settings-store.js";
 import { withPersonalTransaction } from "./personal-transaction.js";
 import { activePersonalMutation, commitPersonalMutation } from "./personal-mutation.js";
 import {
+  AgentConnectionIdSchema,
   AgentGrantSchema,
   AppIdSchema,
   agentGrantAllowsTasks,
@@ -77,7 +78,7 @@ import {
   grantCoverage,
   type AuthoritySubject,
 } from "./resource-access.js";
-import { closeObsoleteAgentOperationRequests } from "./agent-session-store.js";
+import { closeObsoleteAgentOperationRequests } from "./agent-work-store.js";
 import {
   activePluginBinding,
   chatEndReason,
@@ -1656,7 +1657,7 @@ function connectionView(
     redirectOrigin = null;
   }
   return {
-    id: row.id,
+    id: AgentConnectionIdSchema.parse(row.id),
     userId: row.userId,
     label: row.label,
     clientName: row.clientName,
@@ -1681,6 +1682,7 @@ function connectionView(
       : null,
     revokedAt: row.revokedAt?.toISOString() ?? null,
     ...(row.revokedCause ? { revokedCause: row.revokedCause } : {}),
+    stoppedAt: row.stoppedAt?.toISOString() ?? null,
     identityAtConsent: identityAtConsent(row.identityAtConsent),
     ...(row.verificationWithdrawnAt
       ? { verificationWithdrawnAt: row.verificationWithdrawnAt.toISOString() }
@@ -1696,7 +1698,10 @@ function connectionView(
           plugin: {
             pluginId: AppIdSchema.parse(row.pluginId),
             version: row.pluginVersion,
-            parentConnectionId: row.parentConnectionId,
+            parentConnectionId:
+              row.parentConnectionId === null
+                ? null
+                : AgentConnectionIdSchema.parse(row.parentConnectionId),
           },
         }
       : {}),

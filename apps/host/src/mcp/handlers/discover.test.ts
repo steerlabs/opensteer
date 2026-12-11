@@ -9,7 +9,7 @@ import { discover } from "@opensteer/agent-tools/discover";
 import { agentGrantAccess, createId, OpensteerError, TabIdSchema, type Tab } from "@opensteer/core";
 import { describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
-import { AgentOperationFailure } from "../../agent-sessions/agent-session-service.js";
+import { AgentOperationFailure } from "../../agent-work/agent-work-service.js";
 import type { ConnectionCaller } from "../agent-caller.js";
 import { agentToolFailure } from "../agent-tool-failure.js";
 import { discoverHandler } from "./discover.js";
@@ -20,13 +20,13 @@ const macId = createId("device");
 const phoneId = createId("device");
 const taskId = createId("thread");
 const childId = createId("thread");
-const directTask = createId("thread");
 const operationId = createId("agentOperation");
 const time = "2026-11-20T12:00:00.000Z";
+const discoverConnection = createId("agentConnection");
 const connection: ConnectionCaller = {
   kind: "connection",
-  connectionId: "test-discover",
-  key: "connection:test-discover",
+  connectionId: discoverConnection,
+  key: `connection:${discoverConnection}`,
   userId: createId("user"),
   accessMode: "full-access",
   grantRevision: 1,
@@ -80,7 +80,6 @@ function fixture(
       groups: [],
       nextCursor: null,
       status: "completed",
-      taskId: directTask,
       operationId,
     }),
   );
@@ -94,7 +93,6 @@ function fixture(
             total: 1,
             nextCursor: null,
             status: "completed",
-            taskId: directTask,
             operationId,
           }
         : input.computerId === macId && visible
@@ -282,17 +280,15 @@ describe("discover before registration", () => {
     const id = browserId;
     const tabId = "tab_profile";
     const { read, tabList } = fixture();
-    const result = await read({ id, taskId: directTask });
+    // Direct work belongs to no task: an older prompt's taskId is ignored, never passed on.
+    const result = await read({ id, taskId: createId("thread") });
     expect(tabList).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        caller: connection,
-        operationKey: "discover-call",
-        input: expect.objectContaining({ taskId: directTask }),
-      }),
+      expect.objectContaining({ caller: connection, operationKey: "discover-call" }),
     );
+    expect(tabList.mock.calls[0]![0].input).not.toHaveProperty("taskId");
+    expect(result).not.toHaveProperty("taskId");
     expect(result).toMatchObject({
       status: "completed",
-      taskId: directTask,
       operationId,
       items: [
         {
@@ -318,12 +314,12 @@ describe("discover before registration", () => {
     expect((await read({ id: macId })).items).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: app.id })]),
     );
-    const phone = await read({ id: phoneId, taskId: directTask });
-    expect(phone).toMatchObject({ item: { kind: "phone" }, taskId: directTask, operationId });
+    const phone = await read({ id: phoneId });
+    expect(phone).toMatchObject({ item: { kind: "phone" }, operationId });
     expect(computerApps).toHaveBeenCalledWith(
       expect.objectContaining({
         operationKey: "discover-call",
-        input: expect.objectContaining({ computerId: phoneId, taskId: directTask }),
+        input: expect.objectContaining({ computerId: phoneId }),
       }),
     );
     const installed = await read({ id: phone.items![0]!.id });
@@ -415,11 +411,11 @@ describe("discover before registration", () => {
     tabList.mockRejectedValueOnce(
       new AgentOperationFailure(
         new OpensteerError({ code: "not_found", message: "Internal target name" }),
-        { taskId: directTask, operationId, status: "refused" },
+        { operationId, status: "refused" },
       ),
     );
     await expect(read({ id: browserId })).rejects.toMatchObject({
-      receipt: { taskId: directTask, operationId, status: "refused" },
+      receipt: { operationId, status: "refused" },
     });
   });
 
@@ -509,7 +505,6 @@ describe("discover before registration", () => {
     expect(result).toMatchObject({
       items: [{ id: "tab_profile", kind: "tab" }],
       operationId,
-      taskId: directTask,
       status: "completed",
     });
     expect(tabList).toHaveBeenCalledTimes(1);
@@ -537,7 +532,6 @@ describe("discover before registration", () => {
           ? Promise.resolve({
               status,
               operationId,
-              taskId: directTask,
               next: "Check this receipt.",
             })
           : original(call),
@@ -545,7 +539,6 @@ describe("discover before registration", () => {
       expect(await read({ id: phone.items![0]!.id })).toEqual({
         status,
         operationId,
-        taskId: directTask,
         next: "Check this receipt.",
       });
     },
@@ -567,7 +560,6 @@ describe("discover before registration", () => {
             },
             nextCursor: null,
             status: "completed",
-            taskId: directTask,
             operationId,
           })
         : original(call),
@@ -578,7 +570,7 @@ describe("discover before registration", () => {
     expect(failure).toBeInstanceOf(AgentOperationFailure);
     expect(failure).toMatchObject({
       cause: later,
-      receipt: { taskId: directTask, operationId },
+      receipt: { operationId },
     });
     // Nothing was recorded before a refusal of an unknown app: no receipt to keep.
     const missing =
@@ -595,7 +587,6 @@ describe("discover before registration", () => {
     expect(await read({ id })).toMatchObject({
       status: "completed",
       operationId,
-      taskId: directTask,
       error: { code: "not_found", message: "That item is unavailable.", next: null },
     });
   });
@@ -607,7 +598,6 @@ describe("discover before registration", () => {
     const stored = {
       status: "completed",
       operationId,
-      taskId: directTask,
       summary: { tabs: 1 },
       replayed: true,
     };

@@ -27,7 +27,8 @@ import type { ThreadSummary, CreateThreadInput } from "../host/client.js";
 import { threadStopTarget } from "../host/thread-activity.js";
 import { isThreadUnread } from "../host/thread-unread.js";
 import { defaultThreadPlacement, threadPlacementOptions } from "../host/thread-placement.js";
-import { mockAgentWorkThreads } from "./mock-agent-work.js";
+import { mockAgentOperationRequestId, mockAgentWorkAgents } from "./mock-agent-work.js";
+import { placeList } from "../host/places.js";
 import { MockHostClient, mockPasswordSignInRequest } from "./mock-host-client.js";
 
 it("carries pending profile erasure through the mock catalog and clears completed jobs", async () => {
@@ -60,33 +61,51 @@ function createClient(): MockHostClient {
   return new MockHostClient({ latencyMs: 0, now: () => fixedNow });
 }
 
-it("ends connected work and clears Watch in the mock Done publication", async () => {
+it("stops an agent's work at once and lets it work again on Resume, as the Home does", async () => {
   const client = new MockHostClient({ latencyMs: 0, ...mockConnectedAgents("seeded") });
   try {
     client.mockAgentWork();
-    const id = mockAgentWorkThreads.working;
-    client.mockAgentWorksIn(id, createId("tab"));
-    const held = () => client.getSnapshot().threads.find((thread) => thread.id === id)!;
-    expect(held().externalWork?.status).toBe("active");
-    expect(client.getSnapshot().agentLiveWork?.[id]).toBeDefined();
-    const published = vi.fn(() => {
-      if (!held().doneAt) return;
-      expect(held()).toMatchObject({
-        agentSessionId: null,
-        externalWork: { status: "ended", endReason: "done" },
-      });
-      expect(client.getSnapshot().agentLiveWork?.[id]).toBeUndefined();
+    const id = mockAgentWorkAgents.waiting;
+    const asks = () =>
+      client
+        .getSnapshot()
+        .waitingRequests.filter(({ request }) => request.originatingConnectionId === id);
+    const holders = () =>
+      placeList(client.getSnapshot()).flatMap(({ occupants }) =>
+        occupants.filter(({ owner }) => owner.kind === "agent" && owner.connectionId === id),
+      );
+    const stoppedAt = async () =>
+      unwrap(await client.rpc["connections.list"]({})).connections.find((row) => row.id === id)
+        ?.stoppedAt;
+    const pending = () =>
+      client
+        .agentActivity({ connectionId: id })
+        .operations.find(({ requestId }) => requestId === mockAgentOperationRequestId);
+    expect(asks()).toHaveLength(1);
+    expect(holders()).not.toEqual([]);
+    expect(pending()?.state).toBe("pending");
+    const before = client.getSnapshot().agentLive?.[id];
+    expect(before?.place).not.toBeNull();
+
+    await expect(client.agentStop(id)).resolves.toBe(true);
+    expect(asks()).toEqual([]);
+    expect(holders()).toEqual([]);
+    // What waited on the person was never sent.
+    expect(pending()).toMatchObject({
+      state: "refused",
+      decision: { by: "refused", reason: "stopped" },
+      ending: "stopped",
     });
-    const unsubscribe = client.subscribe(published);
-    try {
-      await client.setTaskDone(id, true);
-      expect(published).toHaveBeenCalled();
-      expect(held().doneAt).toBeTruthy();
-      await client.setTaskDone(id, false);
-      expect(held().externalWork).toMatchObject({ status: "ended", endReason: "done" });
-    } finally {
-      unsubscribe();
-    }
+    const after = client.getSnapshot().agentLive?.[id];
+    expect(after).toMatchObject({ acting: false, operations: [], place: null });
+    expect(after?.activity).toBeGreaterThan(before!.activity);
+    expect(await stoppedAt()).toBeTruthy();
+    // A second Stop changes nothing.
+    await expect(client.agentStop(id)).resolves.toBe(false);
+
+    await expect(client.agentResume(id)).resolves.toBe(true);
+    expect(await stoppedAt()).toBeNull();
+    await expect(client.agentResume(id)).resolves.toBe(false);
   } finally {
     client.dispose();
   }
@@ -1101,7 +1120,7 @@ it("offers transient Passwords choices and settles the pinned shared command in 
     const result = await client.dispatch({
       type: "browser.password-sign-in.respond",
       idempotencyKey: "mock-password-approval",
-      ...requestDecision((await client.readRequest(request.originatingThreadId, request.id))!),
+      ...requestDecision((await client.readRequest(request.originatingThreadId!, request.id))!),
       decision: {
         kind: "approve",
         loginId: account.id,

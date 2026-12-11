@@ -127,7 +127,7 @@ vi.mock("../ui/mobile-client-context.js", () => {
 });
 vi.mock("@opensteer/client/react", async (load) => ({
   ...(await load<typeof import("@opensteer/client/react")>()),
-  useActiveConnectedAgentSessions: () => ({ view: { agents: [{ state: "needs-you" }] } }),
+  useConnectedAgentsNow: () => [{ state: "needs-you" }],
   useAgentSignIns: () => [],
   useTabStrip: () => ({ ordered: ["tab_a", "tab_b", "tab_c"] }),
   useTabsSyncing: () => false,

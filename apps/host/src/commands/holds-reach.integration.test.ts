@@ -1,14 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createId, type AgentGrant, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
-import {
-  AgentConnectionStore,
-  beginAgentSession,
-  commandHolds,
-  type CommandHolder,
-} from "@opensteer/database";
+import { AgentConnectionStore, commandHolds, type CommandHolder } from "@opensteer/database";
 import { describeStore, testModelSelection } from "@opensteer/database/test-support/store";
 import {
-  commandGovernedKinds,
   commandTable,
   type CommandResource,
   type CommandRow,
@@ -224,14 +218,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           .set({ bridgeSenders: "anyone" } as never)
           .where("id", "=", record.id)
           .execute();
-      // Its direct session: what it does in that task is its own work (G2d).
-      const { session } = await beginAgentSession(database, {
-        userId: owner,
-        agentConnectionId: record.id,
-      });
       return {
         id: record.id,
-        session,
         caller: {
           kind: "connection",
           key: `connection:${record.id}`,
@@ -261,7 +249,11 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           .execute();
       return task;
     };
-    const request = async (threadId: ThreadId, sessionId: string | null, runId: string) => {
+    /** A task's Request, asked by its Run; or a connected agent's own, which no task holds. */
+    const request = async (
+      origin:
+        { readonly threadId: ThreadId; readonly runId: string } | { readonly connectionId: string },
+    ) => {
       const id = createId("request");
       await database
         .insertInto("requests")
@@ -270,10 +262,12 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           kind: "harness.input",
           mode: "durable",
           status: "pending",
-          originatingThreadId: threadId,
-          originatingRunId: sessionId ? null : (runId as never),
+          originatingThreadId: "threadId" in origin ? origin.threadId : null,
+          originatingRunId: "runId" in origin ? (origin.runId as never) : null,
           originatingOccurrenceId: null,
-          ...(sessionId ? { originatingAgentSessionId: sessionId as never } : {}),
+          ...("connectionId" in origin
+            ? { originatingConnectionId: origin.connectionId as never }
+            : {}),
           callId: `holds-reach-${id}`,
           requestedBy: owner,
           requiredActor: "requester",
@@ -353,12 +347,6 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     });
     const anyone = {
       id: chat.bridge.id as string,
-      session: await beginAgentSession(database, {
-        userId: owner,
-        agentConnectionId: chat.bridge.id,
-      })
-        .then(({ session }) => session)
-        .catch(() => null),
       caller: {
         kind: "connection",
         key: `connection:${chat.bridge.id}`,
@@ -415,21 +403,18 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
 
     // What each caller reaches, by kind: one thing of it that is its own.
     const reached = async (
-      connection: {
-        readonly id: string;
-        readonly session: { readonly id: string; readonly threadId: ThreadId } | null;
-      } | null,
+      connection: { readonly id: string } | null,
       tasks: boolean,
       suffix: string,
     ) => {
       const task = await lineageTask(connection?.id ?? null, `holds-reach-${suffix}`);
-      const taskId = tasks || !connection ? task.threadId : connection.session!.threadId;
       return {
-        task: taskId,
+        task: task.threadId,
+        // Without Tasks, the Requests it reaches are its own asks, which no task holds.
         request: await request(
-          taskId,
-          tasks || !connection ? null : connection.session!.id,
-          task.run.id,
+          tasks || !connection
+            ? { threadId: task.threadId, runId: task.run.id }
+            : { connectionId: connection.id },
         ),
         // Without Tasks it may not delegate; it is not shown the delegation commands.
         assignment: await delegation(task, `Delegated ${suffix}`).catch(() => ""),
@@ -439,10 +424,8 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
           connection?.id ?? null,
           `Automation ${suffix}`,
         ).catch(() => ""),
-        "agent-session": connection?.session?.id ?? everything.session.id,
         connection: connection?.id ?? everything.id,
         "browser-profile": profile.id as string,
-        "agent-session-task": connection?.session?.threadId ?? everything.session.threadId,
         tabs: tab,
         "browser-session": browserSession,
         "tab-group": tabGroup,
@@ -517,10 +500,7 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
       if (resource) {
         swap(resource.id, things[resource.kind]);
         for (const id of resource.ids ?? []) swap(id, things[resource.kind]);
-        swap(
-          resource.task,
-          resource.kind === "agent-session" ? things["agent-session-task"] : things.task,
-        );
+        swap(resource.task, things.task);
       }
       return JSON.parse(text) as Record<string, unknown>;
     };
@@ -691,25 +671,5 @@ describeStore("what a caller is shown is what it can send (G2)", (test) => {
     } finally {
       trace.mockRestore();
     }
-
-    // A selected grant without Tasks reaches Requests and a session only through its own active
-    // direct session: with none yet, it is shown none of their commands.
-    const sessionKinds = types.filter((type) =>
-      commandGovernedKinds(type).some((kind) => kind === "request" || kind === "agent-session"),
-    );
-    const lone = await connect("No session yet", {
-      scope: "selected",
-      tasks: false,
-      resources: [{ kind: "browser-profile", profileId: profile.id }],
-    } as AgentGrant);
-    await database
-      .updateTable("agentSessions")
-      .set({ status: "ended", endedAt: new Date(), endReason: "stopped" } as never)
-      .where("id", "=", lone.session.id)
-      .execute();
-    const loneHolder = (await agentCommandScope(database)(lone.caller)) as CommandHolder;
-    expect(sessionKinds.filter((type) => commandHolds(type, loneHolder))).toEqual([]);
-    for (const type of sessionKinds)
-      expect((await outcome(lone.caller, samples.get(type)!.command)).code, type).toBe("not_found");
   }, 120_000);
 });

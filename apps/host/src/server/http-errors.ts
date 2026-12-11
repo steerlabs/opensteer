@@ -1,5 +1,5 @@
 import { DeviceAccessRefusal } from "../administration/device-access.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import { HostApiErrorSchema } from "@opensteer/protocol";
 import { OpensteerError } from "@opensteer/core";
 import { formatIssues } from "@opensteer/shared/validationIssues";

@@ -63,11 +63,13 @@ export async function admitBridgeSender(
 ): Promise<BridgeSenderAdmission> {
   let read: Awaited<ReturnType<typeof readConnectionRowStanding>>;
   try {
+    // The chat speaking for itself: refused while the person has it stopped.
     read = await readConnectionRowStanding(
       database,
       input.ownerUserId,
       input.bridgeId,
       input.lock ?? false,
+      { acting: true },
     );
   } catch (error) {
     if (error instanceof OpensteerError && error.code === "forbidden")

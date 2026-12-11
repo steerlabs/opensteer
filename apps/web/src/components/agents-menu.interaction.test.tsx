@@ -3,7 +3,7 @@ import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
   mockAgentOperationRequestId,
-  mockAgentWorkThreads,
+  mockAgentWorkAgents,
   mockConnectedAgents,
   type MockHostClient,
 } from "@opensteer/client/mock";
@@ -28,7 +28,8 @@ const withAgentWork = (source: MockHostClient) => {
   return source;
 };
 const seeded = { mock: mockConnectedAgents("seeded"), hostClient: withAgentWork };
-const task = (id: string) => `/tasks/${encodeURIComponent(id)}`;
+const agentView = (entry: HTMLElement) =>
+  `/agents/${encodeURIComponent(entry.dataset.connectionId!)}`;
 const key = async (target: Element, name: string) =>
   act(async () => {
     target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
@@ -52,13 +53,8 @@ describe("the header's External agents button", () => {
       ),
     );
     expect(agentsButton().querySelector(".agents-button__dot--asking")).not.toBeNull();
-    // Once nobody asks, the dot is the green of work.
-    const grok = client
-      .getSnapshot()
-      .threads.find(({ id }) => id === mockAgentWorkThreads.waiting)!;
-    await act(async () =>
-      expect(client.stopAgentSession(grok.id, grok.agentSessionId!)).toBe(true),
-    );
+    // Once nobody asks (Grok stopped, its ask closed with it), the dot is the green of work.
+    await act(async () => expect(await client.agentStop(mockAgentWorkAgents.waiting)).toBe(true));
     await vi.waitFor(() =>
       expect(agentsButton().getAttribute("aria-label")).toMatch(/^External agents, \d+ working$/u),
     );
@@ -93,42 +89,71 @@ describe("the External agents popover", () => {
     const grok = row("Grok")!;
     expect(grok.querySelector(".agent-row__line--asking")).not.toBeNull();
     expect(grok.querySelector(".agent-row__end .agent-row__dot--asking")).not.toBeNull();
+    // Errand was stopped by the person: it says so, with no dot, and offers no Stop.
+    const errand = row("Errand")!;
+    expect(errand.dataset.state).toBe("stopped");
+    expect(errand.querySelector(".agent-row__line--stopped")?.textContent).toBe("Stopped by you");
+    expect(errand.querySelector(".agent-row__dot")).toBeNull();
+    expect(errand.parentElement!.querySelector(".agents-menu__stop")).toBeNull();
+    // Stopped comes after those at work and before the quiet ones.
+    expect(states.indexOf("stopped")).toBeGreaterThan(states.lastIndexOf("working"));
   });
 
-  it("opens a working agent's session in the thread pane and closes itself", async () => {
+  it("opens a working agent's view in the thread pane and closes itself", async () => {
     await mount("/", seeded);
     await openPanel();
-    await click(row("Claude")!);
-    expect(history.at(-1)?.path).toBe(task(mockAgentWorkThreads.working));
+    const claude = row("Claude")!;
+    await click(claude);
+    expect(history.at(-1)?.path).toBe(agentView(claude));
     expect(panel()).toBeNull();
-    await vi.waitFor(() => expect(document.querySelector(".session-trace")).not.toBeNull());
+    await vi.waitFor(() =>
+      expect(document.querySelector(".agent-view .agent-view__day .trace-step")).not.toBeNull(),
+    );
+    // Its dock, with Stop, stands at the view's foot.
+    expect(document.querySelector(".agent-view .composer-dock .agent-dock__stop")).not.toBeNull();
   });
 
-  it("opens an asking agent's session at what it asks", async () => {
+  it("opens an asking agent's view at what it asks", async () => {
     await mount("/", seeded);
     await openPanel();
-    await click(row("Grok")!);
-    expect(history.at(-1)?.path).toBe(task(mockAgentWorkThreads.waiting));
+    const grok = row("Grok")!;
+    await click(grok);
+    expect(history.at(-1)?.path).toBe(agentView(grok));
     await vi.waitFor(() =>
       expect(
         document.querySelector(
-          `.operation-request[data-request-id="${mockAgentOperationRequestId}"]`,
+          `.agent-view .composer-dock .operation-request[data-request-id="${mockAgentOperationRequestId}"]`,
         ),
       ).not.toBeNull(),
     );
   });
 
-  it("opens the page of an agent with no session to open", async () => {
+  it("opens the view of a quiet agent, never Settings", async () => {
     await mount("/", { mock: mockConnectedAgents("seeded") });
     await openPanel();
     const quiet = agentRows().find((entry) => entry.dataset.state === "quiet")!;
     await click(quiet);
-    expect(history.at(-1)?.path).toBe(
-      `/settings/external-agents/${encodeURIComponent(quiet.dataset.connectionId!)}`,
+    expect(history.at(-1)?.path).toBe(agentView(quiet));
+    expect(panel()).toBeNull();
+    await vi.waitFor(() =>
+      expect(document.querySelector(".agent-view .agent-dock__status")?.textContent).toMatch(
+        /is idle$/u,
+      ),
     );
   });
 
-  it("stops a working agent from its row, with the Stop the session's own bar has", async () => {
+  it("opens a stopped agent's view, where it is resumed", async () => {
+    await mount("/", seeded);
+    await openPanel();
+    const errand = row("Errand")!;
+    await click(errand);
+    expect(history.at(-1)?.path).toBe(agentView(errand));
+    await vi.waitFor(() =>
+      expect(document.querySelector(".agent-view .agent-dock__resume")).not.toBeNull(),
+    );
+  });
+
+  it("stops a working agent from its row, with the Stop its view's dock has", async () => {
     await mount("/", seeded);
     await openPanel();
     const stop =
@@ -137,11 +162,9 @@ describe("the External agents popover", () => {
     const dispatch = vi.spyOn(client, "dispatch");
     await click(stop);
     expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "agent.session.stop",
-        threadId: mockAgentWorkThreads.working,
-      }),
+      expect.objectContaining({ type: "agent.stop", connectionId: mockAgentWorkAgents.working }),
     );
+    await vi.waitFor(() => expect(row("Claude")?.dataset.state).toBe("stopped"));
   });
 
   it("opens Connect right over the workspace, without leaving it", async () => {

@@ -6,15 +6,17 @@ import {
   type Request,
   type RequestId,
   type RunId,
-  type AgentSessionId,
+  type AgentConnectionId,
   type AgentOperationId,
   type BrowserProfileId,
   type RunnerId,
   type ThreadId,
   type UserId,
   type DeploymentId,
+  type WorkOwner,
+  requestOrigin,
 } from "@opensteer/core";
-import type { RequestStore } from "@opensteer/database";
+import type { AgentWorkBinding, RequestStore } from "@opensteer/database";
 import {
   cardUseLifetimeMs,
   type CardAvailability,
@@ -59,13 +61,15 @@ type PasswordSignInRequests = Pick<
   | "openPasswordSignIn"
   | "settlePasswordSignInRequest"
 > &
-  Partial<Pick<RequestStore, "openSessionPasswordSignIn">>;
+  Partial<Pick<RequestStore, "openAgentPasswordSignIn">>;
 type Settlement = Parameters<RequestStore["settlePasswordSignInRequest"]>[0]["settlement"];
 type Finish = "settled" | "ended-elsewhere" | "retrying";
 
-export interface SessionSignInScope {
-  readonly bindingId: `session:${string}`;
-  readonly sessionId: AgentSessionId;
+/** A connected agent's direct operation asking for a saved login or card, in its open work. */
+export interface AgentSignInScope {
+  readonly bindingId: AgentWorkBinding;
+  readonly connectionId: AgentConnectionId;
+  readonly generation: number;
   readonly operationId: AgentOperationId;
   readonly grantRevision: number;
   readonly profileId: BrowserProfileId;
@@ -88,7 +92,6 @@ interface CallFields {
   readonly arrivedAt?: number;
   readonly ownerId: UserId;
   readonly reason: string;
-  readonly threadId: ThreadId;
   readonly deploymentId: DeploymentId;
   /**
    * The Mac whose vault releases this login or card: for a browser page, the Mac whose
@@ -98,8 +101,12 @@ interface CallFields {
 }
 type Call = CallFields &
   (
-    | { readonly runId: RunId; readonly direct?: undefined }
-    | { readonly runId?: undefined; readonly direct: SessionSignInScope }
+    | { readonly runId: RunId; readonly threadId: ThreadId; readonly direct?: undefined }
+    | {
+        readonly runId?: undefined;
+        readonly threadId?: undefined;
+        readonly direct: AgentSignInScope;
+      }
   );
 
 type Operation = OperationShared &
@@ -302,9 +309,9 @@ export class PasswordSignInService {
       : this.#requests.hasActiveRunPasswordSignInAuthority(authority(call));
   }
 
-  async requestForSession(
+  async requestForAgent(
     input: CallFields & {
-      readonly direct: SessionSignInScope;
+      readonly direct: AgentSignInScope;
       readonly site: string;
       readonly admitStart: () => boolean;
     },
@@ -487,7 +494,7 @@ export class PasswordSignInService {
     };
   }
 
-  async replaySessionResult(operationId: string) {
+  async replayAgentResult(operationId: string) {
     for (const operation of this.#operations.values()) {
       const call = operation.starter;
       if (call.direct?.operationId !== operationId || !(await this.#hasAuthority(call))) continue;
@@ -500,7 +507,7 @@ export class PasswordSignInService {
     return undefined;
   }
 
-  async validateSessionLease(input: {
+  async validateAgentLease(input: {
     loginRef: string;
     deploymentId: DeploymentId;
     bindingId: string;
@@ -700,7 +707,7 @@ export class PasswordSignInService {
       if (!(await this.#hasAuthority(input))) return unavailable(input.site, "stopped");
       const description = await this.#describe({
         ownerId: input.ownerId,
-        threadId: input.threadId,
+        owner: callOwner(input),
         deploymentId: input.deploymentId,
       });
       if (this.#closed) return unavailable(input.site, "unsupported");
@@ -805,7 +812,10 @@ export class PasswordSignInService {
   async get(input: { ownerId: UserId; requestId: RequestId }): Promise<PasswordSignInCard> {
     const request = await this.#requester(input);
     if (request.status !== "pending") return { stage: "gone" };
-    if (request.originatingAgentSessionId && request.payload.kind === "browser.password-sign-in") {
+    if (
+      requestOrigin(request).kind === "agent" &&
+      request.payload.kind === "browser.password-sign-in"
+    ) {
       const call = this.#operations.get(request.payload.operationId)?.starter;
       if (!call?.direct || !(await this.#hasAuthority(call))) return { stage: "gone" };
     }
@@ -1103,9 +1113,11 @@ export class PasswordSignInService {
       // The store holds the live authority through the insert.
       const call = operation.starter;
       const created = call.direct
-        ? await this.#requests.openSessionPasswordSignIn?.({
+        ? await this.#requests.openAgentPasswordSignIn?.({
             ...requestFields(operation, call),
-            originatingAgentSessionId: call.direct.sessionId,
+            originatingConnectionId: call.direct.connectionId,
+            originatingThreadId: null,
+            generation: call.direct.generation,
             operationId: call.direct.operationId,
             grantRevision: call.direct.grantRevision,
           })
@@ -1596,9 +1608,10 @@ export interface PasswordSignInServiceOptions {
   ) => Promise<PasswordSignInComputer | null>;
   readonly agentWaitMs?: number;
   readonly declineAnswerMs?: number;
+  /** Names the asker on the Mac's card: the task's title, or the connected agent's name. */
   readonly describe: (input: {
     readonly ownerId: UserId;
-    readonly threadId: ThreadId;
+    readonly owner: WorkOwner;
     readonly deploymentId: DeploymentId;
   }) => Promise<{
     readonly deploymentId: string;
@@ -1630,7 +1643,13 @@ function siteKey({ deploymentId, vaultRunnerId, site }: VaultSite, credential?: 
   return `${credential ?? "login"}\0${deploymentId}\0${vaultRunnerId}\0${site}`;
 }
 function callKey(call: Call): string {
-  return `${call.runId ?? call.direct?.sessionId}\0${call.callId}`;
+  return `${call.runId ?? call.direct?.bindingId}\0${call.callId}`;
+}
+/** The work a call asks for: its Run's task, or the connected agent working directly. */
+function callOwner(call: Call): WorkOwner {
+  return call.direct
+    ? { kind: "agent", connectionId: call.direct.connectionId }
+    : { kind: "task", threadId: call.threadId };
 }
 function authority(call: Extract<Call, { runId: RunId }>) {
   return {
@@ -1640,17 +1659,23 @@ function authority(call: Extract<Call, { runId: RunId }>) {
   };
 }
 function requestInput(operation: Operation, call: Extract<Call, { runId: RunId }>) {
-  return { ...requestFields(operation, call), originatingRunId: call.runId };
+  return {
+    ...requestFields(operation, call),
+    originatingRunId: call.runId,
+    originatingThreadId: call.threadId,
+  };
 }
 
 function requestFields(
   operation: Operation,
   call: Call,
-): Omit<Parameters<RequestStore["openPasswordSignIn"]>[0], "originatingRunId"> {
+): Omit<
+  Parameters<RequestStore["openPasswordSignIn"]>[0],
+  "originatingRunId" | "originatingThreadId"
+> {
   const computer = operation.target;
   if (!computer) throw new Error("Password sign-in has no computer");
   return {
-    originatingThreadId: call.threadId,
     requestedBy: call.ownerId,
     callId: call.callId,
     kind: "browser.password-sign-in",

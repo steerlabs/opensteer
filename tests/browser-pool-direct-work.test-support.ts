@@ -4,22 +4,28 @@ import type { AddressInfo } from "node:net";
 import { expect, vi } from "vitest";
 
 import {
-  AgentSessionService,
+  AgentWorkService,
   type PooledBrowserUseTrace,
-} from "../apps/host/src/agent-sessions/agent-session-service.js";
+} from "../apps/host/src/agent-work/agent-work-service.js";
 import { BrowserScriptService } from "../apps/host/src/browser-use/browser-script-service.js";
 import { TabService } from "../apps/host/src/tabs/tab-service.js";
-import { watchPage } from "../packages/client/src/host/agent-place-links.js";
+import { agentWatchTab } from "../packages/client/src/host/agent-place-links.js";
 import { createConnectionRpcHandlers } from "../apps/host/src/mcp/connections/connection-routes.js";
 import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
 import { eventWait } from "./event-wait.test-support.js";
 import { tabReadAuthority } from "../apps/host/src/tabs/tab-authority.js";
 import { AgentConnectionStore } from "../packages/database/src/agent-connection-store.js";
 import {
+  AgentConnectionIdSchema,
+  type AgentConnectionId,
   type AgentGrant,
+  type AgentLivePlace,
   OpensteerError,
+  type TabHolder,
   TabSchema,
-  type ThreadId,
+  tabWorkOwner,
+  type WorkOwner,
+  workOwnerKey,
 } from "../packages/core/src/index.js";
 import {
   BrowserScriptConfinement,
@@ -30,8 +36,10 @@ import {
   connection,
   serveMcp,
 } from "../apps/host/src/mcp/connection-caller.test-support.js";
-import type { AgentPlace } from "../apps/host/src/agent-sessions/agent-live-work.js";
-import { placeChanges } from "../apps/host/src/agent-sessions/agent-live-work.test-support.js";
+import {
+  placeChanges,
+  type AgentPlaceChange,
+} from "../apps/host/src/agent-work/agent-live-work.test-support.js";
 import { type TabRecord } from "../packages/database/src/index.js";
 
 import { journey } from "./browser-pool-journey.test-support.js";
@@ -53,18 +61,18 @@ export async function directWork(
     readonly grant?: AgentGrant;
     /** Runs after a script's bind decided its tab and bound the page, inside the call. */
     readonly afterBind?: () => Promise<void>;
-    /** A session's end ends its browser work, as the Home wires it (its binding's scripts). */
+    /** The end of the agent's work ends its browser work, as the Home wires it (its binding's scripts). */
     readonly endsBrowserWork?: boolean;
     /** Each call's own bound (two minutes). */
     readonly executionMs?: number;
     readonly onPooledBrowserUseTiming?: (trace: PooledBrowserUseTrace) => void;
     /**
      * The Home's holder record for each tab a script opens or binds is filed under the binding
-     * this names (another session's), and a kept handle taken up again refreshes none: the task
-     * holds no record of the tabs it works in.
+     * this names (another agent's work), and a kept handle taken up again refreshes none: the
+     * agent holds no record of the tabs it works in.
      */
     readonly misfileHolders?: () =>
-      { readonly bindingId: string; readonly threadId: string } | undefined;
+      { readonly bindingId: string; readonly owner: WorkOwner } | undefined;
     /** Each command a script sends, after its recheck, with the tab it goes to. */
     readonly onScriptCommand?: (tabId: string) => void;
     /** Runs once a browser_connect ticket was issued, before its reply. */
@@ -83,7 +91,7 @@ export async function directWork(
     return elsewhere
       ? ({
           ...(actor as object),
-          threadId: elsewhere.threadId,
+          owner: elsewhere.owner,
           authority: {
             ...(actor as { authority: object }).authority,
             agentBindingId: elsewhere.bindingId,
@@ -121,10 +129,10 @@ export async function directWork(
     },
   };
   let endBrowserWork: (bindingId: string, reason: string) => void = () => {};
-  /** What the person who owns the Home was told of where each session works, in order. */
-  const workingIn: { readonly ownerUserId: string; readonly notice: AgentPlace }[] = [];
+  /** What the person who owns the Home was told of where each agent works, in order. */
+  const workingIn: { readonly ownerUserId: string; readonly notice: AgentPlaceChange }[] = [];
   const { changed: workingChanged, until: untilWorking } = eventWait();
-  const sessions = new AgentSessionService({
+  const agentWork = new AgentWorkService({
     store: j.store,
     holdMs: 0,
     ...(options.onPooledBrowserUseTiming
@@ -134,7 +142,7 @@ export async function directWork(
       workingIn.push({ ownerUserId, notice });
       workingChanged();
     }),
-    // As the Home's runtime wires it: a session a narrowing leaves running starts afresh.
+    // As the Home's runtime wires it: work a narrowing leaves running starts afresh.
     resetBinding: (bindingId, revision) =>
       scripts.resetBrowserScriptsForBinding(bindingId, revision),
     releaseBindingPlaces: (bindingId) => home().service.releaseHolds(bindingId),
@@ -161,10 +169,11 @@ export async function directWork(
     // As the Home's runtime wires it.
     workingIn: (bindingId: string, tabId: never) => {
       options.onScriptCommand?.(tabId);
-      sessions.liveWork.note(bindingId, tabId);
+      agentWork.liveWork.note(bindingId, tabId);
     },
   } as never);
-  // As the Home's runtime: the session's end closes its raw CDP and its scripts' browser work.
+  // As the Home's runtime: the end of the agent's work closes its raw CDP and its scripts'
+  // browser work.
   endBrowserWork = (bindingId, reason) => {
     home().service.closeStandardCdpForBinding(bindingId, reason);
     void scripts.closeBrowserScriptsForBinding(bindingId).catch(() => undefined);
@@ -175,7 +184,7 @@ export async function directWork(
     return tabChange ? await tabChange(tab) : tab;
   };
   const handlers = new BrowserToolHandlers({
-    sessions,
+    agentWork,
     tabs: {
       // The owner's own page tabs, as a connection with this grant lists them.
       list: async () => ({
@@ -284,7 +293,7 @@ export async function directWork(
   const connectAs = (grant: AgentGrant) =>
     connection(j.store, url, { userId: ownerId, accessMode: "full-access", grant });
   return {
-    sessions,
+    agentWork,
     scripts,
     workingIn,
     /** `check`'s value once it passes, checked again at each notice the owner is told. */
@@ -372,13 +381,13 @@ export async function parkedAfterWork(key: string) {
     `globalThis.page = await openPage(${JSON.stringify(tab.id)}); ${read}`,
   );
   expect(first.isError, text(first)).not.toBe(true);
-  const taskId = (first.structuredContent as { taskId: ThreadId }).taskId;
   await vi.waitFor(() => expect(home.coordinator.gate.held).toBe(0));
   expect(await home.coordinator.tryPark()).toBe("parked");
   const connection = commands(j.fixture, j.task.userId, {
-    afterStop: (id, reason) => work.sessions.closeConnection(id, reason === "disconnect"),
+    afterStop: (id, reason) =>
+      work.agentWork.closeConnection(AgentConnectionIdSchema.parse(id), reason === "disconnect"),
   });
-  return { j, home, session, tab, page, work, read, taskId, connection };
+  return { j, home, session, tab, page, work, read, connection };
 }
 
 export function personTabs(
@@ -396,16 +405,6 @@ export function personTabs(
     },
     ...(closed ? { closed } : {}),
   } as never);
-}
-
-export async function liveTask(j: Journey) {
-  return (
-    await j.database
-      .selectFrom("agentSessions")
-      .select("threadId")
-      .where("status", "=", "active")
-      .executeTakeFirstOrThrow()
-  ).threadId;
 }
 
 /** The person changes the connection's grant (a new revision). */
@@ -533,21 +532,21 @@ export async function pagesSite() {
   return { site, origin: `http://127.0.0.1:${(site.address() as AddressInfo).port}` };
 }
 
-/** What the person's client holds after these notices, as it applies them. */
-export function heldWorkingIn(notices: readonly { readonly notice: AgentPlace }[]) {
-  const held: Record<string, AgentPlace> = {};
+/** What the person's client holds after these notices, as it applies them: each agent's place. */
+export function heldWorkingIn(notices: readonly { readonly notice: AgentPlaceChange }[]) {
+  const held: Record<string, AgentLivePlace> = {};
   for (const { notice } of notices)
-    if (notice.tabId !== null) held[notice.threadId] = notice;
-    else if (held[notice.threadId]?.sessionId === notice.sessionId) delete held[notice.threadId];
+    if (notice.place !== null) held[notice.connectionId] = notice.place;
+    else delete held[notice.connectionId];
   return held;
 }
 
-/** Where the person's Watch on `threadId` lands, from the Home's own tab rows and the notices. */
+/** Where the person's Watch on an agent lands, from the Home's own tab rows and the notices. */
 export async function watchLands(
   j: Journey,
   home: Home,
-  threadId: string,
-  notices: readonly { readonly notice: AgentPlace }[],
+  connectionId: string,
+  notices: readonly { readonly notice: AgentPlaceChange }[],
 ) {
   const rows = new Map<string, unknown>();
   for (const tab of (await j.tabs.snapshot(j.task.userId)).rows) {
@@ -562,7 +561,7 @@ export async function watchLands(
         computer: { computerId: j.task.runnerId, name: "Main computer" },
         groupId: null,
         state: "open",
-        usedBy: state.usedBy,
+        usedBy: holdersOf(state.usedBy),
         openedBy: "person",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -571,13 +570,14 @@ export async function watchLands(
       }),
     );
   }
-  const source = {
-    tabs: { rows, get: (id: string) => rows.get(id) },
-    agentLiveWork: heldWorkingIn(notices),
-    threads: [],
-    activeTasks: [],
-  };
-  return watchPage(source as never, threadId)?.tabId ?? null;
+  const source = { tabs: { rows, get: (id: string) => rows.get(id) } };
+  return (
+    agentWatchTab(
+      source as never,
+      connectionId as AgentConnectionId,
+      heldWorkingIn(notices)[connectionId] ?? null,
+    )?.tabId ?? null
+  );
 }
 
 export const parkedEffects = ["start", "pause"];
@@ -585,19 +585,41 @@ export const parkedEffects = ["start", "pause"];
 export const tabClosedSentence =
   "The person closed this tab while the command ran; whether it took effect is unknown. Open the page again if you still need it.";
 
-export const sessionOf = (j: Journey, connectionId?: string) =>
+/** An agent's open work, as the Home records it: its connection and the generation it runs in. */
+export const workOf = (j: Journey, connectionId?: string) =>
   vi.waitFor(
     () => {
       let query = j.database
-        .selectFrom("agentSessions")
-        .select(["id", "threadId", "status"])
+        .selectFrom("agentWork")
+        .select(["connectionId", "generation"])
         .where("userId", "=", j.task.userId)
-        .where("status", "=", "active");
-      if (connectionId) query = query.where("connectionId", "=", connectionId as never);
-      return query.orderBy("startedAt", "desc").executeTakeFirstOrThrow();
+        .where("activeAt", "is not", null);
+      if (connectionId)
+        query = query.where("connectionId", "=", AgentConnectionIdSchema.parse(connectionId));
+      return query.orderBy("activeAt", "desc").executeTakeFirstOrThrow();
     },
     { timeout: 10_000 },
   );
+
+/**
+ * A tab's holders as the tab service shows them: each task or agent once, at the latest time its
+ * work took the tab up, in owner order. The port names an agent once for each way it holds the
+ * tab (its script's bind and its last action there).
+ */
+export function holdersOf(usedBy: readonly TabHolder[]): TabHolder[] {
+  const latest = new Map<string, TabHolder>();
+  for (const holder of usedBy) {
+    const key = workOwnerKey(tabWorkOwner(holder));
+    const known = latest.get(key);
+    if (!known || (holder.since !== undefined && (known.since ?? "") < holder.since))
+      latest.set(key, holder);
+  }
+  return [...latest.keys()].sort().map((key) => latest.get(key)!);
+}
+
+/** The holder entry an agent's work leaves in a tab's `usedBy`. */
+export const heldBy = (connectionId: string) => (holder: object) =>
+  "connectionId" in holder && holder.connectionId === connectionId;
 
 export const tabOf = (reply: unknown) => {
   const content = JSON.stringify((reply as { readonly content?: unknown }).content);

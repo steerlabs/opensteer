@@ -11,17 +11,19 @@ import {
   DeviceIdSchema,
   OpensteerError,
   TabSchema,
+  tabWorkRef,
+  type AgentConnectionId,
   type AgentGrant,
   type BrowserProfileId,
   type UserId,
 } from "@opensteer/core";
 import { connectionGrantsAsHeld, PluginAgentStore, type OpensteerStore } from "@opensteer/database";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
-import { AgentSessionService } from "../agent-sessions/agent-session-service.js";
+import { AgentWorkService } from "../agent-work/agent-work-service.js";
 import { requireDeviceAccess } from "../administration/device-access.js";
 import { BrowserScriptConfinement, BrowserToolHandlers } from "./handlers/browser.js";
 import { TabToolHandlers } from "./handlers/tabs.js";
-import { SessionPersonTools } from "./handlers/session-person.js";
+import { AgentPersonTools } from "./handlers/agent-person.js";
 import type { TabServicePort } from "../tabs/ports.js";
 import { authorizeTabTarget, tabReadAuthority } from "../tabs/tab-authority.js";
 import { createIntegrationId } from "@opensteer/integration-core";
@@ -44,7 +46,11 @@ import { AdministrationToolHandlers } from "./handlers/administration.js";
 import { seedDevice, seedDeviceApproval } from "./device-approvals.test-support.js";
 
 /** What a connection holding `grant` is, as the caller resolver builds it. */
-function selectedCaller(userId: UserId, connectionId: string, grant: AgentGrant): ConnectionCaller {
+function selectedCaller(
+  userId: UserId,
+  connectionId: AgentConnectionId,
+  grant: AgentGrant,
+): ConnectionCaller {
   return {
     kind: "connection",
     key: `connection:${connectionId}`,
@@ -731,7 +737,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         () => {},
       ),
     );
-    const caller = selectedCaller(f.userId, "listing", grant);
+    const caller = selectedCaller(f.userId, createId("agentConnection"), grant);
     const computers = await handler.computer_list({ caller, input: {}, operationKey: "list" });
     expect(computers.computers.map((computer) => computer.computerId)).toEqual([granted]);
     expect(computers.nextCursor).toBeNull();
@@ -774,7 +780,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         },
       ],
     };
-    const phoneCaller = selectedCaller(f.userId, "phone-screen", phoneGrant);
+    const phoneCaller = selectedCaller(f.userId, createId("agentConnection"), phoneGrant);
     const phoneList = await handler.computer_list({
       caller: phoneCaller,
       input: {},
@@ -822,7 +828,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
       profile: { profileId: hiddenProfile, name: "Hidden profile" },
     });
     const list: TabServicePort["list"] = async (actor, _input, _mayName, select) => {
-      if (actor.kind !== "browser-binding") throw new Error("Expected a direct session");
+      if (actor.kind !== "browser-binding") throw new Error("Expected an agent's direct work");
       const allowed = await tabReadAuthority(actor, storeFixture.database);
       const tabs = [];
       for (const tab of [shownTab, privateTab]) {
@@ -834,7 +840,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
             title: tab.title,
             computerId: tabComputerId,
             profileId: tab.profile!.profileId,
-            openedBy: { taskId: actor.threadId },
+            openedBy: tabWorkRef(actor.owner),
           })) &&
           (!select || select(tab))
         )
@@ -850,14 +856,14 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         return { kind: "page", generation: 1, profileId: profile, openedBy: "person" };
       },
     } as unknown as TabServicePort;
-    const sessions = new AgentSessionService({ store: storeFixture.store, holdMs: 0 });
+    const agentWork = new AgentWorkService({ store: storeFixture.store, holdMs: 0 });
     const toolErrors: unknown[] = [];
     const url = await serveMcp(storeFixture, {
       onToolError: (error) => toolErrors.push(error),
       administration: handler,
-      tabHandlers: new TabToolHandlers(tabs, sessions),
+      tabHandlers: new TabToolHandlers(tabs, agentWork),
       browser: new BrowserToolHandlers({
-        sessions,
+        agentWork,
         tabs: tabs as never,
         scripts: {} as never,
         confinement: new BrowserScriptConfinement(),
@@ -877,10 +883,10 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         },
         origin: new URL("https://personal.mcp.test"),
       }),
-      sessionPerson: new SessionPersonTools({
+      agentPerson: new AgentPersonTools({
         tabs,
         store: storeFixture.store,
-        sessions,
+        agentWork,
         browser: {
           signInTarget: async () => ({
             live: true,
@@ -942,7 +948,7 @@ describeStore("a selected grant's listings show only what it names", (it) => {
         },
       ],
     });
-    const allTabs = await new TabToolHandlers(tabs, sessions).tab_list({
+    const allTabs = await new TabToolHandlers(tabs, agentWork).tab_list({
       caller: selectedCaller(f.userId, agent.id, phoneGrant),
       input: {},
       operationKey: "all-selected-tabs",

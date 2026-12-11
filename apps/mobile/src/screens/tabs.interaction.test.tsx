@@ -800,7 +800,10 @@ describe("the tab sheet over a tab", () => {
       {
         payload: {
           params: {
-            chosen: { kind: "agent", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            chosen: {
+              kind: "agent",
+              owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
+            },
           },
         },
         source: "page",
@@ -815,7 +818,9 @@ describe("the tab sheet over a tab", () => {
     const used = [...host.getSnapshot().tabs.rows.values()].filter(
       (tab) =>
         tab.title === "Your reading list" ||
-        tab.usedBy.some(({ taskId }) => taskId === "thr_00000000-0000-4000-8000-000000000001"),
+        tab.usedBy.some(
+          (use) => "taskId" in use && use.taskId === "thr_00000000-0000-4000-8000-000000000001",
+        ),
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(container.textContent).toContain(`${used.length} tabs`);

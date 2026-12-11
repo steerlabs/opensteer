@@ -1,121 +1,83 @@
-import {
-  idleTaskWork,
-  type AgentLiveOperation,
-  type AgentLiveWork,
-  type AgentOperationTarget,
-  type AgentOperationView,
-} from "@opensteer/core";
-import {
-  agentPlaceKey,
-  agentPlaceParts,
-  connectedAgentNamePart,
-  needsYouAgentRequest,
-  operationRequestView,
-  sessionQuestions,
-  sessionSlotFromHome,
-  sessionTaskView,
-  sessionAgent,
-  type SessionAgent,
-} from "./agent-work.js";
-import { liveTargets, sessionActing, sessionLiveWork } from "./agent-live.js";
-import { workSentence, workWords } from "./agent-work-copy.js";
-import type { ThreadSummary, WaitingRequestView } from "./client.js";
-import { joinSentenceParts, named, plainSentence, type SentencePart } from "./sentence-parts.js";
-import { requestsWaitingOn } from "./waiting-requests.js";
-import { taskWorkView } from "./task-work-view.js";
-
-/** A wire task row omits `work` while idle. */
-type ConnectedAgentNowTask = Pick<ThreadSummary, "id" | "status" | "externalWork"> & {
-  readonly work?: ThreadSummary["work"] | undefined;
-};
+import type { AgentLive, AgentLiveOperation, AgentOperationTarget } from "@opensteer/core";
+import { agentActing, liveTargets } from "./agent-live.js";
+import { agentPlaceKey, agentRequestQuestion, requestAgentId } from "./agent-work.js";
+import { workSentence } from "./agent-work-copy.js";
+import type { HostSnapshot, WaitingRequestView } from "./client.js";
+import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /**
- * Where a connected agent's open session stands, as far as the Home can prove it: `working` while
- * work of its runs on the Home (or ended moments ago), `needs-you` while it waits on the person,
- * `quiet` when its session is open but nothing of it runs. The agent's own thinking between calls
- * is never seen, so quiet is never called working.
+ * Where a connected agent stands now, as far as the Home can prove it: `needs-you` while an ask
+ * of its waits on the person, `working` while the Home says it acts, `quiet` while its work is
+ * open but nothing of it runs. Its own thinking between calls is never seen, so quiet is never
+ * called working.
  */
-type ConnectedAgentNowState = "working" | "needs-you" | "active" | "quiet";
+export type ConnectedAgentNowState = "working" | "needs-you" | "quiet";
 
 export interface ConnectedAgentNow {
-  readonly agent: SessionAgent;
   readonly connectionId: string;
-  readonly threadId: string;
-  readonly sessionId: string;
   readonly state: ConnectedAgentNowState;
-  /** Where it works now, or, quiet, where it last worked. */
+  /** Where it works now, or what it asks about; quiet, where it last worked. */
   readonly places: readonly AgentOperationTarget[];
   /** What it is doing now, or the question it asks; null when neither is known. */
   readonly action: string | null;
   readonly actionParts: readonly SentencePart[];
+  /** It works somewhere this app no longer has (a deleted browser profile): nothing to watch. */
   readonly watchUnavailable?: boolean;
+  /** Its oldest pending ask. */
   readonly waiting: WaitingRequestView | null;
   /** When the Home last saw it work; null when this Home has not seen it work since it started. */
   readonly lastActivityAt: string | null;
 }
 
+/**
+ * Every agent the Home tells something of now: each with a live record (open work) or a pending
+ * ask, the one asking first, then those at work, then the quiet ones. Read from the snapshot
+ * alone (`agentLive`, `waitingRequests`); no read of its own.
+ */
 export function connectedAgentsNow(input: {
-  readonly tasks: readonly ConnectedAgentNowTask[];
+  readonly agentLive: HostSnapshot["agentLive"];
   readonly waitingRequests: readonly WaitingRequestView[];
-  /** What the Home says each task's session is doing now (`HostSnapshot.agentLiveWork`). */
-  readonly liveWork?: Readonly<Record<string, AgentLiveWork>> | undefined;
   /** Once read, the profile inventory is authority on which browser targets still exist. */
   readonly profileIds?: ReadonlySet<string> | undefined;
-}): {
-  /** Every open session, quiet ones included, needs-you first. */
-  readonly agents: readonly ConnectedAgentNow[];
-} {
-  const seen = new Set<string>();
+}): readonly ConnectedAgentNow[] {
+  const asks = new Map<string, WaitingRequestView>();
+  for (const waiting of input.waitingRequests) {
+    const connectionId = requestAgentId(waiting.request);
+    if (connectionId === null) continue;
+    const held = asks.get(connectionId);
+    if (!held || waiting.request.createdAt < held.request.createdAt)
+      asks.set(connectionId, waiting);
+  }
+  const ids = new Set([...Object.keys(input.agentLive ?? {}), ...asks.keys()]);
+  const exists = (target: AgentOperationTarget) =>
+    target.grant.kind !== "browser-profile" ||
+    !input.profileIds ||
+    input.profileIds.has(target.grant.profileId);
   const needsYou: ConnectedAgentNow[] = [];
   const working: ConnectedAgentNow[] = [];
   const quiet: ConnectedAgentNow[] = [];
-  for (const task of input.tasks) {
-    const work = task.externalWork;
-    if (!work || work.status !== "active" || work.endReason || seen.has(work.sessionId)) continue;
-    const waiting =
-      requestsWaitingOn(input.waitingRequests, task.id).find(
-        ({ request }) => request.originatingAgentSessionId === work.sessionId,
-      ) ?? null;
-    const taskWork = taskWorkView({ work: task.work ?? idleTaskWork });
-    if (!waiting && !taskWork.outstanding && task.status !== "running" && task.status !== "waiting")
-      continue;
-    seen.add(work.sessionId);
-    const live = sessionLiveWork(input.liveWork, task.id, work.sessionId);
-    const exists = (target: AgentOperationTarget) =>
-      target.grant.kind !== "browser-profile" ||
-      !input.profileIds ||
-      input.profileIds.has(target.grant.profileId);
-    const state: ConnectedAgentNowState =
-      waiting || task.status === "waiting"
-        ? "needs-you"
-        : sessionActing(live) || taskWork.tone === "working"
-          ? "working"
-          : taskWork.outstanding
-            ? "active"
-            : "quiet";
-    // Running work includes each raw browser connection held open, by the target it controls.
-    const newest = live?.operations?.at(-1);
+  for (const connectionId of [...ids].sort()) {
+    const live: AgentLive | null = input.agentLive?.[connectionId] ?? null;
+    const waiting = asks.get(connectionId) ?? null;
+    const state: ConnectedAgentNowState = waiting
+      ? "needs-you"
+      : agentActing(live)
+        ? "working"
+        : "quiet";
     const asked = waiting?.request.agentOperation?.target;
     const wanted: readonly AgentOperationTarget[] =
       state === "needs-you" ? (asked ? [asked] : []) : liveTargets(live);
     const places = distinctAgentPlaces(wanted.filter(exists));
-    const watchUnavailable = state !== "quiet" && wanted.length > 0 && places.length === 0;
-    const question = waiting
-      ? (needsYouAgentRequest(waiting.request, sessionSlotFromHome(work))?.question ??
-        waiting.request.presentation.title)
-      : null;
-    const actionParts: readonly SentencePart[] = question
-      ? [question]
-      : taskWork.line !== null
-        ? [taskWork.line]
-        : state === "working" && !watchUnavailable
-          ? liveActionParts(newest && exists(newest.target) ? newest : undefined)
-          : [];
+    const watchUnavailable = state === "working" && wanted.length > 0 && places.length === 0;
+    // Running work includes each raw browser connection held open, by the target it controls.
+    const newest = live?.operations.at(-1);
+    const actionParts: readonly SentencePart[] = waiting
+      ? [agentRequestQuestion(waiting.request)]
+      : state === "working" && !watchUnavailable && newest && exists(newest.target)
+        ? liveActionParts(newest)
+        : [];
     const entry: ConnectedAgentNow = {
-      agent: sessionAgent(work.connection),
-      connectionId: work.connection.id,
-      threadId: task.id,
-      sessionId: work.sessionId,
+      connectionId,
       state,
       places,
       action: actionParts.length ? plainSentence(actionParts, { quoteNames: false }) : null,
@@ -124,10 +86,36 @@ export function connectedAgentsNow(input: {
       lastActivityAt: live?.lastActivityAt ?? null,
       ...(watchUnavailable ? { watchUnavailable } : {}),
     };
-    (state === "needs-you" ? needsYou : state === "quiet" ? quiet : working).push(entry);
+    (state === "needs-you" ? needsYou : state === "working" ? working : quiet).push(entry);
   }
+  return [...needsYou, ...working, ...quiet];
+}
 
-  return { agents: [...needsYou, ...working, ...quiet] };
+/** Whether two answers say the same thing, so a surface redraws only when an agent's state moves. */
+export function sameConnectedAgentsNow(
+  left: readonly ConnectedAgentNow[],
+  right: readonly ConnectedAgentNow[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => {
+      const other = right[index]!;
+      return (
+        entry.connectionId === other.connectionId &&
+        entry.state === other.state &&
+        entry.action === other.action &&
+        entry.waiting === other.waiting &&
+        entry.lastActivityAt === other.lastActivityAt &&
+        entry.watchUnavailable === other.watchUnavailable &&
+        entry.places.length === other.places.length &&
+        entry.places.every(
+          (place, at) =>
+            agentPlaceKey(place) === agentPlaceKey(other.places[at]!) &&
+            place.name === other.places[at]!.name,
+        )
+      );
+    })
+  );
 }
 
 const nowTools = new Set([
@@ -142,111 +130,19 @@ const nowTools = new Set([
 
 /**
  * What it is doing now: its newest running work, a held raw connection included ("Controlling
- * …", by the target that connection controls). Nothing when the Home names no running work.
+ * …", by the target that connection controls).
  */
-function liveActionParts(
-  operation: Pick<AgentLiveOperation, "tool" | "target"> | undefined,
+export function liveActionParts(
+  operation: Pick<AgentLiveOperation, "tool" | "target">,
 ): readonly SentencePart[] {
-  if (!operation) return [];
   const tool = nowTools.has(operation.tool) ? operation.tool : "other";
   return workSentence(`op.now.${tool}` as "op.now.other", {
     target: named(operation.target.name),
   });
 }
 
-/** A clock time, not "40s ago": nothing has to tick, and a phone's own clock never skews it. */
-const lastActiveClock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** A quiet session's line: where it last worked and when, as far as this Home saw. */
-function connectedAgentQuietParts(
-  entry: Pick<ConnectedAgentNow, "places" | "lastActivityAt">,
-): readonly SentencePart[] {
-  const place = entry.places[0];
-  const time = entry.lastActivityAt ? lastActiveClock.format(new Date(entry.lastActivityAt)) : null;
-  return joinSentenceParts(
-    [
-      place ? workSentence("now.lastIn", { place: named(place.name) }) : [],
-      time ? [workWords("now.lastActive", { time })] : [],
-    ],
-    " · ",
-  );
-}
-
 export function distinctAgentPlaces(
   targets: readonly AgentOperationTarget[],
 ): AgentOperationTarget[] {
   return [...new Map(targets.map((target) => [agentPlaceKey(target), target])).values()];
-}
-
-export function connectedAgentNowRow(
-  entry: ConnectedAgentNow,
-  sharedDeviceName?: string | null,
-  distinction?: string,
-) {
-  const needsYou = entry.state === "needs-you";
-  const quiet = entry.state === "quiet";
-  // Quiet, its line says where it last worked and when, never that it works.
-  const status = quiet
-    ? plainSentence(connectedAgentQuietParts(entry), { quoteNames: false })
-    : entry.state === "active"
-      ? (entry.action ?? "Active")
-      : workWords(needsYou ? "now.row.needsYou" : "now.row.working");
-  const placeLines = quiet
-    ? []
-    : entry.places.map((place) => agentPlaceParts(place, sharedDeviceName));
-  return {
-    nameParts: [connectedAgentNamePart(entry.agent)],
-    placeLines,
-    status,
-    quiet,
-    primaryAction: needsYou
-      ? ("work.review" as const)
-      : entry.watchUnavailable
-        ? null
-        : ("work.watch" as const),
-    needsYou,
-    detailParts: joinSentenceParts([
-      [status],
-      ...placeLines,
-      entry.state === "active" ? [] : entry.actionParts,
-      distinction ? [distinction] : [],
-    ]),
-    request: entry.waiting?.request ?? null,
-    requestId: entry.waiting?.request.id,
-  };
-}
-
-export function connectedAgentNowSection(work: {
-  readonly view: { readonly agents: readonly ConnectedAgentNow[] };
-  readonly tasks: readonly ThreadSummary[];
-  readonly activity: ReadonlyMap<string, readonly AgentOperationView[]> | undefined;
-}) {
-  return work.view.agents.flatMap((entry) => {
-    const thread = work.tasks.find(({ id }) => id === entry.threadId);
-    if (!thread) return [];
-    const row = connectedAgentNowRow(entry);
-    const slot = sessionSlotFromHome(
-      thread.externalWork,
-      work.activity?.get(thread.id)?.filter(({ sessionId }) => sessionId === entry.sessionId),
-    );
-    if (slot?.sessionId !== entry.sessionId) return [];
-    const view = sessionTaskView({ thread, slot, acting: entry.state === "working" });
-    if (!view) return [];
-    const request = row.request;
-    const operation = request ? operationRequestView({ request, session: slot }) : null;
-    return [
-      {
-        entry,
-        row,
-        titleParts: [named(thread.title)],
-        detailParts: joinSentenceParts([
-          ...row.placeLines,
-          row.needsYou || row.quiet ? [row.status] : [],
-        ]),
-        view,
-        operation: request && operation ? { request, view: operation } : null,
-        question: request ? sessionQuestions([request])[0] : undefined,
-      },
-    ];
-  });
 }

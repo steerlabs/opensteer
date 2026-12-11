@@ -130,8 +130,6 @@ import {
   type TranscriptSurfaces,
 } from "./surface-chips.js";
 import { TranscriptHostClientContext } from "./attachment-views.js";
-import { AgentSessionPane } from "./agent-session.js";
-import { useSessionTaskRead } from "./agent-session-hooks.js";
 import { Composer } from "./composer.js";
 import { ConversationLinksProvider } from "./conversation-links.js";
 import { PersonalReferenceProvider } from "../markdown/reference-navigation.js";
@@ -260,43 +258,6 @@ export interface ThreadHeaderState {
   readonly isVoice: boolean;
   /** The work this Thread is doing for another conversation, or null. */
   readonly task: TaskHeading | null;
-  /**
-   * A connected agent's own task: the bar names the agent rather than the task, with Access and
-   * the tab it works in. Absent for every other task.
-   */
-  readonly agent?: SessionHeader | undefined;
-}
-
-/** Who works a connected agent's task, as its bar says it (`AgentSessionPane`). */
-export interface SessionHeader {
-  readonly initial: string;
-  readonly providerId: string | null;
-  /** Plain, never quoted (`connectedAgentRosterName`). */
-  readonly name: string;
-  /** The quiet word that tells it from a same-named agent; null when its name is its own. */
-  readonly distinction: string | null;
-  readonly working: boolean;
-  /** Its page, where its access is; null when the task no longer names its connection. */
-  readonly connectionId: string | null;
-  /** The tab it works in now, while its session is open. */
-  readonly place: { readonly tabId: TabId; readonly title: string } | null;
-}
-
-function sameSessionHeader(
-  left: SessionHeader | undefined,
-  right: SessionHeader | undefined,
-): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return (
-    left.initial === right.initial &&
-    left.providerId === right.providerId &&
-    left.name === right.name &&
-    left.distinction === right.distinction &&
-    left.working === right.working &&
-    left.connectionId === right.connectionId &&
-    left.place?.tabId === right.place?.tabId &&
-    left.place?.title === right.place?.title
-  );
 }
 
 export function sameThreadHeader(
@@ -311,8 +272,7 @@ export function sameThreadHeader(
     left.icon === right.icon &&
     left.color === right.color &&
     left.isVoice === right.isVoice &&
-    sameTaskHeading(left.task, right.task) &&
-    sameSessionHeader(left.agent, right.agent)
+    sameTaskHeading(left.task, right.task)
   );
 }
 
@@ -419,23 +379,6 @@ export function ThreadPane(props: ThreadPaneProps): ReactNode {
     [threadId],
   );
   const selection = useHostSelector(props.hostClient, select, sameThreadPaneSelection);
-  // A connected agent's own task: its activity and the agent's state, with no composer.
-  const session = useSessionTaskRead(props.hostClient, threadId);
-  if (session !== null)
-    return (
-      <AgentSessionPane
-        deploymentId={props.deploymentId}
-        // As a conversation takes it: beside a page there is no bar over the pane.
-        headerClearance={props.headerClearance ?? (props.withPage ? 0 : undefined)}
-        hostClient={props.hostClient}
-        onHeader={props.onHeader}
-        read={session.read}
-        requestId={props.requestId}
-        threadId={threadId}
-        title={selection.thread?.title.trim() || session.view.agent.name}
-        view={session.view}
-      />
-    );
   return (
     <ThreadPaneForUser
       {...props}
@@ -579,7 +522,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       // it as it comes into view, not merely as it mounts.
       if (!inView) return;
       hostClient.activateThread(threadId);
-      const leave = notifications.enterThread({ deploymentId, threadId });
+      const leave = notifications.enterView({ kind: "task", deploymentId, threadId });
       return () => {
         leave();
         hostClient.deactivateThread?.(threadId);
@@ -597,7 +540,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // the conversation in front of the reader, at its latest activity, is telling
   // them what they are already watching.
   useEffect(() => {
-    notifications.readingLatest({ deploymentId, threadId: props.threadId }, focused && atTail);
+    notifications.readingLatest(
+      { kind: "task", deploymentId, threadId: props.threadId },
+      focused && atTail,
+    );
   }, [atTail, deploymentId, focused, notifications, props.threadId]);
 
   const inputQueue = threadDetail.inputQueue;

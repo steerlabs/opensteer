@@ -66,7 +66,7 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, it, vi } 
 import WebSocket, { WebSocketServer } from "ws";
 import { registerBrowserSourceWire } from "../server/browser-source-registration.js";
 import { normalizeHostError } from "../server/http-errors.js";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import {
   BrowserService,
   type BrowserConsumerPeer,

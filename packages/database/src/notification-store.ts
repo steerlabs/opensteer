@@ -443,7 +443,6 @@ async function requestCandidates(
     // off through its Disconnect set (A5) and your own agents' pays nothing more.
     .select(requestLineageConnection().as("lineageConnectionId"))
     .where("id", "=", change.requestId)
-    .where("originatingThreadId", "=", change.threadId)
     .where("status", "=", "pending")
     .executeTakeFirst();
   if (!found) return [];
@@ -462,7 +461,12 @@ async function requestCandidates(
     .where("id", "in", userIds)
     .where("disabledAt", "is", null)
     .execute();
-  const title = await threadTitle(transaction, change.threadId);
+  const title =
+    change.threadId !== null
+      ? await threadTitle(transaction, change.threadId)
+      : row.originatingConnectionId !== null
+        ? await connectionTitle(transaction, row.originatingConnectionId)
+        : "Opensteer";
   if (!title) return [];
   const body =
     plainTextExcerpt(requestTitleText(request.presentation), notificationBodyMaxCharacters) ??
@@ -712,6 +716,20 @@ async function personAnswered(
 }
 
 /** Voice speaks as Opensteer; task notifications name their task. */
+/** An agent's own ask is titled by the agent, as the person named it. */
+async function connectionTitle(
+  transaction: Transaction<DatabaseSchema>,
+  connectionId: string,
+): Promise<string | null> {
+  const connection = await transaction
+    .selectFrom("agentConnections")
+    .select("label")
+    .where("id", "=", connectionId)
+    .executeTakeFirst();
+  if (!connection) return null;
+  return plainTextExcerpt(connection.label, notificationTitleMaxCharacters) ?? "Opensteer";
+}
+
 async function threadTitle(
   transaction: Transaction<DatabaseSchema>,
   threadId: ThreadId,
@@ -797,7 +815,7 @@ async function personalLinkSubjectForOwner(
 /**
  * The connection a Request belongs to, as the Disconnect set attributes it
  * (`connection-disconnect.ts`, its `request` rows): the originating Run's, occurrence's or Watch
- * activation's connection (or its automation's origin), the agent session's, else the task's
+ * activation's connection (or its automation's origin), the asking agent's own, else the task's
  * origin. Null for your own agents' Requests on your own tasks. `requests` is unaliased.
  */
 function requestLineageConnection() {
@@ -812,8 +830,7 @@ function requestLineageConnection() {
       from trigger_watch_activations lineage_watch
       join triggers lineage_trigger on lineage_trigger.id = lineage_watch.trigger_id
       where lineage_watch.id = requests.originating_watch_activation_id),
-    (select lineage_session.connection_id from agent_sessions lineage_session
-      where lineage_session.id = requests.originating_agent_session_id),
+    requests.originating_connection_id,
     (select lineage_thread.origin_connection_id from threads lineage_thread
       where lineage_thread.id = requests.originating_thread_id))`;
 }

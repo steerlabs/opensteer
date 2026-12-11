@@ -90,7 +90,7 @@ export async function preparePendingCancellation(
       .clearSelect()
       .select("id")
       .where("mode", "=", "durable")
-      .where("originatingAgentSessionId", "is", null)
+      .where("originatingConnectionId", "is", null)
       .orderBy("id", "asc")
       .execute();
     for (const row of durable) {

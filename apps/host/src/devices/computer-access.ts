@@ -1,4 +1,8 @@
-import type { CallableIntegrationTool, IntegrationRequester } from "@opensteer/database";
+import {
+  isAgentWorkBinding,
+  type CallableIntegrationTool,
+  type IntegrationRequester,
+} from "@opensteer/database";
 import { OpensteerError, type Blocked, type RunId, type DeviceId } from "@opensteer/core";
 import { computerAppIdentityKey } from "@opensteer/integration-core";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
@@ -35,11 +39,11 @@ export async function gatherComputerAccess(
   callableTools?: readonly CallableIntegrationTool[],
 ) {
   const hasRun = !!(run || input.runId || input.direct);
-  // A connected agent: its own discovery, its session's scripts, or its direct call.
+  // A connected agent: its own discovery, its work's scripts, or its direct call.
   const connectedAgent =
     !!input.direct ||
     input.connectionId !== undefined ||
-    input.agentBindingId?.startsWith("session:") === true;
+    (input.agentBindingId !== undefined && isAgentWorkBinding(input.agentBindingId));
   const [ownerInventory, tools, ownerSetupRequests, ownerAccessRequests, enabled] =
     await Promise.all([
       platform.computerAppApprovals.computerUseInventory(input.ownerUserId),

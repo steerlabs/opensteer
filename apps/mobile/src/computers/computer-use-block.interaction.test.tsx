@@ -3,6 +3,8 @@ import { testHostConnection } from "@opensteer/client/test-support";
 
 import type { HostClient } from "@opensteer/client/host";
 import type { ComputerUseView } from "@opensteer/client/integrations";
+import { mockConnectedAgents } from "@opensteer/client/mock";
+import type { WorkOwner } from "@opensteer/core";
 import type { MachineSummary } from "@opensteer/protocol";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -213,12 +215,15 @@ describe("ComputerUseBlock on the phone", () => {
 
   it("shows a live session in the agent's ember with its thread and Stop", async () => {
     const stop = vi.fn(async (command: { type: string }) => ({ type: command.type }));
-    const onOpenThread = vi.fn();
-    await mount({ dispatch: stop, onOpenThread, session: session(), view: view({}) });
+    const onOpenOwner = vi.fn();
+    await mount({ dispatch: stop, onOpenOwner, session: session(), view: view({}) });
     expect(document.querySelector('[data-tone="ember"][data-live="true"]')).not.toBeNull();
 
     await click(button("Using Notes, Plan the week"));
-    expect(onOpenThread).toHaveBeenCalledWith("thr_00000000-0000-4000-8000-000000000001");
+    expect(onOpenOwner).toHaveBeenCalledWith({
+      kind: "task",
+      threadId: "thr_00000000-0000-4000-8000-000000000001",
+    });
 
     await click(button("Stop Using Notes on Studio"));
     expect(stop).toHaveBeenCalledWith(
@@ -226,6 +231,40 @@ describe("ComputerUseBlock on the phone", () => {
     );
     // The shared Stop: the Thread's line and Watch read the same receipt.
     expect(button("Stopping…").disabled).toBe(true);
+  });
+
+  it("opens a connected agent's session in that agent's view, and stops it with no Run", async () => {
+    const stop = vi.fn(async (command: { type: string }) => ({ type: command.type }));
+    const onOpenOwner = vi.fn();
+    const grok = "mcn_00000000-0000-4000-8000-000000000001";
+    const connections = mockConnectedAgents("seeded").connections;
+    await mount({
+      dispatch: stop,
+      onOpenOwner,
+      rpc: {
+        "connections.list": async () => ({ ok: true, data: { connections } }),
+      },
+      session: {
+        ...session(),
+        owner: { kind: "agent", connectionId: grok },
+        runId: null,
+        threadTitle: null,
+      } as never,
+      view: view({}),
+    });
+    const open = [...document.querySelectorAll("button, a, [role=link]")].find((each) =>
+      each.getAttribute("aria-label")?.startsWith("Using Notes, "),
+    ) as HTMLElement;
+    await click(open);
+    expect(onOpenOwner).toHaveBeenCalledWith({ kind: "agent", connectionId: grok });
+    // Named as the list of agents names it, never as a task.
+    await vi.waitFor(() => expect(text()).toContain("Grok"));
+    expect(text()).not.toContain("Untitled thread");
+    // An agent's session belongs to no Run, and the person can still stop it here.
+    await click(button("Stop Using Notes on Studio"));
+    expect(stop).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "integration.computer.session.stop", sessionId: "cus_1" }),
+    );
   });
 
   it("names the Mac a pending app is approved on, and declines a task's ask", async () => {
@@ -299,7 +338,7 @@ interface MountInput {
   readonly canRespond?: boolean;
   readonly dispatch?: (command: { type: string }) => unknown;
   readonly onChanged?: () => Promise<void>;
-  readonly onOpenThread?: (threadId: string) => void;
+  readonly onOpenOwner?: (owner: WorkOwner) => void;
   readonly refresh?: () => Promise<void>;
   readonly rpc?: Record<string, (input: unknown) => Promise<unknown>>;
   /** Mounts this one live session's row instead of the block. */
@@ -315,6 +354,7 @@ async function mount(input: MountInput): Promise<void> {
   const hostClient = {
     dispatch: input.dispatch ?? (async (command: { type: string }) => ({ type: command.type })),
     getSnapshot: () => ({
+      connection: "connected",
       deploymentId: "dep_1",
       machines: [],
       session: "authenticated",
@@ -329,6 +369,7 @@ async function mount(input: MountInput): Promise<void> {
       ...input.rpc,
     },
     subscribe: () => () => undefined,
+    subscribeConnectionsChanged: () => () => undefined,
   } as unknown as HostClient;
   Object.assign(hostClient, { connection: testHostConnection(hostClient) });
   const machine = { id: mac, name: "Studio", status: "online" } as MachineSummary;
@@ -347,7 +388,7 @@ async function mount(input: MountInput): Promise<void> {
           canRespond={input.canRespond ?? true}
           hostClient={hostClient}
           machineName={machine.name}
-          onOpenThread={input.onOpenThread ?? (() => undefined)}
+          onOpenOwner={input.onOpenOwner ?? (() => undefined)}
           session={input.session}
         />
       ),
@@ -385,7 +426,7 @@ function session(): ComputerUseView["sessions"][number] {
     openedAt: "2026-09-21T00:00:00.000Z",
     runId: "run_00000000-0000-4000-8000-000000000001",
     sessionId: "cus_1",
-    threadId: "thr_00000000-0000-4000-8000-000000000001",
+    owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
     threadTitle: "Plan the week",
   } as unknown as ComputerUseView["sessions"][number];
 }

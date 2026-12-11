@@ -11,16 +11,15 @@ export interface RunToolContext {
 }
 
 /**
- * Who one tool call is for: the Thread asking, whose lineage decides whether
- * it reaches its owner's Main, and its Run when there is one. A Trigger
- * occurrence produces no Run, and the one thing that requires a Run says so
- * itself rather than every other transport carrying a context it never reads.
+ * Who one tool call is for: its Run when there is one (whose claims name its task), or the exact
+ * execution it is admitted under. A Trigger occurrence and a connected agent's direct work produce
+ * no Run, and the one thing that requires a Run says so itself rather than every other transport
+ * carrying a context it never reads.
  */
 export interface ToolCaller {
   readonly run: RunCapabilityClaims<string> | null;
-  readonly threadId: ThreadId;
   /**
-   * The exact execution (`run:`, `trigger:` or `watch:`) the call is admitted under. A task is
+   * The exact execution (`run:`, `trigger:`, `watch:` or `agent:`) the call is admitted under. A task is
    * never a substitute: without this the call has no authority.
    */
   readonly agentBindingId: string;

@@ -4,10 +4,10 @@ import {
 } from "@opensteer/core";
 import { DeviceLimitReachedError } from "@opensteer/client/connections";
 import {
-  dismissThreadNotifications,
+  dismissViewNotifications,
   notificationDeepLink,
   type NotificationData,
-  type VisibleThread,
+  type VisibleView,
 } from "./notification-routing.js";
 import type {
   NotificationDeviceRegistry,
@@ -33,8 +33,8 @@ export interface MobileNotificationPort {
   /** The Account subject whose bearer the registry will use, or null. */
   readonly signedInSubject: () => Promise<string | null>;
   readonly tokens: PushTokenSource;
-  /** Clears what the system is still showing for a Thread that was opened. */
-  clearThread(visible: VisibleThread): Promise<void>;
+  /** Clears what the system is still showing for a view that was opened. */
+  clearView(visible: VisibleView): Promise<void>;
   /** Every tap, including the one that cold-started this process. */
   onOpened(listener: (notification: OpenedNotification) => Promise<void> | void): () => void;
   /**
@@ -184,8 +184,8 @@ export function createExpoNotificationPort(options: {
       },
     },
 
-    async clearThread(visible): Promise<void> {
-      await dismissThreadNotifications({
+    async clearView(visible): Promise<void> {
+      await dismissViewNotifications({
         dismiss: (identifier) => notifications.dismissNotificationAsync(identifier),
         presented: async () =>
           (await notifications.getPresentedNotificationsAsync()).map((notification) => ({
@@ -314,7 +314,7 @@ export function createMockNotificationPort(options: {
       current: async () => "f".repeat(64),
       subscribe: () => () => undefined,
     },
-    clearThread: async () => undefined,
+    clearView: async () => undefined,
     onOpened: () => () => undefined,
     // The operating system is not mocked, and a simulator is not sent to.
     prepare: async () => undefined,

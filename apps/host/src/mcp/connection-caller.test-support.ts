@@ -14,6 +14,7 @@ import {
   agentGrantAccess,
   createId,
   ThreadIdSchema,
+  type AgentConnectionId,
   type AgentGrant,
   type ThreadAccessMode,
   type UserId,
@@ -77,7 +78,7 @@ export async function serveMcp(
     readonly unsubscribed?: () => void;
     /** The person's tab strip, as the task tools read it. */
     readonly tabs?: Pick<import("../tabs/ports.js").TabServicePort, "get">;
-    /** The tab tools themselves, for direct work through agent sessions. */
+    /** The tab tools themselves, for an agent's direct work. */
     readonly discoverSources?: Partial<
       NonNullable<Parameters<typeof agentToolHandlers>[0]["discoverSources"]>
     >;
@@ -90,7 +91,7 @@ export async function serveMcp(
     >["profiles"];
     readonly administration?: import("./handlers/administration.js").AdministrationToolHandlers;
     readonly browser?: import("./handlers/browser.js").BrowserToolHandlers;
-    readonly sessionPerson?: import("./handlers/session-person.js").SessionPersonTools;
+    readonly agentPerson?: import("./handlers/agent-person.js").AgentPersonTools;
     /** The Home's command tools (opensteer_commands, _command and _state). */
     readonly commands?: import("./handlers/commands.js").CommandTools;
     readonly onToolError?: (error: unknown, tool: string) => void;
@@ -272,7 +273,7 @@ export async function serveMcp(
       ...(options.plugins ? { plugins: options.plugins } : {}),
       tabs: options.tabHandlers ?? ({} as never),
       ...(options.browser ? { browser: options.browser } : {}),
-      ...(options.sessionPerson ? { sessionPerson: options.sessionPerson } : {}),
+      ...(options.agentPerson ? { agentPerson: options.agentPerson } : {}),
       ...(options.commands ? { commands: options.commands } : {}),
       administration:
         options.administration ??
@@ -456,10 +457,10 @@ export function commands(
   return {
     failures,
     effects,
-    revoke: (connectionId: string) =>
+    revoke: (connectionId: AgentConnectionId) =>
       run({ type: "connection.revoke", connectionId, idempotencyKey: randomUUID() }),
     update: (
-      connectionId: string,
+      connectionId: AgentConnectionId,
       change: Partial<Extract<ConnectionCommand, { type: "connection.update" }>>,
     ) =>
       run({
@@ -469,9 +470,9 @@ export function commands(
         idempotencyKey: randomUUID(),
         ...change,
       }),
-    remove: (connectionId: string) =>
+    remove: (connectionId: AgentConnectionId) =>
       run({ type: "connection.remove", connectionId, idempotencyKey: randomUUID() }),
-    acknowledge: (connectionId: string) =>
+    acknowledge: (connectionId: AgentConnectionId) =>
       run({
         type: "connection.uncertain.acknowledge",
         connectionId,

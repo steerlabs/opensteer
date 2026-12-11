@@ -26,6 +26,7 @@ import {
 } from "@opensteer/browser-profile/grant";
 import { maxBrowserSourceCookies } from "@opensteer/browser-profile/source-state";
 import {
+  AgentConnectionIdSchema,
   BrowserProfileIdSchema,
   BrowserSessionIdSchema,
   BrowserSiteSchema,
@@ -456,7 +457,7 @@ export const BrowserSessionStateSchema = z.strictObject({
   personUsed: z.array(BrowserSurfaceIdSchema),
   pinned: z.array(BrowserSurfaceIdSchema),
   keepAwake: z.boolean().optional(),
-  /** Tabs a live Run or connected agent's session works in: slept last, under pressure only. */
+  /** Tabs a live Run or a connected agent's open work uses: slept last, under pressure only. */
   agentTabs: z.array(BrowserSurfaceIdSchema).optional(),
 });
 export type BrowserSessionState = z.infer<typeof BrowserSessionStateSchema>;
@@ -1476,12 +1477,9 @@ export type TargetedBrowserClientMessage = z.infer<typeof TargetedBrowserClientM
 export type BrowserSessionOpener = z.infer<typeof BrowserSessionOpenerSchema>;
 export const BrowserSessionOpenerRecordSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("person"), userId: UserIdSchema }),
-  // A connected agent's own session works on a task without a Run.
-  z.strictObject({
-    kind: z.literal("task"),
-    threadId: ThreadIdSchema,
-    runId: RunIdSchema.optional(),
-  }),
+  z.strictObject({ kind: z.literal("task"), threadId: ThreadIdSchema, runId: RunIdSchema }),
+  // A connected agent working directly: it has no task and no Run.
+  z.strictObject({ kind: z.literal("agent"), connectionId: AgentConnectionIdSchema }),
   z.strictObject({ kind: z.literal("opensteer"), threadId: ThreadIdSchema }),
   z.strictObject({ kind: z.literal("automation") }),
 ]);
@@ -1501,6 +1499,8 @@ export function projectBrowserSessionOpener(
     return reader.visibleThreadIds.has(opener.threadId)
       ? { kind: "opensteer" }
       : { kind: "unknown" };
+  // The reader is the Home's owner: every connected agent is theirs to see.
+  if (opener.kind === "agent") return { kind: "agent", connectionId: opener.connectionId };
   return opener;
 }
 export const HostedBrowserSessionSchema = z.object({

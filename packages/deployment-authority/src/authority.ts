@@ -81,8 +81,12 @@ export type HostBootstrapMethod = z.infer<typeof HostBootstrapMethodSchema>;
  *    ui.update are gone, plugins.call takes readOnly and plugins.page.view a path.
  * 79 combines one Opensteer per account on one main computer with Devices and unified plugins +
  *    custom interfaces.
+ * 80 makes a connected agent its own entity: its direct work makes no task and no session, its
+ *    asks originate from its connection (`originatingConnectionId`) with no task, its live state
+ *    is `host.agent-live` by connection, and the person stops and resumes it (`agent.stop`,
+ *    `agent.resume`, `stoppedAt`). Both numbers move: the next Stable ships its phone app with it.
  */
-export const hostApiVersion = 79;
+export const hostApiVersion = 80;
 /**
  * The oldest app this Home still serves. An app states its own `hostApiVersion`, and a Home serves
  * it from this number to its own: an app a release behind its Home keeps working, and an app
@@ -90,7 +94,7 @@ export const hostApiVersion = 79;
  * something, and moves when a served app could no longer read or be read
  * (`personal-wire.test.ts` says which).
  */
-export const minimumHostApiVersion = 79;
+export const minimumHostApiVersion = 80;
 /**
  * The interface epoch: each interface build records the one of the source it was made from, and
  * is served only while it is the Home's and its `hostApiVersion` meets `minimumHostApiVersion`. A

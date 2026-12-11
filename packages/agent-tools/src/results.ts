@@ -51,8 +51,13 @@ const classifiedErrorCodes = new Map<string, string>([
 ]);
 const connectionErrorCodes = new Map([
   ["person-declined", "declined_by_person"],
-  ["agent-session-stopped", "stopped_by_person"],
+  // The person stopped the agent: every call is refused until they press Resume.
+  ["agent-stopped", "stopped_by_person"],
+  // The person stopped the device a call worked on: that work ends, and the agent may go on.
+  ["work-stopped", "stopped_by_person"],
   ["authority-changed", "access_changed"],
+  // The work a call ran in closed under it (went quiet, narrowed): sending it again opens new work.
+  ["agent-work-closed", "access_changed"],
   ["target-unavailable", "not_found"],
 ]);
 const toolNames = new Set<string>(agentTools.map(({ name }) => name));

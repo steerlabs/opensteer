@@ -13,6 +13,7 @@ import {
   AuthSessionIdSchema,
   DeploymentIdSchema,
   utf8ByteLength,
+  requestTitleText,
   type Thread,
   type Request,
   type ThreadInputQueue,
@@ -62,7 +63,7 @@ export function mockScopedTask(
   lastReplyPreview: string | null,
   failurePreview: string | null,
   runs: readonly { readonly threadId: string; readonly status: string }[] = [],
-  summary?: Pick<ThreadSummary, "agentSessionId" | "externalWork" | "work">,
+  summary?: Pick<ThreadSummary, "work">,
 ) {
   const own = runs.filter(({ threadId }) => threadId === thread.id);
   return {
@@ -86,8 +87,6 @@ export function mockScopedTask(
       : {}),
     environmentId: thread.environmentId,
     harnessInstanceId: thread.harnessInstanceId,
-    ...(summary?.agentSessionId ? { agentSessionId: summary.agentSessionId } : {}),
-    ...(summary?.externalWork ? { externalWork: summary.externalWork } : {}),
     ...(summary && !taskWorkIsIdle(summary.work) ? { work: summary.work } : {}),
     runQueued:
       own.some(({ status }) => status === "queued") &&
@@ -117,13 +116,18 @@ export function mockScopedShell(
     );
   const listed = new Set<string>(tasks.map(({ id }) => id));
   const activeIds = active.map(({ thread }) => thread.id).filter((id) => listed.has(id));
-  const attention = (snapshot.needsYou?.entries ?? []).slice(0, 200).map((entry) => ({
-    id: entry.request.id,
-    kind: "request",
-    threadId: entry.originThreadId,
-    revision,
-    title: entry.title,
-  }));
+  const attention = (snapshot.needsYou?.entries ?? [])
+    .slice(0, 200)
+    .map(({ navigation, request }) => ({
+      id: request.id,
+      kind: "request",
+      threadId: request.originatingThreadId,
+      revision,
+      title:
+        navigation.kind === "task"
+          ? navigation.title
+          : requestTitleText(request.presentation).slice(0, 240),
+    }));
 
   return PersonalNetworkShellSnapshotSchema.parse({
     deploymentId: snapshot.deploymentId,

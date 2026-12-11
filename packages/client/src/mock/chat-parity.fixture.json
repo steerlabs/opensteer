@@ -203,6 +203,7 @@
         "lastActionUncertain": false,
         "lastActionUncertainDetail": null,
         "revokedAt": null,
+        "stoppedAt": null,
         "identityAtConsent": null,
         "bridge": {
           "accountId": "cha_00000000-0000-4000-8000-000000000008",
@@ -243,7 +244,8 @@
         },
         "createdAt": "2026-01-01T00:00:00.000Z",
         "lastUsedAt": null,
-        "expiresAt": null
+        "expiresAt": null,
+        "latestOperation": null
       }
     ]
   },

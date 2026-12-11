@@ -95,7 +95,7 @@ export async function lockComputerApprovalRequestThreads(
         { id: string }
       >
     | readonly string[],
-  otherThreads: readonly ThreadId[] = [],
+  otherThreads: readonly (ThreadId | null)[] = [],
 ) {
   if (Array.isArray(setupIds) && setupIds.length === 0) return lockRequestThreads(tx, otherThreads);
   const linked = await tx

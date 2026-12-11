@@ -44,7 +44,9 @@ it("a streamed reply redraws only its own task's row and the tabs it is in", asy
   });
   const holding = new Set<string>(
     placeList(client.getSnapshot())
-      .filter((place) => place.occupants.some((occupant) => occupant.threadId === threadId))
+      .filter((place) =>
+        place.occupants.some(({ owner }) => owner.kind === "task" && owner.threadId === threadId),
+      )
       .map((place) => place.key),
   );
   expect(drawn(counts, "TaskRowItem", [threadId!]), "the replying task's row").toEqual([threadId]);

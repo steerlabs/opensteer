@@ -579,29 +579,6 @@
       }
     },
     {
-      "type": "agent.session.stop",
-      "family": "tasks",
-      "governs": "a connected agent's direct session ← `threadId`,`agentSessionId`",
-      "faces": [
-        {
-          "when": null,
-          "class": "narrow",
-          "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
-            "d": "now"
-          }
-        }
-      ],
-      "note": "(c)(d): its own session only; another connection's → nf",
-      "effect": {
-        "where": "outside",
-        "why": "server.ts:1950: stops a live session",
-        "ongoing": false
-      }
-    },
-    {
       "type": "attachment.upload.create",
       "family": "tasks",
       "governs": "an upload slot for the person's client ← name, size",
@@ -2119,6 +2096,52 @@
       "effect": {
         "where": "outside",
         "why": "connection-routes.ts:384: stops the lineage after the commit",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "agent.stop",
+      "family": "connections",
+      "governs": "a connected agent ← `connectionId`: its work ends, its asks close, every call refused until Resume",
+      "faces": [
+        {
+          "when": null,
+          "class": "narrow",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only, as `agent.resume`: an agent never stops itself or another; every agent reads it as not there. A narrowing, so it runs on a sealed Home",
+      "effect": {
+        "where": "outside",
+        "why": "server.ts:2813 → agent-work-service.ts:705: ends the agent's live work after the commit",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "agent.resume",
+      "family": "connections",
+      "governs": "same",
+      "faces": [
+        {
+          "when": null,
+          "class": "widen-other",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person only: an agent may never lift a Stop, its own or another's, not even at Full access or through an approved proposal; every agent reads it as not there",
+      "effect": {
+        "where": "database",
+        "why": "server.ts:2821 → agent-work-service.ts:723: clears the Stop in one store write",
         "ongoing": false
       }
     },

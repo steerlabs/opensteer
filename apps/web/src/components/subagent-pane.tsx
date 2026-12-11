@@ -534,7 +534,7 @@ function PaneFooter({
   const followUps = useDeviceGrantFollowUps({
     liveRequestIds: own.map((item) => item.surface.request.id),
     nodeId,
-    threadId,
+    scope: threadId,
   });
   const footer = subagentFooter(
     card,
@@ -551,8 +551,8 @@ function PaneFooter({
             items={own}
             onOpen={() => undefined}
             openId={card.requestId}
+            scope={threadId}
             subagentNodeId={nodeId}
-            threadId={threadId}
           />
         </div>
       ) : null}

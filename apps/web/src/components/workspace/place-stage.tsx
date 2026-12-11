@@ -1,4 +1,3 @@
-import { agentSessionSlot } from "@opensteer/client/host";
 import {
   actingOccupants,
   tabAskStep,
@@ -10,7 +9,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useLocation } from "react-router";
 import type { ReactNode } from "react";
 import type { HostClient, PlaceItem } from "@opensteer/client/host";
-import { BrowserSurfaceIdSchema, type TabId } from "@opensteer/core";
+import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
   useHostSelector,
   useOwnerViewReconnect,
@@ -39,11 +38,13 @@ import {
   startPageLink,
   startPageOpening,
   startPageOrigin,
+  ownerPath,
+  workOwnerAt,
   type StartPageLink,
 } from "./navigation.js";
 import { OccupantMarks } from "./occupant-marks.js";
 import { TabStrip } from "./tab-strip.js";
-import { conversationAt, useTaskDirectory, type TaskDirectory } from "./task-directory.js";
+import { useTaskDirectory, type TaskDirectory } from "./task-directory.js";
 import { useWorkspace, useWorkspaceAttention } from "./workspace-context.js";
 
 /**
@@ -155,7 +156,12 @@ function SelectedPlace({
   const presentations = useListedBrowserPresentations(hostClient);
   const pageVisible = usePageVisible();
   const { pathname, state: entryState } = useLocation();
-  const watchPlaceWait = useWatchPlaceWait(hostClient, conversationAt(pathname));
+  // Whose work the middle shows the place of: the task open, or the connected agent whose view is.
+  const owner = useMemo(() => workOwnerAt(pathname), [pathname]);
+  const watchPlaceWait = useWatchPlaceWait(
+    hostClient,
+    owner?.kind === "agent" ? owner.connectionId : null,
+  );
   const known = useRef(new Map<string, PlaceItem>());
   const placeKey = selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
   const live = usePlace(hostClient, placeKey) ?? null;
@@ -314,11 +320,12 @@ function SelectedPlace({
   );
 
   const openMark = useCallback(
-    (threadId: string) => {
-      if (place) nav.showPlaceWithConversation(place.destination, nav.threadPath(threadId));
+    (owner: WorkOwner) => {
+      if (place) nav.showPlaceWithConversation(place.destination, ownerPath(owner));
     },
     [nav, place],
   );
+  const markPlaces = useMemo(() => (placeKey ? [placeKey] : []), [placeKey]);
   const markFallback = useCallback(
     () => document.querySelector<HTMLElement>(".place .browser-address__input, .place button"),
     [],
@@ -334,6 +341,7 @@ function SelectedPlace({
         onOpen={openMark}
         occupants={liveOccupants}
         placeTitle={live.title}
+        places={markPlaces}
         size={20}
       />
     ) : null;
@@ -383,12 +391,8 @@ function SelectedPlace({
     // A start page the person asked for (New tab) is one. Otherwise a task whose agent is using
     // a Mac app shows that app where the launcher would be: Watch, the monitor button, a reload.
     if (startPageOpening(entryState) !== "") return startPage;
-    const threadId = conversationAt(pathname);
-    const slot = threadId ? agentSessionSlot(directory.snapshot, threadId) : null;
     return (
       <TaskAppWatchPane
-        agentName={slot?.connection.label ?? null}
-        agentSessionId={slot?.status === "active" ? slot.sessionId : null}
         fallback={startPage}
         hostClient={hostClient}
         hostConnected={hostConnected}
@@ -400,7 +404,7 @@ function SelectedPlace({
             .openTab(target)
             .then((tab) => show({ kind: "tab", tabId: tab.tabId }), onReportError);
         }}
-        threadId={threadId}
+        owner={owner}
         trailing={trailing}
         visible={pageVisible}
       />

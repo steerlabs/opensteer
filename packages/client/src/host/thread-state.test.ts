@@ -48,34 +48,24 @@ it("uses work's feed sequence independently of the row revision", () => {
   expect(projection.reconcile(thread, original, undefined, {}, clear).work).toBe(idleTaskWork);
 });
 
-it("keeps a newer session end when an older task detail arrives", () => {
+it("keeps a newer origin ending when an older task detail arrives", () => {
   const projection = new ThreadStateProjection();
   const thread = {
     id: createId("thread"),
     status: "running",
     pendingRequests: 0,
     updatedAt: "2026-01-01T00:00:00.000Z",
+    originConnectionId: "mcn_fixture",
   } as unknown as ThreadSummary;
-  const sessionId = createId("agentSession");
-  const externalWork = {
-    sessionId,
-    status: "active",
-    endReason: null,
-    connection: { id: "mcn_fixture", label: "Fixture", clientName: "Fixture" },
-  } as const;
-  const active = { ...thread, agentSessionId: sessionId, externalWork };
-  const ended = { ...externalWork, status: "ended", endReason: "stopped" } as const;
+  const active = { ...thread, endedOrigin: null };
   projection.reconcile(active, SequenceSchema.parse("1"));
   projection.reconcile(
-    { ...thread, status: "idle", agentSessionId: null, externalWork: ended },
+    { ...thread, status: "idle", endedOrigin: "agent" },
     SequenceSchema.parse("2"),
-    undefined,
-    {},
   );
-  expect(projection.view(active)).toMatchObject({ agentSessionId: null, externalWork: ended });
+  expect(projection.view(active)).toMatchObject({ endedOrigin: "agent" });
   expect(projection.reconcile(active, SequenceSchema.parse("1"))).toMatchObject({
-    agentSessionId: null,
-    externalWork: ended,
+    endedOrigin: "agent",
   });
 });
 
@@ -88,13 +78,7 @@ it("fills in fields omitted by the command response from the same revision's soc
     pendingRequests: 0,
     updatedAt: "2026-01-01T00:00:00.000Z",
   } as unknown as ThreadSummary;
-  const sessionId = createId("agentSession");
-  const externalWork = {
-    sessionId,
-    status: "active",
-    endReason: null,
-    connection: { id: "mcn_fixture", label: "Fixture", clientName: "Fixture" },
-  } as const;
+  const originConnectionId = "mcn_fixture";
   const hint = {
     eligible: true,
     eligibleAt: 123,
@@ -104,8 +88,7 @@ it("fills in fields omitted by the command response from the same revision's soc
   projection.reconcile(
     {
       ...thread,
-      agentSessionId: sessionId,
-      externalWork,
+      originConnectionId,
       returnHint: hint,
       retry: { attempt: 1, message: "Retrying", status: "retrying" },
       runQueued: true,
@@ -115,22 +98,18 @@ it("fills in fields omitted by the command response from the same revision's soc
   const done = { ...thread, doneAt: "2026-01-02T00:00:00.000Z", returnHint: null };
   const sequence = SequenceSchema.parse("2");
   projection.reconcile(done, sequence);
-  const ended = { ...externalWork, status: "ended", endReason: "done" } as const;
   const full = {
     ...done,
-    agentSessionId: null,
-    externalWork: ended,
     returnHint: hint,
     retry: null,
     endedOrigin: "agent",
     runQueued: false,
-    originConnectionId: externalWork.connection.id,
+    originConnectionId,
     revision: sequence,
   } as const;
   expect(projection.reconcile(full, sequence)).toMatchObject({
     doneAt: done.doneAt,
-    agentSessionId: null,
-    externalWork: ended,
+    originConnectionId,
     returnHint: null,
     retry: null,
     endedOrigin: "agent",

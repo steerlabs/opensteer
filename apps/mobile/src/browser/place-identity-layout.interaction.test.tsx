@@ -14,6 +14,7 @@ import {
   textFaults,
 } from "../../test-support/yoga-frames.js";
 import type { RankedPlaceAgents } from "./place-agents.js";
+import { standingTask } from "../../test-support/place-agent-fixtures.js";
 
 /*
  * A tab's bar and its banner, laid out by React Native's own layout engine. The address is a
@@ -112,22 +113,8 @@ afterEach(() => {
 const task = "Compare hotels near the conference centre in Lisbon";
 const leading: RankedPlaceAgents = {
   agents: [
-    {
-      acting: true,
-      lastActiveAt: "2026-10-13T00:00:00.000Z",
-      mark: null,
-      standing: "acting",
-      threadId: "thread-a",
-      title: task,
-    },
-    {
-      acting: false,
-      lastActiveAt: "2026-10-13T00:00:00.000Z",
-      mark: null,
-      standing: "holding",
-      threadId: "thread-b",
-      title: "Tokyo trip",
-    },
+    standingTask("thread-a", task, "acting"),
+    standingTask("thread-b", "Tokyo trip", "holding"),
   ],
   unnamedActing: false,
 };

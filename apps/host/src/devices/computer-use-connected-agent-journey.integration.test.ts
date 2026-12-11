@@ -2,39 +2,34 @@ import { discoverHandler } from "../mcp/handlers/discover.js";
 import {
   AgentConnectionStore,
   admitExecution,
+  agentWorkBinding,
+  agentWorkOpen,
   integrationConnectionGrantTarget,
   reachesTarget,
-  TriggerStore,
   createDatabase,
 } from "@opensteer/database";
-import { installPersonalMutationHooks } from "@opensteer/database/personal-mutation";
 import { computer_use as computerUseTool } from "@opensteer/agent-tools/tools";
 import {
+  AgentConnectionIdSchema,
   AgentGrantSchema,
   OpensteerError,
   ToolFailureSchema,
   type RequestId,
   type ThreadAccessMode,
   DeviceIdSchema,
-  ThreadIdSchema,
   type DeviceId,
   createId,
   type RunnerId,
-  type ThreadId,
 } from "@opensteer/core";
-import {
-  AgentSessionService,
-  connectionCleanupEnding,
-} from "../agent-sessions/agent-session-service.js";
+import { AgentWorkService, connectionCleanupEnding } from "../agent-work/agent-work-service.js";
 import { DisplayStreamHub } from "../computer-use/display-stream-hub.js";
 import { agentToolFailure } from "../mcp/agent-tool-failure.js";
 import type { ConnectionCaller } from "../mcp/agent-caller.js";
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
-import { agentSessionComputerKey, endSessionComputerWork } from "./device-service.js";
+import { agentWorkComputerKey, endAgentWorkComputers } from "./device-service.js";
 import { type DeviceServicesTestOptions } from "../devices/device-services.test-support.js";
 import { IntegrationConnectionIdSchema } from "@opensteer/integration-core/ids";
-import { CommandService, KeyedAdmissionQueue } from "@opensteer/orchestration";
 import { machineAccessPolicyDefault } from "@opensteer/protocol";
 import { ManualClock } from "@opensteer/shared/test-support/clock";
 import { sql } from "kysely";
@@ -64,11 +59,11 @@ const baseDatabaseUrl = process.env.OPENSTEER_TEST_DATABASE_URL;
 const integration = baseDatabaseUrl ? describe : describe.skip;
 
 /**
- * A connected agent driving the one app or phone screen it was granted, through its own session:
- * the real handler, session pipeline, resolver, computer-use service and REPL, with the phone
- * faked on its real `integrations` stream, the same seam as every case above.
+ * A connected agent driving the one app or phone screen it was granted, in its own work: the real
+ * handler, operation pipeline, resolver, computer-use service and REPL, with the phone faked on
+ * its real `integrations` stream, the same seam as every case above.
  */
-integration.sequential("Computer use for a connected agent, through its session", () => {
+integration.sequential("Computer use for a connected agent, in its own work", () => {
   let isolated: Awaited<ReturnType<typeof createMachineAccessDatabase>>;
   let database: ReturnType<typeof createDatabase>;
   beforeAll(async () => {
@@ -209,12 +204,12 @@ integration.sequential("Computer use for a connected agent, through its session"
       .select("grantRevision")
       .where("id", "=", record.id)
       .executeTakeFirstOrThrow();
-    const sessions = new AgentSessionService({
+    const agentWork = new AgentWorkService({
       store: world.store,
       holdMs: 0,
-      // As the runtime wires it: a session's end takes its computer work with it.
+      // As the runtime wires it: the work's close takes its computer work with it.
       closeBinding: (bindingId) =>
-        endSessionComputerWork(bindingId, {
+        endAgentWorkComputers(bindingId, {
           computerUse: world.computerUse,
           devices: world.platform.devices,
         }),
@@ -222,7 +217,7 @@ integration.sequential("Computer use for a connected agent, through its session"
     const handlers = new DeviceToolHandlers({
       devices: world.platform.devices,
       access: {} as never,
-      sessions,
+      agentWork,
     });
     const caller: ConnectionCaller = {
       kind: "connection",
@@ -260,7 +255,6 @@ integration.sequential("Computer use for a connected agent, through its session"
         ...output.structuredContent,
         requestId: output.structuredContent?.requestId,
         status: output.structuredContent?.status,
-        taskId: ThreadIdSchema.parse(output.structuredContent?.taskId),
         content: output.content,
         error: output.structuredContent?.error,
         isError: output.isError,
@@ -278,7 +272,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       },
     );
     const listApps = (
-      input: { id?: string; query?: string; taskId?: ThreadId } = {},
+      input: { id?: string; query?: string } = {},
       operationKey: string = randomUUID(),
     ) => discover({ caller, input, operationKey });
     const answer = async (requestId: string, decision: "allow" | "deny") => {
@@ -287,7 +281,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         .select(["id", "revision"])
         .where("id", "=", requestId as RequestId)
         .executeTakeFirstOrThrow();
-      await sessions.respond({
+      await agentWork.respond({
         requestId: request.id as RequestId,
         expectedRevision: request.revision,
         resolvedBy: world.owner.userId,
@@ -305,7 +299,8 @@ integration.sequential("Computer use for a connected agent, through its session"
           "targetGeneration",
           "calls",
           "resultSummary",
-          "sessionId",
+          "connectionId",
+          "generation",
           "effect",
           "decision",
         ])
@@ -315,7 +310,7 @@ integration.sequential("Computer use for a connected agent, through its session"
       world,
       agents,
       record,
-      sessions,
+      agentWork,
       call,
       caller,
       handlers,
@@ -334,165 +329,53 @@ integration.sequential("Computer use for a connected agent, through its session"
   const tapScript =
     'const p=await phone("Pixel 8"); await p.observe(); await p.tap(1); return "tapped"';
 
-  async function setDone(
-    s: Awaited<ReturnType<typeof connectedAgent>>,
-    threadId: ThreadId,
-    done: boolean,
-    actor: Pick<
-      Parameters<CommandService["setThreadDone"]>[0],
-      "authority" | "actorRunId" | "admission"
-    > = {},
-  ) {
-    const removeHooks = installPersonalMutationHooks(database, {
-      wake: (notice) => {
-        if (notice.doneAgentSessions) {
-          s.sessions.taskDone(notice.doneAgentSessions);
-          expect(s.sessions.liveWork.places(s.world.owner.userId)).toEqual([]);
-        }
-      },
-      onFailure: (error) => {
-        throw error;
-      },
-    });
-    const commands = new CommandService({
-      store: s.world.store,
-      admission: new KeyedAdmissionQueue({
-        maxInFlight: 2,
-        maxQueuedBytes: 64_000,
-        maxQueuedCommands: 8,
-      }),
-      onExecutionQueued: () => undefined,
-    });
+  it("ends an idle Mac hold on the person's Stop and opens the next generation on Resume", async () => {
+    const s = await connectedAgent("full-access", { target: "mac", scope: "everything" });
+    const closing = Promise.withResolvers<void>();
+    const who = { ownerUserId: s.world.owner.userId, connectionId: s.record.id };
     try {
-      return await commands.setThreadDone({
-        threadId,
-        done,
-        requestedBy: s.world.owner.userId,
-        idempotencyKey: randomUUID(),
-        ...actor,
+      const ready = await s.call(
+        { code: "await (await (await target).window()).observe()" },
+        "hold-for-stop",
+      );
+      expect(ready.status).toBe("completed");
+      const { connectionId, generation } = await s.operation("hold-for-stop");
+      const evidence = () =>
+        database
+          .selectFrom("agentDeviceHolds")
+          .select("id")
+          .where("connectionId", "=", connectionId)
+          .where("generation", "=", generation)
+          .execute();
+      expect(await evidence()).toHaveLength(1);
+      s.agentWork.liveWork.note(agentWorkBinding(connectionId, generation), createId("tab"));
+      expect(s.agentWork.liveWork.places(s.world.owner.userId)).toHaveLength(1);
+      s.world.fakeMac.closeGate = closing.promise;
+      // The Stop waits on the Mac's close, which this gate holds.
+      const stopping = s.agentWork.stop(who);
+      await s.world.fakeMac.reached("close");
+      expect(await agentWorkOpen(database, { connectionId, generation })).toBe(false);
+      expect(s.agentWork.liveWork.places(s.world.owner.userId)).toEqual([]);
+      expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
+      expect(await evidence()).toHaveLength(1);
+      closing.resolve();
+      await vi.waitFor(async () => expect(await evidence()).toEqual([]));
+      expect(s.world.fakeMac.openSessions()).toEqual([]);
+      await expect(stopping).resolves.toEqual({ stopped: true });
+      await expect(s.call({ code: "return 2" })).rejects.toMatchObject({
+        reason: "agent-stopped",
       });
+      await expect(s.agentWork.resume(who)).resolves.toEqual({ resumed: true });
+      const fresh = await s.call({ code: "return 3" }, "after-resume");
+      expect(fresh.status).toBe("completed");
+      expect((await s.operation("after-resume")).generation).toBe(generation + 1);
     } finally {
-      removeHooks();
+      closing.resolve();
+      await s.world.close();
     }
-  }
+  });
 
-  it.each(["the person", "a Run", "an automation"] as const)(
-    "ends an idle Mac session when %s marks its task Done and keeps it ended on reopen",
-    async (sender) => {
-      const s = await connectedAgent("full-access", { target: "mac", scope: "everything" });
-      const closing = Promise.withResolvers<void>();
-      try {
-        const ready = await s.call(
-          { code: "await (await (await target).window()).observe()" },
-          "hold-for-done",
-        );
-        expect(ready.status).toBe("completed");
-        const { sessionId } = await s.operation("hold-for-done");
-        const row = () =>
-          database
-            .selectFrom("agentSessions")
-            .select(["status", "endReason"])
-            .where("id", "=", sessionId)
-            .executeTakeFirstOrThrow();
-        const evidence = () =>
-          database
-            .selectFrom("agentSessionDeviceHolds")
-            .select("id")
-            .where("sessionId", "=", sessionId)
-            .execute();
-        expect(await evidence()).toHaveLength(1);
-        s.sessions.liveWork.note(`session:${sessionId}`, createId("tab"));
-        expect(s.sessions.liveWork.places(s.world.owner.userId)).toHaveLength(1);
-        const actor: NonNullable<Parameters<typeof setDone>[3]> = await (async () => {
-          const { world } = s;
-          if (sender === "the person") return {};
-          const source = await world.startRun("Caller of Done");
-          if (sender === "a Run")
-            return {
-              actorRunId: source.runId,
-              admission: {
-                ...source.claims,
-                action: "thread.write",
-                requestFingerprint: "a".repeat(64),
-                requestId: randomUUID(),
-                sourceThreadId: source.threadId,
-                targetThreadIds: [ready.taskId],
-              },
-            } as const;
-          const triggers = new TriggerStore(database);
-          const created = await triggers.create({
-            actorThreadId: null,
-            anchorThreadId: source.threadId,
-            createdBy: world.owner.userId,
-            idempotencyKey: randomUUID(),
-            name: "Automation marking Done",
-            script: { interpreter: null, text: "console.log('ready')" },
-            source: {
-              kind: "schedule",
-              schedule: { expression: "0 9 * * *", kind: "cron", timezone: "UTC" },
-            },
-          });
-          const occurrence = await triggers.enqueueManual({
-            actorThreadId: null,
-            ownerId: world.owner.userId,
-            triggerId: created.trigger.id,
-          });
-          const runnerBootId = randomUUID();
-          await world.store.claimCommand(occurrence.commandId, runnerBootId);
-          const { executionGeneration } = await triggers.startExecution({
-            commandId: occurrence.commandId,
-            runnerBootId,
-            runnerId: source.agentRunnerId,
-          });
-          return {
-            authority: {
-              kind: "trigger",
-              userId: world.owner.userId,
-              accessMode: "full-access",
-              scope: {
-                environmentId: source.environmentId,
-                occurrenceId: occurrence.event.id,
-                executionGeneration,
-                requestedBy: world.owner.userId,
-                runnerBootId,
-                runnerId: source.agentRunnerId,
-                threadId: source.threadId,
-              },
-            },
-          } as const;
-        })();
-        s.world.fakeMac.closeGate = closing.promise;
-        expect(await setDone(s, ready.taskId, true, actor)).toMatchObject({
-          thread: { doneAt: expect.any(String) },
-          doneWhenRunEnds: false,
-        });
-        expect(await row()).toEqual({ status: "ended", endReason: "done" });
-        expect(s.sessions.liveWork.places(s.world.owner.userId)).toEqual([]);
-        expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
-        await s.world.fakeMac.reached("close");
-        expect(await evidence()).toHaveLength(1);
-        closing.resolve();
-        await vi.waitFor(async () => expect(await evidence()).toEqual([]));
-        expect(s.world.fakeMac.openSessions()).toEqual([]);
-        await expect(s.call({ taskId: ready.taskId, code: "return 2" })).rejects.toThrow(
-          "This task's session ended. Leave out taskId to start a new one.",
-        );
-        expect((await setDone(s, ready.taskId, false)).thread.doneAt).toBeNull();
-        expect(await row()).toEqual({ status: "ended", endReason: "done" });
-        await expect(s.call({ taskId: ready.taskId, code: "return 3" })).rejects.toThrow(
-          "This task's session ended. Leave out taskId to start a new one.",
-        );
-        const fresh = await s.call({ code: "return 4" });
-        expect(fresh.status).toBe("completed");
-        expect(fresh.taskId).not.toBe(ready.taskId);
-      } finally {
-        closing.resolve();
-        await s.world.close();
-      }
-    },
-  );
-
-  it("interrupts a sent Mac call on Done and records why its effect is unknown", async () => {
+  it("interrupts a sent Mac call on the person's Stop and records why its effect is unknown", async () => {
     const s = await connectedAgent("full-access", { target: "mac" });
     const gate = Promise.withResolvers<void>();
     try {
@@ -501,27 +384,27 @@ integration.sequential("Computer use for a connected agent, through its session"
       });
       expect(ready.status).toBe("completed");
       s.world.fakeMac.actGate = gate.promise;
-      const running = s.call(
-        { taskId: ready.taskId, code: 'await w.type("hello")' },
-        "done-in-flight",
-      );
+      const running = s.call({ code: 'await w.type("hello")' }, "stop-in-flight");
       const settled = running.catch((error: unknown) => error);
       await s.world.fakeMac.reached("act");
-      expect((await setDone(s, ready.taskId, true)).thread.doneAt).not.toBeNull();
+      const stopping = s.agentWork.stop({
+        ownerUserId: s.world.owner.userId,
+        connectionId: s.record.id,
+      });
+      expect(await settled).toMatchObject({ message: "The person stopped this work." });
+      expect(await s.operation("stop-in-flight")).toMatchObject({
+        outcome: "unknown",
+        ending: "stopped",
+      });
+      gate.resolve();
+      await expect(stopping).resolves.toEqual({ stopped: true });
       expect(
         await database
-          .selectFrom("agentSessions")
-          .select(["status", "endReason"])
-          .where("threadId", "=", ready.taskId)
-          .executeTakeFirst(),
-      ).toEqual({ status: "ended", endReason: "done" });
-      expect(await settled).toMatchObject({
-        message: "This task was marked Done.",
-      });
-      expect(await s.operation("done-in-flight")).toMatchObject({
-        outcome: "unknown",
-        ending: "task-done",
-      });
+          .selectFrom("agentConnections")
+          .select("stoppedAt")
+          .where("id", "=", s.record.id)
+          .executeTakeFirstOrThrow(),
+      ).toEqual({ stoppedAt: expect.any(Date) });
     } finally {
       gate.resolve();
       await s.world.close();
@@ -533,8 +416,12 @@ integration.sequential("Computer use for a connected agent, through its session"
     await s.world.store.driveConnectionCleanups({
       stopper: {
         stop: async () => {},
-        stopAgentSession: (attempt, change, settle) =>
-          s.sessions.stopAgentSession(attempt.id, connectionCleanupEnding(change.reason), settle),
+        stopAgentWork: (attempt, change, settle) =>
+          s.agentWork.stopAgentWork(
+            { connectionId: attempt.id, generation: attempt.generation },
+            connectionCleanupEnding(change.reason),
+            settle,
+          ),
       },
     });
     return (await s.agents.list(s.world.owner.userId, { includeRevoked: true })).find(
@@ -545,30 +432,30 @@ integration.sequential("Computer use for a connected agent, through its session"
   it("supersedes a connected agent's older browser place when the Mac receives computer work", async () => {
     const s = await connectedAgent("full-access", { target: "mac", personApproved: true });
     try {
-      const started = await s.call({ code: "return 1" }, "work-place-task");
-      const { sessionId } = await s.operation("work-place-task");
+      await s.call({ code: "return 1" }, "work-place-task");
+      const { connectionId, generation } = await s.operation("work-place-task");
       const ownerId = s.world.owner.userId;
       const tabId = createId("tab");
-      s.sessions.liveWork.note(`session:${sessionId}`, tabId);
-      expect(s.sessions.liveWork.places(ownerId)).toEqual([
-        { threadId: started.taskId, sessionId, tabId },
+      s.agentWork.liveWork.note(agentWorkBinding(connectionId, generation), tabId);
+      expect(s.agentWork.liveWork.places(ownerId)).toEqual([
+        { connectionId, place: { kind: "tab", tabId } },
       ]);
       const played = await s.call(
         {
-          taskId: started.taskId,
           readOnly: true,
           code: 'const w = await (await app("Notes")).window(); print(await w.observe())',
         },
         "work-place-mac",
       );
       expect(played.isError).not.toBe(true);
-      expect(s.sessions.liveWork.places(ownerId)).toEqual([
+      expect(s.agentWork.liveWork.places(ownerId)).toEqual([
         {
-          threadId: started.taskId,
-          sessionId,
-          tabId: null,
-          computerId: s.computerId,
-          target: (await s.operation("work-place-mac")).target,
+          connectionId,
+          place: {
+            kind: "computer",
+            computerId: s.computerId,
+            target: (await s.operation("work-place-mac")).target,
+          },
         },
       ]);
     } finally {
@@ -585,14 +472,14 @@ integration.sequential("Computer use for a connected agent, through its session"
       try {
         const started = await s.call({ code: "return 1" }, "unsent-hold");
         expect(started.status).toBe("completed");
-        const { sessionId } = await s.operation("unsent-hold");
+        const { connectionId, generation } = await s.operation("unsent-hold");
         const machine = { ownerUserId: owner.userId, deviceId: s.computerId, deviceName: mac };
         const authority = {
-          kind: "agent-session" as const,
-          runId: agentSessionComputerKey(sessionId),
+          kind: "binding" as const,
+          runId: agentWorkComputerKey(agentWorkBinding(connectionId, generation)),
           bindingGeneration: 0 as const,
-          threadId: started.taskId,
-          sessionId,
+          owner: { kind: "agent" as const, connectionId },
+          work: { connectionId, generation },
           assertActive: async () => {},
         };
         const target = { kind: "app" as const, app: apps.notes, access: "read" as const };
@@ -619,9 +506,9 @@ integration.sequential("Computer use for a connected agent, through its session"
         await expect(computerUse.sendObserve(first, target, false)).rejects.toThrow(
           "Before submission",
         );
-        expect(await database.selectFrom("agentSessionDeviceHolds").select("id").execute()).toEqual(
-          [{ id: first.sessionId }],
-        );
+        expect(await database.selectFrom("agentDeviceHolds").select("id").execute()).toEqual([
+          { id: first.sessionId },
+        ]);
         if (last) computerUse.release(last);
         else refuse.resolve();
         await refused;
@@ -689,17 +576,17 @@ integration.sequential("Computer use for a connected agent, through its session"
           device: { id: s.computerId, name: phone },
         },
       });
-      // The phone's frames carry the session's own bookkeeping key, never a Run.
-      const key = agentSessionComputerKey(row.sessionId);
+      // The phone's frames carry the work's own bookkeeping key, never a Run.
+      const key = agentWorkComputerKey(agentWorkBinding(row.connectionId, row.generation));
       expect(s.fake.frames.every((frame) => frame.runId === key)).toBe(true);
       expect(
         await database.selectFrom("runs").select("id").where("id", "=", key).execute(),
       ).toEqual([]);
-      // Watch: the phone's session card names the agent's task.
+      // Watch: the phone's session card names the agent, which works with no Run.
       expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([
         expect.objectContaining({
-          threadId: result.taskId,
-          actor: { threadId: result.taskId },
+          owner: { kind: "agent", connectionId: s.record.id },
+          runId: null,
           display: true,
         }),
       ]);
@@ -986,18 +873,15 @@ integration.sequential("Computer use for a connected agent, through its session"
         expect(await waitingRequests()).toEqual([{ id: pending.requestId }]);
         expect(acts()).toBe(0);
         await s.answer(pending.requestId as string, "allow");
-        const done = await s.call(
-          { code: actInNotes, taskId: pending.taskId },
-          `${scope}-supervised-act`,
-        );
+        const done = await s.call({ code: actInNotes }, `${scope}-supervised-act`);
         expect(done, JSON.stringify(done)).toMatchObject({ status: "completed" });
         expect(acts()).toBe(1);
         const asked = await s.call({ code: actInNotes }, `${scope}-supervised-refused`);
         expect(await waitingRequests()).toEqual([{ id: asked.requestId }]);
         await s.answer(asked.requestId as string, "deny");
-        await expect(
-          s.call({ code: actInNotes, taskId: asked.taskId }, `${scope}-supervised-refused`),
-        ).rejects.toThrow("The person did not allow it.");
+        await expect(s.call({ code: actInNotes }, `${scope}-supervised-refused`)).rejects.toThrow(
+          "The person did not allow it.",
+        );
         expect(acts()).toBe(1);
       } finally {
         await s.world.close();
@@ -1387,7 +1271,7 @@ integration.sequential("Computer use for a connected agent, through its session"
     }
   });
 
-  it("refuses the listing of a session whose task was stopped between the lending and the standing", async () => {
+  it("refuses the listing of an agent the person stopped between the lending and the standing", async () => {
     const s = await connectedAgent("full-access", {
       target: "mac",
       personApproved: true,
@@ -1399,24 +1283,17 @@ integration.sequential("Computer use for a connected agent, through its session"
           code: 'const w = await (await app("Notes")).window(); print(await w.observe())',
           readOnly: true,
         },
-        "session-before-stop",
+        "work-before-stop",
       );
       expect(read, JSON.stringify(read)).toMatchObject({ status: "completed" });
-      const session = await database
-        .selectFrom("agentSessions")
-        .select(["id", "threadId"])
-        .where("connectionId", "=", s.record.id)
-        .where("status", "=", "active")
-        .executeTakeFirstOrThrow();
+      const { connectionId, generation } = await s.operation("work-before-stop");
       const across = await listedAcrossChange(
         s,
-        { ownerUserId: s.world.owner.userId, agentBindingId: `session:${session.id}` },
-        () =>
-          s.sessions.stopSession({
-            ownerUserId: s.world.owner.userId,
-            threadId: session.threadId,
-            sessionId: session.id,
-          }),
+        {
+          ownerUserId: s.world.owner.userId,
+          agentBindingId: agentWorkBinding(connectionId, generation),
+        },
+        () => s.agentWork.stop({ ownerUserId: s.world.owner.userId, connectionId }),
       );
       expect(across).not.toHaveProperty("tools");
       expect(String((across as { error: unknown }).error)).toContain(
@@ -1475,7 +1352,6 @@ integration.sequential("Computer use for a connected agent, through its session"
             computerId: s.computerId,
             app: apps.notes.bundleId,
             code: 'await w.type("test")',
-            taskId: read.taskId,
             readOnly: true,
           };
           const effect = computerUseTool.output.parse(
@@ -1491,7 +1367,6 @@ integration.sequential("Computer use for a connected agent, through its session"
           );
           const receipt = effect.structuredContent!;
           expect(receipt).toMatchObject({
-            taskId: read.taskId,
             status: "failed",
             operationId: expect.any(String),
             next: expect.stringContaining("Earlier steps may have taken effect"),
@@ -1516,7 +1391,7 @@ integration.sequential("Computer use for a connected agent, through its session"
           await mcp.close();
         }
 
-        const args = { code: 'await w.type("test")', taskId: read.taskId };
+        const args = { code: 'await w.type("test")' };
         const pending = await s.call(args, "write-notes");
         expect(pending.status).toBe("pending");
         const request = await database
@@ -1530,7 +1405,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         expect(s.world.fakeMac.frames.filter((frame) => frame.operation === "act")).toEqual([]);
         await s.answer(pending.requestId as string, "allow");
         const done = await s.call(args, "write-notes");
-        expect(done).toMatchObject({ status: "completed", taskId: read.taskId });
+        expect(done).toMatchObject({ status: "completed" });
         expect(done.isError).toBeUndefined();
         expect(s.world.fakeMac.frames.filter((frame) => frame.operation === "act")).toHaveLength(1);
       } finally {
@@ -1678,7 +1553,7 @@ integration.sequential("Computer use for a connected agent, through its session"
             });
         }
         await s.answer(first.requestId as string, "allow");
-        const refreshed = await s.call({ code: tapScript, taskId: first.taskId }, key);
+        const refreshed = await s.call({ code: tapScript }, key);
         expect(refreshed.status).toBe("pending");
         expect(refreshed.requestId).not.toBe(first.requestId);
         expect((await s.operation(key)).targetGeneration).not.toBe(prior.targetGeneration);
@@ -1811,7 +1686,6 @@ integration.sequential("Computer use for a connected agent, through its session"
       expect(await s.apps({}, "overview")).not.toHaveProperty("operationId");
       expect(await s.apps({ id: s.computerId }, "live-inventory")).toMatchObject({
         status: "completed",
-        taskId: expect.any(String),
         operationId: expect.any(String),
         items: [expect.objectContaining({ name: "Messages", kind: "app" })],
         nextCursor: null,
@@ -1873,7 +1747,7 @@ integration.sequential("Computer use for a connected agent, through its session"
     },
   );
 
-  it("cancels a queued live listing when the person stops its task", async () => {
+  it("cancels a queued live listing when the person stops the agent", async () => {
     const s = await connectedAgent("approval-required");
     const resume = Promise.withResolvers<void>();
     const reached = Promise.withResolvers<void>();
@@ -1884,17 +1758,12 @@ integration.sequential("Computer use for a connected agent, through its session"
       return resume.promise.then(() => original(device, action));
     });
     try {
-      const ready = await s.call({ code: "return 1", readOnly: true });
-      const listing = s.apps({ id: s.computerId, taskId: ready.taskId }, "stopped-listing");
+      await s.call({ code: "return 1", readOnly: true });
+      const listing = s.apps({ id: s.computerId }, "stopped-listing");
       await Promise.race([reached.promise, listing]);
-      const { sessionId } = await s.operation("stopped-listing");
       expect(
-        await s.sessions.stopSession({
-          ownerUserId: s.world.owner.userId,
-          threadId: ready.taskId,
-          sessionId,
-        }),
-      ).toEqual({ ended: true });
+        await s.agentWork.stop({ ownerUserId: s.world.owner.userId, connectionId: s.record.id }),
+      ).toEqual({ stopped: true });
       resume.resolve();
       await expect(listing).rejects.toMatchObject({ blocked: { code: "stopped_by_person" } });
       expect(s.fake.received("installed_apps")).toBe(0);
@@ -1950,10 +1819,9 @@ integration.sequential("Computer use for a connected agent, through its session"
       expect(ready.status).toBe("completed");
       s.fake.gate = gate.promise;
       const code = 'print("before tap"); try { await p.tap(1); } catch {} print("continued");';
-      const inFlight = s.call({ code, taskId: ready.taskId }, "lost-effect");
+      const inFlight = s.call({ code }, "lost-effect");
       const unknown = expect(inFlight).resolves.toMatchObject({
         status: "unknown",
-        taskId: ready.taskId,
         operationId: expect.any(String),
         next: "The Home lost track of whether this took effect. Check the current state before doing anything else; never repeat it blindly.",
         error: { code: "outcome-unknown", method: "act" },
@@ -1970,7 +1838,7 @@ integration.sequential("Computer use for a connected agent, through its session"
         outcome: "unknown",
         resultSummary: { scriptError: { code: "outcome-unknown", method: "act" } },
       });
-      expect(await s.call({ code, taskId: ready.taskId }, "lost-effect")).toMatchObject({
+      expect(await s.call({ code }, "lost-effect")).toMatchObject({
         status: "unknown",
       });
       expect(s.fake.received("act")).toBe(1);
@@ -1992,14 +1860,14 @@ integration.sequential("Computer use for a connected agent, through its session"
           .where("id", "=", s.record.id)
           .execute();
       const devices = s.world.platform.devices;
-      const run = devices.runSessionComputerCode.bind(devices);
+      const run = devices.runAgentComputerCode.bind(devices);
       try {
         if (sent) {
           expect(
             await s.call({ code: 'globalThis.p = await phone("Pixel 8"); await p.observe()' }),
           ).toMatchObject({ status: "completed" });
         } else {
-          vi.spyOn(devices, "runSessionComputerCode").mockImplementationOnce(
+          vi.spyOn(devices, "runAgentComputerCode").mockImplementationOnce(
             (session, code, signal) => {
               let checks = 0;
               return run(
@@ -2075,9 +1943,9 @@ integration.sequential("Computer use for a connected agent, through its session"
         state: "handed-off",
         effect: "read",
       });
-      const recovered = new AgentSessionService({ store: s.world.store, holdMs: 0 });
+      const recovered = new AgentWorkService({ store: s.world.store, holdMs: 0 });
       await recovered.start();
-      recovered.stop();
+      recovered.shutdown();
       const reply = computerUseTool.output.parse(
         await mcp.callToolResult(
           "token",
@@ -2110,10 +1978,9 @@ integration.sequential("Computer use for a connected agent, through its session"
       expect(pending).toMatchObject({ status: "pending", requestId: expect.any(String) });
       expect(s.fake.received("act")).toBe(0);
       await s.answer(pending.requestId as string, "allow");
-      const done = await s.call({ code: tapScript, taskId: pending.taskId }, "ask-1");
+      const done = await s.call({ code: tapScript }, "ask-1");
       expect(done, JSON.stringify(done)).toMatchObject({
         status: "completed",
-        taskId: pending.taskId,
       });
       expect(s.fake.received("act")).toBe(1);
       const declined = await s.call({ code: tapScript }, "ask-2");
@@ -2196,7 +2063,6 @@ integration.sequential("Computer use for a connected agent, through its session"
               computerId: s.computerId,
               app: apps.notes.bundleId,
               code: 'print("private-before-stop"); try { await w.key("cmd+a"); } catch {} print("private-after-stop");',
-              taskId: bound.taskId,
             },
             { operationKey: "chip-stop" },
           );
@@ -2212,19 +2078,18 @@ integration.sequential("Computer use for a connected agent, through its session"
           error: {
             code: "stopped_by_person",
             message: "The person stopped this work.",
+            // The Mac's Stop does not stop the agent, so nothing sends it to Resume.
             next: sent
               ? "Part of it may have happened. Check the current state before doing anything else."
-              : "Nothing was sent. Stop this task and ask the person before starting again.",
+              : expect.not.stringContaining("Resume"),
           },
           status: sent ? "unknown" : "refused",
           ending: "stopped",
-          taskId: bound.taskId,
         });
         expect(JSON.stringify(answer)).not.toContain("private-");
         expect((await act()).structuredContent).toMatchObject({
           status: sent ? "unknown" : "refused",
           ending: "stopped",
-          taskId: bound.taskId,
         });
         expect(mac.actReceivedCount).toBe(Number(sent));
         const row = await s.operation("chip-stop");
@@ -2233,13 +2098,16 @@ integration.sequential("Computer use for a connected agent, through its session"
           ending: "stopped",
           resultSummary: null,
         });
+        // The Mac's Stop ends that device work only: the agent's work stays open and the agent
+        // is not stopped.
+        expect(await agentWorkOpen(database, row)).toBe(true);
         expect(
           await database
-            .selectFrom("agentSessions")
-            .select("status")
-            .where("id", "=", row.sessionId)
+            .selectFrom("agentConnections")
+            .select("stoppedAt")
+            .where("id", "=", s.record.id)
             .executeTakeFirstOrThrow(),
-        ).toEqual({ status: "active" });
+        ).toEqual({ stoppedAt: null });
       } finally {
         reply.resolve();
         await mcp.close();
@@ -2325,16 +2193,16 @@ integration.sequential("Computer use for a connected agent, through its session"
           s.world.store.driveConnectionCleanups({
             stopper: {
               stop: async () => {},
-              stopAgentSession: (attempt, change, settle) =>
-                s.sessions.stopAgentSession(
-                  attempt.id,
+              stopAgentWork: (attempt, change, settle) =>
+                s.agentWork.stopAgentWork(
+                  { connectionId: attempt.id, generation: attempt.generation },
                   connectionCleanupEnding(change.reason),
                   settle,
                 ),
             },
             onCleanup: async (change) =>
-              s.sessions.closeConnection(
-                change.connectionId,
+              s.agentWork.closeConnection(
+                AgentConnectionIdSchema.parse(change.connectionId),
                 false,
                 connectionCleanupEnding(change.reason),
               ),
@@ -2384,7 +2252,7 @@ integration.sequential("Computer use for a connected agent, through its session"
   }
 
   it.each(["failed", "outcome-unknown", "lost"] as const)(
-    "accounts for a preceding task Stop when the Mac close is %s",
+    "accounts for a preceding Stop of the agent when the Mac close is %s",
     async (failure) => {
       const s = await connectedAgent("full-access", { target: "mac" });
       const fakeMac = s.world.fakeMac;
@@ -2397,20 +2265,17 @@ integration.sequential("Computer use for a connected agent, through its session"
         expect(opened.status).toBe("completed");
         const holds = fakeMac.openSessions();
         expect(holds).toHaveLength(1);
-        const { sessionId } = await s.operation("retained-mac-hold");
         if (failure === "lost") fakeMac.closeGate = closeAck.promise;
         else fakeMac.closeFailureCode = failure;
-        expect(
-          await s.sessions.stopSession({
-            ownerUserId: s.world.owner.userId,
-            threadId: opened.taskId,
-            sessionId,
-          }),
-        ).toEqual({ ended: true });
+        const stopping = s.agentWork.stop({
+          ownerUserId: s.world.owner.userId,
+          connectionId: s.record.id,
+        });
         if (failure === "lost") {
           await fakeMac.reached("close");
           fakeMac.detach();
         } else await vi.waitFor(() => expect(fakeMac.closeCompletedCount).toBe(1));
+        await expect(stopping).resolves.toEqual({ stopped: true });
         expect(fakeMac.openSessions()).toEqual(holds);
         expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
 
@@ -2418,16 +2283,16 @@ integration.sequential("Computer use for a connected agent, through its session"
           s.world.store.driveConnectionCleanups({
             stopper: {
               stop: async () => {},
-              stopAgentSession: (attempt, change, settle) =>
-                s.sessions.stopAgentSession(
-                  attempt.id,
+              stopAgentWork: (attempt, change, settle) =>
+                s.agentWork.stopAgentWork(
+                  { connectionId: attempt.id, generation: attempt.generation },
                   connectionCleanupEnding(change.reason),
                   settle,
                 ),
             },
             onCleanup: (change) =>
-              s.sessions.closeConnection(
-                change.connectionId,
+              s.agentWork.closeConnection(
+                AgentConnectionIdSchema.parse(change.connectionId),
                 false,
                 connectionCleanupEnding(change.reason),
               ),
@@ -2467,7 +2332,7 @@ integration.sequential("Computer use for a connected agent, through its session"
     },
   );
 
-  for (const ending of ["Stop on the task", "Disconnect"] as const) {
+  for (const ending of ["the person's Stop", "Disconnect"] as const) {
     it(`ends the script in flight on ${ending}, closes the phone's session, and refuses the next call`, async () => {
       const s = await connectedAgent("full-access");
       let resume = () => {};
@@ -2479,41 +2344,41 @@ integration.sequential("Computer use for a connected agent, through its session"
         s.fake.gate = new Promise<void>((resolve) => {
           resume = resolve;
         });
-        const inFlight = s.call({ code: "await p.tap(1)", taskId: first.taskId }, "in-flight");
+        const inFlight = s.call({ code: "await p.tap(1)" }, "in-flight");
         await Promise.race([s.fake.reached("act"), inFlight]);
-        const { sessionId } = await s.operation("in-flight");
-        if (ending === "Stop on the task")
-          expect(
-            await s.sessions.stopSession({
-              ownerUserId: s.world.owner.userId,
-              threadId: first.taskId,
-              sessionId,
-            }),
-          ).toEqual({ ended: true });
+        // The Stop lets go of the phone's session, which answers once the phone does.
+        let stopping: Promise<{ readonly stopped: boolean }> | undefined;
+        if (ending === "the person's Stop")
+          stopping = s.agentWork.stop({
+            ownerUserId: s.world.owner.userId,
+            connectionId: s.record.id,
+          });
         else {
           await s.agents.revoke(s.world.owner.userId, s.record.id);
-          await s.sessions.closeConnection(s.record.id, true);
+          await s.agentWork.closeConnection(s.record.id, true);
         }
         // The script ends now, not when the phone answers, and its outcome is not claimed.
         const message =
-          ending === "Stop on the task"
+          ending === "the person's Stop"
             ? "The person stopped this work."
             : "The person disconnected this agent.";
         await expect(inFlight).rejects.toMatchObject({
           message,
           blocked: {
-            code: ending === "Stop on the task" ? "stopped_by_person" : "access_changed",
+            code: ending === "the person's Stop" ? "stopped_by_person" : "access_changed",
             message,
             next: "Part of it may have happened. Check the current state before doing anything else.",
           },
         });
         expect(await s.operation("in-flight")).toMatchObject({
           outcome: "unknown",
-          ending: ending === "Stop on the task" ? "stopped" : "disconnected",
+          ending: ending === "the person's Stop" ? "stopped" : "disconnected",
         });
         await vi.waitFor(() => expect(s.fake.received("close")).toBeGreaterThan(0));
         expect(s.world.computerUse.sessionsForRunner(s.computerId)).toEqual([]);
-        await expect(s.call({ code: "return 1", taskId: first.taskId })).rejects.toThrow();
+        resume();
+        if (stopping) await expect(stopping).resolves.toEqual({ stopped: true });
+        await expect(s.call({ code: "return 1" })).rejects.toThrow();
         expect(s.fake.received("act")).toBe(1);
       } finally {
         resume();

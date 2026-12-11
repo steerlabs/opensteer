@@ -100,7 +100,6 @@ import { UsageNotice } from "./usage-notice.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
-import { SessionTaskBar, SessionTrace, useSessionTask } from "./agent-work.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
@@ -452,14 +451,6 @@ const ThreadView = memo(function ThreadView({
   // composer: its draft, files and unsent message never follow the reader to
   // another one, and nothing that finishes late lands in the wrong one.
   const composerKey = `${deploymentId ?? ""}:${userId ?? ""}:${thread.id}`;
-  // A connected agent's own task shows its direct activity and published pages.
-  const sessionTask = useSessionTask(hostClient, thread.id);
-  const sessionView = sessionTask?.view ?? null;
-  const agentsOwnTask = sessionView !== null;
-  const publishedPages = useMemo(
-    () => (agentsOwnTask ? entries.filter((entry) => entry.kind === "plugin") : []),
-    [entries, agentsOwnTask],
-  );
   useEffect(() => {
     setActivityView(null);
   }, [composerKey]);
@@ -1513,7 +1504,6 @@ const ThreadView = memo(function ThreadView({
                 onPictureYield={setPictureYielded}
                 onUnfold={runPage.page === null ? null : unfoldRunPage}
                 pageOpen={pageHere && pageStands}
-                session={sessionView}
                 threadId={thread.id}
                 title={title}
                 titleRef={headerTitleRef}
@@ -1601,69 +1591,51 @@ const ThreadView = memo(function ThreadView({
                       {withOutbox.length === 0 &&
                       historyState === undefined &&
                       !transcriptUnknown &&
-                      !waiting?.length &&
-                      !sessionView ? (
+                      !waiting?.length ? (
                         <EmptyThread voice={voiceThread} />
                       ) : null}
-                      {sessionTask ? (
-                        <>
-                          <SessionTrace read={sessionTask.read} view={sessionTask.view} />
-                          {publishedPages.length > 0 ? (
-                            <AgentTranscript
-                              attachmentReader={hostClient}
-                              entries={publishedPages}
-                              rowItemsRef={drawnRows}
-                              scroller={transcriptScroller}
-                              threadId={thread.id}
-                            />
-                          ) : null}
-                        </>
-                      ) : (
-                        <AgentTranscript
-                          rowItemsRef={drawnRows}
-                          followTail={atTail}
-                          // Live work appends to the newest window of one cut; a page read does not.
-                          liveCut={
-                            detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null
-                          }
-                          pinnedMessageIds={pinnedMessageIds}
-                          pinnedRowKeys={pinnedRowKeys}
-                          revealMessage={revealMessage}
-                          scroller={transcriptScroller}
-                          key={thread.id}
-                          attachmentReader={hostClient}
-                          activity={activity}
-                          workLine={workView.line}
-                          browserSessions={tabSource}
-                          browserUses={scope.browserUses}
-                          // A conversation (Opensteer, a direct message) reads as messages, each
-                          // turn's steps behind its reply; work keeps its whole trace in view.
-                          conversation={conversational}
-                          live={live}
-                          computers={computers}
-                          entries={local.transcript}
-                          afterQueue={local.afterQueue}
-                          waitingRequests={scope.waitingRequests}
-                          assignments={scope.assignments}
-                          inputQueuePaused={thread.inputQueuePaused}
-                          renderPasswordsSuggestion={renderPasswordsSuggestion}
-                          queued={queued}
-                          {...(conversational
-                            ? {
-                                activityOwner,
-                                onActivityAnchor: setActivityOwnerAnchor,
-                                onOpenActivity: openTurnActivity,
-                              }
-                            : {})}
-                          onReply={replyWith}
-                          renderTask={renderTaskRows}
-                          requestShown={dockedRequests.length > 0}
-                          startHold={startHold}
-                          subagentReader={scope}
-                          threadId={thread.id}
-                          viewerUserId={userId}
-                        />
-                      )}
+                      <AgentTranscript
+                        rowItemsRef={drawnRows}
+                        followTail={atTail}
+                        // Live work appends to the newest window of one cut; a page read does not.
+                        liveCut={detailCurrent && !loadingEarlier ? `${generation}:${cuts}` : null}
+                        pinnedMessageIds={pinnedMessageIds}
+                        pinnedRowKeys={pinnedRowKeys}
+                        revealMessage={revealMessage}
+                        scroller={transcriptScroller}
+                        key={thread.id}
+                        attachmentReader={hostClient}
+                        activity={activity}
+                        workLine={workView.line}
+                        browserSessions={tabSource}
+                        browserUses={scope.browserUses}
+                        // A conversation (Opensteer, a direct message) reads as messages, each
+                        // turn's steps behind its reply; work keeps its whole trace in view.
+                        conversation={conversational}
+                        live={live}
+                        computers={computers}
+                        entries={local.transcript}
+                        afterQueue={local.afterQueue}
+                        waitingRequests={scope.waitingRequests}
+                        assignments={scope.assignments}
+                        inputQueuePaused={thread.inputQueuePaused}
+                        renderPasswordsSuggestion={renderPasswordsSuggestion}
+                        queued={queued}
+                        {...(conversational
+                          ? {
+                              activityOwner,
+                              onActivityAnchor: setActivityOwnerAnchor,
+                              onOpenActivity: openTurnActivity,
+                            }
+                          : {})}
+                        onReply={replyWith}
+                        renderTask={renderTaskRows}
+                        requestShown={dockedRequests.length > 0}
+                        startHold={startHold}
+                        subagentReader={scope}
+                        threadId={thread.id}
+                        viewerUserId={userId}
+                      />
                       {missingMessage ? (
                         <Unavailable
                           backLabel="Dismiss"
@@ -1723,7 +1695,7 @@ const ThreadView = memo(function ThreadView({
                   onOpen={openRequest}
                   onUnfold={unfoldRequest}
                   openId={openRequestId}
-                  threadId={thread.id}
+                  scope={thread.id}
                 />
                 {inputQueueError !== undefined ? (
                   <button
@@ -1792,9 +1764,7 @@ const ThreadView = memo(function ThreadView({
 
               <div className="composer-dock">
                 <MainComputerHeldNotice />
-                {sessionView ? (
-                  <SessionTaskBar threadId={thread.id} view={sessionView} />
-                ) : voiceThread ? (
+                {voiceThread ? (
                   <VoiceStart
                     dockHidden={phoneStage && !sheetOpen}
                     controls={
@@ -1812,7 +1782,7 @@ const ThreadView = memo(function ThreadView({
                     }
                   />
                 ) : null}
-                {voiceThread || sessionView ? null : endedOriginMessage !== null ? (
+                {voiceThread ? null : endedOriginMessage !== null ? (
                   <p className="notice thread-view__ended-notice" role="status">
                     {endedOriginMessage}
                   </p>
@@ -1886,7 +1856,7 @@ const ThreadView = memo(function ThreadView({
                     }
                   />
                 )}
-                {dock.composerHidden || sessionView || endedOriginMessage !== null ? null : (
+                {dock.composerHidden || endedOriginMessage !== null ? null : (
                   <UsageNotice
                     action={
                       usageAlternative ? (

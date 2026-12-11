@@ -1,11 +1,9 @@
 import { outsideName } from "@opensteer/shared/outsideName";
 import {
   commitPersonalMutation,
-  threadPendingRequestsCount,
   wakeExecutionCommands,
   wakeTriggerSchedules,
 } from "./personal-mutation.js";
-import { closeAgentOperationRequestsAboveMode } from "./agent-session-store.js";
 import { refreshInputQueue } from "./waiting-inputs.js";
 import { lockThreadProviderSession } from "./run-projection-locks.js";
 import { compactionReturnHint } from "./compaction-eligibility.js";
@@ -57,7 +55,6 @@ import {
   type AssignmentSummary,
   DEFAULT_THREAD_ACCESS_MODE,
   ThreadAccessModeSchema,
-  threadAccessModeAtMost,
   ThreadTitleSchema,
   GeneratedThreadTitleSchema,
   type ThreadTitleSource,
@@ -610,7 +607,6 @@ export async function listThreadsForOwner(
   ownerId: UserId,
   limit = 10_000,
   options?: {
-    readonly nativeOnly?: boolean;
     readonly authority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
     readonly openOnly?: true;
     readonly query?: string;
@@ -629,7 +625,6 @@ export async function listThreadsForOwner(
         threadProviderSessionSelection,
         threadContinuationIdentitySelection,
       ])
-      .$if(options?.nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
       .orderBy("threads.updatedAt", "desc")
       .limit(boundedLimit(limit, 10_000));
     if (options?.authority) {
@@ -930,7 +925,6 @@ export async function agentThreadPageForOwner(
     readonly scopeId: string;
     readonly parentThreadId?: ThreadId;
     readonly changedSince?: Date;
-    readonly nativeOnly?: boolean;
     /** Who reads: a memory pass's lineage sees only tasks with personal context. */
     readonly reader: TaskReader;
     readonly done?: boolean;
@@ -978,7 +972,6 @@ export async function agentThreadPageForOwner(
         .where("threads.removedAt", "is", null)
         .$if(input.folder !== undefined, (q) => q.where("threads.folder", "=", input.folder!))
         .$if(input.listedOnly === true, (q) => q.where(sidebarTaskSql()))
-        .$if(input.nativeOnly === true, (q) => q.where("threads.worker", "=", "native"))
         .$if(input.reader.kind === "work", (query) =>
           query.where(readerSees(input.reader, sql.ref("threads.origin_connection_id"))),
         )
@@ -1207,12 +1200,10 @@ export function getThreadForOwner(
   threadId: ThreadId,
   ownerId: UserId,
   lineageConnectionId?: string,
-  nativeOnly?: boolean,
   connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>,
 ): Promise<Thread | null> {
   return readTask(database, personTaskReader, threadId, ownerId, {
     ...(lineageConnectionId === undefined ? {} : { lineageConnectionId }),
-    ...(nativeOnly === undefined ? {} : { nativeOnly }),
     ...(connectionAuthority === undefined ? {} : { connectionAuthority }),
   });
 }
@@ -1227,7 +1218,6 @@ export async function readTask(
   ownerId: UserId,
   options: {
     readonly lineageConnectionId?: string;
-    readonly nativeOnly?: boolean;
     /**
      * Only a task this connection's lineage may change: its own, or the person's. With Everything a
      * connection reads every task but changes only those, so a change reads any other as missing.
@@ -1236,7 +1226,7 @@ export async function readTask(
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   } = {},
 ): Promise<Thread | null> {
-  const { nativeOnly, writableBy, connectionAuthority } = options;
+  const { writableBy, connectionAuthority } = options;
   return withPersonalReadTransaction(database, async (tx) => {
     await requirePersonalOwner(tx, ownerId);
     const scope = connectionAuthority && (await connectionTaskReadScope(tx, connectionAuthority));
@@ -1264,7 +1254,6 @@ export async function readTask(
       .where("threads.id", "=", threadId)
       .where("threads.createdBy", "=", ownerId)
       .where("threads.removedAt", "is", null)
-      .$if(nativeOnly === true, (query) => query.where("threads.worker", "=", "native"))
       .$if(lineageConnectionId !== undefined, (query) =>
         query.where("threads.originConnectionId", "=", lineageConnectionId!),
       )
@@ -2382,7 +2371,7 @@ export async function updateThreadAccessMode(
   return commitPersonalMutation(database, async (transaction) => {
     const observed = await transaction
       .selectFrom("threads")
-      .select(["id", "worker", "accessMode", "environmentId"])
+      .select(["id", "environmentId"])
       .where("id", "=", input.threadId)
       .where("removedAt", "is", null)
       .executeTakeFirst();
@@ -2398,17 +2387,11 @@ export async function updateThreadAccessMode(
       input.requestedBy,
       "Only the execution owner can change this task's access mode",
     );
-    const lowersDirectWork =
-      observed.worker === "external" && !threadAccessModeAtMost(observed.accessMode, accessMode);
-    if (lowersDirectWork)
-      await closeAgentOperationRequestsAboveMode(transaction, observed.id, accessMode, new Date());
     const thread = await transaction
       .selectFrom("threads")
       .selectAll()
       .select([
-        lowersDirectWork
-          ? threadPendingRequestsCount.as("pendingRequests")
-          : threadPendingRequestsSelection,
+        threadPendingRequestsSelection,
         threadVisitSelection,
         threadProviderSessionSelection,
         threadContinuationIdentitySelection,

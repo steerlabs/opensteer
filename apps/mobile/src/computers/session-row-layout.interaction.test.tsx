@@ -62,7 +62,7 @@ const session = {
   openedAt: "2026-09-21T00:00:00.000Z",
   runId: "run_00000000-0000-4000-8000-000000000001",
   sessionId: "cus_1",
-  threadId: "thr_00000000-0000-4000-8000-000000000001",
+  owner: { kind: "task", threadId: "thr_00000000-0000-4000-8000-000000000001" },
   threadTitle: "Compare the quarterly budget drafts and send the summary",
 } as unknown as ComputerUseSessionSummary;
 
@@ -83,7 +83,7 @@ describe("a live session on a device's page", () => {
                 canRespond
                 hostClient={{} as HostClient}
                 machineName="Studio"
-                onOpenThread={() => undefined}
+                onOpenOwner={() => undefined}
                 session={session}
               />
             </View>,

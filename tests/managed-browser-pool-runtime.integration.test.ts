@@ -45,7 +45,7 @@ import {
   RunnerDescriptorSchema,
   runnerProofFormatVersion,
 } from "../packages/protocol/src/index.js";
-import { AgentConnectionStore, beginAgentSession } from "../packages/database/src/index.js";
+import { AgentConnectionStore, openAgentWork } from "../packages/database/src/index.js";
 import {
   BrowserPoolAdmissionClosed,
   listBrowserPoolUnconfirmedClosings,
@@ -1071,7 +1071,7 @@ async function connectMainRunnerSocket(port: number): Promise<{
   return { runnerId, socket };
 }
 
-async function createConnectedAgentSession(
+async function createConnectedAgentWork(
   host: PersonalHostRuntime,
   ownerId: UserId,
   config: HostConfig,
@@ -1106,14 +1106,14 @@ async function createConnectedAgentSession(
     expiresAt: new Date(Date.now() + 60_000),
   });
   expect(await connections.connect(connection.id, { accessHash: randomUUID() })).toBe(true);
-  const { session } = await beginAgentSession(host.store.database, {
+  const work = await openAgentWork(host.store.database, {
     userId: ownerId,
-    agentConnectionId: connection.id,
+    connectionId: connection.id,
   });
   return {
-    agentBindingId: `session:${session.id}`,
+    agentBindingId: work.bindingId,
     ownerId,
-    threadId: session.threadId,
+    owner: { kind: "agent" as const, connectionId: connection.id },
   };
 }
 
@@ -1263,7 +1263,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
       });
 
       // Attach a real connected-agent CDP connection on the same pooled session.
-      const agent = await createConnectedAgentSession(host, ownerId, config);
+      const agent = await createConnectedAgentWork(host, ownerId, config);
       await host.browser.openAgentSession({
         agentBindingId: agent.agentBindingId,
         ownerId,
@@ -1700,7 +1700,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
 
       // The main Runner is not connected (offline), so an admitted connected agent open must be
       // refused BEFORE waking the parked browser!
-      const agent = await createConnectedAgentSession(host, ownerId, config);
+      const agent = await createConnectedAgentWork(host, ownerId, config);
       await expect(
         host.browser.openAgentTab(agent, {
           operationKey: `s2-agent-${randomUUID()}`,
@@ -3716,7 +3716,6 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
 
       // 3) Park to DISK tier, restart the POOL AGENT (dropping relays), restart the Home,
       // and wake on a connected agent's open.
-      const agentBinding = await createConnectedAgentSession(home3, ownerId, config);
       await waitForDiskPark("step3-home3");
       await poolHost.restartAgent();
       const postRestartStatus = await poolHost
@@ -3740,6 +3739,8 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
       );
       expect(home4.browser.resourcePlacements()).toMatchObject([{ runnerId, available: true }]);
 
+      // A Home restart lets go of an agent's work at once: the agent's next call opens it again.
+      const agentBinding = await createConnectedAgentWork(home4, ownerId, config);
       const diskAgentOpen = await home4.browser.openTab(
         ownerId,
         {
@@ -4124,7 +4125,7 @@ describe("Managed browser pool review fixes (W1-W4, S2, S4-S7, idle holds)", () 
         {
           ownerId,
           agentBindingId: `run:${started.runId}`,
-          threadId: task.threadId,
+          owner: { kind: "task", threadId: task.threadId },
         },
       );
       expect(diskRunOpen.tabId).toBeTruthy();
@@ -4676,7 +4677,7 @@ async function wiredPooledHome(key: string, options: { readonly chromium?: boole
       })
       .where("id", "=", runnerId as unknown as import("../packages/core/src/index.js").DeviceId)
       .execute();
-    const agent = await createConnectedAgentSession(host, ownerId, config);
+    const agent = await createConnectedAgentWork(host, ownerId, config);
     /** A connected agent's open on the profile, as a script's newPage makes it. */
     const open = (label: string, signal: AbortSignal) =>
       host.browser.openTab(

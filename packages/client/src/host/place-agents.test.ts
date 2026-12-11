@@ -1,6 +1,8 @@
-import { TabIdSchema } from "@opensteer/core";
+import { TabIdSchema, type AgentLive, type ThreadId } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import type { PlaceOccupant } from "@opensteer/protocol";
+import { mockAgentLiveEpoch, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
+import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import {
   placeAgents,
   placeAgentsWords,
@@ -21,12 +23,14 @@ function occupant(threadId: string, patch: Partial<PlaceOccupant> = {}): PlaceOc
   return {
     acting: false,
     holding: true,
-
     lastActiveAt: "2026-10-20T10:00:00.000Z",
-    threadId: threadId as PlaceOccupant["threadId"],
+    owner: { kind: "task", threadId: threadId as ThreadId },
     ...patch,
   };
 }
+
+const threadOf = (agent: { readonly owner: PlaceOccupant["owner"] }) =>
+  agent.owner.kind === "task" ? agent.owner.threadId : null;
 
 function source(patch: Partial<PlaceAgentSource> = {}): PlaceAgentSource {
   return {
@@ -56,16 +60,12 @@ describe("place agents", () => {
       source(),
     );
     expect(value.unnamedActing).toBe(false);
-    expect(value.agents.map(({ threadId }) => threadId)).toEqual([
-      "thread-hotels",
-      "thread-notes",
-      "thread-trip",
-    ]);
+    expect(value.agents.map(threadOf)).toEqual(["thread-hotels", "thread-notes", "thread-trip"]);
     expect(value.agents[1]).toMatchObject({
       mark: { icon: "document", color: null },
       title: "Shopping list",
     });
-    expect(value.agents[0]?.mark).toEqual({ color: "purple", icon: "bed" });
+    expect(value.agents[0]).toMatchObject({ mark: { color: "purple", icon: "bed" } });
     expect(placeAgentsWords(value)).toEqual({
       detail: "1 working",
       label: "3 agents, 1 working",
@@ -99,7 +99,7 @@ describe("place agents", () => {
       place([occupant("thread-trip"), occupant("thread-private", { acting: true })]),
       source(),
     );
-    expect(value.agents.map(({ threadId }) => threadId)).toEqual(["thread-trip"]);
+    expect(value.agents.map(threadOf)).toEqual(["thread-trip"]);
     expect(placeAgentsWords(value)).toEqual({
       title: "Tokyo trip",
       detail: "Agent working",
@@ -118,5 +118,74 @@ describe("place agents", () => {
         placeAgents(place([occupant("thread-trip", { acting: true })]), source()),
       ),
     ).toBe(false);
+  });
+});
+
+describe("a connected agent in a place", () => {
+  const claude = mockConnectedAgents("seeded").connections.find(
+    ({ id }) => id === mockAgentWorkAgents.working,
+  )!;
+  const held = (patch: Partial<PlaceOccupant> = {}): PlaceOccupant => ({
+    acting: false,
+    holding: true,
+    lastActiveAt: "2026-10-20T10:03:00.000Z",
+    owner: { kind: "agent", connectionId: claude.id },
+    ...patch,
+  });
+  const live = (patch: Partial<AgentLive> = {}): AgentLive => ({
+    connectionId: claude.id,
+    activity: 2,
+    epoch: mockAgentLiveEpoch,
+    acting: true,
+    operations: [],
+    connections: 0,
+    place: tab,
+    ...patch,
+  });
+
+  it("is named from the connections list, and as an external agent before that is read", () => {
+    const named = placeAgents(place([held()]), source(), [claude]);
+    expect(named.agents).toEqual([
+      expect.objectContaining({
+        kind: "agent",
+        key: `agent:${claude.id}`,
+        owner: { kind: "agent", connectionId: claude.id },
+        title: "Claude",
+        acting: false,
+      }),
+    ]);
+    expect(placeAgentsWords(named)).toMatchObject({ title: "Claude", detail: "Idle" });
+    expect(placeAgents(place([held()]), source()).agents[0]?.title).toBe("An external agent");
+    // A new name redraws the bar.
+    expect(samePlaceAgents(named, placeAgents(place([held()]), source()))).toBe(false);
+  });
+
+  it("works here while its live record says it acts with this tab as its place", () => {
+    const at = (agentLive: Record<string, AgentLive>) =>
+      placeAgents(place([held()]), source({ agentLive }), [claude]).agents[0]?.acting;
+    expect(at({ [claude.id]: live() })).toBe(true);
+    expect(at({ [claude.id]: live({ acting: false }) })).toBe(false);
+    expect(
+      at({ [claude.id]: live({ place: { kind: "tab", tabId: TabIdSchema.parse("tab-b") } }) }),
+    ).toBe(false);
+    expect(at({})).toBe(false);
+    // The Home's own word on the occupant is enough.
+    expect(placeAgents(place([held({ acting: true })]), source(), [claude]).agents[0]?.acting).toBe(
+      true,
+    );
+  });
+
+  it("sits beside a task in the same tab, the one at work first", () => {
+    const value = placeAgents(
+      place([occupant("thread-trip"), held()]),
+      source({ agentLive: { [claude.id]: live() } }),
+      [claude],
+    );
+    expect(value.agents.map(({ kind }) => kind)).toEqual(["agent", "task"]);
+    expect(placeAgentsWords(value)).toEqual({
+      detail: "1 working",
+      label: "2 agents, 1 working",
+      title: "2 agents",
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { AgentConnectionIdSchema, OpensteerError, type UserId } from "@opensteer/core";
 import {
   AgentConnectionStore,
   agentOperationCursor,
@@ -40,7 +40,7 @@ export async function readConnectionDirectory(
     if (!connection || !standing(connection)) throw connectionNotFound();
     const page = await listAgentOperations(database, {
       userId,
-      connectionId,
+      connectionId: AgentConnectionIdSchema.parse(connection.id),
       limit: activityPageSize,
       ...(before ? { before: agentOperationCursor(before)! } : {}),
     });

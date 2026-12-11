@@ -1,25 +1,22 @@
 import {
   AgentOperationEndingSchema,
+  ThreadIdSchema,
   type AgentCommandActivity,
+  type AgentConnectionId,
   type AgentOperationView,
 } from "@opensteer/core";
 import { describe, expect, it } from "vitest";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
-import { mockAgentWork, mockAgentWorkThreads } from "../mock/mock-agent-work.js";
+import { mockAgentWork, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { agentWho, agentWhoOriginParts, agentWithdrawnLine } from "./agent-identity.js";
+import { agentDock } from "./agent-view.js";
 import {
   activityRows,
-  isConnectedAgentTask,
   operationDecisionField,
-  sessionQuestions,
-  sessionSlotFromHome,
   operationRequestView,
   operationRow,
-  sessionTaskRow,
-  sessionTaskView,
-  tabAgentLine,
+  requestAgentId,
 } from "./agent-work.js";
-import type { ThreadSummary } from "./client.js";
 import { connectedAgentActivity, connectedAgentIdentity } from "./connected-agent-view.js";
 
 const now = new Date("2026-11-20T12:00:00.000Z");
@@ -28,23 +25,17 @@ const named = (label: string) => connections.find((connection) => connection.lab
 const seed = mockAgentWork({
   now,
   userId: "usr_0192f4a1-0000-4000-8000-000000000001",
-  template: {
-    id: "thr_00000000-0000-4000-8000-000000000001",
-    title: "t",
-    status: "idle",
-  } as ThreadSummary,
   connections,
 });
-const slot = (thread: keyof typeof mockAgentWorkThreads) => {
-  const id = mockAgentWorkThreads[thread];
-  return sessionSlotFromHome(
-    seed.threads.find((thread) => thread.id === id)!.externalWork,
-    seed.operations
-      .filter(({ operation }) => operation.taskId === id)
-      .map(({ operation }) => operation)
-      .reverse(),
-  )!;
-};
+const agents = mockAgentWorkAgents;
+/** What the agent did, oldest first. */
+const work = (connectionId: AgentConnectionId) =>
+  seed.operations
+    .filter((row) => row.connectionId === connectionId)
+    .map(({ operation }) => operation);
+const asksOf = (requests: typeof seed.requests, connectionId: AgentConnectionId) =>
+  requests.filter((request) => request.originatingConnectionId === connectionId);
+const taskThreadId = ThreadIdSchema.parse("thr_00000000-0000-4000-8000-000000000001");
 
 describe("an origin that does not parse", () => {
   const addresses = (parts: readonly unknown[]) =>
@@ -170,109 +161,8 @@ describe("who a connected agent is", () => {
   });
 });
 
-describe("which tasks a connected agent works itself", () => {
-  const ordinary = { agentSessionId: null, externalWork: null };
-  const delegated = { ...ordinary, startedByOther: true };
-  const seeded = (id: string) => seed.threads.find((thread) => thread.id === id)!;
-
-  it("recognises a session while it works and after it ends", () => {
-    expect(isConnectedAgentTask(seeded(mockAgentWorkThreads.working))).toBe(true);
-    expect(isConnectedAgentTask(seeded(mockAgentWorkThreads.ended))).toBe(true);
-    expect(isConnectedAgentTask({ agentSessionId: slot("working").sessionId })).toBe(true);
-  });
-
-  it("keeps ordinary tasks and tasks a connected agent started for your own agents", () => {
-    expect(isConnectedAgentTask(ordinary)).toBe(false);
-    expect(isConnectedAgentTask(delegated)).toBe(false);
-  });
-});
-
-describe("a task a connected agent works itself", () => {
-  const view = (
-    thread: keyof typeof mockAgentWorkThreads,
-    status: ThreadSummary["status"],
-    acting = true,
-  ) =>
-    sessionTaskView({
-      thread: { status, agentSessionId: slot(thread).sessionId },
-      slot: slot(thread),
-      acting,
-    });
-
-  it("is idle, with Stop, while its session is open but the Home says nothing of it runs", () => {
-    // The original bug: the session (a lease) still open after the agent's work ended.
-    expect(view("working", "running", false)).toMatchObject({
-      state: "idle",
-      statusLine: "“Claude” is idle",
-      stop: { sessionId: slot("working").sessionId },
-    });
-  });
-
-  it("works, waits, is stopped or ends, and offers Stop only while its session is live", () => {
-    expect(view("working", "running")).toMatchObject({
-      state: "working",
-      statusLine: "“Claude” is working",
-      stop: { label: "Stop Claude" },
-    });
-    expect(view("waiting", "waiting")).toMatchObject({
-      state: "waiting",
-      statusLine: "“Grok” is asking",
-    });
-    expect(view("stopped", "idle")).toMatchObject({
-      state: "stopped",
-      statusLine: "Stopped by you",
-      stop: null,
-    });
-    expect(view("ended", "idle")).toMatchObject({
-      state: "ended",
-      statusLine: "Ended: “Shop helper” was disconnected",
-      stop: null,
-    });
-    expect(view("working", "running")?.noComposer).toBe(
-      "“Claude” works this task itself. You can’t write to it here.",
-    );
-    expect(view("working", "running")?.header).toBe("External agent · https://claude.ai");
-  });
-
-  it("is idle when its session is live but quiet, and is any other task's business otherwise", () => {
-    expect(
-      sessionTaskView({
-        thread: { status: "idle", agentSessionId: "ags_x" },
-        slot: null,
-        acting: false,
-      }),
-    ).toMatchObject({
-      state: "idle",
-      statusLine: "An external agent is idle",
-      activity: { kind: "unavailable" },
-    });
-    expect(sessionTaskView({ thread: { status: "running" }, slot: null, acting: true })).toBeNull();
-  });
-
-  it("names Done as the reason a connected agent's session ended", () => {
-    const session = slot("ended");
-    expect(
-      sessionTaskView({
-        thread: { status: "idle", agentSessionId: session.sessionId },
-        slot: { ...session, endReason: "done" },
-        acting: false,
-      }),
-    ).toMatchObject({ state: "ended", statusLine: "Task marked Done", stop: null });
-  });
-
-  it("names the agent and what it is using in Tasks", () => {
-    expect(
-      sessionTaskRow({ thread: { status: "running" }, slot: slot("working"), acting: true }),
-    ).toMatchObject({
-      agent: { name: "Claude", providerId: "anthropic" },
-      line: "“Claude” · Travel",
-      working: true,
-    });
-  });
-});
-
-describe("one operation in a task's activity", () => {
-  const rows = slot("working").operations!.map(operationRow);
+describe("one operation in an agent's history", () => {
+  const rows = work(agents.working).map(operationRow);
 
   it("says what it did in plain words and who allowed it", () => {
     expect(rows[0]).toMatchObject({
@@ -294,10 +184,10 @@ describe("one operation in a task's activity", () => {
   it("never says it ran what may not have: waiting, running, uncertain or not allowed", () => {
     expect(rows[3]?.action).toBe("Run a script on Travel on Studio Mac");
     expect(rows[4]?.action).toBe("Run a script on Travel on Studio Mac");
-    expect(operationRow(slot("waiting").operations![1]!).action).toBe(
+    expect(operationRow(work(agents.waiting)[1]!).action).toBe(
       "Run a script on Shopping on Studio Mac",
     );
-    expect(operationRow(slot("stopped").operations![1]!).action).toBe(
+    expect(operationRow(work(agents.stopped)[1]!).action).toBe(
       "Run a script on Personal on Studio Mac",
     );
   });
@@ -309,16 +199,16 @@ describe("one operation in a task's activity", () => {
   });
 
   it("says when you didn't allow it, when it waits for you, and an unfamiliar tool in plain language", () => {
-    const [, refused] = slot("stopped").operations!.map(operationRow);
+    const [, refused] = work(agents.stopped).map(operationRow);
     expect(refused).toMatchObject({
       allowedBy: "You didn’t allow it",
       outcome: { label: "You didn’t allow it", tone: "muted" },
     });
-    expect(operationRow(slot("waiting").operations![1]!)).toMatchObject({
+    expect(operationRow(work(agents.waiting)[1]!)).toMatchObject({
       allowedBy: null,
       outcome: { label: "Waiting for you" },
     });
-    const odd: AgentOperationView = { ...slot("working").operations![0]!, tool: "calendar_peek" };
+    const odd: AgentOperationView = { ...work(agents.working)[0]!, tool: "calendar_peek" };
     expect(operationRow(odd).action).toBe("Acted on Travel on Studio Mac");
     expect(
       operationRow({
@@ -336,7 +226,7 @@ describe("one operation in a task's activity", () => {
 
 describe("why an operation ended, as the person reads it", () => {
   const unknown = (ending?: AgentOperationView["ending"]): AgentOperationView => ({
-    ...slot("working").operations![3]!,
+    ...work(agents.working)[3]!,
     outcome: "unknown",
     state: "unknown",
     ...(ending === undefined ? {} : { ending }),
@@ -344,10 +234,6 @@ describe("why an operation ended, as the person reads it", () => {
 
   const endingSentences = {
     stopped: ["You stopped this while it ran.", "You stopped this before anything was sent."],
-    "task-done": [
-      "The task was marked Done while this was running.",
-      "The task was marked Done before anything was sent.",
-    ],
     disconnected: [
       "You disconnected this agent while this ran.",
       "You disconnected this agent before anything was sent.",
@@ -425,7 +311,7 @@ describe("why an operation ended, as the person reads it", () => {
 
   it("says a browser that was not ready sent nothing, never that access changed", () => {
     const row = operationRow({
-      ...slot("working").operations![3]!,
+      ...work(agents.working)[3]!,
       outcome: "refused",
       state: "refused",
       decision: {
@@ -448,7 +334,7 @@ describe("why an operation ended, as the person reads it", () => {
   it("says a work the person stopped before it was sent was stopped by them", () => {
     expect(
       operationRow({
-        ...slot("working").operations![3]!,
+        ...work(agents.working)[3]!,
         outcome: "refused",
         state: "refused",
         decision: { by: "refused", reason: "stopped", message: "The person stopped this work." },
@@ -461,36 +347,9 @@ describe("why an operation ended, as the person reads it", () => {
   });
 });
 
-describe("a tab a connected agent uses", () => {
-  const occupant = { threadId: mockAgentWorkThreads.working, title: "Find flights to Lisbon" };
-  it("says who is using it and for which task, and both when the person shares it", () => {
-    expect(tabAgentLine({ occupant, slot: slot("working") })).toEqual({
-      line: "“Claude” is using this page for “Find flights to Lisbon”",
-      lineParts: [
-        { name: "Claude" },
-        " is using this page for ",
-        { name: "Find flights to Lisbon" },
-      ],
-      stop: { sessionId: slot("working").sessionId },
-    });
-    expect(
-      tabAgentLine({ occupant: { ...occupant, title: " " }, slot: slot("working") })?.line,
-    ).toBe("“Claude” is using this page");
-  });
-  it("says stopped after Stop, and nothing for a native task or an ended session", () => {
-    expect(tabAgentLine({ occupant, slot: slot("stopped") })).toEqual({
-      line: "Stopped by you",
-      lineParts: ["Stopped by you"],
-      stop: null,
-    });
-    expect(tabAgentLine({ occupant, slot: slot("ended") })).toBeNull();
-    expect(tabAgentLine({ occupant, slot: null })).toBeNull();
-  });
-});
-
 describe("the Request a direct operation opens", () => {
-  const request = seed.requests[mockAgentWorkThreads.waiting]![0]!;
-  const session = slot("waiting");
+  const request = asksOf(seed.requests, agents.waiting)[0]!;
+  const connection = named("Grok");
   // The view reads only a settled Request's status and answer.
   const answered = (status: "fulfilled" | "declined" | "withdrawn", value?: string) =>
     ({
@@ -500,7 +359,7 @@ describe("the Request a direct operation opens", () => {
     }) as unknown as typeof request;
 
   it("keeps the Home's question, the agent's words and the exact calls apart", () => {
-    const view = operationRequestView({ request, session })!;
+    const view = operationRequestView({ request, connection })!;
     expect(view.question).toBe("Run a script in Shopping?");
     expect(view.listTitle).toBe("“Grok”: Run a script in Shopping?");
     // Where it acts, from the Home's parts; the summary only restates the question.
@@ -524,7 +383,7 @@ describe("the Request a direct operation opens", () => {
   it("takes a Request for an approval only when the Home names its decision field", () => {
     // The same two answers without the Home's operation parts: not an approval.
     expect(
-      operationRequestView({ request: { ...request, agentOperation: undefined }, session }),
+      operationRequestView({ request: { ...request, agentOperation: undefined }, connection }),
     ).toBeNull();
     expect(operationDecisionField({ ...request, agentOperation: undefined })).toBeNull();
     // The parts name a field the form doesn't have: not an approval either.
@@ -539,12 +398,12 @@ describe("the Request a direct operation opens", () => {
 
   it("says allowed, not allowed, expired and no longer needed", () => {
     expect(
-      operationRequestView({ request: answered("fulfilled", "allow"), session }),
+      operationRequestView({ request: answered("fulfilled", "allow"), connection }),
     ).toMatchObject({ state: "allowed", settled: "You allowed this once.", answers: null });
-    expect(operationRequestView({ request: answered("fulfilled", "deny"), session })?.state).toBe(
-      "denied",
-    );
-    expect(operationRequestView({ request: answered("declined"), session })?.settled).toBe(
+    expect(
+      operationRequestView({ request: answered("fulfilled", "deny"), connection })?.state,
+    ).toBe("denied");
+    expect(operationRequestView({ request: answered("declined"), connection })?.settled).toBe(
       "You didn’t allow this.",
     );
     expect(
@@ -553,59 +412,41 @@ describe("the Request a direct operation opens", () => {
           ...answered("withdrawn"),
           agentOperation: { ...request.agentOperation!, expired: true },
         },
-        session,
+        connection,
       })?.settled,
     ).toBe("This request expired. “Grok” was told no one answered.");
     expect(
       operationRequestView({
         request: answered("withdrawn"),
-        session: { ...session, status: "ended", endReason: "stopped" },
+        connection: { ...connection, stoppedAt: "2026-11-20T11:59:00.000Z" },
       })?.settled,
     ).toBe("No longer needed: you stopped “Grok”.");
-  });
-
-  it("leaves every other Request alone", () => {
     expect(
       operationRequestView({
-        request: { ...request, originatingAgentSessionId: null },
-        session,
-      }),
-    ).toBeNull();
+        request: answered("withdrawn"),
+        connection: { ...connection, revokedAt: "2026-11-20T11:59:00.000Z" },
+      })?.settled,
+    ).toBe("No longer needed: “Grok” was disconnected.");
+    expect(operationRequestView({ request: answered("withdrawn"), connection })?.settled).toBe(
+      "No longer needed.",
+    );
+  });
+
+  it("leaves a task's Request alone, even one in the same shape", () => {
+    const tasks = { ...request, originatingConnectionId: null, originatingThreadId: taskThreadId };
+    expect(operationRequestView({ request: tasks, connection })).toBeNull();
+    expect(operationDecisionField(tasks)).toBeNull();
   });
 });
 
 describe("what the Home itself reports for an agent's own work", () => {
-  const work = {
-    sessionId: "ags_00000000-0000-4000-8000-000000000001",
-    status: "ended" as const,
-    endReason: "stopped" as const,
-    connection: { id: "mcn_home", label: "Research agent", clientName: "Research" },
-  };
-  it("keeps a task the agent's after its session ends, and reads activity only once loaded", () => {
-    const view = sessionTaskView({
-      thread: { status: "idle", agentSessionId: null },
-      slot: sessionSlotFromHome(work as never),
-      acting: false,
-    });
-    expect(view).toMatchObject({
-      state: "stopped",
-      stop: null,
-      agent: { name: "Research agent" },
-      activity: { kind: "unavailable" },
-    });
-    expect(
-      sessionTaskView({
-        thread: { status: "idle", agentSessionId: null },
-        slot: sessionSlotFromHome(work as never, []),
-        acting: false,
-      })?.activity,
-    ).toEqual({ kind: "ready", rows: [] });
-  });
+  const connection = { id: "mcn_home", label: "Research agent", clientName: "Research" };
   it("reads an operation's Request from its own parts, by the field the Home names", () => {
     const request = {
       id: "req_1",
       status: "cancelled" as const,
-      originatingAgentSessionId: work.sessionId,
+      originatingThreadId: null,
+      originatingConnectionId: "mcn_home",
       agentOperation: {
         operationId: "aop_1",
         connectionId: "mcn_home",
@@ -631,10 +472,7 @@ describe("what the Home itself reports for an agent's own work", () => {
         ],
       },
     };
-    const view = operationRequestView({
-      request: request as never,
-      session: sessionSlotFromHome(work as never),
-    });
+    const view = operationRequestView({ request: request as never, connection });
     expect(view).toMatchObject({
       summary: "An external agent wants to open a page in Work.",
       agentWords: { text: "To read the report" },
@@ -649,19 +487,19 @@ describe("what a connected agent asks the person itself", () => {
   const asked = mockAgentWork({
     now,
     userId: "usr_0192f4a1-0000-4000-8000-000000000001",
-    template: { id: "thr_00000000-0000-4000-8000-000000000001", title: "t" } as ThreadSummary,
     connections,
     question: true,
   });
-  const question = asked.requests[mockAgentWorkThreads.working]![0]!;
-  const operation = asked.requests[mockAgentWorkThreads.waiting]![0]!;
+  const question = asksOf(asked.requests, agents.working)[0]!;
+  const operation = asksOf(asked.requests, agents.waiting)[0]!;
 
   it("is a question with its own choices, never a direct operation's Allow once", () => {
     // The Home records ask_person with its presentation and no operation parts.
     expect(question.agentOperation).toBeUndefined();
     expect(operationRequestView({ request: question })).toBeNull();
-    expect(sessionQuestions([operation, question])).toEqual([question]);
-    const asked = sessionQuestions([question])[0]!.presentation;
+    expect(operationDecisionField(operation)).not.toBeNull();
+    expect(operationDecisionField(question)).toBeNull();
+    const asked = question.presentation;
     if (asked.kind !== "form") throw new Error("not a form");
     expect(asked.fields[0]!.choices?.map(({ label }) => label)).toEqual([
       "Done",
@@ -690,18 +528,23 @@ describe("what a connected agent asks the person itself", () => {
     // Only the Home says a Request is an operation approval, never the look of its answers.
     expect(operationDecisionField(lookalike)).toBeNull();
     expect(operationRequestView({ request: lookalike })).toBeNull();
-    expect(sessionQuestions([lookalike])).toEqual([lookalike]);
   });
 
-  it("leaves an answered question and any other task's Request alone", () => {
-    expect(sessionQuestions([{ ...question, status: "fulfilled" }])).toEqual([]);
-    expect(sessionQuestions([{ ...question, originatingAgentSessionId: null }])).toEqual([]);
+  it("belongs to the agent that asked it, and a task's Request to no agent", () => {
+    expect(requestAgentId(question)).toBe(agents.working);
+    expect(
+      requestAgentId({
+        ...question,
+        originatingConnectionId: null,
+        originatingThreadId: taskThreadId,
+      }),
+    ).toBeNull();
   });
 });
 
 describe("a connection's activity, its operations and its commands (C5)", () => {
   it("is one list, newest first, each command in the Home's sentence with what became of it", () => {
-    const operation = slot("working").operations![0]!;
+    const operation = work(agents.working)[0]!;
     const at = (minutes: number) => new Date(Date.parse(operation.createdAt) + minutes * 60_000);
     const command = (
       id: string,
@@ -745,40 +588,34 @@ describe("a connection's activity, its operations and its commands (C5)", () => 
 });
 
 describe("outside names in agent work copy (Y3)", () => {
-  const request = seed.requests[mockAgentWorkThreads.waiting]![0]!;
-  const session = slot("waiting");
+  const request = asksOf(seed.requests, agents.waiting)[0]!;
 
-  it("quotes an unverified agent named Opensteer in approval cards, asking rows, and tab status", () => {
-    const spoofedSession = {
-      ...session,
-      connection: {
-        ...session.connection!,
-        label: "Opensteer",
-        clientName: "Opensteer",
-      },
-    };
-    const view = operationRequestView({ request, session: spoofedSession })!;
+  it("quotes an unverified agent named Opensteer in approval cards and on its agent view", () => {
+    const spoofed = { ...named("Grok"), label: "Opensteer", clientName: "Opensteer" };
+    const view = operationRequestView({ request, connection: spoofed })!;
     expect(view.listTitle).toBe("“Opensteer”: Run a script in Shopping?");
     expect(view.agentWords?.label).toBe("“Opensteer” says:");
     expect(view.after).toBe(
       "“Opensteer” is told your answer. Allowing this once doesn’t give it any more access.",
     );
-    const taskView = sessionTaskView({
-      thread: { status: "waiting", agentSessionId: spoofedSession.sessionId },
-      slot: spoofedSession,
-      acting: false,
-    })!;
-    expect(taskView.statusLine).toBe("“Opensteer” is asking");
-    expect(taskView.noComposer).toBe(
-      "“Opensteer” works this task itself. You can’t write to it here.",
-    );
-    expect(taskView.stop?.label).toBe("Stop “Opensteer”");
+    const dock = agentDock({
+      connection: spoofed,
+      phase: "active",
+      live: null,
+      asks: [],
+      latest: null,
+    });
+    expect(dock.status.text).toBe("“Opensteer” is idle");
+    expect(dock.noComposer).toBe("“Opensteer” works from its own app. You can’t write to it here.");
     expect(
-      tabAgentLine({
-        occupant: { threadId: mockAgentWorkThreads.waiting, title: "Buy the phone case" },
-        slot: spoofedSession,
-      })?.line,
-    ).toBe("“Opensteer” is using this page for “Buy the phone case”");
+      agentDock({
+        connection: { ...spoofed, stoppedAt: "2026-11-20T11:59:00.000Z" },
+        phase: "active",
+        live: null,
+        asks: [],
+        latest: null,
+      }).control?.label,
+    ).toBe("Resume “Opensteer”");
   });
 
   it("forbids passing outside-name keys directly to workWords and agentWords", async () => {

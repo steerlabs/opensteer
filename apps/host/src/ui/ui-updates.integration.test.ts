@@ -839,13 +839,13 @@ it("asks the person when an update cannot finish", async () => {
     const entry = await host.observe(
       async () =>
         (await needsYouPage(host.host.store.database, { userId: ownerId })).entries.find(
-          ({ request, originThreadId }) =>
-            request.kind === "person.question" && originThreadId === started.taskId,
+          ({ request }) =>
+            request.kind === "person.question" && request.originatingThreadId === started.taskId,
         ),
       AbortSignal.timeout(60_000),
       "The update task's question never reached the person",
     );
-    expect(entry.originThreadId).toBe(started.taskId);
+    expect(entry.request.originatingThreadId).toBe(started.taskId);
     // Meanwhile the person keeps their interface.
     expect((await uiState(host)).web.active).toMatchObject({ buildId: mine.buildId });
     unwrapRpcResult(

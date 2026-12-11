@@ -1,5 +1,6 @@
 import { voiceSayMaxLength } from "@opensteer/protocol/voice";
 import type { HostClient, HostSnapshot } from "../host/client.js";
+import { requestOrigin } from "@opensteer/core";
 import { requesterLink } from "../host/task-list.js";
 import { VoiceStartError } from "./contract.js";
 import { voiceTimers, type VoiceTimer, type VoiceTimers } from "./timers.js";
@@ -58,13 +59,19 @@ export class VoiceSpeaker {
     this.#drain();
   }
 
-  /** A Request is announced by its task's title alone; its contents stay on screen. */
+  /** A Request is announced by who asks alone (its task's title); its contents stay on screen. */
   #requestText(requestId: string): string | null {
     const snapshot = this.#input.hostClient.getSnapshot();
     const waiting = snapshot.waitingRequests.find(({ request }) => request.id === requestId);
     // One answered before its turn came is no longer news.
     if (!waiting || waiting.request.status !== "pending") return null;
-    const title = requesterLink(snapshot, waiting.request.originatingThreadId)?.title ?? "A task";
+    const origin = requestOrigin(waiting.request);
+    const title =
+      origin.kind === "task"
+        ? (requesterLink(snapshot, origin.threadId)?.title ?? "A task")
+        : origin.kind === "agent"
+          ? "An external agent"
+          : "Opensteer";
     const asking = " is asking something.";
     return `${title.slice(0, voiceSayMaxLength - asking.length - 1)}${asking}`;
   }

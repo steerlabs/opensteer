@@ -324,7 +324,7 @@ const callable: AppCallable = {
   runnerName: "Alex's Mac",
 };
 const deploymentId = createId("deployment");
-const context: ComputerUseContext = {
+const context = {
   aud: "opensteer-integration-tools",
   bindingGeneration: 1,
   environmentId: createId("environment"),
@@ -338,7 +338,7 @@ const context: ComputerUseContext = {
   runnerId: createId("runner"),
   runId: createId("run"),
   threadId: createId("thread"),
-};
+} satisfies ComputerUseContext;
 
 function otherRun(): ComputerUseContext {
   return { ...context, runId: createId("run") };
@@ -810,7 +810,7 @@ describe("ComputerUseService", () => {
       const told: Parameters<NonNullable<ComputerUseServiceOptions["onPlaceActivity"]>>[0][] = [];
       const reads: Parameters<NonNullable<ComputerUseServiceOptions["findPlaceTab"]>>[0][] = [];
       const test = harness({
-        resolveActor: async () => ({ threadId: context.threadId }),
+        resolveActor: async () => ({ kind: "task", threadId: context.threadId }),
         onPlaceActivity: (input) => told.push(input),
         findPlaceTab: async (input) => {
           reads.push(input);

@@ -8,7 +8,7 @@ import {
 } from "@opensteer/protocol";
 import { type RoutedHostToBrowserRelayMessage } from "@opensteer/protocol/browser-relay";
 import { afterEach, expect, it, vi } from "vitest";
-import { OperationOutcomeUnknown } from "../agent-sessions/agent-session-service.js";
+import { OperationOutcomeUnknown } from "../agent-work/agent-work-service.js";
 import type { BrowserRuntimeConnection } from "./browser-service.js";
 import {
   RunnerBrowserHub,

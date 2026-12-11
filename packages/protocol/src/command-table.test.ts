@@ -83,7 +83,7 @@ describe("the command table", () => {
     const types = [...unionMembers().keys()].sort();
     expect(Object.keys(commandTable).sort()).toEqual(types);
     expect(rows.map((row) => row.type).sort()).toEqual(types);
-    expect(types).toHaveLength(158);
+    expect(types).toHaveLength(159);
   });
 
   it("says what the data file says, row by row and face by face", () => {
@@ -108,6 +108,18 @@ describe("the command table", () => {
     expect(start.faces.every((face) => face.personOnly === true)).toBe(true);
     // Stopping a move only narrows what happens: it needs no proof.
     expect(commandTable["mainComputer.change.cancel"].presence).toBeUndefined();
+  });
+
+  it("lets only the person stop and resume an agent, and Stop still runs on a sealed Home", () => {
+    const stop = commandTable["agent.stop"];
+    expect({ scope: stop.scope, faces: stop.faces }).toEqual({
+      scope: "connection",
+      faces: [{ class: "narrow", personOnly: true }],
+    });
+    expect(commandTable["agent.resume"].faces.every((face) => face.personOnly === true)).toBe(true);
+    const may = (type: "agent.stop" | "agent.resume") =>
+      commandMayNarrow({ idempotencyKey: "k", type, connectionId: "mcn_1" } as never);
+    expect([may("agent.stop"), may("agent.resume")]).toEqual([true, false]);
   });
 
   it("tells a command that may only take authority away from one that gives or changes", () => {
@@ -789,13 +801,12 @@ describe("the command table", () => {
       target: { kind: "plugin", pluginId: "github" },
     });
     expect(target).toBe(JSON.stringify(["plugin-setting", "plugin:github", null, null, null]));
-    // A direct session is reached through its own task; a delegation is not a Request.
-    expect(
-      (commandTable["agent.session.stop"].governs as (c: unknown) => CommandResource)({
-        threadId: "thr_1",
-        agentSessionId: "ags_1",
-      }),
-    ).toEqual({ kind: "agent-session", id: "ags_1", task: "thr_1" });
+    // A connected agent is stopped and resumed as its connection, with no task; a delegation is
+    // not a Request.
+    for (const type of ["agent.stop", "agent.resume"] as const)
+      expect(
+        (commandTable[type].governs as (c: unknown) => CommandResource)({ connectionId: "mcn_1" }),
+      ).toEqual({ kind: "connection", id: "mcn_1" });
     expect(
       (commandTable["assignment.cancel"].governs as (c: unknown) => CommandResource)({
         assignmentId: "asg_1",

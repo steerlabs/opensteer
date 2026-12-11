@@ -64,7 +64,7 @@ import {
   type ThreadId,
   type TriggerOccurrenceId,
   type TriggerWatchActivationId,
-  type AgentSessionId,
+  type AgentConnectionId,
   type UserId,
   type WaitingRequest,
 } from "@opensteer/core";
@@ -144,53 +144,56 @@ export interface IntegrationRequestDetailInput {
   readonly requestedServerId: IntegrationServerId | null;
 }
 
+interface NoRequestOrigin {
+  readonly originatingRunId?: never;
+  readonly originatingOccurrenceId?: never;
+  readonly originatingWatchActivationId?: never;
+  readonly originatingConnectionId?: never;
+  readonly originatingHomeKey?: never;
+}
+
 /**
- * A Request originates from exactly one execution. A Run signs its own
- * authority; a Trigger Occurrence carries the same facts through the Trigger it
- * belongs to and produces no Run row, so the two are mutually exclusive rather
- * than one being a fallback for the other.
+ * A Request originates from exactly one execution, and its origin decides its task. A Run signs
+ * its own authority; a Trigger Occurrence carries the same facts through the Trigger it belongs
+ * to and produces no Run row, so the two are mutually exclusive rather than one being a fallback
+ * for the other. Work of a task (a Run, an occurrence, a watch) asks in that task. A connected
+ * agent's own ask is its connection's and is in no task. A Home ask (`originatingHomeKey`) is in
+ * the task it names, or in none.
  */
 export type RequestOriginInput =
-  | {
-      readonly originatingOccurrenceId?: never;
-      readonly originatingWatchActivationId?: never;
-      readonly originatingAgentSessionId?: never;
-      readonly originatingHomeKey?: never;
+  | (Omit<NoRequestOrigin, "originatingRunId"> & {
       readonly originatingRunId: RunId;
-    }
-  | {
+      readonly originatingThreadId: ThreadId;
+    })
+  | (Omit<NoRequestOrigin, "originatingOccurrenceId"> & {
       readonly originatingOccurrenceId: TriggerOccurrenceId;
-      readonly originatingWatchActivationId?: never;
-      readonly originatingAgentSessionId?: never;
-      readonly originatingHomeKey?: never;
-      readonly originatingRunId?: never;
-    }
-  | {
-      readonly originatingRunId?: never;
-      readonly originatingOccurrenceId?: never;
+      readonly originatingThreadId: ThreadId;
+    })
+  | (Omit<NoRequestOrigin, "originatingWatchActivationId"> & {
       readonly originatingWatchActivationId: TriggerWatchActivationId;
-      readonly originatingAgentSessionId?: never;
-      readonly originatingHomeKey?: never;
-    }
-  | {
-      readonly originatingRunId?: never;
-      readonly originatingOccurrenceId?: never;
-      readonly originatingWatchActivationId?: never;
-      readonly originatingAgentSessionId: AgentSessionId;
-      readonly originatingHomeKey?: never;
-    }
-  | {
-      readonly originatingRunId?: never;
-      readonly originatingOccurrenceId?: never;
-      readonly originatingWatchActivationId?: never;
-      readonly originatingAgentSessionId?: never;
+      readonly originatingThreadId: ThreadId;
+    })
+  | (Omit<NoRequestOrigin, "originatingConnectionId"> & {
+      readonly originatingConnectionId: AgentConnectionId;
+      readonly originatingThreadId: null;
+    })
+  | (Omit<NoRequestOrigin, "originatingHomeKey"> & {
       readonly originatingHomeKey: string;
-    };
+      readonly originatingThreadId: ThreadId | null;
+    });
+/**
+ * A Request's call identity: its call id under its one origin. Its task plays no part, so a lookup
+ * by it names none.
+ */
+export type RequestCallIdentity = { readonly callId: string } & (RequestOriginInput extends infer O
+  ? O extends unknown
+    ? Omit<O, "originatingThreadId">
+    : never
+  : never);
 interface CreateRequestFields {
   readonly callId: string;
   readonly kind: PendingRequest["kind"];
   readonly mode: PendingRequest["mode"];
-  readonly originatingThreadId: ThreadId;
   readonly payload: RequestPayload;
   readonly presentation: RequestPresentation;
   readonly requestedBy: UserId;
@@ -198,6 +201,7 @@ interface CreateRequestFields {
   readonly settlement?: RequestSettlement;
   readonly integrationDetail?: IntegrationRequestDetailInput;
 }
+/** One object type per origin: a connected agent's ask with a task does not compile. */
 export type CreateRequestInput = CreateRequestFields & RequestOriginInput;
 
 /** What one task's ask for an app on a Mac came to. */
@@ -343,7 +347,6 @@ export class RequestStore {
       readonly machineId: DeviceId;
       readonly access: string;
       readonly reason: string;
-      readonly originatingThreadId: ThreadId;
       readonly requestedBy: UserId;
     } & RequestOriginInput,
     isOnline: () => boolean,
@@ -367,7 +370,6 @@ export class RequestStore {
           mode: "durable",
           requiredActor: "owner",
           ...origin,
-          originatingThreadId: input.originatingThreadId,
           requestedBy: input.requestedBy,
           payload: {
             kind: "device.access",
@@ -538,6 +540,14 @@ export class RequestStore {
           input.response.attachments,
         );
         if (files.length > 0) {
+          // Files reach only a task's AI, as the input that continues it; an ask no task
+          // made (a connected agent's) is answered with words alone.
+          const threadId = pending.originatingThreadId;
+          if (threadId === null)
+            throw new OpensteerError({
+              code: "bad_request",
+              message: "This question does not take files.",
+            });
           const thread = await transaction
             .selectFrom("threads")
             .innerJoin("harnessInstances", "harnessInstances.id", "threads.harnessInstanceId")
@@ -547,7 +557,7 @@ export class RequestStore {
               "threads.harnessInstanceId",
               "threads.modelSelection",
             ])
-            .where("threads.id", "=", pending.originatingThreadId)
+            .where("threads.id", "=", threadId)
             .executeTakeFirst();
           if (!thread)
             throw new OpensteerError({
@@ -565,7 +575,7 @@ export class RequestStore {
             parts: files,
             requestId: pending.id,
             resolvedBy: input.resolvedBy,
-            threadId: pending.originatingThreadId,
+            threadId,
           });
         }
       }
@@ -634,7 +644,7 @@ export class RequestStore {
         });
       if (input.expectedRevision !== undefined) assertRequestRevision(row, input.expectedRevision);
       await lockActiveDurableRequestAuthority(transaction, requestFromRow(row));
-      await lockThreadRow(transaction, row.originatingThreadId);
+      if (row.originatingThreadId) await lockThreadRow(transaction, row.originatingThreadId);
       const now = new Date();
       const resolved = await transaction
         .updateTable("requests")
@@ -717,7 +727,7 @@ export class RequestStore {
             }),
           )
           .execute();
-      await lockThreadRow(transaction, row.originatingThreadId);
+      if (row.originatingThreadId) await lockThreadRow(transaction, row.originatingThreadId);
       const updated = await transaction
         .updateTable("requests")
         .set({
@@ -753,20 +763,15 @@ export class RequestStore {
     return row?.revision ?? null;
   }
   /** The Request a call opened, or the one it joined. */
-  async findByCallIdentity(
-    input: {
-      readonly callId: string;
-    } & RequestOriginInput,
-  ): Promise<Request | null> {
+  async findByCallIdentity(input: RequestCallIdentity): Promise<Request | null> {
     const row = await this.#database
       .selectFrom("requests")
       .selectAll()
       .where(callIdentityFilter(input))
       .executeTakeFirst();
     if (row) return requestFromRow(row);
-    const origin = requestOriginOf(input);
-    if (origin.originatingRunId === undefined) return null;
-    return joinedRequest(this.#database, origin.originatingRunId, input.callId);
+    if (input.originatingRunId === undefined) return null;
+    return joinedRequest(this.#database, input.originatingRunId, input.callId);
   }
   async originatingPage(input: {
     readonly before?: string;
@@ -807,21 +812,33 @@ export class RequestStore {
     ]);
     return requestPage(rows, Number(count.count), limit, scope);
   }
+  /**
+   * One of the owner's asks, whatever its status: asked in `threadId` when given, else in any
+   * task of theirs or in none (a connected agent's own ask, or the Home's, is theirs to answer).
+   */
   async referenceForOwner(input: {
     readonly ownerId: UserId;
-    readonly threadId: ThreadId;
+    readonly threadId?: ThreadId;
     readonly requestId: RequestId;
   }): Promise<{ readonly request: Request; readonly revision: string } | null> {
     return withPersonalReadTransaction(this.#database, async (transaction) => {
       await requirePersonalOwner(transaction, input.ownerId);
-      const row = await transaction
+      let query = transaction
         .selectFrom("requests")
-        .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+        .leftJoin("threads", "threads.id", "requests.originatingThreadId")
         .selectAll("requests")
         .where("requests.id", "=", input.requestId)
-        .where("requests.originatingThreadId", "=", input.threadId)
-        .where("threads.createdBy", "=", input.ownerId)
-        .executeTakeFirst();
+        .where((eb) =>
+          eb.or([
+            eb("threads.createdBy", "=", input.ownerId),
+            eb.and([
+              eb("requests.originatingThreadId", "is", null),
+              eb("requests.requestedBy", "=", input.ownerId),
+            ]),
+          ]),
+        );
+      if (input.threadId) query = query.where("requests.originatingThreadId", "=", input.threadId);
+      const row = await query.executeTakeFirst();
       return row ? { request: requestFromRow(row), revision: row.revision } : null;
     });
   }
@@ -1147,12 +1164,23 @@ export class RequestStore {
     const app = input.app === null ? null : ComputerAppIdentitySchema.parse(input.app);
     const access = IntegrationAccessSchema.parse(input.access);
     const origins = [
-      input.originatingRunId ? ({ originatingRunId: input.originatingRunId } as const) : null,
+      input.originatingRunId
+        ? ({
+            originatingRunId: input.originatingRunId,
+            originatingThreadId: input.threadId,
+          } as const)
+        : null,
       input.originatingOccurrenceId
-        ? ({ originatingOccurrenceId: input.originatingOccurrenceId } as const)
+        ? ({
+            originatingOccurrenceId: input.originatingOccurrenceId,
+            originatingThreadId: input.threadId,
+          } as const)
         : null,
       input.originatingWatchActivationId
-        ? ({ originatingWatchActivationId: input.originatingWatchActivationId } as const)
+        ? ({
+            originatingWatchActivationId: input.originatingWatchActivationId,
+            originatingThreadId: input.threadId,
+          } as const)
         : null,
     ].filter((entry) => entry !== null);
     const origin = origins.length === 1 ? origins[0]! : null;
@@ -1588,7 +1616,6 @@ export class RequestStore {
       readonly title: string;
       readonly detail?: string;
       readonly externalAction?: RequestExternalAction;
-      readonly originatingThreadId: ThreadId;
       readonly requestedBy: UserId;
     } & RequestOriginInput,
   ): Promise<RequestMutation> {
@@ -1620,7 +1647,6 @@ export class RequestStore {
         mode: "durable",
         requiredActor: "owner",
         ...origin,
-        originatingThreadId: input.originatingThreadId,
         requestedBy: input.requestedBy,
         payload: { kind: "person.question" },
         presentation: {
@@ -1735,7 +1761,7 @@ export class RequestStore {
   async listPendingDeviceAsksForDevice(deviceId: DeviceId): Promise<Request[]> {
     const rows = await this.#database
       .selectFrom("requests")
-      .innerJoin("threads", "threads.id", "requests.originatingThreadId")
+      .leftJoin("threads", "threads.id", "requests.originatingThreadId")
       .leftJoin("runs", "runs.id", "requests.originatingRunId")
       .leftJoin("triggerOccurrences", "triggerOccurrences.id", "requests.originatingOccurrenceId")
       .leftJoin(
@@ -1745,7 +1771,7 @@ export class RequestStore {
       )
       .selectAll("requests")
       .where("requests.status", "=", "pending")
-      .where("requests.originatingAgentSessionId", "is", null)
+      .where("requests.originatingConnectionId", "is", null)
       .where("threads.originConnectionId", "is", null)
       .where("runs.connectionId", "is", null)
       .where("triggerOccurrences.connectionId", "is", null)
@@ -2438,46 +2464,54 @@ export class RequestStore {
     });
   }
 
-  async openSessionPasswordSignIn(
+  /**
+   * A connected agent's password sign-in, asked from the operation that needs it: only while its
+   * connection is live at the operation's grant, its work still open at the operation's generation,
+   * and the operation handed off and not yet asking.
+   */
+  async openAgentPasswordSignIn(
     input: CreateRequestFields & {
-      readonly originatingAgentSessionId: AgentSessionId;
+      readonly originatingConnectionId: AgentConnectionId;
+      readonly originatingThreadId: null;
+      readonly generation: number;
       readonly operationId: import("@opensteer/core").AgentOperationId;
       readonly grantRevision: number;
     },
   ): Promise<RequestMutation> {
     return commitPersonalMutation(this.#database, async (tx) => {
       const connection = await tx
-        .selectFrom("agentSessions")
-        .innerJoin("agentConnections", "agentConnections.id", "agentSessions.connectionId")
-        .select("agentConnections.id")
-        .where("agentSessions.id", "=", input.originatingAgentSessionId)
-        .where(liveConnection())
-        .where("agentConnections.grantRevision", "=", input.grantRevision)
-        .forShare("agentConnections")
-        .executeTakeFirst();
-      const session = await tx
-        .selectFrom("agentSessions")
+        .selectFrom("agentConnections")
         .select("id")
-        .where("id", "=", input.originatingAgentSessionId)
-        .where("status", "=", "active")
-        .forNoKeyUpdate()
+        .where("id", "=", input.originatingConnectionId)
+        .where(liveConnection())
+        .where("stoppedAt", "is", null)
+        .where("grantRevision", "=", input.grantRevision)
+        .forShare()
+        .executeTakeFirst();
+      const work = await tx
+        .selectFrom("agentWork")
+        .select("connectionId")
+        .where("connectionId", "=", input.originatingConnectionId)
+        .where("generation", "=", input.generation)
+        .where("activeAt", "is not", null)
+        .forShare()
         .executeTakeFirst();
       const operation = await tx
         .selectFrom("agentOperations")
         .select("id")
         .where("id", "=", input.operationId)
-        .where("sessionId", "=", input.originatingAgentSessionId)
+        .where("connectionId", "=", input.originatingConnectionId)
         .where("grantRevision", "=", input.grantRevision)
         .where("requestId", "is", null)
         .where("state", "=", "handed-off")
         .forNoKeyUpdate()
         .executeTakeFirst();
-      if (!connection || !session || !operation)
+      if (!connection || !work || !operation)
         throw new OpensteerError({
           code: "forbidden",
           message: "This connected agent's access ended.",
         });
-      const { operationId, grantRevision: _revision, ...request } = input;
+      const { operationId, grantRevision: _revision, generation: _generation, ...request } = input;
       const opened = await createRequestInTransaction(this.#links, tx, request);
       await tx
         .updateTable("agentOperations")
@@ -2492,6 +2526,7 @@ export class RequestStore {
   async openPasswordSignIn(
     input: CreateRequestFields & {
       readonly originatingRunId: RunId;
+      readonly originatingThreadId: ThreadId;
       readonly joinedCallIds?: readonly string[];
     },
   ): Promise<RequestMutation> {
@@ -3142,7 +3177,6 @@ export async function integrationAccessRequestInput(
     },
     kind: "integration.access",
     mode: "durable",
-    originatingThreadId: input.originatingThreadId,
     payload: {
       access,
       installationId: input.installationId,
@@ -3323,7 +3357,6 @@ export type IntegrationAccessRequestInput = {
   readonly callId: string;
   readonly installationId: IntegrationInstallationId | null;
   readonly manifest?: IntegrationInstallManifest | null;
-  readonly originatingThreadId: ThreadId;
   readonly reason: string;
   readonly requestedConnectionId?: IntegrationConnectionId | null;
   readonly requestedBy: UserId;
@@ -3691,8 +3724,8 @@ async function createRequestInTransaction(
     id: createId("request"),
     originatingOccurrenceId: input.originatingOccurrenceId ?? null,
     originatingWatchActivationId: input.originatingWatchActivationId ?? null,
-    ...(input.originatingAgentSessionId
-      ? { originatingAgentSessionId: input.originatingAgentSessionId }
+    ...(input.originatingConnectionId
+      ? { originatingConnectionId: input.originatingConnectionId }
       : {}),
     ...(input.originatingHomeKey ? { originatingHomeKey: input.originatingHomeKey } : {}),
     ...(input.settlement ? { settlement: input.settlement } : {}),
@@ -3713,10 +3746,10 @@ async function createRequestInTransaction(
             .columns(["originatingHomeKey", "callId"])
             .where("originatingHomeKey", "is not", null)
             .doNothing()
-        : input.originatingAgentSessionId !== undefined
+        : input.originatingConnectionId !== undefined
           ? conflict
-              .columns(["originatingAgentSessionId", "callId"])
-              .where("originatingAgentSessionId", "is not", null)
+              .columns(["originatingConnectionId", "callId"])
+              .where("originatingConnectionId", "is not", null)
               .doNothing()
           : input.originatingWatchActivationId !== undefined
             ? conflict
@@ -3753,7 +3786,7 @@ async function createRequestInTransaction(
   if (canonical.mode === "durable" && canonical.originatingRunId) {
     const run = await transaction
       .selectFrom("runs")
-      .select("replyTarget")
+      .select(["replyTarget", "threadId"])
       .where("id", "=", canonical.originatingRunId)
       .executeTakeFirstOrThrow();
     // One notice covers a Run's open asks: they all wait in the same Thread.
@@ -3770,7 +3803,7 @@ async function createRequestInTransaction(
       await enqueueChannelConversationStatus(transaction, {
         conversationId: target.conversationId,
         // One line and a link: what is asked, and every answer, stay in Opensteer.
-        text: `This task needs you: ${links.threadUrl(canonical.originatingThreadId)}`,
+        text: `This task needs you: ${links.threadUrl(run.threadId)}`,
       });
     }
   }
@@ -4041,33 +4074,49 @@ function boundedProfileName(value: string): string {
   return name;
 }
 type RequestOriginSelector = {
-  readonly originatingOccurrenceId?: TriggerOccurrenceId | null;
+  readonly originatingOccurrenceId?: TriggerOccurrenceId | null | undefined;
   readonly originatingWatchActivationId?: TriggerWatchActivationId | null | undefined;
-  readonly originatingAgentSessionId?: AgentSessionId | null | undefined;
+  readonly originatingConnectionId?: AgentConnectionId | null | undefined;
   readonly originatingHomeKey?: string | null | undefined;
-  readonly originatingRunId?: RunId | null;
-  readonly originatingThreadId?: ThreadId | undefined;
+  readonly originatingRunId?: RunId | null | undefined;
+  readonly originatingThreadId: ThreadId | null;
 };
 
-/** Narrows an origin-carrying input back to the exclusive pair `create` takes. */
+/** Narrows an origin-carrying input back to the exclusive origin `create` takes, with its task. */
 export function requestOriginOf(input: RequestOriginSelector): RequestOriginInput {
+  const threadId = input.originatingThreadId;
+  const inTask = (): ThreadId => {
+    if (threadId !== null) return threadId;
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "A Request from a Run or an automation is asked in its task",
+    });
+  };
   if (input.originatingRunId != null)
-    return {
-      originatingRunId: input.originatingRunId,
-    };
-  if (input.originatingOccurrenceId != null) {
+    return { originatingRunId: input.originatingRunId, originatingThreadId: inTask() };
+  if (input.originatingOccurrenceId != null)
     return {
       originatingOccurrenceId: input.originatingOccurrenceId,
+      originatingThreadId: inTask(),
     };
-  }
   if (input.originatingWatchActivationId != null)
-    return { originatingWatchActivationId: input.originatingWatchActivationId };
-  if (input.originatingAgentSessionId != null)
-    return { originatingAgentSessionId: input.originatingAgentSessionId };
-  if (input.originatingHomeKey != null) return { originatingHomeKey: input.originatingHomeKey };
+    return {
+      originatingWatchActivationId: input.originatingWatchActivationId,
+      originatingThreadId: inTask(),
+    };
+  if (input.originatingConnectionId != null) {
+    if (threadId !== null)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "A connected agent's own Request is in no task",
+      });
+    return { originatingConnectionId: input.originatingConnectionId, originatingThreadId: null };
+  }
+  if (input.originatingHomeKey != null)
+    return { originatingHomeKey: input.originatingHomeKey, originatingThreadId: threadId };
   throw new OpensteerError({
     code: "bad_request",
-    message: "A Request must originate from a Run, an automation, an agent session, or the Home",
+    message: "A Request must originate from a Run, an automation, a connected agent, or the Home",
   });
 }
 
@@ -4086,41 +4135,36 @@ async function joinedRequest(
     .executeTakeFirst();
   return row ? requestFromRow(row) : null;
 }
-function callIdentityFilter(
-  input: {
-    readonly callId: string;
-  } & RequestOriginSelector,
-) {
-  const origin = requestOriginOf(input);
+function callIdentityFilter(input: RequestCallIdentity) {
   return (expression: ExpressionBuilder<DatabaseSchema, "requests">) =>
     expression.and([
       expression("callId", "=", input.callId),
-      origin.originatingHomeKey !== undefined
-        ? expression("originatingHomeKey", "=", origin.originatingHomeKey)
-        : origin.originatingAgentSessionId !== undefined
-          ? expression("originatingAgentSessionId", "=", origin.originatingAgentSessionId)
-          : origin.originatingWatchActivationId !== undefined
-            ? expression("originatingWatchActivationId", "=", origin.originatingWatchActivationId)
-            : origin.originatingRunId === undefined
-              ? expression("originatingOccurrenceId", "=", origin.originatingOccurrenceId)
-              : expression("originatingRunId", "=", origin.originatingRunId),
+      input.originatingHomeKey !== undefined
+        ? expression("originatingHomeKey", "=", input.originatingHomeKey)
+        : input.originatingConnectionId !== undefined
+          ? expression("originatingConnectionId", "=", input.originatingConnectionId)
+          : input.originatingWatchActivationId !== undefined
+            ? expression("originatingWatchActivationId", "=", input.originatingWatchActivationId)
+            : input.originatingOccurrenceId !== undefined
+              ? expression("originatingOccurrenceId", "=", input.originatingOccurrenceId)
+              : expression("originatingRunId", "=", input.originatingRunId),
     ]);
 }
 function originMismatchMessage(input: RequestOriginSelector): string {
   if (input.originatingHomeKey != null) return "Request origin does not match its Home task";
+  if (input.originatingConnectionId != null)
+    return "Request origin does not match its connected agent";
   return input.originatingRunId != null
     ? "Request origin does not match its signed Run authority"
     : "Request origin does not match its signed Trigger Occurrence authority";
 }
 type LockedRequestOrigin = {
   readonly connectionId: string | null;
-  readonly environmentId: DatabaseSchema["runs"]["environmentId"];
-  /** Present only for a Run, which signs the generation into its authority. */
-
   readonly requestedBy: UserId;
   readonly running: boolean;
   readonly runId: RunId | null;
-  readonly threadId: ThreadId;
+  /** Null for a Request of no task: a connected agent's own, or a Home ask that names none. */
+  readonly threadId: ThreadId | null;
   readonly threadOriginConnectionId: string | null;
 };
 async function lockRequestOrigin(
@@ -4130,17 +4174,33 @@ async function lockRequestOrigin(
 ): Promise<LockedRequestOrigin | undefined> {
   const origin = requestOriginOf(input);
   if (origin.originatingHomeKey !== undefined) {
-    if (!input.originatingThreadId) return undefined;
-    if (lock) await lockRequestThreads(transaction, [input.originatingThreadId]);
+    const threadId = origin.originatingThreadId;
+    if (threadId === null) {
+      // A Home ask of no task is the person's own: its owner is the one personal owner.
+      const owner = await transaction
+        .selectFrom("personalSettings")
+        .select("ownerId")
+        .executeTakeFirst();
+      return owner
+        ? {
+            connectionId: null,
+            requestedBy: owner.ownerId,
+            runId: null,
+            running: true,
+            threadId: null,
+            threadOriginConnectionId: null,
+          }
+        : undefined;
+    }
+    if (lock) await lockRequestThreads(transaction, [threadId]);
     const thread = await transaction
       .selectFrom("threads")
-      .select(["id", "environmentId", "createdBy", "originConnectionId", "status", "removedAt"])
-      .where("id", "=", input.originatingThreadId)
+      .select(["id", "createdBy", "originConnectionId", "status", "removedAt"])
+      .where("id", "=", threadId)
       .executeTakeFirst();
     if (!thread || thread.removedAt !== null || thread.status === "archived") return undefined;
     return {
       connectionId: null,
-      environmentId: thread.environmentId,
       requestedBy: thread.createdBy,
       runId: null,
       running: true,
@@ -4148,39 +4208,26 @@ async function lockRequestOrigin(
       threadOriginConnectionId: thread.originConnectionId,
     };
   }
-  if (origin.originatingAgentSessionId !== undefined) {
-    // A session ranks before its task: the session row is held first.
-    const parent = await transaction
-      .selectFrom("agentSessions")
-      .select("threadId")
-      .where("id", "=", origin.originatingAgentSessionId)
-      .$if(lock, (q) => q.forNoKeyUpdate())
+  if (origin.originatingConnectionId !== undefined) {
+    // What a connection asks is its own, never its work's (a command it proposes survives its
+    // work's quiet close): it stands while the connection is neither disconnected nor stopped,
+    // with its row held against both. An operation's ask also holds the open work it runs in
+    // (`askForAgentOperation`).
+    const connection = await transaction
+      .selectFrom("agentConnections")
+      .select(["id", "userId", "revokedAt", "stoppedAt"])
+      .where("id", "=", origin.originatingConnectionId)
+      .$if(lock, (q) => q.forShare())
       .executeTakeFirst();
-    if (!parent) return undefined;
-    if (lock) await lockRequestThreads(transaction, [parent.threadId]);
-    const session = await transaction
-      .selectFrom("agentSessions")
-      .innerJoin("threads", "threads.id", "agentSessions.threadId")
-      .select([
-        "agentSessions.connectionId",
-        "agentSessions.status",
-        "agentSessions.userId",
-        "threads.environmentId",
-        "threads.originConnectionId",
-      ])
-      .where("agentSessions.id", "=", origin.originatingAgentSessionId)
-      .executeTakeFirst();
-    return session
-      ? {
-          connectionId: session.connectionId,
-          environmentId: session.environmentId,
-          requestedBy: session.userId,
-          runId: null,
-          running: session.status === "active",
-          threadId: parent.threadId,
-          threadOriginConnectionId: session.originConnectionId,
-        }
-      : undefined;
+    if (!connection) return undefined;
+    return {
+      connectionId: connection.id,
+      requestedBy: connection.userId,
+      runId: null,
+      running: connection.revokedAt === null && connection.stoppedAt === null,
+      threadId: null,
+      threadOriginConnectionId: null,
+    };
   }
   if (origin.originatingWatchActivationId !== undefined) {
     if (lock) {
@@ -4206,7 +4253,6 @@ async function lockRequestOrigin(
     return watch
       ? {
           connectionId: watch.connectionId ?? watch.triggerOriginConnectionId,
-          environmentId: watch.environmentId,
           requestedBy: watch.createdBy,
           runId: null,
           running: watch.desired === "active" && watch.observed === "running",
@@ -4222,7 +4268,6 @@ async function lockRequestOrigin(
       .innerJoin("threads", "threads.id", "triggers.anchorThreadId")
       .select([
         "triggerOccurrences.connectionId",
-        "triggerOccurrences.environmentId",
         "triggerOccurrences.status",
         "triggers.anchorThreadId",
         "triggers.createdBy",
@@ -4235,7 +4280,6 @@ async function lockRequestOrigin(
     if (!occurrence) return undefined;
     return {
       connectionId: occurrence.connectionId ?? occurrence.triggerOriginConnectionId,
-      environmentId: occurrence.environmentId,
       requestedBy: occurrence.createdBy,
       runId: null,
       running: occurrence.status === "running",
@@ -4248,7 +4292,6 @@ async function lockRequestOrigin(
     .innerJoin("threads", "threads.id", "runs.threadId")
     .select([
       "runs.connectionId",
-      "runs.environmentId",
       "runs.id",
       "runs.requestedBy",
       "runs.status",
@@ -4261,7 +4304,6 @@ async function lockRequestOrigin(
   if (!run) return undefined;
   return {
     connectionId: run.connectionId,
-    environmentId: run.environmentId,
     requestedBy: run.requestedBy,
     runId: run.id,
     // A Run already executing on its Runner may open a Request while `runs.status` is still
@@ -4289,17 +4331,20 @@ export async function lockActiveDurableRequestAuthority(
   }
   if (
     options?.checkConnection !== false &&
-    request.originatingAgentSessionId &&
+    request.originatingConnectionId &&
     request.kind === "browser.password-sign-in"
   ) {
+    // The operation that asked is still the agent's: its connection live at the operation's grant
+    // and not stopped, its work still open.
     const live = await transaction
       .selectFrom("agentOperations")
-      .innerJoin("agentSessions", "agentSessions.id", "agentOperations.sessionId")
       .innerJoin("agentConnections", "agentConnections.id", "agentOperations.connectionId")
+      .innerJoin("agentWork", "agentWork.connectionId", "agentOperations.connectionId")
       .select("agentOperations.id")
       .where("agentOperations.requestId", "=", request.id)
-      .where("agentSessions.id", "=", request.originatingAgentSessionId)
-      .where("agentSessions.status", "=", "active")
+      .where("agentOperations.connectionId", "=", request.originatingConnectionId)
+      .where("agentWork.activeAt", "is not", null)
+      .where("agentConnections.stoppedAt", "is", null)
       .whereRef("agentConnections.grantRevision", "=", "agentOperations.grantRevision")
       .where(liveConnection())
       .forShare("agentConnections")
@@ -4320,8 +4365,9 @@ export async function lockActiveDurableRequestAuthority(
   ) {
     throw new OpensteerError({
       code: "conflict",
-      message:
-        request.originatingRunId === null
+      message: request.originatingConnectionId
+        ? "Request origin no longer matches its connected agent"
+        : request.originatingRunId === null
           ? "Request origin no longer matches its signed Trigger Occurrence authority"
           : "Request origin no longer matches its signed Run authority",
     });
@@ -4449,10 +4495,11 @@ async function waitingRequestPresentations(
   held: ReadonlyMap<RequestId, readonly HeldAssignment[]>,
 ): Promise<ReadonlyMap<RequestId, WaitingRequestPresentation>> {
   const outermost = new Map(
-    requests.map((request) => [
-      request.id,
-      held.get(request.id)?.at(-1)?.parentThreadId ?? request.originatingThreadId,
-    ]),
+    requests.flatMap((request) => {
+      // A Request of no task shows where it is: in Needs You, not inside a task.
+      const threadId = held.get(request.id)?.at(-1)?.parentThreadId ?? request.originatingThreadId;
+      return threadId === null ? [] : [[request.id, threadId] as const];
+    }),
   );
   const presented = new Map<RequestId, WaitingRequestPresentation>();
   if (outermost.size === 0) return presented;

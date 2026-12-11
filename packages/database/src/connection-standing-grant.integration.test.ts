@@ -23,13 +23,16 @@ describeStore("a connection's standing read gives only its effective grant (K6)"
         .execute(),
     ).rejects.toMatchObject({ constraint: "agent_connections_bridge" });
     // The one standing read gives the effective grant, parsed; a profile it never held is none.
-    expect((await readConnectionRowStanding(f.database, owner, id)).row?.grant).toEqual({
+    expect(
+      (await readConnectionRowStanding(f.database, owner, id, false, { acting: false })).row?.grant,
+    ).toEqual({
       scope: "selected",
       tasks: true,
       resources: [],
     });
     await expect(
       readLiveAgentConnectionRow(f.database, owner, id, false, {
+        acting: false,
         grantTarget: { kind: "browser-profile", profileId: createId("browserProfile") },
       }),
     ).rejects.toMatchObject({ code: "not_found" });

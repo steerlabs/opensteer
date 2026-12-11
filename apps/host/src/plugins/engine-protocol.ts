@@ -1,10 +1,5 @@
 import { plugin_resources, opensteer_plugin_resource_update } from "@opensteer/agent-tools/tools";
-import {
-  AgentSessionIdSchema,
-  BlockedSchema,
-  DeploymentIdSchema,
-  PluginAccountConsentSchema,
-} from "@opensteer/core";
+import { BlockedSchema, DeploymentIdSchema, PluginAccountConsentSchema } from "@opensteer/core";
 import type {
   PluginBindingRequest,
   PluginCommitInput,
@@ -917,7 +912,6 @@ const HomeCommitSchema = z.strictObject({
     changedScopes: z.array(z.string()),
     resourceKinds: z.array(z.enum(durablePersonalResourceKinds)),
     changedTabs: z.array(z.string()),
-    doneAgentSessions: z.array(AgentSessionIdSchema).optional(),
   }),
   reactions: z.array(z.looseObject({ type: z.string() })),
 });

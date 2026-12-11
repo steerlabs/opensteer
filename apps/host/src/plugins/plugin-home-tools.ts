@@ -1,4 +1,4 @@
-import { OpensteerError, type UserId } from "@opensteer/core";
+import { AgentConnectionIdSchema, OpensteerError, type UserId } from "@opensteer/core";
 import { AgentConnectionStore, type OpensteerStore } from "@opensteer/database";
 import type { OpensteerMcpService } from "../mcp/opensteer-mcp-service.js";
 
@@ -27,11 +27,13 @@ export class PluginHomeTools {
       generation,
     );
     if (!binding) return undefined;
-    return this.#tools.pluginCaller(userId, binding.id).catch((error: unknown) => {
-      if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
-        return undefined;
-      throw error;
-    });
+    return this.#tools
+      .pluginCaller(userId, AgentConnectionIdSchema.parse(binding.id))
+      .catch((error: unknown) => {
+        if (error instanceof OpensteerError && ["forbidden", "not_found"].includes(error.code))
+          return undefined;
+        throw error;
+      });
   }
 
   async list(binding: PluginHomeBinding) {

@@ -24,6 +24,7 @@ import {
   passwordSignInConsent,
   passwordSignInPrivacy,
   passwordsSavedOn,
+  requestAgentId,
   unwrapRpcResult,
   type HostClient,
   type RequestView,
@@ -114,7 +115,8 @@ export function PasswordSignInRequestBody({
   readonly request: RequestView;
 }) {
   const payload = request.payload.kind === "browser.password-sign-in" ? request.payload : null;
-  const oneTime = request.originatingAgentSessionId != null;
+  // A connected agent's sign-in is for this once; a task's may be remembered.
+  const oneTime = requestAgentId(request) !== null;
   const pending = request.status === "pending";
   const signIn = useHostSignIn(client, pending && !disabled ? request.id : null);
   const [busy, setBusy] = useState<Busy>(null);

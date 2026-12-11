@@ -1,5 +1,5 @@
 import { defineAgentTool } from "../registry.js";
-import { BrowserProfileIdSchema, BrowserSurfaceIdSchema, ThreadIdSchema } from "@opensteer/core";
+import { BrowserProfileIdSchema, BrowserSurfaceIdSchema } from "@opensteer/core";
 
 import { z } from "zod";
 import { TabIdSchema } from "@opensteer/core";
@@ -13,7 +13,7 @@ import {
   CopyChromeCookiesOutputSchema,
   UseSavedLoginOutputSchema,
   UseCardOutputSchema,
-  SessionPersonOutputSchema,
+  AgentPersonOutputSchema,
 } from "./outputs.js";
 export const browser_profile_list = defineAgentTool({
   name: "browser_profile_list",
@@ -41,11 +41,11 @@ export const card_request = defineAgentTool({
       .describe("The checkout page's origin, with its https:// scheme."),
     reason: z.string().trim().min(1).max(500),
     tabId: BrowserSurfaceIdSchema,
-    taskId: ThreadIdSchema.optional(),
+    taskId: directInput.taskId,
     operationKey: OperationKeySchema.optional(),
     operationId: directInput.operationId,
   }),
-  output: z.union([UseCardOutputSchema, SessionPersonOutputSchema]),
+  output: z.union([UseCardOutputSchema, AgentPersonOutputSchema]),
   access: "write",
   callers: ["run", "connection"] as const,
 });
@@ -91,11 +91,11 @@ export const saved_login_request = defineAgentTool({
       site: SiteInputSchema,
     })
     .safeExtend({
-      taskId: ThreadIdSchema.optional(),
+      taskId: directInput.taskId,
       operationKey: OperationKeySchema.optional(),
       operationId: directInput.operationId,
     }),
-  output: z.union([UseSavedLoginOutputSchema, SessionPersonOutputSchema]),
+  output: z.union([UseSavedLoginOutputSchema, AgentPersonOutputSchema]),
   access: "write",
   callers: ["run", "connection"] as const,
 });

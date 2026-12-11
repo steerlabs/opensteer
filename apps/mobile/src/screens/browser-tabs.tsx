@@ -1,5 +1,5 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
-import type { TabId } from "@opensteer/core";
+import type { TabId, WorkOwner } from "@opensteer/core";
 import {
   CommonActions,
   StackActions,
@@ -87,10 +87,10 @@ function BrowserTabs(props: {
   );
   // An agent's task opens as the tab under this sheet opens it, once the sheet has closed.
   const openAgent = useCallback(
-    (agentThreadId: string) => {
+    (owner: WorkOwner) => {
       const state = navigation.getState();
       const page = state?.routes[state.index - 1];
-      const chosen: PlaceChoice = { kind: "agent", threadId: agentThreadId };
+      const chosen: PlaceChoice = { kind: "agent", owner };
       if (page !== undefined)
         navigation.dispatch({ ...CommonActions.setParams({ chosen }), source: page.key });
       navigation.goBack();

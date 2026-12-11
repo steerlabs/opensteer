@@ -80,7 +80,7 @@ describe("the root in charge", () => {
     expect(topLevelIndex(stack({ ...home, state: places(0) }, taskA))).toBe(1);
     expect(topLevelIndex(stack(home, taskA))).toBe(1);
     expect(topLevelIndex(stack(home, taskA, subagent))).toBe(1);
-    for (const name of ["Deployment", "DoneTasks", "TaskSearch", "Schedules"])
+    for (const name of ["AgentView", "Deployment", "DoneTasks", "TaskSearch", "Schedules"])
       expect(topLevelIndex(stack(home, { key: name, name }))).toBe(1);
     // A tab alone over Home is drilled into, as are Settings and a task opened from Done.
     for (const name of ["WorkspaceBrowser", "Settings"])
@@ -245,7 +245,7 @@ describe("entering a root over the mounted Home", () => {
 
   it("enters from a sheet the sidebar opened by replacing the root under it, sheet and all", () => {
     const agents = { key: "agents", name: "Agents" };
-    const agent = { name: "Thread", params: { deploymentId: "d", threadId: "agent" } };
+    const agent = { name: "AgentView", params: { connectionId: "c", deploymentId: "d" } };
     expect(openTopLevel(stack(home, taskA, agents), agent)).toEqual({
       payload: { index: 1, routes: [home, agent] },
       type: "RESET",

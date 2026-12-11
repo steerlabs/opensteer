@@ -115,6 +115,8 @@ import {
   applyAnswerAttachments,
 } from "./answer-attachments-migration.js";
 export { answerAttachmentsMigrationName } from "./answer-attachments-migration.js";
+import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
+export { agentEntityMigrationName } from "./agent-entity-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
 export { pluginServerCutoverMigrationName } from "./plugin-server-cutover-migration.js";
@@ -1564,6 +1566,7 @@ export function migrationProvider(options?: {
               [directMessagesMigrationName]: { up: applyDirectMessages },
               [plannedRunnerStopsMigrationName]: { up: applyPlannedRunnerStops },
               [answerAttachmentsMigrationName]: { up: applyAnswerAttachments },
+              [agentEntityMigrationName]: { up: applyAgentEntity },
             }
           : {}),
       };

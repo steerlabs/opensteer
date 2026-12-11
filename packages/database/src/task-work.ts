@@ -30,7 +30,6 @@ export async function readAgentTaskWork(
     readonly ownerId: UserId;
     readonly reader: TaskReader;
     readonly lineageConnectionId?: string;
-    readonly nativeOnly?: boolean;
     readonly connectionAuthority?: Extract<ThreadCallerAuthority, { kind: "connection" }>;
   },
 ) {
@@ -47,7 +46,6 @@ export async function readAgentTaskWork(
     where visible.id = ${sql.ref(id)}
       and visible.created_by = ${options.ownerId}
       and visible.removed_at is null
-      ${options.nativeOnly ? sql`and visible.worker = 'native'` : sql``}
       ${
         options.lineageConnectionId === undefined
           ? sql``

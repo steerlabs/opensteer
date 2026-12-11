@@ -44,7 +44,11 @@ import {
   runBrowserCapability,
 } from "./browser/trigger-cdp-bridge.js";
 import { createAssetUrlHandlers } from "./assets/asset-service.js";
-import { createReferenceHandlers, createThreadRequestHandler } from "./references/resolve.js";
+import {
+  createReferenceHandlers,
+  createRequestReadHandler,
+  createThreadRequestHandler,
+} from "./references/resolve.js";
 import { resolvePersonalReferences } from "@opensteer/database";
 import { createTranscriptFileHandlers, type TranscriptFiles } from "./threads/transcript-files.js";
 import { describeSessionDevice } from "@opensteer/shared/sessionDevice";
@@ -479,31 +483,19 @@ export interface HostServerDependencies {
   };
   readonly connections?: ConnectionOAuth;
   readonly connectionEffects?: ConnectionCommandEffects;
-  /** Settles a person's answer to a Request about an external agent's direct operation. */
-  readonly agentOperations?: {
-    lowerTaskMode?(
-      threadId: import("@opensteer/core").ThreadId,
-      mode: import("@opensteer/core").ThreadAccessMode,
-    ): Promise<void>;
-    respond(input: {
-      readonly requestId: import("@opensteer/core").RequestId;
-      readonly expectedRevision: string;
-      readonly resolvedBy: import("@opensteer/core").UserId;
-      readonly settlementSessionId: string;
-      readonly response: import("@opensteer/core").RequestResponse;
-    }): Promise<void>;
-    /** The person's Stop on a connected agent's own task. */
-    stopSession(input: {
-      readonly ownerUserId: import("@opensteer/core").UserId;
-      readonly threadId: import("@opensteer/core").ThreadId;
-      readonly sessionId: import("@opensteer/core").AgentSessionId;
-    }): Promise<{ readonly ended: boolean }>;
-    /** What each connected agent's session is doing now and where, in memory, for its owner only. */
+  /**
+   * Connected agents' direct work: the person's answers to its asks, their Stop and Resume, and
+   * what each agent is doing now and where (in memory, for its owner only).
+   */
+  readonly agentOperations?: Pick<
+    import("./agent-work/agent-work-service.js").AgentWorkService,
+    "respond" | "stop" | "resume"
+  > & {
     readonly liveWork?: Pick<
-      import("./agent-sessions/agent-live-work.js").AgentLiveWork,
+      import("./agent-work/agent-live-work.js").AgentLiveWork,
       "note" | "current"
     >;
-    /** A session's raw browser connection attached; returns its release. */
+    /** An agent's raw browser connection attached; returns its release. */
     connectionOpened?(bindingId: string, browser: string | null): (() => void) | undefined;
   };
   /** Where agents work now, as told to each owner over realtime. */
@@ -1402,6 +1394,14 @@ export async function createHostServer(
     }
     return context.session;
   };
+  const requireAgentWork = () => {
+    if (!dependencies.agentOperations)
+      throw new OpensteerError({
+        code: "conflict",
+        message: "Connected agents can’t work directly in this Opensteer.",
+      });
+    return dependencies.agentOperations;
+  };
 
   const machineRegistryRows = async (
     session: NonNullable<HostApiServerContext["session"]>,
@@ -2073,6 +2073,7 @@ export async function createHostServer(
         ),
       ),
     "thread.requests.list": createThreadRequestHandler(dependencies.store),
+    "requests.read": createRequestReadHandler(dependencies.store),
     "attention.get": async (_input, context) => {
       const [attention, homeName] = await Promise.all([
         dependencies.store.notificationState.attention(requireRpcSession(context).user.id),
@@ -2126,6 +2127,7 @@ export async function createHostServer(
     | "machines.list"
     | "problems.get"
     | "requests.list"
+    | "requests.read"
     | "run.attempts.list"
     | "tasks.list"
     | "asset.urls"
@@ -2205,13 +2207,7 @@ export async function createHostServer(
         });
         if (!threadAccessModeAtMost(thread.accessMode, result.thread.accessMode)) {
           dependencies.browser.lowerStandardCdpTaskMode(command.threadId, result.thread.accessMode);
-          await Promise.all([
-            dependencies.agentOperations?.lowerTaskMode?.(
-              command.threadId,
-              result.thread.accessMode,
-            ),
-            dependencies.stopTaskPluginServers?.(command.threadId, result.thread.accessMode),
-          ]);
+          await dependencies.stopTaskPluginServers?.(command.threadId, result.thread.accessMode);
         }
         return { ...result, type: command.type };
       }
@@ -2219,20 +2215,6 @@ export async function createHostServer(
         const result = await dependencies.commands.stopNode({ ...command, requestedBy: userId });
         return { type: command.type, wasDuplicate: result.wasDuplicate };
       }
-      case "agent.session.stop": {
-        if (!dependencies.agentOperations)
-          throw new OpensteerError({
-            code: "conflict",
-            message: "Connected agents can’t work directly in this Opensteer.",
-          });
-        const result = await dependencies.agentOperations.stopSession({
-          ownerUserId: userId,
-          threadId: command.threadId,
-          sessionId: command.agentSessionId,
-        });
-        return { ended: result.ended, type: command.type };
-      }
-
       case "harness.create": {
         const environment = await admitHarnessManagement(userId, command.environmentId);
         const runner = dependencies.runners.identityForEnvironment(environment.id);
@@ -2825,6 +2807,24 @@ export async function createHostServer(
           ...(await threadService.interrupt({ kind: "person", userId }, command)),
           type: command.type,
         };
+      // The person's Stop on a connected agent: from its commit every call it makes is refused
+      // until they resume it. Its roster changes on every device the person has open.
+      case "agent.stop": {
+        const result = await requireAgentWork().stop({
+          ownerUserId: userId,
+          connectionId: command.connectionId,
+        });
+        if (result.stopped) dependencies.realtime.publishConnectionsChanged(userId);
+        return { stopped: result.stopped, type: command.type };
+      }
+      case "agent.resume": {
+        const result = await requireAgentWork().resume({
+          ownerUserId: userId,
+          connectionId: command.connectionId,
+        });
+        if (result.resumed) dependencies.realtime.publishConnectionsChanged(userId);
+        return { resumed: result.resumed, type: command.type };
+      }
       case "request.respond": {
         const expectedRevision = command.expectedRevision;
         if (expectedRevision === undefined)
@@ -2844,7 +2844,7 @@ export async function createHostServer(
           command.response.attachments !== undefined &&
           (pending.kind !== "person.question" ||
             pending.mode !== "durable" ||
-            pending.originatingAgentSessionId)
+            pending.originatingConnectionId)
         )
           throw new OpensteerError({
             code: "bad_request",
@@ -2868,7 +2868,7 @@ export async function createHostServer(
               return;
             }
             // A connected agent's direct operation: the answer settles it, with no Runner.
-            if (pending.originatingAgentSessionId && pending.kind === "person.question") {
+            if (pending.originatingConnectionId && pending.kind === "person.question") {
               if (!dependencies.agentOperations)
                 throw new OpensteerError({
                   code: "conflict",
@@ -2980,7 +2980,8 @@ export async function createHostServer(
           })();
         } else {
           const runId = pending.originatingRunId;
-          if (runId === null) {
+          const threadId = pending.originatingThreadId;
+          if (runId === null || threadId === null) {
             throw new OpensteerError({
               code: "conflict",
               message: "A live Request is answered into the Run that opened it",
@@ -2989,11 +2990,7 @@ export async function createHostServer(
           const sealedResponse = await sealRequestResponse(
             dependencies.requestResponseVault,
             command.response,
-            {
-              requestId: command.requestId,
-              runId,
-              threadId: pending.originatingThreadId,
-            },
+            { requestId: command.requestId, runId, threadId },
           );
           await dependencies.commands.sendControl({
             idempotencyKey: command.idempotencyKey,
@@ -3004,7 +3001,7 @@ export async function createHostServer(
             response: command.response,
             runId,
             sealedResponse,
-            threadId: pending.originatingThreadId,
+            threadId,
             type: "request.respond",
           });
         }
@@ -3385,12 +3382,6 @@ export async function createHostServer(
               message: "Agent connections are unavailable.",
             });
           },
-          "threads.activity": async () => {
-            throw new OpensteerError({
-              code: "not_found",
-              message: "Agent connections are unavailable.",
-            });
-          },
         }),
     "personal.accountLink.get": async (_input, context) => {
       const service = dependencies.personalAccountLink?.service;
@@ -3751,11 +3742,11 @@ export async function createHostServer(
         ...(dependencies.liveText ? { liveText: dependencies.liveText } : {}),
         refreshOwner: () => dependencies.ownerProfile?.refreshSoon(),
         probeMachines: () => dependencies.runners.probeFullDiskAccess(),
-        // Where each connected agent's session works now, and where agents are working, as this
-        // socket attaches.
+        // What each connected agent with open work is doing now and where, and where agents are
+        // working, as this socket attaches.
         attachedNotices: (userId) => [
           ...(dependencies.agentOperations?.liveWork?.current(userId) ?? []).map((notice) => ({
-            type: "host.agent-working-in" as const,
+            type: "host.agent-live" as const,
             ...notice,
           })),
           // Unexpired presence, with its own sequence and expiry: the client forgot it on disconnect.

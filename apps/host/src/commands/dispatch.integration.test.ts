@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   DeviceIdSchema,
+  workOwnerKey,
   type AgentGrant,
   type ThreadId,
   type TriggerOccurrenceId,
@@ -868,7 +869,7 @@ describeStore("the door with the Home's own admission", (it) => {
       }),
       canRead: canReadTab,
       readAuthority: tabReadAuthority,
-      canReadTask: async () => true,
+      readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
       authorize: authorizeTabTarget,
       authorizeMembership: authorizeTabActor,
       onError: (error) => {
@@ -883,7 +884,7 @@ describeStore("the door with the Home's own admission", (it) => {
             ownerId: f.userId,
             agentBindingId: `trigger:${occurrenceId}`,
           },
-          threadId: f.threadId,
+          owner: { kind: "task", threadId: f.threadId },
         },
         {
           type: "tab.open",
@@ -954,8 +955,7 @@ describeStore("the door with the Home's own admission", (it) => {
           connectionId: agent.id,
           grantRevision: 1,
         },
-        origin: { runId: f.runId },
-        originatingThreadId: f.threadId,
+        origin: { runId: f.runId, threadId: f.threadId },
         callKey: randomUUID(),
       }),
     ).rejects.toMatchObject({ code: "not_found", message: commandNotFoundMessage });

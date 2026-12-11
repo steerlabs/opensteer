@@ -1,9 +1,14 @@
 import type { TranscriptItem } from "@opensteer/protocol/transcript";
 import type { AuthSessionId, MessageId } from "@opensteer/core";
-import { OpensteerError, SequenceSchema, ThreadIdSchema, type ThreadId } from "@opensteer/core";
+import {
+  AgentConnectionIdSchema,
+  OpensteerError,
+  SequenceSchema,
+  ThreadIdSchema,
+  type ThreadId,
+} from "@opensteer/core";
 import {
   decorateQueueEntries,
-  externalWorkView,
   personalShellSessionState,
   isEligibleBrowserRunner,
   readPersonalDetailSnapshot,
@@ -499,8 +504,9 @@ export function createPersonalReads(
           if (!thread) return unavailable();
           const entry = taskPageEntryView({
             thread,
-            originConnectionId: task.originConnectionId,
-            externalWork: task.externalWork ? externalWorkView(task.externalWork) : null,
+            originConnectionId: task.originConnectionId
+              ? AgentConnectionIdSchema.parse(task.originConnectionId)
+              : null,
             failure: task.failurePreview,
             lastReply: task.lastReplyPreview,
             runQueued: task.runQueued,

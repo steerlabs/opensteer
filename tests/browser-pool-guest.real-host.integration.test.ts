@@ -475,7 +475,7 @@ describe.skipIf(!real)("our runtime in a real pool guest", () => {
         agentBindingId: `run:${task.runId}`,
         ownerId: task.userId,
         environmentId: task.environmentId,
-        threadId: task.threadId,
+        owner: { kind: "task" as const, threadId: task.threadId },
       };
       const agent = await service.openAgentTab(agentRun, {
         identity: { kind: "guest", computer: task.runnerId },

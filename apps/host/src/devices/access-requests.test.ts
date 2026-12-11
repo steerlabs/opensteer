@@ -55,8 +55,7 @@ it.each([false, true])(
     const result = await service.requestDataApp(
       {
         requestedBy: createId("user"),
-        origin: { originatingRunId: createId("run") },
-        threadId: createId("thread"),
+        origin: { originatingRunId: createId("run"), originatingThreadId: createId("thread") },
         callId: "named-computer",
         reason: "Read Calendar on the requested computer",
       },

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mutationIdempotencyKey } from "../host/index.js";
 import { defaultThreadPlacement } from "../host/thread-placement.js";
 import { MockHostClient } from "./mock-host-client.js";
-import { mockAgentWorkThreads } from "./mock-agent-work.js";
+import { mockAgentWorkAgents } from "./mock-agent-work.js";
 import { mockConnectedAgents } from "./mock-connected-agents.js";
 
 /** The chats preview agrees with itself and follows the Home's rules for chats. */
@@ -239,13 +239,12 @@ describe("the chats preview", () => {
       connections: mockConnectedAgents("seeded").connections,
     });
     try {
-      client.mockAgentWork();
-      const taskId = mockAgentWorkThreads.working;
+      const taskId = client.mockStartedTask(mockAgentWorkAgents.working);
       const task = client.getSnapshot().threads.find(({ id }) => id === taskId);
       expect(task?.endedOrigin ?? null).toBeNull();
       await client.dispatch({
         type: "connection.revoke",
-        connectionId: task!.externalWork!.connection.id,
+        connectionId: mockAgentWorkAgents.working,
         idempotencyKey: mutationIdempotencyKey("revoke-agent"),
       });
       expect(client.getSnapshot().threads.find(({ id }) => id === taskId)?.endedOrigin).toBe(

@@ -20,6 +20,18 @@ describe("notificationMessage", () => {
     expect(message.data.requestId).toBeUndefined();
   });
 
+  it("opens Needs you on a connected agent's own ask", () => {
+    const message = notificationMessage({
+      deploymentId,
+      kind: "request-opened",
+      requestId,
+      threadId: null,
+    });
+    expect(parseMobileNeedsYouDeepLink(message.data.deepLink)).toEqual({ deploymentId, requestId });
+    expect(message.data.threadId).toBeUndefined();
+    expect(message.data.requestId).toBe(requestId);
+  });
+
   it("carries a deep link the phone's own parser accepts", () => {
     const message = notificationMessage({
       deploymentId,

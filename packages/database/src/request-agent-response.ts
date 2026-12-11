@@ -9,11 +9,19 @@ import {
   ThreadIdSchema,
   UserIdSchema,
   requestIsAgentAnswerable,
+  type AgentConnectionId,
   type Request,
   type RequestId,
+  type ThreadId,
 } from "@opensteer/core";
 import { z } from "zod";
-import { sql, type Kysely, type SelectQueryBuilder, type Transaction } from "kysely";
+import {
+  sql,
+  type ExpressionBuilder,
+  type Kysely,
+  type SelectQueryBuilder,
+  type Transaction,
+} from "kysely";
 import "./connection.js";
 import { assertRequestRevision, requestFromRow } from "./request-persistence.js";
 import { connectionState } from "./connection-liveness.js";
@@ -54,7 +62,11 @@ export async function assertAgentRequestTarget(
     admitted?: boolean;
   } = {},
 ): Promise<void> {
-  if (authority.kind === "run" && authority.scope.requestedBy !== authority.userId)
+  // Work in a task reaches only asks in tasks: a connected agent's own asks are in none.
+  if (
+    threadId === null ||
+    (authority.kind === "run" && authority.scope.requestedBy !== authority.userId)
+  )
     throw new OpensteerError({
       code: "forbidden",
       message: "Request is unavailable",
@@ -102,83 +114,103 @@ async function connectionRequestsQuery(
   if (!options?.ownerVerified) await requirePersonalOwner(tx, authority.userId);
   const scope = options?.scope ?? (await connectionTaskRequestScope(tx, authority));
 
-  return tx
-    .selectFrom("requests")
-    .innerJoin("threads", "threads.id", "requests.originatingThreadId")
-    .leftJoin("runs", "runs.id", "requests.originatingRunId")
-    .leftJoin("threads as runThread", "runThread.id", "runs.threadId")
-    .leftJoin("triggerOccurrences", "triggerOccurrences.id", "requests.originatingOccurrenceId")
-    .leftJoin(
-      "triggers as occurrenceTrigger",
-      "occurrenceTrigger.id",
-      "triggerOccurrences.triggerId",
-    )
-    .leftJoin(
-      "triggerWatchActivations",
-      "triggerWatchActivations.id",
-      "requests.originatingWatchActivationId",
-    )
-    .leftJoin("triggers as watchTrigger", "watchTrigger.id", "triggerWatchActivations.triggerId")
-    .leftJoin("agentSessions", "agentSessions.id", "requests.originatingAgentSessionId")
-    .selectAll("requests")
-    .where("threads.createdBy", "=", authority.userId)
-    .where(threadExecutionAdmitted(authority.userId))
-    .$if(scope === "selected", (query) =>
-      query.where("threads.originConnectionId", "=", authority.connectionId),
-    )
-    .$if(scope !== "selected", (query) =>
-      query.where((eb) =>
+  return (
+    tx
+      .selectFrom("requests")
+      .leftJoin("threads", "threads.id", "requests.originatingThreadId")
+      .leftJoin("runs", "runs.id", "requests.originatingRunId")
+      .leftJoin("threads as runThread", "runThread.id", "runs.threadId")
+      .leftJoin("triggerOccurrences", "triggerOccurrences.id", "requests.originatingOccurrenceId")
+      .leftJoin(
+        "triggers as occurrenceTrigger",
+        "occurrenceTrigger.id",
+        "triggerOccurrences.triggerId",
+      )
+      .leftJoin(
+        "triggerWatchActivations",
+        "triggerWatchActivations.id",
+        "requests.originatingWatchActivationId",
+      )
+      .leftJoin("triggers as watchTrigger", "watchTrigger.id", "triggerWatchActivations.triggerId")
+      .selectAll("requests")
+      .where("requests.requestedBy", "=", authority.userId)
+      // Its own asks, which are its connection's and in no task; and the asks in tasks it reaches.
+      .where((eb) =>
         eb.or([
-          eb("threads.originConnectionId", "is", null),
-          eb("threads.originConnectionId", "=", authority.connectionId),
-          eb.exists(
-            eb
-              .selectFrom("agentConnections")
-              .select("agentConnections.id")
-              .whereRef("agentConnections.id", "=", "threads.originConnectionId")
-              .where(connectionState(), "!=", "ended"),
-          ),
+          eb("requests.originatingConnectionId", "=", authority.connectionId as AgentConnectionId),
+          eb.and([
+            eb("threads.createdBy", "=", authority.userId),
+            threadExecutionAdmitted(authority.userId),
+            scope === "selected"
+              ? eb("threads.originConnectionId", "=", authority.connectionId)
+              : eb.or([
+                  eb("threads.originConnectionId", "is", null),
+                  eb("threads.originConnectionId", "=", authority.connectionId),
+                  eb.exists(
+                    eb
+                      .selectFrom("agentConnections")
+                      .select("agentConnections.id")
+                      .whereRef("agentConnections.id", "=", "threads.originConnectionId")
+                      .where(connectionState(), "!=", "ended"),
+                  ),
+                ]),
+            taskAskedBy(eb, authority.connectionId, scope),
+          ]),
         ]),
-      ),
-    )
-    .where((eb) => {
-      const asker = eb
-        .case()
-        .when("requests.originatingRunId", "is not", null)
-        .then(eb.ref("runs.connectionId"))
-        .when("requests.originatingOccurrenceId", "is not", null)
-        .then(eb.ref("occurrenceTrigger.originConnectionId"))
-        .when("requests.originatingWatchActivationId", "is not", null)
-        .then(eb.ref("watchTrigger.originConnectionId"))
-        .else(eb.ref("agentSessions.connectionId"))
-        .end();
-      return eb.and([
-        eb
-          .case()
-          .when("requests.originatingRunId", "is not", null)
-          .then(
-            eb.and([
-              eb("runThread.id", "is not", null),
-              eb.or([
-                eb("runThread.originConnectionId", "is", null),
-                eb("runThread.originConnectionId", "=", eb.ref("runs.connectionId")),
-              ]),
-            ]),
-          )
-          .when("requests.originatingOccurrenceId", "is not", null)
-          .then(eb("occurrenceTrigger.id", "is not", null))
-          .when("requests.originatingWatchActivationId", "is not", null)
-          .then(eb("watchTrigger.id", "is not", null))
-          .when("requests.originatingAgentSessionId", "is not", null)
-          .then(eb("agentSessions.id", "is not", null))
-          .else(true)
-          .end(),
-        eb.or([
-          eb(asker, "=", authority.connectionId),
-          ...(scope === "everything" ? [eb(asker, "is", null)] : []),
+      )
+  );
+}
+
+/**
+ * An ask in a task, by whom it was asked: a Run's by its own lineage (in a task of that lineage or
+ * the person's), an automation's by its trigger's. A Home ask in a task is the person's.
+ */
+function taskAskedBy(
+  eb: ExpressionBuilder<
+    DatabaseSchema & {
+      runThread: DatabaseSchema["threads"];
+      occurrenceTrigger: DatabaseSchema["triggers"];
+      watchTrigger: DatabaseSchema["triggers"];
+    },
+    "requests" | "runs" | "runThread" | "occurrenceTrigger" | "watchTrigger"
+  >,
+  connectionId: string,
+  scope: "everything" | "selected",
+) {
+  const asker = eb
+    .case()
+    .when("requests.originatingRunId", "is not", null)
+    .then(eb.ref("runs.connectionId"))
+    .when("requests.originatingOccurrenceId", "is not", null)
+    .then(eb.ref("occurrenceTrigger.originConnectionId"))
+    .when("requests.originatingWatchActivationId", "is not", null)
+    .then(eb.ref("watchTrigger.originConnectionId"))
+    .else(null)
+    .end();
+  return eb.and([
+    eb
+      .case()
+      .when("requests.originatingRunId", "is not", null)
+      .then(
+        eb.and([
+          eb("runThread.id", "is not", null),
+          eb.or([
+            eb("runThread.originConnectionId", "is", null),
+            eb("runThread.originConnectionId", "=", eb.ref("runs.connectionId")),
+          ]),
         ]),
-      ]);
-    });
+      )
+      .when("requests.originatingOccurrenceId", "is not", null)
+      .then(eb("occurrenceTrigger.id", "is not", null))
+      .when("requests.originatingWatchActivationId", "is not", null)
+      .then(eb("watchTrigger.id", "is not", null))
+      .else(true)
+      .end(),
+    eb.or([
+      eb(asker, "=", connectionId),
+      ...(scope === "everything" ? [eb(asker, "is", null)] : []),
+    ]),
+  ]);
 }
 
 export async function connectionRequests(
@@ -197,8 +229,8 @@ export async function queryConnectionRequestPage(
   tx: Transaction<DatabaseSchema>,
   input: {
     readonly authority: Extract<ThreadCallerAuthority, { kind: "connection" }>;
-    readonly lineageRootThreadId: Request["originatingThreadId"] | null;
-    readonly originatingThreadId?: Request["originatingThreadId"];
+    readonly lineageRootThreadId: ThreadId | null;
+    readonly originatingThreadId?: ThreadId;
     readonly status: "pending" | "all";
     readonly anchor: { readonly createdAt: Date; readonly id: RequestId } | null;
     readonly limit: number;
@@ -243,7 +275,7 @@ export async function queryConnectionRequestPage(
 export async function readPendingConnectionRequest(
   tx: Transaction<DatabaseSchema>,
   authority: Extract<ThreadCallerAuthority, { kind: "connection" }>,
-  threadId: Request["originatingThreadId"],
+  threadId: ThreadId,
   assignmentId?: import("@opensteer/core").AssignmentId,
 ) {
   const query = await connectionRequestsQuery(tx, authority);

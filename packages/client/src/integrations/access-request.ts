@@ -12,7 +12,8 @@ import type {
   IntegrationPlatformDashboardView,
 } from "@opensteer/integration-core";
 import { integrationToolEffect } from "@opensteer/integration-core/effect";
-import type { Request } from "@opensteer/core";
+import { requestOrigin, type Request } from "@opensteer/core";
+import { readAskWithNoTask } from "../host/ask-read.js";
 import { mutationIdempotencyKey, unwrapRpcResult } from "../host/host-session-client.js";
 import type { HostClient, RequestView } from "../host/index.js";
 
@@ -64,7 +65,7 @@ export function loadAccessRequest(
  * response. `thread.requests.list` is a pending-only endpoint in production;
  * pagination keeps absence authoritative even on a busy Thread.
  */
-export async function integrationRequestStillPending(
+async function taskRequestStillPending(
   hostClient: Pick<HostClient, "rpc">,
   threadId: string,
   requestId: string,
@@ -87,6 +88,39 @@ export async function integrationRequestStillPending(
     before = page.window.nextBefore;
   } while (before !== undefined);
   return false;
+}
+
+/**
+ * Whether a Request still waits. A task's is read from its task; one asked with no task (a
+ * connected agent's, the Home's) by itself.
+ */
+export async function requestStillPending(
+  hostClient: Pick<HostClient, "rpc">,
+  request: Pick<Request, "id" | "originatingThreadId" | "originatingConnectionId">,
+): Promise<boolean> {
+  const origin = requestOrigin(request);
+  switch (origin.kind) {
+    case "task":
+      return taskRequestStillPending(hostClient, origin.threadId, request.id);
+    case "agent":
+    case "home":
+      return (await readAskWithNoTask(hostClient, request.id))?.status === "pending";
+  }
+}
+
+/** The Request as the Home holds it now, read where `requestStillPending` reads it. */
+export function readRequestNow(
+  hostClient: Pick<HostClient, "readRequest" | "rpc">,
+  request: Pick<Request, "id" | "originatingThreadId" | "originatingConnectionId">,
+): Promise<RequestView | null> {
+  const origin = requestOrigin(request);
+  switch (origin.kind) {
+    case "task":
+      return hostClient.readRequest(origin.threadId, request.id);
+    case "agent":
+    case "home":
+      return readAskWithNoTask(hostClient, request.id);
+  }
 }
 
 /** The catalog definition an access Request would install, or null. */

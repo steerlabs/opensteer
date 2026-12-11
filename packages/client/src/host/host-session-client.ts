@@ -77,7 +77,7 @@ import { familyAutomations } from "./task-family.js";
 import { catalogModelDisplayName } from "./model-catalog.js";
 import type { NodeDetailSubscription, NodeDetailSnapshot } from "./node-detail.js";
 import { BrowserCursorStore } from "./browser-cursor.js";
-import type { AgentLiveWork } from "@opensteer/core";
+import type { AgentConnectionId, AgentLive } from "@opensteer/core";
 import type { PersonShowMessage, PluginEngineStateView } from "@opensteer/protocol";
 import { sharedDisplayStreams } from "../integrations/phone-display-stream.js";
 import { BrowserPasskeys, type BrowserPasskeyPort } from "./browser-passkeys.js";
@@ -1832,12 +1832,8 @@ export class HttpHostClient {
               this.#snapshot.harnesses,
               this.#snapshot.removedDevices,
             ),
-            // The published revision: an open connected agent's task reads its activity again
-            // when it moves, as for an operation refused with nothing sent.
             revision: row.revision,
             work: row.work ?? idleTaskWork,
-            agentSessionId: row.agentSessionId ?? null,
-            externalWork: row.externalWork ?? null,
             endedOrigin: row.endedOrigin ?? null,
             ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
             ...(row.retry === undefined ? {} : { retry: row.retry }),
@@ -2325,8 +2321,6 @@ export class HttpHostClient {
               runQueued: row.runQueued,
               runStartHoldReason: row.runStartHoldReason ?? null,
               failureCode: row.failureCode ?? null,
-              agentSessionId: row.agentSessionId ?? null,
-              externalWork: row.externalWork ?? null,
               ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
               ...(row.retry === undefined ? {} : { retry: row.retry }),
             },
@@ -2467,6 +2461,26 @@ export class HttpHostClient {
   #syncWaitingRequests(force: boolean | "resume" = false) {
     const stamp = this.#requestStamp();
     if (stamp === undefined || this.#disposed) return;
+    this.#askWaitingRequests(stamp, force);
+    this.#showWaitingRequests();
+  }
+
+  /**
+   * Installs `waitingRequests`, and says whether the list held is the one the Home states now
+   * (`waitingRequestsCurrent`): read at the stamp its shell gives.
+   */
+  #showWaitingRequests(waitingRequests = this.#snapshot.waitingRequests) {
+    const stamp = this.#requestStamp();
+    const current = stamp !== undefined && stamp === this.#waitingRequestInstalled;
+    if (
+      waitingRequests === this.#snapshot.waitingRequests &&
+      current === this.#snapshot.waitingRequestsCurrent
+    )
+      return;
+    this.#update({ ...this.#snapshot, waitingRequests, waitingRequestsCurrent: current });
+  }
+
+  #askWaitingRequests(stamp: string, force: boolean | "resume") {
     const key = "waiting-requests";
     // An answer not yet confirmed is never carried across a gap: what it hides shows again,
     // unless the Host's list, read now, omits it.
@@ -2493,8 +2507,7 @@ export class HttpHostClient {
       this.#waitingRequestReads.stop(key);
       this.#waitingRequestWanted = stamp;
       this.#waitingRequestInstalled = stamp;
-      if (this.#snapshot.waitingRequests.length)
-        this.#update({ ...this.#snapshot, waitingRequests: [] });
+      if (this.#snapshot.waitingRequests.length) this.#showWaitingRequests([]);
       return;
     }
     if (!force && stamp === this.#waitingRequestWanted) return;
@@ -2620,7 +2633,7 @@ export class HttpHostClient {
           // Read at the stamp it was asked for only when the Host's pages carry that revision.
           const [revision] = revisions;
           this.#waitingRequestInstalled = asked.endsWith(`|${revision}`) ? asked : "";
-          this.#update({ ...this.#snapshot, waitingRequests });
+          this.#showWaitingRequests(waitingRequests);
         },
         { observed: () => !this.#disposed && this.#visibility !== "background" },
       )
@@ -3416,44 +3429,35 @@ export class HttpHostClient {
    * shown at work. Where each worked stays, for Watch, until the next socket says it again.
    */
   #quietLiveWork(): void {
-    const current = this.#snapshot.agentLiveWork;
+    const current = this.#snapshot.agentLive;
     if (!current) return;
     let changed = false;
-    const quiet: Record<string, AgentLiveWork> = {};
-    for (const [threadId, work] of Object.entries(current)) {
-      if (work.acting === false && !work.operations?.length && !work.connections) {
-        quiet[threadId] = work;
+    const quiet: Record<string, AgentLive> = {};
+    for (const [connectionId, live] of Object.entries(current)) {
+      if (!live.acting && !live.operations.length && !live.connections) {
+        quiet[connectionId] = live;
         continue;
       }
       changed = true;
-      quiet[threadId] = { ...work, acting: false, operations: [], connections: 0 };
+      quiet[connectionId] = { ...live, acting: false, operations: [], connections: 0 };
     }
-    if (changed) this.#update({ ...this.#snapshot, agentLiveWork: quiet });
+    if (changed) this.#update({ ...this.#snapshot, agentLive: quiet });
   }
 
   #dropLiveWork(): void {
-    if (this.#snapshot.agentLiveWork === undefined) return;
-    const { agentLiveWork: _dropped, ...snapshot } = this.#snapshot;
+    if (this.#snapshot.agentLive === undefined) return;
+    const { agentLive: _dropped, ...snapshot } = this.#snapshot;
     this.#update(snapshot);
   }
 
-  /**
-   * What a task's connected agent is doing now: each notice is its session's whole state, so it
-   * replaces the record; a session's end removes only its own record.
-   */
-  #applyLiveWork(notice: AgentLiveWork): void {
-    const current = this.#snapshot.agentLiveWork ?? {};
-    const held = current[notice.threadId];
-    if (notice.ended) {
-      if (held?.sessionId !== notice.sessionId) return;
-      const { [notice.threadId]: _ended, ...rest } = current;
-      this.#update({ ...this.#snapshot, agentLiveWork: rest });
-      return;
-    }
+  /** What a connected agent is doing now: each notice is its whole state, so it replaces the record. */
+  #applyAgentLive(notice: AgentLive): void {
+    const current = this.#snapshot.agentLive ?? {};
+    const held = current[notice.connectionId];
     if (held && canonicalJson(held) === canonicalJson(notice)) return;
     this.#update({
       ...this.#snapshot,
-      agentLiveWork: { ...current, [notice.threadId]: notice },
+      agentLive: { ...current, [notice.connectionId]: notice },
     });
   }
 
@@ -4752,7 +4756,7 @@ export class HttpHostClient {
       if (this.#removedTasks.has(entry.thread.id)) return [];
       const row = rows.get(entry.thread.id);
       if (row && BigInt(row.revision) > asOf) return [this.#shellEntry(row)];
-      const { originConnectionId, externalWork, work, ...task } = entry;
+      const { originConnectionId, work, ...task } = entry;
       const thread = {
         ...toThreadSummary(
           entry.thread,
@@ -4762,7 +4766,6 @@ export class HttpHostClient {
         ),
         work: work ?? idleTaskWork,
         ...(originConnectionId ? { originConnectionId } : {}),
-        ...(externalWork ? { externalWork } : {}),
       };
       return [
         {
@@ -4924,6 +4927,26 @@ export class HttpHostClient {
     return reconciled.pendingRequests === thread.pendingRequests
       ? reconciled
       : { ...reconciled, pendingRequests: thread.pendingRequests };
+  }
+
+  async agentStop(connectionId: AgentConnectionId): Promise<boolean> {
+    const result = await this.dispatch({
+      type: "agent.stop",
+      connectionId,
+      idempotencyKey: mutationIdempotencyKey(`agent-stop:${connectionId}`),
+    });
+    if (result.type !== "agent.stop") throw new Error("Stop command mismatch.");
+    return result.stopped;
+  }
+
+  async agentResume(connectionId: AgentConnectionId): Promise<boolean> {
+    const result = await this.dispatch({
+      type: "agent.resume",
+      connectionId,
+      idempotencyKey: mutationIdempotencyKey(`agent-resume:${connectionId}`),
+    });
+    if (result.type !== "agent.resume") throw new Error("Resume command mismatch.");
+    return result.resumed;
   }
 
   async setTaskDone(threadId: string, done: boolean): Promise<void> {
@@ -5673,9 +5696,9 @@ export class HttpHostClient {
       case "host.computer-presence":
         this.#applyComputerPresence(message.sessions);
         break;
-      case "host.agent-working-in": {
+      case "host.agent-live": {
         const { type: _type, ...notice } = message;
-        this.#applyLiveWork(notice);
+        this.#applyAgentLive(notice);
         break;
       }
       case "host.computer-view.changed":
@@ -6049,6 +6072,7 @@ function emptySnapshot(tabs: TabStore): HostSnapshot {
     assignments: {},
     threadAutomations: {},
     waitingRequests: [],
+    waitingRequestsCurrent: false,
     loadedResources: [],
     runQueue: [],
 
@@ -6165,8 +6189,6 @@ function compactThread(
     runQueued: row.runQueued,
     runStartHoldReason: row.runStartHoldReason ?? null,
     failureCode: row.failureCode ?? null,
-    agentSessionId: row.agentSessionId ?? null,
-    externalWork: row.externalWork ?? null,
     ...(row.originConnectionId ? { originConnectionId: row.originConnectionId } : {}),
     ...(row.retry === undefined ? {} : { retry: row.retry }),
     modelSelection: unknownModelSelection,

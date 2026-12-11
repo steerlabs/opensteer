@@ -10,7 +10,7 @@ import {
   personalBrowserRepository,
 } from "../packages/database/src/store.integration.test-support.js";
 import { TabStore } from "../packages/database/src/tab-store.js";
-import { AgentConnectionStore, beginAgentSession } from "../packages/database/src/index.js";
+import { AgentConnectionStore, openAgentWork } from "../packages/database/src/index.js";
 import { ownTestDatabaseProducer } from "../packages/database/src/test-database.test-support.js";
 import type { RunnerAuxiliaryStream } from "../packages/orchestration/src/runner-registry.js";
 import {
@@ -32,8 +32,7 @@ import {
   AgentGrantSchema,
   AgentOperationIdSchema,
   createId,
-  ThreadIdSchema,
-  type ThreadId,
+  workOwnerKey,
 } from "../packages/core/src/index.js";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
@@ -64,7 +63,7 @@ import {
   tabReadAuthority,
 } from "../apps/host/src/tabs/tab-authority.js";
 import { requireDeviceAccess } from "../apps/host/src/administration/device-access.js";
-import { AgentSessionService } from "../apps/host/src/agent-sessions/agent-session-service.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
 import {
   BrowserScriptConfinement,
   BrowserToolHandlers,
@@ -280,7 +279,7 @@ async function browserUseHome() {
       connected: true,
     }),
     canRead: canReadTab,
-    canReadTask: async () => true,
+    readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
     readAuthority: tabReadAuthority,
     authorize: authorizeTabTarget,
     authorizeMembership: authorizeTabActor,
@@ -866,7 +865,7 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       .where("id", "=", direct.id)
       .executeTakeFirstOrThrow();
     const handlers = new BrowserToolHandlers({
-      sessions: new AgentSessionService({ store, holdMs: 0 }),
+      agentWork: new AgentWorkService({ store, holdMs: 0 }),
       confinement: new BrowserScriptConfinement(),
       scripts,
       tabs,
@@ -892,16 +891,13 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       grantRevision,
       grant,
     };
-    let taskId: ThreadId | undefined;
-    const use = async (code: string) => {
-      const result = await handlers.browser_use({
+    // Each call continues the agent's own work: it names no task.
+    const use = (code: string) =>
+      handlers.browser_use({
         caller,
-        input: { code, profileId: profile.id, ...(taskId ? { taskId } : {}) },
+        input: { code, profileId: profile.id },
         operationKey: randomUUID(),
       });
-      taskId = ThreadIdSchema.parse(result.structuredContent.taskId);
-      return result;
-    };
     const expectFailed = async (result: Awaited<ReturnType<typeof use>>, message: RegExp) => {
       expect(result.structuredContent).toMatchObject({
         status: "failed",
@@ -997,11 +993,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       }),
     });
     expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
-    const { session } = await beginAgentSession(database, {
+    const { bindingId } = await openAgentWork(database, {
       userId: first.userId,
-      agentConnectionId: direct.id,
+      connectionId: direct.id,
     });
-    const agent = { agentBindingId: `session:${session.id}`, ownerId: first.userId };
+    const agent = { agentBindingId: bindingId, ownerId: first.userId };
     const helpers = await scripts.runBrowserScript({
       authority: agent,
       contextKey: "connected-helpers",
@@ -1079,11 +1075,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       }),
     });
     expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
-    const { session } = await beginAgentSession(database, {
+    const { bindingId } = await openAgentWork(database, {
       userId: first.userId,
-      agentConnectionId: direct.id,
+      connectionId: direct.id,
     });
-    const agent = { agentBindingId: `session:${session.id}`, ownerId: first.userId };
+    const agent = { agentBindingId: bindingId, ownerId: first.userId };
     const helpers = await scripts.runBrowserScript({
       authority: agent,
       contextKey: "connected-helpers",
@@ -1157,11 +1153,11 @@ it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(
       }),
     });
     expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
-    const { session } = await beginAgentSession(database, {
+    const { bindingId } = await openAgentWork(database, {
       userId: first.userId,
-      agentConnectionId: direct.id,
+      connectionId: direct.id,
     });
-    const agent = { agentBindingId: `session:${session.id}`, ownerId: first.userId };
+    const agent = { agentBindingId: bindingId, ownerId: first.userId };
     // And on a page of its own, nothing outside the lists reaches the browser, nested or not.
     const refusalsOf = async (contextKey: string, attempts: string) => {
       const result = await scripts.runBrowserScript({
@@ -1333,11 +1329,11 @@ async function connectedAgent(home: Awaited<ReturnType<typeof browserUseHome>>) 
     grant: AgentGrantSchema.parse({ scope: "everything" }),
   });
   expect(await connections.connect(direct.id, { accessHash: randomUUID() })).toBe(true);
-  const { session } = await beginAgentSession(database, {
+  const { bindingId } = await openAgentWork(database, {
     userId: first.userId,
-    agentConnectionId: direct.id,
+    connectionId: direct.id,
   });
-  return { authority: { agentBindingId: `session:${session.id}`, ownerId: first.userId } };
+  return { authority: { agentBindingId: bindingId, ownerId: first.userId } };
 }
 
 it.skipIf(!process.env.OPENSTEER_TEST_DATABASE_URL)(

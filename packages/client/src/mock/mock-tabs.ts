@@ -2,6 +2,8 @@ import {
   TabSchema,
   TabGroupColorSchema,
   createId,
+  tabWorkRef,
+  workOwnerKey,
   type Tab,
   type TabGroup,
   type TabGroupId,
@@ -464,17 +466,23 @@ export class MockTabCatalog {
                   unavailableReason: reason ?? "Computer offline",
                 }
               : {}),
-            openedBy: group.opener.kind === "task" ? { taskId: group.opener.threadId } : "person",
-            // Each task once, with when its work last took the tab up, as the Home says it.
-            usedBy: [...new Set(row.occupants.map((occupant) => occupant.threadId))]
+            openedBy:
+              group.opener.kind === "task"
+                ? { taskId: group.opener.threadId }
+                : group.opener.kind === "agent"
+                  ? { connectionId: group.opener.connectionId }
+                  : "person",
+            // Each task or agent once, with when its work last took the tab up, as the Home says.
+            usedBy: [...new Set(row.occupants.map(({ owner }) => workOwnerKey(owner)))]
               .sort()
-              .map((taskId) => {
-                const times = row.occupants
-                  .filter((occupant) => occupant.threadId === taskId)
+              .map((key) => {
+                const held = row.occupants.filter(({ owner }) => workOwnerKey(owner) === key);
+                const since = held
                   .map(({ lastActiveAt }) => lastActiveAt)
-                  .sort();
-                const since = times.at(-1);
-                return since ? { taskId, since } : { taskId };
+                  .sort()
+                  .at(-1);
+                const ref = tabWorkRef(held[0]!.owner);
+                return since ? { ...ref, since } : ref;
               }),
             createdAt: row.createdAt,
             updatedAt: group.updatedAt,
@@ -528,20 +536,18 @@ export class MockTabCatalog {
       );
       state = { state: viewing || held ? "open" : "asleep" };
     }
-    const usedBy = [
-      ...new Set(
-        (machine?.computerUse?.sessions ?? [])
-          .filter((session) =>
-            native.kind === "phone"
-              ? session.display
-              : native.kind === "window" &&
-                session.apps.some((app) => app.bundleId === native.bundleId),
-          )
-          .map((session) => session.threadId),
-      ),
-    ]
-      .sort()
-      .map((taskId) => ({ taskId }));
+    // Each task or agent holding it once, as the Home says it.
+    const holders = new Map(
+      (machine?.computerUse?.sessions ?? [])
+        .filter((session) =>
+          native.kind === "phone"
+            ? session.display
+            : native.kind === "window" &&
+              session.apps.some((app) => app.bundleId === native.bundleId),
+        )
+        .map(({ owner }) => [workOwnerKey(owner), owner] as const),
+    );
+    const usedBy = [...holders.keys()].sort().map((key) => tabWorkRef(holders.get(key)!));
     return TabSchema.parse({
       tabId: native.tabId,
       kind: native.kind,

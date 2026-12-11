@@ -1,69 +1,115 @@
-import { sessionAgent } from "./agent-work.js";
+import {
+  workOwnerKey,
+  type AgentConnectionId,
+  type ThreadId,
+  type WorkOwnerKey,
+} from "@opensteer/core";
+import { agentActsIn } from "./agent-live.js";
+import { namedAgent, type NamedAgent, type NamedConnection } from "./agent-work.js";
 import type { HostSnapshot } from "./client.js";
 import { threadInDirectory } from "./host-snapshot-selectors.js";
 import type { PlaceItem } from "./places.js";
 import { taskMark, type TaskMark } from "./task-marks.js";
 
-/** One agent in a tab, app or phone that the reader can open. */
-export interface PlaceAgent {
-  readonly threadId: string;
-
+interface PlaceAgentBase {
+  /** One string per task or agent (`workOwnerKey`). */
+  readonly key: WorkOwnerKey;
   readonly acting: boolean;
-  readonly connectedAgentName?: string;
+  /** A task's title, or a connected agent's name. */
   readonly title: string;
-
-  readonly mark: TaskMark | null;
   readonly lastActiveAt: string;
 }
+
+/**
+ * One task or connected agent in a tab, app or phone that the reader can open: a task opens its
+ * conversation, a connected agent its own view.
+ */
+export type PlaceAgent =
+  | (PlaceAgentBase & {
+      readonly kind: "task";
+      readonly owner: { readonly kind: "task"; readonly threadId: ThreadId };
+      readonly mark: TaskMark | null;
+    })
+  | (PlaceAgentBase & {
+      readonly kind: "agent";
+      readonly owner: { readonly kind: "agent"; readonly connectionId: AgentConnectionId };
+      readonly agent: NamedAgent;
+    });
 
 /**
  * Who is in a place, as its bar and the Tabs list say it.
  *
  * `agents` are the occupants the reader can open, acting first and then most
- * recently active. `unnamedActing` says an agent acts here whom none of them
- * names: an older Host that reports acting without saying who, or a Thread
- * this reader's directory does not hold. It is evidence, never an identity, so
- * it can be said ("Agent working") but not opened.
+ * recently active. `unnamedActing` says a task acts here that this reader's directory does not
+ * hold. It is evidence, never an identity, so it can be said ("Agent working") but not opened.
  */
 export interface PlaceAgents {
   readonly agents: readonly PlaceAgent[];
   readonly unnamedActing: boolean;
 }
 
-export type PlaceAgentSource = Pick<HostSnapshot, "activeTasks" | "tasks" | "threads">;
+export type PlaceAgentSource = Pick<
+  HostSnapshot,
+  "activeTasks" | "tasks" | "threads" | "agentLive"
+>;
 
 /**
  * The agents in a place, from its `occupants` and nothing else: never the
- * route it was opened from, and never a Thread picked for being nearby.
+ * route it was opened from, and never a Thread picked for being nearby. A connected agent is
+ * named from the connections list (`connections`); before that is read it is "An external agent".
+ * It acts here while its live record says it acts with this tab as its place.
  */
 export function placeAgents(
   place: Pick<PlaceItem, "destination" | "occupants">,
   snapshot: PlaceAgentSource,
+  connections: readonly NamedConnection[] | null = null,
 ): PlaceAgents {
   const agents: PlaceAgent[] = [];
   let unnamedActing = false;
+  const tabId = place.destination.kind === "tab" ? place.destination.tabId : null;
   for (const occupant of place.occupants) {
-    const thread = threadInDirectory(occupant.threadId, snapshot);
-    if (thread === null) {
-      unnamedActing ||= occupant.acting;
-      continue;
+    const { owner } = occupant;
+    const key = workOwnerKey(owner);
+    switch (owner.kind) {
+      case "task": {
+        const thread = threadInDirectory(owner.threadId, snapshot);
+        if (thread === null) {
+          unnamedActing ||= occupant.acting;
+          continue;
+        }
+        agents.push({
+          kind: "task",
+          key,
+          owner,
+          acting: occupant.acting,
+          lastActiveAt: occupant.lastActiveAt,
+          mark: taskMark(thread),
+          title: thread.title.trim() || "Task",
+        });
+        break;
+      }
+      case "agent": {
+        const live = snapshot.agentLive?.[owner.connectionId] ?? null;
+        const connection = connections?.find(({ id }) => id === owner.connectionId);
+        const agent = namedAgent(connection ?? null);
+        agents.push({
+          kind: "agent",
+          key,
+          owner,
+          acting: occupant.acting || agentActsIn(live, tabId === null ? [] : [tabId]),
+          lastActiveAt: occupant.lastActiveAt,
+          agent,
+          title: agent.name,
+        });
+        break;
+      }
     }
-    agents.push({
-      acting: occupant.acting,
-      lastActiveAt: occupant.lastActiveAt,
-      mark: thread === null ? null : taskMark(thread),
-      threadId: occupant.threadId,
-      ...(thread.externalWork
-        ? { connectedAgentName: sessionAgent(thread.externalWork.connection).name }
-        : {}),
-      title: thread?.title.trim() || "Task",
-    });
   }
   agents.sort(
     (a, b) =>
       Number(b.acting) - Number(a.acting) ||
       b.lastActiveAt.localeCompare(a.lastActiveAt) ||
-      a.threadId.localeCompare(b.threadId),
+      a.key.localeCompare(b.key),
   );
   return { agents, unnamedActing };
 }
@@ -75,15 +121,27 @@ export function samePlaceAgents(left: PlaceAgents, right: PlaceAgents): boolean 
     left.agents.length === right.agents.length &&
     left.agents.every((agent, index) => {
       const other = right.agents[index]!;
-      return (
-        agent.threadId === other.threadId &&
-        agent.acting === other.acting &&
-        agent.connectedAgentName === other.connectedAgentName &&
-        agent.title === other.title &&
-        agent.lastActiveAt === other.lastActiveAt &&
-        agent.mark?.icon === other.mark?.icon &&
-        agent.mark?.color === other.mark?.color
-      );
+      if (
+        agent.key !== other.key ||
+        agent.acting !== other.acting ||
+        agent.title !== other.title ||
+        agent.lastActiveAt !== other.lastActiveAt
+      )
+        return false;
+      switch (agent.kind) {
+        case "task":
+          return (
+            other.kind === "task" &&
+            agent.mark?.icon === other.mark?.icon &&
+            agent.mark?.color === other.mark?.color
+          );
+        case "agent":
+          return (
+            other.kind === "agent" &&
+            agent.agent.providerId === other.agent.providerId &&
+            agent.agent.who?.verified === other.agent.who?.verified
+          );
+      }
     })
   );
 }

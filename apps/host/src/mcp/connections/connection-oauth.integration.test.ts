@@ -1608,13 +1608,14 @@ integration("external MCP OAuth over HTTP", () => {
     // `everything` is the person's whole authority, so it still reaches that profile.
     const everything = await update("everything", { scope: "everything" });
     expect(everything.statusCode, everything.body).toBe(200);
-    // Its answer is the connection as the list draws it, who it is included.
+    // Its answer is the connection as the list draws it, who it is included; the list adds what
+    // the agent last did (nothing yet).
     const listed = await injectRpcRequest(f.app, "connections.list", {}, f.headers);
     const row = listed
       .json()
       .data.connections.find((connection: { readonly id: string }) => connection.id === id);
     expect(row.identity).toBeDefined();
-    expect(everything.json().data.connection).toEqual(row);
+    expect({ ...everything.json().data.connection, latestOperation: null }).toEqual(row);
   });
 
   it("refreshes with rotation; a retry within 30 seconds gets the same pair; reuse disconnects as the person's Disconnect does", async () => {

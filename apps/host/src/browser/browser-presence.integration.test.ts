@@ -223,7 +223,10 @@ integration("Tab activity attribution", () => {
             (tab) =>
               tab.id === tabId &&
               tab.occupants.some(
-                (occupant) => occupant.threadId === run.threadId && occupant.holding,
+                (occupant) =>
+                  occupant.owner.kind === "task" &&
+                  occupant.owner.threadId === run.threadId &&
+                  occupant.holding,
               ),
           ),
         )
