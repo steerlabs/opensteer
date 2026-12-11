@@ -66,6 +66,7 @@ vi.mock("../ui/primitives.js", () => ({
   AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   monoFontFamily: "Menlo",
 }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Medium: "medium" },
   NotificationFeedbackType: { Error: "error", Success: "success" },

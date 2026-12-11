@@ -6,6 +6,7 @@ import { activitySymbol } from "../ui/activity-symbol.js";
 import { HostLine } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
 import { Shimmer } from "../ui/shimmer.js";
+import { AgentGround } from "./agent-ground.js";
 import { Symbol } from "../ui/symbol.js";
 import { trace, traceHitSlop, traceRow } from "./trace-styles.js";
 
@@ -58,21 +59,29 @@ export function TraceRow(props: {
   readonly accessible?: boolean;
 }): ReactNode {
   const packed = useContext(TracePacked);
+  const ground = useContext(AgentGround);
   const lifted = props.lifted === true || props.expanded === true;
   const detail = props.detail ?? "";
   const host = props.host ?? "";
+  // Shimmering words are drawn in full ink, which the shimmer's veil brings down to the trace's own.
+  const shining = props.live === true ? { color: color.text } : null;
   const text = (
     <AppText
       ellipsizeMode="tail"
       numberOfLines={props.lines ?? 1}
       role="secondary"
-      style={[trace.label, lifted && trace.labelLifted, host !== "" && trace.labelBesideHost]}
+      style={[
+        trace.label,
+        lifted && trace.labelLifted,
+        host !== "" && trace.labelBesideHost,
+        shining,
+      ]}
     >
       {props.label}
       {detail === "" ? null : (
         <AppText
           inline
-          style={[trace.detail, props.detailKind === "code" ? trace.code : null]}
+          style={[trace.detail, props.detailKind === "code" ? trace.code : null, shining]}
         >{` ${detail}`}</AppText>
       )}
     </AppText>
@@ -90,7 +99,13 @@ export function TraceRow(props: {
     <>
       <View style={trace.slot}>{props.mark}</View>
       <View style={trace.words}>
-        {props.live === undefined ? words : <Shimmer active={props.live}>{words}</Shimmer>}
+        {props.live === undefined ? (
+          words
+        ) : (
+          <Shimmer active={props.live} ground={ground}>
+            {words}
+          </Shimmer>
+        )}
       </View>
       {props.failed == null ? null : (
         <AppText role="caption" style={[trace.aside, trace.failed]}>

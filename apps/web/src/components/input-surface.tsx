@@ -1,3 +1,4 @@
+import { RequestExtras, RequestExtrasSlot } from "./request-extras.js";
 import { commandRequestView, requestDecision } from "@opensteer/client/host";
 import { clientScopeKey } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
@@ -29,7 +30,7 @@ import { useScrollEdges } from "./workspace/scroll-edges.js";
 import { requestFieldAnswerProblem, type Request, type RequestResponse } from "@opensteer/core";
 import { EngineDotMark } from "./subagent-rows.js";
 import { isPhoneDisplayDefinitionId } from "@opensteer/core";
-import { ActionNote, ChoiceRows } from "./action-rows.js";
+import { ChoiceRows } from "./action-rows.js";
 import { useShell } from "./app-shell.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { personalReferenceCandidates } from "./composer-reference-picker.js";
@@ -260,6 +261,9 @@ export function InputSurface({
       {docked ? (
         <RequestStack
           composer
+          // The composer, or the field answering, is right below unless a form takes its place
+          // or the away line sits between them.
+          docked={!(composerHidden || dock.composerHidden) && awayLine === null}
           disabled={disabled || readOnly || awayLine !== null}
           items={dock.items}
           onOpen={dock.setOpenId}
@@ -467,23 +471,29 @@ export function useRequestDock(
 
 /** Escape from the field lands on the open request's first answer. */
 export function focusOpenRequest(scope: ParentNode | null) {
-  scope
-    ?.querySelector<HTMLElement>(
-      ".request-card .action-rows button:not(:disabled), .request-card button:not(:disabled)",
-    )
-    ?.focus();
+  // An answer first, then any control the request itself holds, before the line naming who asks.
+  const target = [
+    ".request-card .action-rows button:not(:disabled)",
+    ".request-card fieldset button:not(:disabled)",
+    ".request-card button:not(:disabled)",
+  ]
+    .map((selector) => scope?.querySelector<HTMLElement>(selector))
+    .find(Boolean);
+  target?.focus();
 }
 
 /**
  * The requests above the composer. The one in focus is shown whole — its
  * title, detail, every answer and where it is approved — never inside a
  * scroller of its own; each other one is a single row naming it, which opens
- * it in turn. One is open at a time.
+ * it in turn. One is open at a time. Docked, they are the composer's top
+ * drawer: inset from its sides and tucked under its top edge.
  */
 export function RequestStack({
   asker = true,
   composer = false,
   disabled,
+  docked = false,
   folded = false,
   items,
   onOpen,
@@ -497,6 +507,8 @@ export function RequestStack({
   /** A composer below takes a question's typed answer; without one its card brings a field. */
   readonly composer?: boolean;
   readonly disabled: boolean;
+  /** The composer is drawn right below: the requests are its top drawer. */
+  readonly docked?: boolean;
   /** Something else above the composer is open, so the request shows only its title line. */
   readonly folded?: boolean;
   readonly items: readonly DockedRequest[];
@@ -523,61 +535,117 @@ export function RequestStack({
     items.findIndex((item) => item.surface.request.id === openId),
   );
   const open = items[index];
-  if (!open) return followUps ? <div className="request-stack">{followUps}</div> : null;
+  const className = docked ? "request-stack request-stack--docked" : "request-stack";
+  if (!open) return followUps ? <div className={className}>{followUps}</div> : null;
   if (folded)
     return (
-      <div className="request-stack">
+      <div className={className}>
         <RequestRow item={open} onOpen={() => onUnfold?.()} />
       </div>
     );
-  const pager =
-    items.length > 1 ? (
-      <RequestPager
+  return (
+    <div className={className}>
+      {followUps}
+      <RequestCard
+        asker={asker}
+        composer={composer}
+        disabled={disabled}
         index={index}
-        onOpen={(next) => {
+        item={open}
+        key={open.surface.request.id}
+        onPage={(next) => {
           const target = items[next];
           if (target) onOpen(target.surface.request.id);
         }}
+        scope={scope}
         total={items.length}
       />
-    ) : null;
+    </div>
+  );
+}
+
+/**
+ * The open request: one line naming who asks (and the way to the others when
+ * more than one waits), then the request itself.
+ */
+function RequestCard({
+  asker: named,
+  composer,
+  disabled,
+  index,
+  item,
+  onPage,
+  scope,
+  total,
+}: {
+  readonly asker: boolean;
+  readonly composer: boolean;
+  readonly disabled: boolean;
+  readonly index: number;
+  readonly item: DockedRequest;
+  readonly onPage: (index: number) => void;
+  /** The view the card sits in (`RequestStack`'s `scope`). */
+  readonly scope: string;
+  readonly total: number;
+}) {
+  const { hostClient } = useShell();
+  const workspace = useOptionalWorkspace();
+  const { request } = item.surface;
+  const asker = useRequestAsker(hostClient, request);
+  const who = item.source ? (
+    <AreaLink
+      className="request-card__who"
+      to={`/tasks/${encodeURIComponent(item.source.threadId)}`}
+    >
+      <span className="task-request-mark">
+        <TaskMark size={16} mark={item.source.mark} />
+        <TaskBadge state="needs-you" />
+      </span>
+      <span className="request-card__name">{item.source.title}</span>
+      <Icon className="request-card__go" name="chevron-right" />
+    </AreaLink>
+  ) : named && asker ? (
+    <button
+      aria-label={`Asked by subagent ${asker.title}. Open it`}
+      className="request-card__who"
+      onClick={() =>
+        workspace?.nav.openConversation(workspace.nav.threadPath(asker.threadId), {
+          subagent: asker.nodeId,
+        })
+      }
+      type="button"
+    >
+      <EngineDotMark dot="needs" />
+      <span className="request-card__name">{asker.title}</span>
+      <span className="request-card__relation">{asker.byline}</span>
+    </button>
+  ) : null;
+  const extras = (
+    <>
+      <RequestPageLink request={request} />
+      {total > 1 ? <RequestPager index={index} onOpen={onPage} total={total} /> : null}
+    </>
+  );
   return (
-    <div className="request-stack">
-      {followUps}
-      <div
-        className={`${inputSurfaceClass(open.surface)} request-card`}
-        key={open.surface.request.id}
-      >
-        {open.source ? (
-          <div className="request-card__by">
-            <AreaLink
-              className="request-card__source"
-              to={`/tasks/${encodeURIComponent(open.source.threadId)}`}
-            >
-              <span className="task-request-mark">
-                <TaskMark size={16} mark={open.source.mark} />
-                <TaskBadge state="needs-you" />
-              </span>
-              <span className="request-card__source-name">{open.source.title}</span>
-              <Icon name="chevron-right" />
-            </AreaLink>
-            {pager}
-          </div>
-        ) : asker ? (
-          <AskerByline pager={pager} request={open.surface.request} />
-        ) : pager ? (
-          <div className="request-card__by">{pager}</div>
-        ) : null}
-        <RequestPageLink request={open.surface.request} />
+    <div className={riskClass("request-card", item.surface)}>
+      {/* With someone named, the line above the title holds the extras too; else the title's line does. */}
+      {who ? (
+        <div className="request-card__head">
+          {who}
+          {extras}
+        </div>
+      ) : null}
+      <RequestExtras value={who ? null : extras}>
         <DeviceGrantDock value={scope}>
           <DockedRequestPanel
             composer={composer}
             disabled={disabled}
+            marked={who !== null}
             scope={scope}
-            surface={open.surface}
+            surface={item.surface}
           />
         </DeviceGrantDock>
-      </div>
+      </RequestExtras>
     </div>
   );
 }
@@ -607,7 +675,7 @@ function RequestPageLink({ request }: { readonly request: Request }) {
   if (!workspace || !page || shown) return null;
   return (
     <button
-      className="btn btn--small request-card__page"
+      className="request-card__page"
       onClick={() => workspace.nav.showPlace({ kind: "tab", tabId: page.tabId })}
       type="button"
     >
@@ -617,7 +685,7 @@ function RequestPageLink({ request }: { readonly request: Request }) {
   );
 }
 
-/** "1 of 2", with the way to each: one request is shown whole at a time. */
+/** "1/2", with the way to each: one request is shown whole at a time. */
 function RequestPager({
   index,
   onOpen,
@@ -631,7 +699,7 @@ function RequestPager({
     <span className="request-card__pager">
       <button
         aria-label="Previous request"
-        className="icon-btn icon-btn--small"
+        className="icon-btn"
         disabled={index === 0}
         onClick={() => onOpen(index - 1)}
         type="button"
@@ -639,11 +707,16 @@ function RequestPager({
         <Icon name="chevron-left" />
       </button>
       <span aria-live="polite">
-        {index + 1} of {total}
+        <span aria-hidden>
+          {index + 1}/{total}
+        </span>
+        <span className="visually-hidden">
+          Request {index + 1} of {total}
+        </span>
       </span>
       <button
         aria-label="Next request"
-        className="icon-btn icon-btn--small"
+        className="icon-btn"
         disabled={index === total - 1}
         onClick={() => onOpen(index + 1)}
         type="button"
@@ -654,37 +727,7 @@ function RequestPager({
   );
 }
 
-/**
- * Who asked, for a question a subagent asked: its mark and name, and the
- * subagent it runs inside when it is nested. It opens the asker.
- */
-function AskerByline({ pager, request }: { pager: ReactNode; request: Request }) {
-  const { hostClient } = useShell();
-  const workspace = useOptionalWorkspace();
-  const asker = useRequestAsker(hostClient, request);
-  if (!asker) return pager ? <div className="request-card__by">{pager}</div> : null;
-  return (
-    <div className="request-card__by">
-      <button
-        aria-label={`Asked by subagent ${asker.title}. Open it`}
-        className="request-card__asker"
-        onClick={() =>
-          workspace?.nav.openConversation(workspace.nav.threadPath(asker.threadId), {
-            subagent: asker.nodeId,
-          })
-        }
-        type="button"
-      >
-        <EngineDotMark dot="needs" />
-        <strong>{asker.title}</strong>
-        <span className="request-card__within">· {asker.byline}</span>
-      </button>
-      {pager}
-    </div>
-  );
-}
-
-/** A request waiting its turn: who or what asks, its title, and how many answers it hides. */
+/** A request folded to one line: who or what asks, its title, and how many answers it hides. */
 function RequestRow({
   item,
   onOpen,
@@ -692,31 +735,34 @@ function RequestRow({
   readonly item: DockedRequest;
   readonly onOpen: (requestId: string) => void;
 }) {
+  const { hostClient } = useShell();
   const { request } = item.surface;
+  const asker = useRequestAsker(hostClient, request);
   const titleParts = useAgentQuestionTitle(request);
   const title = titleParts ? isolatedPlainSentence(titleParts) : requestTitle(request);
   const choices = request.presentation.kind === "choice" ? request.presentation.options.length : 0;
   const count = choices > 0 ? `${choices} ${choices === 1 ? "choice" : "choices"}` : null;
+  const icon = requestIcon(request);
   return (
     <button
       aria-expanded={false}
       aria-label={[item.source?.title, title, count].filter(Boolean).join(", ")}
-      className={`request-row${request.presentation.kind === "choice" && request.presentation.risk === "high" ? " request-row--high" : ""}`}
+      className={riskClass("request-row", item.surface)}
       data-request-id={request.id}
       onClick={() => onOpen(request.id)}
       title={item.source ? `${item.source.title}: ${title}` : title}
       type="button"
     >
-      <span aria-hidden className="request-row__mark">
-        {item.source ? (
-          <span className="task-request-mark">
-            <TaskMark size={16} mark={item.source.mark} />
-            <TaskBadge state="needs-you" />
-          </span>
-        ) : (
-          <Icon name={requestIcon(request)} />
-        )}
-      </span>
+      {item.source ? (
+        <span aria-hidden className="task-request-mark">
+          <TaskMark size={16} mark={item.source.mark} />
+          <TaskBadge state="needs-you" />
+        </span>
+      ) : asker ? (
+        <EngineDotMark dot="needs" />
+      ) : icon ? (
+        <Icon className="request-row__icon" name={icon} />
+      ) : null}
       <span className="request-row__title">
         {titleParts ? <SentenceText parts={titleParts} /> : title}
       </span>
@@ -726,17 +772,11 @@ function RequestRow({
   );
 }
 
-function inputSurfaceClass(surface: SurfaceModel | null): string {
+/** A risky choice tints its card, or its folded row, amber or red. */
+function riskClass(base: string, surface: SurfaceModel): string {
   const risk =
-    surface?.request.presentation.kind === "choice" ? surface.request.presentation.risk : undefined;
-  return [
-    "input-surface",
-    surface ? "input-surface--action" : "",
-    risk === "medium" ? "input-surface--medium" : "",
-    risk === "high" ? "input-surface--high" : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+    surface.request.presentation.kind === "choice" ? surface.request.presentation.risk : undefined;
+  return risk === "medium" || risk === "high" ? `${base} ${base}--${risk}` : base;
 }
 
 /** A connected agent's own question names the agent; the connections are read only for one. */
@@ -799,11 +839,14 @@ function DockedRequestPanel(props: Parameters<typeof RequestPanel>[0]) {
 function RequestPanel({
   composer,
   disabled,
+  marked,
   scope,
   surface,
 }: {
   composer: boolean;
   disabled: boolean;
+  /** The line above already shows who asks: the title stands without a kind icon. */
+  marked: boolean;
   /** The view on screen, whose composer (if any) sits below (`RequestStack`'s `scope`). */
   scope: string;
   surface: SurfaceModel;
@@ -831,24 +874,30 @@ function RequestPanel({
   const ownHead =
     (request.kind === "integration.access" || request.kind === "browser.sign-in") &&
     !surface.denied;
+  const icon = ownHead || marked ? null : requestIcon(request);
   const contentRef = useRef<HTMLDivElement | null>(null);
   useScrollEdges(contentRef);
   return (
     <fieldset
       aria-label={asker ? `${asker.title} asks: ${title}` : "Opensteer needs your input"}
-      className="action-panel"
+      className={icon ? "action-panel action-panel--icon" : "action-panel"}
       data-request-id={request.id}
       disabled={disabled}
       tabIndex={-1}
     >
-      {ownHead ? null : (
+      {ownHead ? (
+        <RequestExtrasSlot />
+      ) : (
         <div className="action-panel__head">
-          <span aria-hidden className="action-panel__icon">
-            <Icon name={requestIcon(request)} />
-          </span>
+          {icon ? (
+            <span aria-hidden className="action-panel__icon">
+              <Icon name={icon} />
+            </span>
+          ) : null}
           <span className="action-panel__title">
             {titleParts ? <SentenceText parts={titleParts} /> : title}
           </span>
+          <RequestExtrasSlot />
         </div>
       )}
       <div className="action-panel__content" data-scroll-edges="" ref={contentRef}>
@@ -974,18 +1023,20 @@ function ActionBody({ disabled, surface }: { disabled: boolean; surface: Surface
 /** Only the decision is withheld from a viewer who cannot make it. */
 export function DeniedRequestBody({ denied }: { denied: NonNullable<SurfaceModel["denied"]> }) {
   return (
-    <ActionNote>
+    <p className="request-card__locked">
+      <Icon name="lock" />
       {denied === "administrator"
-        ? "A Host administrator must complete this request."
-        : "The person who started this task must answer this request."}
-    </ActionNote>
+        ? "Only a Host administrator can complete this."
+        : "Only the person who started this task can answer."}
+    </p>
   );
 }
 
-function requestIcon(request: Request): IconName {
+/** What kind of request it is, for one whose title alone doesn't say: a question's title is the question. */
+function requestIcon(request: Request): IconName | null {
   if (request.settlement?.subjectKind === "device-needs") return "laptop";
   if (request.settlement?.subjectKind === "home-auth") return "lock";
-  if (request.kind === "harness.input" || request.kind === "person.question") return "help-circle";
+  if (request.kind === "harness.input" || request.kind === "person.question") return null;
   // A phone's access Request asks for the phone itself, so it reads as one.
   if (
     request.payload.kind === "computer.app.access" &&

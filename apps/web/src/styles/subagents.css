@@ -416,48 +416,6 @@ button.running-now__open:hover .agent-step__l2 {
   }
 }
 
-/* ---- Who asked a question ---- */
-
-.request-card__asker {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-8);
-  min-width: 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
-  text-align: left;
-}
-
-.request-card__asker strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-weight: var(--weight-strong);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: color var(--duration-fast) var(--ease-out);
-}
-
-.request-card__asker:hover strong {
-  color: var(--text);
-}
-
-.request-card__within {
-  flex: none;
-  white-space: nowrap;
-}
-
-.request-card__pager {
-  display: flex;
-  flex: none;
-  align-items: center;
-  margin-left: auto;
-  color: var(--muted-dim);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
 /* ---- A subagent, opened ----
    Docked, it pushes inside the conversation's column, over a conversation that
    keeps its place underneath; wide and alone, it opens beside it. */

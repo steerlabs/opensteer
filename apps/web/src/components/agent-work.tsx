@@ -1,3 +1,4 @@
+import { RequestExtrasSlot } from "./request-extras.js";
 import {
   connectedAgentNamePart,
   isolatedPlainSentence,
@@ -173,6 +174,7 @@ export function OperationRequestPanel({
         <strong>
           <SentenceText parts={[connectedAgentNamePart(view.agent)]} quoteNames />
         </strong>
+        <RequestExtrasSlot />
       </div>
       <p className="action-panel__title">{view.question}</p>
       {(view.context ?? view.summary) ? (

@@ -3008,6 +3008,10 @@
   padding-inline: var(--space-12);
 }
 
+.workspace--phone-stage {
+  --request-inset: var(--space-4);
+}
+
 /* ---- The start page (New tab) ---- */
 
 .launcher__spacer,

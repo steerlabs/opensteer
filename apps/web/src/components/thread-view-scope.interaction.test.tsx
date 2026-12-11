@@ -337,7 +337,7 @@ describe("what the open task shows of itself", () => {
 
     // One question of its own, and one from work it handed out.
     const stack = () => document.querySelector(".request-stack")?.textContent ?? "";
-    expect(stack()).toContain("1 of 2");
+    expect(stack()).toContain("1/2");
     fixture.publish((snapshot) => ({
       ...snapshot,
       waitingRequests: snapshot.waitingRequests.filter(
@@ -345,7 +345,7 @@ describe("what the open task shows of itself", () => {
           !assignments.some(({ parentThreadId }) => parentThreadId === architecture),
       ),
     }));
-    await until("the answered question never left", () => expect(stack()).not.toContain("of 2"));
+    await until("the answered question never left", () => expect(stack()).not.toContain("1/2"));
   });
 
   // Failure mode: the cards read the workers of the assignments this client lists, so a task only

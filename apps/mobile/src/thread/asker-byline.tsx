@@ -11,8 +11,8 @@ import { AgentEngine, AskerMark, threadEngine } from "./agent-mark.js";
 /**
  * Who asked, for a question a subagent asked: its mark and name, and the
  * subagent it runs inside when it is nested. It opens the asker, whose own
- * view holds the same question. `trailing` stands at its end: where this
- * question sits among the others waiting.
+ * view holds the same question: mark, name in the softer ink, then what it
+ * is in the muted one. `trailing` stands at its end.
  */
 export function AskerByline(props: {
   readonly asker: RequestAsker;
@@ -58,7 +58,7 @@ const styles = StyleSheet.create({
     marginVertical: (type.caption.lineHeight - touchTarget) / 2,
   },
   pressed: { opacity: 0.6 },
-  title: { fontWeight: "600" },
+  title: { fontWeight: "500" },
   who: {
     alignItems: "center",
     flex: 1,

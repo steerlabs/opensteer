@@ -73,6 +73,12 @@ vi.mock("../ui/primitives.js", () => ({
   monoFontFamily: "monospace",
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+// The shimmer's veil is drawn with react-native-svg, which these tests do not load.
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/glass.js", () => ({ useLiquidGlass: () => false }));
 vi.mock("../ui/action-review.js", () => ({ ActionReviewSheet: () => null }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));

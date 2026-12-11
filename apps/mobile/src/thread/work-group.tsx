@@ -5,7 +5,7 @@ import Animated from "react-native-reanimated";
 import { radius } from "../theme.js";
 import { BoundedScroll } from "../ui/edge-fade.js";
 import { appear, exit } from "../ui/motion.js";
-import { AgentGround } from "./agent-mark.js";
+import { AgentGround } from "./agent-ground.js";
 import { AsleepActivityLine, asleepToolsOf } from "./asleep-activity-line.js";
 import { useRemembered } from "./subagent-rows.js";
 import { TracePlace, TranscriptSurfacesContext } from "./surface-chips.js";

@@ -426,8 +426,9 @@ a.trace-line__head:hover .trace-line__detail {
 }
 
 /* ---- The status line ----
-   The turn's one disclosure, on a row of the trace's own height. While the
-   trace under it is shown, a hairline sets it off from what it opened. */
+   The turn's one disclosure, on a row of the trace's own height. Opened, it
+   is set off from the trace under it by space alone: the trace's glyphs and
+   quieter ink already say it is the work, not the reply. */
 
 .work {
   display: flex;
@@ -436,9 +437,7 @@ a.trace-line__head:hover .trace-line__detail {
 }
 
 .work--open {
-  margin-bottom: var(--space-6);
-  padding-bottom: var(--space-4);
-  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--space-2);
 }
 
 .work__head {

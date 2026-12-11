@@ -71,7 +71,7 @@ describe("DeniedRequestBody", () => {
   it("says who must answer, without the actions", () => {
     const html = renderToStaticMarkup(<DeniedRequestBody denied="administrator" />);
 
-    expect(html).toContain("A Host administrator must complete this request.");
+    expect(html).toContain("Only a Host administrator can complete this.");
     expect(html).not.toContain("<button");
   });
 });

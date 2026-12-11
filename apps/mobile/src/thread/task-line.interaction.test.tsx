@@ -112,6 +112,12 @@ vi.mock("../ui/action-line.js", () => ({
   ActionLine: ({ line }: { readonly line: { readonly text: string } }) => <p>{line.text}</p>,
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+// The shimmer's veil is drawn with react-native-svg, which these tests do not load.
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: (props: { readonly active: boolean; readonly children?: ReactNode }) => (
+    <span data-shimmer={props.active}>{props.children}</span>
+  ),
+}));
 vi.mock("../ui/task-mark.js", () => ({
   TaskMark: ({ mark }: { readonly mark: { icon: string } }) => <i data-task-icon={mark.icon} />,
 }));

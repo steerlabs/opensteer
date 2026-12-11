@@ -1,3 +1,4 @@
+import { RequestExtrasSlot } from "./request-extras.js";
 import {
   commandApproval,
   commandApprovalRefusal,
@@ -146,7 +147,10 @@ export function CommandRequestPanel({
       data-request-id={request.id}
       disabled={disabled}
     >
-      <p className="action-panel__title">{shown.sentence}</p>
+      <div className="action-panel__head">
+        <p className="action-panel__title">{shown.sentence}</p>
+        <RequestExtrasSlot />
+      </div>
       <p className="operation-request__summary">
         {shown.asked ? `${shown.askedBy} · ${shown.asked}` : shown.askedBy}
       </p>

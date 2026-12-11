@@ -175,8 +175,70 @@ interface Scene {
   readonly name: string;
   /** Rows to open before the picture, by accessible name. */
   readonly open?: readonly string[];
+  /** Requests waiting on the reader, docked on the composer: the picture is the whole page. */
+  readonly requests?: readonly unknown[];
   readonly working?: boolean;
 }
+
+/** A Request this task's Run asks the reader, pending. */
+const ask = (fields: Record<string, unknown>) => ({
+  callId: `call-${next()}`,
+  cancellationReason: null,
+  createdAt: tick(),
+  id: id("req", next()),
+  mode: "live",
+  originatingNodeId: null,
+  originatingOccurrenceId: null,
+  originatingRunId: runId,
+  originatingThreadId: threadId,
+  requestedBy: viewer,
+  requiredActor: "requester",
+  resolvedAt: null,
+  resolvedBy: null,
+  response: null,
+  status: "pending",
+  ...fields,
+});
+const couponQuestion = () =>
+  ask({
+    kind: "person.question",
+    payload: { kind: "person.question" },
+    presentation: {
+      kind: "form",
+      title: "Which discount should apply first when a cart has two coupons?",
+      detail:
+        "The desktop path applies the larger one first; mobile applies them in the order entered. Either is a one-line change in `total.ts`.",
+      fields: [
+        {
+          choices: [
+            { label: "The larger one", value: "larger", description: "What desktop does today" },
+            { label: "In the order entered", value: "order", description: "What mobile does" },
+            { label: "Only one coupon per cart", value: "one" },
+          ],
+          custom: true,
+          id: "question_1",
+          multiSelect: false,
+          prompt: "Which discount should apply first when a cart has two coupons?",
+          secret: false,
+        },
+      ],
+    },
+  });
+const migrationApproval = () =>
+  ask({
+    kind: "harness.approval",
+    payload: { kind: "harness.approval" },
+    presentation: {
+      kind: "choice",
+      title: "Run the migration on the production database?",
+      detail: "pnpm --filter shop db:migrate --env production",
+      risk: "high",
+      options: [
+        { id: "allow", label: "Allow once", hint: "allow-once" },
+        { id: "reject", label: "Reject", hint: "reject-once" },
+      ],
+    },
+  });
 
 function scene(name: string, build: () => Omit<Scene, "name">): Scene {
   clock = 0;
@@ -492,6 +554,37 @@ const scenes: Scene[] = [
     ],
   })),
   // Waiting on the person: its words say so, still, and the stretch it did is one closed group.
+  // What the Run asks docks on the composer: a question with options, a risky approval, and
+  // the request folded to one line while what runs now is open above it.
+  scene("request-question", () => ({
+    entries: [
+      human("The checkout total is wrong on mobile when I use a coupon. Can you fix it?"),
+      ...codingWork().slice(0, 5),
+      run("waiting"),
+    ],
+    requests: [couponQuestion()],
+    working: true,
+  })),
+  scene("request-approval-risk", () => ({
+    entries: [
+      human("Ship the total fix, migration included."),
+      ...codingWork().slice(0, 5),
+      run("waiting"),
+    ],
+    requests: [migrationApproval()],
+    working: true,
+  })),
+  scene("request-folded", () => ({
+    entries: [
+      human("Fix the total, then keep the nightly build watched."),
+      ...codingWork().slice(0, 5),
+      task("Watch the nightly build", "Waiting for the build to start"),
+      run("waiting"),
+    ],
+    open: ["1 command"],
+    requests: [couponQuestion(), migrationApproval()],
+    working: true,
+  })),
   scene("waiting-for-you", () => ({
     entries: [
       human("The checkout total is wrong on mobile when I use a coupon. Can you fix it?"),
@@ -552,11 +645,12 @@ async function installFixture(
   context: BrowserContext,
   entries: readonly unknown[],
   working: boolean,
+  requests: readonly unknown[] = [],
 ) {
   // tsx names nested functions with a helper that the browser does not ship.
   await context.addInitScript("globalThis.__name = (value) => value;");
   await context.addInitScript(
-    ({ entries, threadId, title, working }) => {
+    ({ entries, requests, threadId, title, working }) => {
       let client: MockHostClient | undefined;
       let base: TranscriptFixtureSnapshot | undefined;
       let projected: TranscriptFixtureSnapshot | undefined;
@@ -578,7 +672,7 @@ async function installFixture(
                       ...thread,
                       title,
                       status: working ? "running" : "idle",
-                      pendingRequests: 0,
+                      pendingRequests: requests.length,
                       inputQueuePaused: false,
                     }
                   : thread;
@@ -599,7 +693,7 @@ async function installFixture(
                   ...entry,
                   thread: patch(entry.thread),
                 })),
-                requests: { ...next.requests, [threadId]: [] },
+                requests: { ...next.requests, [threadId]: requests as never },
                 waitingRequests: next.waitingRequests.filter(
                   ({ request }) => request.originatingThreadId !== threadId,
                 ),
@@ -614,7 +708,7 @@ async function installFixture(
         },
       });
     },
-    { entries, threadId, title, working },
+    { entries, requests, threadId, title, working },
   );
 }
 
@@ -623,11 +717,11 @@ const viewports = {
   phone: { width: 390, height: 844 },
 } as const;
 
-async function shoot(page: Page, name: string) {
+async function shoot(page: Page, name: string, whole = false) {
   const column = page.locator(".transcript").first();
   await page.waitForTimeout(350);
   const file = path.join(directory, `${name}.png`);
-  if ((await column.count()) > 0) await column.screenshot({ path: file });
+  if (!whole && (await column.count()) > 0) await column.screenshot({ path: file });
   else await page.screenshot({ path: file });
 }
 
@@ -636,7 +730,7 @@ try {
     if (only && !only.includes(item.name)) continue;
     for (const [device, viewport] of Object.entries(viewports)) {
       const context = await web.browser.newContext({ viewport, deviceScaleFactor: 2 });
-      await installFixture(context, item.entries, item.working === true);
+      await installFixture(context, item.entries, item.working === true, item.requests);
       const page = await context.newPage();
       page.setDefaultTimeout(5_000);
       page.on("pageerror", (error) => pageErrors.push(`${item.name}: ${error.message}`));
@@ -647,7 +741,7 @@ try {
         if ((await control.count()) > 0) await control.click();
         await page.waitForTimeout(120);
       }
-      await shoot(page, `${item.name}.${device}`);
+      await shoot(page, `${item.name}.${device}`, item.requests !== undefined);
       await context.close();
     }
   }

@@ -90,7 +90,7 @@ vi.mock("../markdown/markdown.js", () => ({
   Markdown: ({ text }: { text: string }) => <p>{text}</p>,
 }));
 vi.mock("./asker-byline.js", () => ({ AskerByline: () => null, useRequestAsker: () => null }));
-vi.mock("./request-card.js", () => ({ arrivalGuardMs: 450, WaitingMenu: () => null }));
+vi.mock("./request-card.js", () => ({ arrivalGuardMs: 450, useWaitingPager: () => null }));
 vi.mock("../ui/composer-action.js", () => ({
   ComposerAction: (props: {
     disabled: boolean;

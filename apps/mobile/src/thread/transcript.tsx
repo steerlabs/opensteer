@@ -87,7 +87,7 @@ import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { CopyMark } from "../ui/copy-mark.js";
 import { appear, bubblePop, bubbleRise, exit } from "../ui/motion.js";
 import { AppText, TypingDots } from "../ui/primitives.js";
-import { AgentGround } from "./agent-mark.js";
+import { AgentGround } from "./agent-ground.js";
 import { AnsweredQuestionView } from "./answered-question.js";
 import { MessageFold } from "./message-fold.js";
 import { Shimmer } from "../ui/shimmer.js";
@@ -354,14 +354,9 @@ function WorkStatus(props: {
       accessibilityHint={toggle.open ? "Hides this reply's steps" : "Shows this reply's steps"}
       accessibilityRole="button"
       accessibilityState={{ expanded: toggle.open }}
-      hitSlop={toggle.open ? statusOpenSlop : traceHitSlop}
+      hitSlop={traceHitSlop}
       onPress={toggle.onToggle}
-      style={({ pressed }) => [
-        trace.row,
-        styles.status,
-        toggle.open && styles.statusOpen,
-        pressed && trace.pressed,
-      ]}
+      style={({ pressed }) => [trace.row, styles.status, pressed && trace.pressed]}
     >
       {words}
       <Symbol
@@ -373,9 +368,6 @@ function WorkStatus(props: {
   );
 }
 
-/** An open status line reaches up past itself, and down only to the rule under it. */
-const statusOpenSlop = { bottom: space[6], top: traceHitSlop.top } as const;
-
 /**
  * The status line's words. Given `since`, they say how long the work has gone
  * on, and only this line redraws as that ticks.
@@ -386,6 +378,7 @@ function StatusWords(props: {
   readonly since: string | undefined;
 }): ReactNode {
   const { label, since } = props;
+  const ground = useContext(AgentGround);
   const ticking = props.live && since !== undefined;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -401,12 +394,12 @@ function StatusWords(props: {
     ? label
     : `${label} for ${elapsed < 1_000 ? "0s" : formatDuration(elapsed)}`;
   return (
-    <Shimmer active={props.live}>
+    <Shimmer active={props.live} ground={ground}>
       <AppText
         {...(props.live ? { accessibilityLabel: `${text}, in progress` } : {})}
         numberOfLines={1}
         role="secondary"
-        style={[trace.label, trace.figures]}
+        style={[trace.label, trace.figures, props.live && { color: color.text }]}
       >
         {text}
       </AppText>
@@ -2399,10 +2392,9 @@ const styles = StyleSheet.create({
   earlier: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
   /**
    * The status line: the full column's width, words then a small chevron. Open,
-   * a hairline rules it off from the trace it opened.
+   * space alone sets it off from the trace it opened.
    */
   status: { alignSelf: "stretch", gap: space[4] },
-  statusOpen: { borderBottomColor: color.line, borderBottomWidth: StyleSheet.hairlineWidth },
   /** A thought's own words, in the trace's quieter ink: the work, not the reply. */
   notice: {
     borderColor: color.line,

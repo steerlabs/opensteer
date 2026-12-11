@@ -354,7 +354,7 @@ describe("RequestCard", () => {
 
   it("says who answers instead of offering what can't be done", async () => {
     const dispatch = await render(surfaceOf(approval(), "requester"));
-    expect(text()).toContain("The person who started this task has to answer this.");
+    expect(text()).toContain("Only the person who started this task can answer.");
     expect(buttons()).toHaveLength(0);
     expect(dispatch).not.toHaveBeenCalled();
   });
@@ -420,7 +420,7 @@ describe("RequestCard", () => {
     );
   });
 
-  it("lists what else is waiting, each going to the Thread that asked", async () => {
+  it("pages through what else is waiting, each going to the Thread that asked", async () => {
     const other = approval(
       {
         id: "req_00000000-0000-4000-8000-000000000002",
@@ -429,8 +429,9 @@ describe("RequestCard", () => {
       { title: "Change these files?" },
     );
     await render(surfaceOf(approval()), { waiting: [approval(), other] });
-    expect(text()).toContain("1 of 2");
-    await press("Change these files?");
+    expect(text()).toContain("1/2");
+    expect(button("Previous request").disabled).toBe(true);
+    await press("Next request");
     expect(native.navigate).toHaveBeenCalledExactlyOnceWith("Thread", {
       deploymentId: "dep",
       requestId: other.id,
@@ -493,7 +494,7 @@ describe("RequestCard", () => {
       waiting: [asked, other],
     });
     expect(text()).toContain("Check webhook retries · in Trace the payment flow");
-    expect(text()).toContain("1 of 2");
+    expect(text()).toContain("1/2");
     await press("Asked by subagent Check webhook retries, in Trace the payment flow. Open it");
     expect(native.pushSubagent).toHaveBeenCalledExactlyOnceWith({
       deploymentId: "dep",
@@ -504,7 +505,8 @@ describe("RequestCard", () => {
 
   it("says nothing about a queue when this is the only one", async () => {
     await render(surfaceOf(approval()), { waiting: [approval()] });
-    expect(text()).not.toContain("1 of");
+    expect(text()).not.toContain("1/");
+    expect(document.body.querySelector('[aria-label="Next request"]')).toBeNull();
   });
 
   it("renders an integration's access inline, as its own card", async () => {
