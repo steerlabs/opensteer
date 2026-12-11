@@ -75,6 +75,15 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaFrame: () => ({ height: 800, width: 390, x: 0, y: 0 }),
   useSafeAreaInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
+vi.mock(
+  "../platform/attachment-draft-files.js",
+  () => import("../../test-support/answer-file-platform.js"),
+);
+vi.mock(
+  "./composer-menu.js",
+  async () => (await import("../../test-support/answer-file-platform.js")).composerMenu,
+);
+vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy", Medium: "medium" },
   NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },

@@ -140,25 +140,39 @@ export function sameRequestResponse(left: RequestResponse, right: RequestRespons
     return left.optionId === right.optionId && left.text === right.text;
   }
   if (left.kind === "form" && right.kind === "form") {
-    const leftIds = Object.keys(left.answers);
-    return (
-      leftIds.length === Object.keys(right.answers).length &&
-      leftIds.every((id) => {
-        if (!Object.hasOwn(right.answers, id)) return false;
-        const leftValues = left.answers[id]!;
-        const rightValues = right.answers[id]!;
-        return (
-          leftValues.length === rightValues.length &&
-          leftValues.every((value, index) => value === rightValues[index])
-        );
-      })
-    );
+    const files = (response: typeof left) =>
+      Object.fromEntries(
+        Object.entries(response.attachments ?? {}).map(([id, parts]) => [
+          id,
+          parts.map(({ artifactId }) => artifactId),
+        ]),
+      );
+    return sameValues(left.answers, right.answers) && sameValues(files(left), files(right));
   }
   if (left.kind === "external" && right.kind === "external") {
     if (left.value === undefined || right.value === undefined) return left.value === right.value;
     return canonicalJson(left.value) === canonicalJson(right.value);
   }
   return false;
+}
+
+function sameValues(
+  left: Readonly<Record<string, readonly string[]>>,
+  right: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  const leftIds = Object.keys(left);
+  return (
+    leftIds.length === Object.keys(right).length &&
+    leftIds.every((id) => {
+      if (!Object.hasOwn(right, id)) return false;
+      const leftValues = left[id]!;
+      const rightValues = right[id]!;
+      return (
+        leftValues.length === rightValues.length &&
+        leftValues.every((value, index) => value === rightValues[index])
+      );
+    })
+  );
 }
 
 export interface RequestSubmission {

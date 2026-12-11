@@ -2,6 +2,7 @@ import {
   attachmentMaxBytes,
   detectImageMediaType,
   DeploymentIdSchema,
+  RequestIdSchema,
   ThreadIdSchema,
   UserIdSchema,
 } from "@opensteer/core";
@@ -21,6 +22,7 @@ import type {
 } from "./attachment-draft-scope.js";
 
 export type {
+  AnswerAttachmentDraftScope,
   AttachmentDraftScope,
   FirstMessageAttachmentDraftScope,
   LocalAttachmentDraftScope,
@@ -34,14 +36,41 @@ export interface PickedAttachmentSource {
   readonly sizeBytes: number;
 }
 
-function draftDirectory(scope: LocalAttachmentDraftScope): Directory {
+function userDraftDirectory(scope: { readonly deploymentId: string; readonly userId: string }) {
   return new Directory(
     Paths.document,
     "attachment-drafts",
     DeploymentIdSchema.parse(scope.deploymentId),
     UserIdSchema.parse(scope.userId),
-    draftLeaf(scope),
   );
+}
+
+function draftDirectory(scope: LocalAttachmentDraftScope): Directory {
+  return new Directory(userDraftDirectory(scope), draftLeaf(scope));
+}
+
+const answerLeafPrefix = "answer-";
+
+/**
+ * Deletes this person's answer copies that no open answer holds. An answer's
+ * files live only while the app holds it, so after a restart, or once a
+ * question closed elsewhere, nothing else would ever remove them.
+ */
+export function removeAnswerDraftFiles(
+  scope: { readonly deploymentId: string; readonly userId: string },
+  keep: ReadonlySet<string>,
+): void {
+  const directory = userDraftDirectory(scope);
+  if (!directory.exists) return;
+  for (const entry of directory.list()) {
+    if (!(entry instanceof Directory) || !entry.name.startsWith(answerLeafPrefix)) continue;
+    if (keep.has(entry.name.slice(answerLeafPrefix.length))) continue;
+    try {
+      entry.delete();
+    } catch {
+      // Left for the next sweep.
+    }
+  }
 }
 
 /** The one folder a scope's files live in; a scope that names two is refused. */
@@ -51,6 +80,8 @@ function draftLeaf(scope: LocalAttachmentDraftScope): string {
   switch (scope.kind) {
     case "home-intro":
       return "home-intro";
+    case "answer":
+      return `${answerLeafPrefix}${RequestIdSchema.parse(scope.requestId)}`;
     case "new-task":
       return /^[\w-]{1,200}$/u.test(scope.draftId)
         ? `new-task-${scope.draftId}`

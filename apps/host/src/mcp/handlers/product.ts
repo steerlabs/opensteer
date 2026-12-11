@@ -539,6 +539,12 @@ export class ProductToolHandlers {
           multiSelect: question.multiSelect === true,
           prompt: question.question,
           secret: false,
+          // A Run hears the answer as task input, which carries the person's files;
+          // a trigger or watch has no Run to hand them to.
+          ...(activeCaller.kind === "run" &&
+          (question.options === undefined || question.custom !== false)
+            ? { attachments: true as const }
+            : {}),
         })),
         kind: "form",
         title: input.title,

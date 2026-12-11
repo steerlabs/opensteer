@@ -14,6 +14,7 @@ import type { CommandService } from "@opensteer/orchestration";
 import { describe, expect, it, vi } from "vitest";
 import {
   ContinuationService,
+  answerAttachments,
   continuationMessage,
   type IntegrationInventorySource,
 } from "./continuation-service.js";
@@ -484,6 +485,65 @@ describe("continuationMessage", () => {
         "Continue with what they said.",
       ].join("\n"),
     );
+    const passport = {
+      artifactId: createId("attachment"),
+      mediaType: "image/jpeg",
+      name: "passport.jpg",
+      sizeBytes: 2_048,
+      type: "artifact" as const,
+    };
+    const withFiles = RequestSchema.parse({
+      ...question,
+      ...settled,
+      presentation: {
+        ...question.presentation,
+        fields:
+          question.presentation.kind === "form"
+            ? question.presentation.fields.map((field) => ({ ...field, attachments: true }))
+            : [],
+      },
+      status: "fulfilled",
+      response: {
+        kind: "form",
+        answers: { question_1: ["Send it"] },
+        attachments: { question_2: [passport] },
+      },
+    });
+    expect(await continuationMessage(withFiles, inventory)).toBe(
+      [
+        `The person answered your question "Reply to Sarah?" (Request ${question.id}):`,
+        "- Send this reply?",
+        '  Answer: "Send it"',
+        "- Anything to add?",
+        "  Attached: passport.jpg (image/jpeg)",
+        "Their attached files come with this message. Continue with what they said and sent.",
+      ].join("\n"),
+    );
+    expect(answerAttachments(withFiles)).toEqual([passport]);
+    expect(answerAttachments(answered)).toEqual([]);
+    // The files go out as the continuation's own content, as a message's attachments do.
+    const service = makeService([withFiles]);
+    service.service.notify();
+    await service.service.close();
+    expect(service.enqueueThreadInput.mock.calls[0]![0].content.slice(1)).toEqual([passport]);
+    // Two answers' files may not fit one message together: each goes in its own,
+    // and the answer without files goes with the first.
+    const visa = { ...passport, artifactId: createId("attachment"), name: "visa.jpg" };
+    const second = RequestSchema.parse({
+      ...withFiles,
+      createdAt: "2026-08-22T12:05:00.000Z",
+      id: createId("request"),
+      response: { kind: "form", answers: {}, attachments: { question_2: [visa] } },
+    });
+    const split = makeService([answered, withFiles, second]);
+    split.service.notify();
+    await split.service.close();
+    const sent = split.enqueueThreadInput.mock.calls.map(([input]) => input);
+    expect(sent.map((input) => input.content.slice(1))).toEqual([[passport], [visa]]);
+    expect(sent[0].content[0].text).toContain('Answer: "Wait until Friday"');
+    expect(sent[1].content[0].text).toContain("visa.jpg (image/jpeg)");
+    expect(sent[0].idempotencyKey).not.toBe(sent[1].idempotencyKey);
+    expect(split.recordContinuationAttempt).toHaveBeenCalledTimes(3);
     const dismissed = RequestSchema.parse({
       ...question,
       ...settled,

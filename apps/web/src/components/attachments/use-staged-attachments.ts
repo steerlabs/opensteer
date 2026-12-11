@@ -26,10 +26,17 @@ export interface AttachmentTarget {
   /** The draft these files belong to; its key names the Thread, user and deployment. */
   readonly scope: string;
   readonly deploymentId: string;
+  /**
+   * What the files go out with. A message's are saved with its composer draft;
+   * an answer's belong to no draft and are kept for this window only.
+   */
+  readonly holder?: "answer" | "message";
 }
 
 export interface StagedAttachment {
   readonly error: string | null;
+  /** Which part of what is sent takes the file, as one question of an answer; null for a message. */
+  readonly slot: string | null;
   readonly localId: string;
   readonly mediaType: string;
   readonly name: string;
@@ -47,7 +54,7 @@ export interface StagedAttachments {
   readonly items: readonly StagedAttachment[];
   /** Why files the person chose were not added, until they add or dismiss. */
   readonly notice: string | null;
-  add(files: readonly File[]): void;
+  add(files: readonly File[], slot?: string): void;
   dismissNotice(): void;
   /** Forgets files a sent message now carries. They are the message's now, so nothing is discarded. */
   release(localIds: readonly string[]): void;
@@ -57,11 +64,18 @@ export interface StagedAttachments {
   /** Hands a message's attachments back, checked against the Host before they can be sent again. */
   restore(parts: readonly ArtifactContentPart[]): void;
   retry(localId: string): void;
+  /**
+   * Uploads again any finished file the Host would no longer take, unsent past
+   * its reservation; true while one is going up again, so what carries it waits.
+   */
+  renew(): boolean;
 }
 
 /** What a staged file needs that the page never draws. */
 interface StagedRecord {
   attachmentId: string | null;
+  /** When the Host stops holding the finished upload for a send; null until it has it. */
+  expiresAt: number | null;
   controller: AbortController | null;
   /** The ready revision a dropped connection failed it under; it goes again once that changes. */
   interruptedAt: number | null;
@@ -86,6 +100,8 @@ interface State {
 const noItems: readonly StagedAttachment[] = [];
 const noState: State = { items: noItems, notice: null };
 const fallbackMediaType = "application/octet-stream";
+/** A finished upload this close to its expiry goes up again before it is sent. */
+const expiryMarginMs = 10 * 60_000;
 const addAgain = "This file has to be added again.";
 
 /**
@@ -102,6 +118,7 @@ class StagedFiles {
   readonly client: HostClient;
   readonly #scope: string;
   readonly #deploymentId: string;
+  readonly #holder: "answer" | "message";
   #draftEditId: string | undefined;
   #state: State = noState;
   #unchecked: string[] = [];
@@ -116,6 +133,8 @@ class StagedFiles {
     this.client = target.client;
     this.#scope = target.scope;
     this.#deploymentId = target.deploymentId;
+    this.#holder = target.holder ?? "message";
+    if (this.#holder !== "message") return;
     const draft = composerDrafts.read(target.scope);
     this.#draftEditId = draft?.editId;
     const saved = draft?.files ?? [];
@@ -130,6 +149,7 @@ class StagedFiles {
     this.#records.set(localId, {
       attachmentId: part?.artifactId ?? null,
       controller: null,
+      expiresAt: null,
       interruptedAt: null,
       mediaType: file.mediaType,
       name: file.name,
@@ -150,6 +170,7 @@ class StagedFiles {
       previewUrl: null,
       retryable: false,
       sizeBytes: file.sizeBytes,
+      slot: null,
       status: part ? "checking" : "failed",
     };
   }
@@ -224,7 +245,7 @@ class StagedFiles {
   }
 
   takeBack(): void {
-    if (sessions.get(this.#scope) !== this) return;
+    if (sessions.get(this.#scope) !== this || this.#holder !== "message") return;
     this.#draftEditId = composerDrafts.read(this.#scope)?.editId;
     this.#asideFromDraft = false;
     this.#saveFiles();
@@ -250,7 +271,7 @@ class StagedFiles {
     const filesChanged = state.items !== this.#state.items;
     this.#state = state;
     for (const listener of this.#listeners) listener();
-    if (filesChanged && !this.#asideFromDraft) this.#saveFiles();
+    if (filesChanged && !this.#asideFromDraft && this.#holder === "message") this.#saveFiles();
   }
 
   #saveFiles(): void {
@@ -316,7 +337,7 @@ class StagedFiles {
     const total = [...this.#records.values()].reduce((sum, each) => sum + each.sizeBytes, 0);
     if (total > attachmentMessageMaxBytes)
       throw new UploadPreparationError(
-        `${record.name} would take this message past ${formatBytes(attachmentMessageMaxBytes)}.`,
+        `${record.name} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
       );
   }
 
@@ -357,6 +378,7 @@ class StagedFiles {
         (attachment) => {
           if (controller.signal.aborted) return;
           record.controller = null;
+          record.expiresAt = Date.parse(attachment.expiresAt);
           record.part = artifactPart(attachment);
           this.#patch(localId, { part: record.part, status: "ready" });
         },
@@ -397,6 +419,7 @@ class StagedFiles {
           return;
         }
         record.controller = null;
+        record.expiresAt = Date.parse(attachment.expiresAt);
         record.previewUrl = previewUrl;
         record.part = artifactPart(attachment);
         this.#patch(localId, { part: record.part, previewUrl, status: "ready" });
@@ -418,7 +441,7 @@ class StagedFiles {
     );
   }
 
-  readonly add = (files: readonly File[]): void => {
+  readonly add = (files: readonly File[], slot?: string): void => {
     if (files.length === 0) return;
     // The records mirror what the tray holds, and are current between two adds in one event.
     const held = [...this.#records.values()];
@@ -432,19 +455,22 @@ class StagedFiles {
       if (!name.success) {
         refused.push(`${label} has a name the Host cannot store.`);
       } else if (count >= attachmentMessageMaxCount) {
-        refused.push(`A message holds at most ${attachmentMessageMaxCount} files.`);
+        refused.push(
+          `${this.#holder === "answer" ? "An answer" : "A message"} holds at most ${attachmentMessageMaxCount} files.`,
+        );
         break;
       } else if (file.size > attachmentMaxBytes) {
         refused.push(`${label} is larger than ${formatBytes(attachmentMaxBytes)}.`);
       } else if (total + file.size > attachmentMessageMaxBytes) {
         refused.push(
-          `${label} would take this message past ${formatBytes(attachmentMessageMaxBytes)}.`,
+          `${label} would take this ${this.#holder} past ${formatBytes(attachmentMessageMaxBytes)}.`,
         );
       } else {
         const mediaType = AttachmentMediaTypeSchema.safeParse(file.type.toLowerCase());
         const record: StagedRecord = {
           attachmentId: null,
           controller: null,
+          expiresAt: null,
           interruptedAt: null,
           mediaType: mediaType.success ? mediaType.data : fallbackMediaType,
           name: name.data,
@@ -467,6 +493,7 @@ class StagedFiles {
           previewUrl: record.previewUrl,
           retryable: false,
           sizeBytes: record.sizeBytes,
+          slot: slot ?? null,
           status: "uploading",
         });
         count += 1;
@@ -535,6 +562,35 @@ class StagedFiles {
 
   readonly dismissNotice = (): void => this.#set({ ...this.#state, notice: null });
 
+  readonly renew = (): boolean => {
+    const stale = Date.now() + expiryMarginMs;
+    let renewing = false;
+    for (const item of this.#state.items) {
+      const record = this.#records.get(item.localId);
+      if (!record) continue;
+      if (item.status !== "ready" && item.status !== "failed") renewing = true;
+      if (item.status !== "ready" || record.expiresAt === null || record.expiresAt > stale)
+        continue;
+      renewing = true;
+      record.expiresAt = null;
+      record.part = null;
+      if (!record.source) {
+        this.#patch(item.localId, {
+          error: addAgain,
+          part: null,
+          retryable: false,
+          status: "failed",
+        });
+        continue;
+      }
+      // The old reservation is the Host's to expire; a new one takes the same bytes.
+      record.attachmentId = null;
+      record.reservationKey = mutationIdempotencyKey("attachment");
+      this.#upload(item.localId);
+    }
+    return renewing;
+  };
+
   /** Another try: up again with its bytes, or back to the Host for a saved file with none here. */
   readonly retry = (localId: string): void => {
     if (this.#records.get(localId)?.source) this.#upload(localId);
@@ -586,6 +642,7 @@ const ignoredFiles: StagedAttachments = {
   release: () => undefined,
   releaseSent: () => undefined,
   remove: () => undefined,
+  renew: () => false,
   restore: () => undefined,
   retry: () => undefined,
 };
@@ -613,6 +670,7 @@ export function useStagedAttachments(target: AttachmentTarget | null): StagedAtt
             release: session.release,
             releaseSent: session.releaseSent,
             remove: session.remove,
+            renew: session.renew,
             restore: session.restore,
             retry: session.retry,
           }

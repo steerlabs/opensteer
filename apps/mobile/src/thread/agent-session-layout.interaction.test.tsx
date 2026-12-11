@@ -119,6 +119,11 @@ vi.mock("@react-navigation/native", () => ({
 }));
 vi.mock("../navigation-ref.js", () => ({ pushSubagent: () => undefined }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
+vi.mock(
+  "../platform/attachment-draft-files.js",
+  () => import("../../test-support/answer-file-platform.js"),
+);
+vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Heavy: "heavy", Light: "light", Medium: "medium" },
   NotificationFeedbackType: { Error: "error", Success: "success", Warning: "warning" },

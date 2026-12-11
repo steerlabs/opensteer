@@ -64,6 +64,11 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaFrame: () => ({ height: 0, width: 0, x: 0, y: 0 }),
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
+vi.mock(
+  "../platform/attachment-draft-files.js",
+  () => import("../../test-support/answer-file-platform.js"),
+);
+vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light", Medium: "medium" },
   NotificationFeedbackType: { Error: "error", Success: "success" },

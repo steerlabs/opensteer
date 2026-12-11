@@ -804,7 +804,11 @@ export function assertRequestResponse(
       message: "Secret answers require the live response channel",
     });
   }
-  const problem = requestFormAnswersProblem(request.presentation.fields, response.answers);
+  const problem = requestFormAnswersProblem(
+    request.presentation.fields,
+    response.answers,
+    response.attachments,
+  );
   if (problem !== null) throw new OpensteerError({ code: "bad_request", message: problem });
 }
 function redactSecretRequestAnswers(request: Request, response: RequestResponse): RequestResponse {

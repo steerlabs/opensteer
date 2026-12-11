@@ -27,6 +27,13 @@ export const opensteer_request_read = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"] as const,
 });
+/** An engine's question takes words and choices; only the person attaches files, to their own questions. */
+const [choiceResponse, formResponse, externalResponse] = RequestResponseSchema.options;
+const EngineQuestionResponseSchema = z.discriminatedUnion("kind", [
+  choiceResponse,
+  formResponse.omit({ attachments: true }),
+  externalResponse,
+]);
 export const opensteer_request_answer = defineAgentTool({
   name: "opensteer_request_answer",
   title: "Answer a Request",
@@ -34,7 +41,7 @@ export const opensteer_request_answer = defineAgentTool({
     "Answer a question a task's engine asked, with its response shape and the expectedRevision you read. This needs write access to the asking task. Questions from ask_person and permission Requests go to the person.",
   input: z.strictObject({
     requestId: RequestIdSchema,
-    response: RequestResponseSchema,
+    response: EngineQuestionResponseSchema,
     expectedRevision: z.string().min(1).max(128),
   }),
   output: RequestWithdrawOutputSchema,

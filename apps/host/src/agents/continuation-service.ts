@@ -1,7 +1,13 @@
 import { deviceDefinitions } from "@opensteer/integration-catalog/devices";
 import { dataAppName } from "../devices/access-requests.js";
 import { localTargetBlocked } from "../devices/target-blocked.js";
-import { commandAgentStatus, isPhoneDisplayDefinitionId } from "@opensteer/core";
+import {
+  commandAgentStatus,
+  formatAnswerAttachments,
+  isPhoneDisplayDefinitionId,
+  requestFormAttachmentParts,
+  type ArtifactContentPart,
+} from "@opensteer/core";
 import { createHash } from "node:crypto";
 import {
   BrowserRequestOutcomeSchema,
@@ -194,7 +200,7 @@ export class ContinuationService {
       const requests = group.toSorted(
         (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
       );
-      const messages: string[] = [];
+      const outcomes: { request: Request; text: string; files: ArtifactContentPart[] }[] = [];
       let publishing = false;
       for (const request of requests) {
         try {
@@ -203,79 +209,124 @@ export class ContinuationService {
             publishing = true;
             break;
           }
-          messages.push(outcome.text);
+          outcomes.push({ request, text: outcome.text, files: answerAttachments(outcome.request) });
         } catch (error) {
           this.#onError(error);
-          messages.push(
-            `Request ${request.id} settled as ${request.status}. opensteer_request_answer shows status, not the answer.`,
-          );
+          outcomes.push({
+            request,
+            text: `Request ${request.id} settled as ${request.status}. opensteer_request_answer shows status, not the answer.`,
+            files: [],
+          });
         }
       }
       if (publishing) {
         publishingRuns.add(runId);
         continue;
       }
-      const request =
-        requests.find(
-          (row) =>
-            (row.status === "fulfilled" || row.status === "declined") && row.settlementProvenance,
-        ) ??
-        requests.find((row) => row.status === "fulfilled" || row.status === "declined") ??
-        requests[0]!;
-      const key = createHash("sha256")
-        .update(JSON.stringify(requests.map(({ id }) => id).sort()))
-        .digest("hex");
-      let disposition: ThreadInputDisposition;
-      try {
-        const delivered = await this.#commands.enqueueThreadInput({
-          content: [
-            {
-              text: messages.join("\n\n"),
-              type: "text",
-            },
-          ],
-          idempotencyKey: `request-continuation:${key}`,
-          policy: "queue",
-          requestedBy: request.requestedBy,
-          source: {
-            cause: "request-resolved",
-            kind: "platform",
-            referenceId: request.id,
-            sourceRunId: runId,
-          },
-          threadId: request.originatingThreadId,
-        });
-        disposition = delivered.disposition;
-      } catch (error) {
-        if (isPermanentContinuationFailure(error)) {
-          for (const row of requests) await undeliverable(row, continuationFailureReason(error));
-        } else {
-          for (const row of requests)
-            await record({ reason: null, requestId: row.id, status: "waiting" });
-          this.#onError(error);
-        }
-        continue;
-      }
-      switch (disposition) {
-        case "cancelled":
-          for (const row of requests) await undeliverable(row, cancelledContinuationReason);
-          continue;
-        case "pending":
-        case "run-queued":
-        case "steering":
-          break;
-        default: {
-          const unsupportedDisposition: never = disposition;
-          throw new Error(`Unsupported Thread input disposition: ${unsupportedDisposition}`);
-        }
-      }
-      for (const row of requests)
-        await record({ reason: null, requestId: row.id, status: "queued" });
+      for (const batch of continuationBatches(outcomes))
+        await this.#enqueue(runId, batch, record, undeliverable);
     }
     if (writeFailures.length)
       throw new AggregateError(writeFailures, "Recording continuation attempts failed");
   }
+
+  /** One continuation message: the outcomes' words, and the files of at most one answer. */
+  async #enqueue(
+    runId: RunId,
+    outcomes: readonly ContinuationOutcome[],
+    record: (
+      input: Parameters<RequestContinuationStore["recordContinuationAttempt"]>[0],
+    ) => Promise<unknown>,
+    undeliverable: (request: Request, reason: string) => Promise<unknown>,
+  ): Promise<void> {
+    const requests = outcomes.map((outcome) => outcome.request);
+    const request =
+      requests.find(
+        (row) =>
+          (row.status === "fulfilled" || row.status === "declined") && row.settlementProvenance,
+      ) ??
+      requests.find((row) => row.status === "fulfilled" || row.status === "declined") ??
+      requests[0]!;
+    const key = createHash("sha256")
+      .update(JSON.stringify(requests.map(({ id }) => id).sort()))
+      .digest("hex");
+    let disposition: ThreadInputDisposition;
+    try {
+      const delivered = await this.#commands.enqueueThreadInput({
+        // The person's files ride the continuation as a message's do, so the
+        // engine reads them as it reads any file the person sends.
+        content: [
+          {
+            text: outcomes.map((outcome) => outcome.text).join("\n\n"),
+            type: "text",
+          },
+          ...outcomes.flatMap((outcome) => outcome.files),
+        ],
+        idempotencyKey: `request-continuation:${key}`,
+        policy: "queue",
+        requestedBy: request.requestedBy,
+        source: {
+          cause: "request-resolved",
+          kind: "platform",
+          referenceId: request.id,
+          sourceRunId: runId,
+        },
+        threadId: request.originatingThreadId,
+      });
+      disposition = delivered.disposition;
+    } catch (error) {
+      if (isPermanentContinuationFailure(error)) {
+        for (const row of requests) await undeliverable(row, continuationFailureReason(error));
+      } else {
+        for (const row of requests)
+          await record({ reason: null, requestId: row.id, status: "waiting" });
+        this.#onError(error);
+      }
+      return;
+    }
+    switch (disposition) {
+      case "cancelled":
+        for (const row of requests) await undeliverable(row, cancelledContinuationReason);
+        return;
+      case "pending":
+      case "run-queued":
+      case "steering":
+        break;
+      default: {
+        const unsupportedDisposition: never = disposition;
+        throw new Error(`Unsupported Thread input disposition: ${unsupportedDisposition}`);
+      }
+    }
+    for (const row of requests) await record({ reason: null, requestId: row.id, status: "queued" });
+  }
 }
+interface ContinuationOutcome {
+  readonly request: Request;
+  readonly text: string;
+  readonly files: readonly ArtifactContentPart[];
+}
+
+/**
+ * A Run's settled outcomes as the messages that carry them. Each answer's files
+ * already fit one message, but two answers' together may not: so a message holds
+ * the files of at most one answer, and every outcome without files goes with the first.
+ */
+export function continuationBatches(
+  outcomes: readonly ContinuationOutcome[],
+): ContinuationOutcome[][] {
+  const first: ContinuationOutcome[] = [];
+  const rest: ContinuationOutcome[][] = [];
+  let firstHasFiles = false;
+  for (const outcome of outcomes) {
+    if (outcome.files.length === 0) first.push(outcome);
+    else if (!firstHasFiles) {
+      first.push(outcome);
+      firstHasFiles = true;
+    } else rest.push([outcome]);
+  }
+  return [first, ...rest].filter((batch) => batch.length > 0);
+}
+
 const IntegrationAccessAccountSchema = z.strictObject({
   accountIdentifier: z.string().trim().min(1).nullable(),
   displayName: z.string().trim().min(1),
@@ -757,11 +808,33 @@ export function personQuestionContinuation(request: Request): string {
     throw new Error("A person question is answered with its form");
   const answers = presentation.fields.map((field) => {
     const answer = (response.answers[field.id] ?? []).map((value) => JSON.stringify(value));
-    return `- ${field.prompt}\n  Answer: ${answer.join(", ")}`;
+    const files = response.attachments?.[field.id] ?? [];
+    return [
+      `- ${field.prompt}`,
+      ...(answer.length > 0 || files.length === 0 ? [`  Answer: ${answer.join(", ")}`] : []),
+      ...(files.length > 0 ? [`  Attached: ${formatAnswerAttachments(files)}`] : []),
+    ].join("\n");
   });
   return [
     `The person answered your question ${title} (Request ${request.id}):`,
     ...answers,
-    "Continue with what they said.",
+    answerAttachments(request).length > 0
+      ? "Their attached files come with this message. Continue with what they said and sent."
+      : "Continue with what they said.",
   ].join("\n");
+}
+
+/**
+ * The files the person attached to their answer of an agent's question, in its
+ * questions' order. They reach the agent only as input, never in a tool result.
+ */
+export function answerAttachments(request: Request): ArtifactContentPart[] {
+  if (
+    request.kind !== "person.question" ||
+    request.status !== "fulfilled" ||
+    request.presentation.kind !== "form" ||
+    request.response?.kind !== "form"
+  )
+    return [];
+  return requestFormAttachmentParts(request.presentation.fields, request.response.attachments);
 }

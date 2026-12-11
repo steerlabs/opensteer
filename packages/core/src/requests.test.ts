@@ -16,6 +16,7 @@ import {
   requestIsAgentAnswerable,
   RequestKindSchema,
   requestFormAnswersProblem,
+  requestFormAttachmentParts,
   type RequestFormField,
 } from "./index.js";
 
@@ -139,6 +140,49 @@ describe("question answers", () => {
     expect(requestFormAnswersProblem([choice()], { q: ["Batches"], other: ["x"] })).toBe(
       "other is not one of its questions",
     );
+  });
+
+  it("takes files only where the question does, and lets them answer it alone", () => {
+    const file = (id: string) => ({
+      artifactId: id,
+      mediaType: "image/jpeg",
+      name: `${id}.jpg`,
+      sizeBytes: 1_024,
+      type: "artifact" as const,
+    });
+    const open = choice({ choices: undefined });
+    const attaching = choice({ attachments: true, choices: undefined });
+    expect(requestFormAnswersProblem([open], {}, { q: [file("att_1")] })).toBe(
+      "How? does not take files",
+    );
+    expect(requestFormAnswersProblem([attaching], {}, { q: [file("att_1")] })).toBeNull();
+    expect(
+      requestFormAnswersProblem([attaching], { q: ["My passport"] }, { q: [file("att_1")] }),
+    ).toBeNull();
+    expect(requestFormAnswersProblem([attaching], {})).toBe("How? is not answered");
+    expect(requestFormAnswersProblem([attaching], {}, { other: [file("att_1")] })).toBe(
+      "other is not one of its questions",
+    );
+    expect(requestFormAnswersProblem([attaching], {}, { q: [file("att_1"), file("att_1")] })).toBe(
+      "An answer carries the same file twice",
+    );
+    const second = { ...attaching, id: "r" };
+    expect(
+      requestFormAnswersProblem(
+        [attaching, second],
+        {},
+        {
+          q: Array.from({ length: 6 }, (_, index) => file(`att_q${index}`)),
+          r: Array.from({ length: 5 }, (_, index) => file(`att_r${index}`)),
+        },
+      ),
+    ).toBe("An answer can carry at most 10 files");
+    expect(
+      requestFormAttachmentParts([second, attaching], {
+        q: [file("att_1")],
+        r: [file("att_2")],
+      }).map(({ artifactId }) => artifactId),
+    ).toEqual(["att_2", "att_1"]);
   });
 
   it("types an open question's answer", () => {

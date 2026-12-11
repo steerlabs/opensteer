@@ -1723,6 +1723,7 @@ function readyAttachmentRow(index: number): AttachmentRow {
     requestFingerprint: "fixture",
     messageId: null,
     threadId: null,
+    requestId: null,
     createdAt,
     expiresAt: new Date(createdAt.getTime() + 60_000),
   };

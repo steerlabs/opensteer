@@ -7,6 +7,7 @@ import { Markdown } from "../markdown/markdown.js";
 import { color, radius, space, touchTarget } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
+import { MessageAttachments } from "./attachment-views.js";
 import { MessageFold } from "./message-fold.js";
 
 /** Body lines of what was asked before Show more: a short draft whole. */
@@ -62,7 +63,7 @@ export function AnsweredQuestionView(props: {
           )}
         </MessageFold>
       ) : null}
-      {question.answers.map(({ prompt, answer }, index) => (
+      {question.answers.map(({ prompt, answer, attachments }, index) => (
         <View key={index} style={styles.answer}>
           {several || prompt.trim() !== title.trim() ? (
             <AppText role="caption" tone="muted">
@@ -74,6 +75,7 @@ export function AnsweredQuestionView(props: {
               <AppText role="secondary">{answer.join(", ")}</AppText>
             </View>
           ) : null}
+          {attachments?.length ? <MessageAttachments attachments={attachments} /> : null}
         </View>
       ))}
       {props.cut === true && !question.detail ? (

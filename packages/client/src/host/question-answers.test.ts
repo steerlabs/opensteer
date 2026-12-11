@@ -84,7 +84,7 @@ describe("question answers", () => {
     );
     expect(questionStep(fields, drafts, 1)).toEqual({
       kind: "send",
-      answers: { a: ["Batches"], b: ["Tuesday"], c: ["Batches"] },
+      response: { kind: "form", answers: { a: ["Batches"], b: ["Tuesday"], c: ["Batches"] } },
     });
   });
 
@@ -107,7 +107,7 @@ describe("question answers", () => {
     // Skipping q2 on the last step sends only q1.
     expect(questionStep(fields, drafts, 1)).toEqual({
       kind: "send",
-      answers: { q1: ["Batches"] },
+      response: { kind: "form", answers: { q1: ["Batches"] } },
     });
     // Answering q2 sends both.
     drafts = withQuestionDraft(
@@ -117,12 +117,12 @@ describe("question answers", () => {
     );
     expect(questionStep(fields, drafts, 1)).toEqual({
       kind: "send",
-      answers: { q1: ["Batches"], q2: ["Keep it tight"] },
+      response: { kind: "form", answers: { q1: ["Batches"], q2: ["Keep it tight"] } },
     });
     // Going back to edit q1 when q2 is already answered sends right away.
     expect(questionStep(fields, drafts, 0)).toEqual({
       kind: "send",
-      answers: { q1: ["Batches"], q2: ["Keep it tight"] },
+      response: { kind: "form", answers: { q1: ["Batches"], q2: ["Keep it tight"] } },
     });
   });
 
@@ -142,7 +142,7 @@ describe("question answers", () => {
     expect(questionStep(fields, answered, 0)).toEqual({ kind: "next", index: 1 });
     expect(questionStep(fields, answered, 1)).toEqual({
       kind: "send",
-      answers: { req: ["Batches"] },
+      response: { kind: "form", answers: { req: ["Batches"] } },
     });
   });
 });
