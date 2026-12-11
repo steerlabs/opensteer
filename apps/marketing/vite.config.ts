@@ -86,7 +86,11 @@ function siteShell(): Plugin {
           meta("property", "og:image", `${origin}/og.png`),
           meta("property", "og:image:width", "1200"),
           meta("property", "og:image:height", "630"),
-          meta("property", "og:image:alt", "Opensteer: the operating system for AI agents"),
+          meta(
+            "property",
+            "og:image:alt",
+            "Opensteer: the last human interface for every AI agent",
+          ),
           meta("name", "twitter:card", "summary_large_image"),
         );
         return { html, tags };
@@ -100,6 +104,8 @@ export default defineConfig({
   plugins: [siteShell()],
   build: {
     target: "es2022",
+    // three.js and cannon-es ship as one lazy chunk that only the models and tools pane loads.
+    chunkSizeWarningLimit: 700,
     rolldownOptions: {
       input: Object.fromEntries(
         pages.map((page) => [page, resolve(import.meta.dirname, `${page}.html`)]),

@@ -1,0 +1,447 @@
+/* ---------- Know what needs you: the top right of Maya's MacBook screen, mid-call ---------- */
+.ny {
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --amber: #dfb36b;
+  --ember: #e6beb0;
+  --green: #71c6a5;
+  --red: #e77e76;
+  position: absolute;
+  width: 680px;
+  height: 640px;
+  overflow: hidden;
+  border-radius: 0 18px 0 0;
+  color: #f5f4f2;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", Inter, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  text-align: left;
+}
+.ny__wall {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(60% 55% at 86% 18%, rgb(230 160 130 / 45%), transparent 70%),
+    radial-gradient(70% 60% at 30% 90%, rgb(110 70 120 / 50%), transparent 70%),
+    linear-gradient(160deg, #3a2a33, #161218 60%, #0f0d10);
+}
+.ny .ic {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The menu bar, translucent over the wallpaper. */
+.ny__bar {
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 14px 0 0;
+  background: rgb(28 22 24 / 55%);
+  backdrop-filter: blur(24px) saturate(1.4);
+  font-size: 14px;
+}
+.ny__menus {
+  display: flex;
+  gap: 20px;
+  margin-left: 6px;
+  color: rgb(255 255 255 / 92%);
+}
+.ny__extras {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ny__item {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 5px;
+  color: #fff;
+}
+.ny__item .ic {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.2;
+}
+.ny__glyph {
+  width: 17px;
+  height: 17px;
+}
+.ny__gap,
+.ny__dot {
+  opacity: 0;
+  transition: opacity 200ms;
+}
+.ny.is-attn .ny__gap,
+.ny.is-attn .ny__dot {
+  opacity: 1;
+}
+.ny__item .ny__battery {
+  width: 22px;
+  height: 16px;
+}
+.ny__item .ny__cc {
+  width: 17px;
+  height: 15px;
+}
+.ny__clock {
+  white-space: nowrap;
+}
+
+/* Zoom, the app in front. Cameras are off, so each tile shows its name. */
+.ny__call {
+  position: absolute;
+  left: 18px;
+  top: 52px;
+  width: 600px;
+  height: 540px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #1a1a1a;
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 18%),
+    0 30px 70px rgb(0 0 0 / 55%);
+  transition: filter 300ms;
+}
+.ny.is-app .ny__call {
+  filter: brightness(0.82);
+}
+.zm {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.zm__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 14px;
+  background: #242424;
+  font-size: 13px;
+}
+.zm__bar b {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  font-weight: 600;
+  color: #e8e8e8;
+}
+.zm__lock .brand-icon {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+.zm__view {
+  margin-left: auto;
+  color: #cfcfcf;
+}
+.zm__grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 6px;
+  background: #000;
+}
+.zm__tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #262626;
+}
+.zm__tile > b {
+  font-size: 22px;
+  font-weight: 600;
+  color: #f2f2f2;
+}
+.zm__tile > span {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px 2px 5px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 55%);
+  font-size: 12px;
+}
+.zm__tile > span .ic {
+  width: 13px;
+  height: 13px;
+  color: #ff5c5c;
+}
+.zm__tile.is-talking {
+  box-shadow: inset 0 0 0 3px #29c35d;
+}
+.zm__tile.is-talking > span .ic {
+  display: none;
+}
+.zm__tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 64px;
+  padding: 0 10px;
+  background: #1a1a1a;
+  font-size: 11.5px;
+  color: #d6d6d6;
+}
+.zm__tools > span {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 66px;
+}
+.zm__tools .ic {
+  width: 21px;
+  height: 21px;
+  stroke-width: 1.7;
+}
+.zm__tools i {
+  position: absolute;
+  top: -3px;
+  left: calc(50% + 10px);
+  font-style: normal;
+  font-size: 11px;
+}
+.zm__share .ic {
+  color: #3fbf6f;
+}
+.zm__leave {
+  min-width: 0 !important;
+  margin-left: 8px;
+  padding: 7px 16px;
+  border-radius: 8px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* A macOS notification banner, top right under the menu bar. */
+.ny__note {
+  position: absolute;
+  z-index: 6;
+  top: 40px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 372px;
+  padding: 12px 14px 12px 12px;
+  border-radius: 20px;
+  background: rgb(52 46 46 / 72%);
+  backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow:
+    inset 0 0 0 0.5px rgb(255 255 255 / 16%),
+    0 12px 32px rgb(0 0 0 / 40%);
+  opacity: 0;
+  translate: 400px 0;
+  transition:
+    translate 520ms var(--ease),
+    opacity 300ms;
+}
+.ny.is-note .ny__note {
+  opacity: 1;
+  translate: 0 0;
+}
+.ny__note.is-hover {
+  background: rgb(66 59 59 / 78%);
+}
+.ny__note.is-press {
+  background: rgb(80 72 72 / 82%);
+}
+/* A clicked banner lifts away as the app comes forward. */
+.ny.is-app .ny__note {
+  opacity: 0;
+  translate: 0 -12px;
+  transition:
+    translate 300ms var(--ease),
+    opacity 200ms;
+}
+.ny__x {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgb(70 64 64 / 92%);
+  box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 22%);
+  color: rgb(255 255 255 / 80%);
+  opacity: 0;
+  transition: opacity 160ms;
+}
+.ny__note.is-hover .ny__x {
+  opacity: 1;
+}
+.ny .ny__x .ic {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2.6;
+}
+.ny__note img {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+.ny__note b {
+  font-size: 14px;
+  font-weight: 700;
+}
+.ny__note p {
+  margin: 1px 0 0;
+  color: rgb(255 255 255 / 88%);
+}
+.ny__note small {
+  align-self: flex-start;
+  margin-left: auto;
+  color: rgb(255 255 255 / 55%);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* Opensteer, opened from the notification straight to the question: the sidebar with every task
+   still running, and the question in the conversation. */
+.nyw {
+  --ground: #080808;
+  --float: #171717;
+  --raised: #1d1d1d;
+  --text: #f5f4f2;
+  --soft: #cecbc7;
+  --muted: #8e8a86;
+  --ember: #e6beb0;
+  --ink: #1b120e;
+  --green: #71c6a5;
+  --amber: #dfb36b;
+  --red: #e77e76;
+  --line: rgb(255 255 255 / 7%);
+  position: absolute;
+  z-index: 4;
+  left: 28px;
+  top: 52px;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  width: 624px;
+  height: 572px;
+  color: var(--text);
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--ground);
+  box-shadow:
+    0 0 0 0.5px rgb(255 255 255 / 20%),
+    0 0 0 1.5px rgb(0 0 0 / 70%),
+    0 34px 80px rgb(0 0 0 / 70%);
+  font-family:
+    "Inter Variable",
+    Inter,
+    -apple-system,
+    sans-serif;
+  opacity: 0;
+  visibility: hidden;
+  scale: 0.96;
+  transition:
+    opacity 260ms,
+    scale 360ms var(--ease),
+    visibility 0s linear 360ms;
+}
+.ny.is-app .nyw {
+  opacity: 1;
+  visibility: visible;
+  scale: 1;
+  transition:
+    opacity 260ms,
+    scale 360ms var(--ease);
+}
+.nyw__side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 6px;
+}
+.nyw__sideHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  padding: 0 4px 0 8px;
+}
+.nyw__icons {
+  display: flex;
+  gap: 9px;
+  color: var(--muted);
+}
+.nyw__icons .ic {
+  width: 14px;
+  height: 14px;
+}
+.nyw__tasksHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 6px 6px 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.nyw__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.nyw__filter .ic {
+  width: 12px;
+  height: 12px;
+}
+.nyw .st__in {
+  gap: 8px;
+  padding: 6px 4px 6px 6px;
+}
+.nyw .st__text b {
+  font-size: 12.5px;
+}
+.nyw .st__ask {
+  font-size: 11.5px;
+}
+/* The task's conversation fills the window's sheet, drawn from the dock's own parts. */
+.nyw__main {
+  position: relative;
+  min-width: 0;
+  margin: 6px 6px 6px 0;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #101010;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 6%);
+}
+.nyw .dk {
+  inset: 0;
+  padding: 0 10px 10px;
+}
+.nyw .dk__head {
+  border-bottom: 1px solid var(--line);
+  margin: 0 -10px;
+  padding: 0 14px;
+}
+.nyw .tr {
+  padding: 16px 4px 12px;
+}

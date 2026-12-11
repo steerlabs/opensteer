@@ -1,0 +1,870 @@
+/* A bento of dark tiles on a deep warm ground. The ground sits a step above the tiles, so every
+   gutter reads as a seam and the grid shows at a glance without the page turning grey. Each tile
+   has a lit rim and a soft shadow; ember glows set the quieter tiles apart.
+   Fraunces opens and closes the page; quiet Inter carries everything between; macro UI crops let
+   the product speak. */
+
+:root {
+  --page: #1c1a19;
+  --tile: #111010;
+}
+.home,
+.home::before {
+  background: var(--page);
+}
+/* The dim half of a lead line, lifted to stay readable on the tiles. */
+.home {
+  --prose-dim: color-mix(in srgb, var(--text-soft) 72%, var(--tile));
+}
+/* The nav is cut from the same ground as the gutters, so it frames the tiles too. */
+.home .nav {
+  background: color-mix(in srgb, var(--page) 88%, transparent);
+}
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  overflow-x: clip;
+}
+.pane {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 28px;
+  isolation: isolate;
+  background: var(--tile);
+  box-shadow: 0 28px 56px -36px rgb(0 0 0 / 65%);
+}
+/* The rim is drawn over the tile's contents, so it holds where a window runs off the edge. */
+.pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 10%),
+    inset 0 0 0 1px rgb(255 255 255 / 7%);
+}
+
+/* ---------- Lead paragraphs ---------- */
+.lead {
+  margin: 0;
+  max-width: 36em;
+  color: var(--prose-dim);
+  font-size: clamp(19px, 1.55vw, 23.5px);
+  font-weight: 430;
+  line-height: 1.34;
+  letter-spacing: -0.014em;
+  text-wrap: pretty;
+}
+.lead b {
+  color: var(--text);
+  font-weight: 500;
+}
+.lead--sm {
+  font-size: clamp(17.5px, 1.38vw, 21px);
+}
+.lead--kicker {
+  margin-top: 0.9em;
+}
+.line {
+  width: 36px;
+  height: 36px;
+  color: var(--text);
+}
+.pillars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px clamp(28px, 3vw, 48px);
+  margin-top: clamp(36px, 5.5vh, 64px);
+}
+.pillars--tight {
+  margin-top: 36px;
+}
+.pillar h3 {
+  margin: 16px 0 6px;
+  font-size: 15.5px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+.pillar p {
+  margin: 0;
+  color: var(--prose-dim);
+  font-size: 14.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 26px;
+}
+.chips--top {
+  margin-top: 0;
+  flex: none;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px 0 18px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  font-size: 14.5px;
+  text-decoration: none;
+  background: linear-gradient(180deg, #1f1e1d, #171616);
+  border: 1px solid rgb(255 255 255 / 7%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    0 1px 2px rgb(0 0 0 / 50%);
+  transition:
+    color 130ms,
+    transform 120ms var(--ease-out),
+    filter 130ms;
+}
+.chip svg {
+  width: 14px;
+  height: 14px;
+  transition: translate 160ms var(--ease-out);
+}
+.chip:hover {
+  color: var(--text);
+  filter: brightness(1.15);
+}
+.chip:hover svg {
+  translate: 2px 0;
+}
+.chip:active {
+  transform: translateY(1px);
+}
+
+/* The frosted pill of tabs under a film. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgb(22 21 20 / 82%);
+  border: 1px solid rgb(255 255 255 / 10%);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 16px 36px -14px rgb(0 0 0 / 85%);
+}
+.pill--sm {
+  align-self: flex-start;
+  width: fit-content;
+  margin-top: 24px;
+}
+.pill button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: none;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 160ms,
+    background-color 180ms,
+    transform 110ms var(--ease-out);
+}
+.pill button:hover {
+  color: var(--text-soft);
+}
+.pill button:active {
+  transform: scale(0.97);
+}
+.pill button[aria-selected="true"] {
+  color: #16110e;
+  background: linear-gradient(180deg, #f6dbd0 0%, #e7c0b2 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 72%),
+    0 4px 14px -6px rgb(230 190 176 / 55%);
+}
+.pill button::after {
+  content: "";
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: rgb(27 18 14 / 35%);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.pill.is-auto button[aria-selected="true"]::after {
+  transform: scaleX(var(--p, 0));
+}
+
+/* Shared Opensteer macOS app icon squircle (Dock + Closing bar). */
+.appicon {
+  display: grid;
+  place-items: center;
+  border-radius: 22.4%;
+  background: linear-gradient(180deg, #232120, #0c0c0c);
+  box-shadow:
+    inset 0 1px 0 rgb(241 202 190 / 30%),
+    inset 0 0 0 1px rgb(255 255 255 / 8%);
+}
+.appicon img {
+  width: 55%;
+  height: auto;
+}
+
+/* Words fade up cleanly the first time they enter view. */
+.js .reveal {
+  opacity: 0;
+  translate: 0 12px;
+  transition:
+    opacity 640ms var(--ease-out),
+    translate 820ms var(--ease-out);
+}
+.js .reveal.is-in {
+  opacity: 1;
+  translate: 0 0;
+}
+
+/* ---------- 1. Hero: the words on the left, one continuous film of Opensteer at work on the right ---------- */
+.hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(340px, 29fr) minmax(0, 71fr);
+  gap: 10px;
+  height: calc(100svh - 20px);
+  min-height: 660px;
+  max-height: 1040px;
+}
+.hero__end {
+  position: absolute;
+  inset: 0 0 45%;
+  pointer-events: none;
+}
+.hero__copy {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(28px, 2.8vw, 46px);
+  background:
+    radial-gradient(95% 50% at 0% 100%, rgb(230 190 176 / 9%), rgb(230 190 176 / 0%) 70%),
+    radial-gradient(75% 42% at 25% 0%, rgb(160 92 64 / 12%), rgb(160 92 64 / 0%) 70%), var(--tile);
+}
+.hero__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+}
+.orb--hero {
+  width: 26px;
+  height: 26px;
+  box-shadow:
+    inset 0 -2px 4px rgb(150 80 60 / 35%),
+    inset 0 1px 1px rgb(255 255 255 / 70%),
+    0 0 0 0.5px rgb(0 0 0 / 60%),
+    0 6px 14px -4px rgb(0 0 0 / 80%),
+    0 0 26px -4px rgb(230 190 176 / 45%);
+}
+/* The brand sits at the top; the headline, its line and the buttons settle at the foot. */
+.intro__title {
+  margin: auto 0 0;
+  padding-top: 32px;
+  color: #f6f1ec;
+  font-family: var(--font-display);
+  font-weight: 350;
+  font-size: clamp(36px, min(3.3vw, 6vh), 58px);
+  line-height: 1.02;
+  letter-spacing: -0.028em;
+  font-variation-settings: "opsz" 144;
+}
+.intro__title span,
+.intro__title em {
+  display: block;
+}
+.intro__title em {
+  width: fit-content;
+  padding-right: 0.06em;
+  font-style: italic;
+  font-weight: 330;
+  background: linear-gradient(100deg, #f8e2d8 0%, #ecc6b6 40%, #d99e88 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.hero__aside {
+  max-width: 36ch;
+  margin-top: clamp(16px, 2.6vh, 24px);
+}
+.intro__sub {
+  margin: 0;
+  color: color-mix(in srgb, var(--text-soft) 82%, var(--bg));
+  font-size: clamp(14.5px, 1.08vw, 16.5px);
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.intro__ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: clamp(20px, 3.2vh, 30px);
+}
+.intro__ctas .btn {
+  padding: 0 14px;
+  font-size: 14px;
+}
+.hero__film {
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(70% 55% at 50% 108%, rgb(236 176 148 / 20%), rgb(236 176 148 / 0%) 70%),
+    radial-gradient(55% 60% at 0% 0%, rgb(138 82 54 / 26%), rgb(138 82 54 / 0%) 72%),
+    radial-gradient(45% 50% at 100% 10%, rgb(110 70 52 / 22%), rgb(110 70 52 / 0%) 70%),
+    linear-gradient(172deg, #241915 0%, #16100e 54%, #0e0b0a 100%);
+}
+
+/* ---------- 2. Launch day: the words over the handoff film ---------- */
+.thesis {
+  /* The stage runs through this side padding to the tile's right edge. */
+  --thesis-pad: clamp(32px, 5vw, 72px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: clamp(32px, 4vw, 56px);
+  min-height: min(92svh, 860px);
+  padding: clamp(38px, 5vw, 72px) var(--thesis-pad) 0;
+  background:
+    radial-gradient(70% 50% at 14% 0%, rgb(230 190 176 / 7%), rgb(230 190 176 / 0%) 70%),
+    var(--tile);
+}
+.thesis__words {
+  max-width: 680px;
+}
+/* A close crop of the real workspace at the foot of the pane, running off its right and bottom
+   edges. */
+.thesis__stage {
+  position: relative;
+  width: calc(100% + var(--thesis-pad));
+  max-width: 1240px;
+  margin: 0 calc(-1 * var(--thesis-pad)) 0 auto;
+  aspect-ratio: 1140 / 600;
+}
+
+/* ---------- 3. 48/52 split: the words left, the signed-in apps right ---------- */
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 48fr) minmax(0, 52fr);
+  gap: 10px;
+}
+.split__words {
+  display: grid;
+  align-content: center;
+  min-height: clamp(540px, 68svh, 760px);
+  padding: clamp(36px, 5vw, 72px);
+}
+.split__inner {
+  max-width: 560px;
+}
+.split__art {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0;
+  background:
+    radial-gradient(80% 60% at 72% 0%, rgb(236 176 148 / 11%), rgb(236 176 148 / 0%) 70%),
+    var(--tile);
+}
+
+/* ---------- 4. The gallery: four films behind a tab switcher ---------- */
+.gallery {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(28px, 3.6vw, 44px);
+  padding: clamp(36px, 4.8vw, 68px);
+  background:
+    radial-gradient(65% 42% at 50% 0%, rgb(230 190 176 / 5%), rgb(230 190 176 / 0%) 70%),
+    var(--tile);
+}
+.gallery__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px 32px;
+  width: 100%;
+  max-width: 1200px;
+  margin-inline: auto;
+}
+.gallery__stage {
+  position: relative;
+  width: 100%;
+  max-width: 1200px;
+  margin-inline: auto;
+  aspect-ratio: 1200 / 720;
+  overflow: hidden;
+  border-radius: 18px;
+  /* A step above the tile, so the dark window on it keeps its silhouette. */
+  background: radial-gradient(70% 60% at 50% 0%, rgb(230 190 176 / 7%), transparent 70%), #1e1c1b;
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 7%),
+    0 40px 90px -40px rgb(0 0 0 / 80%);
+}
+.gallery__dock {
+  display: flex;
+  justify-content: center;
+}
+
+/* ---------- 5 & 6. Twin rows ---------- */
+.twin {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.twin--devices {
+  grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+}
+.twin__pane {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 32px;
+  min-height: clamp(560px, 72svh, 780px);
+  padding: clamp(32px, 4.2vw, 56px);
+}
+.twin--grid {
+  grid-template-rows: 1fr auto;
+}
+.twin--grid .twin__pane {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 34px;
+}
+.closeup {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 0.94;
+  max-height: 640px;
+  align-self: start;
+}
+/* Crops fade where they cut the screen, so they sit in the pane rather than on it. The stream is
+   the top right corner of a Mac's screen, so its left and bottom edges are the cuts. */
+#stream {
+  mask-image:
+    linear-gradient(270deg, #000 80%, transparent 99%),
+    linear-gradient(180deg, #000 80%, transparent 99%);
+  mask-composite: intersect;
+}
+/* Controls cuts both ways (the page at the window's top left, the card at its bottom right), so
+   it only feathers its left and top edges. */
+#controls {
+  mask-image:
+    linear-gradient(270deg, #000 94%, transparent 100%),
+    linear-gradient(0deg, #000 94%, transparent 100%);
+  mask-composite: intersect;
+}
+.twin__caption {
+  align-self: end;
+}
+.twin__foot {
+  display: flex;
+  flex-direction: column;
+}
+.screens {
+  background:
+    radial-gradient(60% 45% at 50% 44%, rgb(236 176 148 / 9%), rgb(236 176 148 / 0%) 72%),
+    var(--tile);
+}
+.devices {
+  position: relative;
+  flex: 1;
+  min-height: clamp(360px, 34vw, 480px);
+}
+.open {
+  background:
+    radial-gradient(60% 42% at 50% 36%, rgb(236 176 148 / 15%), rgb(236 176 148 / 0%) 72%),
+    var(--tile);
+}
+.sculpt {
+  position: relative;
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: clamp(280px, 28vw, 380px);
+}
+.sculpt__halo {
+  position: absolute;
+  width: 280px;
+  height: 280px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgb(241 202 190 / 24%) 0%,
+    rgb(206 138 110 / 9%) 44%,
+    transparent 74%
+  );
+  filter: blur(10px);
+}
+.sculpt__pearl {
+  position: relative;
+  width: 152px;
+  height: 152px;
+  box-shadow:
+    inset 0 -14px 26px rgb(138 72 52 / 44%),
+    inset 0 6px 10px rgb(255 255 255 / 72%),
+    0 0 0 1px rgb(255 255 255 / 12%),
+    0 28px 54px -16px rgb(0 0 0 / 88%),
+    0 0 84px -12px rgb(236 184 162 / 48%);
+}
+
+/* ---------- 7. The ribbon of apps, agents and models ---------- */
+.eco {
+  /* The ribbon's stage bleeds through this padding to the tile's edges (ribbon.css). */
+  --eco-pad: clamp(40px, 5vw, 72px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(32px, 4vw, 56px);
+  padding: var(--eco-pad);
+  background:
+    radial-gradient(62% 52% at 78% 28%, rgb(230 184 162 / 11%), rgb(230 184 162 / 0%) 72%),
+    var(--tile);
+}
+.eco__ribbon {
+  display: flex;
+  justify-content: flex-end;
+  width: calc(100% + var(--eco-pad));
+}
+.eco__words {
+  max-width: 680px;
+}
+
+/* ---------- 8. The 4 by 2 spec grid ---------- */
+.spec {
+  padding: clamp(52px, 8vh, 96px) clamp(24px, 5vw, 72px);
+}
+.spec__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(44px, 7vh, 80px) 24px;
+  margin: 0 auto;
+  padding: 0;
+  max-width: 1240px;
+  list-style: none;
+  text-align: center;
+}
+.spec__grid li {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+}
+.spec__grid h3 {
+  margin: 14px 0 4px;
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.012em;
+}
+.spec__grid p {
+  max-width: 19em;
+  margin: 0;
+  color: var(--prose-dim);
+  font-size: 14.5px;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+
+/* ---------- 9. The closing strip: the app, the hero's line, the download ---------- */
+.closing {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: clamp(20px, 2.4vw, 32px);
+  padding: clamp(28px, 3.4vw, 44px) clamp(24px, 3.6vw, 52px);
+  background:
+    radial-gradient(34% 150% at 0% 50%, rgb(236 176 148 / 13%), rgb(236 176 148 / 0%) 72%),
+    radial-gradient(30% 130% at 100% 50%, rgb(236 176 148 / 6%), rgb(236 176 148 / 0%) 72%),
+    var(--tile);
+}
+.closing__icon {
+  width: 68px;
+  height: 68px;
+  flex: none;
+  box-shadow:
+    inset 0 1px 0 rgb(241 202 190 / 30%),
+    inset 0 0 0 1px rgb(255 255 255 / 8%),
+    0 14px 26px -12px rgb(0 0 0 / 90%),
+    0 0 40px -12px rgb(236 184 162 / 40%);
+  transition: translate 380ms var(--ease-out);
+}
+.closing:has(.btn--ember:hover, .btn--ember:focus-visible) .closing__icon {
+  translate: 0 -2px;
+}
+.closing__title {
+  margin: 0;
+  color: #f6f1ec;
+  font-family: var(--font-display);
+  font-size: clamp(28px, 2.6vw, 38px);
+  font-weight: 380;
+  line-height: 1.06;
+  letter-spacing: -0.026em;
+  font-variation-settings: "opsz" 144;
+}
+.closing__title span,
+.closing__title em {
+  display: block;
+}
+.closing__title em {
+  width: fit-content;
+  padding-right: 0.06em;
+  font-style: italic;
+  font-weight: 350;
+  background: linear-gradient(100deg, #f8e2d8 0%, #ecc6b6 45%, #d99e88 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.closing__ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.closing__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 14px 0 0;
+  color: var(--muted);
+  font: 12px/1.4 var(--font-mono);
+}
+
+/* ---------- Narrow screens ---------- */
+@media (max-width: 1180px) {
+  .spec__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 960px) {
+  /* The buttons drop under the words, lined up with them. */
+  .closing {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .closing__ctas {
+    grid-column: 2;
+    margin-top: 22px;
+  }
+  /* One column: the words, then the film under them. */
+  .hero {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-height: 0;
+    max-height: none;
+  }
+  .hero__copy {
+    padding: 24px 20px 28px;
+  }
+  .intro__title {
+    padding-top: clamp(28px, 7vw, 44px);
+    font-size: clamp(40px, 11vw, 56px);
+  }
+  .hero__aside {
+    max-width: 44ch;
+  }
+  /* About as tall as the narrow shots are, so they fill the film instead of sitting in bands. */
+  .hero__film {
+    flex: none;
+    height: clamp(480px, 128vw, 720px);
+    min-height: 0;
+  }
+  .thesis {
+    min-height: 0;
+  }
+  .split,
+  .twin,
+  .twin--devices {
+    grid-template-columns: 1fr;
+  }
+  .split__words {
+    min-height: 0;
+  }
+  .split__art {
+    position: relative;
+    min-height: clamp(360px, 100vw, 560px);
+  }
+  .twin__pane,
+  .twin--grid .twin__pane {
+    min-height: 0;
+    display: flex;
+    grid-row: auto;
+  }
+  .twin--grid {
+    grid-template-rows: none;
+  }
+  .closeup {
+    max-height: none;
+  }
+  .devices {
+    min-height: clamp(340px, 92vw, 440px);
+  }
+  .eco__ribbon {
+    width: 100%;
+  }
+}
+@media (max-width: 900px) {
+  .gallery__stage {
+    aspect-ratio: 4 / 5;
+    border-radius: 14px;
+  }
+  .thesis__stage {
+    aspect-ratio: 1 / 0.82;
+  }
+}
+/* A phone gets its own measure, not the desktop one stacked: tighter tiles, a smaller lead, the
+   films as wide as the screen allows, and the supporting points set as compact lists. */
+@media (max-width: 760px) {
+  main {
+    gap: 8px;
+    padding: 8px;
+  }
+  .pane {
+    border-radius: 22px;
+  }
+  .lead {
+    font-size: 17.5px;
+    line-height: 1.38;
+  }
+  .lead--sm {
+    font-size: 16.5px;
+  }
+  .thesis {
+    --thesis-pad: 22px;
+    gap: 24px;
+    padding-top: 28px;
+  }
+  .split__words {
+    padding: 28px 22px;
+  }
+  .gallery {
+    gap: 20px;
+    padding: 28px 12px 12px;
+  }
+  .gallery__top {
+    padding-inline: 10px;
+  }
+  .twin__pane {
+    gap: 24px;
+    padding: 24px 22px 26px;
+  }
+  .eco {
+    --eco-pad: 22px;
+    gap: 20px;
+    padding-bottom: 28px;
+  }
+  .spec {
+    padding: 30px 22px 34px;
+  }
+  .closing {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 20px;
+    padding: 26px 22px;
+  }
+  .closing__ctas .btn {
+    flex: 1 1 100%;
+  }
+  .closing__ctas {
+    grid-column: auto;
+    margin-top: 0;
+  }
+  .closing__icon {
+    width: 56px;
+    height: 56px;
+  }
+  .pill:not(.pill--sm) {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    border-radius: 18px;
+  }
+  .pill:not(.pill--sm) button {
+    border-radius: 13px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  /* Each point reads as a row: its icon beside its heading, the line under the heading. */
+  .pillars {
+    grid-template-columns: 1fr;
+    gap: 18px;
+    margin-top: 26px;
+  }
+  .pillar {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    column-gap: 14px;
+  }
+  .pillar .line {
+    grid-row: span 2;
+    width: 22px;
+    height: 22px;
+  }
+  .pillar h3 {
+    margin: 1px 0 3px;
+    font-size: 15px;
+  }
+  .pillar p {
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .sculpt {
+    min-height: 190px;
+  }
+  .sculpt__halo {
+    width: 210px;
+    height: 210px;
+  }
+  .sculpt__pearl {
+    width: 108px;
+    height: 108px;
+  }
+  .spec__grid {
+    gap: 24px 18px;
+    text-align: left;
+  }
+  .spec__grid li {
+    justify-items: start;
+  }
+  .spec__grid .line {
+    width: 24px;
+    height: 24px;
+  }
+  .spec__grid h3 {
+    margin: 10px 0 3px;
+    font-size: 15px;
+  }
+  .spec__grid p {
+    font-size: 13.5px;
+    text-wrap: pretty;
+  }
+}
+@media (max-width: 560px) {
+  .intro__ctas .btn {
+    flex: 1 1 auto;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+}
