@@ -1,13 +1,8 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector, useTabsSyncing, useUnreadableResources } from "@opensteer/client/react";
 import type { TabId, WorkOwner } from "@opensteer/core";
-import {
-  StackActions,
-  useIsFocused,
-  useNavigation,
-  type StaticScreenProps,
-} from "@react-navigation/native";
-import { useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
+import { memo, useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -20,23 +15,26 @@ import { useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
+import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
+import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
-export type TabsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
-
 /**
- * Tabs, the Home's other root beside Home's new task: the person's tabs as a phone's browser shows them,
- * a grid of cards —
+ * Tabs, Home's other place beside the new task (`HomeScreen`): the person's tabs as a phone's
+ * browser shows them, a grid of cards —
  * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
  * and desktop list them, groups mixing any of them. A card opens exactly its
  * tab, alone, and an agent's mark on it opens that agent's task. A page's card
  * is a small still the Home already holds of it, asked for once per card and
  * never streamed: a stream per card is what a grid must not cost on cellular. Its bar is New tab
  * and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done with.
+ * Kept once shown, it is where it was left each time it is come back to.
  */
-export function TabsScreen(props: TabsScreenProps): ReactNode {
-  const { deploymentId } = props.route.params;
+export const TabsPlace = memo(function TabsPlace(props: {
+  readonly deploymentId: string;
+}): ReactNode {
+  const { deploymentId } = props;
   const hostClient = useAttachedHost(deploymentId);
   return (
     <Gated gate={hostClient === null ? <DeploymentGate deploymentId={deploymentId} /> : null}>
@@ -45,7 +43,7 @@ export function TabsScreen(props: TabsScreenProps): ReactNode {
       )}
     </Gated>
   );
-}
+});
 
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
@@ -110,7 +108,12 @@ function TabsForReader(props: {
 }): ReactNode {
   const { deploymentId, hostClient } = props;
   const navigation = useNavigation();
+  // Tabs' own focus: in front of Home's new task, with nothing over Home.
   const focused = useIsFocused();
+  // Beside iOS's vertical bar Home has no row (`homeBar`): the grid names itself and keeps clear
+  // of the status bar, as the new task does.
+  const noRow = useVerticalBar();
+  const top = useContentInsets().top;
   const syncing = useTabsSyncing(hostClient);
   const hereId = useHereDeviceId(deploymentId);
   const canOpen = useHostSelector(hostClient, selectCanOpen);
@@ -189,6 +192,8 @@ function TabsForReader(props: {
         onNewGuestTab={browsing ? openGuest : null}
         shown={focused}
         tabDock
+        title={noRow ? "Tabs" : null}
+        topInset={noRow ? top : 0}
       />
     </Screen>
   );

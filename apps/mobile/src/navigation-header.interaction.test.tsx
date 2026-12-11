@@ -21,7 +21,7 @@ const harness = vi.hoisted(() => ({
   attention: 0,
   options: {} as Record<string, unknown>,
   open: vi.fn(),
-  routeKey: "tabs",
+  routeKey: "home",
   routes: null as readonly { key: string; name: string }[] | null,
 }));
 
@@ -56,12 +56,21 @@ vi.mock("@react-navigation/native", () => {
       harness.options = { ...harness.options, ...options };
     },
   };
-  // Tabs over Tasks, with a tab opened from it.
+  // Home with Tabs in front, and a tab opened from it.
   const state = {
-    index: 2,
+    index: 1,
     routes: [
-      { key: "home", name: "Home" },
-      { key: "tabs", name: "Tabs" },
+      {
+        key: "home",
+        name: "Home",
+        state: {
+          index: 1,
+          routes: [
+            { key: "new-task", name: "NewTask" },
+            { key: "tabs", name: "Tabs" },
+          ],
+        },
+      },
       { key: "page", name: "WorkspaceBrowser" },
     ],
   };
@@ -99,7 +108,7 @@ afterEach(() => {
   harness.attention = 0;
   harness.options = {};
   harness.open.mockReset();
-  harness.routeKey = "tabs";
+  harness.routeKey = "home";
   harness.routes = null;
 });
 
@@ -186,7 +195,6 @@ describe("the Menu in a root's bar", () => {
   it("leaves a presented flow's own controls in charge", () => {
     harness.routes = [
       { key: "home", name: "Home" },
-      { key: "tabs", name: "Tabs" },
       { key: "authorize", name: "AgentAuthorization" },
     ];
     harness.routeKey = "authorize";

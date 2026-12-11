@@ -97,7 +97,7 @@ function BrowserTabs(props: {
     },
     [navigation],
   );
-  // Tabs is a root: entering it from here goes back to it, or switches to it, as the dock does.
+  // Tabs is Home's place: entering it from here goes back to Home with Tabs in front, as the dock does.
   const allTabs = useCallback(() => {
     if (!enterTopLevel(navigation, { name: "Tabs", params: { deploymentId } })) navigation.goBack();
   }, [deploymentId, navigation]);

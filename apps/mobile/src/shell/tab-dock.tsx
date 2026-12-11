@@ -27,61 +27,60 @@ import {
   TabDockRoomContext,
   TabDockScrollContext,
   TabDockYieldContext,
-  type TabDockDestination,
   type TabDockPlacement,
   type TabDockRoom,
   type TabDockScrollRegistry,
   type TabDockYield,
 } from "./tab-dock-room.js";
+import type { HomePlace } from "../top-level.js";
 import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
 
 /**
- * The tab dock: Home (a new task) and Tabs, the Home's two places, as one small glass capsule that switches
+ * The tab dock: Home's two places, a new task and Tabs, as one small glass capsule that switches
  * between them.
  *
- * It costs no row of its own. On a phone it stands at the trailing end of the root's own bottom
- * field — the composer on Home, Search tabs on Tabs — at that field's height and baseline, and
- * the field keeps room for it (`useTabDockReserve`). Beside iPhone Duo's vertical bar it stands
- * upright in that bar's column instead, its foot level with the field's, and the field keeps no
- * room. Where the sidebar is docked as a column its rows are the way between the two and there
- * is no dock at all.
+ * It costs no row of its own. On a phone it stands at the trailing end of the place's own bottom
+ * field — the composer on the new task, Search tabs on Tabs — at that field's height and
+ * baseline, and the field keeps room for it (`useTabDockReserve`). Beside iPhone Duo's vertical
+ * bar it stands upright in that bar's column instead, its foot level with the field's, and the
+ * field keeps no room. Where the sidebar is docked as a column its rows are the way between the
+ * two and there is no dock at all.
  *
- * It is drawn once, by the shell, over the stack's pane rather than by each root: switching roots
- * fades one root into the other under a dock that stays put. It is there only while a root is the
- * screen in front with nothing presented over it, no field of that root is in use
+ * It is drawn once, by the shell, over the stack's pane rather than by each place: switching
+ * fades one place into the other under a dock that stays put. It is there only while Home is the
+ * screen in front with nothing presented over it, no field of its place is in use
  * (`useTabDockYield`) and the keyboard is down, so a task, a tab and everything else drilled into
  * use the whole screen, and a field being written in has the whole row. It leaves and returns with
  * a short fade and a small move, on the UI thread, and the field beside it grows and shrinks with
  * it in the same frames.
  *
- * A sheet or modal over a root sends the dock away but leaves the field's room as it was. Android
+ * A sheet or modal over Home sends the dock away but leaves the field's room as it was. Android
  * builds sheets inside the stack's own view, so a dock left there would stand over the sheet and
  * take its taps; the field, though, rests under the sheet unchanged, and the dock fades back into
  * the room it kept when the sheet closes rather than the field shrinking to make room again.
  *
- * A press answers in the frame the finger lifts: the pill sets off and the glyphs change at once,
- * and the switch itself, which builds the other root, starts on the next frame. The pill's spring
- * runs on the UI thread, so the work of building that root never holds it, and the stack's
- * crossfade catches up beneath a dock already there.
+ * Where it stands is Home's own state, never a guess of its own: a press switches Home's place,
+ * both places already built (`HomePlacesNavigator`), so the pill sets off on its spring in the
+ * same frame as the places' fade, both on the UI thread, with nothing being built under either.
  *
  * A place's dot says what is happening in the other place only: a task asking something while
- * Tabs is in front, an agent at work in Tabs while Home is. Home's own Menu opens the sidebar,
- * where the task that asks says so in its row.
+ * Tabs is in front, an agent at work in Tabs while the new task is. Home's own Menu opens the
+ * sidebar, where the task that asks says so in its row.
  */
 
-export type { TabDockDestination, TabDockPlacement } from "./tab-dock-room.js";
+export type { TabDockPlacement } from "./tab-dock-room.js";
 
 /**
- * The stack's pane with the dock over it. `current` is the root in front, sheets aside, or null
- * on any other screen; `covered` says a sheet or modal is presented over it; `placement` is null
- * where the sidebar is docked and there is no dock. `onSelect` switches to the other root and says
- * whether it did.
+ * The stack's pane with the dock over it. `current` is Home's place while Home is in front,
+ * sheets aside, or null on any other screen; `covered` says a sheet or modal is presented over
+ * it; `placement` is null where the sidebar is docked and there is no dock. `onSelect` switches
+ * Home to the other place.
  */
 export function TabDockLayer(props: {
   readonly children: ReactNode;
   readonly covered: boolean;
-  readonly current: TabDockDestination | null;
-  readonly onSelect: (destination: TabDockDestination) => boolean;
+  readonly current: HomePlace | null;
+  readonly onSelect: (destination: HomePlace) => void;
   readonly placement: TabDockPlacement | null;
 }): ReactNode {
   const bar = useBottomBar();
@@ -123,7 +122,7 @@ export function TabDockLayer(props: {
           },
     [bar.gap, bar.height, placement, presence, reserved],
   );
-  const scrollers = useRef(new Map<TabDockDestination, () => void>());
+  const scrollers = useRef(new Map<HomePlace, () => void>());
   const registry = useMemo<TabDockScrollRegistry>(
     () => ({
       register: (destination, scrollToStart) => {
@@ -137,43 +136,17 @@ export function TabDockLayer(props: {
     [],
   );
   const { current, onSelect } = props;
-  // The place pressed, shown in front until the stack reaches it. Any move of the stack's own
-  // lets it go, so only the stack ever says where a later moment stands.
-  const [chosen, setChosen] = useState<TabDockDestination | null>(null);
-  const [followed, setFollowed] = useState(current);
-  if (current !== followed) {
-    setFollowed(current);
-    setChosen(null);
-  }
-  const shown = chosen ?? current;
-  // The switch waiting for the next frame; a second press before it replaces it.
-  const pending = useRef<number | null>(null);
-  const hold = useCallback(() => {
-    if (pending.current === null) return;
-    cancelAnimationFrame(pending.current);
-    pending.current = null;
-  }, []);
-  useEffect(() => hold, [hold]);
   const select = useCallback(
-    (destination: TabDockDestination) => {
-      if (destination === shown) {
-        if (destination === current) scrollers.current.get(destination)?.();
+    (destination: HomePlace) => {
+      // The place in front, pressed again, goes back to its start.
+      if (destination === current) {
+        scrollers.current.get(destination)?.();
         return;
       }
       void Haptics.selectionAsync();
-      hold();
-      if (destination === current) {
-        setChosen(null);
-        return;
-      }
-      setChosen(destination);
-      // This frame is the dock's alone; building the other root starts on the next.
-      pending.current = requestAnimationFrame(() => {
-        pending.current = null;
-        if (!onSelect(destination)) setChosen(null);
-      });
+      onSelect(destination);
     },
-    [current, hold, onSelect, shown],
+    [current, onSelect],
   );
   return (
     <TabDockScrollContext value={registry}>
@@ -181,7 +154,7 @@ export function TabDockLayer(props: {
         <TabDockRoomContext value={room}>
           {props.children}
           {room === null ? null : (
-            <TabDock bar={bar} current={shown} onSelect={select} room={room} visible={visible} />
+            <TabDock bar={bar} current={current} onSelect={select} room={room} visible={visible} />
           )}
         </TabDockRoomContext>
       </TabDockYieldContext>
@@ -191,8 +164,8 @@ export function TabDockLayer(props: {
 
 function TabDock(props: {
   readonly bar: BottomBar;
-  readonly current: TabDockDestination | null;
-  readonly onSelect: (destination: TabDockDestination) => void;
+  readonly current: HomePlace | null;
+  readonly onSelect: (destination: HomePlace) => void;
   readonly room: TabDockRoom;
   readonly visible: boolean;
 }): ReactNode {
@@ -211,9 +184,9 @@ function TabDock(props: {
           : { left: (column - room.width) / 2 }),
       }
     : { bottom: bar.bottom, end: bar.margin + (rtl ? bar.left : bar.right) };
-  // The last root shown keeps its mark while the dock is away, so it returns where it left.
-  // Taken up as the root changes, in the same render, so the new root's mark is never a frame late.
-  const [marked, setMarked] = useState<TabDockDestination>(props.current ?? "Home");
+  // The last place shown keeps its mark while the dock is away, so it returns where it left.
+  // Taken up as the place changes, in the same render, so the new mark is never a frame late.
+  const [marked, setMarked] = useState<HomePlace>(props.current ?? "NewTask");
   if (props.current !== null && props.current !== marked) setMarked(props.current);
   const presence = room.presence;
   // Away, the dock sinks a little toward the edge it stands at: down in the bar, out to the side
@@ -226,7 +199,7 @@ function TabDock(props: {
       ? [{ translateX: (1 - presence.value) * away }]
       : [{ translateY: (1 - presence.value) * away }],
   }));
-  const index = marked === "Home" ? 0 : 1;
+  const index = marked === "NewTask" ? 0 : 1;
   const offset = useSharedValue(index * item);
   useEffect(() => {
     offset.value = withSpring(index * item, pillSpring);
@@ -264,11 +237,11 @@ function TabDock(props: {
             testID="tab-dock-pill"
           />
           <DockItem
-            current={marked === "Home"}
-            icon={marked === "Home" ? "house.fill" : "house"}
+            current={marked === "NewTask"}
+            icon={marked === "NewTask" ? "house.fill" : "house"}
             label={homeLabel(asking)}
-            mark={asking > 0 && marked !== "Home" ? color.amber : null}
-            onPress={() => props.onSelect("Home")}
+            mark={asking > 0 && marked !== "NewTask" ? color.amber : null}
+            onPress={() => props.onSelect("NewTask")}
             testID="tab-dock-home"
           />
           {hostClient === null ? (

@@ -17,6 +17,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * it, so nothing in it clears the bar again. Beside iPhone Duo's vertical bar,
  * where the Menu stands in that bar, it has no row and clears only the status
  * bar.
+ *
+ * Home's other place is Tabs, under the same bar: the bar follows the place in
+ * front, and Tabs keeps none of the new task's Search or connection title.
  */
 
 const harness = vi.hoisted(() => ({
@@ -34,6 +37,8 @@ const harness = vi.hoisted(() => ({
   /** Every prop NewTaskPane was last drawn with, to show it is handed no list. */
   pane: null as null | Record<string, unknown>,
   dockScroll: null as null | (() => void),
+  /** Home's route in the stack's state, its places' state with it once it has one. */
+  home: null as null | object,
 }));
 vi.mock("@react-navigation/native", () => ({
   StackActions: { push: (name: string, params: object) => ({ name, params }) },
@@ -44,6 +49,10 @@ vi.mock("@react-navigation/native", () => ({
     isFocused: () => true,
     setOptions: (options: object) => harness.options.push(options),
   }),
+  useRoute: () => ({ key: "home" }),
+  // The stack's state, with Home as it is drawn.
+  useNavigationState: (select: (state: object) => unknown) =>
+    select({ index: 0, routes: [harness.home] }),
 }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({
@@ -62,6 +71,8 @@ vi.mock("../ui/connection-gate.js", () => ({
 vi.mock("../ui/screen.js", () => ({ Screen: (props: { children: unknown }) => props.children }));
 // Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what Home asks.
 vi.mock("../top-level.js", () => ({
+  homePlace: (route: { state?: { index: number; routes: { name: string }[] } }) =>
+    route.state?.routes[route.state.index]?.name === "Tabs" ? "Tabs" : "NewTask",
   enterTopLevel: (
     navigation: { dispatch: (action: object) => void },
     target: { name: string; params: object },
@@ -71,8 +82,20 @@ vi.mock("../top-level.js", () => ({
   },
 }));
 vi.mock("../navigation-header.js", () => ({
-  searchHeaderOptions: (onPress: () => void) => ({ headerRight: onPress }),
+  searchHeaderOptions: (onPress: () => void) => ({
+    headerRight: onPress,
+    unstable_headerRightItems: () => [{ onPress }],
+  }),
 }));
+// Home's own navigator, which keeps its places mounted, is drawn in its own tests: here each
+// place is drawn as Home hands it over.
+vi.mock("../shell/home-places.js", () => ({
+  createHomePlacesNavigator: () => ({
+    Navigator: (props: { children: unknown }) => props.children,
+    Screen: (props: { children: () => unknown; name: string }) => props.children(),
+  }),
+}));
+vi.mock("./tabs.js", () => ({ TabsPlace: () => "" }));
 vi.mock("../shell/tab-dock-room.js", () => ({
   useTabDockScroll: (_destination: string, scrollToStart: () => void) => {
     harness.dockScroll = scrollToStart;
@@ -135,11 +158,28 @@ afterEach(() => {
   });
 });
 
-function home(): string {
+/** Draws Home with `place` in front, as its navigator's state says once it has one. */
+function home(place?: "NewTask" | "Tabs"): string {
   const node = document.createElement("div");
   document.body.append(node);
   root = createRoot(node);
-  const route = { key: "home", name: "Home", params: { deploymentId: "dep_1" } } as never;
+  const route = {
+    key: "home",
+    name: "Home",
+    params: { deploymentId: "dep_1" },
+    ...(place === undefined
+      ? {}
+      : {
+          state: {
+            index: place === "Tabs" ? 1 : 0,
+            routes: [
+              { key: "new-task", name: "NewTask" },
+              { key: "tabs", name: "Tabs" },
+            ],
+          },
+        }),
+  } as never;
+  harness.home = route;
   act(() => root?.render(<HomeScreen route={route} />));
   return node.textContent ?? "";
 }
@@ -196,6 +236,8 @@ describe("Home", () => {
       headerRight: expect.any(Function),
       headerTitle: expect.any(Function),
       headerTransparent: false,
+      title: "Home",
+      unstable_headerRightItems: expect.any(Function),
     });
   });
 
@@ -207,6 +249,33 @@ describe("Home", () => {
       headerRight: expect.any(Function),
       headerTitle: "",
       headerTransparent: true,
+      title: "Home",
+      unstable_headerRightItems: expect.any(Function),
     });
+  });
+
+  it("titles the bar Tabs while Tabs is in front, keeping none of the new task's Search", () => {
+    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
+    home("Tabs");
+    const tabs = harness.options.at(-1) as Record<string, unknown>;
+    expect(tabs).toEqual({
+      headerRight: expect.any(Function),
+      headerTitle: "Tabs",
+      headerTransparent: false,
+      title: "Tabs",
+      unstable_headerRightItems: expect.any(Function),
+    });
+    expect((tabs["headerRight"] as () => unknown)()).toBeNull();
+    expect((tabs["unstable_headerRightItems"] as () => unknown)()).toEqual([]);
+    // Every option the new task's bar sets, Tabs' names too, so a switch leaves none behind.
+    home("NewTask");
+    expect(Object.keys(tabs).sort()).toEqual(Object.keys(harness.options.at(-1)!).sort());
+  });
+
+  it("keeps the same bar, with no row, for Tabs beside the vertical bar, so a switch moves nothing", () => {
+    Object.assign(harness, { attached: true, readyRevision: 1, saved: "live", top: 24 });
+    harness.verticalBar = true;
+    home("Tabs");
+    expect(harness.options.at(-1)).toMatchObject({ headerTitle: "", headerTransparent: true });
   });
 });

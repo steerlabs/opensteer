@@ -1,26 +1,34 @@
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import type { HostClient } from "@opensteer/client/host";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
-import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  useIsFocused,
+  useNavigation,
+  useNavigationState,
+  useRoute,
+  type StaticScreenProps,
+} from "@react-navigation/native";
+import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { ScrollViewInstance } from "react-native";
+import type { MobileClientState } from "../client/mobile-client.js";
 import { searchHeaderOptions } from "../navigation-header.js";
-import { enterTopLevel } from "../top-level.js";
+import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
+import { createHomePlacesNavigator } from "../shell/home-places.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
+import { enterTopLevel, homePlace, type HomePlace, type StackView } from "../top-level.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
 import { ConnectionTitle } from "../ui/connection-title.js";
 import { useMobileSelector, useSavedSurface } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { Screen } from "../ui/screen.js";
-
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHostOf } from "./deployment-gate.js";
 import { HeldNewTaskPane, NewTaskPane, type HomeRoot } from "./new-task.js";
 import { useNotificationsIntro } from "./notifications-intro.js";
 import { useAiSetup } from "./setup-ai.js";
-import type { HostClient } from "@opensteer/client/host";
-import type { MobileClientState } from "../client/mobile-client.js";
-import { usePhoneSetup } from "../phone-setup/use-phone-setup.js";
+import { TabsPlace } from "./tabs.js";
 
 export type HomeScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -28,48 +36,135 @@ export type HomeScreenProps = StaticScreenProps<{
   readonly folder?: string | undefined;
 }>;
 
+const Places = createHomePlacesNavigator<{ NewTask: undefined; Tabs: undefined }>();
+
 /**
- * Home: a new task, always, one of the Home's two roots. What the reader's
- * agent should do next, ways to begin, and the composer with the AI that runs
- * the task; empty, its circle starts Voice; a task once sent opens in front of
- * it, so Back returns here. The reader's tasks — open ones, anything asking
- * them first, then Done and Scheduled — are in the sidebar, which the Menu or a
- * swipe from anywhere on Home opens. It is the root of every computer's stack
- * and stays mounted, with its draft, under every place.
+ * Home, the root of every computer's stack, mounted under every place: its two places, a new task
+ * and Tabs, which the tab dock switches between (`top-level.ts`). Both are kept once shown
+ * (`HomePlacesNavigator`), so the draft and the grid stay as they were left under every screen
+ * opened over either.
  *
- * Until the computer has answered once, or a saved view of it is on this
- * phone, a task can't start and there is nothing to show: the gate explains,
- * as it does on the web. Over a saved view the composer stays, under the pill.
- *
- * Its bar leads with the Menu and ends with Search; while the Home is still
- * trying to reach the computer, the bar says so where a title would stand
- * (`ConnectionTitle`), rather than a capsule floating over the stage.
- * Beside iOS's vertical bar, where UIKit stands the Menu in that bar, Home has
- * no row at all, as a page has none there (`page-header.tsx`), and the row's
- * height goes back to the question. Elsewhere the bar keeps its opaque row for
- * the Menu, and the stack lays Home out below it: nothing here clears it again.
+ * Its one bar shows the place in front. Both lead with the Menu; the new task's ends with Search,
+ * and while the Home is still trying to reach the computer it says so where a title would stand
+ * (`ConnectionTitle`), rather than a capsule floating over the stage; Tabs' is titled Tabs.
+ * Beside iOS's vertical bar, where UIKit stands the Menu in that bar, Home has no row at all, as a
+ * page has none there (`page-header.tsx`), and each place keeps clear of the status bar itself.
+ * Elsewhere the bar keeps its opaque row, and the stack lays Home out below it: nothing in either
+ * place clears it again. Both places have the same bar either way, so a switch moves nothing.
  */
+export function HomeScreen(props: HomeScreenProps): ReactNode {
+  const { deploymentId, compose, folder: rawFolder } = props.route.params;
+  const navigation = useNavigation();
+  const noRow = useVerticalBar();
+  // Read from the stack's own state, as the dock and the sidebar read it: a switch changes only
+  // Home's nested state, which redraws no screen by itself.
+  const { key } = useRoute();
+  const place = useNavigationState((state) => placeOf(state as StackView, key));
+  useLayoutEffect(() => {
+    navigation.setOptions(
+      homeBar(place, noRow, () => {
+        // The Search the sidebar opens: a root beside Home, not a page over it.
+        enterTopLevel(navigation, { name: "TaskSearch", params: { deploymentId } });
+      }),
+    );
+  }, [deploymentId, navigation, noRow, place]);
+  const folder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
+  const composing = compose === true || folder !== null;
+  const setHomeParams = useCallback(
+    (next: { readonly compose?: boolean | undefined; readonly folder?: string | undefined }) => {
+      if (typeof navigation.setParams === "function") {
+        (navigation.setParams as (params: Record<string, unknown>) => void)(next);
+      }
+    },
+    [navigation],
+  );
+  const onClearFolder = useMemo(
+    () => (folder === null ? undefined : () => setHomeParams({ folder: undefined })),
+    [folder, setHomeParams],
+  );
+  const onStarted = useCallback(
+    (threadId: string): boolean => {
+      if (composing) setHomeParams({ compose: undefined, folder: undefined });
+      // The new task is a root beside Home, as one chosen from the sidebar is, so it fades in
+      // over the composer that sent it as the sent words settle in the same place.
+      return enterTopLevel(navigation, { name: "Thread", params: { deploymentId, threadId } });
+    },
+    [composing, deploymentId, navigation, setHomeParams],
+  );
+  return (
+    <Places.Navigator>
+      <Places.Screen name="NewTask">
+        {() => (
+          <NewTaskPlace
+            deploymentId={deploymentId}
+            folder={folder}
+            onClearFolder={onClearFolder}
+            onStarted={onStarted}
+          />
+        )}
+      </Places.Screen>
+      <Places.Screen name="Tabs">{() => <TabsPlace deploymentId={deploymentId} />}</Places.Screen>
+    </Places.Navigator>
+  );
+}
+
+/** The place the Home route `key` shows; the new task until its navigator has state. */
+function placeOf(state: StackView, key: string): HomePlace {
+  const home = state.routes.find((route) => route.key === key);
+  return home === undefined ? "NewTask" : homePlace(home);
+}
+
 /** Drawn as an element: the bar calls its title as a function, and the title has hooks. */
 const connectionTitle = () => <ConnectionTitle />;
 
-export function HomeScreen(props: HomeScreenProps): ReactNode {
-  const { deploymentId, compose, folder: rawFolder } = props.route.params;
-  const initialFolder = rawFolder ? normalizeThreadFolder(rawFolder) : null;
-  const hasComposeParams = compose === true || initialFolder !== null;
+/**
+ * The bar over Home for the place in front, every option either place sets named by both, so
+ * the one in front never keeps the other's. `noRow` is beside iOS's vertical bar.
+ */
+function homeBar(
+  place: HomePlace,
+  noRow: boolean,
+  onSearch: () => void,
+): NativeStackNavigationOptions {
+  if (place === "Tabs")
+    return {
+      headerRight: () => null,
+      headerTitle: noRow ? "" : "Tabs",
+      headerTransparent: noRow,
+      title: "Tabs",
+      unstable_headerRightItems: () => [],
+    };
+  return {
+    // With no row there is nowhere in the bar to say it: the pill does.
+    headerTitle: noRow ? "" : connectionTitle,
+    headerTransparent: noRow,
+    title: "Home",
+    ...searchHeaderOptions(onSearch),
+  };
+}
+
+/**
+ * A new task, always: what the reader's agent should do next, ways to begin, and the composer
+ * with the AI that runs the task; empty, its circle starts Voice; a task once sent opens in front
+ * of it, so Back returns here. The reader's tasks — open ones, anything asking them first, then
+ * Done and Scheduled — are in the sidebar, which the Menu or a swipe from anywhere on Home opens.
+ *
+ * Until the computer has answered once, or a saved view of it is on this phone, a task can't
+ * start and there is nothing to show: the gate explains, as it does on the web. Over a saved view
+ * the composer stays, under the pill.
+ */
+const NewTaskPlace = memo(function NewTaskPlace(props: {
+  readonly deploymentId: string;
+  readonly folder: string | null;
+  readonly onClearFolder: (() => void) | undefined;
+  /** Opens the task just sent, and says whether it did. */
+  readonly onStarted: (threadId: string) => boolean;
+}): ReactNode {
+  const { deploymentId, folder } = props;
+  // This place's own: focused only while the new task is in front, with nothing over Home.
   const navigation = useNavigation();
   const insets = useContentInsets();
   const noRow = useVerticalBar();
-  useLayoutEffect(() => {
-    navigation.setOptions({
-      headerTransparent: noRow,
-      // With no row there is nowhere in the bar to say it: the pill does.
-      headerTitle: noRow ? "" : connectionTitle,
-      // The Search the sidebar opens: a root beside Home, not a page over it.
-      ...searchHeaderOptions(() => {
-        enterTopLevel(navigation, { name: "TaskSearch", params: { deploymentId } });
-      }),
-    });
-  }, [deploymentId, navigation, noRow]);
   // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
   const topInset = noRow ? insets.top : 0;
   const hostClient = useAttachedHostOf(deploymentId);
@@ -98,38 +193,30 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
         left?.userId === right?.userId &&
         left?.connection === right?.connection),
   );
-  const clearHomeParams = useCallback(
-    (next: { readonly compose?: boolean | undefined; readonly folder?: string | undefined }) => {
-      if (typeof navigation.setParams === "function") {
-        (navigation.setParams as (params: Record<string, unknown>) => void)(next);
-      }
-    },
-    [navigation],
-  );
+  const { onStarted: open } = props;
   const onStarted = useCallback(
     (threadId: string): boolean => {
+      // Sent from here, but answered once the person may have moved on: only a new task still
+      // in front opens what it started.
       if (!navigation.isFocused()) return false;
       void dismissKeyboard();
-      if (hasComposeParams) clearHomeParams({ compose: undefined, folder: undefined });
-      // The new task is a root beside Home, as one chosen from the sidebar is, so it fades in
-      // over the composer that sent it as the sent words settle in the same place.
-      return enterTopLevel(navigation, { name: "Thread", params: { deploymentId, threadId } });
+      return open(threadId);
     },
-    [hasComposeParams, clearHomeParams, deploymentId, navigation],
+    [navigation, open],
   );
   // Pressing Home in the dock while here goes back to the top of the question.
   const scroll = useRef<ScrollViewInstance>(null);
-  useTabDockScroll("Home", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
+  useTabDockScroll("NewTask", () => scroll.current?.scrollTo({ animated: true, y: 0 }));
   const root = useMemo<HomeRoot>(() => ({ scrollRef: scroll }), []);
   const defaultHome = live ? (
     <NewTaskPane
       autoFocus={false}
       avoidKeyboard
       deploymentId={deploymentId}
-      folder={initialFolder}
+      folder={folder}
       hostClient={hostClient}
       key={deploymentId}
-      onClearFolder={initialFolder ? () => clearHomeParams({ folder: undefined }) : undefined}
+      onClearFolder={props.onClearFolder}
       onStarted={onStarted}
       root={root}
       savedUserId={savedUserId}
@@ -168,7 +255,7 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       </Gated>
     </>
   );
-}
+});
 
 function HomeSetupPrompts(props: { deploymentId: string; hostClient: HostClient | null }): null {
   const { deploymentId, hostClient } = props;

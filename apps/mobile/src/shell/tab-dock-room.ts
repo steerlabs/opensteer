@@ -1,6 +1,7 @@
 import { createContext, use, useEffect, useLayoutEffect, useRef } from "react";
 import { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { touchTarget } from "../theme.js";
+import type { HomePlace } from "../top-level.js";
 import { bottomBarRim } from "./bottom-bar.js";
 
 /**
@@ -8,8 +9,6 @@ import { bottomBarRim } from "./bottom-bar.js";
  * pane: whether there is one and where it stands, the room its own bottom field keeps for it,
  * and how the dock's place for the root, pressed again, takes the root back to its start.
  */
-
-export type TabDockDestination = "Home" | "Tabs";
 
 /** Beside the field in the bottom row, or upright in the vertical bar's column. */
 export type TabDockPlacement = "bar" | "rail";
@@ -85,19 +84,16 @@ export function useTabDockKeptWidth(active: boolean): number {
 }
 
 export interface TabDockScrollRegistry {
-  readonly register: (destination: TabDockDestination, scrollToStart: () => void) => () => void;
+  readonly register: (destination: HomePlace, scrollToStart: () => void) => () => void;
 }
 
 export const TabDockScrollContext = createContext<TabDockScrollRegistry | null>(null);
 
 /**
- * How a root goes back to its start when its own place in the dock is pressed again: Home to
- * the top of its question, Tabs to its foot, where the newest tabs are.
+ * How a place goes back to its start when it is pressed again in the dock: the new task to the
+ * top of its question, Tabs to its foot, where the newest tabs are.
  */
-export function useTabDockScroll(
-  destination: TabDockDestination,
-  scrollToStart: (() => void) | null,
-): void {
+export function useTabDockScroll(destination: HomePlace, scrollToStart: (() => void) | null): void {
   const registry = use(TabDockScrollContext);
   const latest = useRef(scrollToStart);
   latest.current = scrollToStart;
