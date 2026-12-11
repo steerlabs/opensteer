@@ -18,7 +18,11 @@ import {
   startReference,
 } from "../ui/composer-reference-picker.js";
 import { useCompactionOffer } from "@opensteer/client/react";
-import { commandRequestView, compactionOfferText } from "@opensteer/client/host";
+import {
+  commandRequestView,
+  compactionKeepLabel,
+  compactionOfferText,
+} from "@opensteer/client/host";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { useHostSelector, useMainComputerAway } from "@opensteer/client/react";
 import { VoiceDock, VoiceMic } from "../voice/controls.js";
@@ -389,11 +393,7 @@ export const Composer = memo(function Composer(props: {
     `${deploymentId}/${userId}/${threadId}`,
     useMobileClient().usageNotices,
   );
-  const sendMessage = async (
-    scope: ClientScope,
-    sourceText: string,
-    choice?: import("@opensteer/core").CompactionSendChoice,
-  ): Promise<void> => {
+  const sendMessage = async (scope: ClientScope, sourceText: string): Promise<void> => {
     if (
       !canSend ||
       inFlight.current ||
@@ -451,7 +451,7 @@ export const Composer = memo(function Composer(props: {
           ],
           delivery: "queue",
           idempotencyKey: mutationIdempotencyKey("message"),
-          ...(choice || compactionOffer.visible ? { compaction: choice ?? "compactFirst" } : {}),
+          ...(compactionOffer.visible ? { compaction: "compactFirst" as const } : {}),
           ...(quote ? { quotedMessageId: quote.messageId } : {}),
         },
         {
@@ -469,7 +469,6 @@ export const Composer = memo(function Composer(props: {
       void outbox.forgetHandoff(scope, id).catch(() => {});
       // Felt as it is written down, which is when the transcript draws it.
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      if (choice === "keepFullHistory") compactionOffer.dismiss();
       // The claim took the draft's words; the field empties unless words were
       // typed while it was being written. Read the store, not the render's copy,
       // which the claim may already have emptied.
@@ -498,7 +497,7 @@ export const Composer = memo(function Composer(props: {
   const latestSend = useRef({ canSend, sendMessage });
   latestSend.current = { canSend, sendMessage };
   const finishingSend = useRef(false);
-  const send = async (choice?: import("@opensteer/core").CompactionSendChoice): Promise<void> => {
+  const send = async (): Promise<void> => {
     if (finishingSend.current) return;
     const scope = hostClient.connection.getSnapshot().scope;
     if (!scope) {
@@ -519,7 +518,7 @@ export const Composer = memo(function Composer(props: {
         words = flushed.text;
       }
       if (!mounted.current || !speech.visible.current || !latestSend.current.canSend) return;
-      await latestSend.current.sendMessage(scope, words, choice);
+      await latestSend.current.sendMessage(scope, words);
     } finally {
       finishingSend.current = false;
     }
@@ -724,27 +723,26 @@ export const Composer = memo(function Composer(props: {
         </AppText>
       ) : null}
       {compactionOffer.visible && !answering ? (
-        <View style={{ padding: space[14] }}>
-          <AppText role="caption" tone="muted">
+        <Animated.View entering={enter} exiting={exit} style={styles.compaction}>
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={2}
+            role="caption"
+            style={styles.compactionText}
+            tone="muted"
+          >
             {compactionOfferText}
           </AppText>
           <Pressable
             accessibilityRole="button"
-            disabled={!canSend}
-            onPress={() => void send("compactFirst")}
-            style={{ minHeight: touchTarget, justifyContent: "center" }}
+            onPress={compactionOffer.dismiss}
+            style={styles.compactionKeep}
           >
-            <AppText role="caption">Summarize and send</AppText>
+            <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption">
+              {compactionKeepLabel}
+            </AppText>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            disabled={!canSend}
-            onPress={() => void send("keepFullHistory")}
-            style={{ minHeight: touchTarget, justifyContent: "center" }}
-          >
-            <AppText role="caption">Send with full history</AppText>
-          </Pressable>
-        </View>
+        </Animated.View>
       ) : null}
       {referenceQuery === null ? null : (
         <ComposerReferencePicker
@@ -978,6 +976,15 @@ const fieldPadding = space[6];
 const styles = StyleSheet.create({
   done: { alignItems: "center", flexDirection: "row", paddingHorizontal: space[16] },
   doneHint: { paddingHorizontal: space[16] },
+  compaction: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: space[8],
+    paddingLeft: space[16],
+    paddingRight: space[8],
+  },
+  compactionText: { flex: 1, minWidth: 0 },
+  compactionKeep: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
   pillsPrimary: { flexShrink: 1, minWidth: 0 },
   pillsRow: { alignItems: "center", flexDirection: "row", gap: space[6], minWidth: 0 },
   reopen: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[8] },

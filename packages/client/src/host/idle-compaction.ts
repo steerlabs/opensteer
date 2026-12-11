@@ -21,8 +21,10 @@ export const idleCompactionChoices = [
 ] as const;
 export const idleCompactionHelp =
   "Claude will use a shorter summary and may miss earlier details. Your messages remain readable.";
-export const compactionOfferText =
-  "This long conversation has been idle. Summarizing may reduce usage as you continue.";
+/** What the next send does while the offer shows: Send already summarizes first. */
+export const compactionOfferText = "Idle a while · Next message summarizes first to save usage";
+/** The one way out of the offer: send the next message with every detail. */
+export const compactionKeepLabel = "Keep full history";
 export const compactionDisclosure =
   "Claude will use a shorter summary for future replies. Earlier messages are still here.";
 export function compactionLabel(activity: NativeCompactionActivity): string {

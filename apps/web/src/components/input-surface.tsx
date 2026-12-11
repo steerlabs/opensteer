@@ -3,6 +3,7 @@ import { clientScopeKey } from "@opensteer/client/connections";
 import { assertMessageLogin, enqueueDraftReply, hostMessageOutbox } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { browserNoticeDismissals } from "./usage-notice.js";
+import { compactionKeepLabel, compactionOfferText } from "@opensteer/client/host";
 import { isPluginRequest } from "@opensteer/client/plugins";
 import { ThreadPluginAction } from "./plugins/plugin-request-action.js";
 import {
@@ -290,8 +291,21 @@ export function InputSurface({
         />
       ) : null}
       <div hidden={messageHidden}>
+        {compactionOffer.visible ? (
+          <div className="compaction-strip" role="status">
+            <Icon name="history" />
+            <span className="compaction-strip__text">{compactionOfferText}</span>
+            <button
+              className="btn btn--ghost btn--small"
+              type="button"
+              onClick={compactionOffer.dismiss}
+            >
+              {compactionKeepLabel}
+            </button>
+          </div>
+        ) : null}
         <Composer
-          compactionOffer={compactionOffer}
+          summarizeFirst={compactionOffer.visible}
           connection={hostClient.connection}
           dictationScope={`${deploymentId}/${userId}/${threadId}`}
           draftKey={draftKey}

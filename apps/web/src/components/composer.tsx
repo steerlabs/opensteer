@@ -2,7 +2,7 @@ import { clientIssue, presentClientIssue } from "@opensteer/client/feedback";
 import { ActionNotDone, failureWords } from "./use-action.js";
 
 const isNotDone = (error: unknown) => error instanceof ActionNotDone;
-import { changedTaskDraft, compactionOfferText } from "@opensteer/client/host";
+import { changedTaskDraft } from "@opensteer/client/host";
 import type { ClientConnection, ClientScope } from "@opensteer/client/connections";
 import {
   dictationLabels,
@@ -97,7 +97,8 @@ export interface ComposerRestore {
 }
 
 interface ComposerProps {
-  compactionOffer?: { visible: boolean; dismiss: () => void };
+  /** A long conversation sat idle: the next send summarizes it first. */
+  summarizeFirst?: boolean;
   dictationScope?: string;
   hidden?: boolean;
   variant?: "conversation" | "work";
@@ -218,7 +219,7 @@ export function Composer({
   onEscape,
   onSend,
   onReloadDraft,
-  compactionOffer,
+  summarizeFirst = false,
   onStop,
   placeholder,
   recipient = null,
@@ -513,11 +514,7 @@ export function Composer({
     });
   }, [chips, context, draft, draftKey, followingPlace, keepDraft, quote]);
 
-  const submit = async (
-    scope: ClientScope | null,
-    text: string,
-    choice?: import("@opensteer/core").CompactionSendChoice,
-  ) => {
+  const submit = async (scope: ClientScope | null, text: string) => {
     const body = text.trim();
     const carried = staged.items;
     if (disabled || readOnly || submittingRef.current || !canSend) return;
@@ -529,7 +526,7 @@ export function Composer({
     const isTaskDraft = draftKey?.includes(":task:") === true;
     const places = context?.parts() ?? [];
     const submission: PendingSubmission = {
-      ...(choice || compactionOffer?.visible ? { compaction: choice ?? "compactFirst" } : {}),
+      ...(summarizeFirst ? { compaction: "compactFirst" as const } : {}),
       attachments: parts,
       body,
       ...(places.length > 0 ? { places } : {}),
@@ -608,7 +605,6 @@ export function Composer({
         setQuote((current) => (current === carriedQuote ? null : current));
         staged.release(carried.map((item) => item.localId));
         if (samePlaces) context?.reset();
-        if (choice === "keepFullHistory") compactionOffer?.dismiss();
       } catch (error) {
         const issue = clientIssue(error, { operation: "action", label: "save this message" });
         const reason =
@@ -636,7 +632,7 @@ export function Composer({
 
   const latestSubmit = useRef(submit);
   latestSubmit.current = submit;
-  const finishAndSend = async (choice?: import("@opensteer/core").CompactionSendChoice) => {
+  const finishAndSend = async () => {
     if (waitingSend.current) return;
     const scope = connection?.getSnapshot().scope ?? null;
     waitingSend.current = true;
@@ -648,7 +644,7 @@ export function Composer({
           ? await editor.flushPendingInput(editor.readSnapshot().generation).catch(() => null)
           : null;
         if (typed?.composing) return;
-        await latestSubmit.current(scope, typed?.text ?? latestDraft.current, choice);
+        await latestSubmit.current(scope, typed?.text ?? latestDraft.current);
         return;
       }
       const finish = dictation ? await dictation.stop(owner) : { kind: "idle" as const };
@@ -663,7 +659,6 @@ export function Composer({
       await latestSubmit.current(
         scope,
         finish.kind === "committed" ? finish.text : latestDraft.current,
-        choice,
       );
     } finally {
       waitingSend.current = false;
@@ -968,16 +963,14 @@ export function Composer({
       ) : null}
       {showSend ? (
         <button
-          aria-label={
-            compactionOffer?.visible ? "Summarize and send" : queues ? "Queue message" : sendLabel
-          }
+          aria-label={summarizeFirst ? "Summarize and send" : queues ? "Queue message" : sendLabel}
           aria-describedby={blockedBy ? blockedById : undefined}
           className="composer__send"
           disabled={!canSend}
           onClick={() => void finishAndSend()}
           title={
             blockedBy ??
-            (compactionOffer?.visible ? "Summarize and send" : queues ? "Queue message" : sendLabel)
+            (summarizeFirst ? "Summarize and send" : queues ? "Queue message" : sendLabel)
           }
           type="button"
         >
@@ -1023,27 +1016,6 @@ export function Composer({
           owner={owner}
           returnFocusTo={fieldRef}
         />
-      ) : null}
-      {compactionOffer?.visible ? (
-        <div className="composer__notice" role="status">
-          <p>{compactionOfferText}</p>
-          <button
-            className="btn btn--small btn--primary"
-            type="button"
-            disabled={!canSend}
-            onClick={() => void finishAndSend("compactFirst")}
-          >
-            Summarize and send
-          </button>
-          <button
-            className="btn btn--small"
-            type="button"
-            disabled={!canSend}
-            onClick={() => void finishAndSend("keepFullHistory")}
-          >
-            Send with full history
-          </button>
-        </div>
       ) : null}
       {sendBlocked !== null && !settingsRequired ? (
         <p className="composer__notice" role="status">
