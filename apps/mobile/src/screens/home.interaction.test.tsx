@@ -40,6 +40,7 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => harness.focused,
   useNavigation: () => ({
     dispatch: (action: { name: string; params: object }) => harness.dispatched.push(action),
+    getState: () => ({ index: 0, routes: [{ key: "home", name: "Home" }] }),
     isFocused: () => true,
     setOptions: (options: object) => harness.options.push(options),
   }),
@@ -59,6 +60,16 @@ vi.mock("../ui/connection-gate.js", () => ({
   Gated: (props: { children: unknown; gate: unknown }) => props.gate ?? props.children,
 }));
 vi.mock("../ui/screen.js", () => ({ Screen: (props: { children: unknown }) => props.children }));
+// Entering a root is `openTopLevel`'s own business (top-level.test.ts): here, what Home asks.
+vi.mock("../top-level.js", () => ({
+  enterTopLevel: (
+    navigation: { dispatch: (action: object) => void },
+    target: { name: string; params: object },
+  ) => {
+    navigation.dispatch(target);
+    return true;
+  },
+}));
 vi.mock("../navigation-header.js", () => ({
   searchHeaderOptions: (onPress: () => void) => ({ headerRight: onPress }),
 }));
@@ -169,7 +180,7 @@ describe("Home", () => {
     expect(harness.dockScroll).toEqual(expect.any(Function));
   });
 
-  it("ends its bar with Search, which opens every task to search", () => {
+  it("ends its bar with Search, which enters Search as the sidebar does", () => {
     Object.assign(harness, { attached: true, readyRevision: 1, saved: "live" });
     home();
     const options = harness.options.at(-1) as { headerRight: () => void };

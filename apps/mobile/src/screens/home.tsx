@@ -1,14 +1,10 @@
-import {
-  StackActions,
-  useIsFocused,
-  useNavigation,
-  type StaticScreenProps,
-} from "@react-navigation/native";
+import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useClientConnectionEverReady } from "@opensteer/client/react";
 import { normalizeThreadFolder } from "@opensteer/core";
 import { useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { ScrollViewInstance } from "react-native";
 import { searchHeaderOptions } from "../navigation-header.js";
+import { enterTopLevel } from "../top-level.js";
 import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import { dismissKeyboard } from "../ui/composer-editor.js";
 import { Gated } from "../ui/connection-gate.js";
@@ -68,9 +64,10 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       headerTransparent: noRow,
       // With no row there is nowhere in the bar to say it: the pill does.
       headerTitle: noRow ? "" : connectionTitle,
-      ...searchHeaderOptions(() =>
-        navigation.dispatch(StackActions.push("TaskSearch", { deploymentId })),
-      ),
+      // The Search the sidebar opens: a root beside Home, not a page over it.
+      ...searchHeaderOptions(() => {
+        enterTopLevel(navigation, { name: "TaskSearch", params: { deploymentId } });
+      }),
     });
   }, [deploymentId, navigation, noRow]);
   // With no row, Home reaches the top of the screen and keeps clear of the status bar itself.
@@ -114,9 +111,9 @@ export function HomeScreen(props: HomeScreenProps): ReactNode {
       if (!navigation.isFocused()) return false;
       void dismissKeyboard();
       if (hasComposeParams) clearHomeParams({ compose: undefined, folder: undefined });
-      // Fading in over the composer that sent it, as the sent words settle in the same place.
-      navigation.dispatch(StackActions.push("Thread", { deploymentId, started: true, threadId }));
-      return true;
+      // The new task is a root beside Home, as one chosen from the sidebar is, so it fades in
+      // over the composer that sent it as the sent words settle in the same place.
+      return enterTopLevel(navigation, { name: "Thread", params: { deploymentId, threadId } });
     },
     [hasComposeParams, clearHomeParams, deploymentId, navigation],
   );

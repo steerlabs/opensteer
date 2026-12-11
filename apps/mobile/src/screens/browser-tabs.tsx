@@ -10,6 +10,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
+import { enterTopLevel } from "../top-level.js";
 import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
@@ -96,9 +97,9 @@ function BrowserTabs(props: {
     },
     [navigation],
   );
+  // Tabs is a root: entering it from here goes back to it, or switches to it, as the dock does.
   const allTabs = useCallback(() => {
-    navigation.goBack();
-    navigation.dispatch(StackActions.push("Tabs", { deploymentId }));
+    if (!enterTopLevel(navigation, { name: "Tabs", params: { deploymentId } })) navigation.goBack();
   }, [deploymentId, navigation]);
   // The new-tab page opens over the tab, as the sheet closes, never over the sheet.
   const newTab = useCallback(
