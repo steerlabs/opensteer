@@ -66,7 +66,6 @@ import { DeviceDataToolsScreen } from "./screens/device-data-tools.js";
 import { LayoutPageScreen, type LayoutPageParams } from "./screens/layout-page.js";
 import { PluginDetailScreen } from "./screens/plugin-detail.js";
 import { PluginConnectScreen } from "./screens/plugin-connect.js";
-import { TabsScreen } from "./screens/tabs.js";
 import { AppsScreen } from "./screens/apps.js";
 import { TaskSearchScreen } from "./screens/task-search.js";
 import { ThreadFindScreen } from "./screens/thread-find.js";
@@ -97,11 +96,11 @@ import { thisPhoneNoun } from "./computers/phone-noun.js";
  * tap arrive at the same screen by the same path. The header uses the platform
  * face and stays native chrome.
  *
- * A Home's stack has two roots, which the tab dock switches between: Home
- * (a new task's composer, always at the bottom, keeping its unsent draft mounted beneath every
- * screen above it) and Tabs over it. They fade into each other and lead their
- * bars with the Menu (`top-level.ts`). Everything else is drilled into from
- * them, slides in, and has the native Back and its swipe.
+ * A Home's stack stands on Home, always at the bottom and mounted beneath every screen above it:
+ * its two places, a new task's composer with its unsent draft and Tabs, which the tab dock
+ * switches between, kept by Home's own navigator (`shell/home-places.tsx`). The other roots the
+ * sidebar opens stand over Home, fade in and lead their bars with the Menu (`top-level.ts`).
+ * Everything else is drilled into from them, slides in, and has the native Back and its swipe.
  *
  * The drawer is the stack's own `layout` (`SidebarShell`): one navigator, one
  * history, with the drawer or docked column around it.
@@ -240,9 +239,11 @@ const RootStack = createNativeStackNavigator({
   screens: {
     // The person's Homes: Settings leads the bar at the stack's root, Back where it was pushed.
     Deployments: { screen: DeploymentsScreen, options: deploymentsOptions },
-    // Home: a new task's composer, holding its one unsent draft; the tasks themselves are in
-    // the sidebar. The root every other screen of a Deployment stands on. Its bar shows no
-    // title (its question says what it is); "Home" is what Back and a screen reader name it.
+    // Home: a new task's composer, holding its one unsent draft, and Tabs, every tab this person
+    // may see, as two places the dock switches between; the tasks themselves are in the
+    // sidebar. The root every other screen of a Deployment stands on. Its bar is the place's
+    // in front (`homeBar`): the new task's shows no title (its question says what it is), and
+    // "Home" is what Back and a screen reader name it.
     Home: { screen: HomeScreen, options: { headerTitle: "", title: "Home" } },
     // Account: the signed-in person, Devices, Settings, the legacy chooser when it applies,
     // and Sign out. Opened from the sidebar footer.
@@ -254,10 +255,6 @@ const RootStack = createNativeStackNavigator({
       screen: QuietlyMovedScreen,
       options: sheet("QuietlyMoved", "Moved to Done for you"),
     },
-    // Tabs: every tab this person may see, the Home's other root, from the dock or the sidebar.
-    // A tab opened from here is shown alone, over it. The grid opens at its foot, where the
-    // newest tabs are, so its title stays compact.
-    Tabs: { screen: TabsScreen, options: { title: "Tabs" } },
     // The person's published apps, from All apps in New tab or the settings beside it, with
     // their compact title.
     Apps: { screen: AppsScreen, options: { title: "Apps" } },
@@ -572,7 +569,6 @@ type OpensteerRootParamList = {
   readonly LayoutPage: LayoutPageParams;
   readonly SettingsSignIns: { readonly deploymentId: string };
   readonly Settings: { readonly deploymentId?: string } | undefined;
-  readonly Tabs: { readonly deploymentId: string };
   readonly Apps: { readonly deploymentId: string };
   readonly TaskSearch: { readonly deploymentId: string };
   readonly Thread: {
