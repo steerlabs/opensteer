@@ -1342,6 +1342,7 @@ export async function createThread(
 export async function createThreadInTransaction(
   transaction: Transaction<DatabaseSchema>,
   input: CreateThreadInput,
+  replaceVoiceThreadId: ThreadId | null = null,
 ): Promise<ThreadCreationResult> {
   await requirePersonalOwner(transaction, input.createdBy);
   await lockCommandIdempotency(transaction, input.createdBy, input.idempotencyKey);
@@ -1417,14 +1418,21 @@ export async function createThreadInTransaction(
     personLineage: originConnectionId === null,
   });
   if (purpose === "voice")
-    await transaction
-      .updateTable("personalSettings")
-      .set({
-        voiceThreadId: thread.id,
-      })
-      .where("singletonKey", "=", "personal")
-      .where("voiceThreadId", "is", null)
-      .executeTakeFirstOrThrow();
+    await commitPersonalMutation(transaction, async (tx, mutation) => {
+      const updated = await tx
+        .updateTable("personalSettings")
+        .set({ voiceThreadId: thread.id })
+        .where("singletonKey", "=", "personal")
+        .where("voiceThreadId", replaceVoiceThreadId ? "=" : "is", replaceVoiceThreadId)
+        .executeTakeFirstOrThrow();
+      if (!updated.numUpdatedRows)
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "voice-configuration-unavailable",
+          message: "Voice history changed. Open it again.",
+        });
+      mutation.bumpResource("settings");
+    });
   await transaction
     .insertInto("commands")
     .values({

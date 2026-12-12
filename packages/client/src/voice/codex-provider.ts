@@ -12,11 +12,11 @@ import {
   type VoiceEndReason,
   type VoiceMediaPort,
   type VoiceProvider,
-  type VoiceStartFailure,
+  voiceStartFailure,
 } from "./contract.js";
 import { voiceTimers, type VoiceTimer, type VoiceTimers } from "./timers.js";
 
-export interface CodexVoiceProviderInput extends VoiceTimers {
+export interface RealtimeVoiceProviderInput extends VoiceTimers {
   readonly rpc: Pick<
     HostApiClient,
     "voice.start" | "voice.renew" | "voice.say" | "voice.context" | "voice.stop"
@@ -24,8 +24,11 @@ export interface CodexVoiceProviderInput extends VoiceTimers {
   readonly media: VoiceMediaPort;
   readonly environmentId: string;
   readonly harnessInstanceId: string;
+  /** Only Codex's two-model transport requires a handoff to the working agent. */
+  readonly driverKind?: string | undefined;
   /** Fresh lowercase UUID v4 for each call. */
   readonly createId: () => string;
+  readonly workspace?: boolean | undefined;
   readonly origin?: MessageOrigin | undefined;
 }
 
@@ -38,8 +41,12 @@ const turnEvent = z.object({
   turn: z.object({
     id: z.string().optional(),
     role: z.enum(["user", "assistant"]),
-    transcript: z.string().optional(),
+    transcript: z.string().nullish(),
   }),
+});
+const handoff = z.object({
+  type: z.literal("delegation.created"),
+  item: z.object({ target: z.literal("client"), user_bidi_turn_id: z.string().min(1) }),
 });
 const audioStat = z.object({
   type: z.enum(["media-source", "inbound-rtp"]),
@@ -48,26 +55,11 @@ const audioStat = z.object({
   audioLevel: z.number().finite(),
 });
 
-function startFailure(reason: string | undefined): VoiceStartFailure {
-  switch (reason) {
-    case "voice-runner-unsupported":
-      return "update-computer";
-    case "voice-engine-unsupported":
-      return "update-codex";
-    case "voice-account-unavailable":
-      return "no-account";
-    case "voice-refused":
-      return "refused";
-    default:
-      return "connection-failed";
-  }
-}
-
 /** Codex V3 only receives on oai-events: an unsupported outbound event ends the call. */
-export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceProvider {
+export function createCodexVoiceProvider(input: RealtimeVoiceProviderInput): VoiceProvider {
   const timers = voiceTimers(input);
   return {
-    async open({ signal, onEvent }): Promise<VoiceCall> {
+    async open({ signal, startMuted, onEvent }): Promise<VoiceCall> {
       const unavailable = input.media.unavailableReason();
       if (unavailable)
         throw new VoiceStartError(
@@ -76,10 +68,13 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
       // Every call after start names only the session; the Host knows the rest.
       const address = { sessionId: VoiceSessionIdSchema.parse(input.createId()) };
       let local: MediaStream | null = null;
+      let microphoneTrack: MediaStreamTrack | undefined;
       let pc: RTCPeerConnection | null = null;
       let channel: RTCDataChannel | null = null;
       let playback: (() => void) | null = null;
+      let output: MediaStream | undefined;
       let renewTimer: VoiceTimer | null = null;
+      let leaseTimer: VoiceTimer | null = null;
       let levelTimer: VoiceTimer | null = null;
       let ended = false;
       let opened = false;
@@ -94,9 +89,40 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
       const pending = <T>(promise: Promise<T>): Promise<T> => Promise.race([promise, closed]);
       let hearing = "";
       let speaking = "";
-      let renewedAt = timers.now();
+      let userTurn: { id?: string } | undefined;
       let nextTurn = 0;
       const finishedTurns = new Set<string>();
+      // A receipt identifies a request. Playback has a different lifetime:
+      // the agent can speak about earlier work, even while a request is pending.
+      // Never submit a second copy of a request from a caption.
+      let waitingFor: string | undefined;
+      let handedOff: string | undefined;
+      const requiresHandoff = input.driverKind === "codex";
+      let playbackHeld = false;
+      const holdPlayback = (held: boolean) => {
+        if (held === playbackHeld) return;
+        playbackHeld = held;
+        try {
+          for (const track of output?.getAudioTracks() ?? []) track.enabled = !held;
+        } catch {
+          void finish("failed");
+        }
+      };
+      // V3 can stream words before creating the turn. Hold from the first
+      // frame, once, so a later ID cannot mute an agent reply already playing.
+      const beginUserTurn = (id?: string) => {
+        const first = !userTurn;
+        userTurn ??= {};
+        if (first && requiresHandoff) {
+          waitingFor = undefined;
+          holdPlayback(true);
+        }
+        if (id && !userTurn.id) {
+          userTurn.id = id;
+          if (requiresHandoff && id !== handedOff) waitingFor = id;
+        }
+        return first;
+      };
       const stopHost = (): Promise<void> => {
         if (!hostMayHoldCall) return Promise.resolve();
         stopPromise ??= input.rpc["voice.stop"](address).then(
@@ -110,14 +136,23 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
         ended = true;
         signal.removeEventListener("abort", abort);
         timers.clear(renewTimer);
+        timers.clear(leaseTimer);
         timers.clear(levelTimer);
-        if (channel) channel.onmessage = null;
+        if (channel) {
+          channel.onmessage = null;
+          channel.onopen = null;
+          channel.onclose = null;
+          channel.onerror = null;
+        }
         if (pc) {
           pc.ontrack = null;
           pc.onconnectionstatechange = null;
         }
         // One native release failing must not retain the other media resources.
         for (const release of [
+          () => {
+            if (microphoneTrack) microphoneTrack.onended = null;
+          },
           () => channel?.close(),
           () => pc?.close(),
           () => {
@@ -150,12 +185,33 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
         } catch {
           return;
         }
+        if (typeof value !== "object" || !value || !("type" in value)) return;
+        if (value.type === "delegation.created") {
+          const receipt = handoff.safeParse(value);
+          if (receipt.success) {
+            const id = receipt.data.item.user_bidi_turn_id;
+            if (finishedTurns.has(id) && waitingFor !== id) return;
+            handedOff = id;
+            if (waitingFor === handedOff) {
+              waitingFor = undefined;
+              onEvent({ type: "delivery", confirmed: true });
+            }
+          }
+          return;
+        }
+        if (value.type === "session.context.appended") {
+          // Only agent speech (appendSpeech) releases the peer's reply. A
+          // handoff alone does not make the peer's own answer authoritative.
+          holdPlayback(false);
+          return;
+        }
         const chunk = transcriptEvent.safeParse(value);
         if (chunk.success) {
           if (chunk.data.type === "input_transcript.added") {
+            beginUserTurn();
             hearing += chunk.data.item.text;
             onEvent({ type: "hearing", text: hearing.trimStart() });
-          } else {
+          } else if (!playbackHeld) {
             speaking += chunk.data.item.text;
             onEvent({ type: "speaking", text: speaking.trimStart() });
           }
@@ -164,59 +220,73 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
         const parsed = turnEvent.safeParse(value);
         if (!parsed.success) return;
         const { type, turn } = parsed.data;
-        // Frameless V3 streams a turn's words before announcing the turn, so
-        // only its end starts a new caption; the turn's own transcript wins.
+        if (turn.id && finishedTurns.has(turn.id)) return;
+        const first = turn.role === "user" && beginUserTurn(turn.id);
         if (type === "turn.created") {
-          if (!turn.transcript) return;
+          if (!turn.transcript?.trim()) {
+            if (first) onEvent({ type: "speech-started" });
+            return;
+          }
           if (turn.role === "user") {
             hearing = turn.transcript;
             onEvent({ type: "hearing", text: hearing.trimStart() });
-          } else {
+          } else if (!playbackHeld) {
             speaking = turn.transcript;
             onEvent({ type: "speaking", text: speaking.trimStart() });
           }
           return;
         }
-        if (turn.id) {
-          if (finishedTurns.has(turn.id)) return;
-          finishedTurns.add(turn.id);
-        }
+        const id = turn.id ?? (turn.role === "user" ? userTurn?.id : undefined);
+        if (id) finishedTurns.add(id);
         if (turn.role === "user") {
-          onEvent({
-            type: "heard",
-            turnId: `turn:${++nextTurn}`,
-            text: (turn.transcript ?? hearing).trim(),
-          });
+          userTurn = undefined;
+          const text = (turn.transcript ?? hearing).trim();
+          const turnId = `turn:${++nextTurn}`;
+          onEvent({ type: "heard", turnId, text });
+          if (!text) {
+            waitingFor = undefined;
+            holdPlayback(false);
+          } else if (requiresHandoff && (!id || waitingFor === id)) {
+            onEvent({ type: "delivery", confirmed: false, turnId });
+          }
           hearing = "";
         } else {
-          if (turn.transcript) onEvent({ type: "speaking", text: turn.transcript.trim() });
+          if (!playbackHeld && turn.transcript)
+            onEvent({ type: "speaking", text: turn.transcript.trim() });
           onEvent({ type: "spoke" });
           speaking = "";
         }
       };
+      // The audio connection can outlive the Host connection. Bound microphone
+      // ownership during setup, then extend it only on a confirmed lease.
+      const armExpiry = () => {
+        timers.clear(leaseTimer);
+        leaseTimer = timers.set(() => {
+          void finish("expired");
+        }, voiceLeaseMs);
+      };
+      const scheduleRenew = (since: number) => {
+        renewTimer = timers.set(
+          () => {
+            void renew();
+          },
+          Math.max(0, since + voiceRenewIntervalMs - timers.now()),
+        );
+      };
       const renew = async () => {
+        const startedAt = timers.now();
         try {
           const result = await input.rpc["voice.renew"](address);
           if (ended) return;
-          // A Host restarting answers retryably; the Runner's lease is the backstop.
           if (!result.ok && !result.error.retryable) {
-            await finish(
-              result.error.reason === "voice-ended"
-                ? timers.now() - renewedAt >= voiceLeaseMs
-                  ? "expired"
-                  : "replaced"
-                : "refused",
-            );
+            await finish(result.error.reason === "voice-ended" ? "replaced" : "refused");
             return;
           }
-          if (result.ok) renewedAt = timers.now();
+          if (result.ok) armExpiry();
         } catch {
-          // A missed renewal has an unknown outcome; the Runner's lease is the backstop.
+          // A missed renewal may recover during the current lease.
         }
-        if (!ended)
-          renewTimer = timers.set(() => {
-            void renew();
-          }, voiceRenewIntervalMs);
+        if (!ended) scheduleRenew(startedAt);
       };
       const levels = async () => {
         if (ended || !pc) return;
@@ -233,7 +303,11 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
             if (stat.data.type === "media-source") mic = Math.max(mic, level);
             else output = Math.max(output, level);
           });
-          onEvent({ type: "level", input: mic, output });
+          onEvent({
+            type: "level",
+            input: microphoneTrack?.enabled ? mic : 0,
+            output: playbackHeld ? 0 : output,
+          });
         } catch {
           /* Metering cannot end a healthy call. */
         }
@@ -273,17 +347,28 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
           input.media.releaseStream(local);
           throw new VoiceStartError("connection-failed");
         }
+        armExpiry();
         pc = input.media.createPeerConnection();
-        const track = local.getAudioTracks()[0];
-        if (!track) throw new VoiceStartError("microphone-unavailable");
-        pc.addTransceiver(track, { direction: "sendrecv", streams: [local] });
+        microphoneTrack = local.getAudioTracks()[0];
+        if (!microphoneTrack || microphoneTrack.readyState === "ended")
+          throw new VoiceStartError("microphone-unavailable");
+        microphoneTrack.onended = () => void finish("connection-lost");
+        if (startMuted) microphoneTrack.enabled = false;
+        pc.addTransceiver(microphoneTrack, { direction: "sendrecv", streams: [local] });
         channel = pc.createDataChannel("oai-events", { ordered: true });
         channel.onmessage = receive;
+        const channelLost = () => {
+          void finish("connection-lost");
+        };
+        channel.onclose = channelLost;
+        channel.onerror = channelLost;
         pc.ontrack = (event) => {
           if (ended || !event.streams[0]) return;
           try {
             playback?.();
-            playback = input.media.playRemote(event.streams[0]);
+            output = event.streams[0];
+            playback = input.media.playRemote(output);
+            if (playbackHeld) for (const track of output.getAudioTracks()) track.enabled = false;
           } catch {
             void finish("failed");
           }
@@ -323,6 +408,7 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
             environmentId: input.environmentId,
             harnessInstanceId: input.harnessInstanceId,
             offer: sdp,
+            ...(input.workspace ? { workspace: true } : {}),
             ...(input.origin ? { origin: input.origin } : {}),
           },
           { signal },
@@ -333,28 +419,39 @@ export function createCodexVoiceProvider(input: CodexVoiceProviderInput): VoiceP
         };
         void starting.then(stopLateStart, stopLateStart);
         const result = await pending(starting);
-        if (!result.ok) throw new VoiceStartError(startFailure(result.error.reason));
-        await pending(pc.setRemoteDescription({ type: "answer", sdp: result.data.answer }));
         if (ended) throw new VoiceStartError("connection-failed");
-        renewedAt = timers.now();
+        if (!result.ok) throw new VoiceStartError(voiceStartFailure(result.error.reason));
+        const admittedAt = timers.now();
+        armExpiry();
+        await pending(pc.setRemoteDescription({ type: "answer", sdp: result.data.answer }));
+        // The answer only starts ICE negotiation. Until the peer can carry
+        // events, keep the microphone muted and the setup deadline in force.
+        if (!ended && channel.readyState !== "open") {
+          const events = channel;
+          await pending(
+            new Promise<void>((resolve) => {
+              events.onopen = () => resolve();
+            }),
+          );
+          events.onopen = null;
+        }
+        if (ended) throw new VoiceStartError("connection-failed");
         opened = true;
-        renewTimer = timers.set(() => {
-          void renew();
-        }, voiceRenewIntervalMs);
+        scheduleRenew(admittedAt);
         levelTimer = timers.set(() => {
           void levels();
         }, 100);
         const { threadId, runId } = result.data;
         // A refusal ends the call; a transport failure has an unknown outcome and is the caller's to retry.
         const control = async (
-          send: () => ReturnType<CodexVoiceProviderInput["rpc"]["voice.say"]>,
+          send: () => ReturnType<RealtimeVoiceProviderInput["rpc"]["voice.say"]>,
         ): Promise<void> => {
           if (ended) throw new VoiceStartError("connection-failed");
           const value = await send();
           if (value.ok) return;
           if (value.error.retryable) throw value.error;
           void finish(value.error.reason === "voice-ended" ? "replaced" : "refused");
-          throw new VoiceStartError(startFailure(value.error.reason));
+          throw new VoiceStartError(voiceStartFailure(value.error.reason));
         };
         return {
           identity: { threadId, runId },

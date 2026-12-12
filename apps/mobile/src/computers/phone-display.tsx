@@ -1,3 +1,4 @@
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import {
   displayPictureWords,
   mediaPictureView,
@@ -149,6 +150,7 @@ export function ComputerDisplay({
     phone,
     width: viewerWidth,
   });
+  const voice = useVoiceAction();
   const tabsInMore = useTabsInMore(sharedWidth);
   const { reserve } = banner;
   const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
@@ -756,6 +758,7 @@ export function ComputerDisplay({
         : []),
     ],
     tabsInMore === null ? [] : [tabsInMore],
+    voice ? [{ id: "voice", ...voice }] : [],
     bar.menu,
   ];
   return (

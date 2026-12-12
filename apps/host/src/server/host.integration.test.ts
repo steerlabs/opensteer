@@ -29,6 +29,7 @@ import {
   personalRemoteAuthorizationScheme,
   rememberExecutionChoice,
   ThreadAccessModeSchema,
+  voiceAccountReady,
   type AuthenticatedSession,
   type EnvironmentId,
   type ExecutionChoice,
@@ -512,6 +513,7 @@ describe("Host signing keys", () => {
           "programmable-apps-v1",
           "tool-output-detail-v1",
           "person-show-v1",
+          "workspace-v1",
           "quiet-tasks-v1",
           "harness-update-v1",
           "iphone-apps-v1",
@@ -660,6 +662,7 @@ describe("Host signing keys", () => {
           "programmable-apps-v1",
           "tool-output-detail-v1",
           "person-show-v1",
+          "workspace-v1",
           "quiet-tasks-v1",
           "harness-update-v1",
           "iphone-apps-v1",
@@ -3238,6 +3241,63 @@ describe("durable harness catalogs", () => {
       await app.close();
     }
   });
+
+  it.each([false, true])(
+    "offers Voice only on a computer that can relay a call (voice-run-v1: %s)",
+    async (canRelay) => {
+      const legacyCodex: TestRunnerHarnessDriver = {
+        accessModes: [...ThreadAccessModeSchema.options],
+        driverKind: "codex",
+        readiness: "configured",
+        sources: [
+          {
+            fields: [],
+            kind: "first-party",
+            label: "AI account",
+            quota: "none",
+            sourceId: "default",
+            stateKinds: ["ambient"],
+          },
+        ],
+      };
+      const realtime = { ...legacyCodex, driverKind: "native", voiceCalls: true };
+      const textOnly = { ...legacyCodex, driverKind: "claude" };
+      const app = await harnessCatalogServer({
+        connected: true,
+        environmentKind: "main",
+        resourcePlace: hostingPlace,
+        runnerOwner: ownerId,
+        runnerCapabilities: ["agent-tools-plan-v1", ...(canRelay ? ["voice-run-v1"] : [])],
+        harnessDrivers: [legacyCodex, realtime, textOnly],
+      }).server;
+      try {
+        const { environments } = await injectTestResource(app, "environment");
+        const computer = environments.find(({ id }) => id === hostingPlace.environmentId)!;
+        expect(computer.can.executeTasks).toBe(true);
+        expect(computer.harnessDrivers).toEqual([
+          canRelay ? legacyCodex : { ...legacyCodex, voiceCalls: false },
+          { ...realtime, voiceCalls: canRelay },
+          textOnly,
+        ]);
+        for (const engine of computer.harnessDrivers) {
+          expect(engine.readiness).toBe("configured");
+          expect(
+            voiceAccountReady(
+              {
+                driverKind: engine.driverKind,
+                status: "ready",
+                models: [{}],
+                connections: [{ status: "connected", authKind: "subscription" }],
+              },
+              engine,
+            ),
+          ).toBe(canRelay && engine.driverKind !== textOnly.driverKind);
+        }
+      } finally {
+        await app.close();
+      }
+    },
+  );
 
   async function createCatalogResourceHarness(name: string) {
     const harness = await personalFixture.store.createHarnessInstance({

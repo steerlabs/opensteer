@@ -25,6 +25,8 @@ import {
   UserIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
+import { VoiceSessionIdSchema } from "./voice.js";
+import { WorkspaceResultSchema } from "./workspace.js";
 import {
   AuthenticatedUserViewSchema,
   PersonalCapabilitiesViewSchema,
@@ -183,6 +185,16 @@ export const ScopedClientMessageSchema = z.discriminatedUnion("type", [
     ...address,
     subscriptionId: detailId,
     anchorItemId: TranscriptItemIdSchema.optional(),
+  }),
+  /** Negotiated by workspace-v1. Binding dies with the socket and is renewed on reconnect. */
+  z.strictObject({
+    type: z.literal("client.workspace"),
+    sessionId: VoiceSessionIdSchema.nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("client.workspace.result"),
+    id: z.uuid(),
+    result: WorkspaceResultSchema,
   }),
   z.strictObject({ type: z.literal("client.ping"), nonce: z.string().min(1).max(256) }),
 ]);

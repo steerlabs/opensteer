@@ -1,5 +1,5 @@
-import { VoiceContext } from "@opensteer/client/react";
-import type { VoiceSnapshot } from "@opensteer/client/voice";
+import { useHostSelector, VoiceContext } from "@opensteer/client/react";
+import { voiceRecovery, type VoiceSnapshot } from "@opensteer/client/voice";
 import * as Haptics from "expo-haptics";
 import type { HostClient } from "@opensteer/client/host";
 import { useContext, useState, type ReactNode } from "react";
@@ -31,19 +31,31 @@ export function VoiceStartBar(props: {
 }): ReactNode {
   const controller = useContext(VoiceContext);
   const available = useVoiceValue(selectAvailable);
-  const ready = controller !== null && available;
+  const recovery = useHostSelector(props.hostClient, voiceRecovery);
+  const replacement = recovery?.account;
+  const ready = recovery
+    ? !!replacement && !!controller?.startFresh
+    : controller !== null && available;
+  const action = recovery ? "Start fresh" : "Talk to Opensteer";
   const held = props.modelHold !== null;
   const [line, setLine] = useState<ActionLineValue | null>(null);
   return (
     <Animated.View entering={appear} exiting={exit} style={styles.column}>
-      {ready ? null : (
+      {recovery ? (
         <AppText role="caption" style={styles.reason} tone="muted">
-          Voice isn’t available right now. Check that Codex is signed in on your computer.
+          {replacement
+            ? `This computer was removed. Start a new Voice conversation with ${replacement.label}. Approval will be required. Earlier calls stay here.`
+            : "This computer was removed. Connect a computer with an account that supports Voice to start fresh. Earlier calls stay here."}
+        </AppText>
+      ) : ready ? null : (
+        <AppText role="caption" style={styles.reason} tone="muted">
+          Voice isn’t available right now. Check that you’re signed in to an account that supports
+          calls.
         </AppText>
       )}
       <View style={styles.bar}>
         <Pressable
-          accessibilityLabel="Talk to Opensteer"
+          accessibilityLabel={replacement ? `Start fresh with ${replacement.label}` : action}
           accessibilityRole="button"
           accessibilityState={{ disabled: !ready }}
           disabled={!ready}
@@ -56,7 +68,13 @@ export function VoiceStartBar(props: {
             }
             setLine(null);
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            void controller?.start();
+            if (recovery) {
+              if (replacement)
+                void controller?.startFresh?.(recovery.previousThreadId, {
+                  environmentId: replacement.environmentId,
+                  harnessInstanceId: replacement.harnessInstanceId,
+                });
+            } else void controller?.start();
           }}
           style={({ pressed }) => [
             styles.talk,
@@ -71,29 +89,31 @@ export function VoiceStartBar(props: {
             role="secondaryMedium"
             style={styles.talkLabel}
           >
-            Talk to Opensteer
+            {action}
           </AppText>
         </Pressable>
-        <Pressable
-          accessibilityHint={props.modelHold ?? "Changes the model this conversation runs on"}
-          accessibilityLabel={`Model: ${props.modelLabel}`}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: held }}
-          disabled={held}
-          onPress={() => props.onChooseModel()}
-          style={({ pressed }) => [styles.model, pressed && material.quiet, held && styles.dim]}
-        >
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            style={styles.modelLabel}
-            tone="soft"
+        {recovery ? null : (
+          <Pressable
+            accessibilityHint={props.modelHold ?? "Changes the model this conversation runs on"}
+            accessibilityLabel={`Model: ${props.modelLabel}`}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: held }}
+            disabled={held}
+            onPress={() => props.onChooseModel()}
+            style={({ pressed }) => [styles.model, pressed && material.quiet, held && styles.dim]}
           >
-            {props.modelLabel}
-          </AppText>
-          <Symbol name="chevron.down" size={11} tint={color.muted} weight="semibold" />
-        </Pressable>
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={styles.modelLabel}
+              tone="soft"
+            >
+              {props.modelLabel}
+            </AppText>
+            <Symbol name="chevron.down" size={11} tint={color.muted} weight="semibold" />
+          </Pressable>
+        )}
       </View>
       {line === null ? null : (
         <View style={styles.line}>

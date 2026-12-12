@@ -320,6 +320,8 @@ function handleClientMethod(message) {
         fakeCodexProcess: {
           argv: process.argv.slice(2),
           pid: process.pid,
+          sessionsPresent:
+            !!process.env.CODEX_HOME && existsSync(join(process.env.CODEX_HOME, "sessions")),
           environment: {
             CODEX_HOME: process.env.CODEX_HOME ?? null,
             CODEX_SQLITE_HOME: process.env.CODEX_SQLITE_HOME ?? null,
@@ -1100,6 +1102,10 @@ function handleClientMethod(message) {
             method: "thread/realtime/transcript/done",
             params: { threadId, role, text: ` ${role} words ` },
           });
+        if (scenario === "voice-replies") {
+          sendVoiceReplies();
+          break;
+        }
         if (scenario === "voice-run") {
           for (const [id, text, status] of [
             ["v1", "first answer", "completed"],
@@ -3072,6 +3078,61 @@ function sendVoiceFinal(turnId, text) {
       item: { type: "agentMessage", id: `final-${randomUUID()}`, phase: "final_answer", text },
     },
   });
+}
+
+function sendVoiceReplies() {
+  const { id: threadId } = current();
+  const start = (id) => send({ method: "turn/started", params: { threadId, turn: { id } } });
+  const done = (id, status = "completed") =>
+    send({ method: "turn/completed", params: { threadId, turn: { id, status } } });
+  const item = (turnId, content) =>
+    send({ method: "item/completed", params: { threadId, turnId, item: content } });
+  const say = (turnId, id, text, phase) =>
+    item(turnId, { type: "agentMessage", id, text, ...(phase === undefined ? {} : { phase }) });
+
+  start("missing");
+  say("missing", "progress", "I will check.");
+  say("missing", "answer", "The library is open.");
+  say("missing", "answer", "The library is open.");
+  done("missing");
+  // A late replay must not speak again or resurrect the previous turn.
+  start("missing");
+  say("missing", "answer", "The library is open.");
+  done("missing");
+
+  start("working");
+  say("working", "interim", "Looking for the hours.", null);
+  item("working", { type: "reasoning", id: "reason", summary: ["Checking"] });
+  done("working");
+  start("cancelled");
+  say("cancelled", "abandoned", "Do not say this.");
+  done("cancelled", "interrupted");
+
+  start("explicit");
+  say("explicit", "status", "Checking.", "commentary");
+  say("explicit", "status", "Checking.", "commentary");
+  say("explicit", "result", "It closes at six.", "final_answer");
+  done("explicit");
+  start("nullable");
+  const child = announceChildThread();
+  item("nullable", {
+    type: "subAgentActivity",
+    id: "spawn",
+    agentThreadId: child,
+    kind: "started",
+  });
+  send({
+    method: "turn/started",
+    params: { threadId: child, turn: childTurn("child-turn-1", "inProgress") },
+  });
+  say("nullable", "hours", "It opens at nine.", null);
+  sendChildItem("item/completed", {
+    type: "agentMessage",
+    id: "child-reply",
+    text: "Private child reply.",
+  });
+  sendChildTurnCompleted(child, "child-turn-1", "completed");
+  done("nullable");
 }
 
 function childTurn(id, status) {

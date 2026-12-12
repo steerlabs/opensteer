@@ -45,7 +45,8 @@ export function voiceCursorAim(target: VoiceTarget): Point | null {
     return null;
   const key = voiceRowKey(target);
   const row = [...document.querySelectorAll<HTMLElement>("[data-voice-row]")].find(
-    ({ dataset }) => dataset.voiceRow === key,
+    (element) =>
+      element.dataset.voiceRow === key && !element.closest('[inert],[aria-hidden="true"]'),
   );
   if (!row) return null;
   const box = row.getBoundingClientRect();

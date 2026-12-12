@@ -382,7 +382,11 @@ function RosterRow({
   const shape = rosterLineShape(line, { lastStep: true });
   return (
     <li>
-      <Link className="card__row connected-agents__row agent-row" to={line.connectionId}>
+      <Link
+        className="card__row connected-agents__row agent-row"
+        data-connection-id={line.connectionId}
+        to={line.connectionId}
+      >
         <AgentRowContent
           distinction={line.distinction}
           end={
@@ -409,7 +413,11 @@ function RosterRow({
 function ChatRow({ row }: { readonly row: ConnectedAgentRow }) {
   return (
     <li>
-      <Link className="card__row connected-agents__row agent-row" to={row.id}>
+      <Link
+        className="card__row connected-agents__row agent-row"
+        data-connection-id={row.id}
+        to={row.id}
+      >
         <AgentRowContent
           distinction={null}
           end={<Icon className="connected-agents__chevron" name="chevron-right" />}

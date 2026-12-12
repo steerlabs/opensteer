@@ -37,6 +37,7 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { RowSubtitle, type ActionLineValue } from "../ui/action-line.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
+import { useWorkspaceRow } from "../voice/workspace-items.js";
 
 /**
  * One of the reader's tasks, from the shared task list (`taskList` in `@opensteer/client/host`)
@@ -148,6 +149,7 @@ export const TaskRowView = memo(function TaskRowView(props: TaskRowProps): React
   };
 
   const pressable = {
+    ref: useWorkspaceRow(row.threadId),
     accessibilityActions: [
       ...(move === null ? [] : [{ label: move.label, name: "move" }]),
       ...more.map((item, index) => ({

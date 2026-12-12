@@ -295,6 +295,23 @@ export function callerThread(caller: AgentCaller): Thread {
   if (caller.kind === "connection") throw unavailable();
   return caller.kind === "run" ? caller.thread : caller.anchor;
 }
+/** Voice identifies the caller, never a default task. Background workers read their own history. */
+export function taskTargetId(
+  caller: AgentCaller,
+  taskId: Thread["id"] | undefined,
+  use: "task" | "history" = "task",
+): Thread["id"] {
+  if (taskId) return taskId;
+  if (caller.kind !== "connection") {
+    const thread = callerThread(caller);
+    if (thread.purpose === "task" || (thread.purpose === "background-job" && use === "history"))
+      return thread.id;
+  }
+  throw new OpensteerError({
+    code: "bad_request",
+    message: "There is no current task. You must name taskId. Find it with opensteer_task_list.",
+  });
+}
 function unavailable() {
   return new OpensteerError({
     code: "forbidden",

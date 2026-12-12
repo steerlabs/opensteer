@@ -1,5 +1,5 @@
 import fastify from "fastify";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import type { UserId } from "@opensteer/core";
@@ -318,8 +318,11 @@ describe("MediaHub + registerMediaRoutes", () => {
     });
 
     const viewer = async () => {
-      const ws = await connectWs(wsUrl);
+      const ws = new WebSocket(wsUrl);
       cleanups.push(() => ws.close());
+      // ws queues its automatic pong before emitting ping. Subscribe behind
+      // that reply so the Hub measures the local link before we move the clock.
+      await once(ws, "ping");
       return { ws, reader: makeSocketReader(ws) };
     };
 

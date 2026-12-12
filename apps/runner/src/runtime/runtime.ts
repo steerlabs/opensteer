@@ -1143,6 +1143,7 @@ export class RunnerRuntime {
         accessModes: [...(this.#harnesses.driverAccessModes(kind) ?? [])],
         driverKind: kind,
         ...(installation ? { installation } : {}),
+        ...(capabilities?.voiceCalls ? { voiceCalls: true } : {}),
         mcpImageContent: capabilities?.mcpImageContent ?? false,
         ...(capabilities?.longRequestHold ? { longRequestHold: true } : {}),
         ...(this.#canDeliverMessageAttachments(kind)

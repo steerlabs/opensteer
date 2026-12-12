@@ -19,7 +19,7 @@ import {
   chromeCookiesAgentResult,
 } from "../../browser/agent-request-results.js";
 import type { TabServicePort } from "../../tabs/ports.js";
-import { PersonShowTargetSchema } from "@opensteer/core";
+import { liveWorkspace } from "./workspace.js";
 type DelegationCall = ToolCall<"opensteer_task_delegate"> & {
   input: ToolCall<"opensteer_task_delegate">["input"] & { create?: true };
 };
@@ -63,7 +63,11 @@ import {
 } from "@opensteer/database";
 import { assertThreadCaller } from "@opensteer/database";
 import type { RealtimeHub } from "@opensteer/orchestration";
-import type { HostApiCommand, PersonShowMessage } from "@opensteer/protocol";
+import {
+  WorkspaceTargetSchema,
+  type HostApiCommand,
+  type PersonShowMessage,
+} from "@opensteer/protocol";
 import type { CommandAuthority } from "../../commands/dispatch.js";
 import type { Command } from "@opensteer/protocol/command-table";
 import { CommandTools } from "./commands.js";
@@ -125,7 +129,13 @@ import { aiAccountDiscovery } from "../ai-accounts.js";
 
 import type { RunToolScope } from "../../agents/run-tool-tokens.js";
 import type { MemoryPassService } from "../../agents/memory-pass-service.js";
-import { callerLineage, callerReader, callerThread, type AgentCaller } from "../agent-caller.js";
+import {
+  callerLineage,
+  callerReader,
+  callerThread,
+  taskTargetId,
+  type AgentCaller,
+} from "../agent-caller.js";
 import type { ToolCall } from "./types.js";
 import {
   sealRequestResponse,
@@ -275,7 +285,8 @@ export class ProductToolHandlers {
 
   readonly #deploymentId: DeploymentId;
   readonly #threads: ThreadService;
-  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
+  readonly #realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
+    Partial<Pick<RealtimeHub, "workspace">>;
   readonly #tabs: Pick<TabServicePort, "authorizeShow" | "get"> | undefined;
   readonly #personShow:
     | ((userId: RunToolScope["requestedBy"], message: PersonShowMessage) => Promise<number>)
@@ -312,7 +323,8 @@ export class ProductToolHandlers {
   constructor(options: {
     readonly deploymentId: DeploymentId;
     readonly threads: ThreadService;
-    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers">;
+    readonly realtime: Pick<RealtimeHub, "observe" | "observeScopes" | "sendToUsers"> &
+      Partial<Pick<RealtimeHub, "workspace">>;
     readonly computerUse?: Pick<ComputerUseService, "sessionsForRunner" | "authorizeDisplay">;
     readonly personShow?: (userId: UserId, message: PersonShowMessage) => Promise<number>;
     readonly tabs?: Pick<TabServicePort, "authorizeShow" | "get">;
@@ -400,8 +412,14 @@ export class ProductToolHandlers {
     }));
   }
   async preparePersonShow({ caller, input }: ToolCall<"show_to_person">) {
-    const target = PersonShowTargetSchema.parse(input.target);
-    const claims = requireRun(caller).claims;
+    const target = WorkspaceTargetSchema.parse(input.target);
+    const run = requireRun(caller);
+    const claims = run.claims;
+    if ("action" in target || "referenceId" in target) {
+      if (run.thread.purpose !== "voice" || run.agentConnection)
+        throw badRequest("Only a live call can navigate its foreground app.");
+      return target;
+    }
     if (!this.#personShow) throw badRequest("Showing tabs is unavailable on this Host.");
     if ("tabId" in target) {
       if (!this.#tabs) throw badRequest("Tabs are unavailable on this Host.");
@@ -424,27 +442,34 @@ export class ProductToolHandlers {
     );
     if (!admission.wasDuplicate && "tabId" in target)
       await this.#tabs!.authorizeShow(claims, target.tabId);
+    if (admission.wasDuplicate) return { status: "already-requested", connectedDevices: 0 };
+    const result = await liveWorkspace(
+      this.#store.database,
+      this.#realtime,
+      caller,
+      call.signal,
+      target,
+    );
+    if (result) return { ...result, connectedDevices: 1 };
+    if (
+      requireRun(caller).thread.purpose === "voice" ||
+      "action" in target ||
+      "referenceId" in target
+    )
+      return { status: "unavailable", connectedDevices: 0 };
     // A device showing a task above this one shows this Run's work too.
-    const above = admission.wasDuplicate
-      ? null
-      : await this.#store.delegationAbove(claims.threadId);
-    const connectedDevices = admission.wasDuplicate
-      ? 0
-      : await this.#personShow(claims.requestedBy, {
-          type: "host.show",
-          threadId: claims.threadId,
-          runId: claims.runId,
-          ...(above?.threadIds.length ? { aboveThreadIds: above.threadIds } : {}),
-          ...(above?.runIds.length ? { aboveRunIds: above.runIds } : {}),
-          target,
-        });
+    const above = await this.#store.delegationAbove(claims.threadId);
+    const connectedDevices = await this.#personShow(claims.requestedBy, {
+      type: "host.show",
+      threadId: claims.threadId,
+      runId: claims.runId,
+      ...(above?.threadIds.length ? { aboveThreadIds: above.threadIds } : {}),
+      ...(above?.runIds.length ? { aboveRunIds: above.runIds } : {}),
+      target,
+    });
     return {
       connectedDevices,
-      status: admission.wasDuplicate
-        ? "already-requested"
-        : connectedDevices > 0
-          ? "sent-unconfirmed"
-          : "no-device-connected",
+      status: connectedDevices > 0 ? "sent-unconfirmed" : "no-device-connected",
     };
   }
 
@@ -739,21 +764,13 @@ export class ProductToolHandlers {
   }) {
     if (input.subagentId) return this.#readSubagent(caller, input);
     const claims = { requestedBy: caller.userId };
-    const threadId = !input.taskId ? this.#targetThreadId(caller) : input.taskId;
-    const thread =
-      caller.kind === "connection"
-        ? await this.#store.readTask(
-            callerReader(caller),
-            threadId,
-            claims.requestedBy,
-            lineageOption(caller),
-          )
-        : await this.#store.readTask(
-            callerReader(caller),
-            threadId,
-            claims.requestedBy,
-            lineageOption(caller),
-          );
+    const threadId = taskTargetId(caller, input.taskId, "history");
+    const thread = await this.#store.readTask(
+      callerReader(caller),
+      threadId,
+      claims.requestedBy,
+      lineageOption(caller),
+    );
     if (!thread) throw forbidden("task is unavailable to this user");
 
     const connectionAuthority = connectionAuthorityForLineage(caller);
@@ -980,10 +997,7 @@ export class ProductToolHandlers {
     input,
     operationKey,
   }: ToolCall<"opensteer_task_interrupt">) {
-    if (caller.kind === "connection" && !input.taskId)
-      throw badRequest("Connected agents must name taskId");
-
-    const threadId = input.taskId ?? callerThread(caller).id;
+    const threadId = taskTargetId(caller, input.taskId);
     const thread = await this.#threads.assertTarget(caller, threadId);
     const interruptKey = idempotencyKey(
       caller,
@@ -1056,10 +1070,8 @@ export class ProductToolHandlers {
     }
     const action: "rename" | "done" | "reopen" =
       input.done === undefined ? "rename" : input.done ? "done" : "reopen";
-    if (caller.kind === "connection" && !input.taskId)
-      throw badRequest("Connected agents must name taskId");
+    const threadId = taskTargetId(caller, input.taskId);
     if (caller.kind !== "run") {
-      const threadId = input.taskId ?? callerThread(caller).id;
       const shared = {
         threadId,
         idempotencyKey: idempotencyKey(
@@ -1090,7 +1102,6 @@ export class ProductToolHandlers {
     const requestId = operationId(caller, operationKey, "opensteer_task_update");
 
     const write = { ...input, action };
-    const threadId = write.taskId ?? claims.threadId;
     const target = await this.#store.readTask(callerReader(caller), threadId, caller.userId);
     if (!target) throw forbidden("task is unavailable");
     assertMutableTarget(caller, target);
@@ -2536,17 +2547,12 @@ export class ProductToolHandlers {
   async #reachableThread(caller: AgentCaller, threadId?: Thread["id"]) {
     const thread = await this.#store.readTask(
       callerReader(caller),
-      this.#targetThreadId(caller, threadId),
+      taskTargetId(caller, threadId),
       caller.userId,
     );
     if (!thread) throw forbidden("task is unavailable");
 
     return thread;
-  }
-  #targetThreadId(caller: AgentCaller, threadId?: Thread["id"]) {
-    if (threadId) return threadId;
-    if (caller.kind === "connection") throw badRequest("Connected agents must name taskId");
-    return callerThread(caller).id;
   }
 }
 function placeOfPart(part: PlaceContentPart): PlaceIdentity {

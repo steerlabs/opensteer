@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 
 import { act, type ReactNode } from "react";
+import { VoiceContext } from "@opensteer/client/react";
+import { idleVoiceSnapshot, type VoiceControls, type VoiceSnapshot } from "@opensteer/client/voice";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -112,7 +114,7 @@ afterEach(() => {
   harness.routes = null;
 });
 
-function mount(docked: boolean) {
+function mount(docked: boolean, voice: VoiceControls | null = null) {
   const root = createRoot(document.createElement("div"));
   roots.push(root);
   const render = (next: boolean) =>
@@ -120,7 +122,9 @@ function mount(docked: boolean) {
       root.render(
         <SidebarControlContext.Provider value={{ close: vi.fn(), open: harness.open }}>
           <SidebarDockedContext.Provider value={next}>
-            <TopLevelMenu />
+            <VoiceContext value={voice}>
+              <TopLevelMenu />
+            </VoiceContext>
           </SidebarDockedContext.Provider>
         </SidebarControlContext.Provider>,
       ),
@@ -144,6 +148,40 @@ function leadingItems(): readonly NativeItem[] {
 }
 
 describe("the Menu in a root's bar", () => {
+  it.each([
+    ["home", false, ["Menu", "Talk to Opensteer"]],
+    ["home", true, ["Talk to Opensteer"]],
+    ["page", false, ["Talk to Opensteer"]],
+  ] as const)(
+    "starts voice in place at %s (docked %s) and retires the button during calls",
+    (route, docked, labels) => {
+      harness.routeKey = route;
+      let snapshot: VoiceSnapshot = { ...idleVoiceSnapshot, available: true };
+      const voice: VoiceControls = {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        subscribeLevel: () => () => {},
+        start: vi.fn(async () => {}),
+        openThread: vi.fn(async () => null),
+        stop: vi.fn(),
+        setMuted: vi.fn(),
+        dismissNotice: vi.fn(),
+      };
+      const rerender = mount(docked, voice);
+      expect(leadingItems().map((item) => item.label)).toEqual(labels);
+      const button = leadingItems().at(-1)!;
+      expect(button.icon).toEqual({ name: "waveform", type: "sfSymbol" });
+      act(() => button.onPress());
+      expect(voice.start).toHaveBeenCalledOnce();
+      expect(voice.openThread).not.toHaveBeenCalled();
+      expect(harness.open).not.toHaveBeenCalled();
+      snapshot = { ...snapshot, phase: "connecting" };
+      rerender(docked);
+      expect(leadingItems().map((item) => item.label)).toEqual(labels.slice(0, -1));
+      expect(harness.options.headerBackVisible).toBe(route === "page");
+    },
+  );
+
   it("is a native bar item that opens the drawer, and says the questions waiting with no badge", () => {
     harness.attention = 2;
     mount(false);

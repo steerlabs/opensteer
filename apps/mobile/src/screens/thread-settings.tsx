@@ -24,6 +24,7 @@ import {
   type ThreadSummary,
 } from "@opensteer/client/host";
 import { useHostSnapshot } from "@opensteer/client/react";
+import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
 import type { ModelSelection, ThreadAccessMode } from "@opensteer/core";
 import { useFocusEffect, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
@@ -109,6 +110,9 @@ function SubscribedThreadSettings(props: {
   const navigation = useNavigation();
   const userId = snapshot.user?.id ?? null;
   const thread = snapshot.threads.find(({ id }) => id === props.threadId) ?? null;
+  if (readOnlyVoice(snapshot, props.threadId)) {
+    return <UnavailableSheet detail={earlierCalls} onDone={() => navigation.goBack()} />;
+  }
   if (thread === null) {
     const loading =
       snapshot.connection !== "offline" && snapshot.threadLookups[props.threadId] === undefined;
@@ -130,6 +134,12 @@ function SubscribedThreadSettings(props: {
       thread={thread}
     />
   );
+}
+
+const earlierCalls = "These calls are saved in Voice history. Their settings can’t be changed.";
+function readOnlyVoice(snapshot: HostSnapshot, id: string) {
+  const mode = voiceHistoryMode(snapshot, id);
+  return mode === "previous" || mode === "removed";
 }
 
 interface PickerForUserProps {
@@ -241,6 +251,7 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
     if (snapshot.user?.id !== props.snapshot.user?.id) {
       return { error: "The signed-in user changed. Choose the model again." };
     }
+    if (readOnlyVoice(snapshot, props.threadId)) return { error: earlierCalls };
     const thread = snapshot.threads.find(({ id }) => id === props.threadId);
     if (thread === undefined) return { error: "This thread is no longer here." };
     const reason = settingsDisabledReason({
@@ -629,14 +640,17 @@ function ModelPickerForUser(props: PickerForUserProps): ReactNode {
       onConversation={() => goToStep({ kind: "conversation" })}
       picker={picker}
       query={query}
-      engineFixed={props.snapshot.voiceThreadId === props.threadId}
+      engineFixed={
+        props.snapshot.voiceThreadId === props.threadId &&
+        placements.every((placement) => placement.driverKind === placements[0]?.driverKind)
+      }
     />
   );
 }
 
 /**
- * Where a Thread can run from its own computer. Only Codex carries a call, so
- * the Voice Thread can change account but not engine.
+ * Where a Thread can run from its own computer. Voice offers the same accounts
+ * the call can actually start on, including drivers added by this computer.
  */
 function threadPlacements(
   snapshot: Pick<HostSnapshot, "environments" | "harnesses" | "voiceThreadId">,
@@ -645,7 +659,8 @@ function threadPlacements(
   return threadPlacementOptions(snapshot.environments, snapshot.harnesses).filter(
     (placement) =>
       placement.environmentId === thread.environmentId &&
-      (snapshot.voiceThreadId !== thread.id || placement.driverKind === "codex"),
+      (snapshot.voiceThreadId !== thread.id ||
+        voiceAccountEligible(snapshot, placement.harnessInstanceId)),
   );
 }
 

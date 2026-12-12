@@ -14,6 +14,7 @@ import type { ComputerAppIdentity, DesktopUseComputerViewResult } from "@openste
 import { useMediaQuery } from "../../ui-utils.js";
 import { DeviceGrantFollowUpProvider } from "./device-grant-follow-ups.js";
 import { placeSelection, type PlaceSelection, type WorkspaceNavigation } from "./navigation.js";
+import type { TaskView } from "./task-views.js";
 
 /**
  * What every part of the workspace agrees on: which place the address shows,
@@ -47,20 +48,39 @@ export interface WorkspaceState {
   readonly startPage: StartPageHandle;
 }
 
+interface SidebarNavigation {
+  readonly presentation: "hidden" | "drawer" | "docked";
+  readonly view: TaskView | "search";
+  readonly openSearch: () => void;
+  readonly closeSearch: () => void;
+  readonly closeDrawer: () => void;
+  readonly select: (view: TaskView) => void;
+}
+
+/** The mounted sidebar owns its local views. Search terms stay inside the search field. */
 export class SidebarHandle {
-  #search: (() => void) | null = null;
+  #current: SidebarNavigation | null = null;
+  readonly #listeners = new Set<() => void>();
   readonly toggle: () => void;
   constructor(toggle = () => {}) {
     this.toggle = toggle;
   }
 
-  readonly registerSearch = (openSearch: () => void): (() => void) => {
-    this.#search = openSearch;
+  get current() {
+    return this.#current;
+  }
+  readonly register = (navigation: SidebarNavigation): (() => void) => {
+    this.#current = navigation;
+    for (const listener of this.#listeners) listener();
     return () => {
-      if (this.#search === openSearch) this.#search = null;
+      if (this.#current === navigation) this.#current = null;
     };
   };
-  readonly openSearch = (): void => this.#search?.();
+  readonly subscribe = (listener: () => void) => {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  };
+  readonly openSearch = (): void => this.#current?.openSearch();
 }
 
 /** What the open start page answers to from outside it; nothing while none is open. */

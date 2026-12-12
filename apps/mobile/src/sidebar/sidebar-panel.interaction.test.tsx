@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
+import { createId } from "@opensteer/core";
 
 /*
  * What the sidebar holds besides its tasks. What can go wrong:
@@ -234,6 +235,7 @@ function hostWaiting(
   needsYou: number,
   ownerName: string | null = "Tim Jang",
   agentWork = false,
+  history: boolean | "multiple" = false,
 ): MockHostClient {
   const client = new MockHostClient({
     latencyMs: 0,
@@ -244,8 +246,21 @@ function hostWaiting(
     client.mockStartedTask(mockAgentWorkAgents.working, "Summarize my notes");
   }
   const base = client.getSnapshot();
+  const voiceThreadId = history ? createId("thread") : null;
   vi.spyOn(client, "getSnapshot").mockReturnValue({
     ...base,
+    voiceThreadId,
+    personalSettings:
+      history === "multiple" && voiceThreadId
+        ? {
+            ...base.personalSettings!,
+            voiceThreadId,
+            voiceHistories: [
+              { id: voiceThreadId, createdAt: "2026-10-09T10:00:00Z", removed: false },
+              { id: createId("thread"), createdAt: "2026-10-08T10:00:00Z", removed: true },
+            ],
+          }
+        : base.personalSettings,
     ownerProfile:
       ownerName === null ? null : { accountBacked: true, name: ownerName, version: "1" },
     session: "authenticated",
@@ -287,6 +302,7 @@ function actions(): Actions {
 async function panel(
   options: {
     readonly agentWork?: boolean;
+    readonly history?: boolean | "multiple";
     readonly deploymentId?: string | null;
     readonly destination?: "Deployment" | "Tabs" | null;
     readonly docked?: boolean;
@@ -306,7 +322,12 @@ async function panel(
       status: options.status ?? "connected",
     },
   ];
-  harness.host = hostWaiting(options.needsYou ?? 0, options.ownerName, options.agentWork);
+  harness.host = hostWaiting(
+    options.needsYou ?? 0,
+    options.ownerName,
+    options.agentWork,
+    options.history,
+  );
   const chosen = actions();
   const container = document.createElement("div");
   document.body.append(container);
@@ -362,6 +383,25 @@ function labelOf(button: Element): string {
 }
 
 describe("the places to go", () => {
+  it("offers voice history only after the first call and opens it explicitly", async () => {
+    const first = await panel();
+    expect(first.container.textContent).not.toContain("Voice history");
+    const { actions: chosen, container } = await panel({ history: true });
+    const threadId = (harness.host as MockHostClient).getSnapshot().voiceThreadId;
+    expect(chosen.onOpenTask).not.toHaveBeenCalled();
+    act(() => control(container, /^Voice history$/u).click());
+    expect(chosen.onOpenTask).toHaveBeenCalledExactlyOnceWith("dep_1", threadId, undefined);
+  });
+  it("keeps previous calls accessible separately from the current Voice history", async () => {
+    const { actions: chosen, container } = await panel({ history: "multiple" });
+    const { voiceThreadId, personalSettings } = (harness.host as MockHostClient).getSnapshot();
+    const previous = personalSettings!.voiceHistories![1]!;
+    act(() => control(container, /^Calls from /u).click());
+    expect(chosen.onOpenTask).toHaveBeenCalledExactlyOnceWith("dep_1", previous.id, undefined);
+    act(() => control(container, /^Voice history$/u).click());
+    expect(chosen.onOpenTask).toHaveBeenLastCalledWith("dep_1", voiceThreadId, undefined);
+    expect(container.querySelector(`[data-thread="${previous.id}"]`)).toBeNull();
+  });
   it("are Tabs and External agents, in that order, each opening its own place, with no Tasks beside New task", async () => {
     const { actions: chosen, container } = await panel();
     const places = [...container.querySelectorAll("button")]

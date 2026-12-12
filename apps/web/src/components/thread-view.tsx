@@ -105,6 +105,7 @@ import type { ComposerQuote } from "./composer.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
 import { InputSurface, RequestStack, focusOpenRequest, useRequestDock } from "./input-surface.js";
 import { useVoiceOn } from "@opensteer/client/react";
+import { voiceAccountEligible, voiceHistoryMode } from "@opensteer/client/voice";
 import { VoiceStart } from "./voice.js";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { setThreadReading } from "./thread-reading.js";
@@ -161,7 +162,13 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
     [threadId],
   );
   const lookup = useHostSelector(hostClient, selectLookup);
-  const voiceThread = useHostSelector(hostClient, selectVoiceThreadId) === threadId;
+  const voiceHistory = useHostSelector(
+    hostClient,
+    useCallback(
+      (snapshot: HostSnapshot) => (threadId === null ? null : voiceHistoryMode(snapshot, threadId)),
+      [threadId],
+    ),
+  );
   const missing = thread === null && threadId !== null && lookup === "missing";
   useEffect(() => {
     if (!threadId) return;
@@ -213,15 +220,17 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
         : null,
     [localRunner, snapshot.environments, snapshot.machines, snapshot.removedDevices, thread],
   );
-  // Only Codex carries a call, so the Voice Thread can change account but not engine.
+  // Offer the same accounts that can actually carry a call here.
+  const { environments, harnesses } = snapshot;
   const executionPlacements = useMemo(
     () =>
       placements.filter(
         (placement) =>
           placement.environmentId === environmentId &&
-          (!voiceThread || placement.driverKind === "codex"),
+          (!voiceHistory ||
+            voiceAccountEligible({ environments, harnesses }, placement.harnessInstanceId)),
       ),
-    [environmentId, placements, voiceThread],
+    [environmentId, environments, harnesses, placements, voiceHistory],
   );
   const shell = useMemo<ThreadShell>(
     () => ({
@@ -255,7 +264,7 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
           deploymentId={deploymentId}
           shell={shell}
           userId={userId}
-          voiceThread={voiceThread}
+          voiceHistory={voiceHistory}
           requests={transcript.requests}
           canLoadEarlier={transcript.hasMore}
           moreRequests={transcript.moreRequests}
@@ -280,7 +289,6 @@ export function ThreadSurface({ threadId }: { readonly threadId: string | null }
 
 const noRuns: readonly import("@opensteer/client/host").RunQueueEntry[] = [];
 
-const selectVoiceThreadId = (snapshot: HostSnapshot) => snapshot.voiceThreadId;
 const selectCanRespond = (snapshot: HostSnapshot) => canRespondToRequests(snapshot);
 const selectMachines = (snapshot: HostSnapshot) => snapshot.machines;
 
@@ -298,8 +306,8 @@ interface ThreadViewProps {
   deploymentId: string | null;
   shell: ThreadShell;
   userId: NonNullable<HostSnapshot["user"]>["id"] | null;
-  /** This is the person's Voice Thread. */
-  voiceThread: boolean;
+  /** A current or earlier Voice conversation belonging to this person. */
+  voiceHistory: ReturnType<typeof voiceHistoryMode>;
   requests: readonly Request[];
   canLoadEarlier: boolean;
   moreRequests?: boolean;
@@ -360,8 +368,10 @@ const ThreadView = memo(function ThreadView({
   shell,
   thread,
   userId,
-  voiceThread,
+  voiceHistory,
 }: ThreadViewProps) {
+  const voiceThread = voiceHistory !== null;
+  const readOnlyVoice = voiceThread && voiceHistory !== "current";
   const { dock: workspaceDock, nav, phone, selection, work } = useWorkspace();
   // A subagent opened from this conversation: in its column, or beside it when it stands alone and wide.
   const [searchParams] = useSearchParams();
@@ -472,7 +482,12 @@ const ThreadView = memo(function ThreadView({
       : null;
   const onCall = useVoiceOn();
   // On a call, this Thread's Requests ride on the call bar, on every screen.
-  const dock = useRequestDock(hostClient, thread.id, requests, voiceThread && onCall);
+  const dock = useRequestDock(
+    hostClient,
+    thread.id,
+    requests,
+    readOnlyVoice || (voiceThread && onCall),
+  );
   const { items: dockedRequests, openId: openRequestId, setOpenId: openRequest } = dock;
   // The exact request is opened and focused once it can be: its body may load
   // after the conversation does, and it may wait behind another request. Once
@@ -1514,6 +1529,7 @@ const ThreadView = memo(function ThreadView({
                 threadId={thread.id}
                 title={title}
                 titleRef={headerTitleRef}
+                voice={voiceThread}
               />
 
               {finding ? (
@@ -1616,7 +1632,7 @@ const ThreadView = memo(function ThreadView({
                               onOpenActivity: openTurnActivity,
                             }
                           : {})}
-                        onReply={replyWith}
+                        onReply={voiceThread ? undefined : replyWith}
                         renderTask={renderTaskRows}
                         requestShown={dockedRequests.length > 0}
                         startHold={startHold}
@@ -1757,6 +1773,7 @@ const ThreadView = memo(function ThreadView({
                 {voiceThread ? (
                   <VoiceStart
                     dockHidden={phoneStage && !sheetOpen}
+                    history={{ hostClient, threadId: thread.id, mode: voiceHistory }}
                     controls={
                       <ExecutionControls
                         disabled={!canRespond}
@@ -1857,7 +1874,7 @@ const ThreadView = memo(function ThreadView({
                     }
                   />
                 )}
-                {dock.composerHidden || endedOriginMessage !== null ? null : (
+                {readOnlyVoice || dock.composerHidden || endedOriginMessage !== null ? null : (
                   <UsageNotice
                     action={
                       usageAlternative ? (

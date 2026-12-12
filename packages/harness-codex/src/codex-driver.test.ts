@@ -320,6 +320,48 @@ describe("Codex app-server harness", () => {
     expect(captured.some((r) => r.method === "turn/interrupt")).toBe(true);
   });
 
+  it("speaks the completed root answer once when a model omits message phases", async () => {
+    const fixture = await setup("voice-replies");
+    const lifetime = new AbortController();
+    const spoken: string[] = [];
+    const session = await fixture.adapter.startSession({
+      ...fixture.context,
+      voiceCall: {
+        offer: Promise.resolve("private-offer"),
+        signal: lifetime.signal,
+        answer: () => undefined,
+        connect: () => undefined,
+        speak: async (_id, text) => {
+          spoken.push(text);
+        },
+        end: () => lifetime.abort(),
+      },
+    });
+    const observer = observe(session.events);
+    const execution = session.execute(fixture.turn(voiceCallSeed));
+    try {
+      await vi.waitFor(() => expect(spoken.at(-1)).toBe("It opens at nine."), { timeout: 5000 });
+      expect(spoken).toEqual([
+        "The library is open.",
+        "Checking.",
+        "It closes at six.",
+        "It opens at nine.",
+      ]);
+      const messages = observer.events.flatMap((event) =>
+        event.type === "assistant.message" ? event.data.content : [],
+      );
+      expect(
+        messages.filter((part) => part.type === "text" && part.text === "The library is open."),
+      ).toHaveLength(1);
+    } finally {
+      lifetime.abort();
+      await execution;
+      await session.stop();
+      await observer.done;
+      await fixture.adapter.close();
+    }
+  });
+
   it("keeps a call's context out of a running turn, so its reply is still spoken", async () => {
     const fixture = await setup("voice-note", { accessMode: "auto-accept-edits" });
     const offer = new Deferred<string>();
@@ -2855,6 +2897,7 @@ describe("Codex app-server harness", () => {
       temporaryDirectories.push(root);
       const personCodexHome = join(root, "person-codex");
       await mkdir(join(personCodexHome, "sessions"), { recursive: true });
+      await writeFile(join(personCodexHome, "sessions", "prior.jsonl"), "prior conversation");
       const personAuth = join(personCodexHome, "auth.json");
       await writeFile(
         personAuth,
@@ -2882,6 +2925,16 @@ describe("Codex app-server harness", () => {
       expect(codexHome).toBeDefined();
       expect(codexHome).not.toBe(personCodexHome);
       expect(codexHome).toContain("codex-personal-home");
+      // A first initialize against populated history blocks until Codex has
+      // indexed every session. Only the prepared process should see the store.
+      expect(
+        captured
+          .filter((entry) => entry.fakeCodexProcess)
+          .map((entry) => (entry.fakeCodexProcess as JsonRecord).sessionsPresent),
+      ).toEqual([false, true]);
+      expect(await readFile(join(codexHome!, "sessions", "prior.jsonl"), "utf8")).toBe(
+        "prior conversation",
+      );
       expect((await lstat(join(codexHome!, "auth.json"))).isSymbolicLink()).toBe(true);
       expect(await readlink(join(codexHome!, "auth.json"))).toBe(personAuth);
       expect((await lstat(join(codexHome!, "sessions"))).isSymbolicLink()).toBe(true);

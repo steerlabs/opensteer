@@ -1,9 +1,15 @@
-import { BrowserSurfaceIdSchema, ThreadIdSchema, createId } from "@opensteer/core";
+import { BrowserSurfaceIdSchema, HarnessIdSchema, ThreadIdSchema, createId } from "@opensteer/core";
 import { PersonShowMessageSchema } from "@opensteer/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolEntry } from "../host/client.js";
 import { VoiceStartError, type VoiceCall, type VoiceSnapshot as Snapshot } from "./contract.js";
-import { VoiceController, voiceAccount, type VoiceControllerInput } from "./controller.js";
+import {
+  VoiceController,
+  isVoiceThread,
+  voiceAccount,
+  voiceRecovery,
+  type VoiceControllerInput,
+} from "./controller.js";
 import {
   settle,
   semanticVoice,
@@ -81,6 +87,70 @@ describe("VoiceController", () => {
     expect(f.controller.call()).toBeNull();
     f.dispose();
   });
+  it("waits for a first inventory before deciding if Voice can start, while staying cancellable", async () => {
+    const f = setup();
+    const ready = f.host.getSnapshot();
+    f.publish({
+      loadedResources: ready.loadedResources.filter((kind) => kind !== "harness-catalog"),
+      environments: [],
+    });
+    const pending = Promise.withResolvers<void>();
+    const refresh = vi.spyOn(f.host, "refresh").mockImplementation(async () => {
+      await pending.promise;
+      f.publish(ready);
+    });
+    const opening = f.controller.start();
+    await f.controller.start();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ resources: ["harness-catalog"] });
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: "connecting", notice: null });
+    expect(f.provider.open).not.toHaveBeenCalled();
+    await f.controller.stop();
+    pending.resolve();
+    await opening;
+    expect(f.controller.getSnapshot().phase).toBe("idle");
+    expect(f.provider.open).not.toHaveBeenCalled();
+    f.publish({ loadedResources: [], environments: [] });
+    await f.controller.start();
+    expect(f.controller.getSnapshot().phase).toBe("listening");
+    expect(f.provider.open).toHaveBeenCalledTimes(1);
+    f.dispose();
+  });
+
+  it("prefers the main computer on the first call and respects a previous choice elsewhere", () => {
+    const f = setup();
+    const snapshot = f.host.getSnapshot();
+    const account = voiceAccount(snapshot)!;
+    const computer = snapshot.environments.find((row) => row.id === account.environmentId)!;
+    const harness = snapshot.harnesses.find((row) => row.id === account.harnessInstanceId)!;
+    const other = {
+      environmentId: createId("environment"),
+      harnessInstanceId: createId("harnessInstance"),
+    };
+    const both = {
+      ...snapshot,
+      voiceThreadId: null,
+      environments: [
+        {
+          ...computer,
+          id: other.environmentId,
+          kind: "local" as const,
+          harnessCatalogs: computer.harnessCatalogs.map((row) => ({ ...row, ...other })),
+        },
+        { ...computer, kind: "main" as const },
+      ],
+      harnesses: [
+        ...snapshot.harnesses,
+        { ...harness, id: other.harnessInstanceId, environmentId: other.environmentId },
+      ],
+    };
+    expect(voiceAccount(both)).toEqual(account);
+    const existing = { ...snapshot.threads[0]!, ...other };
+    expect(voiceAccount({ ...both, voiceThreadId: existing.id, threads: [existing] })).toEqual(
+      other,
+    );
+    f.dispose();
+  });
+
   it("uses Voice's own signed-in Codex account, then the first eligible account", () => {
     const f = setup();
     const snapshot = f.host.getSnapshot();
@@ -182,12 +252,113 @@ describe("VoiceController", () => {
     f.controller.setMuted(true);
     expect(f.call.setMuted).toHaveBeenLastCalledWith(true);
     await f.controller.stop();
-    expect(f.controller.getSnapshot()).toMatchObject({ phase: "idle", since: null, muted: false });
+    expect(f.controller.getSnapshot()).toMatchObject({
+      phase: "idle",
+      since: null,
+      muted: false,
+      heard: null,
+      spoken: null,
+    });
     expect(f.controller.call()).toBeNull();
     expect(f.call.close).toHaveBeenCalledTimes(1);
     // Both holds end: Chat for the speaker, the call's Thread for its steps.
     expect(f.release).toHaveBeenCalledTimes(observe.mock.calls.length);
     expect(f.media.keepAwake).toHaveBeenLastCalledWith(false);
+    f.dispose();
+  });
+
+  it("waits for earlier work to go quiet before announcing a missing receipt once", async () => {
+    const f = setup();
+    await f.controller.start();
+    const { threadId, runId } = f.call.identity;
+    f.publish({ transcripts: { [threadId]: [step(runId, "running")] } });
+    f.emit({ type: "heard", turnId: "next", text: "Show the next task" });
+    f.emit({ type: "delivery", confirmed: false, turnId: "next" });
+    expect(f.controller.getSnapshot().notice?.kind).toBe("unconfirmed");
+    f.publish({ transcripts: { [threadId]: [step(runId, "running")] } });
+    f.emit({ type: "speaking", text: "The report is ready" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.call.say).not.toHaveBeenCalled();
+    f.emit({ type: "spoke" });
+    f.publish({ transcripts: { [threadId]: [step(runId, "done")] } });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(f.controller.getSnapshot()).toMatchObject({
+      phase: "listening",
+      notice: { kind: "unconfirmed" },
+    });
+    expect(f.call.say).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.call.say).toHaveBeenCalledExactlyOnceWith(
+      "delivery:next",
+      "I couldn't confirm delivery of that request.",
+    );
+    f.emit({ type: "speaking", text: "I couldn't confirm delivery of that request." });
+    f.emit({ type: "spoke" });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(f.call.say).toHaveBeenCalledOnce();
+    f.emit({ type: "delivery", confirmed: true });
+    expect(f.controller.getSnapshot().notice).toBeNull();
+    f.dispose();
+  });
+
+  it("restarts the quiet period when an unrelated update interrupts it", async () => {
+    const f = setup();
+    await f.controller.start();
+    f.emit({ type: "heard", text: "Find my list", turnId: "list" });
+    f.emit({ type: "delivery", confirmed: false, turnId: "list" });
+    await vi.advanceTimersByTimeAsync(7_000);
+    f.emit({ type: "speaking", text: "The report is ready" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    f.emit({ type: "spoke" });
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(f.call.say).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.call.say).toHaveBeenCalledExactlyOnceWith(
+      "delivery:list",
+      "I couldn't confirm delivery of that request.",
+    );
+    f.dispose();
+  });
+
+  it("suppresses a pending announcement after receipt, dismissal, interruption or hang-up", async () => {
+    const f = setup();
+    await f.controller.start();
+    for (const turnId of ["confirmed", "dismissed", "interrupted", "ended"]) {
+      f.emit({ type: "heard", text: "Show my calendar", turnId });
+      f.emit({ type: "delivery", confirmed: false, turnId });
+      await vi.advanceTimersByTimeAsync(5_000);
+      if (turnId === "confirmed") f.emit({ type: "delivery", confirmed: true });
+      else if (turnId === "dismissed") f.controller.dismissNotice();
+      else if (turnId === "interrupted") f.emit({ type: "speech-started" });
+      else await f.controller.stop();
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(f.call.say).not.toHaveBeenCalled();
+    f.dispose();
+  });
+
+  it("checks the actual account returned by the Host before opening the microphone", async () => {
+    const f = setup();
+    const account = voiceAccount(f.host.getSnapshot())!;
+    Object.defineProperty(f.host, "rpc", {
+      value: {
+        "voice.open": async () => ({
+          ok: true,
+          data: {
+            ...account,
+            threadId: createId("thread"),
+            harnessInstanceId: createId("harnessInstance"),
+          },
+        }),
+      },
+    });
+    const refresh = vi.spyOn(f.host, "refresh").mockResolvedValue(undefined);
+    await f.controller.start();
+    expect(refresh).toHaveBeenCalledWith({
+      resources: ["environment", "harness-catalog", "harness"],
+    });
+    expect(f.provider.open).not.toHaveBeenCalled();
+    expect(f.controller.getSnapshot().notice?.kind).toBe("no-account");
     f.dispose();
   });
 
@@ -207,6 +378,90 @@ describe("VoiceController", () => {
       accessMode: snapshot.executionPreferences.accessMode,
     });
     expect(f.provider.open).toHaveBeenCalledTimes(1);
+    f.dispose();
+  });
+
+  it("only starts fresh after the person accepts the named replacement with approvals", async () => {
+    const authorize = vi.fn(async () => true);
+    const f = setup({ input: { authorize } });
+    const snapshot = f.host.getSnapshot();
+    const previousThreadId = ThreadIdSchema.parse(snapshot.voiceThreadId);
+    const account = voiceAccount(snapshot)!;
+    const threadId = createId("thread");
+    const history = { id: previousThreadId, createdAt: new Date().toISOString(), removed: true };
+    const settings = {
+      ...snapshot.personalSettings!,
+      voiceThreadId: previousThreadId,
+      voiceHistories: [history],
+    };
+    const open = vi.fn(async () => ({ ok: true, data: { threadId, ...account } }));
+    Object.defineProperty(f.host, "rpc", { value: { "voice.open": open } });
+    f.publish({ personalSettings: settings });
+    const recovery = voiceRecovery(f.host.getSnapshot())!;
+    expect(recovery).toMatchObject({
+      previousThreadId,
+      account: { ...account, label: expect.any(String) },
+    });
+    expect(f.controller.getSnapshot().available).toBe(false);
+    await f.controller.start();
+    expect(f.controller.getSnapshot().notice?.kind).toBe("computer-removed");
+    expect(await f.controller.openThread()).toBe(previousThreadId);
+    expect(open).not.toHaveBeenCalled();
+    expect(authorize).not.toHaveBeenCalled();
+    await f.controller.startFresh(previousThreadId, recovery.account!);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      ...account,
+      replaceThreadId: previousThreadId,
+      accessMode: "approval-required",
+    });
+    expect(f.provider.open).toHaveBeenCalledOnce();
+    f.publish({
+      voiceThreadId: threadId,
+      personalSettings: { ...settings, voiceThreadId: threadId },
+    });
+    expect(voiceRecovery(f.host.getSnapshot())).toBeNull();
+    expect(isVoiceThread(f.host.getSnapshot(), previousThreadId)).toBe(true);
+    expect(isVoiceThread(f.host.getSnapshot(), threadId)).toBe(true);
+    expect(isVoiceThread(f.host.getSnapshot(), createId("thread"))).toBe(false);
+    f.dispose();
+  });
+
+  it("never repoints an offline conversation or substitutes an unapproved computer", async () => {
+    const authorize = vi.fn(async () => false);
+    const f = setup({ input: { authorize } });
+    const snapshot = f.host.getSnapshot();
+    const previousThreadId = ThreadIdSchema.parse(snapshot.voiceThreadId);
+    const account = voiceAccount(snapshot)!;
+    const history = { id: previousThreadId, createdAt: new Date().toISOString(), removed: false };
+    const settings = { ...snapshot.personalSettings!, voiceThreadId: previousThreadId };
+    const open = vi.fn();
+    Object.defineProperty(f.host, "rpc", { value: { "voice.open": open } });
+    f.publish({
+      environments: snapshot.environments.map((environment) => ({
+        ...environment,
+        connected: false,
+      })),
+      personalSettings: { ...settings, voiceHistories: [history] },
+    });
+    expect(voiceRecovery(f.host.getSnapshot())).toBeNull();
+    await f.controller.startFresh(previousThreadId, account);
+    f.publish({
+      personalSettings: { ...settings, voiceHistories: [{ ...history, removed: true }] },
+    });
+    expect(voiceRecovery(f.host.getSnapshot())).toEqual({ previousThreadId, account: null });
+    await f.controller.startFresh(previousThreadId, account);
+    f.publish({ environments: snapshot.environments });
+    await f.controller.startFresh(createId("thread"), account);
+    await f.controller.startFresh(previousThreadId, {
+      ...account,
+      environmentId: createId("environment"),
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    await f.controller.startFresh(previousThreadId, account);
+    expect(authorize).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+    expect(f.provider.open).not.toHaveBeenCalled();
     f.dispose();
   });
 
@@ -546,4 +801,96 @@ describe("what the person sees", () => {
     expect(shown).toHaveBeenCalledTimes(2);
     f.dispose();
   });
+});
+
+it("supplies compact changes and pending request IDs as facts without scripting an interruption", async () => {
+  const threadId = createId("thread");
+  const requestId = createId("request");
+  const focusedId = createId("trigger");
+  const view = {
+    screen: "automation",
+    threadId,
+    tabId: null,
+    focusedId,
+    actions: ["custom/one"],
+    actionLabels: { "custom/one": "Private label" },
+  };
+  const f = setup({ input: { currentView: () => view } });
+  f.publish({ waitingRequests: [] });
+  Object.defineProperty(f.host, "workspaceAvailable", { value: true });
+  await f.controller.start();
+  await settle();
+  expect(f.call.view).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ screen: "automation", threadId, tabId: null, focusedId }),
+  );
+  expect(JSON.stringify(f.call.view.mock.calls)).not.toContain("Private label");
+  f.publish({
+    waitingRequests: [
+      {
+        assignments: [],
+        request: { id: requestId, originatingThreadId: threadId, status: "pending" },
+      },
+    ] as never,
+  });
+  await vi.advanceTimersByTimeAsync(251);
+  expect(f.call.view).toHaveBeenLastCalledWith({
+    screen: "automation",
+    threadId,
+    tabId: null,
+    focusedId,
+    waitingRequestIds: [requestId],
+  });
+  expect(f.call.say).not.toHaveBeenCalled();
+  f.dispose();
+});
+
+it("allows a different WebRTC-capable harness and does not infer audio from just a ready text catalog", () => {
+  const f = setup();
+  const initial = f.host.getSnapshot();
+  const selected = voiceAccount(initial)!;
+  const makeSnapshot = (voiceCalls: boolean) => {
+    const driverKind = HarnessIdSchema.parse("native");
+    const snapshot = {
+      ...initial,
+      harnesses: initial.harnesses
+        .filter((row) => row.id === selected.harnessInstanceId)
+        .map((row) => ({ ...row, driverKind })),
+      environments: initial.environments
+        .filter((row) => row.id === selected.environmentId)
+        .map((row) => ({
+          ...row,
+          harnessDrivers: row.harnessDrivers.map((driver) => ({
+            ...driver,
+            driverKind,
+            voiceCalls,
+          })),
+          harnessCatalogs: row.harnessCatalogs
+            .filter((entry) => entry.harnessInstanceId === selected.harnessInstanceId)
+            .map((entry) => ({ ...entry, driverKind, connections: [] })),
+        })),
+    };
+    return snapshot;
+  };
+  expect(voiceAccount(makeSnapshot(false))).toBeNull();
+  expect(voiceAccount(makeSnapshot(true))).toEqual(selected);
+  const {
+    environments: [computer],
+  } = makeSnapshot(true);
+  for (const change of [
+    { connected: false },
+    { can: { executeTasks: false } },
+    { agentsStoppedSince: new Date().toISOString() },
+    { harnessDrivers: [] },
+    { harnessDrivers: computer!.harnessDrivers.map((driver) => ({ ...driver, accessModes: [] })) },
+    { harnessCatalogs: computer!.harnessCatalogs.map((catalog) => ({ ...catalog, models: [] })) },
+  ]) {
+    expect(
+      voiceAccount({
+        ...makeSnapshot(true),
+        voiceThreadId: null,
+        environments: [{ ...computer!, ...change }],
+      }),
+    ).toBeNull();
+  }
+  f.dispose();
 });

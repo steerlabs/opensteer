@@ -133,6 +133,9 @@ import {
   DisplayProducerSourceSchema,
   HostApiErrorSchema,
   HostToClientMessageSchema,
+  WorkspaceResultSchema,
+  type WorkspaceRequest,
+  type WorkspaceResult,
   browserUsageRunBatchSize,
   includeDeviceAccessRequests,
   type BrowserSessionUsageProjection,
@@ -3631,6 +3634,73 @@ export class HttpHostClient {
     for (const listener of this.#personalRemoteAccessListeners) listener();
   }
 
+  #workspace: {
+    sessionId: string;
+    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>;
+  } | null = null;
+  readonly #workspaceReads = new Set<AbortController>();
+
+  #abortWorkspaceReads() {
+    for (const read of this.#workspaceReads) read.abort();
+    this.#workspaceReads.clear();
+  }
+
+  get workspaceAvailable() {
+    return this.#capabilities?.includes("workspace-v1") === true;
+  }
+
+  #publishWorkspace() {
+    if (!this.#capabilities?.includes("workspace-v1")) return;
+    try {
+      this.#stream.sendWorkspace({
+        type: "client.workspace",
+        sessionId: this.#workspace?.sessionId ?? null,
+      });
+    } catch {
+      // A closing socket loses its binding. Attach publishes the current one again.
+    }
+  }
+
+  bindWorkspace(
+    sessionId: string,
+    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>,
+  ) {
+    this.#abortWorkspaceReads();
+    const binding = { sessionId, handler };
+    this.#workspace = binding;
+    this.#publishWorkspace();
+    return () => {
+      if (this.#workspace !== binding) return;
+      this.#abortWorkspaceReads();
+      this.#workspace = null;
+      this.#publishWorkspace();
+    };
+  }
+
+  async #handleWorkspace(request: WorkspaceRequest) {
+    const binding = this.#workspace;
+    if (!binding) return;
+    const read = new AbortController();
+    this.#workspaceReads.add(read);
+    const timeout = setTimeout(() => read.abort(), 3_500);
+    let result: WorkspaceResult = { status: "unavailable" };
+    try {
+      if (this.#visibility === "foreground" && this.#snapshot.session === "authenticated")
+        result = WorkspaceResultSchema.parse(await binding.handler(request, read.signal));
+    } catch {
+      // Never forward the device exception, which can contain private UI state.
+    } finally {
+      clearTimeout(timeout);
+      this.#workspaceReads.delete(read);
+    }
+    if (this.#workspace !== binding || read.signal.aborted) return;
+    try {
+      this.#stream.sendWorkspace({ type: "client.workspace.result", id: request.id, result });
+    } catch {
+      // No replay. The caller will receive an unconfirmed result.
+    }
+  }
+
   subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void {
     this.#personShowListeners.add(listener);
     return () => this.#personShowListeners.delete(listener);
@@ -5006,7 +5076,9 @@ export class HttpHostClient {
       this.#capabilities === null ||
       capabilities.length !== this.#capabilities.length ||
       capabilities.some((capability) => !this.#capabilities?.includes(capability));
+    const workspaceAvailable = this.#capabilities?.includes("workspace-v1");
     this.#capabilities = [...capabilities];
+    if (this.#workspace && !workspaceAvailable) this.#publishWorkspace();
     this.#update({
       ...this.#snapshot,
       threadRenameAvailable: capabilities.includes("thread-titles-v1"),
@@ -5047,6 +5119,7 @@ export class HttpHostClient {
     else if (old.network === "offline") this.#resetHandshakeDiagnostic(true);
     else if (state.phase === "blocked") this.#handshakeDiagnostic?.controller.abort();
     if (state.visibility === "background" && old.visibility !== "background") {
+      this.#abortWorkspaceReads();
       this.#backgroundShellGeneration = this.#stream.shell.getSnapshot().generation;
       this.#stream.setBackground(true);
       this.#invalidateAttention();
@@ -5455,6 +5528,7 @@ export class HttpHostClient {
           // Where agents work is told again on this socket as it attaches: nothing older is kept.
           this.#dropLiveWork();
           this.#stream.attach((message) => socket.send(JSON.stringify(message)));
+          if (this.#workspace) this.#publishWorkspace();
         } catch {
           failed();
         }
@@ -5564,6 +5638,7 @@ export class HttpHostClient {
     this.#probe?.abort();
     const socket = this.#socket;
     this.#socket = null;
+    this.#abortWorkspaceReads();
     this.#quietLiveWork();
     this.#stream.disconnect();
     this.#invalidateAttention();
@@ -5626,6 +5701,9 @@ export class HttpHostClient {
             }),
           );
         }
+        break;
+      case "host.workspace":
+        void this.#handleWorkspace(message);
         break;
       case "host.show":
         if (this.#visibility === "foreground" && this.#snapshot.session === "authenticated")

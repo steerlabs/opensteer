@@ -3,21 +3,25 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { VoiceContext, useVoiceValue } from "@opensteer/client/react";
+import { VoiceContext, useHostSelector, useVoiceValue } from "@opensteer/client/react";
 import type { DictationController } from "@opensteer/client/dictation";
 import type { HostClient } from "@opensteer/client/host";
 import {
   VoiceController,
   callClock,
+  earlierCallsLabel,
   heldWords,
   voiceBar,
   voiceCursorPath,
+  voiceRecovery,
+  type voiceHistoryMode,
   type VoiceControllerInput,
   type VoiceControls,
   type VoiceNotice,
@@ -27,7 +31,9 @@ import { observeResize } from "@opensteer/shared/resizeObserver";
 import { createBrowserVoiceMediaPort } from "../voice/media-port.js";
 import { FoldRow, FoldToFit } from "./fold-to-fit.js";
 import { Icon } from "./icon.js";
-import { useOptionalWorkspace } from "./workspace/workspace-context.js";
+import { useSettingsOpen } from "./workspace/navigation.js";
+import { useOptionalWorkspace, useWorkspace } from "./workspace/workspace-context.js";
+import { useWorkspaceView } from "./workspace/workspace-view.js";
 
 /**
  * The runtime's one voice controller for this Host. What is on screen is read
@@ -38,9 +44,12 @@ export function useVoiceRuntime(
   hostClient: HostClient,
   dictation: DictationController | null,
   currentView: NonNullable<VoiceControllerInput["currentView"]>,
+  navigate: NonNullable<VoiceControllerInput["navigate"]>,
 ): VoiceController | null {
-  const latest = useRef({ dictation, currentView });
-  latest.current = { dictation, currentView };
+  const latest = useRef({ dictation, currentView, navigate });
+  useLayoutEffect(() => {
+    latest.current = { dictation, currentView, navigate };
+  });
   const [controller, setController] = useState<VoiceController | null>(null);
   useEffect(() => {
     const created = new VoiceController({
@@ -48,6 +57,7 @@ export function useVoiceRuntime(
       media: createBrowserVoiceMediaPort(),
       createId: () => crypto.randomUUID(),
       currentView: () => latest.current.currentView(),
+      navigate: (target) => latest.current.navigate(target),
       onStart: async () => {
         const dictating = latest.current.dictation;
         const owner = dictating?.getSnapshot().owner;
@@ -78,19 +88,33 @@ const selectSpeaker = (snapshot: VoiceSnapshot) => voiceBar(snapshot).speaker;
 const selectWords = (snapshot: VoiceSnapshot) => voiceBar(snapshot).words;
 const selectTone = (snapshot: VoiceSnapshot) => voiceBar(snapshot).tone;
 
-/** The composer's way in: starts voice, or ends the call it started. */
-export function VoiceButton() {
+/** The same call toggle in the workspace and in a composer. */
+export function VoiceButton({
+  compact = false,
+  onToggle,
+}: {
+  readonly compact?: boolean;
+  readonly onToggle?: () => void;
+}) {
   const controller = useContext(VoiceContext);
   const phase = useVoiceValue(selectPhase);
   const available = useVoiceValue(selectAvailable);
-  if (!controller || (!available && phase === "idle")) return null;
+  if (!controller || (!compact && !available && phase === "idle")) return null;
   const on = phase !== "idle";
   return (
     <button
       aria-label={on ? "End voice" : "Talk to Opensteer"}
       aria-pressed={on}
-      className={`composer__attach composer__voice${on ? " composer__voice--on" : ""}`}
-      onClick={() => (on ? void controller.stop() : void controller.start())}
+      className={
+        compact
+          ? "icon-btn workspace-voice"
+          : `composer__attach composer__voice${on ? " composer__voice--on" : ""}`
+      }
+      onClick={() => {
+        onToggle?.();
+        if (on) void controller.stop();
+        else void controller.start();
+      }}
       title={on ? "End voice" : "Talk to Opensteer"}
       type="button"
     >
@@ -122,7 +146,14 @@ function changeDocks(change: () => void) {
 }
 
 /** `hidden`: what is around this dock keeps it off screen, as a phone's closed sheet does. */
-export function VoiceDock({ hidden = false }: { readonly hidden?: boolean }) {
+export function VoiceDock({
+  hidden = false,
+  settings = false,
+}: {
+  readonly hidden?: boolean;
+  readonly settings?: boolean;
+}) {
+  const settingsOpen = useSettingsOpen();
   const workspace = useOptionalWorkspace();
   const element = useRef<HTMLElement | null>(null);
   const attach = useCallback((node: HTMLDivElement | null) => {
@@ -134,7 +165,11 @@ export function VoiceDock({ hidden = false }: { readonly hidden?: boolean }) {
     if (node) changeDocks(() => docks.push(node));
   }, []);
   // A conversation put away beside a place stays mounted, so its dock would hide the call.
-  if (hidden || (workspace?.work && !workspace.phone && !workspace.dock.open)) return null;
+  if (
+    hidden ||
+    (!settings && (settingsOpen || (workspace?.work && !workspace.phone && !workspace.dock.open)))
+  )
+    return null;
   return <div className="voice-dock" ref={attach} />;
 }
 
@@ -185,13 +220,21 @@ function VoiceFloat({ children }: { readonly children: ReactNode }) {
   );
 }
 
+interface VoiceHistory {
+  readonly hostClient: HostClient;
+  readonly threadId: string;
+  readonly mode: NonNullable<ReturnType<typeof voiceHistoryMode>>;
+}
+
 /** Where a composer would be on the Voice Thread: the way in, then the call itself. */
 export function VoiceStart({
   controls,
   dockHidden,
+  history,
 }: {
   readonly controls: ReactNode;
   readonly dockHidden: boolean;
+  readonly history?: VoiceHistory;
 }) {
   const controller = useContext(VoiceContext);
   const idle = useVoiceValue(selectPhase) === "idle";
@@ -199,7 +242,10 @@ export function VoiceStart({
   return (
     <div className="input-surface voice-slot">
       <VoiceDock hidden={dockHidden} />
-      {idle ? (
+      {history ? <VoiceHistoryPicker {...history} /> : null}
+      {!idle || history?.mode === "previous" ? null : history?.mode === "removed" ? (
+        <VoiceRecovery hostClient={history.hostClient} />
+      ) : (
         <FoldToFit className="voice-start">
           <button
             className="voice-start__talk"
@@ -212,6 +258,86 @@ export function VoiceStart({
           </button>
           <FoldRow className="voice-start__settings">{controls}</FoldRow>
         </FoldToFit>
+      )}
+    </div>
+  );
+}
+
+/** Keep earlier calls readable without offering to change their engine or start a call there. */
+function VoiceHistoryPicker({ hostClient, threadId, mode }: VoiceHistory) {
+  const { nav } = useWorkspace();
+  const current = useHostSelector(hostClient, (snapshot) => snapshot.voiceThreadId);
+  const histories = useHostSelector(
+    hostClient,
+    (snapshot) => snapshot.personalSettings?.voiceHistories,
+  );
+  const choices = useMemo(
+    () =>
+      histories?.map(({ id, createdAt }) => ({
+        id,
+        label: id === current ? "Current Voice history" : earlierCallsLabel(createdAt),
+        open: () => nav.openConversation(id === current ? "/voice" : `/voice?history=${id}`),
+      })),
+    [current, histories, nav],
+  );
+  // The same local navigation a custom page can offer. The global Voice
+  // history action already opens the current conversation.
+  useWorkspaceView(
+    choices && choices.length > 1
+      ? {
+          screen: "voice-history",
+          viewKey: choices.map(({ id }) => id).join("/"),
+          actions: Object.fromEntries(
+            choices.flatMap(({ id, label, open }, index) =>
+              id === current || id === threadId ? [] : [[`custom/calls-${index}`, { label, open }]],
+            ),
+          ),
+        }
+      : null,
+  );
+  if (!choices || choices.length < 2) return null;
+  return (
+    <label className="voice-history">
+      <Icon name="history" />
+      <select
+        aria-label="Choose Voice history"
+        value={threadId}
+        onChange={(event) => choices.find(({ id }) => id === event.currentTarget.value)?.open()}
+      >
+        {choices.map(({ id, label }) => (
+          <option key={id} value={id}>
+            {label}
+          </option>
+        ))}
+      </select>
+      {mode === "previous" ? "Read only" : null}
+    </label>
+  );
+}
+
+function VoiceRecovery({ hostClient }: { hostClient: HostClient }) {
+  const controller = useContext(VoiceContext);
+  const recovery = useHostSelector(hostClient, voiceRecovery);
+  if (!recovery) return null;
+  const { account, previousThreadId } = recovery;
+  return (
+    <div className="voice-start voice-recovery">
+      <p>
+        The computer used for Voice was removed. Earlier calls stay here.{" "}
+        {account
+          ? `Start a new conversation with ${account.label}. Opensteer will ask before commands and file changes.`
+          : "Connect a computer with an AI account that supports Voice to start a new conversation."}
+      </p>
+      {account && controller?.startFresh ? (
+        <button
+          aria-label={`Start fresh with ${account.label}`}
+          className="voice-start__talk"
+          type="button"
+          onClick={() => void controller.startFresh?.(previousThreadId, account)}
+        >
+          <Icon name="waveform" />
+          Start fresh
+        </button>
       ) : null}
     </div>
   );
@@ -300,6 +426,7 @@ function Notice({
   docked: boolean;
   notice: VoiceNotice;
 }) {
+  const workspace = useOptionalWorkspace();
   return (
     <section
       aria-label="Voice"
@@ -315,6 +442,19 @@ function Notice({
           type="button"
         >
           Open Settings
+        </button>
+      ) : null}
+      {notice.kind === "computer-removed" && workspace ? (
+        <button
+          className="btn btn--small"
+          onClick={() => {
+            controller.dismissNotice();
+            workspace.dock.show();
+            workspace.nav.openConversation("/voice");
+          }}
+          type="button"
+        >
+          Voice history
         </button>
       ) : null}
       <button

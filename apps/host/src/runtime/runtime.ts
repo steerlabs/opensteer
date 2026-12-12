@@ -4580,6 +4580,7 @@ export async function createHostRuntime(
       grantedDeviceApprovals(store.database, owner, grant),
     );
     const commandTools = new CommandTools({
+      realtime,
       database,
       reads: () => personReadHandlers,
       registry: agentCommandRegistry({

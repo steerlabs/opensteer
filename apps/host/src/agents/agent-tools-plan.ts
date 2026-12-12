@@ -1,4 +1,3 @@
-import { voiceGuide } from "./voice-tools.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import { advertisedJsonSchema } from "@opensteer/shared/advertisedJsonSchema";
 import { createHash } from "node:crypto";
@@ -49,11 +48,11 @@ export function agentToolsPlanForRun(input: {
   const instructions =
     platformGuideForRun({
       purpose: input.purpose,
+      voiceCall: input.voiceCall === true,
       capabilities: input.capabilities,
       personalContext: input.personalContext !== false,
     }) +
     (input.toolExposure === "deferred-proxy" ? `\n\n${DEFERRED_PROXY_GUIDE}` : "") +
-    (input.voiceCall ? `\n\n${voiceGuide}` : "") +
     (input.settingsError
       ? `\n\nsettings.json is invalid, so background models still use its last valid version: ${agentHomeSettingsErrorText(input.settingsError)}`
       : "");

@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, type } from "../theme.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
+import { useWorkspaceRow } from "../voice/workspace-items.js";
 import type { AgentRowModel } from "./agent-row-model.js";
 import { ExternalAgentMark, externalAgentMarkRing } from "./external-agent-mark.js";
 
@@ -18,9 +19,11 @@ export const AgentRow = memo(function AgentRow(props: {
   readonly row: AgentRowModel;
   readonly onPress: () => void;
   readonly testID?: string;
+  readonly workspaceId?: string;
 }): ReactNode {
   const { row } = props;
   const stacked = useStackedLayout();
+  const workspaceRow = useWorkspaceRow(props.workspaceId);
   const quiet = [row.distinction, row.place].filter((part): part is string => part !== null);
   const mark = (
     <ExternalAgentMark
@@ -87,6 +90,7 @@ export const AgentRow = memo(function AgentRow(props: {
       accessibilityLabel={row.accessibilityLabel}
       accessibilityRole="button"
       onPress={props.onPress}
+      ref={workspaceRow}
       style={({ pressed }) => [
         stacked ? styles.rowStacked : styles.row,
         { minHeight: row.line === null ? rowHeight.single : rowHeight.double },

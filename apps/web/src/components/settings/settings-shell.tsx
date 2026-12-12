@@ -15,6 +15,8 @@ import { useConnectionPillSlot } from "../connection-shell.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { ShellContext, useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
+import { useVoiceValue } from "@opensteer/client/react";
+import { VoiceButton, VoiceDock } from "../voice.js";
 import { Icon } from "../icon.js";
 import {
   settingsDeploymentName,
@@ -63,6 +65,7 @@ const titleId = "settings-title";
  */
 export function SettingsShell() {
   const shell = useShell();
+  const voice = useVoiceValue(({ phase, notice }) => phase !== "idle" || notice !== null);
   const location = useLocation();
   const mobile = useMediaQuery("(max-width: 900px)");
   const [listAt, setListAt] = useState<string | null>(null);
@@ -111,7 +114,14 @@ export function SettingsShell() {
   const title = section ? settingsItems[section].label : "Settings";
 
   return (
-    <Dialog large labelledBy={titleId} onClose={shell.leaveSettings} title={title}>
+    <Dialog
+      large
+      labelledBy={titleId}
+      onClose={shell.leaveSettings}
+      title={title}
+      actions={voice ? null : <VoiceButton compact />}
+      footer={voice ? <VoiceDock settings /> : null}
+    >
       {view && context ? (
         <div className="settings-layout">
           <SettingsNavigation

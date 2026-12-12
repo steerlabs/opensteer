@@ -1,3 +1,5 @@
+import type { RealtimeHub } from "@opensteer/orchestration";
+import { liveWorkspace } from "./workspace.js";
 import { connectionStateAreas } from "@opensteer/agent-tools/tools";
 import {
   AgentConnectionIdSchema,
@@ -77,6 +79,7 @@ const notFound = () => new OpensteerError({ code: "not_found", message: commandN
  */
 export class CommandTools {
   readonly #database: Kysely<DatabaseSchema>;
+  readonly #realtime: Pick<RealtimeHub, "workspace"> | undefined;
   readonly #registry: CommandRegistry;
   readonly #requests: () => CommandRequestService | undefined;
   readonly #administration: AdministrationToolHandlers;
@@ -85,6 +88,7 @@ export class CommandTools {
   readonly #counted: AgentCommandDoor["counted"];
   constructor(options: {
     /** The person's read handlers, as the Host registered them. */
+    readonly realtime?: Pick<RealtimeHub, "workspace">;
     readonly reads?: () => Readonly<Record<string, unknown>> | undefined;
     readonly database: Kysely<DatabaseSchema>;
     readonly registry: CommandRegistry;
@@ -95,6 +99,7 @@ export class CommandTools {
     readonly counted?: AgentCommandDoor["counted"];
   }) {
     this.#database = options.database;
+    this.#realtime = options.realtime;
     this.#registry = options.registry;
     this.#requests = options.requests;
     this.#administration = options.administration;
@@ -363,6 +368,11 @@ export class CommandTools {
       >;
     };
     switch (input.area) {
+      case "view": {
+        const result = await liveWorkspace(this.#database, this.#realtime, caller, call.signal);
+        if (!result) return { area: input.area, view: { status: "unavailable" } };
+        return { area: input.area, view: { status: result.status, ...result.view } };
+      }
       case "ui":
         if (scope === "selected") throw notFound();
         return { area: input.area, view: await read("ui.get", {}) };

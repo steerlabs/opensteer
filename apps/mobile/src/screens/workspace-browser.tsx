@@ -1,4 +1,5 @@
 import { placePartKey, withoutPlace } from "@opensteer/client/composer-shelf";
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { contactSupport } from "../report-mail.js";
 import {
@@ -825,17 +826,18 @@ function Focused(
     navigation.setOptions({ headerShown: false });
     return () => navigation.setOptions({ headerShown: true });
   }, [appPaired, navigation]);
+  const voice = useVoiceAction();
   const appPair = useMemo(
     (): AppPairChrome | null =>
       appPaired && appMenu !== null
         ? {
-            sections: appMenuSections(
-              appMenu,
-              askChoices({ asksThread: appThreadId !== null, onAsk: askBeside }),
-            ),
+            sections: appMenuSections(appMenu, [
+              ...askChoices({ asksThread: appThreadId !== null, onAsk: askBeside }),
+              ...(voice ? [{ id: "voice", ...voice }] : []),
+            ]),
           }
         : null,
-    [appMenu, appPaired, appThreadId, askBeside],
+    [appMenu, appPaired, appThreadId, askBeside, voice],
   );
   const others = tasksHere.some(({ owner }) => owner.threadId !== besideId);
   const pairMenu: NativeMenuSection[] = [

@@ -31,6 +31,11 @@ import type { z } from "zod";
 import type { InstalledEngineUpdateFacts, ResolvedEngineInstall } from "./engine-installation.js";
 
 export interface HarnessCapabilities {
+  /**
+   * Implements HarnessVoiceCall and the app's realtime WebRTC contract. The peer
+   * sends input/output_transcript.added and turn.done on oai-events. A driver
+   * with another event format must translate it before advertising support.
+   */
   readonly voiceCalls?: true;
   readonly approvals: boolean;
   readonly attachments: boolean;

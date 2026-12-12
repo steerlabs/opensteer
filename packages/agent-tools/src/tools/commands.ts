@@ -85,6 +85,7 @@ export const opensteer_command = defineAgentTool({
 
 /** The areas of Opensteer an agent may read, each as the person's apps read it. */
 export const stateAreas = [
+  "view",
   "settings",
   "ui",
   "connections",
@@ -111,7 +112,7 @@ export function connectionStateAreas(
     | { readonly scope: "selected"; readonly resources: readonly { readonly kind: string }[] },
 ): readonly StateArea[] {
   return stateAreas.filter((area) => {
-    if (area === "chats") return false;
+    if (area === "chats" || area === "view") return false;
     if (grant.scope === "everything") return true;
     if (area === "settings" || area === "engines" || area === "problems" || area === "ui")
       return false;
@@ -124,6 +125,7 @@ export function connectionStateAreas(
 }
 
 const stateAreaWords: Readonly<Record<StateArea, string>> = {
+  view: "view: the foreground app during a live call.",
   settings: "settings: person settings.",
   ui: "ui: Home source revision and interface builds.",
   connections:
@@ -159,7 +161,7 @@ export const opensteer_state = defineAgentTool({
   name: "opensteer_state",
   title: "See what is set up",
   description:
-    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
   input: z
     .strictObject({
       area: z.enum(stateAreas),

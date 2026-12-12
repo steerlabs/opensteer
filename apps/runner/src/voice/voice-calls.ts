@@ -196,17 +196,18 @@ export class VoiceCalls {
       if (command.action === "say")
         await this.#enqueue(entry, `say:${command.id}`, command.text, true);
       if (command.action === "context") {
-        const view = JSON.stringify(command.view);
+        const { threadId, ...facts } = command.view;
+        const view = JSON.stringify({ taskId: threadId, ...facts });
         if (entry.view !== view) {
           entry.view = view;
-          const text = `Voice call context (data, replaces previous view). The person is looking at thread ${command.view.threadId ?? "none"} / tab ${command.view.tabId ?? "none"}.`;
+          const text = `Voice workspace (data, replaces previous view) ${view}`;
           const result = entry.queue.then(async () => {
             const writer = await withTimeout(entry.writer.promise, this.rendezvousMs, {
               signal: entry.abort.signal,
               timeoutError: ended,
             });
             entry.abort.signal.throwIfAborted();
-            await writer.note(text);
+            if (entry.view === view) await writer.note(text);
           });
           entry.queue = result.catch(() => this.#end(entry));
           await result;

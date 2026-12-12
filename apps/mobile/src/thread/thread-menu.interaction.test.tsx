@@ -2,6 +2,7 @@
 
 import type { HostClient, ThreadAutomation } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
+import { createId, ThreadIdSchema } from "@opensteer/core";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -71,17 +72,39 @@ afterEach(() => {
 const deploymentId = "deployment";
 const threadId = "thr_00000000-0000-4000-8000-000000000001";
 
-async function menu(automations: readonly ThreadAutomation[] | undefined): Promise<HTMLElement> {
+async function menu(
+  automations: readonly ThreadAutomation[] | undefined,
+  earlierCalls = false,
+): Promise<HTMLElement> {
   const loaded = new MockHostClient({ latencyMs: 0 });
   clients.push(loaded);
   await loaded.load();
   const snapshot = loaded.getSnapshot();
+  const current = createId("thread");
+  const history = earlierCalls
+    ? {
+        voiceThreadId: current,
+        taskMarksAvailable: true,
+        threadRenameAvailable: true,
+        personalSettings: {
+          ...snapshot.personalSettings!,
+          voiceThreadId: current,
+          voiceHistories: [
+            {
+              id: ThreadIdSchema.parse(threadId),
+              createdAt: "2026-10-08T10:00:00Z",
+              removed: true,
+            },
+          ],
+        },
+      }
+    : {};
   const threadAutomations = { ...snapshot.threadAutomations };
   if (automations === undefined) delete threadAutomations[threadId];
   else threadAutomations[threadId] = automations;
   const client = new Proxy(loaded, {
     get: (target, key) => {
-      if (key === "getSnapshot") return () => ({ ...snapshot, threadAutomations });
+      if (key === "getSnapshot") return () => ({ ...snapshot, threadAutomations, ...history });
       const value: unknown = Reflect.get(target, key);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -121,6 +144,13 @@ const automation = (values: Partial<ThreadAutomation>): ThreadAutomation => ({
 });
 
 describe("the conversation's menu", () => {
+  it("keeps search and omits task controls from earlier Voice conversations", async () => {
+    const container = await menu([automation({})], true);
+    expect(container.querySelector('button[data-id="find"]')).not.toBeNull();
+    for (const id of ["rename", "icon", "done", "automations", "stop"]) {
+      expect(container.querySelector(`button[data-id="${id}"]`)).toBeNull();
+    }
+  });
   it("opens this conversation's automations as a page while it has any", async () => {
     const container = await menu([automation({}), automation({ id: "trg_paused", paused: true })]);
     const item = container.querySelector<HTMLButtonElement>('button[data-id="automations"]')!;

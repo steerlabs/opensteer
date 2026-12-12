@@ -1091,6 +1091,15 @@ export async function revokeRunner(
     const identity = await personalTransaction
       .selectFrom("runners")
       .select(["ownerKind", "ownerUserId", "publicKeyPem", "revokedAt"])
+      .select(({ exists, selectFrom }) =>
+        exists(
+          selectFrom("personalSettings")
+            .innerJoin("threads", "threads.id", "personalSettings.voiceThreadId")
+            .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+            .select("threads.id")
+            .where("executionEnvironments.runnerId", "=", runnerId),
+        ).as("hostsVoice"),
+      )
       .where("id", "=", runnerId)
       .executeTakeFirst();
     if (
@@ -1533,6 +1542,7 @@ export async function revokeRunner(
           .execute();
         mutation.bumpResource("machine");
         mutation.bumpResource("environment");
+        if (identity?.hostsVoice) mutation.bumpResource("settings");
         mutation.bumpResource("browser-placement");
         mutation.bumpResource("browser-availability");
         // No person's act, like a device leaving by itself: Activity can say it expired.

@@ -22,6 +22,7 @@ export type HeaderActionSpec = {
     | "smartphone"
     | "square.and.pencil"
     | "square.grid.2x2"
+    | "waveform"
     | "xmark";
   readonly label: string;
   readonly onPress: () => void;

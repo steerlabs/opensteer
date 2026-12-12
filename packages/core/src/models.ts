@@ -175,6 +175,8 @@ export const RunnerCapabilitySchema = z.enum([
   "model-server-discovery-v1",
   // Executes a voice call as its Run's one execution (`voiceCall` on run.execute).
   "voice-run-v1",
+  // Accepts compact screen and request facts on the live call.
+  "voice-view-v1",
   "network-egress",
   "native-session-continuation-v1",
   "claude-compaction-v1",

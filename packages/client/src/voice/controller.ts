@@ -1,5 +1,5 @@
+import { voiceAccountReady, type ThreadAccessMode, type ThreadId } from "@opensteer/core";
 import type { PersonShowMessage } from "@opensteer/protocol";
-import { BrowserSurfaceIdSchema, ThreadIdSchema } from "@opensteer/core";
 import { VoiceSessionIdSchema, type VoiceView } from "@opensteer/protocol/voice";
 import {
   callPasswordsOffer,
@@ -9,10 +9,12 @@ import {
 import type { HostClient, HostSnapshot } from "../host/client.js";
 import { tasksUnderWay } from "../host/assignment-presentation.js";
 import { requestsWaitingOn } from "../host/waiting-requests.js";
-import { createCodexVoiceProvider, type CodexVoiceProviderInput } from "./codex-provider.js";
+import { createCodexVoiceProvider, type RealtimeVoiceProviderInput } from "./codex-provider.js";
 import {
   VoiceStartError,
+  voiceStartFailure,
   idleVoiceSnapshot,
+  type VoiceAccount,
   type VoiceAsk,
   type VoiceCall,
   type VoiceCallEvent,
@@ -24,60 +26,121 @@ import {
   type VoiceProvider,
   type VoiceSnapshot,
 } from "./contract.js";
-import { VoiceSpeaker } from "./speaker.js";
+import { WorkspaceControl, type WorkspacePort } from "./workspace.js";
 import { voiceTimers, type VoiceTimer, type VoiceTimers } from "./timers.js";
 
-export interface VoiceAccount {
-  readonly environmentId: string;
-  readonly harnessInstanceId: string;
+type VoiceInventory = Pick<HostSnapshot, "environments" | "harnesses">;
+export function voiceAccountEligible(snapshot: VoiceInventory, harnessInstanceId: string) {
+  return voiceAccounts(snapshot).some((account) => account.harnessInstanceId === harnessInstanceId);
 }
-
-function voiceAccounts(snapshot: HostSnapshot): readonly VoiceAccount[] {
-  return snapshot.environments.flatMap((environment) =>
-    environment.harnessCatalogs
-      .filter(
-        (catalog) =>
-          catalog.driverKind === "codex" &&
-          catalog.status === "ready" &&
-          catalog.connections.some(
-            (connection) =>
-              connection.status === "connected" && connection.authKind === "subscription",
-          ) &&
+function voiceAccounts(
+  snapshot: VoiceInventory,
+  accessMode?: ThreadAccessMode,
+): readonly VoiceAccount[] {
+  return snapshot.environments.flatMap((environment) => {
+    if (!environment.connected || !environment.can.executeTasks || environment.agentsStoppedSince)
+      return [];
+    return environment.harnessCatalogs
+      .filter((catalog) => {
+        const driver = environment.harnessDrivers.find(
+          (entry) => entry.driverKind === catalog.driverKind,
+        );
+        return (
+          driver &&
+          driver.readiness !== "unavailable" &&
+          (!accessMode || driver.accessModes.includes(accessMode)) &&
+          voiceAccountReady(catalog, driver) &&
           snapshot.harnesses.some(
             (harness) =>
               harness.id === catalog.harnessInstanceId &&
               harness.environmentId === environment.id &&
-              harness.driverKind === "codex" &&
+              harness.driverKind === catalog.driverKind &&
               harness.enabled,
-          ),
-      )
+          )
+        );
+      })
       .map((catalog) => ({
         environmentId: environment.id,
         harnessInstanceId: catalog.harnessInstanceId,
-      })),
+      }));
+  });
+}
+
+type VoiceHistory = Pick<HostSnapshot, "voiceThreadId" | "personalSettings">;
+
+export function isVoiceThread(snapshot: VoiceHistory, id: string): boolean {
+  return voiceHistoryMode(snapshot, id) !== null;
+}
+
+export function voiceHistoryMode(snapshot: VoiceHistory, threadId: string) {
+  if (snapshot.voiceThreadId === threadId)
+    return removedConversation(snapshot) ? "removed" : "current";
+  return snapshot.personalSettings?.voiceHistories?.some(({ id }) => id === threadId)
+    ? "previous"
+    : null;
+}
+
+export function earlierCallsLabel(createdAt: string) {
+  return `Calls from ${new Date(createdAt).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  })}`;
+}
+
+function removedConversation(snapshot: VoiceHistory) {
+  return snapshot.personalSettings?.voiceHistories?.find(
+    ({ id, removed }) => removed && id === snapshot.voiceThreadId,
   );
 }
 
+function preferredAccount(snapshot: VoiceInventory, eligible: readonly VoiceAccount[]) {
+  // A conversation stays on the computer that starts it. Prefer Home over
+  // an incidentally first, possibly temporary, computer.
+  const home = snapshot.environments.find(({ kind }) => kind === "main");
+  return eligible.find(({ environmentId }) => environmentId === home?.id) ?? eligible[0] ?? null;
+}
+
+/** Offline, signed out and stopped computers can return. Only removal offers a fresh start. */
+export function voiceRecovery(snapshot: HostSnapshot) {
+  const previous = removedConversation(snapshot);
+  if (!previous) return null;
+  const account = preferredAccount(snapshot, voiceAccounts(snapshot, "approval-required"));
+  const computer = snapshot.environments.find(({ id }) => id === account?.environmentId);
+  const harness = snapshot.harnesses.find(({ id }) => id === account?.harnessInstanceId);
+  return {
+    previousThreadId: previous.id,
+    account:
+      account && computer && harness
+        ? { ...account, label: `${harness.name} on ${computer.name}` }
+        : null,
+  };
+}
+
 export function voiceAccount(snapshot: HostSnapshot): VoiceAccount | null {
-  const eligible = voiceAccounts(snapshot);
+  if (removedConversation(snapshot)) return null;
   const selection = snapshot.threads.find((thread) => thread.id === snapshot.voiceThreadId);
+  const eligible = voiceAccounts(
+    snapshot,
+    selection?.accessMode ??
+      (snapshot.voiceThreadId ? undefined : snapshot.executionPreferences.accessMode),
+  );
+  if (!selection) return preferredAccount(snapshot, eligible);
   return (
     eligible.find(
       (account) =>
-        account.environmentId === selection?.environmentId &&
+        account.environmentId === selection.environmentId &&
         account.harnessInstanceId === selection.harnessInstanceId,
     ) ??
-    eligible[0] ??
+    eligible.find((account) => account.environmentId === selection.environmentId) ??
     null
   );
 }
 
 /** The inventories an account is looked up in, each read complete for this viewer. */
-function accountsKnown(snapshot: HostSnapshot): boolean {
-  return (["environment", "harness-catalog", "harness"] as const).every((kind) =>
-    snapshot.loadedResources.includes(kind),
-  );
-}
+const accountResources = ["environment", "harness-catalog", "harness"] as const;
 
 function holdsAccount(snapshot: HostSnapshot, account: VoiceAccount): boolean {
   return voiceAccounts(snapshot).some(
@@ -91,10 +154,14 @@ const noticeCopy: Record<VoiceNoticeKind, string> = {
   "microphone-unavailable": "No microphone is available.",
   "insecure-context":
     "Voice needs a secure connection. Open Opensteer over https or on this computer.",
-  "no-account": "Voice needs a ChatGPT account signed in to Codex on one of your computers.",
+  "no-account": "Voice needs an audio-capable AI account. For Codex, sign in with ChatGPT.",
+  "computer-removed": "The computer used for Voice was removed. Open Voice history to start fresh.",
+  unconfirmed: "Request unconfirmed",
   "update-computer": "Update Opensteer on that computer to use voice.",
-  "update-codex": "Update Codex to use voice.",
-  refused: "OpenAI didn't start the call. Your ChatGPT plan may not include voice.",
+  "update-engine": "Update the AI engine on that computer to use voice.",
+  configuration: "Choose an available model and access mode in Voice history.",
+  busy: "Opensteer is finishing the previous reply. Try again shortly.",
+  refused: "The AI account couldn’t start the call. Check that it has voice access.",
   "connection-failed": "Couldn't connect the voice call. Try again.",
   // Another device's call, the computer losing it or the two-hour cap: the Host says only that it ended.
   ended: "The voice call ended.",
@@ -115,19 +182,14 @@ const heardWorkingMs = 8_000;
 const stepGapMs = 1_500;
 const viewDebounceMs = 250;
 
-export interface VoiceControllerInput extends VoiceTimers {
+export interface VoiceControllerInput extends VoiceTimers, WorkspacePort {
   readonly hostClient: HostClient;
   readonly media: VoiceMediaPort | null;
   readonly createId: () => string;
-  /** The conversation and tab on screen now, from the route; read when `refreshContext` is called. */
-  readonly currentView?: () => {
-    readonly threadId: string | null;
-    readonly tabId: string | null;
-  };
-  readonly authorize?: () => Promise<boolean>;
+  readonly authorize?: (account: VoiceAccount) => Promise<boolean>;
   readonly onStart?: () => void | Promise<void>;
   /** Semantic provider seam, also usable by offline implementations and tests. */
-  readonly createProvider?: (input: CodexVoiceProviderInput) => VoiceProvider;
+  readonly createProvider?: (input: RealtimeVoiceProviderInput) => VoiceProvider;
 }
 
 interface VoiceSession {
@@ -137,12 +199,15 @@ interface VoiceSession {
 
   account: VoiceAccount | null;
   call: VoiceCall | null;
-  speaker: VoiceSpeaker | null;
+  workspace: WorkspaceControl | null;
+  waiting: HostSnapshot["waitingRequests"];
   releaseThread: (() => void) | null;
-  hearing: boolean;
+  speech: "started" | "hearing" | null;
   speaking: boolean;
   /** The person just finished speaking and the agent has not shown a step yet. */
   heardTimer: VoiceTimer | null;
+  /** Earlier work can keep the agent busy without confirming this request. */
+  announcement: { readonly turnId: string; timer: VoiceTimer | null } | null;
   /** The agent has a step in flight, or finished one moments ago. */
   stepping: boolean;
   stepTimer: VoiceTimer | null;
@@ -206,28 +271,36 @@ export class VoiceController {
     for (const listener of this.#shown) listener();
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    return this.#start();
+  }
+
+  startFresh(previousThreadId: ThreadId, account: VoiceAccount): Promise<void> {
+    return this.#start({ previousThreadId, account });
+  }
+
+  async #start(fresh?: { previousThreadId: ThreadId; account: VoiceAccount }): Promise<void> {
     if (this.#disposed || this.#session) return;
     this.dismissNotice();
     const baseline = this.#input.hostClient.getSnapshot();
-    const account = voiceAccount(baseline);
-    if (!account) {
-      this.#publish({ notice: notice("no-account") });
+    const media = this.#input.media;
+    if (!media || !baseline.voiceAvailable) {
+      this.#publish({ notice: notice(!media ? "microphone-unavailable" : "update-computer") });
       return;
     }
-    const media = this.#input.media;
-    if (!media || !baseline.voiceAvailable) return;
     const session: VoiceSession = {
       id: VoiceSessionIdSchema.parse(this.#input.createId()),
       abort: new AbortController(),
       baseline,
       account: null,
       call: null,
-      speaker: null,
+      workspace: null,
+      waiting: baseline.waitingRequests,
       releaseThread: null,
-      hearing: false,
+      speech: null,
       speaking: false,
       heardTimer: null,
+      announcement: null,
       stepping: false,
       stepTimer: null,
       activity: null,
@@ -249,31 +322,90 @@ export class VoiceController {
       ask: null,
     });
     try {
-      if (this.#input.authorize && !(await this.#input.authorize())) {
+      // The shell and its always-present Voice button can land before the first
+      // account and settings reads. Only wait for the parts still missing.
+      const missing = [...accountResources, "settings" as const].filter(
+        (kind) => !baseline.loadedResources.includes(kind),
+      );
+      if (missing.length) {
+        await this.#input.hostClient.refresh({ resources: missing });
+        if (this.#session !== session) return;
+      }
+      const snapshot = this.#input.hostClient.getSnapshot();
+      const recovery = voiceRecovery(snapshot);
+      if (
+        fresh &&
+        (fresh.previousThreadId !== recovery?.previousThreadId ||
+          fresh.account.environmentId !== recovery.account?.environmentId ||
+          fresh.account.harnessInstanceId !== recovery.account.harnessInstanceId)
+      ) {
+        await this.#end(session, "configuration");
+        return;
+      }
+      const account = fresh ? recovery?.account : voiceAccount(snapshot);
+      if (!account) {
+        await this.#end(session, recovery ? "computer-removed" : "no-account");
+        return;
+      }
+      if (this.#input.authorize && !(await this.#input.authorize(account))) {
         await this.#end(session);
         return;
       }
       if (this.#session !== session) return;
       await this.#input.onStart?.();
       if (this.#session !== session) return;
-      const opened = await this.#open();
+      const result = await this.#open(account, fresh?.previousThreadId);
       if (this.#session !== session) return;
-      if (!opened) {
-        await this.#end(session, "connection-failed");
+      if (!result?.ok) {
+        await this.#end(session, voiceStartFailure(result?.error?.reason));
         return;
+      }
+      const opened = result.data;
+      if (
+        opened.harnessInstanceId !== account.harnessInstanceId &&
+        this.#input.authorize &&
+        !(await this.#input.authorize(opened))
+      ) {
+        await this.#end(session);
+        return;
+      }
+      if (this.#session !== session) return;
+      // A concurrent change to Voice settings can select a different engine.
+      // Resolve the actual account before granting it microphone access.
+      const selected = () =>
+        this.#input.hostClient
+          .getSnapshot()
+          .harnesses.find(
+            (harness) =>
+              harness.id === opened.harnessInstanceId &&
+              harness.environmentId === opened.environmentId &&
+              harness.enabled,
+          );
+      let harness = selected();
+      if (!harness) {
+        await this.#input.hostClient.refresh({ resources: [...accountResources] });
+        if (this.#session !== session) return;
+        harness = selected();
+        if (!harness) {
+          await this.#end(session, "no-account");
+          return;
+        }
       }
       session.account = opened;
       const provider = (this.#input.createProvider ?? createCodexVoiceProvider)({
         ...this.#input,
+        driverKind: harness.driverKind,
         environmentId: opened.environmentId,
         harnessInstanceId: opened.harnessInstanceId,
         rpc: this.#input.hostClient.rpc,
         origin: this.#input.hostClient.messageOrigin?.(),
+        workspace: this.#input.hostClient.workspaceAvailable,
         media,
         createId: () => session.id,
       });
       const call = await provider.open({
         signal: session.abort.signal,
+        startMuted: true,
         onEvent: (event) => this.#receive(session, event),
       });
       if (this.#session !== session) {
@@ -281,7 +413,6 @@ export class VoiceController {
         return;
       }
       session.call = call;
-      call.setMuted(this.#snapshot.muted);
       media.keepAwake?.(true);
 
       const client = this.#input.hostClient;
@@ -292,19 +423,22 @@ export class VoiceController {
           this.#readWork(session, client.getSnapshot());
         }
       });
+      const workspace = new WorkspaceControl(this.#input, client, call.identity);
+      session.workspace = workspace;
+      const unbind = client.bindWorkspace?.(session.id, async (request, signal) => {
+        const result = await workspace.handle(request, signal);
+        if (this.#session === session && !signal.aborted && result.status === "changed")
+          for (const listener of this.#shown) listener();
+        return result;
+      });
       session.releaseThread = () => {
+        unbind?.();
         unsubscribe?.();
         release();
       };
-      session.speaker = new VoiceSpeaker({
-        ...this.#input,
-        baseline,
-        callThreadId: call.identity.threadId,
-        say: (id, text) => call.say(id, text),
-        onError: () => {
-          void this.#end(session, "connection-lost");
-        },
-      });
+      // The person can mute while connecting. Apply the latest choice only once
+      // the call can also answer a request about this screen.
+      call.setMuted(this.#snapshot.muted);
       this.#publish({ since: this.#timers.now() });
       this.#touch(session);
       this.#readActivity(session);
@@ -327,20 +461,26 @@ export class VoiceController {
   /** The person's Voice Thread, created the first time anyone needs it. */
   async openThread(): Promise<string | null> {
     const known = this.#input.hostClient.getSnapshot().voiceThreadId;
-    return known ?? (await this.#open())?.threadId ?? null;
+    if (known) return known;
+    const result = await this.#open();
+    return result?.ok ? result.data.threadId : null;
   }
 
   /** The Host names the Thread's own account, which may not be the one this client would pick. */
-  async #open() {
+  async #open(
+    account = voiceAccount(this.#input.hostClient.getSnapshot()),
+    replaceThreadId?: ThreadId,
+  ) {
     const host = this.#input.hostClient;
     const snapshot = host.getSnapshot();
-    const account = voiceAccount(snapshot);
     if (!account) return null;
-    const result = await host.rpc["voice.open"]({
-      ...account,
-      accessMode: snapshot.executionPreferences.accessMode,
+    return host.rpc["voice.open"]({
+      environmentId: account.environmentId,
+      harnessInstanceId: account.harnessInstanceId,
+      ...(replaceThreadId
+        ? { replaceThreadId, accessMode: "approval-required" as const }
+        : { accessMode: snapshot.executionPreferences.accessMode }),
     });
-    return result.ok ? result.data : null;
   }
   setMuted(muted: boolean): void {
     if (!this.#session) return;
@@ -348,6 +488,11 @@ export class VoiceController {
     this.#publish({ muted });
   }
   dismissNotice(): void {
+    const session = this.#session;
+    if (session?.announcement) {
+      this.#timers.clear(session.announcement.timer);
+      session.announcement = null;
+    }
     if (this.#snapshot.notice) this.#publish({ notice: null });
   }
   openMicrophoneSettings(): void {
@@ -372,22 +517,24 @@ export class VoiceController {
     const session = this.#session;
     if (!session?.call) return;
     if (!immediate) {
-      session.viewTimer ??= this.#timers.set(() => {
-        session.viewTimer = null;
-        this.refreshContext(true);
-      }, viewDebounceMs);
+      session.workspace?.refresh();
+      this.#scheduleView(session);
       return;
     }
     this.#timers.clear(session.viewTimer);
     session.viewTimer = null;
-    const shown = this.#input.currentView?.();
-    // Route parameters are untrusted text; one that is not an id names nothing.
-    const view: VoiceView = {
-      threadId: ThreadIdSchema.safeParse(shown?.threadId).data ?? null,
-      tabId: BrowserSurfaceIdSchema.safeParse(shown?.tabId).data ?? null,
-    };
-    session.view = { key: `${view.threadId ?? ""}\n${view.tabId ?? ""}`, view };
+    const orientation = session.workspace?.orientation() ?? { threadId: null, tabId: null };
+    const { threadId, tabId } = orientation;
+    const view = this.#input.hostClient.workspaceAvailable ? orientation : { threadId, tabId };
+    session.view = { key: JSON.stringify(view), view };
     this.#sendView(session);
+  }
+
+  #scheduleView(session: VoiceSession, delay = viewDebounceMs) {
+    session.viewTimer ??= this.#timers.set(() => {
+      session.viewTimer = null;
+      if (this.#session === session) this.refreshContext(true);
+    }, delay);
   }
 
   #sendView(session: VoiceSession): void {
@@ -406,10 +553,7 @@ export class VoiceController {
         session.viewSending = false;
         // A refusal already ended the call; an unknown outcome is sent again shortly.
         if (this.#session !== session || error instanceof VoiceStartError) return;
-        session.viewTimer = this.#timers.set(() => {
-          session.viewTimer = null;
-          this.#sendView(session);
-        }, 2_000);
+        this.#scheduleView(session, 2_000);
       },
     );
   }
@@ -449,13 +593,17 @@ export class VoiceController {
           !snapshot.voiceAvailable)) ||
       (viewerKnown &&
         session.account !== null &&
-        accountsKnown(snapshot) &&
+        accountResources.every((kind) => snapshot.loadedResources.includes(kind)) &&
         !holdsAccount(snapshot, session.account))
     ) {
       void this.#end(session);
       return;
     }
     if (!viewerKnown) return;
+    if (session.waiting !== snapshot.waitingRequests) {
+      session.waiting = snapshot.waitingRequests;
+      if (session.call && this.#input.hostClient.workspaceAvailable) this.#scheduleView(session);
+    }
     this.#readActivity(session);
     this.#readWork(session, snapshot);
   }
@@ -537,13 +685,30 @@ export class VoiceController {
 
   #settlePhase(session: VoiceSession): void {
     if (this.#session !== session || !session.call) return;
-    const phase = session.hearing
-      ? "hearing"
-      : session.speaking
-        ? "speaking"
-        : session.stepping || session.heardTimer !== null
-          ? "thinking"
-          : "listening";
+    const pending = session.announcement;
+    if (pending) {
+      if (session.stepping || session.speaking || session.speech) {
+        this.#timers.clear(pending.timer);
+        pending.timer = null;
+      } else {
+        // Give a hands-free caller one quiet warning. Never repeat the command.
+        pending.timer ??= this.#timers.set(() => {
+          if (this.#session !== session || session.announcement !== pending) return;
+          session.announcement = null;
+          void session.call
+            ?.say(`delivery:${pending.turnId}`, "I couldn't confirm delivery of that request.")
+            .catch(() => {});
+        }, heardWorkingMs);
+      }
+    }
+    const phase =
+      session.speech === "hearing"
+        ? "hearing"
+        : session.speaking
+          ? "speaking"
+          : session.stepping || session.heardTimer !== null
+            ? "thinking"
+            : "listening";
     this.#publish({ phase, activity: phase === "thinking" ? session.activity : null });
   }
 
@@ -559,15 +724,28 @@ export class VoiceController {
       case "level":
         for (const listener of this.#levels) listener({ input: event.input, output: event.output });
         break;
+      case "speech-started":
+        this.dismissNotice();
+        // A handoff can precede the first words. Save their context without
+        // leaving the orb in “hearing” if no caption ever follows.
+        if (session.speech !== "hearing") {
+          session.workspace?.speechBegan();
+          session.speech = "started";
+        }
+        break;
       case "hearing":
+        this.dismissNotice();
+        if (!session.speech) session.workspace?.speechBegan();
         this.#touch(session);
-        session.hearing = true;
+        session.speech = "hearing";
         this.#publish({ heard: event.text });
         this.#settlePhase(session);
         break;
       case "heard":
+        this.dismissNotice();
+        if (!session.speech) session.workspace?.speechBegan();
         this.#touch(session);
-        session.hearing = false;
+        session.speech = null;
         this.#publish({ heard: event.text });
         if (event.text.trim() && !session.stepping) {
           this.#timers.clear(session.heardTimer);
@@ -577,6 +755,14 @@ export class VoiceController {
           }, heardWorkingMs);
         }
         this.#settlePhase(session);
+        break;
+      case "delivery":
+        if (event.confirmed) this.dismissNotice();
+        else if (this.#snapshot.notice?.kind !== "unconfirmed") {
+          session.announcement = { turnId: event.turnId, timer: null };
+          this.#publish({ notice: notice("unconfirmed") });
+          this.#settlePhase(session);
+        }
         break;
       case "speaking":
         this.#timers.clear(session.heardTimer);
@@ -606,12 +792,12 @@ export class VoiceController {
     if (this.#session !== session) return Promise.resolve();
     this.#session = null;
     session.abort.abort();
-    session.speaker?.dispose();
     session.releaseThread?.();
     for (const timer of [
       session.idleTimer,
       session.viewTimer,
       session.heardTimer,
+      session.announcement?.timer ?? null,
       session.stepTimer,
     ])
       this.#timers.clear(timer);
@@ -620,6 +806,8 @@ export class VoiceController {
       phase: "idle",
       since: null,
       muted: false,
+      heard: null,
+      spoken: null,
       activity: null,
       tasks: 0,
       ask: null,

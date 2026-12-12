@@ -1,3 +1,4 @@
+import { phonePage } from "../layout/layout-navigation.js";
 import { mutationIdempotencyKey, type HostClient } from "@opensteer/client/host";
 import { callPluginTool } from "@opensteer/client/plugins";
 import type { PhoneAction, PhoneForm, PhoneMenuItem } from "@opensteer/protocol";
@@ -158,12 +159,12 @@ export function TreeActionsHost(props: {
   const perform = useCallback(
     (controlId: string, action: PhoneAction, title: string) => {
       if (runningRef.current.has(controlId)) return;
-      const { openPage, openTask, screens } = latest.current;
+      const { openPage, openTask } = latest.current;
       if ("task" in action) openTask(action.task);
-      else if ("screen" in action) {
-        if (screens !== null) openPage(screens, action.screen, title);
-      } else if ("page" in action) openPage(pluginId, action.page.path, title);
-      else if ("url" in action) void Linking.openURL(action.url).catch(() => undefined);
+      else if ("screen" in action || "page" in action) {
+        const target = phonePage(action, latest.current);
+        if (target) openPage(target.pluginId, target.path, title);
+      } else if ("url" in action) void Linking.openURL(action.url).catch(() => undefined);
       else if (action.form === undefined) void call(controlId, action.tool, action.input ?? {});
       else {
         const { input, tool } = action;

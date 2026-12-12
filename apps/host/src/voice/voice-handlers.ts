@@ -1,14 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
   OpensteerError,
+  runnerAgentToolsFailure,
   voiceModelSelection,
+  voiceAccountReady,
   type EnvironmentId,
   type HarnessInstanceId,
   type MessageOrigin,
   type UserId,
 } from "@opensteer/core";
 import type { OpensteerStore } from "@opensteer/database";
-import type { RunnerRegistry } from "@opensteer/orchestration";
+import type { RealtimeHub, RunnerRegistry } from "@opensteer/orchestration";
 import {
   rpcSuccess,
   VoiceRefusalReasonSchema,
@@ -18,7 +20,7 @@ import {
 } from "@opensteer/protocol";
 import type { ThreadService } from "../threads/thread-service.js";
 
-/** How long a new call waits for what is running on the Voice Thread to end, and how often it looks. */
+/** Bound the wait for the previous call to stop or a reply between calls to finish. */
 const voiceThreadWaitMs = 10_000;
 const voiceThreadRetryMs = 150;
 const ended = () =>
@@ -31,7 +33,7 @@ const unavailable = () =>
   new OpensteerError({
     code: "forbidden",
     reason: "voice-account-unavailable",
-    message: "Voice requires your signed-in ChatGPT account on this computer.",
+    message: "Voice requires a ready AI account with audio support on this computer.",
   });
 export function createVoiceHandlers(dependencies: {
   readonly store: Pick<
@@ -45,7 +47,11 @@ export function createVoiceHandlers(dependencies: {
     | "resolveVoiceCall"
     | "stopVoiceCall"
   >;
-  readonly runners: Pick<RunnerRegistry, "voice">;
+  readonly runners: Pick<
+    RunnerRegistry,
+    "voice" | "identityForEnvironment" | "canRunHarness" | "takesNewRuns"
+  >;
+  readonly realtime?: Pick<RealtimeHub, "legacyVoice">;
   readonly threads: Pick<ThreadService, "configure">;
 }): Pick<
   HostApiHandlers,
@@ -138,19 +144,30 @@ export function createVoiceHandlers(dependencies: {
       profile.id !== input.harnessInstanceId ||
       profile.environmentId !== input.environmentId ||
       !profile.enabled ||
-      profile.removedAt ||
-      profile.driverKind !== "codex"
+      profile.removedAt
     )
       return null;
     const catalog = await dependencies.store.getHarnessCatalog(
       input.environmentId,
       input.harnessInstanceId,
     );
-    return catalog?.connections.some(
-      (c) => c.authKind === "subscription" && c.status === "connected",
+    const runner = dependencies.runners.identityForEnvironment(input.environmentId);
+    if (
+      !catalog ||
+      catalog.driverKind !== profile.driverKind ||
+      !runner ||
+      !runner.capabilities.includes("voice-run-v1") ||
+      runnerAgentToolsFailure(runner.capabilities) ||
+      !dependencies.runners.takesNewRuns(input.environmentId) ||
+      !dependencies.runners.canRunHarness(input.environmentId, profile.driverKind)
     )
-      ? catalog
-      : null;
+      return null;
+    const driver = runner.modules.agents?.harnessDrivers.find(
+      (entry) => entry.driverKind === profile.driverKind,
+    );
+    if (!driver || driver.readiness === "unavailable" || !voiceAccountReady(catalog, driver))
+      return null;
+    return { catalog, execution: { accessModes: driver.accessModes, models: catalog.models } };
   };
   const requireAccount = async (
     ownerId: UserId,
@@ -163,9 +180,10 @@ export function createVoiceHandlers(dependencies: {
     if (!catalog) throw unavailable();
     return catalog;
   };
-  /** Waits out whatever is finishing on the Voice Thread; the store has asked it to stop. */
+  /** The store interrupts an older call. Other turns retain their place until they finish. */
   const admit = async (
     ownerId: UserId,
+    execution: Awaited<ReturnType<typeof requireAccount>>["execution"],
     input: {
       sessionId: string;
       environmentId: EnvironmentId;
@@ -178,6 +196,7 @@ export function createVoiceHandlers(dependencies: {
     for (;;) {
       const call = await dependencies.store.startVoiceCall({
         ownerId,
+        execution,
         sessionId: input.sessionId,
         environmentId: input.environmentId,
         harnessInstanceId: input.harnessInstanceId,
@@ -187,8 +206,8 @@ export function createVoiceHandlers(dependencies: {
       if (Date.now() >= deadline)
         throw new OpensteerError({
           code: "conflict",
-          reason: "voice-refused",
-          message: "The Voice Thread is still finishing something else.",
+          reason: "voice-busy",
+          message: "Opensteer is still finishing the previous turn. Try again shortly.",
         });
       await delay(voiceThreadRetryMs, undefined, {
         signal: context.signal,
@@ -198,9 +217,11 @@ export function createVoiceHandlers(dependencies: {
   return {
     "voice.open": async (input, context) => {
       const ownerId = owner(context);
-      const catalog = await requireAccount(ownerId, input);
+      const { catalog, execution } = await requireAccount(ownerId, input);
       const opened = await dependencies.store.openVoiceThread({
         ownerId,
+        execution,
+        ...(input.replaceThreadId ? { replaceThreadId: input.replaceThreadId } : {}),
         environmentId: input.environmentId,
         harnessInstanceId: input.harnessInstanceId,
         ...(input.accessMode
@@ -211,10 +232,10 @@ export function createVoiceHandlers(dependencies: {
       });
       if (
         opened.harnessInstanceId === input.harnessInstanceId ||
-        opened.environmentId !== input.environmentId ||
         (await usableCatalog(ownerId, opened))
       )
         return rpcSuccess(opened);
+      if (opened.environmentId !== input.environmentId) throw unavailable();
       // Its account is gone. A Thread can't change computer, but it can change account here.
       const thread = await dependencies.store.getThreadForOwner(opened.threadId, ownerId);
       const modelSelection = voiceModelSelection(catalog);
@@ -242,8 +263,8 @@ export function createVoiceHandlers(dependencies: {
     },
     "voice.start": async (input, context) => {
       const ownerId = owner(context);
-      await requireAccount(ownerId, input);
-      const call = await admit(ownerId, input, context);
+      const { execution } = await requireAccount(ownerId, input);
+      const call = await admit(ownerId, execution, input, context);
       try {
         if (
           call.threadStatus === "archived" ||
@@ -270,9 +291,11 @@ export function createVoiceHandlers(dependencies: {
         if (!result.answer)
           throw new OpensteerError({
             code: "conflict",
-            reason: "voice-refused",
-            message: "Codex returned no voice answer.",
+            reason: "voice-ended",
+            message: "The engine returned no voice answer.",
           });
+        if (!input.workspace && context.session)
+          dependencies.realtime?.legacyVoice(ownerId, context.session.id, call.runId);
         return rpcSuccess({
           answer: result.answer,
           threadId: call.threadId,
@@ -285,7 +308,8 @@ export function createVoiceHandlers(dependencies: {
         await stop(input.sessionId, context);
         throw new OpensteerError({
           code: "conflict",
-          reason: reason.success ? reason.data : "voice-refused",
+          // A relay timeout or a lost Runner says nothing about the account's voice entitlement.
+          reason: reason.success ? reason.data : "voice-ended",
           message: "The voice call could not start.",
         });
       }

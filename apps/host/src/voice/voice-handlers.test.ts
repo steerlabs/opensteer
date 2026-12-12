@@ -8,6 +8,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import type { HarnessInstanceRecord } from "@opensteer/database";
+import type { RunnerIdentity } from "@opensteer/orchestration";
 import { HarnessInstanceCatalogSchema } from "@opensteer/protocol";
 import { createVoiceHandlers } from "./voice-handlers.js";
 import { testHostApiContext } from "../server/test-host-api-context.js";
@@ -94,7 +95,22 @@ function fixture() {
       }),
     ),
   };
+  const runner = {
+    capabilities: ["agent-tools-plan-v1", "voice-run-v1"],
+    modules: {
+      agents: {
+        harnessDrivers: [
+          { driverKind: "codex", readiness: "runtime-check", accessModes: ["full-access"] },
+        ],
+      },
+    },
+  };
   const runners = {
+    identityForEnvironment: vi.fn(
+      (): RunnerIdentity | undefined => runner as unknown as RunnerIdentity,
+    ),
+    takesNewRuns: vi.fn(() => true),
+    canRunHarness: vi.fn(() => true),
     voice: vi.fn(async (): Promise<import("@opensteer/protocol").RunnerVoiceResult> => ({
       ok: true,
       answer: "answer",
@@ -105,6 +121,7 @@ function fixture() {
   };
   return {
     call,
+    runner,
     store,
     runners,
     thread,
@@ -136,6 +153,7 @@ describe("Host voice Run relay", () => {
     });
     expect(f.store.startVoiceCall).toHaveBeenCalledWith({
       ownerId: userId,
+      execution: expect.objectContaining({ accessModes: ["full-access"] }),
       environmentId,
       harnessInstanceId,
       sessionId,
@@ -152,6 +170,23 @@ describe("Host voice Run relay", () => {
       f.context.signal,
     );
   });
+  it("cleans up a lost relay without blaming the account and preserves a real refusal", async () => {
+    const f = fixture();
+    f.runners.voice.mockRejectedValueOnce(new Error("Runner did not reply"));
+    await expect(f.handlers["voice.start"](f.input, f.context)).rejects.toMatchObject({
+      reason: "voice-ended",
+    });
+    expect(f.store.stopVoiceCall).toHaveBeenCalledExactlyOnceWith(userId, sessionId);
+    f.runners.voice.mockResolvedValueOnce({
+      ok: false,
+      reason: "voice-refused",
+      message: "Refused",
+    });
+    await expect(f.handlers["voice.start"](f.input, f.context)).rejects.toMatchObject({
+      reason: "voice-refused",
+    });
+  });
+
   it("waits for what is finishing on the Voice Thread, then takes it", async () => {
     const f = fixture();
     f.store.startVoiceCall.mockResolvedValueOnce({
@@ -160,6 +195,23 @@ describe("Host voice Run relay", () => {
     } as never);
     expect((await f.handlers["voice.start"](f.input, f.context)).ok).toBe(true);
     expect(f.store.startVoiceCall).toHaveBeenCalledTimes(2);
+  });
+  it("reports a busy conversation without stopping a reply or contacting the voice provider", async () => {
+    const f = fixture();
+    const now = vi.spyOn(Date, "now");
+    try {
+      f.store.startVoiceCall.mockImplementationOnce(async () => {
+        now.mockReturnValue(Date.now() + 60_000);
+        return { busy: true, revokedGrants: [] } as never;
+      });
+      await expect(f.handlers["voice.start"](f.input, f.context)).rejects.toMatchObject({
+        reason: "voice-busy",
+      });
+      expect(f.store.stopVoiceCall).not.toHaveBeenCalled();
+      expect(f.runners.voice).not.toHaveBeenCalled();
+    } finally {
+      now.mockRestore();
+    }
   });
   it("creates the Voice Thread for a usable account, and refuses any other", async () => {
     const f = fixture();
@@ -192,6 +244,23 @@ describe("Host voice Run relay", () => {
     ).rejects.toMatchObject({
       reason: "voice-account-unavailable",
     });
+  });
+  it("passes only explicit replacement requests to the store with live account capabilities", async () => {
+    const f = fixture();
+    const replaceThreadId = createId("thread");
+    await f.handlers["voice.open"](
+      { environmentId, harnessInstanceId, replaceThreadId, accessMode: "approval-required" },
+      f.context,
+    );
+    expect(f.store.openVoiceThread).toHaveBeenCalledExactlyOnceWith({
+      environmentId,
+      harnessInstanceId,
+      replaceThreadId,
+      accessMode: "approval-required",
+      ownerId: userId,
+      execution: expect.objectContaining({ accessModes: expect.any(Array) }),
+    });
+    expect(f.threads.configure).not.toHaveBeenCalled();
   });
   it("moves the Voice Thread off an account it can no longer use", async () => {
     const f = fixture();
@@ -264,6 +333,35 @@ describe("Host voice Run relay", () => {
       OpensteerError,
     );
     expect(f.store.startVoiceCall).not.toHaveBeenCalled();
+  });
+  it("does not pin a first call to an offline, stopped or unsupported computer", async () => {
+    const f = fixture();
+    const open = () => f.handlers["voice.open"]({ environmentId, harnessInstanceId }, f.context);
+    f.runners.identityForEnvironment.mockReturnValueOnce(undefined);
+    await expect(open()).rejects.toMatchObject({ reason: "voice-account-unavailable" });
+    f.runners.takesNewRuns.mockReturnValueOnce(false);
+    await expect(open()).rejects.toMatchObject({ reason: "voice-account-unavailable" });
+    f.runners.canRunHarness.mockReturnValueOnce(false);
+    await expect(open()).rejects.toMatchObject({ reason: "voice-account-unavailable" });
+    f.runner.capabilities.pop();
+    await expect(open()).rejects.toMatchObject({ reason: "voice-account-unavailable" });
+    expect(f.store.openVoiceThread).not.toHaveBeenCalled();
+  });
+  it("admits a different realtime driver only while it advertises audio", async () => {
+    const f = fixture();
+    const driverKind = HarnessIdSchema.parse("native");
+    const driver = f.runner.modules.agents.harnessDrivers[0]!;
+    driver.driverKind = driverKind;
+    f.store.listAgentHarnessInstancesForUser.mockResolvedValue([{ ...profile, driverKind }]);
+    const catalog = await f.store.getHarnessCatalog();
+    f.store.getHarnessCatalog.mockResolvedValue({ ...catalog, driverKind, connections: [] });
+    await expect(f.handlers["voice.start"](f.input, f.context)).rejects.toMatchObject({
+      reason: "voice-account-unavailable",
+    });
+    expect(f.store.startVoiceCall).not.toHaveBeenCalled();
+    Object.assign(driver, { voiceCalls: true });
+    expect(await f.handlers["voice.start"](f.input, f.context)).toMatchObject({ ok: true });
+    expect(f.store.startVoiceCall).toHaveBeenCalledOnce();
   });
   it("authorizes controls by the recorded owner without rechecking accounts", async () => {
     const f = fixture();

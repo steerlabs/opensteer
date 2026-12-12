@@ -29,6 +29,13 @@ const runPlans = {
     capabilities: { ...all, pages: false },
     personalContext: true,
   },
+  "voice-call": {
+    purpose: "voice",
+    voiceCall: true,
+    accessMode: "approval-required",
+    capabilities: { ...all, pages: false },
+    personalContext: true,
+  },
   "no-personal-context": { accessMode: "full-access", capabilities: none, personalContext: false },
 } as const;
 // Codex middle-truncates an entry beyond about 4,000 bytes; leave margin so no section is cut.
@@ -116,10 +123,8 @@ it("matches the caller-visible MCP context byte budget", async () => {
   // What one Run is actually sent: its plan's guide and skills, and the
   // production listTools entries its engine is told to enable.
   for (const [name, run] of Object.entries(runPlans)) {
-    const plan = agentToolsPlanForRun({
-      purpose: "task",
-      ...run,
-    });
+    const input = { purpose: "task" as const, ...run };
+    const plan = agentToolsPlanForRun(input);
     const advertised = listed.run!.filter((tool) => plan.tools.includes(tool.name));
     expect(advertised.map((tool) => tool.name)).toEqual(plan.tools);
     metrics[`runPlan.${name}.injectedTextBytes`] =
@@ -129,7 +134,7 @@ it("matches the caller-visible MCP context byte budget", async () => {
       );
     metrics[`runPlan.${name}.advertisedSchemaBytes`] = bytes(JSON.stringify(advertised));
 
-    const sections = platformGuideSectionsForRun({ purpose: "task", ...run });
+    const sections = platformGuideSectionsForRun(input);
     expect(sections.join("\n\n")).toBe(plan.instructions);
     for (const section of sections) expect(bytes(section)).toBeLessThan(codexEntryBytes);
     for (const capability of Object.keys(capabilityHeadings) as (keyof RunToolCapabilities)[]) {

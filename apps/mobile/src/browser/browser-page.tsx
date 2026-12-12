@@ -1,3 +1,4 @@
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import { useTabSuggestions } from "./tab-suggestions.js";
 import { BrowserPageMenu, type BrowserPageMenuAction } from "./browser-page-menu.js";
@@ -901,6 +902,7 @@ export function BrowserPage(props: {
   );
   // On the narrowest phones Tabs waits in More so the capsule keeps room for both the site and its pill.
   const barWidth = width > 0 ? width : null;
+  const voice = useVoiceAction();
   const tabsInMore = useTabsInMore(barWidth);
   const device = props.device ?? null;
   const menu: NativeMenuSection[] = [
@@ -993,6 +995,7 @@ export function BrowserPage(props: {
           },
         ],
     tabsInMore === null ? [] : [tabsInMore],
+    voice ? [{ id: "voice", ...voice }] : [],
     ...(pair?.menu ?? []),
     ...(pooledComputer === null
       ? []

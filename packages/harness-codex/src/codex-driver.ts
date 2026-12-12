@@ -1705,6 +1705,17 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
   }
 
   #voiceFinal = "";
+  // A model can omit the phase. Only its last answer, with no later
+  // work in the same turn, is a candidate for speech at turn completion.
+  #voiceUnphased = "";
+  readonly #voiceMessageIds = new Set<string>();
+
+  #resetVoiceReply(): void {
+    this.#voiceFinal = "";
+    this.#voiceUnphased = "";
+    this.#voiceMessageIds.clear();
+  }
+
   /** Context for the agent's next turn, waiting out the one running now. */
   readonly #voiceNotes: string[] = [];
   readonly #voiceSdp = new Deferred<void>();
@@ -2616,6 +2627,23 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         this.#context.voiceCall.end();
       return;
     }
+    if (this.#context.voiceCall && this.#activeTurn) {
+      const active = this.#activeTurn;
+      const turnId = isRecord(params.turn)
+        ? optionalString(params.turn.id)
+        : optionalString(params.turnId);
+      // A settled turn must not become active again when its answer is repeated.
+      if (
+        turnId &&
+        turnId !== active.providerTurnId &&
+        active.turns.get(this.#requireCodexThreadId())?.has(turnId) &&
+        (message.method === "turn/started" ||
+          message.method === "turn/completed" ||
+          message.method === "item/agentMessage/delta" ||
+          (isRecord(params.item) && params.item.type === "agentMessage"))
+      )
+        return;
+    }
     switch (message.method) {
       case "turn/started": {
         const turn = requireObject(params.turn, "turn/started params.turn");
@@ -2630,7 +2658,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           if (active.providerTurnId === turnId) return;
           delete active.providerTurnId;
           active.answered = false;
-          this.#voiceFinal = "";
+          this.#resetVoiceReply();
           this.#reasoningPartIndexes.clear();
         }
         if (active.root === "starting") {
@@ -2692,6 +2720,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       case "item/started":
         if (this.#isActiveTurn(params)) {
           if (
+            this.#context.voiceCall &&
+            isRecord(params.item) &&
+            params.item.type !== "agentMessage"
+          )
+            this.#voiceUnphased = "";
+          if (
             isRecord(params.item) &&
             typeof params.item.type === "string" &&
             codexModelProgressStartItems.has(params.item.type)
@@ -2706,6 +2740,14 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         break;
       case "item/completed":
         if (this.#isActiveTurn(params)) {
+          if (this.#context.voiceCall && isRecord(params.item)) {
+            const { id, type } = params.item;
+            if (type !== "agentMessage") this.#voiceUnphased = "";
+            else if (typeof id === "string") {
+              if (this.#voiceMessageIds.has(id)) return;
+              this.#voiceMessageIds.add(id);
+            }
+          }
           if (
             isRecord(params.item) &&
             (params.item.type === "agentMessage" || params.item.type === "reasoning")
@@ -3310,7 +3352,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
       this.#settleVoiceTurn();
       const spoken =
         status === "completed"
-          ? this.#voiceFinal
+          ? this.#voiceFinal || this.#voiceUnphased
           : status === "failed"
             ? "Sorry, that didn't go through."
             : "";
@@ -3319,7 +3361,7 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
           .speak(`turn:${turnId}`, spoken)
           .catch(() => this.#context.voiceCall?.end());
       delete active.providerTurnId;
-      this.#voiceFinal = "";
+      this.#resetVoiceReply();
       active.root = "idle";
       void this.#deliverVoiceNotes().catch(() => this.#context.voiceCall?.end());
       return;
@@ -3433,8 +3475,12 @@ class CodexHarnessSession implements HarnessSession, CodexThreadOwner {
         type: "assistant.message",
       });
       const call = this.#context.voiceCall;
-      if (call && optionalString(item.phase) === "commentary" && typeof item.text === "string")
-        void call.speak(createId("message"), item.text).catch(() => call.end());
+      if (call && typeof item.text === "string" && item.text.trim()) {
+        if (item.phase === "commentary") {
+          this.#voiceUnphased = "";
+          void call.speak(createId("message"), item.text).catch(() => call.end());
+        } else if (item.phase == null) this.#voiceUnphased = item.text;
+      }
       const active = this.#activeTurn;
       if (active && optionalString(item.phase) === "final_answer") {
         active.answered = true;
@@ -4408,6 +4454,35 @@ type CodexHomePreparation = Pick<HarnessInspectionContext, "signal" | "workingDi
   readonly transport?: Partial<CodexTransport> | undefined;
 };
 
+interface CodexHomeSeed {
+  readonly environment: Readonly<Record<string, string>>;
+  readonly preparation: CodexHomePreparation;
+}
+
+/** Prepare the private index once, before Codex can see a potentially large session archive. */
+async function prepareLinkedCodexHome(
+  providerHome: string,
+  providerState: HarnessProviderState,
+  seed: CodexHomeSeed | undefined,
+): Promise<void> {
+  const sessions = await lstat(join(providerHome, "sessions")).catch((error: unknown) => {
+    if (nodeErrorCode(error) === "ENOENT") return undefined;
+    throw error;
+  });
+  if (sessions) return;
+  const databases = await readdir(codexSqliteHome(providerHome));
+  if (
+    !providerHomesAwaitingSeed.has(providerHome) &&
+    databases.some((name) => /^state_.*\.sqlite$/.test(name))
+  )
+    return;
+  if (!seed) throw new Error("Codex home initialization context is required");
+  // Retry an interrupted first start even if it already created the SQLite file.
+  providerHomesAwaitingSeed.add(providerHome);
+  await initializeCodexHome(providerState, seed.environment, seed.preparation);
+  providerHomesAwaitingSeed.delete(providerHome);
+}
+
 async function initializeCodexHome(
   providerState: HarnessProviderState,
   environment: Readonly<Record<string, string>>,
@@ -4456,12 +4531,7 @@ async function initializeCodexHome(
 async function materializeCodexProviderHome(
   providerState: HarnessProviderState,
   source: CodexSourceSelection | undefined,
-  seed:
-    | {
-        readonly environment: Readonly<Record<string, string>>;
-        readonly preparation: CodexHomePreparation;
-      }
-    | undefined,
+  seed: CodexHomeSeed | undefined,
 ): Promise<void> {
   const providerHome = isolatedCodexProviderHome(providerState);
   const previous = providerHomeMaterializations.get(providerHome) ?? Promise.resolve();
@@ -4481,12 +4551,7 @@ async function materializeCodexProviderHome(
 async function materializeOnce(
   providerState: HarnessProviderState,
   source: CodexSourceSelection | undefined,
-  seed:
-    | {
-        readonly environment: Readonly<Record<string, string>>;
-        readonly preparation: CodexHomePreparation;
-      }
-    | undefined,
+  seed: CodexHomeSeed | undefined,
 ): Promise<void> {
   const providerHome = isolatedCodexProviderHome(providerState);
   await mkdir(providerHome, { mode: 0o700, recursive: true });
@@ -4501,25 +4566,8 @@ async function materializeOnce(
   // A profile whose own home is the store has nothing to overlay; linking an
   // entry to itself would destroy it.
   if (store === providerHome) return;
-  if (source?.sourceId !== codexCompatibleSourceId) {
-    const sessions = await lstat(join(providerHome, "sessions")).catch((error: unknown) => {
-      if (nodeErrorCode(error) === "ENOENT") return undefined;
-      throw error;
-    });
-    const databases = await readdir(codexSqliteHome(providerHome));
-    if (
-      !sessions &&
-      (providerHomesAwaitingSeed.has(providerHome) ||
-        !databases.some((name) => /^state_.*\.sqlite$/.test(name)))
-    ) {
-      if (!seed) throw new Error("Codex home initialization context is required");
-      // Codex's first start on a linked session store holds `initialize` while
-      // it indexes the store, so the home starts once, empty, before the link.
-      providerHomesAwaitingSeed.add(providerHome);
-      await initializeCodexHome(providerState, seed.environment, seed.preparation);
-      providerHomesAwaitingSeed.delete(providerHome);
-    }
-  }
+  if (source?.sourceId !== codexCompatibleSourceId)
+    await prepareLinkedCodexHome(providerHome, providerState, seed);
   for (const entry of codexStoreLinkedEntries) {
     const target = join(store, entry);
     await mkdir(target, { mode: 0o700, recursive: true });
@@ -4809,6 +4857,7 @@ const othersHomeMaterializations = new Map<string, Promise<void>>();
 async function materializeCodexManagedHome(
   environment: Readonly<Record<string, string>>,
   providerState: HarnessProviderState,
+  preparation: CodexHomePreparation,
   options: { readonly shareSessions: boolean },
 ): Promise<Readonly<Record<string, string>>> {
   const check = checkCodexOthersHome({ environment, providerState });
@@ -4819,6 +4868,11 @@ async function materializeCodexManagedHome(
   const managedHome = options.shareSessions
     ? codexPersonalHomeDirectory(providerState, check.sourceHome)
     : codexOthersHomeDirectory(providerState, check.sourceHome);
+  const processEnvironment = {
+    ...environment,
+    CODEX_HOME: managedHome,
+    CODEX_SQLITE_HOME: codexSqliteHome(managedHome),
+  };
   const previous = othersHomeMaterializations.get(managedHome) ?? Promise.resolve();
   const current = previous
     .catch(() => undefined)
@@ -4840,6 +4894,10 @@ async function materializeCodexManagedHome(
         await linkAuthFile(check.authPath, authLink);
       }
       if (options.shareSessions) {
+        await prepareLinkedCodexHome(managedHome, providerState, {
+          environment: processEnvironment,
+          preparation,
+        });
         for (const entry of codexStoreLinkedEntries) {
           const target = join(check.sourceHome, entry);
           await mkdir(target, { mode: 0o700, recursive: true });
@@ -4855,11 +4913,7 @@ async function materializeCodexManagedHome(
       othersHomeMaterializations.delete(managedHome);
     }
   }
-  return {
-    ...environment,
-    CODEX_HOME: managedHome,
-    CODEX_SQLITE_HOME: codexSqliteHome(managedHome),
-  };
+  return processEnvironment;
 }
 
 async function linkAuthFile(target: string, linkPath: string): Promise<void> {
@@ -4885,10 +4939,14 @@ async function codexProcessEnvironment(
 ): Promise<Readonly<Record<string, string>>> {
   if (providerState.kind === "ambient") {
     if (ambientHomeMode === "others") {
-      return materializeCodexManagedHome(environment, providerState, { shareSessions: false });
+      return materializeCodexManagedHome(environment, providerState, preparation, {
+        shareSessions: false,
+      });
     }
     if (ambientHomeMode === "personal-managed") {
-      return materializeCodexManagedHome(environment, providerState, { shareSessions: true });
+      return materializeCodexManagedHome(environment, providerState, preparation, {
+        shareSessions: true,
+      });
     }
     return environment;
   }

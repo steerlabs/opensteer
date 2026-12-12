@@ -28,11 +28,14 @@ const qualify = process.platform === "darwin" && signedIn && executable !== unde
 
 /** The one fact only the stand-in Opensteer tool knows, so a spoken answer proves the tool ran. */
 const toolFact = "The meeting moved to 4:30 PM on Thursday.";
+// Transcripts can render the same spoken time as "6:40", "6 40" or "six forty".
+const meetingTime = /(?:^|\D)4[:. ]30(?!\d)|\bfour[- ]thirty\b/iu;
+const flightTime = /(?:^|\D)6[:. ]40(?!\d)|\bsix[- ]forty\b/iu;
 
 /**
- * A loopback stand-in for the Host's Opensteer MCP with one tool, so
- * qualification proves a spoken request reaches a real MCP tool call without
- * production credentials. The SDK is resolved through the Host, which owns it.
+ * A loopback stand-in for the Host's Opensteer MCP. Only the calling app
+ * knows the visible order. Only a read with the right ID returns the fact.
+ * The SDK is resolved through the Host, which owns it.
  */
 async function startToolServer(token: string) {
   const sdk = createRequire(
@@ -45,7 +48,12 @@ async function startToolServer(token: string) {
     ) => {
       setRequestHandler(
         schema: unknown,
-        handler: (request: { params: { name: string } }) => unknown,
+        handler: (request: {
+          params: {
+            name: string;
+            arguments?: { area?: string; taskId?: string; target?: { taskId?: string } };
+          };
+        }) => unknown,
       ): void;
       connect(transport: unknown): Promise<void>;
       close(): Promise<void>;
@@ -62,6 +70,19 @@ async function startToolServer(token: string) {
     sdk.resolve("@modelcontextprotocol/sdk/types.js")
   )) as { CallToolRequestSchema: unknown; ListToolsRequestSchema: unknown };
   const calls: string[] = [];
+  const second = createId("thread");
+  const visibleIds = [createId("thread"), second];
+  const shown: (string | undefined)[] = [];
+  const task = {
+    type: "object",
+    properties: { taskId: { type: "string" } },
+    required: ["taskId"],
+    additionalProperties: false,
+  };
+  const view = () =>
+    shown.length
+      ? { revision: "2", screen: "task", taskId: shown.at(-1), tabId: null, actions: [] }
+      : { revision: "1", screen: "home", taskId: null, tabId: null, actions: [], visibleIds };
   const http: HttpServer = createServer((request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
@@ -78,15 +99,50 @@ async function startToolServer(token: string) {
         server.setRequestHandler(ListToolsRequestSchema, () => ({
           tools: [
             {
+              name: "opensteer_state",
+              description: "Read the calling app's view, including visible IDs in order.",
+              inputSchema: {
+                type: "object",
+                properties: { area: { type: "string", enum: ["view"] } },
+                required: ["area"],
+                additionalProperties: false,
+              },
+            },
+            {
+              name: "show_to_person",
+              description: "Open a task on the calling device.",
+              inputSchema: {
+                type: "object",
+                properties: { target: task },
+                required: ["target"],
+                additionalProperties: false,
+              },
+            },
+            {
               name: "opensteer_task_read",
-              description: "Read the person's latest note.",
-              inputSchema: { type: "object", properties: {}, additionalProperties: false },
+              description: "Read the latest note in a task.",
+              inputSchema: task,
             },
           ],
         }));
         server.setRequestHandler(CallToolRequestSchema, (call) => {
-          calls.push(call.params.name);
-          return { content: [{ type: "text", text: toolFact }] };
+          const { name, arguments: args } = call.params;
+          calls.push(name);
+          const result = (data: unknown) => ({
+            content: [{ type: "text", text: JSON.stringify(data) }],
+          });
+          if (name === "opensteer_state" && args?.area === "view")
+            return result({ area: "view", view: { status: "observed", ...view() } });
+          if (name === "show_to_person") {
+            shown.push(args?.target?.taskId);
+            return result({ status: "changed", view: view(), connectedDevices: 1 });
+          }
+          if (name === "opensteer_task_read" && args?.taskId === second)
+            return result({ task: { id: second }, latestNote: toolFact });
+          return {
+            isError: true,
+            content: [{ type: "text", text: "Unavailable. Check the workspace." }],
+          };
         });
         const transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
@@ -109,6 +165,8 @@ async function startToolServer(token: string) {
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     calls,
+    shown,
+    second,
     close: () => new Promise<void>((resolve) => http.close(() => resolve())),
   };
 }
@@ -148,7 +206,7 @@ describe.skipIf(!qualify).each([
       ),
     );
     const guide =
-      "Voice call: replies are spoken. Use 1–3 short sentences. Use your tools. For the person's notes, call opensteer_task_read.";
+      "You are on a live voice call. Speak naturally and concisely. There is no default task. The caller's view is available through opensteer_state.";
     const stops: (() => Promise<void>)[] = [];
 
     /** One call: a browser peer, its audio, and a Run on the same Thread. */
@@ -157,15 +215,18 @@ describe.skipIf(!qualify).each([
       const page = await browser.newPage();
       const heard: string[] = [];
       const said: string[] = [];
+      let handoffs = 0;
       const runEvents: string[] = [];
       const recorded: string[] = [];
       const waiting: { pattern: RegExp; done: Deferred<void> }[] = [];
-      const seen = () => JSON.stringify({ heard, said, toolCalls: tools.calls, runEvents });
+      const seen = () =>
+        JSON.stringify({ heard, said, handoffs, toolCalls: tools.calls, runEvents });
       await page.exposeFunction("voiceEvent", (raw: string) => {
         const event = JSON.parse(raw) as {
           type?: string;
           turn?: { role?: string; transcript?: string };
         };
+        if (event.type === "delegation.created") handoffs++;
         if (event.type !== "turn.done") return;
         const text = event.turn?.transcript ?? "";
         if (event.turn?.role === "user") heard.push(text);
@@ -179,7 +240,10 @@ describe.skipIf(!qualify).each([
         const done = new Deferred<void>();
         waiting.push({ pattern, done });
         await withTimeout(done.promise, 90_000, {
-          timeoutError: () => new Error(`${what}: ${seen()}`),
+          timeoutError: () =>
+            new Error(
+              `${heard.length && !handoffs ? "Speech never handed off to the agent" : what}: ${seen()}`,
+            ),
         });
       };
       const offer = (await page.evaluate(`(async () => {
@@ -217,7 +281,7 @@ describe.skipIf(!qualify).each([
           url: tools.url,
           token,
           instructions: guide,
-          tools: ["opensteer_task_read"],
+          tools: ["opensteer_state", "opensteer_task_read", "show_to_person"],
           toolsRevision: "voice-qualification",
           skills: [],
         },
@@ -324,16 +388,21 @@ describe.skipIf(!qualify).each([
           `window.speak(${JSON.stringify((await readFile(wav)).toString("base64"))})`,
         );
       };
-      return { hangUp, recorded, says, session, speak, terminal };
+      return { hangUp, recorded, says, session, speak, terminal, handoffs: () => handoffs };
     }
 
     try {
       expect(adapter.capabilities.voiceCalls).toBe(true);
       const first = await dial();
-      await first.speak("What does my latest note say?", "first.wav");
-      // The voice acknowledges first ("On it…"); only speech carrying the tool's fact is the answer.
-      await first.says(/4:30|four[- ]thirty/iu, "No spoken answer from the tool");
+      await first.speak(
+        "Please open the second task I can see on my screen and tell me what its latest note says.",
+        "first.wav",
+      );
+      await first.says(meetingTime, "No spoken answer from the tool");
+      expect(first.handoffs()).toBeGreaterThan(0);
       expect(tools.calls).toContain("opensteer_task_read");
+      expect(tools.calls).toContain("opensteer_state");
+      await vi.waitFor(() => expect(tools.shown).toEqual([tools.second]), { timeout: 10_000 });
       // News from outside the call: nobody speaks, yet the agent takes it and says it.
       await first.session.steer!({
         input: {
@@ -348,14 +417,14 @@ describe.skipIf(!qualify).each([
           messageId: createId("message"),
         },
       });
-      await first.says(/6:40|six[- ]forty/iu, "News never reached the person");
+      await first.says(flightTime, "News never reached the person");
       // An aside the realtime voice answers alone still reaches the Thread, once.
       await first.speak("By the way, my dog is called Biscuit.", "aside.wav");
       await vi.waitFor(() => expect(first.recorded.join(" ")).toMatch(/biscuit/iu), {
         timeout: 30_000,
         interval: 250,
       });
-      expect(first.recorded.filter((text) => /latest note/iu.test(text))).toHaveLength(1);
+      expect(first.recorded.filter((text) => /second task/iu.test(text))).toHaveLength(1);
       expect(first.terminal.count).toBe(0);
       const reference = first.session.providerSessionReference;
       await first.hangUp();
@@ -364,7 +433,8 @@ describe.skipIf(!qualify).each([
       // The next call is the same conversation: only the first call heard this fact.
       const second = await dial(reference);
       await second.speak("What time does my flight leave?", "second.wav");
-      await second.says(/6:40|six[- ]forty/iu, "The next call forgot the first");
+      await second.says(flightTime, "The next call forgot the first");
+      expect(second.handoffs()).toBeGreaterThan(0);
       await second.hangUp();
       expect(second.terminal.count).toBe(1);
     } finally {

@@ -1,10 +1,8 @@
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
-import type { PersonShowMessage } from "@opensteer/protocol";
 import { DesktopWebLinkDeliverySchema } from "@opensteer/protocol/desktop";
-import { VoiceContext } from "@opensteer/client/react";
 import { VoiceAsk } from "./voice-ask.js";
-import { VoiceIsland, useVoiceRuntime } from "./voice.js";
-import { useVoiceCursor } from "./voice-cursor.js";
+import { VoiceIsland } from "./voice.js";
+import { WorkspaceVoice } from "./workspace/voice-navigation.js";
 import {
   hostMessageOutbox,
   assertMessageLogin,
@@ -12,11 +10,7 @@ import {
   startAccountSignIn,
   type AccountSignInFlow,
   type LoopbackAuthRelay,
-  handlePersonShow,
-  personShowFromCall,
 } from "@opensteer/client/host";
-import type { VoiceController } from "@opensteer/client/voice";
-import { useDictation } from "./dictation.js";
 import {
   desktopWebLinksReady,
   openDesktopWebLink,
@@ -336,21 +330,6 @@ export function AppShell({
     deploymentId: snapshot.deploymentId,
     userId: snapshot.user?.id ?? null,
   });
-  const { controller: dictation } = useDictation();
-  const voice = useVoiceRuntime(hostClient, dictation, () => {
-    // Settings and other full pages cover the conversation and any place beside it.
-    const match = /^\/tasks\/([^/]+)/.exec(location.pathname);
-    if (coveredRef.current || (!match && location.pathname !== "/"))
-      return { threadId: null, tabId: null };
-    const selection = placeSelection(new URLSearchParams(location.search));
-    return {
-      threadId: match ? decodeURIComponent(match[1]!) : null,
-      tabId: selection.kind === "place" ? selection.destination.tabId : null,
-    };
-  });
-  useEffect(() => {
-    voice?.refreshContext();
-  }, [voice, location.key]);
   const webLinkNavigation = useRef(nav);
   webLinkNavigation.current = nav;
   const webLinkHere = useRef<string | null>(null);
@@ -1148,16 +1127,15 @@ export function AppShell({
 
   const workspace = (
     <ThisDeviceProvider value={thisDevice}>
-      <VoiceContext value={voice}>
-        <WorkspaceProvider
-          attention={attention}
-          localMachine={localMachine}
-          nav={nav}
-          openDrawer={openMobileNavigation}
-          openWebLink={openWebLink}
-          toggleSidebar={toggleSidebarShortcut}
-        >
-          <PersonShowNavigation hostClient={hostClient} voice={voice} />
+      <WorkspaceProvider
+        attention={attention}
+        localMachine={localMachine}
+        nav={nav}
+        openDrawer={openMobileNavigation}
+        openWebLink={openWebLink}
+        toggleSidebar={toggleSidebarShortcut}
+      >
+        <WorkspaceVoice hostClient={hostClient}>
           {webLinkFailure ? (
             <DesktopWebLinkFailureNotice
               {...webLinkFailure}
@@ -1335,8 +1313,8 @@ export function AppShell({
               )}
             </TabCloserProvider>
           </AppIconProvider>
-        </WorkspaceProvider>
-      </VoiceContext>
+        </WorkspaceVoice>
+      </WorkspaceProvider>
     </ThisDeviceProvider>
   );
   return (
@@ -1384,7 +1362,7 @@ function ShellSidebar({
   ...props
 }: Omit<SidebarProps, "onNewTab" | "onOpenSearch" | "onCloseSearch" | "search">) {
   const newTab = useNewTab();
-  const { openDrawer, sidebar } = useWorkspace();
+  const { openDrawer } = useWorkspace();
   const [search, setSearch] = useState<SidebarProps["search"]>(null);
   const { collapsed, mobile, mobileOpen, onToggleCollapsed } = props;
   const openSearch = useCallback(() => {
@@ -1395,14 +1373,14 @@ function ShellSidebar({
       opener: focused instanceof HTMLElement && focused !== document.body ? focused : null,
     });
   }, [collapsed, mobile, mobileOpen, onToggleCollapsed, openDrawer]);
-  useEffect(() => sidebar.registerSearch(openSearch), [sidebar, openSearch]);
+  const closeSearch = useCallback(() => setSearch(null), []);
   return (
     <Sidebar
       {...props}
       hostClient={hostClient}
       onNewTab={() => newTab()}
       onOpenSearch={openSearch}
-      onCloseSearch={() => setSearch(null)}
+      onCloseSearch={closeSearch}
       search={search}
     />
   );
@@ -1580,53 +1558,4 @@ export function DesktopWebLinkFailureNotice({
       </button>
     </div>
   );
-}
-
-function PersonShowNavigation({
-  hostClient,
-  voice,
-}: {
-  readonly hostClient: HostClient;
-  readonly voice: VoiceController | null;
-}): ReactNode {
-  const location = useLocation();
-  const { nav } = useWorkspace();
-  const cursor = useVoiceCursor();
-  const personShowPort = useRef<(message: PersonShowMessage) => void>(() => undefined);
-  personShowPort.current = (message) => {
-    const match = /^\/tasks\/([^/]+)/.exec(location.pathname);
-    // The composer is where the person asked; any other field is work in progress.
-    const field = document.activeElement?.closest(
-      'input, textarea, [contenteditable]:not([contenteditable="false"]), iframe',
-    );
-    const editing = field && !field.hasAttribute("data-composer-input");
-    // A Run's own conversation shows only to a focused window, on screen or under
-    // a place; a voice call's agent shows to the person talking to it, even while
-    // a page holds focus.
-    const focused = document.hasFocus();
-    const snapshot = hostClient.getSnapshot();
-    const call = voice?.call() ?? null;
-    const shown = handlePersonShow(
-      snapshot,
-      message,
-      {
-        foreground: document.visibilityState === "visible",
-        call,
-        threadId: focused && !editing && match ? decodeURIComponent(match[1]!) : null,
-      },
-      (target) =>
-        cursor.show(target, personShowFromCall(message, call), () => {
-          // A shown place opens in the workspace, closing Settings if it is open over it.
-          if (target.kind === "place") nav.showPlace(target.destination);
-          else if (target.kind === "thread") nav.openConversation(nav.threadPath(target.threadId));
-          else nav.openConversation("/");
-        }),
-    );
-    if (shown) voice?.showed(message);
-  };
-  useEffect(
-    () => hostClient.subscribePersonShow((message) => personShowPort.current(message)),
-    [hostClient],
-  );
-  return cursor.layer;
 }

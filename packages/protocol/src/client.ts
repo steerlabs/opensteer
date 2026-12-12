@@ -39,6 +39,7 @@ import {
   RunnerIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
+import { WorkspaceRequestSchema } from "./workspace.js";
 
 import { ProtocolErrorSchema, type RealtimeFrameDiagnostic } from "./common.js";
 import { ComputerUseSessionIdSchema, computerUseMaxSessionApps } from "./computer-use.js";
@@ -293,6 +294,7 @@ const ProtocolErrorViewSchema = z.object(ProtocolErrorSchema.shape);
 
 export const HostToClientMessageSchema = z.discriminatedUnion("type", [
   PersonShowMessageSchema,
+  WorkspaceRequestSchema,
   HostTabsSchema,
   ComputerViewChangedSchema,
   ComputerViewRemovedSchema,

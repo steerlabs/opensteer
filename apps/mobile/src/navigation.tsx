@@ -1,3 +1,4 @@
+import { WorkspaceRoute } from "./voice/workspace-items.js";
 import { screenPresentations } from "./navigation-presentations.js";
 import type { ReactNode } from "react";
 import { SheetAnchor } from "./ui/sheet.js";
@@ -175,13 +176,17 @@ function ScreenLayout(props: {
   readonly children: ReactNode;
   readonly largeTitle: boolean;
   readonly modal: boolean;
-  readonly route: { readonly params?: unknown };
+  readonly route: { readonly key: string; readonly params?: unknown };
 }) {
   const focused = useIsFocused();
   // The window's top inset, read here outside the sheet's own pane, for a sheet that fits its
   // contents to grow no further than the window lets it (`useFitSheetHeight`).
   const windowTop = useSafeAreaInsets().top;
-  const content = <RouteReferences route={props.route}>{props.children}</RouteReferences>;
+  const content = (
+    <WorkspaceRoute value={props.route.key}>
+      <RouteReferences route={props.route}>{props.children}</RouteReferences>
+    </WorkspaceRoute>
+  );
   return (
     <>
       {props.modal ? (

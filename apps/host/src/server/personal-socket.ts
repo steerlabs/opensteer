@@ -254,6 +254,12 @@ export function attachPersonalSocket(options: {
       }
       if (!attached) throw new Error("Attach before subscribing");
       switch (message.type) {
+        case "client.workspace":
+          realtime.bindWorkspace(sink, message.sessionId);
+          break;
+        case "client.workspace.result":
+          realtime.workspaceResult(sink, message.id, message.result);
+          break;
         case "client.subscribe":
           sync.subscribe(message);
           break;

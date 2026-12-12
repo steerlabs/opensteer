@@ -4,12 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { placeList } from "@opensteer/client/host";
-import { PersonShowMessageSchema } from "@opensteer/protocol";
+import { PersonShowMessageSchema, workspaceItemLimit } from "@opensteer/protocol";
 import { createId } from "@opensteer/core";
-import { VoiceController } from "@opensteer/client/voice";
+import { VoiceController, type VoiceControllerInput } from "@opensteer/client/voice";
 import { VoiceProvider } from "./context.js";
+import { useWorkspaceItems, WorkspaceRoute } from "./workspace-items.js";
 
 const state = vi.hoisted(() => ({
+  input: null as VoiceControllerInput | null,
   host: null as MockHostClient | null,
   appState: "active",
   route: undefined as { key: string; name: string; params?: object } | undefined,
@@ -18,6 +20,18 @@ const state = vi.hoisted(() => ({
   unsubscribeNavigation: vi.fn(),
   removeAppState: vi.fn(),
 }));
+vi.mock("@opensteer/client/voice", async (load) => {
+  const actual = await load<typeof import("@opensteer/client/voice")>();
+  return {
+    ...actual,
+    VoiceController: class extends actual.VoiceController {
+      constructor(input: VoiceControllerInput) {
+        super(input);
+        state.input = input;
+      }
+    },
+  };
+});
 vi.mock("react-native", () => ({
   AppState: {
     get currentState() {
@@ -36,13 +50,16 @@ vi.mock("../navigation-ref.js", () => ({
   navigationRef: {
     isReady: () => true,
     getCurrentRoute: () => state.route,
-    getRootState: () => ({ routes: state.routes }),
+    getRootState: () => ({ routes: state.routes, index: state.routes.length - 1 }),
     dispatch: state.dispatch,
     addListener: () => state.unsubscribeNavigation,
   },
 }));
 const mobile = {
-  getSnapshot: () => ({ selection: { deploymentId: state.host?.getSnapshot().deploymentId } }),
+  getSnapshot: () => ({
+    selection: { deploymentId: state.host?.getSnapshot().deploymentId, hostClient: state.host },
+  }),
+  drafts: { readDraft: () => null },
 };
 const dictation = { getSnapshot: () => ({ owner: null }) };
 vi.mock("../ui/mobile-client-context.js", () => ({
@@ -59,6 +76,7 @@ afterEach(async () => {
   root = null;
   state.host?.dispose();
   state.host = null;
+  state.input = null;
   state.route = undefined;
   state.routes = [];
   state.appState = "active";
@@ -94,6 +112,72 @@ async function mount() {
   });
   return { host: state.host, snapshot, source, target, message };
 }
+
+it("uses the foreground stack, rechecking the host and visibility at dispatch", async () => {
+  const { snapshot, source, host } = await mount();
+  state.routes = [
+    { name: "Home", key: "home", params: { deploymentId: snapshot.deploymentId } },
+    state.route!,
+  ];
+  const { currentView, navigate } = state.input!;
+  const settings = { kind: "action" as const, action: "settings/devices" };
+  expect(currentView!()).toMatchObject({ screen: "task", threadId: source.id, foreground: true });
+  expect(navigate!(settings)).toBe(true);
+  expect(state.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: { name: "SettingsDevices", params: { deploymentId: snapshot.deploymentId } },
+  });
+  state.appState = "inactive";
+  expect(currentView!().foreground).toBe(false);
+  expect(navigate!(settings)).toBe(false);
+  state.appState = "active";
+  state.host = null;
+  expect(navigate!(settings)).toBe(false);
+  state.host = host;
+  expect(state.dispatch).toHaveBeenCalledOnce();
+});
+
+it("keeps a native list's last visible rows across pane changes and retires it on unmount", async () => {
+  const { snapshot } = await mount();
+  state.routes = [
+    { name: "Home", key: "home", params: { deploymentId: snapshot.deploymentId } },
+    state.route!,
+  ];
+  const read = () => state.input!.currentView!().visibleIds;
+  let report!: ReturnType<typeof useWorkspaceItems>;
+  function List({ visible }: { visible: boolean }) {
+    report = useWorkspaceItems(undefined, visible);
+    return null;
+  }
+  const draw = (visible: boolean | null) =>
+    act(() =>
+      root!.render(
+        <VoiceProvider>
+          <WorkspaceRoute value="task">
+            {visible === null ? null : <List visible={visible} />}
+          </WorkspaceRoute>
+        </VoiceProvider>,
+      ),
+    );
+  await draw(true);
+  const first = report;
+  const ids = Array.from({ length: workspaceItemLimit + 1 }, () => createId("message"));
+  const refresh = vi.spyOn(VoiceController.prototype, "refreshContext");
+  first(ids);
+  first(ids.slice(0, workspaceItemLimit));
+  expect(read()).toEqual(ids.slice(0, workspaceItemLimit));
+  expect(refresh).toHaveBeenCalledOnce();
+  await draw(false);
+  first(ids.slice(1));
+  expect(read()).toBeUndefined();
+  await draw(true);
+  expect(report).toBe(first);
+  expect(read()).toEqual(ids.slice(1));
+  await draw(null);
+  first(ids);
+  expect(read()).toBeUndefined();
+  refresh.mockRestore();
+});
 
 it("routes an authorized unloaded Thread through the existing Thread screen", async () => {
   const f = await mount();

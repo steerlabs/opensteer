@@ -76,6 +76,11 @@ nothing: the ask reaches the person on its own.
 A tree reaches only its own plugin (a screen can combine plugins), within 128 KiB and 500
 elements.
 
+Voice can open the current sidebar's labelled `screen` and `page` destinations. Give each
+one a short, distinct title or accessibility label safe to share with the agent. The app
+refreshes these choices with the tree. Long-press menus, external links, plugin calls and
+forms stay with the person.
+
 The phone reads the tree when first shown, on `ctx.opensteer.changed()`, when the plugin is turned
 Off or On, removed or updated, after a reconnect, on pull to refresh, on opening with a tree over
 30 seconds old, and after its tool actions settle; never on a timer, so call `changed()` whenever

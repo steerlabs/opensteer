@@ -5,8 +5,10 @@ import { useCallback, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
+import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
 import { SheetBar } from "../ui/sheet-bar.js";
+import { useSheetChrome } from "../ui/sheet-chrome-context.js";
 import { SheetScroll } from "../ui/sheet-scroll.js";
 import { enterTopLevel } from "../top-level.js";
 import { Symbol } from "../ui/symbol.js";
@@ -18,6 +20,7 @@ import {
   type AgentRowModel,
 } from "./agent-row.js";
 import { useConnectAgentFlow } from "./connect-agent-flow.js";
+import { useWorkspaceSheetRows, WorkspaceRows } from "../voice/workspace-items.js";
 
 export type AgentsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -76,20 +79,32 @@ function AgentsList(props: {
   };
   const now = new Date();
   const signIns = (flow.signIns ?? []).map((signIn) => ({
+    id: signIn.requestId,
     row: signInAgentRow(signIn, now),
     onPress: () => flow.openSignIn(signIn.requestId),
   }));
   const agents = (roster ?? []).map((line) => ({
+    id: line.connectionId,
     row: rosterAgentRow(line, { now, opens: "work" }),
     onPress: () => open(line),
   }));
   const active = [...signIns, ...agents.filter(({ row }) => row.active)];
   const quiet = agents.filter(({ row }) => !row.active);
+  const { scroll, bar, rows } = useWorkspaceSheetRows(
+    useSheetChrome()?.top,
+    useContentInsets().bottom,
+    !flow.connecting,
+  );
   const unreadable = roster === null && flow.agents.error !== null;
   const empty = roster !== null && active.length === 0 && quiet.length === 0;
   return (
     <>
-      <SheetScroll bar={<SheetBar onClose={close} title={title} />} gap={0} testID="agents-sheet">
+      <SheetScroll
+        ref={scroll}
+        bar={<SheetBar ref={bar} onClose={close} title={title} />}
+        gap={0}
+        testID="agents-sheet"
+      >
         <View style={styles.rows}>
           {roster === null ? (
             <View style={styles.note}>
@@ -115,13 +130,13 @@ function AgentsList(props: {
               </AppText>
             </View>
           ) : (
-            <>
+            <WorkspaceRows value={rows}>
               <Rows rows={active} />
               {active.length > 0 && quiet.length > 0 ? (
                 <View style={styles.hairline} testID="agents-split" />
               ) : null}
               <Rows rows={quiet} />
-            </>
+            </WorkspaceRows>
           )}
         </View>
         <View style={styles.foot}>
@@ -164,10 +179,14 @@ function AgentsList(props: {
 }
 
 function Rows(props: {
-  readonly rows: readonly { readonly row: AgentRowModel; readonly onPress: () => void }[];
+  readonly rows: readonly {
+    readonly id: string;
+    readonly row: AgentRowModel;
+    readonly onPress: () => void;
+  }[];
 }): ReactNode {
-  return props.rows.map(({ row, onPress }) => (
-    <AgentRow key={row.key} onPress={onPress} row={row} />
+  return props.rows.map(({ id, row, onPress }) => (
+    <AgentRow key={row.key} onPress={onPress} row={row} workspaceId={id} />
   ));
 }
 

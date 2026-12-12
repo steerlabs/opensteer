@@ -1478,6 +1478,10 @@ describeStore("managed memory passes", (it) => {
     );
     const call = (name: string, args: Record<string, unknown>, key: string) =>
       lastService!.callTool("", name, args, { caller, operationKey: key });
+    // The worker starts in a fresh session and recovers its own history without a task ID.
+    await expect(call("opensteer_task_read", {}, "tools-own-history")).resolves.toMatchObject({
+      task: { id: light.anchorThreadId },
+    });
     const listed = (await call("opensteer_task_list", { limit: 50 }, "tools-list")) as {
       readonly tasks: readonly { readonly id: string }[];
     };

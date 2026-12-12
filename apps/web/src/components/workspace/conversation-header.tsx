@@ -53,6 +53,7 @@ export function ConversationHeader({
   threadId,
   title,
   titleRef,
+  voice,
 }: {
   /** One muted line: a real reason it waits, the failure, or why it cannot be reached. */
   readonly cause: ReactNode;
@@ -67,10 +68,10 @@ export function ConversationHeader({
   readonly threadId: string;
   readonly title: string;
   readonly titleRef?: React.Ref<HTMLHeadingElement>;
+  readonly voice: boolean;
 }) {
   const { drawer, nav, phone, work } = useWorkspace();
   // This task's own standing and mark: another task changing never redraws its head.
-  const voice = useHostSelector(hostClient, selectVoiceThreadId) === threadId;
   const standing = useTaskStanding(hostClient, threadId);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -266,7 +267,7 @@ export function ConversationHeader({
               onConfirming={confirming}
               onDone={() => setMenuOpen(false)}
               onChangeIcon={
-                canChangeIcon
+                !voice && canChangeIcon
                   ? () => {
                       setMenuOpen(false);
                       setChangingIcon(true);
@@ -274,7 +275,7 @@ export function ConversationHeader({
                   : null
               }
               onRename={
-                canRename
+                !voice && canRename
                   ? () => {
                       setMenuOpen(false);
                       setEditing(true);
@@ -321,7 +322,6 @@ export function ConversationHeader({
  */
 const barRanks = { family: 1, find: 2, count: 3, mark: 4, picture: 5 } as const;
 
-const selectVoiceThreadId = (snapshot: HostSnapshot) => snapshot.voiceThreadId;
 const selectTaskMarksAvailable = (snapshot: HostSnapshot) => snapshot.taskMarksAvailable;
 const selectThreadRenameAvailable = (snapshot: HostSnapshot) => snapshot.threadRenameAvailable;
 

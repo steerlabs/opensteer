@@ -3914,6 +3914,7 @@ export function advertisedCapabilities(
     "programmable-apps-v1",
     "tool-output-detail-v1",
     "person-show-v1",
+    "workspace-v1",
     "quiet-tasks-v1",
     "harness-update-v1",
     "iphone-apps-v1",

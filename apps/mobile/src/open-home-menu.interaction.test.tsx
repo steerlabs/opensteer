@@ -158,7 +158,8 @@ vi.mock("@react-navigation/native", async () => {
   );
   return { ...core, NavigationContainer: core.BaseNavigationContainer };
 });
-vi.mock("@opensteer/client/react", () => ({
+vi.mock("@opensteer/client/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@opensteer/client/react")>()),
   useCloudComputer: () => ({
     act: vi.fn(),
     actionFailure: null,

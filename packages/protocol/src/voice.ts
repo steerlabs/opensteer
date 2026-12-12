@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { WorkspaceNameSchema, WorkspaceReferenceIdSchema } from "./workspace.js";
 import {
   BrowserSurfaceIdSchema,
   EnvironmentIdSchema,
   HarnessInstanceIdSchema,
   MessageOriginSchema,
+  RequestIdSchema,
   RunIdSchema,
   ThreadAccessModeSchema,
   ThreadIdSchema,
@@ -47,6 +49,11 @@ export const voiceMaxCallMs = 2 * 60 * 60_000;
 export const VoiceViewSchema = z.strictObject({
   threadId: ThreadIdSchema.nullable(),
   tabId: BrowserSurfaceIdSchema.nullable(),
+  /** Compact orientation only. Read the current ordered list and actions on demand. */
+  screen: WorkspaceNameSchema.optional(),
+  overlay: WorkspaceNameSchema.optional(),
+  focusedId: WorkspaceReferenceIdSchema.optional(),
+  waitingRequestIds: z.array(RequestIdSchema).max(8).optional(),
 });
 export type VoiceView = z.infer<typeof VoiceViewSchema>;
 
@@ -55,7 +62,9 @@ const voiceSession = { sessionId: VoiceSessionIdSchema };
 
 export const VoiceStartInputSchema = z.strictObject({
   ...voiceSession,
-  /** The computer and Codex account that carry the call and run its agent. */
+  /** An app with workspace-v1 answers on its own socket. */
+  workspace: z.literal(true).optional(),
+  /** The computer and AI account that carry the call and run its agent. */
   environmentId: EnvironmentIdSchema,
   harnessInstanceId: HarnessInstanceIdSchema,
   offer: VoiceSdpSchema,
@@ -73,10 +82,12 @@ export const VoiceOpenInputSchema = z.strictObject({
   environmentId: EnvironmentIdSchema,
   harnessInstanceId: HarnessInstanceIdSchema,
   accessMode: ThreadAccessModeSchema.optional(),
+  /** Only the person can start fresh after removing the current conversation's computer. */
+  replaceThreadId: ThreadIdSchema.optional(),
 });
 export const VoiceOpenResultSchema = z.object({
   threadId: ThreadIdSchema,
-  /** The computer and Codex account the Thread is on, which carry its calls. */
+  /** The computer and AI account the Thread is on, which carry its calls. */
   environmentId: EnvironmentIdSchema,
   harnessInstanceId: HarnessInstanceIdSchema,
 });
@@ -110,12 +121,16 @@ export type VoiceStopInput = z.infer<typeof VoiceStopInputSchema>;
 export const VoiceRefusalReasonSchema = z.enum([
   /** The computer's Opensteer predates voice calls with an agent. */
   "voice-runner-unsupported",
-  /** The account's Codex lacks the realtime voice this release drives. */
+  /** The selected engine lacks the required realtime voice interface. */
   "voice-engine-unsupported",
-  /** Not this person's usable, signed-in ChatGPT account on that computer. */
+  /** The account is unavailable on that computer. */
   "voice-account-unavailable",
+  /** A stored model or access mode is no longer available. */
+  "voice-configuration-unavailable",
   /** The vendor refused the call, e.g. the plan has no voice. */
   "voice-refused",
+  /** The previous conversation turn is still finishing. */
+  "voice-busy",
   /** The call is over: stopped, expired, replaced by a newer call, or failed. */
   "voice-ended",
 ]);

@@ -1,4 +1,5 @@
 import { createId, type RequestId } from "@opensteer/core";
+import { CommandRequestStore } from "@opensteer/database";
 import {
   describeStore,
   pendingEvent,
@@ -147,6 +148,80 @@ function deadline<T>(promise: Promise<T>, message: string): Promise<T> {
 }
 
 describeStore("Held Request lifecycle", (it) => {
+  for (const [outcome, message] of [
+    [{ status: "done", result: { type: "plugins.connection.set" } }, "it was made"],
+    [{ status: "failed", code: "conflict", message: "Changed" }, "Changed"],
+    [{ status: "unknown" }, "does not know whether it took effect"],
+  ] as const) {
+    it(`waits for the command receipt and delivers the same answer on replay (${outcome.status})`, async ({
+      storeFixture,
+    }) => {
+      const f = await setup(storeFixture, `held-command-${outcome.status}`);
+      const commands = new CommandRequestStore(f.database, f.store.requests);
+      const proposal = {
+        ownerUserId: f.userId,
+        origin: { runId: f.run.id, threadId: f.thread.id },
+        callId: "held-command",
+        part: {
+          type: "plugins.connection.set",
+          family: "plugins",
+          face: "approve",
+          summary: "Connect the plugin",
+          gives: null,
+          command: { type: "plugins.connection.set" },
+          secretPaths: [],
+          governs: { kind: "plugin", id: "plugin" },
+          askKey: "a".repeat(64),
+          argumentsDigest: "b".repeat(64),
+          proposer: { kind: "run", name: "Agent", taskTitle: null, key: f.thread.id },
+          agentReason: null,
+          editor: null,
+        },
+        presentation: {
+          kind: "external",
+          title: "Connect the plugin",
+          subject: { kind: "thread", id: f.thread.id },
+        },
+      } satisfies Parameters<CommandRequestStore["open"]>[0];
+      const opened = await commands.open(proposal);
+      if (opened.status !== "pending") throw new Error("Expected a pending command");
+      const requestId = opened.request.id;
+      await commands.beginApproval({
+        requestId,
+        expectedRevision: (await f.store.requests.revision(requestId))!,
+        resolvedBy: f.userId,
+        accept: () => undefined,
+        approvalKey: "approve",
+        approved: { command: proposal.part.command },
+      });
+      const retry = await commands.open(proposal);
+      expect(retry).toMatchObject({ status: "answered", outcome: { status: "running" } });
+      const approved = (await f.store.requests.get(requestId))!;
+      expect(approved.status).toBe("fulfilled");
+      await expect(f.continuations.outcome(approved)).resolves.toBeNull();
+
+      const input = { ...f.input, tool: "opensteer_command" };
+      const first = f.hold.wait({ ...input, result: { requestId, status: "pending" } });
+      void first.catch(() => undefined);
+      try {
+        await deadline(f.read.promise, "Hold never read the approved command");
+        await commands.settle(requestId, outcome);
+        const result = await deadline(first, "Receipt never reached the held call");
+        expect(result?.record).toMatchObject({ requestId, status: "fulfilled" });
+        expect(result?.text).toContain(message);
+        await expect(f.hold.wait({ ...input, result: retry })).resolves.toEqual(result);
+        const settled = await commands.open(proposal);
+        await expect(f.hold.wait({ ...input, result: settled })).resolves.toMatchObject({
+          record: { requestId, status: "fulfilled", outcome },
+        });
+      } finally {
+        f.controller.abort();
+        await Promise.allSettled([first]);
+        await f.continuations.close();
+      }
+    });
+  }
+
   for (const aborted of [false, true]) {
     it(`delivers ${aborted ? "one fallback after abort" : "the answer in the call with no wake-up"}`, async ({
       storeFixture,

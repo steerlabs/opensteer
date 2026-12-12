@@ -1,3 +1,4 @@
+import { useWorkspaceItems } from "../voice/workspace-items.js";
 import {
   matchSearch,
   placeFilterList,
@@ -185,6 +186,17 @@ export interface TabListProps {
  * (then tap where it goes), group, ungroup, close.
  */
 export function TabList(props: TabListProps): ReactNode {
+  const publish = useWorkspaceItems();
+  const reportTabs = useCallback(
+    ({ viewableItems }: { viewableItems: readonly { item: GridRow }[] }) => {
+      const visible = viewableItems.flatMap(({ item }) => item.cells);
+      // A collapsed group occupies a position but has no tab ID. Do not renumber the remaining cards.
+      publish(
+        visible.every((cell) => cell.kind === "tab") ? visible.map((cell) => cell.tabId) : [],
+      );
+    },
+    [publish],
+  );
   const { hostClient } = props;
   const client = hostClient;
   const strip = useTabStrip(hostClient);
@@ -697,6 +709,7 @@ export function TabList(props: TabListProps): ReactNode {
           <FlatList
             contentContainerStyle={[styles.content, { paddingBottom: chromeHeight + space[16] }]}
             data={rows}
+            onViewableItemsChanged={reportTabs}
             getItemLayout={getItemLayout}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"

@@ -15,6 +15,24 @@
   color: var(--ink-on-ember);
 }
 
+.dialog--large:has(> .dialog__header > .workspace-voice) .settings-layout {
+  --settings-gutter-end: calc(var(--space-32) + 2 * var(--control-height));
+}
+.workspace-voice[aria-pressed="true"] {
+  color: var(--ember);
+  background: var(--fill-match);
+}
+
+.dialog--large > .dialog__footer:has(> .voice-dock) {
+  padding: var(--space-8) var(--space-16);
+}
+.dialog--large > .dialog__footer > .voice-dock {
+  flex: 1;
+  min-width: 0;
+  margin-right: 0;
+  padding-bottom: 0;
+}
+
 .voice-dock {
   max-width: var(--composer-max-width);
   margin: 0 auto;
@@ -68,6 +86,31 @@
 
 .voice-slot {
   padding: 0 var(--space-16) var(--space-14);
+}
+
+.voice-history {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-8);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.voice-history select {
+  min-width: 0;
+  color: var(--text-soft);
+  font: inherit;
+  cursor: pointer;
+}
+.voice-recovery {
+  flex-wrap: wrap;
+}
+.voice-recovery p {
+  flex: 1 1 240px;
+  margin: 0 var(--space-6);
+  color: var(--text-soft);
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
 }
 
 .voice-start {

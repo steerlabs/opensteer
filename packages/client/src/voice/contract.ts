@@ -1,3 +1,4 @@
+import type { ThreadId } from "@opensteer/core";
 import type { VoiceView } from "@opensteer/protocol/voice";
 import type { ActivityIcon, PasswordsSetupOffer } from "../host/agent-activity-model.js";
 import type { TabDestination } from "../host/surfaces.js";
@@ -29,10 +30,15 @@ export type VoiceUnavailableReason = "insecure-context" | "unsupported";
 
 /** What happens on a call, in vendor-neutral terms. */
 export type VoiceCallEvent =
+  /** The provider detected speech before it had any words to display. */
+  | { readonly type: "speech-started" }
   /** The person is talking; `text` is what has been recognized so far. */
   | { readonly type: "hearing"; readonly text: string }
   /** The person finished an utterance. `turnId` is unique within the call. */
   | { readonly type: "heard"; readonly turnId: string; readonly text: string }
+  /** An audio relay can finish hearing a request before it has passed it to the agent. */
+  | { readonly type: "delivery"; readonly confirmed: false; readonly turnId: string }
+  | { readonly type: "delivery"; readonly confirmed: true }
   /** The voice is talking; `text` is what it has said so far this turn. */
   | { readonly type: "speaking"; readonly text: string }
   /** The voice finished talking. */
@@ -69,6 +75,8 @@ export interface VoiceProvider {
   /** Opens a call. Rejects with `VoiceStartError` when it cannot start. */
   open(input: {
     readonly signal: AbortSignal;
+    /** Keep the microphone silent until the caller applies the current mute state. */
+    readonly startMuted?: boolean;
     readonly onEvent: (event: VoiceCallEvent) => void;
   }): Promise<VoiceCall>;
 }
@@ -80,9 +88,30 @@ export type VoiceStartFailure =
   | "insecure-context"
   | "no-account"
   | "update-computer"
-  | "update-codex"
+  | "configuration"
+  | "update-engine"
   | "refused"
+  | "busy"
   | "connection-failed";
+
+export function voiceStartFailure(reason: string | undefined): VoiceStartFailure {
+  switch (reason) {
+    case "voice-runner-unsupported":
+      return "update-computer";
+    case "voice-engine-unsupported":
+      return "update-engine";
+    case "voice-configuration-unavailable":
+      return "configuration";
+    case "voice-account-unavailable":
+      return "no-account";
+    case "voice-busy":
+      return "busy";
+    case "voice-refused":
+      return "refused";
+    default:
+      return "connection-failed";
+  }
+}
 
 export class VoiceStartError extends Error {
   readonly failure: VoiceStartFailure;
@@ -110,7 +139,8 @@ export type VoicePhase =
   /** The voice is talking. */
   | "speaking";
 
-export type VoiceNoticeKind = VoiceStartFailure | "ended" | "idle" | "connection-lost";
+export type VoiceNoticeKind =
+  VoiceStartFailure | "ended" | "idle" | "connection-lost" | "computer-removed" | "unconfirmed";
 
 export interface VoiceNotice {
   readonly kind: VoiceNoticeKind;
@@ -156,6 +186,11 @@ export const idleVoiceSnapshot: VoiceSnapshot = {
   notice: null,
 };
 
+export interface VoiceAccount {
+  readonly environmentId: string;
+  readonly harnessInstanceId: string;
+}
+
 /** What a client's voice UI drives: the runtime's one `VoiceController`. */
 export interface VoiceControls {
   subscribe(listener: () => void): () => void;
@@ -166,6 +201,8 @@ export interface VoiceControls {
   /** The person's Voice Thread, created the first time anyone needs it. */
   openThread(): Promise<string | null>;
   start(): Promise<void>;
+  /** Explicit consent to start a new history on the named computer and account. */
+  startFresh?(previousThreadId: ThreadId, account: VoiceAccount): Promise<void>;
   stop(): unknown;
   setMuted(muted: boolean): void;
   dismissNotice(): void;

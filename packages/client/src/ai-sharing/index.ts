@@ -4,8 +4,16 @@ import type { HostSnapshot } from "../host/client.js";
 export type AiSharingScope = "content" | "audio";
 export const aiSharingDisclosureVersion = 1;
 export const genericAiCompany = "the AI services set up on your computer";
-/** Live voice only runs through Codex, whichever AI the computer's agents use. */
-export const liveAudioCompanies: readonly string[] = ["OpenAI"];
+/** The account actually carrying the call. A delegated task never receives microphone audio. */
+export function liveAudioCompanies(
+  snapshot: Pick<HostSnapshot, "harnesses" | "environments">,
+  harnessInstanceId: string,
+): readonly string[] {
+  const account = snapshot.harnesses.find(({ id }) => id === harnessInstanceId);
+  if (!account) return [genericAiCompany];
+  if (account.driverKind === "codex") return ["OpenAI"];
+  return aiCompanies({ ...snapshot, harnesses: [account] });
+}
 
 const companies = new Map(
   Object.entries({

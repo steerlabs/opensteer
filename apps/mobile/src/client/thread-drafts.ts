@@ -1571,6 +1571,6 @@ function draftEmpty(fields: DraftFields): boolean {
 }
 
 /** Spaces alone are saved as typed, but they are nothing to come back to. */
-function draftHasContent(draft: ThreadDraft): boolean {
+export function draftHasContent(draft: ThreadDraft): boolean {
   return draft.text.trim() !== "" || !draftEmpty({ ...draftFields(draft), text: "" });
 }

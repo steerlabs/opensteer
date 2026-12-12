@@ -21,6 +21,7 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import {
   color,
   controlFontScaleLimit,
@@ -150,7 +151,8 @@ function changeDocks(delta: number) {
 export function VoiceDock(props: { readonly slot?: boolean }): ReactNode {
   const onScreen = useIsFocused();
   const inView = usePaneInView();
-  const focused = onScreen && inView;
+  const covered = useSidebarVisible();
+  const focused = onScreen && inView && !covered;
   const controller = useContext(VoiceContext);
   const showing = useVoiceValue(selectShowing);
   useEffect(() => {

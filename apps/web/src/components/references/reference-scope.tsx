@@ -56,13 +56,13 @@ export function openOutside(url: string): void {
  * at that point; the task finds it there, or says it isn't available.
  */
 export function useOpenPersonalDestination(
-  openFile: (input: FileOpenInput) => Promise<void>,
-): (destination: ReferenceDestination) => Promise<void> {
+  openFile: (input: FileOpenInput) => void,
+): (destination: ReferenceDestination) => void {
   const nav = useOptionalWorkspace()?.nav ?? null;
   const navigate = useNavigate();
   const openPage = useAreaNavigate();
   return useCallback(
-    async (destination) => {
+    (destination) => {
       const conversation = (
         threadId: string,
         options: { readonly messageId?: string; readonly query?: Record<string, string> } = {},
@@ -145,14 +145,14 @@ export function PersonalReferences({
     [ownThreadId],
   );
   const openAttachment = useCallback(
-    async (input: FileOpenInput) => setFile({ input, threadId: null }),
+    (input: FileOpenInput) => setFile({ input, threadId: null }),
     [],
   );
   const openReference = useOpenPersonalDestination(openAttachment);
   const value = useMemo<ReferenceScope>(
     () => ({
       context: { kind: "personal", client, deploymentId, threadId: ownThreadId },
-      navigation: { openFile, openReference },
+      navigation: { openFile, openReference: async (destination) => openReference(destination) },
     }),
     [client, deploymentId, ownThreadId, openFile, openReference],
   );

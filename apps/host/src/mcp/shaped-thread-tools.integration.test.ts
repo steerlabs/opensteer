@@ -2161,6 +2161,53 @@ describeStore("shaped agent task tools", (it) => {
     expect(older.items.some((i) => page.items.some((p) => p.itemId === i.itemId))).toBe(false);
   });
 
+  it("keeps Voice as the caller when targeting a task and never defaults a task tool to the call", async ({
+    storeFixture,
+  }) => {
+    const f = await storeFixture.startRunFixture("voice-operator");
+    const target = await storeFixture.startRunFixture("voice-chosen-task");
+    await storeFixture.database
+      .updateTable("threads")
+      .set({ purpose: "voice" })
+      .where("id", "=", f.thread.id)
+      .execute();
+    const s = setup(storeFixture, f);
+    const caller = { ...s.caller, thread: { ...s.caller.thread, purpose: "voice" as const } };
+    const call = { caller, operationKey: randomUUID() };
+    const missing = { code: "bad_request", message: expect.stringContaining("must name taskId") };
+    await expect(s.read({}, caller)).rejects.toMatchObject(missing);
+    await expect(s.product.opensteer_task_interrupt({ ...call, input: {} })).rejects.toMatchObject(
+      missing,
+    );
+    await expect(
+      s.product.opensteer_task_update({ ...call, input: { done: true } }),
+    ).rejects.toMatchObject(missing);
+    await expect(
+      s.product.opensteer_task_configure({
+        ...call,
+        input: { modelSelection: testModelSelection },
+      }),
+    ).rejects.toMatchObject(missing);
+    for (const action of ["list", "resume"] as const)
+      await expect(
+        s.product.opensteer_task_queue({ ...call, input: { action } }),
+      ).rejects.toMatchObject(missing);
+
+    const taskId = target.thread.id;
+    expect((await s.read({ taskId }, caller)).thread.id).toBe(taskId);
+    expect(await s.product.opensteer_task_interrupt({ ...call, input: { taskId } })).toMatchObject({
+      interruptedRunId: target.run.id,
+    });
+    expect(
+      await storeFixture.database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", f.run.id)
+        .where("type", "=", "run.interrupt")
+        .execute(),
+    ).toEqual([]);
+  });
+
   it("reads configure and lists queue by default on this task and refuses unnamed connection targets", async ({
     storeFixture,
   }) => {

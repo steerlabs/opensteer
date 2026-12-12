@@ -267,6 +267,7 @@ export function useConnectAgentFlow(input: {
     agents,
     connections,
     connectDisabled,
+    connecting,
     /** The sheet itself: drawn by whichever screen started the flow. */
     connectSheet,
     openAccount,

@@ -6,7 +6,7 @@ import { DeviceIdSchema } from "@opensteer/core";
 // @vitest-environment happy-dom
 
 import { aiSharingTestPermission } from "../../test-support/ai-sharing.js";
-import { idleVoiceSnapshot, type VoiceSnapshot } from "@opensteer/client/voice";
+import { idleVoiceSnapshot, voiceRecovery, type VoiceSnapshot } from "@opensteer/client/voice";
 import { DictationController } from "@opensteer/client/dictation";
 import type { DictationEvent, DictationPort } from "@opensteer/protocol/dictation";
 import {
@@ -1678,6 +1678,7 @@ async function mount(
     readonly draftPage?: import("@opensteer/core").BrowserPageContentPart;
     /** Where the screen holding the pane takes the reader once its task is gone. */
     readonly onGone?: () => void;
+    readonly onOpenThread?: (id: string) => void;
   } = {},
 ) {
   const drafts = createThreadDraftStore({
@@ -1703,7 +1704,7 @@ async function mount(
       onAnchorReleased={() => undefined}
       onGone={options.onGone ?? (() => undefined)}
       onHeader={onHeader}
-      onOpenThread={() => undefined}
+      onOpenThread={options.onOpenThread ?? (() => undefined)}
       withPage={options.withPage}
       requestId={options.requestId ?? null}
       threadId={threadId}
@@ -5711,6 +5712,7 @@ function voiceController(phase: VoiceSnapshot["phase"]) {
     getSnapshot: () => snapshot,
     subscribeLevel: () => () => undefined,
     start: vi.fn(async () => undefined),
+    startFresh: vi.fn(async () => undefined),
     stop: vi.fn(),
     openThread: vi.fn(async () => null),
     setMuted: vi.fn(),
@@ -5895,6 +5897,101 @@ const inDock = (container: HTMLElement, selector: string) =>
   container.querySelector('[data-testid="composer-dock"]')?.querySelector(selector) ?? null;
 
 describe("the Voice Thread", () => {
+  it("offers an explicit fresh start on the named computer only after removal, then keeps these calls readable", async () => {
+    const voice = voiceController("idle");
+    voice.publish({ available: false });
+    const original = voiceThreadSnapshot({ entries: [said("Keep these words", null)] });
+    const removed = { id: workId, createdAt: at, removed: true };
+    const settings = {
+      ...original.personalSettings!,
+      voiceThreadId: workId,
+      voiceHistories: [removed],
+    };
+    const snapshot = { ...original, personalSettings: settings };
+    const host = fakeHost(snapshot);
+    harness.activeHost = host.client;
+    const onOpenThread = vi.fn();
+    const { container, root, pane } = await mount(host, workId, { onOpenThread });
+    await act(async () =>
+      root.render(
+        drawVoice(
+          voice,
+          pane(() => undefined),
+        ),
+      ),
+    );
+    const replacement = voiceRecovery(snapshot)!.account!;
+    expect(text(container)).toContain(replacement.label);
+    expect(text(container)).toContain("Approval will be required");
+    expect(container.querySelector('[aria-label^="Model:"]')).toBeNull();
+    expect(voice.controller.startFresh).not.toHaveBeenCalled();
+    await press(container, `Start fresh with ${replacement.label}`);
+    expect(voice.controller.startFresh).toHaveBeenCalledExactlyOnceWith(workId, {
+      environmentId: replacement.environmentId,
+      harnessInstanceId: replacement.harnessInstanceId,
+    });
+    expect(voice.controller.start).not.toHaveBeenCalled();
+    const next = createId("thread");
+    host.move({
+      ...snapshot,
+      voiceThreadId: next,
+      personalSettings: {
+        ...settings,
+        voiceThreadId: next,
+        voiceHistories: [{ id: next, createdAt: at, removed: false }, removed],
+      },
+    });
+    await settle();
+    expect(text(container)).toContain("Keep these words");
+    expect(onOpenThread).not.toHaveBeenCalled();
+    await press(container, "Open current Voice history");
+    expect(onOpenThread).toHaveBeenCalledExactlyOnceWith(next);
+    expect(container.querySelector('[aria-label="Composer"], [aria-label^="Model:"]')).toBeNull();
+    expect(hasButton(container, "Talk to Opensteer")).toBe(false);
+    expect(hasButton(container, "Start fresh")).toBe(false);
+    await act(async () => voice.move("listening"));
+    expect(inDock(container, '[aria-label="Voice: Listening"]')).not.toBeNull();
+  });
+
+  it("never offers to replace an offline computer, or starts without an eligible account", async () => {
+    const voice = voiceController("idle");
+    voice.publish({ available: false });
+    const original = voiceThreadSnapshot({});
+    const offline = {
+      ...original,
+      environments: original.environments.map((item) => ({ ...item, connected: false })),
+      personalSettings: {
+        ...original.personalSettings!,
+        voiceThreadId: workId,
+        voiceHistories: [{ id: workId, createdAt: at, removed: false }],
+      },
+    };
+    const host = fakeHost(offline);
+    harness.activeHost = host.client;
+    const { container, root, pane } = await mount(host, workId);
+    await act(async () =>
+      root.render(
+        drawVoice(
+          voice,
+          pane(() => undefined),
+        ),
+      ),
+    );
+    expect(button(container, "Talk to Opensteer").disabled).toBe(true);
+    expect(hasButton(container, "Start fresh")).toBe(false);
+    host.move({
+      ...offline,
+      personalSettings: {
+        ...offline.personalSettings,
+        voiceHistories: [{ id: workId, createdAt: at, removed: true }],
+      },
+    });
+    await settle();
+    expect(text(container)).toContain("Connect a computer");
+    expect(button(container, "Start fresh").disabled).toBe(true);
+    expect(voice.controller.startFresh).not.toHaveBeenCalled();
+  });
+
   it("offers a call where the composer would be, and the call's bar takes that place", async () => {
     const voice = voiceController("idle");
     const host = fakeHost(voiceThreadSnapshot({}));

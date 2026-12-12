@@ -1492,11 +1492,10 @@ integration.sequential("conversation delivery", () => {
       await receipt(`stop-late-receipt-${outcome}`, f);
     },
   );
-  it("claims Stop ahead of a pending or dispatched steer only for the same Run", async ({
-    storeFixture,
-  }) => {
-    const { fixture, running, send, steerCommand, stop, database, store } = storeFixture;
-    for (const status of ["pending", "dispatched"] as const) {
+  it.for(["pending", "dispatched"] as const)(
+    "claims Stop ahead of a %s steer only for the same Run",
+    async (status, { storeFixture }) => {
+      const { fixture, running, send, steerCommand, stop, database, store } = storeFixture;
       const f = await fixture(`stop-claim-${status}`);
       const runId = await running(f, `initial-stop-claim-${status}`);
       const input = await send(f, `held-steer-${status}`);
@@ -1540,8 +1539,8 @@ integration.sequential("conversation delivery", () => {
           .where("id", "=", steer.id)
           .executeTakeFirstOrThrow(),
       ).toEqual({ status });
-    }
-  });
+    },
+  );
   it("cancels follow-ups a Stop finds waiting for a restart that never reached the Runner", async ({
     storeFixture,
   }) => {
@@ -1621,11 +1620,11 @@ integration.sequential("conversation delivery", () => {
     storeFixture,
   }) => {
     const { fixture, running, emit, store, database } = storeFixture;
-    const a = await fixture("deadline-fails");
-    const b = await fixture("deadline-stops");
-    const runs = [await running(a, "overdue-a"), await running(b, "overdue-b")];
-    await emit(a, runs[0]!, "run.phase", { phase: "background" });
-    await emit(b, runs[1]!, "run.phase", { phase: "background" });
+    const voice = await fixture("deadline-voice");
+    const task = await fixture("deadline-task", { purpose: "task" });
+    const runs = [await running(voice, "overdue-a"), await running(task, "overdue-b")];
+    await emit(voice, runs[0]!, "run.phase", { phase: "background" });
+    await emit(task, runs[1]!, "run.phase", { phase: "background" });
     // The Run the sweep reaches first cannot record its stop, on any pass.
     const [first] = runs.toSorted();
     await sql`create function refuse_overdue_stop() returns trigger language plpgsql as $$

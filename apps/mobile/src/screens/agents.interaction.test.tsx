@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
 
 import { MockHostClient, mockAgentWorkAgents, mockConnectedAgents } from "@opensteer/client/mock";
+import { createId } from "@opensteer/core";
 import type { AgentConnectionConsent } from "@opensteer/protocol";
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode, type Ref } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectAgentSheet } from "./external-agent-setup-sheet.js";
+import { SheetChromeContext } from "../ui/sheet-chrome-context.js";
+import { WorkspaceItems, WorkspaceRoute, type WorkspaceList } from "../voice/workspace-items.js";
 
 const state = vi.hoisted(() => ({
   host: null as unknown,
@@ -23,6 +26,7 @@ vi.mock("react-native", () => ({
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     disabled?: boolean;
     onPress?: () => void;
+    ref?: Ref<HTMLButtonElement>;
     testID?: string;
   }) => (
     <button
@@ -31,13 +35,21 @@ vi.mock("react-native", () => ({
       data-testid={props.testID}
       disabled={props.disabled}
       onClick={props.onPress}
+      ref={props.ref}
     >
       {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
     </button>
   ),
   StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  ScrollView: (props: { children?: ReactNode; testID?: string; ref?: Ref<HTMLElement> }) => (
+    <main data-testid={props.testID} ref={props.ref}>
+      {props.children}
+    </main>
+  ),
+  View: (props: { children?: ReactNode; testID?: string; ref?: Ref<HTMLDivElement> }) => (
+    <div data-testid={props.testID} ref={props.ref}>
+      {props.children}
+    </div>
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
@@ -85,21 +97,13 @@ vi.mock("../ui/primitives.js", () => ({
 }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => false }));
-vi.mock("../ui/sheet-bar.js", () => ({
-  SheetBar: (props: { title: string; onClose: () => void }) => (
-    <header>
-      <h1>{props.title}</h1>
-      <button aria-label="Close" onClick={props.onClose} />
-    </header>
-  ),
+vi.mock("../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
+vi.mock("../ui/pane.js", () => ({
+  useContentInsets: () => ({ bottom: 12, left: 0, right: 0, top: 0 }),
 }));
-vi.mock("../ui/sheet-scroll.js", () => ({
-  SheetScroll: (props: { bar: ReactNode; children?: ReactNode; testID?: string }) => (
-    <main data-testid={props.testID}>
-      {props.bar}
-      {props.children}
-    </main>
-  ),
+vi.mock("../ui/screen.js", () => ({
+  useGutter: () => 16,
+  useReadingColumn: () => ({}),
 }));
 vi.mock("./external-agent-mark.js", () => ({
   ExternalAgentMark: (props: { working?: boolean }) => (
@@ -127,16 +131,33 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function open(client: MockHostClient) {
+async function open(
+  client: MockHostClient,
+  items = new Map<string, WorkspaceList>(),
+  native = false,
+) {
   host = client;
   state.host = client;
   const container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
   await act(async () =>
     root!.render(
-      <AgentsScreen
-        route={{ key: "agents", name: "Agents", params: { deploymentId: "deployment-a" } } as never}
-      />,
+      <WorkspaceItems
+        value={(key, list) => {
+          if (list) items.set(key, list);
+          else items.delete(key);
+        }}
+      >
+        <WorkspaceRoute value="agents">
+          <SheetChromeContext value={native ? { top: 64, setOptions: () => undefined } : null}>
+            <AgentsScreen
+              route={
+                { key: "agents", name: "Agents", params: { deploymentId: "deployment-a" } } as never
+              }
+            />
+          </SheetChromeContext>
+        </WorkspaceRoute>
+      </WorkspaceItems>,
     ),
   );
   return container;
@@ -157,6 +178,53 @@ const seeded = () =>
   new MockHostClient({ latencyMs: 0, connections: mockConnectedAgents("seeded").connections });
 
 describe("the list of agents on the phone", () => {
+  it.each(["native", "sticky"])(
+    "reads only the visible rows under the %s bar after scrolling",
+    async (bar) => {
+      const sample = mockConnectedAgents("seeded").connections[0]!;
+      const connections = Array.from({ length: 40 }, () => ({
+        ...sample,
+        id: createId("agentConnection"),
+      }));
+      const client = new MockHostClient({ latencyMs: 0, connections, connectionConsent: grok });
+      const items = new Map<string, WorkspaceList>();
+      const page = await open(client, items, bar === "native");
+      await vi.waitFor(() => expect(rows(page)).toHaveLength(41));
+      const sheet = page.querySelector("main")!;
+      const measure = vi
+        .spyOn(sheet, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(0, 100, 320, 192));
+      if (bar === "sticky")
+        vi.spyOn(sheet.firstElementChild!, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, 100, 320, 64),
+        );
+      const ids = rows(page).map((row) =>
+        row.dataset.testid!.replace(/^agent-row:(?:sign-in:)?/u, ""),
+      );
+      expect(ids[0]).toBe(grok.requestId);
+      let offset = 0;
+      for (const [index, row] of rows(page).entries())
+        vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+          () => new DOMRect(0, 164 + index * 48 - offset, 320, 48),
+        );
+      expect(measure).not.toHaveBeenCalled();
+      const visible = () => items.get("agents")?.visibleIds();
+      expect(visible()).toEqual(ids.slice(0, 2));
+      // With every row still mounted, move beyond the first 32 without triggering a render.
+      offset = 34 * 48;
+      expect(visible()).toEqual(ids.slice(34, 36));
+      await act(async () => rows(page)[35]!.click());
+      expect(pushed()[0].params.connectionId).toBe(visible()![1]);
+      await act(async () => button(page, "Connect an agent")!.click());
+      expect(visible()).toBeUndefined();
+      await act(async () => state.sheet!.onClose());
+      expect(visible()).toEqual(ids.slice(34, 36));
+      act(() => root!.unmount());
+      root = undefined;
+      expect(items.size).toBe(0);
+    },
+  );
+
   it("lists every connected agent in one shape, the busy ones set apart by a hairline only", async () => {
     const client = seeded();
     client.mockAgentWork();
@@ -297,7 +365,7 @@ describe("the list of agents on the phone", () => {
 
   it("closes from its bar", async () => {
     const page = await open(seeded());
-    expect(page.querySelector("h1")?.textContent).toBe("External agents");
+    expect(page.textContent).toContain("External agents");
     await act(async () => button(page, "Close")!.click());
     expect(state.goBack).toHaveBeenCalledOnce();
     expect(state.dispatch).not.toHaveBeenCalled();

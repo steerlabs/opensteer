@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "../workspace/workspace-view.js";
 import { act as owned, failureWords } from "../use-action.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import {
@@ -64,6 +65,7 @@ function AutomationDetail({ triggerId }: { readonly triggerId: string }) {
   );
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot);
   const detail = state.data?.definition ?? null;
+  useWorkspaceView(detail && { screen: "automation", focusedId: detail.trigger.id });
   const error = state.error;
   const missing = state.status === "failed" && state.issue.code === "access-lost";
 
