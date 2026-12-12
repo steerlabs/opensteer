@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { Home, fixture } from "./home.ts";
 
+// Every test here drives a real workerd child: the unit default assumes in-process work.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
 const plugin = "cron-guard";
 const home = new Home();
 const burst = () =>

@@ -171,7 +171,7 @@ function pluginFiles(
         return { path: "./" + file, external: true };
       });
       b.onLoad({ filter: /.*/, namespace: "virtual" }, (args) => {
-        if (args.path.startsWith("node_modules/")) return;
+        if (args.path.startsWith("node_modules/")) return undefined;
         const data = binary.get(args.path);
         if (data) return { contents: data, loader: "binary" };
         if (
@@ -179,6 +179,7 @@ function pluginFiles(
           encoder.encode(fs.read(args.path) ?? "").length > 2_000_000
         )
           return { errors: [{ text: args.path + " is over the 2 MB compiled-file limit." }] };
+        return undefined;
       });
     },
   };

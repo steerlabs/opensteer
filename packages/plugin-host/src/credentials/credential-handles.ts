@@ -1027,9 +1027,9 @@ export async function pluginCredential(key: CryptoKey, app: string, grant: Crede
 }
 
 export async function rejectedCredential(key: CryptoKey, app: string, handle: string) {
-  if (!new RegExp(`^${handleSource}$`, "u").test(handle)) return;
+  if (!new RegExp(`^${handleSource}$`, "u").test(handle)) return undefined;
   const result = await Effect.runPromise(open(key, handle));
-  if (Option.isNone(result)) return;
+  if (Option.isNone(result)) return undefined;
   const { account, generation, app: owner, expires } = result.value;
   if (generation !== undefined && owner === app && expires > Date.now())
     return { accountId: account, generation };
