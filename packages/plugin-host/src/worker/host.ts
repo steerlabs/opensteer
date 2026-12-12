@@ -1,10 +1,12 @@
-import {DurableObject} from "cloudflare:workers";
+import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 import {CALL_HEADER,IDENTITY_HEADER,CONTRACT_VERSION,type AppEntrypoint,type AppInvocation,type AppSql} from "@opensteer/plugin-framework/contract";
 import {build,context,headers,routes, type Stamp,type CallbackInput,type CallContext} from "../protocol.ts";
 import {APP_DATABASE_FACET,openInvocation,type Invocation} from "./app-database.ts";
 import {Accounts,Pages,Settings,Telemetry,home,type Binding,type Call} from "./capabilities.ts";
 import {compilePlugin,describe,digest,archive,type Migration} from "./compiler.ts";
 import {compatibilityDate,type Env} from "./env.ts";
+export {Eviction} from "./residency.ts";
+import {acquire,discard,forget,type Eviction} from "./residency.ts";
 import {Files} from "./files.ts";
 import {checkedReport} from "./report.ts";
 export {AppDatabase} from "./app-database.ts";
@@ -13,6 +15,8 @@ export {Capabilities,Outbound} from "./capabilities.ts";
 type Source=CallbackInput<"/report">["source"];
 interface Exports {
   AppDatabase:DurableObjectClass;
+  Eviction:Pick<Eviction,"retire">;
+  Dispatch:(options:{props:DispatchProps})=>Fetcher;
   Capabilities:(options:{props:Binding})=>Fetcher;
   Outbound:(options:{props:{plugin:string}})=>Fetcher;
 }
@@ -30,6 +34,64 @@ async function readBuild(env:Env,id:string){
 
 function callContext(request:Request):CallContext{
   return context.parse(JSON.parse(request.headers.get(headers.context)??"null"));
+}
+
+interface DispatchProps extends Binding {build:string;name:string}
+
+// Keep Worker Loader references on a request-scoped service. A Durable Object's
+// I/O context can retain the last loaded isolate even after it was retired.
+export class Dispatch extends WorkerEntrypoint<Env,DispatchProps>{
+  get #exports(){return (this.ctx as unknown as {exports:Exports}).exports;}
+  get #entry(){
+    const {plugin,build,key,name}=this.ctx.props;
+    // Worker Loader caches the environment with the build. Only getEntrypoint's
+    // props are per call. The service binding holds a fresh lookup key that stops
+    // resolving as soon as the call ends, even if a plugin kept a reference.
+    const worker=this.env.LOADER.get(name,async()=>{try{return {
+      compatibilityDate,mainModule:"entry.js",
+      modules:{
+        ...(await readBuild(this.env,build)).modules,
+        "entry.js":`import App from "./app.js";
+          import { WorkerEntrypoint, abortIsolate } from "cloudflare:workers";
+          export class Retire extends WorkerEntrypoint {
+            retire(){ abortIsolate("Unloading idle plugin"); }
+          }
+          export default class extends App {
+            constructor(ctx,env) {
+              const {host}=ctx.props;
+              const capability = (name) => new Proxy({}, {
+                get: (_, method) => async (...args) => {
+                  const target = await host.open(name);
+                  try { return await target[method](...args); }
+                  finally { target[Symbol.dispose](); }
+                }
+              });
+              super(ctx,{...env,OPENSTEER:{
+                accounts:capability("accounts"),files:capability("files"),
+                settings:capability("settings"),pages:capability("pages"),telemetry:capability("telemetry")
+              }});
+            }
+          }`,
+      },
+      env:{
+        OPENSTEER_APP_ID:plugin,OPENSTEER_APP_BUILD:build,
+        OPENSTEER_APP_URL:"https://"+plugin+".plugins.invalid",OPENSTEER_CONTRACT_VERSION:CONTRACT_VERSION
+      },
+      globalOutbound:this.#exports.Outbound({props:{plugin}})
+    };}catch(error){discard(plugin,build,name);throw error;}});
+    const host=this.#exports.Capabilities({props:{plugin,key}});
+    return worker.getEntrypoint(undefined,{props:{host}}) as unknown as AppEntrypoint;
+  }
+
+  serve(...args:Parameters<AppEntrypoint["serve"]>){return this.#entry.serve(...args);}
+  wake(...args:Parameters<AppEntrypoint["wake"]>){return this.#entry.wake(...args);}
+  migrate(...args:Parameters<AppEntrypoint["migrate"]>){return this.#entry.migrate(...args);}
+  accountEvent(...args:Parameters<AppEntrypoint["accountEvent"]>){return this.#entry.accountEvent(...args);}
+  checkAccount(...args:Parameters<AppEntrypoint["checkAccount"]>){return this.#entry.checkAccount(...args);}
+  cancelRun(...args:Parameters<AppEntrypoint["cancelRun"]>){return this.#entry.cancelRun(...args);}
+  rerunRun(...args:Parameters<AppEntrypoint["rerunRun"]>){return this.#entry.rerunRun(...args);}
+  runJob(...args:Parameters<AppEntrypoint["runJob"]>){return this.#entry.runJob(...args);}
+  eventsTaken(...args:Parameters<AppEntrypoint["eventsTaken"]>){return this.#entry.eventsTaken(...args);}
 }
 
 export class PluginHost extends DurableObject<Env>{
@@ -60,39 +122,9 @@ export class PluginHost extends DurableObject<Env>{
   }
 
   #entry({plugin,build}:Stamp,key:string) {
-    // Worker Loader caches the environment with the build. Only getEntrypoint's
-    // props are per call. The service binding holds a fresh lookup key that stops
-    // resolving as soon as the call ends, even if a plugin kept a reference.
-    const worker=this.env.LOADER.get(plugin+":"+build,async()=>({
-      compatibilityDate,mainModule:"entry.js",
-      modules:{
-        ...(await readBuild(this.env,build)).modules,
-        "entry.js":`import App from "./app.js";
-          export default class extends App {
-            constructor(ctx,env) {
-              const {host}=ctx.props;
-              const capability = (name) => new Proxy({}, {
-                get: (_, method) => async (...args) => {
-                  const target = await host.open(name);
-                  try { return await target[method](...args); }
-                  finally { target[Symbol.dispose](); }
-                }
-              });
-              super(ctx,{...env,OPENSTEER:{
-                accounts:capability("accounts"),files:capability("files"),
-                settings:capability("settings"),pages:capability("pages"),telemetry:capability("telemetry")
-              }});
-            }
-          }`,
-      },
-      env:{
-        OPENSTEER_APP_ID:plugin,OPENSTEER_APP_BUILD:build,
-        OPENSTEER_APP_URL:"https://"+plugin+".plugins.invalid",OPENSTEER_CONTRACT_VERSION:CONTRACT_VERSION
-      },
-      globalOutbound:this.#exports.Outbound({props:{plugin}})
-    }));
-    const host=this.#exports.Capabilities({props:{plugin,key}});
-    return worker.getEntrypoint(undefined,{props:{host}}) as unknown as AppEntrypoint;
+    const {name,release}=acquire(this.#exports.Eviction,this.ctx,plugin,build);
+    const entry=this.#exports.Dispatch({props:{plugin,build,key,name}}) as unknown as AppEntrypoint;
+    return {entry,release};
   }
 
   async #arm(at:number){
@@ -125,14 +157,15 @@ export class PluginHost extends DurableObject<Env>{
     this.#calls.set(key,{call:{stamp,caller,env:this.env,live},bridge});
     const stop=()=>bridge.stop();
     request?.signal.addEventListener("abort",stop,{once:true});
+    const {entry,release}=this.#entry(stamp,key);
     const end=()=>{
+      release();
       request?.signal.removeEventListener("abort",stop);
       this.#calls.delete(key);
       bridge.end("call complete");
     };
     let deferred=false;
     try{
-      const entry=this.#entry(stamp,key);
       const result=await invoke(entry,bridge.bridge as unknown as AppInvocation).catch(async error=>{
         // Even a rejected method can have queued a job. A missing entrypoint
         // cannot report, so do not hold its caller open for the full report limit.
@@ -272,6 +305,7 @@ export class PluginHost extends DurableObject<Env>{
             bridge.stop();bridge.end("plugin removed");
           }
           this.#calls.clear();
+          await forget(this.#exports.Eviction,plugin);
           this.ctx.facets.delete(APP_DATABASE_FACET);
           await this.ctx.storage.deleteAlarm();
           await this.ctx.storage.deleteAll();
