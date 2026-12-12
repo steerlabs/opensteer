@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { invocationEnded } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
 
 // Every test here drives a real workerd child: the unit default assumes in-process work.
@@ -330,6 +331,7 @@ const heldBuild = `
       await notify("waking");
       await db.stopped();
       await db.exec({sql:"INSERT INTO closing VALUES (1)"});
+      await db.workQueued();
       await notify("finished");
       await this.report(db);
     }
@@ -339,57 +341,85 @@ const heldBuild = `
         this.ctx.waitUntil(held.stopped().then(() => this.report(held)).finally(() => held[Symbol.dispose]()));
         return new Response(new ReadableStream({
           start(controller) { controller.enqueue(new Uint8Array([1])); }
-        }));
+        }), { headers: { "Content-Length": "2" } });
       }
+      await this.env.OPENSTEER.files.write("/data", new Uint8Array([1]));
       await notify("serving");
       await db.stopped();
+      await this.env.OPENSTEER.pages.changed().catch(() => {});
       await this.report(db);
       return Response.json({ok:true});
     }
   }`;
 
-test("removal drains the runner, drops queued work and interrupts calls and streams", async () => {
-  const plugin = "held";
-  const build = await home.stageModule(plugin, heldBuild);
-  const waking = Promise.withResolvers<void>();
-  const serving = Promise.withResolvers<void>();
-  const paths: string[] = [];
-  home.registry = (url, res) => {
-    paths.push(url.pathname);
-    if (url.pathname === "/waking") waking.resolve();
-    if (url.pathname === "/serving") serving.resolve();
-    res.end();
-  };
-  try {
-    const wake = home.request(
-      "/__host/activate",
-      { method: "POST", body: JSON.stringify({ build }) },
-      { plugin },
-    );
-    await waking.promise;
-    const call = home.request("/call", {}, { plugin });
-    await serving.promise;
-    const stream = await home.request("/stream", {}, { plugin });
-    const reader = stream.body!.getReader();
-    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
-    await home.control("/__host/remove", undefined, { plugin });
-    expect(paths).toEqual(["/waking", "/serving", "/finished"]);
-    for (const response of await Promise.all([wake, call])) {
-      expect(response.status).toBe(410);
-      expect(await response.json()).toMatchObject({
-        ok: false,
-        error: { reason: "PluginRemoved" },
-      });
+test.each(["PluginRemoved", "BuildReplaced"])(
+  "%s drains the runner, drops queued work and interrupts calls and streams",
+  async (reason) => {
+    const plugin = "held-" + reason;
+    const build = await home.stageModule(plugin, heldBuild);
+    const waking = Promise.withResolvers<void>();
+    const serving = Promise.withResolvers<void>();
+    const paths: string[] = [];
+    home.registry = (url, res) => {
+      paths.push(url.pathname);
+      if (url.pathname === "/waking") waking.resolve();
+      if (url.pathname === "/serving") serving.resolve();
+      res.end();
+    };
+    try {
+      const wake = home.request(
+        "/__host/activate",
+        { method: "POST", body: JSON.stringify({ build }) },
+        { plugin },
+      );
+      await waking.promise;
+      const call = home.request("/call", {}, { plugin });
+      await serving.promise;
+      const stream = await home.request("/stream", {}, { plugin });
+      const reader = stream.body!.getReader();
+      expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+      if (reason === "PluginRemoved") {
+        const remove = () => home.control("/__host/remove", undefined, { plugin });
+        expect(await Promise.all([remove(), remove()])).toEqual([{ ok: true }, { ok: true }]);
+      } else {
+        const replacement = await home.stageModule(
+          plugin,
+          `
+        import { WorkerEntrypoint } from "cloudflare:workers";
+        export default class extends WorkerEntrypoint {
+          async wake(db) {
+            const {rows} = await db.exec({sql:"SELECT n FROM closing"});
+            if (rows[0]?.[0] !== 1) throw new Error("The outgoing runner has not finished");
+            await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+              status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
+          }
+        }`,
+        );
+        await home.control("/__host/activate", { build: replacement }, { plugin });
+      }
+      expect(paths).toEqual(["/waking", "/serving", "/finished"]);
+      for (const response of await Promise.all([wake, call])) {
+        expect(response.status).toBe(410);
+        expect(invocationEnded.parse(await response.json()).error.reason).toBe(reason);
+      }
+      await expect(reader.read()).rejects.toThrow();
+      expect(
+        home.calls.filter((c) => c.input.plugin === plugin && c.input.build === build),
+      ).toEqual([]);
+      if (reason === "BuildReplaced") {
+        expect(home.reports.filter((r) => r.plugin === plugin)).toMatchObject([
+          { source: "wake", build: home.builds.get(plugin) },
+        ]);
+        await home.control("/__host/remove", undefined, { plugin });
+      }
+      expect(
+        await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name='closing'"),
+      ).toEqual([]);
+    } finally {
+      delete home.registry;
     }
-    await expect(reader.read()).rejects.toThrow();
-    expect(home.calls.filter((c) => c.input.plugin === plugin)).toEqual([]);
-    expect(await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name='closing'")).toEqual(
-      [],
-    );
-  } finally {
-    delete home.registry;
-  }
-});
+  },
+);
 
 test("immediately reinstalls the same build while its scheduled runner is starting", async () => {
   const plugin = "reinstall";
@@ -421,4 +451,89 @@ test("immediately reinstalls the same build while its scheduled runner is starti
   expect(home.worker.log).not.toMatch(
     /Facet was deleted|Could not release shards|could not report to the host/u,
   );
+});
+
+test("removal drains a firing alarm before reinstalling", async () => {
+  const plugin = "alarm";
+  const build = await home.stageModule(
+    plugin,
+    `
+    import { WorkerEntrypoint } from "cloudflare:workers";
+    let first = true;
+    export default class extends WorkerEntrypoint {
+      async wake(db) {
+        if (first) first = false;
+        else {
+          await fetch("https://api.bank.example/alarm");
+          await db.stopped();
+          await db.exec({sql:"CREATE TABLE finished (n INTEGER)"});
+          await fetch("https://api.bank.example/stopped");
+        }
+        await db.report({ nextWakeAt:Date.now(), pagesChanged:false, batch:null,
+          status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
+      }
+    }`,
+  );
+  const fired = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  home.registry = (url, res) => {
+    seen.push(url.pathname);
+    if (url.pathname === "/alarm") fired.resolve();
+    res.end();
+  };
+  try {
+    await home.control("/__host/activate", { build }, { plugin });
+    await fired.promise;
+    await home.control("/__host/remove", undefined, { plugin });
+    expect(seen).toEqual(["/alarm", "/stopped"]);
+    expect(home.reports.filter((r) => r.plugin === plugin)).toMatchObject([{ source: "wake" }]);
+    expect(await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name='finished'")).toEqual(
+      [],
+    );
+  } finally {
+    delete home.registry;
+  }
+});
+
+test("a held tool receives a typed removal result while the provider is still pending", async () => {
+  const plugin = "held-tool";
+  home.link(plugin, alice, "personal");
+  home.builds.set(plugin, home.builds.get(ledger)!);
+  await home.install(plugin);
+  const serving = Promise.withResolvers<() => void>();
+  home.registry = (_, res) => serving.resolve(() => res.end("{}"));
+  const call = home.tool(plugin, alice, "balance").catch((error: Error) => error.message);
+  const release = await serving.promise;
+  try {
+    await home.control("/__host/remove", undefined, { plugin });
+    expect(await call).toContain('410 {"ok":false,"error":{"reason":"PluginRemoved"');
+    expect(home.reports.some((r) => r.plugin === plugin && r.source === "call")).toBe(false);
+  } finally {
+    release();
+    delete home.registry;
+  }
+});
+
+test("refuses removal during prepare and preserves the migration", async () => {
+  const plugin = "preparing";
+  const { digest: build } = await home.stage(plugin, {
+    "index.ts": 'import {Layer} from "effect"; export const app = Layer.empty;',
+    "migrations/0001_hold.ts": `
+      import { Effect } from "effect";
+      export default Effect.promise(() => fetch("https://api.bank.example/migrate")).pipe(Effect.asVoid);`,
+  });
+  const preparing = Promise.withResolvers<() => void>();
+  home.registry = (_, res) => preparing.resolve(() => res.end());
+  const prepare = home.control("/__host/prepare", { build }, { plugin });
+  const release = await preparing.promise;
+  try {
+    const response = await home.request("/__host/remove", { method: "POST" }, { plugin });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, error: "A build is being prepared." });
+  } finally {
+    release();
+    delete home.registry;
+  }
+  expect((await prepare).migrated.applied).toEqual([[1, "hold"]]);
+  await home.control("/__host/remove", undefined, { plugin });
 });
