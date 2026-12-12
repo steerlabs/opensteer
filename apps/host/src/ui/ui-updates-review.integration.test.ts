@@ -12,7 +12,7 @@ import { uiBuildStampPath } from "@opensteer/protocol";
 import { expect, it } from "vitest";
 import { connectAgent } from "../runtime/connected-agent.test-support.js";
 import type { PersonalRuntime } from "../runtime/personal-startup.test-support.js";
-import { withHome } from "./ui-builds.test-support.js";
+import { withHome, writePreview, activate } from "./ui-builds.test-support.js";
 
 /**
  * Review of `thin/ui-update` at a9d7c7de3: each test states a decision of the brief the branch
@@ -61,6 +61,7 @@ it("keeps the replaced build's connection when a task the update task delegated 
       // A web build, made from the source of the release at the time.
       const write = async (folder: string, text: string) => {
         await mkdir(join(home, folder), { recursive: true });
+        await writePreview(join(home, folder));
         await writeFile(join(home, folder, "index.html"), `<!doctype html><title>${text}</title>`);
         await writeFile(
           join(home, folder, uiBuildStampPath),
@@ -89,14 +90,21 @@ it("keeps the replaced build's connection when a task the update task delegated 
       const theirs = await database()
         .selectFrom("uiBuilds")
         .select(["buildId", "publisherConnectionId"])
-        .where("active", "=", true)
+        .where("active", "=", false)
         .executeTakeFirstOrThrow();
       expect(theirs.publisherConnectionId).toBe(agent.id);
 
-      // A big update starts the person's update task.
+      await activate(host, theirs.buildId);
       release.interfaceEpoch += 1;
       release.sourceRevision = revision(2);
       await host.restartHost();
+      unwrapRpcResult(
+        await host.api["commands.dispatch"]({
+          type: "ui.update",
+          platform: "web",
+          idempotencyKey: randomUUID(),
+        }),
+      );
       const taskId = await host.observe(
         async () =>
           (
@@ -127,9 +135,9 @@ it("keeps the replaced build's connection when a task the update task delegated 
         async () =>
           (await database()
             .selectFrom("uiBuilds")
-            .select(["buildId", "carriedConnectionIds"])
+            .select(["buildId", "carriedConnectionIds", "review"])
             .where("platform", "=", "web")
-            .where("active", "=", true)
+            .where("active", "=", false)
             .where("buildId", "!=", theirs.buildId)
             .executeTakeFirst()) ?? undefined,
         AbortSignal.timeout(60_000),
@@ -137,6 +145,7 @@ it("keeps the replaced build's connection when a task the update task delegated 
       );
       // It is still that agent's interface: its Disconnect must still revert it.
       expect(updated.carriedConnectionIds).toEqual([agent.id]);
+      expect(updated.review?.taskId).toBe(taskId);
     },
     { uiRelease: release, engineArguments: engine },
   );

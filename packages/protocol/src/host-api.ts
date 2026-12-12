@@ -197,7 +197,13 @@ import {
 } from "@opensteer/triggers/models";
 import { AutomationSecretMapSchema, AutomationSecretNameSchema } from "@opensteer/triggers/script";
 import { z } from "zod";
-import { UiBuildIdSchema, UiBuildSchema, UiPlatformSchema, UiStateSchema } from "./ui-builds.js";
+import {
+  UiBuildIdSchema,
+  UiBuildSchema,
+  UiPlatformSchema,
+  UiStateSchema,
+  uiUpdateRequestMax,
+} from "./ui-builds.js";
 import { ReferenceResolveInputSchema, ReferenceResolveResultSchema } from "./references.js";
 import { AgentPhoneHostTargetViewSchema } from "./android-phone.js";
 import { AssetUrlsInputSchema, AssetUrlsSchema } from "./assets.js";
@@ -692,10 +698,14 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
       .describe(
         "Web: build folder; mobile: a folder holding layout.json and its screens. Relative to Agent home",
       ),
-    activate: z.boolean().optional().describe("Activate the published build (defaults to true)"),
+    activate: z
+      .boolean()
+      .optional()
+      .describe("Stage for owner review by default. Only a direct owner action can activate."),
   }),
   z.strictObject({
     type: z.literal("ui.activate"),
+    expectedActiveBuildId: UiBuildIdSchema.nullable().optional(),
     idempotencyKey: idempotencyKeySchema,
     platform: UiPlatformSchema,
     buildId: UiBuildIdSchema.nullable().describe("Use null for the standard interface"),
@@ -704,6 +714,8 @@ const otherCommandInputSchema = z.discriminatedUnion("type", [
   // A phone layout depends on no source, so it has no update.
   z.strictObject({
     type: z.literal("ui.update"),
+    request: z.string().trim().min(1).max(uiUpdateRequestMax).optional(),
+    expectedActiveBuildId: UiBuildIdSchema.optional(),
     idempotencyKey: idempotencyKeySchema,
     platform: z.literal("web"),
   }),
@@ -2510,7 +2522,11 @@ const workspaceHostApi = defineRpc({
   ),
   "tabs.get": declaration("GET", TabGetInputSchema, TabViewSchema),
   "tabs.state": declaration("GET", z.strictObject({}), TabBootstrapSchema),
-  "ui.get": declaration("GET", emptyInputSchema, UiStateSchema),
+  "ui.get": declaration(
+    "GET",
+    z.strictObject({ previewBuildId: UiBuildIdSchema.optional() }),
+    UiStateSchema,
+  ),
 });
 export const hostApi: typeof hostApiGroup1 &
   typeof hostApiGroup2 &

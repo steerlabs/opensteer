@@ -102,9 +102,9 @@ edit. Callers: (a) your own agent at Full access, (b) your own agent below Full 
 
 | Command | Governs ← input | Class | (a) | (b) | (c) | (d) | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
-| `ui.activate` | interface ← `platform` | preference | now | ask | now | nf | The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask. |
-| `ui.update` | interface ← `platform` | preference | now | ask | now | nf | It starts the person’s own task, which publishes as their Run. Full access applies to Runs and connections with everything. Whoever asks, the build it publishes keeps only the connections behind the build it replaces. Ask modes ask. |
+| `ui.publish` | interface ← `platform` | preference | now | ask | now | nf | Agents can stage a preview. Applying it requires a separate owner action. |
+| `ui.activate` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can switch interfaces. |
+| `ui.update` | interface ← `platform` | preference | nf | nf | nf | nf | Only the owner can start an update task. It prepares a preview. |
 | `personal.remoteAccess.request` | Remote access ← `intent`; on widen-other / off narrow | widen-other / narrow | now/ask | ask | now/ask | nf | session-bound service (`server.ts:2393`) |
 | `personal.accountLink.approve` | the Home's link to the Opensteer account | identity | ask | ask | ask | nf |  |
 | `personal.accountLink.complete` | same | identity | ask | ask | ask | nf |  |

@@ -1690,7 +1690,7 @@
           }
         }
       ],
-      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "note": "Agents can stage a preview. Applying it requires a separate owner action.",
       "effect": {
         "where": "outside",
         "why": "ui-build-service.ts:427 reads the build through the hosting Runner and stores its blobs before the build row commits",
@@ -1706,14 +1706,14 @@
           "when": null,
           "class": "preference",
           "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "The interface uses the person’s Home session. Full access applies to Runs and connections with everything. Ask modes ask.",
+      "note": "Only the owner can switch interfaces.",
       "effect": {
         "where": "database",
         "why": "ui-build-service.ts:369 makes the retained build active in one database transaction",
@@ -1729,14 +1729,14 @@
           "when": null,
           "class": "preference",
           "answers": {
-            "a": "now",
-            "b": "ask",
-            "c": "now",
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
             "d": "not_found"
           }
         }
       ],
-      "note": "It starts the person’s own task, which publishes as their Run. Full access applies to Runs and connections with everything. Whoever asks, the build it publishes keeps only the connections behind the build it replaces. Ask modes ask.",
+      "note": "Only the owner can start an update task. It prepares a preview.",
       "effect": {
         "where": "database",
         "why": "ui-build-service.ts:492 records the update, then creates its task and queues its first message, all in the Home’s database: a refusal is known",
@@ -4174,6 +4174,9 @@
     "runner.enrollment.createLocal access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
     "runner.enrollment.createPhone access.use": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: agents may not use it until the person turns it on",
     "runner.enrollment.createPhone access.commands": "same class (widen-other + secret): a new device asks whatever it may reach; omitted: follows files",
-    "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)"
+    "mainComputer.change.start target.kind": "does not decide: every target is the same face, and no agent runs the command (person only)",
+    "ui.update request": "Instructions for the update task, supplied by the owner.",
+    "ui.update expectedActiveBuildId": "Reject a stale update request.",
+    "ui.activate expectedActiveBuildId": "Reject a stale switch."
   }
 }

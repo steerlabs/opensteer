@@ -22,6 +22,7 @@ export * from "./execution-preferences.js";
 export * from "./host-api-client.js";
 export * from "./host-connection.js";
 export * from "./host-session-client.js";
+export * from "./interface-review.js";
 export * from "./host-snapshot-selectors.js";
 export * from "./thread-scope.js";
 export * from "./host-snapshot-store.js";

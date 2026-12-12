@@ -10,21 +10,48 @@ a web build that runs as you. On a phone, a custom interface can supply a sideba
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
 
-## Returning to standard Opensteer
+## Try a custom interface (Beta)
 
-- In a browser, open `/?safe-mode=1` on your Home for this session.
-- On a Mac, choose **View → Standard Opensteer**. **View → Reload Opensteer**
-  loads the current interface again.
-- On a phone, open **Settings → Interface** from the account footer.
+Ask an agent in a regular task to change Opensteer. The first time, the agent should
+ask whether you want a preview. You can keep using your current interface while it
+works. Review the proposal in the task or in **Settings → General → Interface**.
+Applying a web build changes desktop and web for this Home. A phone change applies
+to all phones on this Home independently.
 
-## Compatibility
+A web preview is a sample screenshot supplied by the author. The preview window
+does not run the proposed code. Only apply code you trust. It can read your
+conversations and use desktop controls as you. The phone review identifies the
+plugin, sidebar tool and any included screens. A plugin supplies live content,
+so that content can change later.
 
-The Home [checks each build](../apps/host/src/ui/ui-updates.ts) against the
-interface version and supported Host APIs. If a web build needs a rebuild,
-Opensteer shows the standard interface and can start an update task. You can
-also request an update in **Settings → Interface**.
+## When Opensteer updates
 
-Updates look for the editable source at `<Agent home>/ui/opensteer` on branch
-`custom`. The Home stores the build, so a move may also require moving that
-checkout. See the [build stamp](../scripts/interface-stamp.mjs) and
-[command table](../packages/protocol/src/command-table.md).
+A compatible build stays active. If the [compatibility check](../apps/host/src/ui/ui-updates.ts)
+fails, Standard opens and the selection is saved. No agent starts automatically.
+
+Choose **Start update task** to immediately open a task on your Home computer with
+your default AI account. **Edit request** lets you change the instructions first.
+Your current composer draft is separate. You can reply or stop work in the task.
+If the agent needs a design decision, answer there or in Needs you.
+
+The agent works on a separate copy, even for a clean update. Review the new build
+and choose **Apply update** to switch. You can leave the preview for later or ask
+for changes in the task. Failure or cancellation leaves the current selection alone.
+Settings offers **Undo update** when the preceding build still works, as well as
+recent saved versions.
+
+## Returning to Standard
+
+- For this Home, choose **Use Standard** in Interface settings for desktop and web
+  or choose **Use standard interface** on your phone. Confirm the devices affected.
+- For this browser session, visit `/?safe-mode=1` on your Home. Use `/?safe-mode=0`
+  to leave safe mode.
+- On Mac, toggle **View → Standard for this session**. This leaves other devices
+  alone. An older saved override is honored until you turn it off.
+- If a custom version lacks the new review controls, open Standard temporarily
+  and review the build in Settings there.
+
+Keep the editable repository in `<Agent home>/ui/opensteer`, including the commits
+used for saved versions. A Home stores the compiled build and a [source reference](../scripts/interface-stamp.mjs).
+Back up the checkout separately when moving computers. See the [build instructions](../apps/runner/agent-skills/skills/interface/references/web.md)
+and [command table](../packages/protocol/src/command-table.md).

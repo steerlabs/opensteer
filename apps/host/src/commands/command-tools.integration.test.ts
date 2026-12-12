@@ -127,46 +127,12 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // Your own agent at Full access: it lists the change, reads its input, and makes it now.
     const full = await runFor("full-access", "commands-full");
     const useStandard = { command: { type: "ui.activate", platform: "web", buildId: null } };
-    expect((await call(full, "opensteer_command", useStandard)).structuredContent).toMatchObject({
-      status: "done",
-      result: { type: "ui.activate", platform: "web", active: null },
-    });
-    await host.store.database
-      .updateTable("runs")
-      .set({ accessMode: "auto" })
-      .where("id", "=", runIds["commands-full"] as never)
-      .execute();
-    const autoUi = call(full, "opensteer_command", useStandard);
-    const uiRequest = await waitForValue(() =>
-      host.store.database
-        .selectFrom("requests")
-        .select(["id", "command"])
-        .where("status", "=", "pending")
-        .where("command", "is not", null)
-        .executeTakeFirst(),
-    );
-    expect(uiRequest.command).toMatchObject({ type: "ui.activate" });
-    const approval = await testRpcData(
-      host.origin,
-      "commands.dispatch",
-      {
-        type: "request.command.approve",
-        requestId: RequestIdSchema.parse(uiRequest.id),
-        idempotencyKey: randomUUID(),
-        expectedRevision: (await host.store.requests.revision(uiRequest.id))!,
-      },
-      { headers: host.ownerHeaders },
-    );
-    expect(approval).toMatchObject({
-      type: "request.command.approve",
-      outcome: { status: "done", result: { type: "ui.activate", active: null } },
-    });
-    expect((await autoUi).structuredContent).toMatchObject({ status: "fulfilled" });
-    await host.store.database
-      .updateTable("runs")
-      .set({ accessMode: "full-access" })
-      .where("id", "=", runIds["commands-full"] as never)
-      .execute();
+    expect((await call(full, "opensteer_command", useStandard)).isError).toBe(true);
+    const available = (await call(full, "opensteer_commands", { family: "home" })).structuredContent
+      ?.commands as { type: string }[];
+    expect(available.map((item) => item.type)).toContain("ui.publish");
+    expect(available.map((item) => item.type)).not.toContain("ui.activate");
+    expect(available.map((item) => item.type)).not.toContain("ui.update");
     const families = await call(full, "opensteer_commands", {});
     expect(families.structuredContent?.families).toEqual(
       expect.arrayContaining([expect.objectContaining({ family: "engines" })]),
@@ -315,9 +281,7 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
     // A connected agent with everything: through the door as the connection, recorded by the
     // store as the connection's, and no direct-work operation.
     const everything = await connect({ scope: "everything" });
-    expect(
-      (await call(everything.client, "opensteer_command", useStandard)).structuredContent,
-    ).toMatchObject({ status: "done", result: { active: null } });
+    expect((await call(everything.client, "opensteer_command", useStandard)).isError).toBe(true);
     expect(
       (await call(everything.client, "opensteer_state", { area: "ui" })).structuredContent,
     ).toMatchObject({
@@ -583,12 +547,6 @@ it("lists, runs and puts to the person a Home command, for each kind of agent", 
         type: "harness.rename",
         status: "done",
         sentence: expect.stringMatching(/^Commands agent renamed an AI engine account/u),
-      }),
-      expect.objectContaining({
-        type: "ui.activate",
-        sentence: "Commands agent switched the active interface",
-        status: "done",
-        requestId: null,
       }),
     ]);
     const reviewed = await connect({ scope: "everything" }, "Reviewed agent");

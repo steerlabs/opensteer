@@ -45,6 +45,7 @@ import {
   stockAsset,
   stockExtension,
   withHome,
+  writePreview,
   writeLayout,
   writeStamp,
 } from "./ui-builds.test-support.js";
@@ -172,7 +173,8 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
   await withHome(async (host, home) => {
     const state = unwrapRpcResult(await host.api["ui.get"]({}));
     expect(state.sourceRevision).toMatch(/^[0-9a-f]{40}$/u);
-    expect(state.platforms.web).toEqual({ active: null, builds: [] });
+    expect(state.platforms.web).toEqual({ active: null, builds: [], supportsReview: true });
+    expect(state.platforms.mobile.supportsReview).toBe(true);
     const stockResponse = await page(host);
     expect(await stockResponse.text()).toContain("Standard Opensteer");
 
@@ -247,9 +249,27 @@ it("publishes through Agent home, keeps asset URLs across activation, and restor
       join(home, "build", "index.html"),
       "<!doctype html><title>Second interface</title>",
     );
+    const draftAsset = "assets/draft-56789abc.js";
+    await writeFile(join(home, "build", draftAsset), "proposed code");
+    await writePreview(join(home, "build"));
     const b = await publish(host, "build", false);
+    const stagedPath = "/v1/ui/builds/" + b.buildId;
+    for (const url of [
+      stagedPath + "/manifest",
+      stagedPath + "/files/index.html",
+      "/" + draftAsset,
+      "/opensteer-preview.png",
+    ])
+      expect((await page(host, url, auth)).status, url).toBe(404);
+    expect(unwrapRpcResult(await host.api["ui.get"]({})).preview).toBeUndefined();
     expect(await (await page(host)).text()).toBe(firstIndex);
-    expect(await activate(host, b.buildId)).toEqual(b);
+    expect(b.draft).toBe(true);
+    expect(await activate(host, b.buildId)).toEqual({ ...b, draft: undefined });
+    expect(await (await page(host, "/" + draftAsset)).text()).toBe("proposed code");
+    expect((await page(host, stagedPath + "/files/opensteer-preview.png", auth)).status).toBe(404);
+    expect(await (await page(host, stagedPath + "/manifest", auth)).text()).not.toContain(
+      "opensteer-preview.png",
+    );
     expect(await settingsRevision()).not.toBe(afterPublish);
     expect(await (await page(host)).text()).toContain("Second interface");
     expect(await (await page(host, `/${oldAsset}`)).text()).toBe("old chunk");
@@ -325,6 +345,12 @@ it("refuses invalid bundles and prunes unreferenced blobs", async () => {
       /opensteer-interface\.json at its root: build it with the repository's own build/u,
     );
     await writeStamp(build);
+    const screenshot = join(build, "opensteer-preview.png");
+    await writeFile(screenshot, "not an image");
+    await invalid("build", /PNG screenshot/u);
+    await truncate(screenshot, 2 * 1024 * 1024 + 1);
+    await invalid("build", /at most 2 MiB/u);
+    await rm(screenshot);
     await truncate(index, uiBuildMaximumBytes + 1);
     await invalid("build", /256 MiB/u);
     await writeFile(index, firstIndex);
@@ -976,10 +1002,11 @@ it("puts the stock interface back on web and the phone when the connection behin
     await writeFile(join(home, "mine", "index.html"), "<!doctype html><title>Mine</title>");
     const mine = await publish(host, "mine", false);
 
-    // A connection with the whole Home at Full access publishes and activates its own, with no ask.
+    // A full-access connection stages both previews. Only the person activates them.
     const agent = await agentOf();
     try {
       await writeStamp(join(home, "theirs"));
+      await writePreview(join(home, "theirs"));
       await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
       await command(agent, { type: "ui.publish", platform: "web", path: "theirs" });
       await writeLayout(home, "ui/phone", sampleLayout(plugin), screenFiles);
@@ -987,6 +1014,11 @@ it("puts the stock interface back on web and the phone when the connection behin
     } finally {
       await agent.close();
     }
+    const staged = await state();
+    expect(staged.web.active).toBeNull();
+    expect(staged.mobile.active).toBeNull();
+    await activate(host, staged.web.builds[0]!.buildId);
+    await activate(host, staged.mobile.builds[0]!.buildId, "mobile");
     const published = await state();
     const theirs = published.web.active!;
     expect(theirs).toMatchObject({ author: { kind: "connection" } });
@@ -1027,26 +1059,12 @@ it("puts the stock interface back on web and the phone when the connection behin
       [mine.buildId, theirs.buildId].toSorted(),
     );
     expect(reverted.mobile.builds).toEqual(published.mobile.builds);
-    expect(await activate(host, theirs.buildId)).toEqual(theirs);
-    expect(await (await page(host)).text()).toContain("Theirs");
-    expect(await activate(host, published.mobile.active!.buildId, "mobile")).toEqual(
-      published.mobile.active,
+    await expect(activate(host, theirs.buildId)).rejects.toThrow(/connected/u);
+    await expect(activate(host, published.mobile.active!.buildId, "mobile")).rejects.toThrow(
+      /connected/u,
     );
-
-    // A connection that only made the person's own build active is behind it too.
-    const activator = await agentOf();
-    try {
-      await command(activator, { type: "ui.activate", platform: "web", buildId: mine.buildId });
-    } finally {
-      await activator.close();
-    }
+    await activate(host, mine.buildId);
     expect(await (await page(host)).text()).toContain("Mine");
-    await disconnect(activator.id);
-    const after = await state();
-    expect(after.web.active).toBeNull();
-    expect(await (await page(host)).text()).toContain("Standard Opensteer");
-    // An interface no connection is behind stays: the mobile build the person chose.
-    expect(after.mobile.active).toEqual(published.mobile.active);
   });
 });
 
@@ -1064,6 +1082,7 @@ it("puts the stock interface back when the connection whose approved ask publish
       "approval-required",
     );
     await writeStamp(join(home, "theirs"));
+    await writePreview(join(home, "theirs"));
     await writeFile(join(home, "theirs", "index.html"), "<!doctype html><title>Theirs</title>");
     try {
       const asked = await agent.call("opensteer_command", {
@@ -1088,7 +1107,9 @@ it("puts the stock interface back when the connection whose approved ask publish
       }),
     );
     expect(approved).toMatchObject({ outcome: { status: "done", result: { type: "ui.publish" } } });
-    // The agent's build is the Home's interface, and the Home says the connection made it.
+    const staged = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web;
+    expect(staged.active).toBeNull();
+    await activate(host, staged.builds[0]!.buildId);
     const active = unwrapRpcResult(await host.api["ui.get"]({})).platforms.web.active;
     expect(active).toMatchObject({ author: { kind: "connection" } });
     expect(await (await page(host)).text()).toContain("Theirs");

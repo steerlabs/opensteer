@@ -1,3 +1,4 @@
+import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
 import { type MessageAuthor } from "@opensteer/core";
 import type { TranscriptGroup } from "./agent-activity-model.js";
 import type { MessageEntry } from "./client.js";
@@ -43,6 +44,12 @@ export function incomingMessagePreview(message: MessageEntry): {
   const recovery = message.author.kind === "platform" && message.author.cause === "run-recovery";
   if ((!recovery && message.messageKind !== "input") || message.author.kind === "human") {
     return { text: message.body, truncated: false };
+  }
+  // Both clients use the regular input card. Keep the original instructions inspectable
+  // behind Show more without repeating build identifiers and agent instructions in the thread.
+  if (message.author.kind === "platform" && message.author.cause === uiUpdateCause) {
+    const details = message.body.lastIndexOf("\n\n" + uiUpdateDetails + "\n");
+    if (details > 0) return { text: message.body.slice(0, details), truncated: true };
   }
   const limit = 720;
   const lineLimit = 8;

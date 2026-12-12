@@ -355,7 +355,7 @@ describe("the main window's UI for its Home", () => {
     expect(ui.admits(origin)).toBe(false);
   });
 
-  it("remembers Standard Opensteer per Home and switches at once", async () => {
+  it("uses Standard for this session and follows the shared choice on relaunch", async () => {
     const preferences = new MemoryPreferences();
     const first = await setup({ preferences });
     const { deployment, origin } = newHome();
@@ -366,19 +366,25 @@ describe("the main window's UI for its Home", () => {
     expect(first.window.current).toBe("app://opensteer/workspaces/one?tab=2");
     expect(first.ui.admits(origin)).toBe(false);
     expect(first.ui.state()).toEqual({ available: true, standard: true });
-    expect(preferences.value.standard[deployment]).toBe(true);
+    expect(preferences.value.standard[deployment]).toBeUndefined();
     // Focus does not undo the person's choice.
     first.advance(61_000);
     await first.ui.focus();
     expect(first.window.current.startsWith("app://opensteer/")).toBe(true);
 
-    // The next launch opens Opensteer's own UI for that Home, from what is on disk.
+    // The next launch follows the Home again, even while offline.
     const second = await setup({ preferences, directory: first.directory });
     second.home.failGet = true;
     void second.ui.attach(deployment);
-    expect(await second.ui.entryUrl()).toBe("app://opensteer/");
-    await second.ui.setStandard(false);
-    expect(second.window.current).toBe(`${origin}/workspaces/one?tab=2`);
+    expect(await second.ui.entryUrl()).toBe(`${origin}/`);
+    // A pre-upgrade override must never silently opt someone back into custom code.
+    preferences.value.standard[deployment] = true;
+    const legacy = await setup({ preferences, directory: first.directory });
+    legacy.home.active = { n: 1, compatible: true };
+    await legacy.ui.attach(deployment);
+    expect(await legacy.ui.entryUrl()).toBe("app://opensteer/");
+    await legacy.ui.setStandard(false);
+    expect(legacy.window.current).toBe(`${origin}/workspaces/one?tab=2`);
     expect(preferences.value.standard[deployment]).toBeUndefined();
   });
 

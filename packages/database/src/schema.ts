@@ -2306,6 +2306,7 @@ export interface DatabaseSchema {
     metadata: JsonColumn<readonly { fullName: string; description: string; digest: string }[]>;
   };
   uiBuilds: {
+    review: JsonColumn<import("@opensteer/protocol").UiBuildReview> | null;
     active: Generated<boolean>;
     buildId: string;
     platform: import("@opensteer/protocol").UiPlatform;
@@ -2352,6 +2353,7 @@ export interface DatabaseSchema {
     carriedConnectionIds: Generated<string[]>;
   };
   uiUpdates: {
+    request: string | null;
     id: string;
     /** Only a web build has updates: a phone layout depends on no source. */
     platform: "web";

@@ -26,14 +26,34 @@ const SourceRevisionSchema = z.string().regex(/^[0-9a-f]{40}$/u);
  * tell). The Home records it as it publishes the build.
  */
 export const uiBuildStampPath = "opensteer-interface.json";
+export const uiPreviewFile = "opensteer-preview.png";
+export const uiPreviewMaxBytes = 2 * 1024 * 1024;
+export const uiUpdateRequestMax = 1600;
+/** The owner’s request is the first part of a platform update message, before the build details. */
+export const uiUpdateCause = "interface-update";
+export const uiUpdateDetails = "Opensteer build details";
+export const defaultUiUpdateRequest =
+  "Update my custom interface for this version of Opensteer. Keep my layout and show me a preview before switching.";
 export const UiBuildStampSchema = z.object({
+  customRevision: SourceRevisionSchema.optional(),
   interfaceEpoch: z.number().int().positive(),
   hostApiVersion: z.number().int().positive(),
   sourceRevision: SourceRevisionSchema.nullable(),
 });
 export type UiBuildStamp = z.infer<typeof UiBuildStampSchema>;
 
+export const UiBuildReviewSchema = z.object({
+  replaces: UiBuildIdSchema.nullable(),
+  taskId: ThreadIdSchema.optional(),
+  customRevision: SourceRevisionSchema.optional(),
+  hasPreview: z.literal(true).optional(),
+  sidebar: z.object({ plugin: z.string(), tool: z.string() }).optional(),
+});
+export type UiBuildReview = z.infer<typeof UiBuildReviewSchema>;
+
 export const UiBuildSchema = z.object({
+  review: UiBuildReviewSchema.optional(),
+  draft: z.boolean().optional(),
   buildId: UiBuildIdSchema,
   platform: UiPlatformSchema,
   createdAt: z.iso.datetime(),
@@ -60,6 +80,8 @@ export const UiBuildSchema = z.object({
 export type UiBuild = z.infer<typeof UiBuildSchema>;
 
 export const UiPlatformStateSchema = z.object({
+  /** Older Homes switch immediately and reject the new conditional command fields. */
+  supportsReview: z.literal(true).optional(),
   active: UiBuildSchema.nullable(),
   builds: z.array(UiBuildSchema).max(11),
   /** Mobile only: the active layout, while the Home serves it. */
@@ -71,10 +93,13 @@ export const UiPlatformStateSchema = z.object({
   screens: z.literal(true).optional(),
   /** Web only: the latest task started to update the active build, while it is still listed. */
   updateTaskId: ThreadIdSchema.optional(),
+  updateRunning: z.boolean().optional(),
 });
 export type UiPlatformState = z.infer<typeof UiPlatformStateSchema>;
 
 export const UiStateSchema = z.object({
+  /** Only included on an explicit, owner-authenticated review of this immutable build. */
+  preview: z.object({ buildId: UiBuildIdSchema, png: z.string().max(3 * 1024 * 1024) }).optional(),
   sourceRevision: SourceRevisionSchema.nullable(),
   hostApiVersion: z.number().int().positive(),
   platforms: z.object({ web: UiPlatformStateSchema, mobile: UiPlatformStateSchema }),

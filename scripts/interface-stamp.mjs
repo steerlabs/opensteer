@@ -27,10 +27,25 @@ export function interfaceStamp(root) {
     if (!match) throw new Error(`No ${name} in packages/deployment-authority/src/authority.ts`);
     return Number(match[1]);
   };
+  const sourceRevision = upstreamRevision(root);
+  let customRevision;
+  try {
+    const git = (...args) =>
+      execFileSync("git", args, {
+        cwd: root,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    if (sourceRevision && git("status", "--porcelain") === "")
+      customRevision = git("rev-parse", "HEAD");
+  } catch {
+    // A source archive has no recoverable Git revision.
+  }
   return {
+    ...(customRevision ? { customRevision } : {}),
     interfaceEpoch: constant("interfaceEpoch"),
     hostApiVersion: constant("hostApiVersion"),
-    sourceRevision: upstreamRevision(root),
+    sourceRevision,
   };
 }
 

@@ -1,10 +1,9 @@
 import { RunIdSchema, type ThreadId, type UserId } from "@opensteer/core";
-import type { AuthoritySubject, DatabaseSchema, UiUpdateCause } from "@opensteer/database";
-import { readPhoneLayout } from "@opensteer/protocol";
+import type { AuthoritySubject, DatabaseSchema } from "@opensteer/database";
+import { readPhoneLayout, defaultUiUpdateRequest, uiUpdateDetails } from "@opensteer/protocol";
 import { sql, type Kysely, type Selectable } from "kysely";
 
-/** The platform cause the update task's first message carries: the Home started it. */
-export const uiUpdateCause = "interface-update";
+export { uiUpdateCause } from "@opensteer/protocol";
 
 /** What this Home's release says about interface builds. */
 export interface UiRelease {
@@ -42,21 +41,6 @@ export const behind = (build: Pick<BuildRow, "sourceRevision">, release: UiRelea
   build.sourceRevision === null ||
   release.sourceRevision === null ||
   build.sourceRevision !== release.sourceRevision;
-
-/**
- * Why the active web build needs an update now, read from state alone, or null: the Home no
- * longer serves it (another interface epoch, or a Host API minimum past it).
- */
-export function updateCause(
-  active: Pick<BuildRow, "epoch" | "hostApiVersion">,
-  release: UiRelease,
-): UiUpdateCause | null {
-  if (active.epoch !== release.interfaceEpoch)
-    return { kind: "epoch", epoch: release.interfaceEpoch };
-  if (active.hostApiVersion < release.minimumHostApiVersion)
-    return { kind: "minimum", minimumHostApiVersion: release.minimumHostApiVersion };
-  return null;
-}
 
 /** What starting an update asks of the Home: an ordinary task of the owner's, with this message. */
 export interface UiUpdateTask {
@@ -108,34 +92,21 @@ export async function lineageUpdate(
 
 export const updateTaskTitle = "Update the web interface";
 
-/** The first message of an update task: why it started, the facts, and the steps. */
+/** The host supplies context and boundaries. The agent chooses how to adapt the source. */
 export function updateTaskMessage(input: {
-  readonly cause: UiUpdateCause | null;
-  readonly build: Pick<BuildRow, "buildId" | "platform" | "layout"> & BuildFacts;
+  readonly request: string | null;
+  readonly build: Pick<BuildRow, "buildId" | "platform" | "layout" | "review"> & BuildFacts;
   readonly release: UiRelease;
 }): string {
-  const { cause, build, release } = input;
-  const why =
-    cause === null
-      ? "an update was asked for"
-      : cause.kind === "epoch"
-        ? "this Opensteer changed the interface enough that it no longer serves interfaces made before it"
-        : `this Home no longer serves interfaces made for Opensteer API before ${cause.minimumHostApiVersion}`;
-  const meanwhile = served(build, release)
-    ? "The current build stays in use until you publish the new one."
-    : "Until you publish the new one, the person has the standard interface.";
+  const { build, release, request } = input;
   return [
-    `Opensteer started this task to update the custom web interface, because ${why}. ${meanwhile}`,
+    request ?? defaultUiUpdateRequest,
     "",
-    `- The build to update: ${build.buildId}, made from source revision ${build.sourceRevision ?? "unknown"} (Opensteer API ${build.hostApiVersion}).`,
-    `- This Home: source revision ${release.sourceRevision ?? 'unknown (read opensteer_state with area "ui")'}, Opensteer API ${release.hostApiVersion}.`,
-    "",
-    'Follow "Updating" in references/web.md of opensteer:interface:',
-    "1. Find the source: by convention the clone at ui/opensteer in Agent home, branch custom; if it is not there, look for it in Agent home.",
-    "2. Fetch the Home's source revision, point refs/opensteer/upstream at it, and rebase the branch onto it. Settle the conflicts whose answer is clear.",
-    "3. Install, typecheck and build with the repository's own build.",
-    "4. Publish and activate it with ui.publish, from this task or a task you delegate to.",
-    "",
-    "When you cannot finish (you cannot find the source, or the build does not pass) or a choice is the person's (a conflict in a screen they customized), ask them with ask_person: it reaches them in Needs you. Until you publish, they keep what they have. Once it is published, a short reply is enough.",
+    uiUpdateDetails,
+    "The owner started this task to prepare an interface preview. Follow opensteer:interface, references/web.md.",
+    `The saved web build is ${build.buildId}, based on ${build.sourceRevision ?? "unknown"} (API ${build.hostApiVersion}). Its custom commit is ${build.review?.customRevision ?? "unknown, verify the source before changing anything"}.`,
+    `This Home runs ${release.sourceRevision ?? 'an unknown revision (read opensteer_state with area "ui")'} (API ${release.hostApiVersion}). ${served(build, release) ? "The custom interface is still active." : "Standard is active."}`,
+    "Find the source in Agent home (usually ui/opensteer). Work in a separate copy. Preserve the original and any uncommitted work. Resolve straightforward conflicts yourself. If a visible design decision is unclear, ask with ask_person in this task.",
+    "Check the result and commit the proposed source. Include a sample-data screenshot named opensteer-preview.png in the build folder. Stage with ui.publish and activate: false. Never activate the build. Report the preview for owner review, or explain what blocked it.",
   ].join("\n");
 }

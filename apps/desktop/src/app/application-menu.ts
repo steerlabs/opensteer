@@ -144,7 +144,7 @@ function homeUiItems(homeUi: {
   return [
     {
       id: "standard-opensteer",
-      label: "Standard Opensteer",
+      label: "Standard for this session",
       type: "checkbox",
       checked: false,
       visible: false,

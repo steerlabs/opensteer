@@ -1,18 +1,35 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
-import { unwrapRpcResult } from "@opensteer/client/host";
-import { uiSafeModeCookie, type UiBuild, type UiPlatform } from "@opensteer/protocol";
+import { Link, useLocation } from "react-router";
+import { useHostSelector } from "@opensteer/client/react";
+import {
+  heldThread,
+  interfaceDraft,
+  reviewableBuild,
+  selectInterface,
+  startInterfaceUpdate,
+  unwrapRpcResult,
+} from "@opensteer/client/host";
+import {
+  uiSafeModeCookie,
+  defaultUiUpdateRequest,
+  uiUpdateRequestMax,
+  type UiBuild,
+  type UiPlatform,
+  type UiPlatformState,
+} from "@opensteer/protocol";
 import { desktopBridge } from "../../../desktop/desktop-bridge.js";
 import { useShell } from "../../app-shell.js";
 import { Icon } from "../../icon.js";
 import { failureWords } from "../../use-action.js";
-import { taskPath } from "../../workspace/navigation.js";
+import { Dialog } from "../../dialog.js";
+import { AreaLink, useAreaNavigate } from "../../workspace/area-link.js";
+import { taskAt, taskPath } from "../../workspace/navigation.js";
 import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
 
 const platforms = [
-  ["web", "Web"],
-  ["mobile", "Phone"],
+  ["web", "Desktop & web"],
+  ["mobile", "Phone sidebar"],
 ] as const;
 
 function buildTitle(build: UiBuild): string {
@@ -24,11 +41,11 @@ function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
   if (!active) return "Standard";
   if (!active.compatible)
     return platform === "mobile"
-      ? "Standard is active. This Opensteer doesn't read the selected layout's version."
+      ? "Standard is active. This Home can’t use the selected sidebar. Ask an agent for a new preview."
       : "Standard is active. The selected build needs to be rebuilt for this Opensteer.";
   return active.behind
-    ? `Active: ${buildTitle(active)}, built for an earlier Opensteer.`
-    : `Active: ${buildTitle(active)}`;
+    ? "Custom. You can update this interface for the current version of Opensteer."
+    : "Custom";
 }
 
 const settingsPath = "/settings/general#settings-general-interface";
@@ -93,115 +110,403 @@ export function WebInterfaceRefresh({
   return null;
 }
 
-/**
- * Shown by the standard web interface wherever it is open when it stands in for a published one:
- * because this browser is in safe mode, or because the active build was made for an older Home.
- */
+/** The request is independent of the current page and its composer draft. */
+function StartUpdate({ web, onStarted }: { web: UiPlatformState; onStarted: () => void }) {
+  const { hostClient } = useShell();
+  const navigate = useAreaNavigate();
+  const [request, setRequest] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const active = web.active;
+  // Thread completion doesn't change settings. Follow an already loaded task without polling.
+  const running = useHostSelector(hostClient, (snapshot) => {
+    if (!web.updateTaskId) return false;
+    const thread = heldThread(snapshot, web.updateTaskId);
+    return thread
+      ? !thread.doneAt && (thread.status === "running" || thread.status === "waiting")
+      : web.updateRunning;
+  });
+  if (!active) return null;
+  async function start(buildId: string) {
+    if (starting) return;
+    setStarting(true);
+    setError(null);
+    try {
+      const id = await startInterfaceUpdate(hostClient, buildId, request?.trim());
+      setRequest(null);
+      onStarted();
+      navigate(taskPath(id));
+    } catch (caught) {
+      setError(
+        failureWords(caught) ??
+          "The update task could not start. Try again when your computer and AI account are available.",
+      );
+    } finally {
+      setStarting(false);
+    }
+  }
+  const action = (
+    <button
+      type="button"
+      className="btn btn--small btn--primary"
+      disabled={starting || request?.trim() === ""}
+      onClick={() => void start(active.buildId)}
+    >
+      {starting ? "Starting…" : "Start update task"}
+    </button>
+  );
+  return (
+    <>
+      {web.updateTaskId ? (
+        <AreaLink className="btn btn--small" to={taskPath(web.updateTaskId)}>
+          Update task
+        </AreaLink>
+      ) : null}
+      {running ? null : (
+        <>
+          {request === null ? action : null}
+          <button
+            className="btn btn--small btn--ghost"
+            type="button"
+            disabled={starting}
+            onClick={() => {
+              setError(null);
+              setRequest(defaultUiUpdateRequest);
+            }}
+          >
+            <Icon name="pencil" />
+            Edit request
+          </button>
+          {request !== null ? (
+            <Dialog
+              title="Update my custom interface"
+              onClose={() => {
+                if (!starting) setRequest(null);
+              }}
+              footer={
+                <>
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={starting}
+                    onClick={() => setRequest(null)}
+                  >
+                    Cancel
+                  </button>
+                  {action}
+                </>
+              }
+            >
+              <label className="field">
+                <span className="field__label">Task request</span>
+                <textarea
+                  className="text-input interface-request"
+                  rows={4}
+                  maxLength={uiUpdateRequestMax}
+                  disabled={starting}
+                  value={request}
+                  onChange={(event) => setRequest(event.target.value)}
+                />
+                <span className="field__hint">
+                  Uses your default AI account and computer. The agent prepares a copy for review.
+                </span>
+              </label>
+              {error ? <SettingsError message={error} /> : null}
+            </Dialog>
+          ) : null}
+          {error && request === null ? <SettingsError message={error} /> : null}
+        </>
+      )}
+    </>
+  );
+}
+
+type Selection = {
+  platform: UiPlatform;
+  build: UiBuild | null;
+  expected: string | null | undefined;
+};
+function selection(platform: UiPlatform, state: UiPlatformState, build: UiBuild | null): Selection {
+  return {
+    platform,
+    build,
+    expected: state.supportsReview ? (state.active?.buildId ?? null) : undefined,
+  };
+}
+
+/** Review never loads candidate HTML, code, a desktop bridge or a live Home in an iframe. */
+function ReviewInterface({
+  choice,
+  onClose,
+  onApplied,
+}: {
+  choice: Selection;
+  onClose: () => void;
+  onApplied: () => void;
+}) {
+  const { hostClient } = useShell();
+  const { platform, build, expected } = choice;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [image, setImage] = useState<string | null>(null);
+  const previewId = build?.review?.hasPreview ? build.buildId : null;
+  const phone = platform === "mobile";
+  useEffect(() => {
+    if (!previewId) return;
+    const controller = new AbortController();
+    void hostClient.rpc["ui.get"]({ previewBuildId: previewId }, { signal: controller.signal })
+      .then((response) => {
+        const state = unwrapRpcResult(response);
+        if (!state.preview || state.preview.buildId !== previewId)
+          throw new Error("Preview unavailable.");
+        if (!controller.signal.aborted) setImage("data:image/png;base64," + state.preview.png);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setError("Could not load this preview. Reopen it to try again.");
+      });
+    return () => controller.abort();
+  }, [hostClient, previewId]);
+  async function apply() {
+    setSaving(true);
+    setError(null);
+    try {
+      await selectInterface(hostClient, platform, expected, build?.buildId ?? null);
+      onApplied();
+      onClose();
+    } catch (caught) {
+      setError(
+        failureWords(caught) ??
+          "Could not switch the interface. Review the current selection and try again.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+  const label = !build
+    ? "Use Standard"
+    : !build.draft
+      ? "Restore interface"
+      : expected
+        ? "Apply update"
+        : "Enable & use interface";
+  return (
+    <Dialog
+      title={
+        !build
+          ? "Use Standard for this Home?"
+          : phone
+            ? "Review phone sidebar"
+            : "Interface preview"
+      }
+      wide={!!previewId}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      footer={
+        <>
+          <button className="btn" type="button" disabled={saving} onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn btn--primary"
+            type="button"
+            disabled={saving || (!!previewId && !loaded)}
+            onClick={() => void apply()}
+          >
+            {saving ? "Switching…" : label}
+          </button>
+        </>
+      }
+    >
+      <div className="interface-review">
+        {previewId ? (
+          <>
+            {!loaded && !error ? <p role="status">Loading preview…</p> : null}
+            {image ? (
+              <figure>
+                <img
+                  src={image}
+                  onLoad={() => setLoaded(true)}
+                  onError={() =>
+                    setError("The preview could not be displayed. Ask for a new build.")
+                  }
+                  alt="Sample screenshot of the proposed interface"
+                />
+                <figcaption>Sample screenshot supplied with this build</figcaption>
+              </figure>
+            ) : null}
+          </>
+        ) : null}
+        {build?.review?.sidebar ? (
+          <p>
+            Sidebar provided by <strong>{build.review.sidebar.plugin}</strong> using{" "}
+            {build.review.sidebar.tool}. The plugin controls its content.
+            {build.fileCount > 1 ? " Includes custom screens." : null}
+          </p>
+        ) : null}
+        {build ? (
+          <p>
+            {buildTitle(build)} · {new Date(build.createdAt).toLocaleString()}{" "}
+            {build.author.label ? " · " + build.author.label : null}
+          </p>
+        ) : null}
+        <p>
+          {phone
+            ? "This changes the sidebar on all phones using this Home. Desktop and web stay the same."
+            : "This changes desktop and web for this Home. Your phone sidebar stays the same."}
+        </p>
+        {build ? (
+          <p>
+            <strong>Custom interfaces · Beta</strong>{" "}
+            {phone
+              ? "Enable only layouts and plugins you trust."
+              : "Only apply code you trust. It can read conversations and use desktop controls with your permissions."}
+          </p>
+        ) : null}
+        {error ? <SettingsError message={error} /> : null}
+      </div>
+    </Dialog>
+  );
+}
+
 export function StandardInterfaceNotice() {
   const safeMode = inSafeMode();
-  const served = /^https?:$/u.test(window.location.protocol) && desktopBridge() === null;
-  const read = useUiState(served && !safeMode);
-  const [dismissed, setDismissed] = useState(false);
-  const active = read.data?.platforms.web.active;
-  const outdated = active ? !active.compatible : false;
-  if (!served || dismissed || (!safeMode && !outdated)) return null;
+  const { pathname } = useLocation();
+  const taskId = taskAt(pathname);
+  const read = useUiState();
+  const [dismissed, setDismissed] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem("opensteer.interface.dismissed");
+    } catch {
+      return null;
+    }
+  });
+  const [review, setReview] = useState<Selection | null>(null);
+  const data = read.data;
+  const web = data?.platforms.web;
+  const active = web?.active;
+
+  const here = taskId && web?.updateTaskId === taskId;
+  const drafts =
+    taskId && data
+      ? platforms.flatMap(([platform]) => {
+          const state = data.platforms[platform],
+            build = interfaceDraft(state, taskId);
+          return build ? [selection(platform, state, build)] : [];
+        })
+      : [];
+  // Once the fallback has a replacement, offer that preview instead of starting another task.
+  if (!drafts.length && !safeMode && web && active && !active.compatible && !here) {
+    const ready = interfaceDraft(web);
+    if (ready) drafts.push(selection("web", web, ready));
+  }
+  const standardWindow = desktopBridge() !== null && window.location.hostname === "opensteer";
+  const local = standardWindow && active?.compatible;
+  const fallback = active && !active.compatible;
+  const key =
+    drafts.map((x) => x.build?.buildId).join() ||
+    (safeMode ? "safe" : active ? (local ? "local:" : "fallback:") + active.buildId : "");
+  function dismiss() {
+    setDismissed(key);
+    try {
+      sessionStorage.setItem("opensteer.interface.dismissed", key);
+    } catch {
+      /* Session storage is optional. */
+    }
+  }
+  if (
+    !key ||
+    (!review && dismissed === key) ||
+    (!safeMode && !local && !drafts.length && (here || !fallback))
+  )
+    return null;
+  let title: string, detail: string;
+  if (drafts.length) {
+    title =
+      drafts.length === 1 && drafts[0]?.platform === "mobile"
+        ? "Your phone sidebar is ready to review"
+        : "Your preview is ready";
+    detail = "Review the changes before using them on this Home.";
+  } else if (safeMode) {
+    title = "Standard for this browser session";
+    detail = "This Home’s interface selection is unchanged.";
+  } else if (local) {
+    title = "This window is showing Standard";
+    detail =
+      "A custom interface is selected for this Home. Turn off View → Standard for this session to return, or reload if it failed to open.";
+  } else if (!web?.supportsReview) {
+    title = "You’re using Standard";
+    detail = "Update this Home to prepare and review a custom interface before switching.";
+  } else {
+    title = "Your custom interface needs an update";
+    detail =
+      "You’re using Standard. An agent can update a copy using your default AI account. You’ll review it before switching.";
+  }
   return (
-    <div className="notice shell-operation" role="status">
-      <Icon name="alert-circle" />
+    <div className="notice shell-operation interface-notice" role="status">
+      <Icon name={drafts.length ? "eye" : "alert-circle"} />
       <div className="shell-operation__body">
-        <p className="shell-operation__detail">
-          {safeMode
-            ? "Safe mode: this browser shows the standard interface."
-            : "Your interface was built for an earlier Opensteer, so the standard one is shown until it is updated."}
-        </p>
+        <strong className="shell-operation__title">{title}</strong>
+        <p className="shell-operation__detail">{detail}</p>
+        <div className="shell-operation__actions">
+          {drafts.length ? (
+            drafts.map((choice) => (
+              <button
+                key={choice.platform}
+                type="button"
+                className="btn btn--small btn--primary"
+                onClick={() => setReview(choice)}
+              >
+                {choice.platform === "web" ? "Preview interface" : "Review phone sidebar"}
+              </button>
+            ))
+          ) : safeMode ? (
+            <a className="btn btn--small" href="/?safe-mode=0">
+              Leave safe mode
+            </a>
+          ) : fallback && web?.supportsReview && !here ? (
+            <StartUpdate key={active.buildId} web={web} onStarted={read.reload} />
+          ) : null}
+          {!here && !drafts.length ? (
+            <Link className="btn btn--small btn--ghost" to={settingsPath}>
+              Interface settings
+            </Link>
+          ) : null}
+        </div>
       </div>
-      <div className="shell-operation__actions">
-        {safeMode ? (
-          <a className="btn btn--small" href="/?safe-mode=0">
-            Leave safe mode
-          </a>
-        ) : (
-          <Link className="btn btn--small" to={settingsPath}>
-            Open Interface settings
-          </Link>
-        )}
-        <button
-          aria-label="Dismiss"
-          className="btn btn--small btn--ghost"
-          onClick={() => setDismissed(true)}
-          type="button"
-        >
-          <Icon name="close" />
-        </button>
-      </div>
+      <button aria-label="Dismiss" className="icon-btn" type="button" onClick={dismiss}>
+        <Icon name="close" />
+      </button>
+      {review ? (
+        <ReviewInterface
+          key={review.build?.buildId}
+          choice={review}
+          onClose={() => setReview(null)}
+          onApplied={read.reload}
+        />
+      ) : null}
     </div>
   );
 }
 
 export function InterfaceGroup() {
-  const { hostClient } = useShell();
   const read = useUiState();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const safeMode = inSafeMode();
-
-  async function activate(platform: UiPlatform, buildId: string | null) {
-    setSaving(true);
-    setError(null);
-    try {
-      await hostClient.dispatch({
-        type: "ui.activate",
-        idempotencyKey: `ui-activate:${crypto.randomUUID()}`,
-        platform,
-        buildId,
-      });
-      if (
-        platform === "web" &&
-        !safeMode &&
-        desktopBridge() === null &&
-        /^(http|https):$/u.test(window.location.protocol)
-      ) {
-        window.location.reload();
-      } else {
-        read.reload();
-      }
-    } catch (caught) {
-      setError(failureWords(caught) ?? "Could not switch the interface.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // A task of yours rebuilds the web build on this Opensteer; the one in use stays until it publishes.
-  async function update() {
-    setSaving(true);
-    setError(null);
-    try {
-      await hostClient.dispatch({
-        type: "ui.update",
-        idempotencyKey: `ui-update:${crypto.randomUUID()}`,
-        platform: "web",
-      });
-      read.reload();
-    } catch (caught) {
-      setError(failureWords(caught) ?? "Could not start the update.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
+  const [review, setReview] = useState<Selection | null>(null);
   const data = read.data;
   if (!data) return read.error ? <SettingsError message={read.error} /> : null;
-  const activeBuilds = platforms.map(([platform]) => data.platforms[platform].active);
-  const outdated = activeBuilds.some((build) => build && (!build.compatible || build.behind));
-  const updating = platforms.some(([platform]) => data.platforms[platform].updateTaskId);
-  const status = safeMode
+  const safe = inSafeMode();
+  const { web, mobile } = data.platforms;
+  const pending = interfaceDraft(web) || interfaceDraft(mobile);
+  const incompatible = platforms.some(([key]) => data.platforms[key].active?.compatible === false);
+  const status = safe
     ? "Safe mode"
-    : outdated
-      ? "Needs attention"
-      : updating
-        ? "Updating…"
-        : activeBuilds.some(Boolean)
+    : pending
+      ? "Preview ready"
+      : incompatible
+        ? "Needs attention"
+        : web.active || mobile.active
           ? "Custom"
           : "Standard";
   return (
@@ -210,12 +515,12 @@ export function InterfaceGroup() {
       title="Interface"
       icon="devices"
       status={status}
-      attention={safeMode || outdated || updating || !!read.error || !!error}
+      attention={safe || !!pending || incompatible || !!read.error}
     >
-      {safeMode ? (
+      {safe ? (
         <SettingsRow
-          title="Safe mode is on"
-          detail="This browser is using the standard interface."
+          title="Standard for this browser session"
+          detail="This Home’s selection is unchanged."
           action={
             <a className="btn" href="/?safe-mode=0">
               Leave safe mode
@@ -224,83 +529,117 @@ export function InterfaceGroup() {
         />
       ) : null}
       {platforms.map(([platform, title]) => {
-        const { active, builds, updateTaskId } = data.platforms[platform];
+        const state = data.platforms[platform],
+          active = state.active;
+        const others = state.builds.filter((b) => b.buildId !== active?.buildId);
+        const latest = interfaceDraft(state);
+        const showUpdate =
+          platform === "web" &&
+          state.supportsReview &&
+          active &&
+          (active.behind || !active.compatible) &&
+          !latest;
+        const choose = (build: UiBuild | null) => setReview(selection(platform, state, build));
+        const previous = active?.review?.replaces
+          ? others.find((b) => b.buildId === active.review?.replaces && b.compatible && !b.draft)
+          : null;
         return (
           <div key={platform}>
             <SettingsRow
               title={title}
               detail={
                 <>
-                  {interfaceDetail(platform, active)}
-                  {updateTaskId ? (
-                    <>
-                      {" "}
-                      <Link to={taskPath(updateTaskId)}>Update task</Link>
-                    </>
-                  ) : null}
+                  {interfaceDetail(platform, active)}{" "}
+                  {platform === "web"
+                    ? "Shared by desktop and web for this Home."
+                    : "Independent of desktop and web."}
+                  {showUpdate ? " Uses your default AI account to prepare a preview." : null}
                 </>
               }
               action={
-                active ? (
-                  <>
-                    {/* Only a web build is made from source, so only it updates. */}
-                    {platform === "web" && (active.behind || !active.compatible) ? (
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={saving}
-                        aria-label={`Update the ${title.toLowerCase()} interface`}
-                        onClick={() => void update()}
-                      >
-                        Update
-                      </button>
-                    ) : null}
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void activate(platform, null)}
-                    >
-                      Use standard interface
+                <>
+                  {showUpdate ? (
+                    <StartUpdate key={active.buildId} web={web} onStarted={read.reload} />
+                  ) : null}
+                  {previous ? (
+                    <button className="btn" type="button" onClick={() => choose(previous)}>
+                      Undo update
                     </button>
-                  </>
-                ) : undefined
+                  ) : null}
+                  {active ? (
+                    <button className="btn" type="button" onClick={() => choose(null)}>
+                      Use Standard
+                    </button>
+                  ) : null}
+                </>
               }
             />
-            {builds.map((build) => (
+            {latest ? (
               <SettingsRow
-                key={build.buildId}
-                title={buildTitle(build)}
-                detail={[
-                  new Date(build.createdAt).toLocaleString(),
-                  build.author.label,
-                  !build.compatible
-                    ? "Incompatible"
-                    : build.buildId === active?.buildId
-                      ? "Active"
-                      : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                title="Preview ready"
+                detail={latest.author.label || buildTitle(latest)}
                 action={
-                  build.compatible && build.buildId !== active?.buildId ? (
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={saving}
-                      aria-label={`Activate ${title.toLowerCase()} ${buildTitle(build).toLowerCase()}`}
-                      onClick={() => void activate(platform, build.buildId)}
-                    >
-                      Activate
-                    </button>
-                  ) : undefined
+                  <button className="btn btn--primary" type="button" onClick={() => choose(latest)}>
+                    Review
+                  </button>
                 }
               />
-            ))}
+            ) : null}
+            {others.some((b) => b !== latest) ? (
+              <details className="interface-history">
+                <summary>Saved versions</summary>
+                {others
+                  .filter((b) => b !== latest)
+                  .map((build) => (
+                    <SettingsRow
+                      key={build.buildId}
+                      title={buildTitle(build)}
+                      detail={[
+                        new Date(build.createdAt).toLocaleString(),
+                        build.author.label,
+                        !build.compatible
+                          ? "Incompatible"
+                          : !reviewableBuild(build, state)
+                            ? "Selection changed"
+                            : build.draft
+                              ? "Draft"
+                              : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      action={
+                        reviewableBuild(build, state) ? (
+                          <button className="btn" type="button" onClick={() => choose(build)}>
+                            Review
+                          </button>
+                        ) : undefined
+                      }
+                    />
+                  ))}
+              </details>
+            ) : null}
           </div>
         );
       })}
-      {error || read.error ? <SettingsError message={(error ?? read.error)!} /> : null}
+      {!web.supportsReview ? (
+        <p className="interface-hint">
+          Update this Home to review custom interfaces before switching.
+        </p>
+      ) : !web.active && !mobile.active && !pending ? (
+        <p className="interface-hint">
+          Custom interfaces · Beta. Ask an agent in a task to customize Opensteer. You choose
+          whether to use its preview.
+        </p>
+      ) : null}
+      {review ? (
+        <ReviewInterface
+          key={review.build?.buildId}
+          choice={review}
+          onClose={() => setReview(null)}
+          onApplied={read.reload}
+        />
+      ) : null}
+      {read.error ? <SettingsError message={read.error} /> : null}
     </SettingsDisclosure>
   );
 }

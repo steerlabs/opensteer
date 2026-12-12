@@ -2321,3 +2321,61 @@ a.connected-agents__row:focus-visible {
   height: 28px;
   object-fit: contain;
 }
+
+/* Keep the scope and review controls readable in a narrow Settings pane. */
+#settings-general-interface .card__row {
+  flex-wrap: wrap;
+}
+#settings-general-interface .card__row-body {
+  flex-basis: 14rem;
+  overflow-wrap: anywhere;
+}
+#settings-general-interface .card__row-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+#settings-general-interface .card__row-actions:empty {
+  display: none;
+}
+
+/* A custom interface is reviewed inside the shipped dialog, never as live code. */
+.interface-review {
+  display: grid;
+  gap: var(--space-12);
+  padding: var(--space-16);
+  overflow-wrap: anywhere;
+}
+.interface-review figure {
+  margin: 0;
+}
+.interface-review img {
+  display: block;
+  width: 100%;
+  max-height: 52vh;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: var(--ground);
+}
+.interface-review figcaption,
+.interface-hint,
+.interface-history summary {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  padding-block: var(--space-8);
+}
+.interface-request {
+  width: 100%;
+  resize: vertical;
+  min-height: 7rem;
+}
+.interface-history summary {
+  cursor: pointer;
+}
+.interface-notice .shell-operation__detail {
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow-y: auto;
+}
+.interface-notice .shell-operation__actions {
+  margin-top: var(--space-4);
+}

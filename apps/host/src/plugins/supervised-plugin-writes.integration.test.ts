@@ -773,6 +773,7 @@ export default defineApp({}, { tools: router({ revision: query({ input: object({
         type: "ui.publish",
         platform: "web",
         path: "custom-plugin-owner-ui",
+        activate: true,
         idempotencyKey: randomUUID(),
       },
       owner,
