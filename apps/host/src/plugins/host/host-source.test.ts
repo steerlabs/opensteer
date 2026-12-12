@@ -72,6 +72,7 @@ describe("hostCompileInput", () => {
       } catch (error) {
         return error;
       }
+      throw new Error("Expected a refusal");
     })();
     expect(refused).toBeInstanceOf(OpensteerError);
     expect((refused as OpensteerError).message).toBe(

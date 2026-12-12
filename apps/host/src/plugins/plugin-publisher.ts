@@ -170,6 +170,11 @@ function selectPageSource(
 export class PluginPublisher {
   readonly #options: PluginPublisherOptions;
   readonly #plugins: PluginStore;
+  /**
+   * Plugins whose removal runs now. The plugin host's start sweeps removals while commands run,
+   * so a sweep leaves one a command is finishing to that command.
+   */
+  readonly #removing = new Set<string>();
   constructor(options: PluginPublisherOptions) {
     this.#options = options;
     this.#plugins = options.plugins;
@@ -566,22 +571,28 @@ export class PluginPublisher {
     startHost: boolean,
   ) {
     const { owner, pluginId } = input;
-    await this.#options.cancelPlugin?.(owner, pluginId);
-    await this.#options.server.remove(input);
-    // The row names the plugin's data on the host, so it stays until the host deleted that data.
-    const { host } = this.#options;
-    if (
-      host &&
-      (await this.#plugins.versions(owner, pluginId, true)).some((version) => version.host) &&
-      !(await host.remove(pluginId, { start: startHost }))
-    )
-      return;
+    if (this.#removing.has(pluginId)) return;
+    this.#removing.add(pluginId);
     try {
-      await this.#options.hosting.removed(pluginId);
-      await this.#plugins.remove(owner, pluginId);
+      await this.#options.cancelPlugin?.(owner, pluginId);
+      await this.#options.server.remove(input);
+      // The row names the plugin's data on the host, so it stays until the host deleted that data.
+      const { host } = this.#options;
+      if (
+        host &&
+        (await this.#plugins.versions(owner, pluginId, true)).some((version) => version.host) &&
+        !(await host.remove(pluginId, { start: startHost }))
+      )
+        return;
+      try {
+        await this.#options.hosting.removed(pluginId);
+        await this.#plugins.remove(owner, pluginId);
+      } finally {
+        // Data no placement names goes from the computer now; its next connect retries.
+        void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+      }
     } finally {
-      // Data no placement names goes from the computer now; its next connect retries.
-      void this.#options.server.deliverDataRemovals().catch(this.#options.onError);
+      this.#removing.delete(pluginId);
     }
   }
 

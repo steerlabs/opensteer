@@ -74,7 +74,7 @@ function part(options: { accountsOnly: boolean; accounts?: Description["accounts
     settings: { generate: vi.fn(async () => calls.push("settings")) as never },
     grants: {
       issue: vi.fn(),
-      background: vi.fn((grant) => {
+      background: vi.fn((grant: Parameters<HostPartOptions["grants"]["background"]>[0]) => {
         calls.push(`background ${grant.links.map(({ account }) => account).join(",")}`);
         return { invocation: { id: "background:p" }, release: () => {} } as never;
       }),

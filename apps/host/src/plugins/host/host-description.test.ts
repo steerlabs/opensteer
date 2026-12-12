@@ -57,6 +57,7 @@ test("the refusal is a bad request naming the problem", () => {
     } catch (error) {
       return error;
     }
+    throw new Error("Expected a refusal");
   })();
   expect(refused).toBeInstanceOf(OpensteerError);
   expect(refused).toMatchObject({ code: "bad_request" });

@@ -98,9 +98,14 @@ async function write(folder: string, files: readonly File[]) {
 async function publish(
   name: string,
   files: readonly File[],
-  options: { readonly pluginId?: string; readonly idempotencyKey?: string } = {},
+  options: {
+    readonly pluginId?: string;
+    readonly idempotencyKey?: string;
+    /** A retry names the same folder: the command must be the same one. */
+    readonly folder?: string;
+  } = {},
 ) {
-  const folder = `src-${randomUUID()}`;
+  const folder = options.folder ?? `src-${randomUUID()}`;
   await write(folder, files);
   return api()["commands.dispatch"]({
     type: "plugins.publish",
@@ -196,8 +201,7 @@ test("a plugin without accounts publishes as one version and lists like any othe
   const detail = await api()["plugins.get"]({ pluginId });
   if (!detail.ok) throw new Error(detail.error.message);
   expect(detail.data).toMatchObject({
-    id: pluginId,
-    name,
+    plugin: { id: pluginId, name },
     requirements: [],
     tools: [],
     skills: [],
@@ -489,10 +493,8 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
     const name = "Crash before activation";
     const part = runtime().pluginHost.part;
     vi.spyOn(part, "activate").mockRejectedValueOnce(new Error("The Home stopped"));
-    const idempotencyKey = randomUUID();
-    expect((await publish(name, plugin("crash-before-activation"), { idempotencyKey })).ok).toBe(
-      false,
-    );
+    const attempt = { idempotencyKey: randomUUID(), folder: `src-${randomUUID()}` };
+    expect((await publish(name, plugin("crash-before-activation"), attempt)).ok).toBe(false);
     // The version committed whole; only the host's side of it waits.
     const [row] = await rows(name);
     expect(row).toMatchObject({ activeVersion: 1 });
@@ -505,7 +507,7 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
       timeout: 30_000,
     });
     // Retrying the same command answers with the version it made.
-    const retried = await publish(name, plugin("crash-before-activation"), { idempotencyKey });
+    const retried = await publish(name, plugin("crash-before-activation"), attempt);
     expect(retried.ok ? retried.data : retried.error).toMatchObject({ pluginId, version: 1 });
     expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
   });
