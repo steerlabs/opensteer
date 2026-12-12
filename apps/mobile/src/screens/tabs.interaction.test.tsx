@@ -378,13 +378,14 @@ describe("one mixed grid", () => {
   it("keeps the tabs it holds in view while the connection comes back", async () => {
     const { container, host } = await mount();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
-    await act(async () => {
+    // Both stores publish synchronously. Read this frame before the mock's retry timer reconnects.
+    act(() => {
       host.goOffline();
       // What the Host's client does when its tab reads fall behind: rows stay, not complete.
       host.getSnapshot().tabs.markInventoryStale();
     });
     expect(host.getSnapshot().tabs.syncing).toBe(true);
-    expect(host.connection.getSnapshot().phase).not.toBe("ready");
+    expect(host.connection.getSnapshot().phase).toBe("recovering");
     expect(container.querySelector('[data-gate="connection"]')).toBeNull();
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
