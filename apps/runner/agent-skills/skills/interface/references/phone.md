@@ -134,17 +134,17 @@ seconds: call it straight from the tap's handler, not after an await, or it sile
 A screen has no storage, connection or Home tools. Only a screen opens a screen: a plugin's own
 page can't.
 
-## Publish
+## Stage a sidebar
 
-Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"` and the folder's `path`
+A plugin's output is live. For changes to the current sidebar, use a separate plugin or new read tool that leaves the existing sidebar unchanged until the person switches. Keep older tools working for rollback.
+
+Call `opensteer_command` with `type: "ui.publish"`, `platform: "mobile"`, `activate: false` and the folder's `path`
 in Agent home (`ui/phone`). The Home checks `layout.json` (at most 16 KiB), calls the sidebar tool
 once as the person, and refuses unless it completes with a `tree` from which nothing is left out,
 listing each line to fix (`tree[2].children[0] (Row): …`). That is how you check a tree without a
 phone; later values are not checked, and the phone leaves out what doesn't fit. Then
-`opensteer_state` with `area: "ui"` shows `platforms.mobile.active` and its `layout`. Screens need
+`opensteer_state` with `area: "ui"` lists the draft under `platforms.mobile.builds`. Screens need
 the Home's page address (`https://<key>.<app host suffix>`), which the phone must resolve and
 trust; a Home without one refuses them.
 
-`ui.activate` with an older `buildId` rolls back; `buildId: null` is the standard interface, which
-the person can pick in **Settings → General → Interface**, where an app too old for the
-layout says so.
+The person can review the provider, tool and included screens in **Settings → General → Interface** on a phone or computer. Switching changes all phones on the Home. It leaves desktop and web alone.

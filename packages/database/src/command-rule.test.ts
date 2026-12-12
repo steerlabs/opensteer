@@ -131,12 +131,14 @@ describe("the interface commands act as the person on the Home", () => {
     ["no subject", null, undefined, "full-access", "not_found"],
   ];
 
-  for (const type of ["ui.publish", "ui.activate"] as const) {
+  for (const type of ["ui.publish", "ui.activate", "ui.update"] as const) {
     it(`${type}: the person is admitted now`, async () => {
       const command = (
         type === "ui.publish"
           ? { type, platform: "web", path: "ui/dist" }
-          : { type, platform: "web", buildId: null }
+          : type === "ui.activate"
+            ? { type, platform: "web", buildId: null }
+            : { type, platform: "web" }
       ) as Parameters<typeof admitCommand>[1]["command"];
       // The person is admitted by the session and reads nothing.
       const admission = await admitCommand(undefined as never, {
@@ -147,7 +149,8 @@ describe("the interface commands act as the person on the Home", () => {
       expect(admission.answer).toBe("now");
     });
 
-    it.each(cases)(`${type}: %s`, (_label, connection, subject, mode, want) => {
+    it.each(cases)(`${type}: %s`, (_label, connection, subject, mode, publication) => {
+      const want = type === "ui.publish" ? publication : "not_found";
       const caller = { connection, mode, subject, reach: true, ownWork: true };
       expect(commandRule(row(type), 0, caller).answer).toBe(want);
       expect(commandRule(row(type), undefined, caller).answer).toBe(want);

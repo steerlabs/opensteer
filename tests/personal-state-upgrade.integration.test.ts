@@ -27,6 +27,7 @@ import { taskOpenIndexesMigrationName } from "../packages/database/src/personal-
 import { agentGrantsMigrationName } from "../packages/database/src/agent-grants-migration.js";
 import { agentSessionsMigrationName } from "../packages/database/src/agent-sessions-migration.js";
 import { agentDirectoryMigrationName } from "../packages/database/src/agent-directory-migration.js";
+import { uiReviewMigrationName } from "../packages/database/src/ui-review-migration.js";
 import { agentEntityMigrationName } from "../packages/database/src/agent-entity-migration.js";
 import {
   removeOrganizationsMigrationName,
@@ -353,6 +354,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0199_planned_runner_stops",
       "0200_answer_attachments",
       agentEntityMigrationName,
+      uiReviewMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

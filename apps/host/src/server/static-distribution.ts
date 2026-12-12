@@ -8,6 +8,7 @@ import {
   uiBuildMaximumBytes,
   uiBuildMaximumFiles,
   uiSafeModeCookie,
+  uiPreviewFile,
   type UiBuildFile,
 } from "@opensteer/protocol";
 import type { UiBuildService } from "../ui/ui-build-service.js";
@@ -221,7 +222,8 @@ export function registerStaticDistribution(
     applyStaticSecurityHeaders(reply);
     const rawUrl = request.raw.url ?? request.url;
     const requested = boundedStaticPath(rawUrl);
-    if (requested === null || reservedApiPath(requested)) return reply.code(404).send();
+    if (requested === null || requested === uiPreviewFile || reservedApiPath(requested))
+      return reply.code(404).send();
 
     const stockFile = stock.file(requested);
     if (hostReleasePaths.has(requested))

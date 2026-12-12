@@ -671,7 +671,7 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
         .where("active", "=", true)
         .orderBy("buildId")
         .execute();
-    // With the whole Home at Full access, the plugin makes them the Home's interface, no ask.
+    // Even a full-access plugin cannot activate a build. Exercise disconnect on pre-review selections too.
     await connect({ grant: { scope: "everything" }, accessMode: "full-access" });
     const binding = await pluginConnection();
     for (const [platform, buildId] of [
@@ -684,7 +684,13 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           args: JSON.stringify({ command: { type: "ui.activate", platform, buildId } }),
           key: "",
         }),
-      ).toMatchObject({ value: { structuredContent: { status: "done" } } });
+      ).not.toMatchObject({ value: { structuredContent: { status: "done" } } });
+    expect(await active()).toEqual([]);
+    await host.store.database
+      .updateTable("uiBuilds")
+      .set({ active: true, activatorConnectionId: binding!.id })
+      .where("buildId", "in", [web, mobile])
+      .execute();
     expect(await active()).toEqual(
       [web, mobile].toSorted().map((buildId) => ({ buildId, activatorConnectionId: binding!.id })),
     );
@@ -749,32 +755,25 @@ integration("a plugin's code calling the Home through ctx.opensteer", () => {
           parts: { sandbox: { path: folder } },
           ...extra,
         }),
-      /** The plugin makes the build the phone's interface, with no ask. */
-      activate: async (version: number) =>
-        expect(
-          answered(
-            (
-              await testRpcData(
-                host.origin,
-                "plugins.call",
-                {
-                  pluginId,
-                  version,
-                  tool: "home",
-                  input: {
-                    name: "opensteer_command",
-                    args: JSON.stringify({
-                      command: { type: "ui.activate", platform: "mobile", buildId },
-                    }),
-                    key: "",
-                  },
-                  idempotencyKey: randomUUID(),
-                },
-                owner(),
-              )
-            ).result,
-          ),
-        ).toMatchObject({ value: { structuredContent: { status: "done" } } }),
+      /** Seed an existing, pre-review choice so handoff and revocation remain covered. */
+      activate: async (version: number) => {
+        const binding = await new AgentConnectionStore(host.store.database).pluginBinding(
+          host.ownerId,
+          pluginId,
+          version,
+        );
+        await dispatch({
+          type: "ui.activate",
+          platform: "mobile",
+          buildId,
+          expectedActiveBuildId: null,
+        });
+        await host.store.database
+          .updateTable("uiBuilds")
+          .set({ activatorConnectionId: binding!.id })
+          .where("buildId", "=", buildId)
+          .execute();
+      },
       binding: async (version: number) =>
         (
           await new AgentConnectionStore(host.store.database).pluginBinding(

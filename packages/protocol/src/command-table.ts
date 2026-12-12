@@ -528,21 +528,17 @@ export const commandTable: CommandTable = {
   "ui.activate": {
     family: "home",
     scope: "home",
-    personOnHome: true,
     editor: { screen: "general-settings" },
-    faces: one("preference"),
+    faces: one("preference", { personOnly: true }),
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",
   },
-  // It starts the person's own task, which publishes as their Run: the authority publishing takes.
-  // A connection that asks is recorded on the update and stands behind the build it publishes.
   "ui.update": {
     family: "home",
     scope: "home",
-    personOnHome: true,
     editor: { screen: "general-settings" },
-    faces: one("preference"),
+    faces: one("preference", { personOnly: true }),
     governsKinds: ["home"],
     governs: (command) => home(`ui-${command.platform}`)(),
     effect: "database",

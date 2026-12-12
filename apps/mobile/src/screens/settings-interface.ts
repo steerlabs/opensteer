@@ -1,9 +1,12 @@
-import { mutationIdempotencyKey, unwrapRpcResult, type HostClient } from "@opensteer/client/host";
+import { useState } from "react";
 import {
-  phoneInterfaceOf,
-  usePhoneInterface,
-  type PhoneInterface,
-} from "../layout/phone-interface.js";
+  interfaceChangeScope,
+  interfaceDraft,
+  selectInterface,
+  unwrapRpcResult,
+  type HostClient,
+} from "@opensteer/client/host";
+import { usePhoneInterface, type PhoneInterface } from "../layout/phone-interface.js";
 import { notDone, settingsFooter, useScreenAction } from "../ui/client-feedback.js";
 import type { InterfaceSetting } from "./settings-form.types.js";
 
@@ -38,50 +41,101 @@ export function interfaceSettingModel(phone: PhoneInterface): {
   };
 }
 
-/**
- * The Interface section: what this Home has chosen for the phone, live as it changes, and the
- * way back to the standard interface.
- */
+type Switch = { expected: string | null; buildId: string | null };
+
+/** Both native settings forms use the same review and the Home's existing phone read. */
 export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSetting | null {
   const phone = usePhoneInterface(hostClient);
-  const standard = useScreenAction(hostClient, "mobile-interface-standard", {
-    label: "use the standard interface",
+  const [review, setReview] = useState<(Switch & { client: HostClient }) | null>(null);
+  const change = useScreenAction<Switch, void>(hostClient, "mobile-interface", {
+    label: "change the phone sidebar",
     done: "switched",
-    happened: "the standard interface was chosen",
-    execute: async () => {
-      // The command's own receipt is the confirmation; the sidebar follows the Home's settings.
-      await hostClient!.dispatch({
-        type: "ui.activate",
-        idempotencyKey: mutationIdempotencyKey("ui-activate-mobile"),
-        platform: "mobile",
-        buildId: null,
-      });
-      phone.refresh();
+    happened: "the sidebar was changed",
+    execute: async ({ expected, buildId }) => {
+      try {
+        await selectInterface(
+          hostClient!,
+          "mobile",
+          phone.platforms?.mobile.supportsReview ? expected : undefined,
+          buildId,
+        );
+      } finally {
+        phone.refresh();
+      }
     },
-    reconcile: async () => {
-      // Only the Home's own record says whether the command took.
-      const held = phoneInterfaceOf(
-        unwrapRpcResult(await hostClient!.rpc["ui.get"]({})).platforms.mobile,
-      );
+    reconcile: async ({ buildId }) => {
+      const held = unwrapRpcResult(await hostClient!.rpc["ui.get"]({})).platforms.mobile;
       phone.refresh();
-      if (held.kind !== "standard") return notDone("switched");
+      if ((held.active?.buildId ?? null) !== buildId) return notDone("switched");
       return { kind: "confirmed", value: undefined };
     },
   });
-  if (hostClient === null || phone.data === null) return null;
+  if (!hostClient || !phone.data || !phone.platforms) return null;
+  const { mobile, web } = phone.platforms;
   const model = interfaceSettingModel(phone.data);
+  const expected = mobile.active?.buildId ?? null;
+  const draft = interfaceDraft(mobile);
+  const previous =
+    mobile.supportsReview &&
+    mobile.builds.find(
+      (build) =>
+        build.compatible &&
+        !build.draft &&
+        (!mobile.active || build.buildId === mobile.active.review?.replaces),
+    );
+  const pending = review?.client === hostClient && review.expected === expected ? review : null;
+  const candidate = [draft, previous].find((build) => build?.buildId === pending?.buildId);
+  const action = (label: string, onPress: () => void) => ({
+    label,
+    disabled: change.running,
+    onPress,
+  });
+  const choose = (label: string, buildId: string | null) =>
+    action(label, () => setReview({ client: hostClient, expected, buildId }));
+  const line = settingsFooter(change.line) ?? null;
+  if (pending && (candidate || pending.buildId === null)) {
+    const sidebar = candidate?.review?.sidebar;
+    const source = sidebar ? "Provided by " + sidebar.plugin + " using " + sidebar.tool + ". " : "";
+    const screens = (candidate?.fileCount ?? 0) > 1 ? "Includes custom screens. " : "";
+    return {
+      title: candidate ? "Review phone sidebar" : "Use Standard?",
+      detail:
+        source +
+        screens +
+        (candidate ? "Custom interfaces · Beta. Only use plugins you trust. " : "") +
+        interfaceChangeScope.mobile,
+      actions: [
+        action(
+          !candidate
+            ? "Use Standard on all phones"
+            : !candidate.draft
+              ? "Restore sidebar"
+              : expected
+                ? "Apply update"
+                : "Enable & use sidebar",
+          () => {
+            setReview(null);
+            void change.run({ expected, buildId: pending.buildId });
+          },
+        ),
+        action("Cancel", () => setReview(null)),
+      ],
+      line,
+    };
+  }
+  const other = interfaceDraft(web)
+    ? " Review your desktop and web preview on a computer."
+    : web.active?.compatible === false
+      ? " Desktop and web are using Standard until you update them on a computer."
+      : "";
   return {
     title: model.title,
-    detail: model.detail,
-    actions: model.custom
-      ? [
-          {
-            label: "Use standard interface",
-            disabled: standard.running,
-            onPress: () => void standard.run(undefined),
-          },
-        ]
-      : [],
-    line: settingsFooter(standard.line) ?? null,
+    detail: model.detail + " This setting applies to all your connected phones." + other,
+    actions: [
+      ...(draft ? [choose("Review phone sidebar", draft.buildId)] : []),
+      ...(previous ? [choose("Restore previous sidebar", previous.buildId)] : []),
+      ...(model.custom ? [choose("Use standard interface", null)] : []),
+    ],
+    line,
   };
 }

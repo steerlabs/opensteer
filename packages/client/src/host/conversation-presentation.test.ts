@@ -1,6 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { TranscriptGroup } from "./agent-activity-model.js";
-import { conversationPlaces, conversationTimeLabel } from "./conversation-presentation.js";
+import { uiUpdateCause, uiUpdateDetails } from "@opensteer/protocol";
+import type { MessageEntry } from "./client.js";
+import {
+  incomingMessagePreview,
+  conversationPlaces,
+  conversationTimeLabel,
+} from "./conversation-presentation.js";
+
+it("shows the complete edited interface request and folds the agent’s build notes", () => {
+  const text = "Keep my sidebar.\n\nAdd an inbox.";
+  const body = text + "\n\n" + uiUpdateDetails + "\nBuild a separate copy.";
+  const message = {
+    messageKind: "input",
+    author: { kind: "platform", cause: uiUpdateCause },
+    body,
+  } as MessageEntry;
+  expect(incomingMessagePreview(message)).toEqual({ text, truncated: true });
+  expect(message.body).toBe(body);
+  expect(incomingMessagePreview({ ...message, body: "Previous format" })).toEqual({
+    text: "Previous format",
+    truncated: false,
+  });
+});
 
 const viewer = "person";
 const noon = new Date(2026, 10, 6, 12, 0).getTime();

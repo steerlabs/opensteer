@@ -2736,7 +2736,10 @@ function mockHostApiHandlers(client: MockHostState, failureId?: ReferenceId): Ho
       rpcSuccess({
         sourceRevision: null,
         hostApiVersion,
-        platforms: { web: { active: null, builds: [] }, mobile: client.phoneInterface.view() },
+        platforms: {
+          web: { active: null, builds: [], supportsReview: true },
+          mobile: { ...client.phoneInterface.view(), supportsReview: true },
+        },
       }),
     "automaticModels.get": async () => rpcSuccess(mockAutomaticModelsView(client)),
     "harness.catalog.refresh": async () => rpcSuccess({}),

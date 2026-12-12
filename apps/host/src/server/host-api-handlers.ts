@@ -168,10 +168,10 @@ export function createHostApiHandlers(
       : {}),
   };
   return {
-    "ui.get": async (_input, context) => {
+    "ui.get": async (input, context) => {
       if (!ui)
         throw new OpensteerError({ code: "not_found", message: "That item is unavailable." });
-      return rpcSuccess(await ui.get(requireSession(context).user.id));
+      return rpcSuccess(await ui.get(requireSession(context).user.id, input.previewBuildId));
     },
     ...pluginOAuthHandlers(pluginOAuth),
     "plugins.overview.get": async (_input, context) => {

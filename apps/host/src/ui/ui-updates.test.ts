@@ -3,7 +3,6 @@ import { expect, it } from "vitest";
 import {
   behind,
   served,
-  updateCause,
   updateTaskMessage,
   updateTaskTitle,
   type UiRelease,
@@ -43,20 +42,6 @@ it("calls a build behind when it was made from another source revision than the 
   expect(behind({ sourceRevision: null }, { ...release, sourceRevision: null })).toBe(true);
 });
 
-it("reads the cause of an update from state alone", () => {
-  expect(updateCause(build, release)).toBeNull();
-  expect(updateCause({ ...build, epoch: 1 }, release)).toEqual({ kind: "epoch", epoch: 2 });
-  expect(updateCause({ ...build, hostApiVersion: 77 }, release)).toEqual({
-    kind: "minimum",
-    minimumHostApiVersion: 78,
-  });
-  // The epoch is checked first: one big update, not two.
-  expect(updateCause({ ...build, epoch: 1, hostApiVersion: 77 }, release)).toEqual({
-    kind: "epoch",
-    epoch: 2,
-  });
-});
-
 it("serves a phone layout of a version this Home reads, whatever Opensteer took it", () => {
   const layout: PhoneLayout = { version: 2, sidebar: { plugin: "app_x", tool: "sidebar" } };
   const phone = { ...build, platform: "mobile" as const, layout, epoch: 1, hostApiVersion: 1 };
@@ -72,42 +57,20 @@ it("serves a phone layout of a version this Home reads, whatever Opensteer took 
   expect(served({ ...phone, layout: null }, release)).toBe(false);
 });
 
-it("tells the update task why it started, what the person has meanwhile, where the source is, and to ask when stuck", () => {
-  const web = updateTaskMessage({
-    cause: { kind: "epoch", epoch: 2 },
-    build: { ...build, epoch: 1 },
+it("preserves the owner request and requires a copy and approval", () => {
+  const text = updateTaskMessage({
+    build: { ...build, review: { replaces: null, customRevision: "f".repeat(40) } },
     release,
+    request: "Keep my inbox",
   });
+  expect(text).toContain("Keep my inbox");
+  expect(text).toContain("f".repeat(40));
+  expect(text).toContain("separate copy");
+  expect(text).toContain("activate: false");
+  expect(text).toContain("ask_person");
+  expect(text).toContain("Never activate");
   expect(updateTaskTitle).toBe("Update the web interface");
-  expect(web).toContain("no longer serves interfaces made before it");
-  expect(web).toContain("the person has the standard interface");
-  expect(web).toContain(
-    `${build.buildId}, made from source revision ${"c".repeat(40)} (Opensteer API 79).`,
-  );
-  expect(web).toContain(`This Home: source revision ${"a".repeat(40)}, Opensteer API 80.`);
-  expect(web).toContain("ui/opensteer in Agent home, branch custom;");
-  expect(web).toContain("references/web.md of opensteer:interface");
-  expect(web).toContain("from this task or a task you delegate to");
-  expect(web).toContain(
-    "When you cannot finish (you cannot find the source, or the build does not pass) or a choice is the person's (a conflict in a screen they customized), ask them with ask_person",
-  );
-
-  const minimum = updateTaskMessage({
-    cause: { kind: "minimum", minimumHostApiVersion: 78 },
-    build: { ...build, hostApiVersion: 77 },
-    release,
-  });
-  expect(minimum).toContain("no longer serves interfaces made for Opensteer API before 78");
-
-  const unknown = updateTaskMessage({
-    cause: { kind: "minimum", minimumHostApiVersion: 78 },
-    build: { ...build, sourceRevision: null },
-    release: { ...release, sourceRevision: null },
-  });
-  expect(unknown).toContain("made from source revision unknown (Opensteer API 79)");
-  expect(unknown).toContain("The current build stays in use until you publish the new one.");
-  expect(unknown).toContain('read opensteer_state with area "ui"');
-
-  const asked = updateTaskMessage({ cause: null, build, release });
-  expect(asked).toContain("because an update was asked for");
+  expect(
+    updateTaskMessage({ build: { ...build, epoch: 1, review: null }, release, request: null }),
+  ).toContain("Standard is active");
 });

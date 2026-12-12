@@ -189,7 +189,7 @@ describe("View → Standard Opensteer", () => {
       .submenu as MenuItemConstructorOptions[];
     const standard = view.find((item) => item.id === "standard-opensteer")!;
     expect(standard).toMatchObject({
-      label: "Standard Opensteer",
+      label: "Standard for this session",
       type: "checkbox",
       visible: false,
     });

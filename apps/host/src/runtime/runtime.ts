@@ -2250,7 +2250,6 @@ export async function createHostRuntime(
           throw new OpensteerError({ code: "conflict", message: "Tasks are not ready yet." });
         return startUiUpdateTask(task);
       },
-      onError: (error) => console.warn("Interface update failed", error),
       ...(options.uiRelease ? { release: options.uiRelease } : {}),
     });
     uiBuilds = ui;
@@ -2565,7 +2564,6 @@ export async function createHostRuntime(
             ).catch(() => undefined);
           }
           reconcileMemoryPasses?.();
-          uiBuilds?.updatesMayProceed();
           notificationDispatcher?.dispatch(reaction);
           void toolActivity
             .finalize(reaction.runId)
@@ -3559,7 +3557,6 @@ export async function createHostRuntime(
               watchService?.runnerRegistered(identity);
               catalogConvergence?.wake();
               reconcileMemoryPasses?.();
-              uiBuilds?.updatesMayProceed();
               defaultPluginsSeeder?.wake();
             }
           },
@@ -3768,8 +3765,6 @@ export async function createHostRuntime(
             .catch(reportMutationFailure);
         }
       }
-      // An interface update waiting for an AI account may start once one is ready.
-      if (catalogs.some((catalog) => catalog.status === "ready")) uiBuilds?.updatesMayProceed();
       if (
         !options.onRunnerCatalogsCommitted ||
         runners.identityForEnvironment(environmentId)?.connectionId !== identity.connectionId
@@ -5120,10 +5115,6 @@ export async function createHostRuntime(
       : undefined;
     memoryPasses.wake();
     await memoryPasses.idle();
-    // A Home update may have raised a minimum past the active interface: its update is recorded
-    // before the Home answers anyone, and its task starts once the Home's computer can run it.
-    ui.wakeUpdates();
-    await ui.updatesIdle();
     reconcileMemoryPasses = () => {
       if (!memoryPasses.settled) memoryPasses.wake();
     };

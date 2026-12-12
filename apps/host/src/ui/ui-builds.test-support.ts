@@ -265,3 +265,13 @@ export async function writeStamp(
     }),
   );
 }
+
+export async function writePreview(folder: string) {
+  await writeFile(
+    join(folder, "opensteer-preview.png"),
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
+}

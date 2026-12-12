@@ -311,7 +311,7 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * attempts, and plugins as parts: startup reads placements, open attempts and pending data
  * removals through the one server path, with the old app, local server, package and installation
  * stores' reads gone, and the grant's server read names `transportId` and `launch`. Interface
- * updates add one startup read: whether any custom build is active or any update waits.
+ * updates now start only on request, so startup no longer checks for active builds or pending updates.
  * Task work adds visibility-scoped work reads and counts outstanding delegations in the task windows.
  * One Opensteer on one main computer adds single-row reads of `main_computer`: a direct operation
  * reads it where it admits work (held while paused or moving) and, with a shared lock, where it

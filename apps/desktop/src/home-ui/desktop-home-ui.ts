@@ -75,7 +75,7 @@ export function isHomeUiUrl(url: string): boolean {
  * attached Home: the moment it stops being that, its origin reaches no Host,
  * bridge or file, and the window is replaced. Whenever a check finds a new
  * active compatible build (or finds none), it applies right away while keeping
- * the window's place and respecting View → Standard Opensteer and a blocking
+ * the window's place and respecting View → Standard for this session and a blocking
  * system state. A build that does not load, or does not start within
  * `bootTimeoutMs`, is not shown again this session, and anything that fails
  * leaves Opensteer's own UI.
@@ -116,7 +116,7 @@ export class DesktopHomeUi {
   #standardForNow = false;
   /** Main requires Opensteer's own UI while a blocking system state (setup, sign-in, removal) holds. */
   #systemRequired = false;
-  /** The person chose Opensteer's own UI for the attached Home (View → Standard Opensteer). */
+  /** Persistent choice from before the session-only View command. */
   #standardPreferred = false;
   #restoring: Promise<void> = Promise.resolve();
   #switching: Promise<void> = Promise.resolve();
@@ -347,7 +347,8 @@ export class DesktopHomeUi {
     await this.#trackSwitch(this.#apply("reload", true));
   }
 
-  /** View → Standard Opensteer, remembered for this Home. */
+  /** Session recovery never changes the Home's shared selection. Acknowledging a legacy
+   * override clears its persisted flag. Until then it still protects the existing choice. */
   async setStandard(standard: boolean): Promise<void> {
     const deploymentId = this.#attached;
     if (deploymentId === null) return;
@@ -358,18 +359,19 @@ export class DesktopHomeUi {
         Object.entries(preferences.standard).filter(([id]) => id !== deploymentId),
       ),
     };
-    if (standard) next.standard[deploymentId] = true;
+
     this.#preferences = Promise.resolve(next);
     if (!this.#disposed && this.#attached === deploymentId) {
-      this.#standardPreferred = standard;
-      this.#standardForNow = false;
+      this.#standardPreferred = false;
+      this.#standardForNow = standard;
       if (!this.#wantsHomeUi() && this.#served) this.#serve(null);
       this.#emit();
       await this.#trackSwitch(this.#apply("menu"));
     }
-    await this.#preferencesFile
-      .write(next)
-      .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
+    if (preferredStandard(preferences, deploymentId))
+      await this.#preferencesFile
+        .write(next)
+        .catch((error: unknown) => this.#log("desktop.home-ui.preferences-failed", fields(error)));
   }
 
   /**

@@ -68,20 +68,21 @@ export function phoneInterfaceOf(mobile: UiPlatformState): PhoneInterface {
  * has its own read through its own client.
  */
 export function usePhoneInterface(hostClient: HostClient | null) {
-  return useScreenRead(hostClient, {
+  const read = useScreenRead(hostClient, {
     key: "phone-interface",
     label: "interface",
     remember: "across-mounts",
     read:
       hostClient === null
         ? null
-        : async (signal) =>
-            phoneInterfaceOf(
-              unwrapRpcResult(await hostClient.rpc["ui.get"]({}, { signal })).platforms.mobile,
-            ),
+        : async (signal) => {
+            const { platforms } = unwrapRpcResult(await hostClient.rpc["ui.get"]({}, { signal }));
+            return { phone: phoneInterfaceOf(platforms.mobile), platforms };
+          },
     subscribeInvalidation: (invalidate) =>
       hostClient?.watchPersonalResource(interfaceStaleWith, invalidate) ?? (() => undefined),
   });
+  return { ...read, data: read.data?.phone ?? null, platforms: read.data?.platforms ?? null };
 }
 
 /** The resource whose change makes the interface read stale, as Settings → Interface on web reads it. */

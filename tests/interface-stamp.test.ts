@@ -52,13 +52,19 @@ it("stamps a build with the upstream revision its source is based on", async () 
     });
 
     git("init", "-q", "-b", "main");
+    git("add", "packages");
     const upstream = await commit("upstream");
     git("switch", "-q", "-c", "custom");
-    await commit("custom");
+    const custom = await commit("custom");
     // Until the clone records the Home's revision, the revision is unknown.
     expect(interfaceStamp(root).sourceRevision).toBeNull();
     git("update-ref", upstreamRef, upstream);
     expect(interfaceStamp(root).sourceRevision).toBe(upstream);
+
+    expect(interfaceStamp(root).customRevision).toBe(custom);
+    await writeFile(join(root, "custom"), "unsaved");
+    expect(interfaceStamp(root).customRevision).toBeUndefined();
+    git("restore", "custom");
 
     // The Home moves on and the update fetches its revision: until the source is rebased onto
     // it, the build is made from the earlier one.
@@ -73,7 +79,12 @@ it("stamps a build with the upstream revision its source is based on", async () 
     writeInterfaceStamp(root, root);
     expect(
       UiBuildStampSchema.parse(JSON.parse(await readFile(join(root, uiBuildStampPath), "utf8"))),
-    ).toEqual({ interfaceEpoch: 3, hostApiVersion: 81, sourceRevision: next });
+    ).toEqual({
+      interfaceEpoch: 3,
+      hostApiVersion: 81,
+      sourceRevision: next,
+      customRevision: git("rev-parse", "HEAD"),
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

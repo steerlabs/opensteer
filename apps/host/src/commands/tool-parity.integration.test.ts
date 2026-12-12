@@ -191,9 +191,7 @@ const decided: Readonly<Record<string, string>> = {
 const withoutTool: Readonly<Record<string, string>> = {
   "channel.connection.status.set":
     "the messaging bridge tools were removed at 5766f3613; a chat account is another connection (X13)",
-  "ui.publish": "the command door publishes interface builds",
-  "ui.activate": "the command door activates interface builds",
-  "ui.update": "the command door starts interface updates",
+  "ui.publish": "the command door stages interface previews",
   "plugins.publish": "the canonical publication command has no legacy tool of the same shape",
   "plugins.connection.set": "plugin bindings are configured through the command door",
   "plugins.server.start":
