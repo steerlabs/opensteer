@@ -254,6 +254,7 @@ export class PluginHostClient {
       readonly signal?: AbortSignal;
       readonly timeoutMs?: number;
       readonly maximumBytes?: number;
+      readonly onToolsChanged?: () => void;
     } = {},
   ): Promise<unknown> {
     const params = message.params as { name?: unknown } | undefined;
@@ -298,9 +299,11 @@ export class PluginHostClient {
             .join("\n"),
         )
         .filter(Boolean)
-        .map((data) => JSON.parse(data) as { id?: unknown });
-      const answer = messages.find((item) => item.id === message.id);
-      if (answer) return answer;
+        .map((data) => JSON.parse(data) as { id?: unknown; method?: unknown });
+      if (messages.some((item) => item.id === undefined && item.method === "notifications/tools/list_changed"))
+        options.onToolsChanged?.();
+      const answers = messages.filter((item) => item.id === message.id);
+      if (answers.length === 1) return answers[0];
     } catch {
       // Reported below.
     }
