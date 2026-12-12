@@ -228,6 +228,14 @@ export function openAgentWork(
     await assertHomeTakesChanges(tx);
     await requirePersonalOwner(tx, input.userId);
     await lockLiveConnection(tx, input.userId, input.connectionId, input.grantTarget);
+    // PostgreSQL 17 has no "returning old.": the row as it was is read first, locked so no
+    // simultaneous call opens it in between (the connection is only held FOR SHARE).
+    const before = await tx
+      .selectFrom("agentWork")
+      .select("activeAt")
+      .where("connectionId", "=", input.connectionId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
     const work = await tx
       .insertInto("agentWork")
       .values({
@@ -243,17 +251,15 @@ export function openAgentWork(
           activeAt: sql<Date>`now()`,
         }),
       )
-      .returning([
-        "generation",
-        // Inserted, or found closed: this statement opened it (`old` is the row before it).
-        sql<boolean>`old.connection_id is null or old.active_at is null`.as("opened"),
-      ])
+      // xmax = 0: this statement inserted the row (a simultaneous first call updates it instead).
+      .returning(["generation", sql<boolean>`xmax = 0`.as("inserted")])
       .executeTakeFirstOrThrow();
     return {
       connectionId: input.connectionId,
       generation: work.generation,
       bindingId: agentWorkBinding(input.connectionId, work.generation),
-      opened: work.opened,
+      // Inserted, or found closed: this call opened it.
+      opened: work.inserted || before?.activeAt === null,
     };
   });
 }
