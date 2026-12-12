@@ -49,9 +49,9 @@ export class HostToolInvocations {
     };
   }
 
-  issue(grant: Grant) {
+  issue(grant: Grant, internal: boolean) {
     const { ownerId, plugin, build, links, authorize, slots } = grant;
-    const caller = ownerId;
+    const caller = internal ? null : ownerId;
     const issued = this.#registry.issue({ caller, plugin, build, links: links.filter(l => l.current).map(l => l.account) });
     const { invocation } = issued;
     const release = () => {
@@ -100,7 +100,7 @@ export async function hostMcp(
   const signal = options.signal;
   signal?.throwIfAborted();
   await grant.authorize();
-  const { invocation, release } = invocations.issue(grant);
+  const { invocation, release } = invocations.issue(grant, !options.context || options.context.kind === "internal");
   signal?.addEventListener("abort", release, { once: true });
   try {
     signal?.throwIfAborted();

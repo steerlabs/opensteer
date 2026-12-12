@@ -209,6 +209,17 @@ export class PluginAuthority {
     if (live) scope.execution = id;
     else this.#callers.delete(key);
   }
+  /** Restore identity for a durable wait. authorize still re-admits the live Run,
+   * binding and grant on every use, just as for an uninterrupted caller. */
+  restoreHostScope(row: PluginExecutionRecord, caller: AgentCaller, direct?: PluginDirectScope) {
+    if (row.runner !== "host" || row.ownerUserId !== caller.userId ||
+        !row.caller.startsWith(pluginCaller(caller).caller + ":") ||
+        Boolean(direct) !== (caller.kind === "connection")) throw invocationMissing();
+    this.#callers.set(row.caller, {
+      caller, context: {caller: row.caller, mode:row.mode}, execution: row.id,
+      plugins: new Set(), toolDepth: 0, ...(direct ? {direct} : {}),
+    });
+  }
   transfer(key: string, caller: AgentCaller) {
     const scope = this.#callers.get(key);
     if (scope) scope.caller = caller;
