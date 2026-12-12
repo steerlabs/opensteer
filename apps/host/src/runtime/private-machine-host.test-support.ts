@@ -117,6 +117,7 @@ export async function startPrivateMachineHost(
     | "runCapabilityNow"
     | "temporaryComputerGraceMs"
     | "agentOperationHoldMs"
+    | "pluginHost"
   > & {
     readonly remoteAccess?: boolean;
     readonly deploymentName?: string;
