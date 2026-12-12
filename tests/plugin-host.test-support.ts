@@ -1,3 +1,6 @@
+import { EventEmitter } from "node:events";
+import { HostBackground } from "../apps/host/src/plugins/host/host-background.js";
+import type { CallbackInput } from "../packages/plugin-host/src/protocol.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -78,7 +81,10 @@ const files = async () => {
   };
 };
 
-export async function hostFixture() {
+export async function hostFixture(
+  options: { files?: Record<string, string>; keepForMs?: number } = {},
+) {
+  const events = new EventEmitter<{ report: [CallbackInput<"/report">]; settled: [string] }>();
   const clone = await cloneTestDatabase("host");
   const database = createDatabase({ connectionString: clone.url });
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-host-tools-")));
@@ -116,7 +122,12 @@ export async function hostFixture() {
       onExecution: (e) => executions.report(e),
       purgeAccountData: (plugins) => executions.purgeAccountData(owner, plugins),
     });
-    const invocations = new HostInvocations();
+    let background: HostBackground;
+    const invocations = new HostInvocations(async (request) => {
+      const result = await background.wake(request);
+      if (request.phase === "end") events.emit("settled", request.plugin);
+      return result;
+    });
     const scoped = new HostToolInvocations(
       invocations,
       (grant) => new PluginAccounts(service, grant),
@@ -128,15 +139,16 @@ export async function hostFixture() {
       credentialKey,
       invocations,
       idleMs: 0,
+      ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
+      nextWakeAt: () => background.nextWakeAt(),
+      busy: () => background.busy(),
+      onState: (state) => background.hostChanged(state),
+      onCapabilityError: (_path, error) => onError(error),
       handlers: scoped.handlers({
         ...memory.handlers,
         "/report": async (call, signal) => {
-          const { report, plugin } = call.input;
-          await storage.report(plugin, {
-            nextWakeAt: report.nextWakeAt === null ? null : new Date(report.nextWakeAt),
-            failure: report.status.failure,
-            parked: report.status.parked,
-          });
+          await background.report(call, signal);
+          events.emit("report", call.input);
           return memory.handlers["/report"](call, signal);
         },
       }),
@@ -152,6 +164,11 @@ export async function hostFixture() {
       authority,
       invocations: scoped,
       onError,
+    });
+    background = new HostBackground({
+      tools,
+      process,
+      notices: { dataChanged() {}, pluginChanged() {} },
     });
     const vault = new AesGcmSecretVault(
       new StaticEncryptionKeyProvider(new Map([[1, credentialKey]]), 1),
@@ -182,16 +199,20 @@ export async function hostFixture() {
     }).handlers();
     await executions.recover();
     await service.start();
+    process.start();
+    await background.start();
     const close = async () => {
       agentWork.shutdown();
       await agentWork.drain();
       await executions.close();
+      background.close();
       await process.close();
       await service.close();
     };
     return {
       store,
       records,
+      background,
       invocations,
       service,
       client,
@@ -219,7 +240,7 @@ export async function hostFixture() {
   let home = await start();
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => home.close() }));
   const source = {
-    files: await files(),
+    files: options.files ?? (await files()),
     packageJson: { name: "notes", dependencies: { apps: "^2.0.0" } },
   };
   const compiled = await home.client.compile(source);
@@ -253,6 +274,7 @@ export async function hostFixture() {
         pageSource: null,
         host: { build, sourceDigest, appsVersion, effectVersion, contractVersion, bytes },
       });
+      await home.background.activated(plugin, build);
       await refreshListedTools(home.tools, owner, plugin);
       return plugin;
     } finally {
@@ -408,6 +430,8 @@ export async function hostFixture() {
     },
     database,
     storage,
+    events,
+    build,
     owner,
     memory,
     errors,
