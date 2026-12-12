@@ -108,6 +108,25 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     expect(settingsDialog()).toBe(dialog);
   });
 
+  it("keeps keyboard focus in Settings when a section search result disappears", async () => {
+    await mount("/settings/general");
+    const dialog = element(".dialog--large");
+    await press(dialog, { key: "/" });
+    const input = await searchSettings("work location");
+    await press(input, { key: "ArrowDown" });
+    const result = element('.settings-navigation__links a[href="/settings/ai"]');
+    expect(document.activeElement).toBe(result);
+
+    // The browser activates the focused link on Enter.
+    await click(result);
+    expect(input.value).toBe("");
+    expect(result.isConnected).toBe(false);
+    expect(element("#settings-title").textContent).toBe("AI");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await press(document.activeElement!, { key: "Escape" });
+    await until("Escape never closed Settings", () => expect(settingsDialog()).toBeNull());
+  });
+
   it("keeps narrow navigation out of the tab order and lets Escape dismiss just the list", async () => {
     await mount("/settings/devices");
     await resize(390);

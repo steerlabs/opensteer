@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
 import { useDesktopTelemetry } from "../../desktop/telemetry-store.js";
@@ -92,13 +92,16 @@ export function SettingsNavigation({
   const { snapshot } = useShell();
   const focusSearch = useRef(false);
 
-  useEffect(() => {
-    setQuery("");
-    // The search result link disappears on navigation. Keep focus in the
-    // dialog when the destination has no specific control to focus.
-    if (document.activeElement === document.body)
-      rail.current?.closest<HTMLElement>('[role="dialog"]')?.focus();
-  }, [location.key]);
+  useEffect(() => setQuery(""), [location.key]);
+
+  // Clearing search unmounts the focused result in a separate render. Wait
+  // for that commit and leave any focus taken by a deep-linked control alone.
+  const showingResults = search.length > 0;
+  useLayoutEffect(() => {
+    if (!showingResults && document.activeElement === document.body)
+      rail.current?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+  }, [location.key, showingResults]);
+
   useEffect(() => {
     if (!open) return;
     const list = rail.current;
@@ -219,7 +222,7 @@ export function SettingsNavigation({
           )}
         </div>
         <nav className="settings-navigation__links" aria-label="Settings sections">
-          {search ? (
+          {showingResults ? (
             <SearchResults query={search} />
           ) : (
             <>
