@@ -206,6 +206,18 @@ describeStore("a task runs on its own environment's computer", (it) => {
           .executeTakeFirstOrThrow()
       ).resourceRevisions.settings;
     const history = { id: first.threadId, removed: false, createdAt: expect.any(Date) };
+    // Even a direct create must roll back if a conversation already holds the owner's slot.
+    await expect(
+      store.createThread({
+        createdBy: ownerId,
+        environmentId: computer.environmentId,
+        harnessInstanceId: computer.harness.id,
+        modelSelection: testModelSelection,
+        idempotencyKey: "duplicate-voice",
+        purpose: "voice",
+        title: "Duplicate",
+      }),
+    ).rejects.toMatchObject(refused);
     expect(await voiceHistories(database, ownerId)).toEqual([history]);
     expect(await voiceHistories(database, createId("user"))).toEqual([]);
     await expect(store.openVoiceThread(replace)).rejects.toMatchObject(refused);
