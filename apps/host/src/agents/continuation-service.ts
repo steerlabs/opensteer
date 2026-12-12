@@ -110,8 +110,10 @@ export class ContinuationService {
       readonly lastFour: string;
     };
   } | null> {
-    // A settled row proves its publication flag is already set, so the flag read next is current.
     if (request.status === "pending") return null;
+    // Approval records the person's answer first. Only the command's receipt
+    // creates the continuation a held tool can claim.
+    if (request.command && commandAgentStatus(request) === "approved-running") return null;
     let loginRef: string | undefined;
     let publicCard:
       | {
@@ -120,6 +122,7 @@ export class ContinuationService {
         }
       | undefined;
     if (request.payload.kind === "browser.password-sign-in") {
+      // A settled row proves its publication flag is already set, so the flag read next is current.
       const state = this.#passwordSignIn(request.payload.operationId);
       if (state.publishing) return null;
       loginRef = state.loginRef;

@@ -8,6 +8,7 @@ import { requestResult } from "./request-result.js";
 import { OpensteerError, RequestIdSchema, type Request } from "@opensteer/core";
 import type { HeldRunStopReason, OpensteerStore } from "@opensteer/database";
 import { PasswordSignInRequestResponseSchema } from "@opensteer/protocol";
+import { isRecord } from "@opensteer/shared/isRecord";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { delay } from "@opensteer/shared/delay";
 import { answerAttachments, type ContinuationService } from "../agents/continuation-service.js";
@@ -197,11 +198,16 @@ function outcomeRecord(
       request,
     );
   }
-  return {
+  const record: Record<string, unknown> = {
     ...pending,
     ...requestResult(
       request,
       `The request was ${request.status}. Continue using the delivered outcome.`,
     ),
   };
+  // A retry can see the approval before the command finishes. Discard that
+  // interim status, preserving any final receipt already scoped to this caller.
+  if (request.command && isRecord(record.outcome) && record.outcome.status === "running")
+    delete record.outcome;
+  return record;
 }
