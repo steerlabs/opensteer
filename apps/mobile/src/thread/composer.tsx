@@ -63,7 +63,7 @@ import { useReduceMotion } from "../ui/reduce-motion.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
-import { ComposerDockRow, useComposerTabDock } from "./composer-dock.js";
+import { ComposerDockRow, useComposerTabDock, type ComposerMenu } from "./composer-dock.js";
 import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
 import { NativeMenu, type NativeMenuOption, type NativeMenuSection } from "./composer-menu.js";
 import { composerView } from "./composer-model.js";
@@ -100,6 +100,7 @@ import { setTaskDone, useTaskDoneLine } from "../threads/task-row.js";
  * down here is said beside the bar, and the draft stays.
  */
 export const Composer = memo(function Composer(props: {
+  readonly menu: ComposerMenu;
   /** Whether its pane is in front; one stacked out of sight holds no subscription. */
   readonly observed?: boolean;
   readonly variant?: "conversation" | "work";
@@ -247,12 +248,7 @@ export const Composer = memo(function Composer(props: {
   useEffect(() => {
     if (!inView) input.current?.blur();
   }, [inView]);
-  /**
-   * A menu or a sheet this bar raised is on screen. It takes the field's focus
-   * with it, and without this the row holding the control that opened it would
-   * leave while the menu was still anchored to it.
-   */
-  const [presenting, setPresenting] = useState(false);
+  const { held: menuHeld, settle } = props.menu;
   /** "Tabs & Apps…" is open over the bar. */
   const [sheetOpen, setSheetOpen] = useState(false);
   const inFlight = useRef(false);
@@ -337,7 +333,7 @@ export const Composer = memo(function Composer(props: {
     !readOnly &&
     !textHidden &&
     !answering &&
-    (focused || dictating || sheetOpen || shelfNeedsAttention(shelf));
+    (focused || dictating || menuHeld || sheetOpen || shelfNeedsAttention(shelf));
   const room = useComposerRoom(tabDock, props.observed !== false && inUse);
   const voiceReady = useVoiceAvailable() && props.voice === true;
   const view = composerView({
@@ -348,7 +344,7 @@ export const Composer = memo(function Composer(props: {
     compactAtRest: room.compact,
     focused,
     pendingCommand: false,
-    presenting: room.compact ? inUse : presenting || sheetOpen,
+    presenting: room.compact ? inUse : menuHeld || sheetOpen,
     quote: quote !== null,
     readOnly,
     resumable: props.resumable === true && !props.executionBlockedReason,
@@ -570,8 +566,10 @@ export const Composer = memo(function Composer(props: {
           ? "Finish sending your message before responding."
           : null;
 
-  const hold = useCallback(() => setPresenting(true), []);
-  const settle = useCallback(() => setPresenting(false), []);
+  // Opening + at rest must leave its anchor beside the switch.
+  const hold = useCallback(() => {
+    if (!resting) props.menu.hold();
+  }, [props.menu, resting]);
 
   const cannotAttach = disabled || textHidden || staged.items.length >= attachmentMessageMaxCount;
   // Media first, then the places the message can carry, then this Thread's own.
@@ -879,7 +877,7 @@ export const Composer = memo(function Composer(props: {
                   <ComposerField
                     open={view.expanded || dictating}
                     onPress={() => input.current?.focus()}
-                    onTouchStart={settle}
+                    {...(focused && menuHeld ? { onTouchStart: settle } : {})}
                     accessibilityLabel="Message"
                     maxImageBytes={attachmentMaxBytes}
                     onBlur={onBlur}

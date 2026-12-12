@@ -95,6 +95,7 @@ import {
   ComposerDockRow,
   DockScrollView,
   dockOffset,
+  useComposerMenu,
   useDockKeyboard,
 } from "./composer-dock.js";
 import { NativeMenu, type NativeMenuSection } from "./composer-menu.js";
@@ -532,8 +533,6 @@ export function FirstMessageComposer(props: {
   const { blocker, held, sending, staged } = props;
   const places = props.places ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
-  // A menu of the bar's own, opened while the field is in use: the bar holds its row while it is up.
-  const [menuHeld, setMenuHeld] = useState(false);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const speech = useComposerDictation({
     deploymentId: props.usageScope.deploymentId,
@@ -572,6 +571,7 @@ export function FirstMessageComposer(props: {
   // preference update, including one from another screen or device, cannot.
   const inView = usePaneInView();
   const focused = useIsFocused() && inView;
+  const menu = useComposerMenu(focused);
   // Out of view, the field lets go of the keyboard: nothing is typed where it
   // cannot be seen.
   const { inputRef } = props;
@@ -787,7 +787,7 @@ export function FirstMessageComposer(props: {
     fieldFocused ||
     dictating ||
     sheetOpen ||
-    menuHeld ||
+    menu.held ||
     shelfNeedsAttention(shelf) ||
     blockedDraft;
   const room = useComposerRoom(props.tabDock === true, focused && open);
@@ -844,16 +844,7 @@ export function FirstMessageComposer(props: {
       ? circle
       : null;
   const holdForMenu = (): void => {
-    if (fieldFocused) setMenuHeld(true);
-  };
-  const releaseMenu = (): void => setMenuHeld(false);
-  // iOS's menu says nothing when it is dismissed without a choice, so a touch anywhere in the
-  // bar's own screen is the proof it is gone: while a menu is up its touches are the menu's, and
-  // its choices act through their own handlers whatever the hold. A touch in the lane is left to
-  // the field, whose focus lets go of the hold without the bar closing and opening again in
-  // between; one that cannot focus it, while the bar is held, lets go here.
-  const releaseMenuOnTouch = (): void => {
-    if (menuHeld) setMenuHeld(false);
+    if (open) menu.hold();
   };
   const away = props.computers?.away ?? null;
 
@@ -972,7 +963,7 @@ export function FirstMessageComposer(props: {
                         disabledReason={props.computers?.choice.disabledReason ?? null}
                         name={away}
                         onPresent={holdForMenu}
-                        onSettle={releaseMenu}
+                        onSettle={menu.settle}
                         options={computerChoices}
                       />
                     )}
@@ -1015,8 +1006,9 @@ export function FirstMessageComposer(props: {
               field={
                 <ComposerField
                   open={open}
+                  {...(fieldFocused && menu.held ? { onTouchStart: menu.settle } : {})}
                   onPress={() => {
-                    if (held) releaseMenuOnTouch();
+                    if (held) menu.settle();
                     else props.inputRef.current?.focus();
                   }}
                   accessibilityLabel="Message"
@@ -1026,7 +1018,7 @@ export function FirstMessageComposer(props: {
                   onBlur={field.onBlur}
                   onChangeText={changeText}
                   onFocus={() => {
-                    setMenuHeld(false);
+                    menu.settle();
                     field.onFocus();
                   }}
                   onPasteImages={(pasted) => void staged.paste(pasted)}
@@ -1054,7 +1046,7 @@ export function FirstMessageComposer(props: {
                       !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
                     }
                     onPresent={holdForMenu}
-                    onSettle={releaseMenu}
+                    onSettle={menu.settle}
                     options={menuSections}
                   >
                     <ComposerGlyph count={open ? 0 : carried} icon="plus" />
@@ -1106,7 +1098,7 @@ export function FirstMessageComposer(props: {
           keyboardLiftBehavior={props.started ? "always" : "never"}
           keyboardShouldPersistTaps="handled"
           onLayout={measurePane}
-          onTouchStart={releaseMenuOnTouch}
+          onTouchStart={menu.held ? menu.settle : undefined}
           {...(props.scrollRef === undefined ? {} : { ref: props.scrollRef })}
           refreshControl={props.refreshControl}
           scrollIndicatorInsets={{ bottom: clearance, top: topInset }}

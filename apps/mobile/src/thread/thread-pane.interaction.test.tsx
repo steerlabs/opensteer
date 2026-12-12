@@ -222,7 +222,7 @@ vi.mock("react-native", async () => {
       }));
       harness.list = props as NonNullable<typeof harness.list>;
       return (
-        <div>
+        <div data-testid="transcript-list">
           {props.ListHeaderComponent}
           {props.data.length === 0
             ? props.ListEmptyComponent
@@ -345,6 +345,7 @@ vi.mock("react-native", async () => {
           nativeEvent: { layout: { height: number; width: number } };
         }) => void;
         readonly style?: unknown;
+        readonly onTouchStart?: () => void;
         readonly ref?: Ref<HTMLDivElement>;
         readonly testID?: string;
       },
@@ -355,6 +356,7 @@ vi.mock("react-native", async () => {
         <div
           ref={props.ref}
           aria-label={props.accessibilityLabel}
+          onTouchStart={props.onTouchStart}
           data-margin-top={marginTopOf(props.style)}
           data-style={props.testID === undefined ? undefined : JSON.stringify(flatten(props.style))}
           data-testid={props.testID}
@@ -765,11 +767,19 @@ vi.mock("./composer-menu.js", () => ({
   NativeMenu: (props: {
     readonly accessibilityLabel: string;
     readonly children?: ReactNode;
+    readonly onPresent?: () => void;
+    readonly onSettle?: () => void;
     readonly options: readonly (MenuOption | readonly MenuOption[])[];
     readonly title?: string;
     readonly triggerRef?: Ref<HTMLDivElement>;
   }) => (
-    <div aria-label="Thread actions">
+    <div
+      aria-label="Thread actions"
+      onTouchStart={props.onPresent}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") props.onSettle?.();
+      }}
+    >
       <div aria-label={props.accessibilityLabel} ref={props.triggerRef}>
         {props.children}
       </div>
@@ -6267,7 +6277,7 @@ it("blurs the Android reply when Back hides the software keyboard", async () => 
   }
 });
 
-it("gives a focused reply the whole row, then restores the switch beside the same draft", async () => {
+async function mountDockedReply() {
   const { TabDockRoomContext, TabDockYieldContext } = await import("../shell/tab-dock-room.js");
   const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
   const { container, root, pane } = await mount(host, workId, { tabDock: true });
@@ -6283,6 +6293,49 @@ it("gives a focused reply the whole row, then restores the switch beside the sam
   const shape = () =>
     container.querySelector('[aria-label="Composer"]')?.getAttribute("data-shape");
   const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+  return { container, editor, release, shape, yieldRow };
+}
+
+it("holds the reply at its current width while Thread actions takes focus", async () => {
+  const { container, editor, release, shape, yieldRow } = await mountDockedReply();
+  const actions = () => container.querySelector('[aria-label="Thread actions"]')!;
+  const touch = async (element: Element) => {
+    await act(async () => {
+      element.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+  };
+  const close = async () => {
+    await act(async () => {
+      actions().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+  };
+  await touch(actions());
+  expect(shape()).toBe("capsule");
+  expect(yieldRow).not.toHaveBeenCalled();
+  await close();
+
+  await focus(container);
+  await touch(actions());
+  await act(async () => editor.blur());
+  expect(shape()).toBe("rounded");
+  expect(release).not.toHaveBeenCalled();
+  await close();
+  expect(shape()).toBe("capsule");
+  expect(release).toHaveBeenCalledOnce();
+
+  // SwiftUI can dismiss without a close event. The next transcript touch releases the row.
+  await focus(container);
+  await touch(actions());
+  await act(async () => editor.blur());
+  expect(shape()).toBe("rounded");
+  await touch(container.querySelector('[data-testid="transcript-list"]')!);
+  expect(shape()).toBe("capsule");
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('textarea[aria-label="Message"]')).toBe(editor);
+});
+
+it("gives a focused reply the whole row, then restores the switch beside the same draft", async () => {
+  const { container, editor, release, shape, yieldRow } = await mountDockedReply();
   expect(shape()).toBe("capsule");
   expect(yieldRow).not.toHaveBeenCalled();
   await focus(container);

@@ -2,6 +2,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useMemo,
   useState,
   type ComponentType,
@@ -47,6 +48,32 @@ const DockLayoutContext = createContext<DockLayout>({ follow: false, settle: 0, 
 
 export function useComposerTabDock(): boolean {
   return use(DockLayoutContext).tabDock;
+}
+
+export interface ComposerMenu {
+  readonly held: boolean;
+  readonly hold: () => void;
+  readonly settle: () => void;
+}
+
+/**
+ * A native menu can take focus from the editor. Keep its anchor in the open row
+ * until it closes. SwiftUI can dismiss without a close event, so the next touch
+ * in the scrolling content, refocus of the field or leaving the pane releases it too.
+ */
+export function useComposerMenu(active: boolean): ComposerMenu {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!active) setHeld(false);
+  }, [active]);
+  return useMemo(
+    () => ({
+      held,
+      hold: () => setHeld(true),
+      settle: () => setHeld(false),
+    }),
+    [held],
+  );
 }
 
 /** Only the bottom controls share space with the switch. Cards and notices above keep the full column. */

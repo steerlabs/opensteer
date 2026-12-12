@@ -134,7 +134,13 @@ import { Composer } from "./composer.js";
 import { ConversationLinksProvider } from "./conversation-links.js";
 import { PersonalReferenceProvider } from "../markdown/reference-navigation.js";
 import { useTabDockYield } from "../shell/tab-dock-room.js";
-import { ComposerDockLayout, ComposerDockRow, DockScrollView, OverDock } from "./composer-dock.js";
+import {
+  ComposerDockLayout,
+  ComposerDockRow,
+  DockScrollView,
+  OverDock,
+  useComposerMenu,
+} from "./composer-dock.js";
 import { AgentEngine } from "./agent-mark.js";
 import { AgentListNestedContext, AgentMemoryContext } from "./subagent-rows.js";
 import { RunningNowCapsule } from "./running-now.js";
@@ -549,6 +555,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // the route under it, so it counts as looking away too.
   const sidebarVisible = useSidebarVisible();
   const focused = navigationFocused && !sidebarVisible && inView;
+  const composerMenu = useComposerMenu(focused && appForeground);
   // What an arriving alert has to know before it interrupts: an alert about
   // the conversation in front of the reader, at its latest activity, is telling
   // them what they are already watching.
@@ -1717,7 +1724,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const companion = props.withPage ?? null;
   const headerClearance = props.headerClearance ?? (companion === null ? headerHeight : 0);
   const transcript = (clearance: number): ReactNode => (
-    <View style={styles.body}>
+    <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
       <MessageDeliveryContext value={deliveryControls}>
         <ScrollEdgeSurface enabled={companion === null}>
           <TranscriptList
@@ -1923,6 +1930,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               {/* Kept mounted while a waiting message is edited: it owns a send in flight. */}
               <View style={editingInPlace && !editingReply ? styles.hidden : undefined}>
                 <Composer
+                  menu={composerMenu}
                   observed={showing}
                   variant={conversational ? "conversation" : "work"}
                   voice={false}
