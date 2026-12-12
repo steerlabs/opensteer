@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { ReferenceVisibility } from "../markdown/reference-context.js";
-import { color, space, touchTarget, type } from "../theme.js";
+import { space, touchTarget, type } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
 
 /**
@@ -12,8 +12,6 @@ import { AppText } from "../ui/primitives.js";
 export function MessageFold(props: {
   readonly children: ReactNode;
   readonly lines: number;
-  /** The reader's own bubble is the accent, so its toggle takes the bubble's ink. */
-  readonly mine: boolean;
   readonly more: boolean;
   readonly onToggle: () => void;
   readonly open: boolean;
@@ -39,11 +37,7 @@ export function MessageFold(props: {
           onPress={props.onToggle}
           style={styles.foldToggle}
         >
-          <AppText
-            role="secondaryMedium"
-            style={props.mine ? styles.bubbleInk : undefined}
-            tone="ember"
-          >
+          <AppText role="secondaryMedium" tone="ember">
             {props.open ? "Show less" : "Show more"}
           </AppText>
         </Pressable>
@@ -53,7 +47,6 @@ export function MessageFold(props: {
 }
 
 const styles = StyleSheet.create({
-  bubbleInk: { color: color.bubbleInk },
   fold: { overflow: "scroll" },
   foldToggle: { justifyContent: "center", minHeight: touchTarget, paddingTop: space[4] },
 });

@@ -80,7 +80,7 @@ import { AsleepActivityLine, asleepToolsOf } from "./asleep-activity-line.js";
 import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { CodeLines, Markdown, PlainProse } from "../markdown/markdown.js";
-import { color, material, radius, space, touchTarget } from "../theme.js";
+import { color, controlBorderWidth, material, radius, space, touchTarget } from "../theme.js";
 import { ActionLine } from "../ui/action-line.js";
 import { useScreenAction } from "../ui/client-feedback.js";
 import { useSelectedHostClient } from "../ui/mobile-client-context.js";
@@ -113,7 +113,7 @@ import {
 } from "./task-line.js";
 import { AppCard } from "./app-card.js";
 import { MessageAttachments, TranscriptHostClientContext } from "./attachment-views.js";
-import { Bubble, bubble } from "./bubble.js";
+import { Bubble, bubble, bubbleEdge } from "./bubble.js";
 import { ComputerUseLine, KeptComputerStopLine, useComputerLine } from "./computer-use-line.js";
 import { EditedMark } from "./edited-mark.js";
 import type { LinkAction } from "./link-context.js";
@@ -640,7 +640,6 @@ function ReplyPartRow(props: {
         <Bubble
           fill={part.kind === "code" ? color.surfaceElevated : color.bubbleTheirs}
           fit={fits ? part.text : null}
-          side="theirs"
           style={part.kind === "code" ? styles.codeBubble : undefined}
           tail={props.tail}
         >
@@ -1650,7 +1649,6 @@ export function Message(props: {
   const fold = (
     <MessageFold
       lines={messageFoldLines(message, props.viewerUserId)}
-      mine={mine && !props.queued}
       more={preview.truncated || props.message.previewTruncated === true}
       onToggle={props.onToggle}
       open={open}
@@ -1660,7 +1658,6 @@ export function Message(props: {
       {author.kind === "human" ? (
         <Markdown
           look={mine && !props.queued ? "bubble" : "reading"}
-          mine={mine && !props.queued}
           profile="person"
           text={message.body}
         />
@@ -1670,19 +1667,8 @@ export function Message(props: {
     </MessageFold>
   );
 
-  // A refused message is drawn on the plate, in the reading ink.
-  const refusedFold =
-    delivery?.phase === "rejected" ? (
-      <MessageFold
-        lines={messageFoldLines(message, props.viewerUserId)}
-        mine={false}
-        more={preview.truncated}
-        onToggle={props.onToggle}
-        open={open}
-      >
-        <Markdown look="reading" profile="person" text={message.body} />
-      </MessageFold>
-    ) : null;
+  // Only the last of a conversation's run points at the reader; a task's bubble always does.
+  const corner = props.continued !== true;
 
   return (
     <Animated.View
@@ -1720,31 +1706,24 @@ export function Message(props: {
       {mine ? (
         // One tree from Waiting to delivered: what it is a change of state in, never a remount.
         <OwnMessage
-          conversation={props.conversation}
+          corner={corner}
           entry={message}
           waiting={props.hold}
           bubble={
             message.body ? (
               <Bubble
-                fill={
-                  props.queued
-                    ? "transparent"
-                    : delivery?.phase === "rejected"
-                      ? rejectedBubble.fill
-                      : color.bubble
-                }
                 // Lists, headings and code take the bubble's whole measure, as a reply's do.
                 fit={bubbleFit(message.body)}
-                side="mine"
-                // Messages' tail is a conversation's; a task keeps the bubble's corner instead.
                 style={[
-                  props.conversation ? undefined : styles.bubbleCorner,
-                  delivery?.phase === "rejected" ? rejectedBubble.style : undefined,
-                  props.queued ? [styles.bubbleQueued, styles.bubbleQueuedMine] : undefined,
+                  props.queued
+                    ? styles.ownQueued
+                    : delivery?.phase === "rejected"
+                      ? styles.ownRejected
+                      : styles.ownBubble,
+                  corner && styles.bubbleCorner,
                 ]}
-                tail={props.conversation && props.continued !== true}
               >
-                {delivery?.phase === "rejected" ? refusedFold : fold}
+                {fold}
               </Bubble>
             ) : null
           }
@@ -1761,12 +1740,7 @@ export function Message(props: {
           style={
             update
               ? styles.updateBody
-              : [
-                  styles.bubble,
-                  props.queued
-                    ? [styles.bubbleQueued, styles.bubbleQueuedOther]
-                    : styles.bubbleInput,
-                ]
+              : [styles.bubble, props.queued ? styles.bubbleQueued : styles.bubbleInput]
           }
         >
           {fold}
@@ -1780,7 +1754,7 @@ export function Message(props: {
           previewRadius={radius.xl}
           style={styles.held}
         >
-          <View style={[styles.bubble, styles.bubbleQueued, styles.bubbleQueuedOther]}>{fold}</View>
+          <View style={[styles.bubble, styles.bubbleQueued]}>{fold}</View>
         </WaitingHold>
       )}
       {message.edit && !props.queued ? <EditedMark messageId={message.id} /> : null}
@@ -1808,7 +1782,8 @@ function bubbleFit(body: string): string | null {
  */
 function OwnMessage(props: {
   readonly bubble: ReactNode;
-  readonly conversation: boolean;
+  /** Whether the bubble points at the reader with its corner, which a held preview follows. */
+  readonly corner: boolean;
   readonly entry: MessageEntry;
   readonly waiting?: React.ComponentProps<typeof Message>["hold"];
 }) {
@@ -1877,7 +1852,7 @@ function OwnMessage(props: {
       ) : (
         <MessageHold
           delivery={hold}
-          previewBottomEndRadius={props.conversation ? undefined : radius.xs}
+          previewBottomEndRadius={props.corner ? radius.xs : undefined}
           previewRadius={bubble.radius}
           text={entry.body}
         >
@@ -2312,7 +2287,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: space[16],
   },
-  typingPressed: { backgroundColor: color.surfaceRaised },
+  typingPressed: { backgroundColor: color.surfacePressed },
   typingRow: { alignSelf: "flex-start", flexDirection: "row", transformOrigin: "left bottom" },
   typingTrail: { backgroundColor: color.bubbleTheirs, borderRadius: 7, position: "absolute" },
   typingTrailNear: { bottom: -1, height: 13, left: -1, width: 13 },
@@ -2334,9 +2309,16 @@ const styles = StyleSheet.create({
   },
   bubbleCorner: { borderBottomEndRadius: radius.xs },
   held: { alignSelf: "flex-end", maxWidth: "100%" },
-  bubbleQueued: { backgroundColor: "transparent", borderWidth: 1.5, borderStyle: "dashed" },
-  bubbleQueuedMine: { borderColor: color.emberLine },
-  bubbleQueuedOther: { borderColor: color.lineStrong },
+  bubbleQueued: {
+    backgroundColor: "transparent",
+    borderColor: color.lineStrong,
+    borderStyle: "dashed",
+    borderWidth: 1.5,
+  },
+  /** The reader's own bubble, sent, waiting for a Run and refused: one outline, three edges. */
+  ownBubble: { ...material.bubble, ...bubbleEdge(controlBorderWidth) },
+  ownQueued: { borderColor: color.emberLine, borderStyle: "dashed", ...bubbleEdge(1.5) },
+  ownRejected: { ...rejectedBubble, ...bubbleEdge(controlBorderWidth) },
   steerMarker: { flexDirection: "row", alignItems: "center", gap: space[4] },
   bubbleInput: { ...material.plate },
   failure: {

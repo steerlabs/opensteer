@@ -87,8 +87,8 @@
   background-color: var(--fill-plate);
 }
 
-/* On the reader's own bubble the plate is the bubble's ink, thinned, so it
-   reads on the accent in either theme. */
+/* In a person's words the plate is their ink, thinned, so it reads on
+   whatever carries them: the reader's own bubble, a card, a waiting outline. */
 .md-prose--person .ref-chip,
 .md-prose--person a.ref-chip {
   border-color: color-mix(in srgb, currentColor 24%, transparent);
@@ -195,6 +195,12 @@
 
 .md-prose--person th {
   background: transparent;
+}
+
+/* The reader's own bubble is opaque, so code in it is a well: the page's own
+   block, set into the plate. */
+.msg--user .md-prose--person .md-block {
+  background: var(--surface-elevated);
 }
 
 /* ---- Where a reference led, when it is gone ---- */

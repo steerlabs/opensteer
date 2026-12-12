@@ -20,7 +20,7 @@ import { CopyMark } from "../ui/copy-mark.js";
 import { monoFontFamily } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { markdownTree } from "./markdown-tree.js";
-import { ChipInk, ChipProse, chipRoom, ReferenceLink } from "./reference-link.js";
+import { ChipProse, chipRoom, ReferenceLink } from "./reference-link.js";
 import { TextLines } from "./text-lines.js";
 
 /**
@@ -41,8 +41,6 @@ export const Markdown = memo(function Markdown(props: {
   /** Text cut short: its blocks offer no copy, which would hand over part as if whole. */
   readonly excerpt?: boolean;
   readonly look?: MarkdownLook;
-  /** The reader's own bubble, whose accent fill takes its own ink. */
-  readonly mine?: boolean;
   readonly profile?: MarkdownProfile;
   readonly streaming?: boolean;
   readonly text: string;
@@ -67,8 +65,7 @@ export const Markdown = memo(function Markdown(props: {
       ))}
     </View>
   );
-  const inked = props.mine === true ? <ChipInk value="accent">{prose}</ChipInk> : prose;
-  return props.excerpt === true ? <Excerpt value>{inked}</Excerpt> : inked;
+  return props.excerpt === true ? <Excerpt value>{prose}</Excerpt> : prose;
 });
 
 /** Set inside an excerpt, whose code and drafts are cut short and offer no copy. */
@@ -96,7 +93,6 @@ function Nodes(props: {
 
 function Node(props: { readonly look: MarkdownLook; readonly node: RootContent }): ReactNode {
   const { look, node } = props;
-  const accent = useContext(ChipInk) === "accent";
   switch (node.type) {
     case "paragraph":
       if (node.children.some((child) => child.type === "image"))
@@ -127,13 +123,9 @@ function Node(props: { readonly look: MarkdownLook; readonly node: RootContent }
         <Text
           accessibilityRole="header"
           selectable={look !== "bubble"}
-          style={[
-            headingStyle(look, node.depth),
-            accent && styles.bubbleInk,
-            holdsChip(node.children) && chipRoom,
-          ]}
+          style={[headingStyle(look, node.depth), holdsChip(node.children) && chipRoom]}
         >
-          <ChipProse value={[headingStyle(look, node.depth), accent && styles.bubbleInk]}>
+          <ChipProse value={headingStyle(look, node.depth)}>
             <Spans nodes={node.children} />
           </ChipProse>
         </Text>
@@ -180,8 +172,7 @@ function Prose(props: {
   readonly look: MarkdownLook;
 }): ReactNode {
   const lines = useContext(TextLines);
-  const ink = useContext(ChipInk);
-  const style = [textStyle(props.look), ink === "accent" && styles.bubbleInk];
+  const style = textStyle(props.look);
   return (
     <Text
       onTextLayout={lines ?? undefined}
@@ -195,13 +186,12 @@ function Prose(props: {
 
 function ListView(props: { readonly list: List; readonly look: MarkdownLook }): ReactNode {
   const { list, look } = props;
-  const accent = useContext(ChipInk) === "accent";
   return (
     <View style={styles.list}>
       {list.children.map((item, index) => (
         <View key={index} style={styles.listItem}>
           {item.checked === null || item.checked === undefined ? (
-            <Text style={[textStyle(look), styles.marker, accent && styles.bubbleMarker]}>
+            <Text style={[textStyle(look), styles.marker]}>
               {list.ordered === true ? `${(list.start ?? 1) + index}.` : "•"}
             </Text>
           ) : (
@@ -423,14 +413,12 @@ export function plainWords(nodes: readonly PhrasingContent[]): string {
 }
 
 /**
- * Prose with no Markdown in it at all, drawn in the same type as a paragraph.
- * Inside the reader's own bubble it takes the fill's ink instead of the page's,
- * because the accent's ink is the only thing legible on the accent; `reply` is
- * a bubble's words on Opensteer's side.
+ * Prose with no Markdown in it at all, drawn in the same type as a paragraph;
+ * `reply` is a bubble's words on Opensteer's side, held rather than selected.
  */
 export function PlainProse(props: {
   readonly text: string;
-  readonly tone?: "bubble" | "default" | "reply";
+  readonly tone?: "default" | "reply";
 }): ReactNode {
   const lines = useContext(TextLines);
   const { tone = "default" } = props;
@@ -438,10 +426,7 @@ export function PlainProse(props: {
     <Text
       onTextLayout={lines ?? undefined}
       selectable={tone === "default"}
-      style={[
-        tone === "default" ? styles.readingText : styles.bubbleText,
-        tone === "bubble" && styles.bubbleInk,
-      ]}
+      style={tone === "default" ? styles.readingText : styles.bubbleText}
     >
       {props.text}
     </Text>
@@ -469,8 +454,6 @@ const styles = StyleSheet.create({
     width: 38,
   },
   bubbleHeading: { ...type.bubble, color: color.text, fontWeight: "600" },
-  bubbleInk: { color: color.bubbleInk },
-  bubbleMarker: { color: "rgba(27, 18, 14, 0.6)" },
   bubbleProse: { gap: space[8] },
   bubbleText: { ...type.bubble, color: color.text },
   cell: {

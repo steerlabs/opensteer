@@ -16,8 +16,9 @@
 /* ---- A conversation reads as messages ----
 
    Two voices, one shape: the reader's bubbles on the right, Opensteer's on the
-   left, a run from one voice standing close together with a single tail on its
-   last. Task cards share that shape, so everything Opensteer says or starts
+   left, a run from one voice standing close together and its last pointing at
+   who spoke: Opensteer's flat bubble with a tail, the reader's plate with its
+   corner. Task cards share that shape, so everything Opensteer says or starts
    reads as its side. */
 
 .transcript--conversation {
@@ -94,14 +95,35 @@
   line-height: var(--bubble-line);
 }
 
+/* The page's code fill is the bubble's own, so here it is a tint of the ink. */
+.reply__bubble .md-prose :not(pre) > code {
+  border-color: transparent;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+/* The last of a run hooks under its corner, as in Messages: a bar in the
+   bubble's own fill, with the ground cutting the pinch beside it. */
 .reply__bubble--tail::before {
+  position: absolute;
+  bottom: -3.4px;
   left: 4.8px;
+  width: 13.6px;
+  height: 7.6px;
   border-bottom-left-radius: 1.3px;
+  background: inherit;
+  content: "";
   transform: rotate(-32deg);
 }
 
 .reply__bubble--tail::after {
+  position: absolute;
+  bottom: -5.3px;
   left: -0.9px;
+  width: 9.9px;
+  height: 9.9px;
+  border-radius: 50%;
+  background: var(--ground);
+  content: "";
 }
 
 .transcript__row[data-continued] .reply__bubble--tail::before,
@@ -189,7 +211,7 @@
 
 .typing__body--opens:hover,
 .typing__body--opens[aria-expanded="true"] {
-  background-color: var(--surface-raised);
+  background-color: var(--surface-hover);
 }
 
 .typing__dots {

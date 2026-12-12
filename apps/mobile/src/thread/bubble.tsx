@@ -27,12 +27,25 @@ export const bubble = {
 } as const;
 
 /**
- * A hook under the corner, in two plain views: a turned bar in the bubble's
- * fill, then a circle of the ground over the pinch. SVG would cost a native
- * view and a parse for every bubble; these are two more rectangles.
+ * A hook under a flat bubble's corner, in two plain views: a turned bar in the
+ * bubble's fill, then a circle of the ground over the pinch. SVG would cost a
+ * native view and a parse for every bubble; these are two more rectangles.
  */
 const tail = { angle: 32, drop: 4.05, height: 9, inset: 5.7, tip: 1.5, width: 16 };
 const notch = { drop: 6.2, inset: 1.1, size: 11.6 };
+
+/**
+ * An edge drawn within a bubble's own outline: a plate's rim, a refusal's, a
+ * waiting message's dashes. The padding gives up what the edge takes, so a
+ * message keeps its size as it waits, is sent or is refused.
+ */
+export function bubbleEdge(width: number): ViewStyle {
+  return {
+    borderWidth: width,
+    paddingHorizontal: bubble.padX - width,
+    paddingVertical: bubble.padY - width,
+  };
+}
 
 const fittedLimit = 500;
 const fitted = new Map<string, number>();
@@ -72,44 +85,37 @@ function useFit(words: string | null): {
   return { onTextLayout, width };
 }
 
+/**
+ * A message's shape, fitted to its words. Opensteer's is a flat `fill`, with a
+ * tail on the last of a run; the reader's brings its surface in `style` and
+ * points at them with a corner instead.
+ */
 export function Bubble(props: {
   readonly children: ReactNode;
-  readonly fill: string;
+  readonly fill?: string;
   /** The words it holds, to size it by its longest line; null where it fills its column. */
   readonly fit: string | null;
-  readonly side: "mine" | "theirs";
   readonly style?: StyleProp<ViewStyle>;
-  readonly tail: boolean;
+  readonly tail?: boolean;
 }): ReactNode {
   const { onTextLayout, width } = useFit(props.fit);
   return (
     <View
       style={[
         styles.bubble,
-        { backgroundColor: props.fill },
+        props.fill !== undefined && { backgroundColor: props.fill },
         width !== undefined && { width: width + bubble.padX * 2 + 1 },
         props.style,
       ]}
     >
-      {props.tail ? <Tail fill={props.fill} side={props.side} /> : null}
+      {props.tail === true && props.fill !== undefined ? (
+        <>
+          <View style={[styles.tail, { backgroundColor: props.fill }]} />
+          <View style={styles.notch} />
+        </>
+      ) : null}
       <TextLines value={props.fit === null ? null : onTextLayout}>{props.children}</TextLines>
     </View>
-  );
-}
-
-function Tail(props: { readonly fill: string; readonly side: "mine" | "theirs" }): ReactNode {
-  const mine = props.side === "mine";
-  return (
-    <>
-      <View
-        style={[
-          styles.tail,
-          mine ? styles.tailMine : styles.tailTheirs,
-          { backgroundColor: props.fill },
-        ]}
-      />
-      <View style={[styles.notch, mine ? styles.notchMine : styles.notchTheirs]} />
-    </>
   );
 }
 
@@ -125,20 +131,17 @@ const styles = StyleSheet.create({
     borderRadius: notch.size / 2,
     bottom: -notch.drop,
     height: notch.size,
+    left: -notch.inset,
     position: "absolute",
     width: notch.size,
   },
-  notchMine: { right: -notch.inset },
-  notchTheirs: { left: -notch.inset },
-  tail: { bottom: -tail.drop, height: tail.height, position: "absolute", width: tail.width },
-  tailMine: {
-    borderBottomRightRadius: tail.tip,
-    right: tail.inset,
-    transform: [{ rotate: `${tail.angle}deg` }],
-  },
-  tailTheirs: {
+  tail: {
     borderBottomLeftRadius: tail.tip,
+    bottom: -tail.drop,
+    height: tail.height,
     left: tail.inset,
+    position: "absolute",
     transform: [{ rotate: `${-tail.angle}deg` }],
+    width: tail.width,
   },
 });

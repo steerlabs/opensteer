@@ -206,7 +206,6 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
             <View style={styles.detail}>
               <MessageFold
                 lines={detailFoldLines}
-                mine={false}
                 more={false}
                 onToggle={() => setUnfolded(!unfolded)}
                 open={unfolded}

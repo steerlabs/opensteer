@@ -43,71 +43,29 @@
   margin: var(--space-8) 0;
 }
 
-/* The reader's own words, in the accent, on every surface: the one filled
-   shape a person scanning a long thread can find. */
+/* The reader's own words: a lit plate a step lighter than anything else in
+   the thread, so a person scanning a long one finds what they asked. Its one
+   tight corner points back at them. Every state of it keeps the 1px edge, so
+   waiting, sending and refusal change its colour and never its size. */
 .msg--user {
-  position: relative;
   min-width: 0;
   max-width: 84%;
-  padding: var(--bubble-padding);
+  padding: var(--bubble-padding-own);
+  border: 1px solid var(--rim-plate);
   border-radius: var(--bubble-radius);
   border-end-end-radius: var(--radius-xs);
-  background: var(--fill-accent);
-  color: var(--ink-on-ember);
+  background: var(--sheen) var(--bubble-fill-own);
+  box-shadow: var(--edge-plate);
+  color: var(--text);
   font-size: var(--text-2xl);
   line-height: var(--bubble-line);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.msg--user::selection {
-  background: var(--ink-on-ember);
-  color: var(--ember-bright);
-}
-
-/* In Chat, the last of a run of bubbles hooks under its corner, as in Messages:
-   a bar in the bubble's own fill, with the ground cutting the pinch beside it.
-   A task keeps the bubble's corner instead. */
-.transcript--conversation .msg--user {
+/* In Chat only the last of a run points at its sender. */
+.transcript__row[data-continued] .msg--user {
   border-end-end-radius: var(--bubble-radius);
-}
-
-.transcript--conversation .msg--user::before,
-.reply__bubble--tail::before {
-  position: absolute;
-  bottom: -3.4px;
-  width: 13.6px;
-  height: 7.6px;
-  background: inherit;
-  content: "";
-}
-
-.transcript--conversation .msg--user::after,
-.reply__bubble--tail::after {
-  position: absolute;
-  bottom: -5.3px;
-  width: 9.9px;
-  height: 9.9px;
-  border-radius: 50%;
-  background: var(--ground);
-  content: "";
-}
-
-.transcript--conversation .msg--user::before {
-  right: 4.8px;
-  border-bottom-right-radius: 1.3px;
-  transform: rotate(32deg);
-}
-
-.transcript--conversation .msg--user::after {
-  right: -0.9px;
-}
-
-.transcript__row[data-continued] .msg--user::before,
-.transcript__row[data-continued] .msg--user::after,
-.msg--queued .msg--user::before,
-.msg--queued .msg--user::after {
-  display: none;
 }
 
 /* A bare mark beside what it acts on, never over it: no plate of its own, so
@@ -422,7 +380,7 @@
   min-width: 0;
   max-width: 84%;
   margin: var(--space-8) 0 var(--space-2);
-  padding: var(--bubble-padding);
+  padding: var(--bubble-padding-own);
   border-radius: var(--bubble-radius);
   border-end-end-radius: var(--radius-xs);
   font-size: var(--text-2xl);

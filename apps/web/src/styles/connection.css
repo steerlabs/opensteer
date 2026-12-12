@@ -469,6 +469,7 @@ html.electron-shell .connection-pill {
 .delivery .msg--user {
   transition:
     opacity var(--duration-med) var(--ease-out),
+    border-color var(--duration-med) var(--ease-out),
     background-color var(--duration-med) var(--ease-out);
 }
 
@@ -476,10 +477,11 @@ html.electron-shell .connection-pill {
   opacity: 0.6;
 }
 
+/* Refused: the plate put down, its edge in red. */
 .delivery--rejected .msg--user {
-  border: 1px solid var(--red-line);
+  border-color: var(--red-line);
   background: var(--surface);
-  color: var(--text);
+  box-shadow: none;
 }
 
 .delivery__status {

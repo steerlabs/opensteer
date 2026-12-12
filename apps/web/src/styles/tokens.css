@@ -98,8 +98,7 @@
                 so a menu opened inside a glass composer would blur nothing
                 and turn see-through. Anything that can open a menu stays
                 opaque.
-       accent — the ember, lit: the one action that matters, the person's
-                own words, send.
+       accent — the ember, lit: the one action that matters, send.
      Two rules hold them together. Something set into another surface — a
      chip in the composer, the profile in the address bar — is a segment of
      its host: a quiet fill with no rim or light of its own, its corners
@@ -344,11 +343,16 @@
   --duration-slow: 380ms;
   --duration-bubble: 540ms;
 
-  /* A message's shape: the proportions of Messages, sized for a pointer. Flat
-     on purpose, as a bubble is a mark and not a surface with an edge. */
-  --bubble-fill: var(--surface-hover);
+  /* A message's shape: the proportions of Messages, sized for a pointer.
+     Opensteer's bubble is flat on purpose, a mark and not a surface with an
+     edge. The reader's own is a plate one step lighter, so their words are the
+     raised thing in a thread: an opaque fill under the plate's rim and light,
+     with the rim drawn inside the same outline. */
+  --bubble-fill: var(--surface-raised);
+  --bubble-fill-own: var(--surface-hover);
   --bubble-radius: 17px;
   --bubble-padding: 7px 12px;
+  --bubble-padding-own: 6px 11px;
   --bubble-line: 19px;
   --bubble-gap: 3px;
   --bubble-group-gap: 10px;

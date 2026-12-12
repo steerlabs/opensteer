@@ -12,6 +12,8 @@ import { Platform, type BoxShadowValue, type ViewStyle } from "react-native";
 const ember = "#e6beb0";
 const inkOnEmber = "#1b120e";
 const surfaceElevated = "#171717";
+const surfaceRaised = "#1d1d1d";
+const surfacePressed = "#242424";
 
 export const color = {
   background: "#080808",
@@ -19,8 +21,8 @@ export const color = {
   surfaceElevated,
   /** A floor beneath native glass that would otherwise sample only the page. */
   floatTint: alpha(surfaceElevated, 0.6),
-  surfaceRaised: "#1d1d1d",
-  surfacePressed: "#242424",
+  surfaceRaised,
+  surfacePressed,
   surfaceCode: "#0d0d0d",
   text: "#f5f4f2",
   textSoft: "#cecbc7",
@@ -52,15 +54,13 @@ export const color = {
   inkOnEmber,
 
   /**
-   * A person's own message in a transcript. It is the accent because the one
-   * thing a person scanning a long thread looks for is what they asked, and a
-   * filled capsule of the accent is the only mark on the screen that finds
-   * itself. The ink is the accent's own, so the bubble needs no second colour.
+   * The fill of a person's own message in a transcript (`material.bubble`): a
+   * step lighter than anything else in a thread, because the one thing a person
+   * scanning a long one looks for is what they asked.
    */
-  bubble: ember,
-  bubbleInk: inkOnEmber,
-  /** What an agent says in a chat: a flat grey, as the other side of Messages is. */
-  bubbleTheirs: "#242424",
+  bubble: surfacePressed,
+  /** What an agent says in a chat: a flat grey a step under it, as the other side of Messages is. */
+  bubbleTheirs: surfaceRaised,
 
   green: "#71c6a5",
   amber: "#dfb36b",
@@ -338,6 +338,11 @@ export const material = {
     backgroundColor: color.surfaceElevated,
     boxShadow: [...topLight(alpha(light, 0.07)), ...floatLift],
   },
+  /**
+   * A person's own message: the plate on its own opaque fill, so their words are the raised
+   * thing in a thread. An agent's bubble stays flat, a mark and not a surface with an edge.
+   */
+  bubble: { ...plate, backgroundColor: color.bubble },
   /**
    * `float`'s lift for a clipped surface, which casts none: a bare view
    * `floatShadowInset` inside it casts the same shadow, and stays hidden under it.
