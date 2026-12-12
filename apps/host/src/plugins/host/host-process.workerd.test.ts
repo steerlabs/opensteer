@@ -139,6 +139,10 @@ for (const plugin of ["stateless", "multi"])
     builds.set(plugin, compiled.digest);
   });
 
+beforeAll(async () => {
+  await install("multi");
+});
+
 describe("the plugin host under the Home's supervisor", () => {
   it("started lazily from the Host's layout, and stores compiled builds the worker loads", async () => {
     expect(artifact).toBe(join(root, "dist", "plugin-host/"));
@@ -172,7 +176,6 @@ describe("the plugin host under the Home's supervisor", () => {
   });
 
   it("calls a tool over MCP whose capability call arrives with the invocation, and refuses it once released", async () => {
-    await install("multi");
     for (const id of ["acc_mine", "acc_theirs"])
       memory.grants.set(id, {
         accountId: id,
