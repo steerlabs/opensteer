@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 /*
  * The one tab switcher on a phone, driven the way a person drives it: cards,
- * card menus, a group's card and what it opens onto, the pills, the search and
+ * the menu holding one opens, a group's card and what it opens onto, the scope, the search and
  * the floating bar, over the mock Host's seeded tabs (a group mixing a page, a
  * Mac window, the Agent Phone and an app; pages; a closed window; a stopped app).
  *
@@ -17,7 +17,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
  * - a kind is sorted into its own section, left out, or drawn outside its group;
  * - a group is drawn as anything but one card in its place, or opens onto
  *   other tabs than its own;
- * - a search or pill keeps tabs it should not, or loses a grouped tab;
+ * - a search or the scope keeps tabs it should not, or loses a grouped tab;
+ * - the tab this phone showed last is not the one ringed, or a card wears a ring for anything else;
  * - a close cannot be undone, or Undo brings back another tab;
  * - an agent is marked working because its task runs, not because the Host
  *   reports it acting in that very tab;
@@ -84,6 +85,12 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock(
+  "@expo/ui/community/menu",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).communityMenu,
+);
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
+vi.mock("react-native-worklets", () => ({ scheduleOnRN: (run: () => void) => run() }));
 vi.mock(
   "react-native-keyboard-controller",
   async () => (await import("../../test-support/tab-screen-mocks.js")).keyboardController,
@@ -199,6 +206,7 @@ vi.mock("@react-navigation/native", () => ({
 }));
 
 const { TabsPlace } = await import("./tabs.js");
+const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
 const deploymentId = "dep_0192f4a1-1111-4000-8000-000000000001";
@@ -296,9 +304,9 @@ function row(container: HTMLElement, title: string): HTMLButtonElement {
   if (!found) throw new Error(`No row for ${title}: ${rowTitles(container).join(" | ")}`);
   return found;
 }
-/** A tab's whole card: its picture's press, the marks over it, its words and its menu. */
+/** A tab's card face: its picture's press, with its close and who is in the tab over it. */
 function card(container: HTMLElement, title: string): HTMLElement {
-  return row(container, title).parentElement!.parentElement!;
+  return row(container, title).parentElement!;
 }
 function menuChoice(container: HTMLElement, menu: string, label: string): HTMLButtonElement {
   const found = [
@@ -341,12 +349,13 @@ function cardLabels(container: HTMLElement): string[] {
       : each.getAttribute("aria-label")!.split(", ")[0]!,
   );
 }
-/** A pill, by its name whatever its count. */
-function pill(container: HTMLElement, name: string): HTMLButtonElement {
-  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
-    each.getAttribute("aria-label")?.startsWith(`${name}, `),
-  );
-  if (!found) throw new Error(`No pill ${name}`);
+/** One choice of the scope's switch, by its name whatever it counts. */
+function scope(container: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find((each) => {
+    const label = each.getAttribute("aria-label");
+    return label === name || label?.startsWith(`${name}, `) === true;
+  });
+  if (!found) throw new Error(`No scope ${name}`);
   return found;
 }
 async function openGroup(container: HTMLElement, name: string): Promise<void> {
@@ -401,10 +410,11 @@ describe("one mixed grid", () => {
     expect(row(container, "Old draft").querySelector("[data-app-icon]")).toMatchObject({
       dataset: { appIcon: "com.apple.iWork.Pages" },
     });
-    // Its head carries the same mark, beside its title and its close.
+    // Its close stands on the card's corner, and nothing else does.
     expect(
       card(container, "Old draft").querySelector('[aria-label="Close Old draft"]'),
     ).not.toBeNull();
+    expect(card(container, "Old draft").querySelectorAll("button")).toHaveLength(2);
   });
 
   it("marks an agent working only while the Host reports it acting in that very tab", async () => {
@@ -452,9 +462,11 @@ describe("one mixed grid", () => {
       (each) => each.getAttribute("aria-label") === "Build the new architecture, Asking",
     );
     expect(mark).toBeDefined();
-    // The mark is its own control over the picture and beside its menu, not inside the press.
+    // The mark is its own control over the picture, not inside the press, and says what it waits for.
     expect(row(container, "Le Petit Jardin").contains(mark!)).toBe(false);
-    expect(line.querySelector('[aria-label="Le Petit Jardin actions"]')).not.toBeNull();
+    expect(mark!.textContent).toBe("Needs you");
+    // Everything else the tab can do is in the menu holding its card opens.
+    expect(container.querySelector('[aria-label="Le Petit Jardin actions"]')).not.toBeNull();
     await press(mark!);
     await press(row(container, "Le Petit Jardin"));
     expect(pushes()).toEqual([
@@ -483,11 +495,8 @@ describe("one mixed grid", () => {
     );
   });
 
-  it("narrows to the tabs agents use, or to one computer, from the pills, with their counts", async () => {
+  it("narrows to the tabs agents use, or to one computer, from the scope, and draws no counts", async () => {
     const { container } = await mount();
-    expect(pill(container, "All").getAttribute("aria-label")).toBe(
-      `All, ${launchPrep.length + outside.length}`,
-    );
     const withAgents = [
       "Launch plan",
       "Pixel 7",
@@ -498,19 +507,36 @@ describe("one mixed grid", () => {
       "Launch brief",
       "Flight award alerts",
     ];
-    expect(pill(container, "Agents").getAttribute("aria-label")).toBe(
+    // How many is said to a screen reader, never drawn.
+    expect(scope(container, "Agents").getAttribute("aria-label")).toBe(
       `Agents, ${withAgents.length}`,
     );
-    await press(pill(container, "Agents"));
+    expect(scope(container, "Agents").textContent).toBe("Agents");
+    expect(scope(container, "All tabs").getAttribute("aria-selected")).toBe("true");
+    await press(scope(container, "Agents"));
     // Narrowed, a grouped tab is its own card, so what matches is never hidden in a group.
     await waitFor(() => !rowTitles(container).includes("Ferry tracker"), "the grid narrowed");
     expect(cardLabels(container)).toEqual(withAgents);
-    await press(pill(container, "All"));
-    await press(pill(container, "Alex's iPhone"));
+    expect(scope(container, "Agents").getAttribute("aria-selected")).toBe("true");
+    await press(scope(container, "All tabs"));
+    await press(menuChoice(container, "All computers", "Alex's iPhone"));
     await waitFor(() => rowTitles(container).length === 1, "the grid narrowed to one computer");
     expect(rowTitles(container)).toEqual(["Running shoes – Allbirds"]);
-    await press(pill(container, "Alex's iPhone"));
+    await press(menuChoice(container, "Only Alex's iPhone", "All computers"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("rings the tab this phone showed last, and no other", async () => {
+    const { container, host } = await mount();
+    const selected = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('button[data-testid^="tab:"]')]
+        .filter((each) => each.getAttribute("aria-selected") === "true")
+        .map((each) => each.getAttribute("aria-label")!.split(", ")[0]!);
+    expect(selected()).toEqual([]);
+    await act(async () => rememberShownTab(host, idOf(host, "Coffee shortlist")));
+    expect(selected()).toEqual(["Coffee shortlist"]);
+    await act(async () => rememberShownTab(host, idOf(host, "Launch brief")));
+    expect(selected()).toEqual(["Launch brief"]);
   });
 });
 
@@ -630,7 +656,10 @@ describe("moving and grouping without dragging", () => {
     const { container, host } = await mount();
     const organize = vi.spyOn(host, "organizeTabs");
     await press(menuChoice(container, "Le Petit Jardin actions", "Move…"));
-    expect(container.textContent).toContain("Tap the tab to put “Le Petit Jardin” before");
+    expect(container.textContent).toContain("Tap a tab to move “Le Petit Jardin” before it");
+    // While a move is being placed a card offers nothing else: its menu stays, its choices dimmed.
+    expect(menuChoice(container, "Launch brief actions", "Close tab").disabled).toBe(true);
+    expect(container.querySelector('[aria-label="Close Launch brief"]')).toBeNull();
     // A tab being moved steps into a group to be placed among its tabs.
     await openGroup(container, "Launch prep");
     await press(row(container, "Pixel 7"));
@@ -681,7 +710,7 @@ describe("moving and grouping without dragging", () => {
     const organize = vi.spyOn(host, "organizeTabs");
     const update = vi.spyOn(host, "updateTabGroup");
     const launch = groupOf(host, "Launch prep").groupId;
-    await press(menuChoice(container, "Inventory sync actions", "New group"));
+    await press(menuChoice(container, "Inventory sync actions", "New group…"));
     await act(async () => typeInto(container, "New group name", "Money"));
     await press(button(container, "Save"));
     // The first tint no group has yet: Launch prep is cyan.
@@ -725,6 +754,56 @@ describe("moving and grouping without dragging", () => {
       "the failure was shown",
     );
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+});
+
+describe("holding a card", () => {
+  it("offers where it goes, its group and closing it, and each of several agents in it", async () => {
+    const { container } = await mount();
+    const choices = (title: string) =>
+      [...container.querySelectorAll(`[aria-label="${title} actions"] > button`)].map(
+        (each) => each.textContent,
+      );
+    // Launch prep is the one group, so it is where an ungrouped tab can be added.
+    expect(choices("Coffee shortlist")).toEqual([
+      "Move…",
+      "Launch prep",
+      "New group…",
+      "Close tab",
+    ]);
+    await openGroup(container, "Launch prep");
+    // Inside its group there is no other to move to: a new one, or out of it.
+    expect(choices("Ferry tracker")).toEqual([
+      "Move…",
+      "New group…",
+      "Remove from group",
+      "Close tab",
+    ]);
+  });
+
+  // Android's menu opens from the press that was held; a press with no hold of its own took the
+  // hold as a tap, so holding a card by its × closed the tab.
+  it("opens its menu from a hold on any part of it on Android, its × included", async () => {
+    const { Platform } = await import("react-native");
+    const { communityMenu } = await import("../../test-support/tab-screen-mocks.js");
+    const os = Platform.OS;
+    Object.assign(Platform, { OS: "android" });
+    communityMenu.shown.length = 0;
+    try {
+      const { container, host } = await mount();
+      const close = vi.spyOn(host, "closeTabs");
+      const hold = (target: HTMLElement) =>
+        act(async () => {
+          target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+        });
+      await hold(row(container, "Coffee shortlist"));
+      await hold(button(container, "Close Coffee shortlist"));
+      expect(communityMenu.shown).toEqual(["Coffee shortlist", "Coffee shortlist"]);
+      expect(close).not.toHaveBeenCalled();
+      expect(pushes()).toEqual([]);
+    } finally {
+      Object.assign(Platform, { OS: os });
+    }
   });
 });
 
@@ -813,7 +892,7 @@ describe("the tab sheet over a tab", () => {
     expect(harness.goBack).toBe(1);
   });
 
-  it("starts on the tabs of the conversation the tab was opened from, and its count is theirs", async () => {
+  it("starts on the tabs of the conversation the tab was opened from, and its scope shows every tab", async () => {
     const { container, host } = await mount("sheet", "thr_00000000-0000-4000-8000-000000000001");
     const used = [...host.getSnapshot().tabs.rows.values()].filter(
       (tab) =>
@@ -824,8 +903,11 @@ describe("the tab sheet over a tab", () => {
     );
     expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
     expect(container.textContent).toContain(`${used.length} tabs`);
-    await press(button(container, "This task's tabs"));
+    expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
+    await press(scope(container, "All tabs"));
     expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+    await press(scope(container, "This task"));
+    expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
   });
 
   it("titles itself with its count, and Done closes it", async () => {
@@ -836,20 +918,17 @@ describe("the tab sheet over a tab", () => {
     expect(harness.dispatch).toEqual([]);
   });
 
-  it("enters Tabs as the root it is, and closes before the new-tab page, never presenting over itself", async () => {
+  it("closes before the new-tab page, never presenting it over itself", async () => {
     const { container } = await mount("sheet");
     const order: string[] = [];
     harness.order = order;
-    // Entering Tabs replaces whatever stood over Home, the sheet with it.
-    await press(button(container, "All tabs"));
     await press(button(container, "New tab"));
-    expect(order).toEqual(["ENTER Tabs", "goBack", "PUSH OpenApp"]);
+    expect(order).toEqual(["goBack", "PUSH OpenApp"]);
   });
 
   it("offers no conversation's tabs when no conversation opened the tab", async () => {
     const { container } = await mount("sheet");
-    expect(container.querySelector('[aria-label="This task\'s tabs"]')).toBeNull();
-    expect(container.querySelector('[aria-label="Every tab"]')).toBeNull();
+    expect(container.querySelector('[aria-label="This task"]')).toBeNull();
   });
 });
 

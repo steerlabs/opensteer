@@ -6,15 +6,14 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
-import { enterTopLevel } from "../top-level.js";
 import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
-import { color, space, touchTarget } from "../theme.js";
+import { color, space } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
@@ -27,12 +26,12 @@ export type BrowserTabsScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * The one tab list over the tab it was opened from, that tab marked, as
- * Safari's tab button shows tabs. Choosing any tab — a page, a window, a
+ * The one tab list over the tab it was opened from, titled with how many it
+ * shows and that tab ringed, as Safari's tab button shows tabs. Choosing any tab — a page, a window, a
  * phone or an app — puts it in front in that tab's place; an agent's mark
- * opens that agent's task as the tab's own bar does; All tabs goes to the
- * Tabs screen, and `+` to the new-tab page, each once the sheet has closed. Opened from a tab a conversation opened, it starts with that
- * conversation's tabs, and can show every tab.
+ * opens that agent's task as the tab's own bar does; `+` goes to the new-tab
+ * page once the sheet has closed. Opened from a tab a conversation opened, it
+ * starts with that conversation's tabs, and its scope can show every tab.
  */
 export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
   const { deploymentId, tabId, threadId } = props.route.params;
@@ -69,6 +68,10 @@ function BrowserTabs(props: {
   const matches = useTaskTabs(hostClient, scope, tabId);
   // The Tabs button that opened the sheet says this same number for the scope it opens on.
   const count = useListedTabCount(hostClient, scope, tabId);
+  const task = useMemo(
+    () => (threadId === null ? null : { onChange: setTaskOnly, only: taskOnly }),
+    [taskOnly, threadId],
+  );
 
   // The tab under this sheet takes the chosen one; it is the screen the sheet
   // was presented over, so it is found by where it is rather than by name.
@@ -97,10 +100,6 @@ function BrowserTabs(props: {
     },
     [navigation],
   );
-  // Tabs is Home's place: entering it from here goes back to Home with Tabs in front, as the dock does.
-  const allTabs = useCallback(() => {
-    if (!enterTopLevel(navigation, { name: "Tabs", params: { deploymentId } })) navigation.goBack();
-  }, [deploymentId, navigation]);
   // The new-tab page opens over the tab, as the sheet closes, never over the sheet.
   const newTab = useCallback(
     (guest: boolean) => {
@@ -130,39 +129,8 @@ function BrowserTabs(props: {
         onNewTab={() => newTab(false)}
         onOpen={choose}
         onOpenAgent={openAgent}
-        scope={
-          <View style={styles.scopes}>
-            {threadId === null ? null : (
-              <Pressable
-                accessibilityHint={
-                  taskOnly ? "Shows every tab" : "Shows only the tabs this task uses"
-                }
-                accessibilityLabel={taskOnly ? "This task's tabs" : "Every tab"}
-                accessibilityRole="button"
-                hitSlop={space[6]}
-                onPress={() => setTaskOnly((value) => !value)}
-                style={({ pressed }) => [styles.link, pressed && styles.dim]}
-              >
-                <AppText numberOfLines={1} role="caption" tone="ember">
-                  {taskOnly ? "This task · Show all" : "Only this task"}
-                </AppText>
-              </Pressable>
-            )}
-            <Pressable
-              accessibilityHint="Closes this sheet and shows the Tabs screen"
-              accessibilityLabel="All tabs"
-              accessibilityRole="button"
-              hitSlop={space[6]}
-              onPress={allTabs}
-              style={({ pressed }) => [styles.link, pressed && styles.dim]}
-            >
-              <AppText role="secondaryMedium" tone="ember">
-                All tabs
-              </AppText>
-            </Pressable>
-          </View>
-        }
         selectedTabId={tabId}
+        task={task}
         title={syncing ? "Tabs" : tabCount(count)}
       />
     </View>
@@ -172,16 +140,7 @@ function BrowserTabs(props: {
 const selectBrowsing = (snapshot: HostSnapshot) => snapshot.browserAvailable;
 
 const styles = StyleSheet.create({
-  dim: { opacity: 0.6 },
   finding: { paddingHorizontal: space[4], paddingTop: space[12] },
-  link: { justifyContent: "center", minHeight: touchTarget },
-  scopes: {
-    alignItems: "center",
-    flex: 1,
-    flexDirection: "row",
-    gap: space[12],
-    justifyContent: "flex-end",
-  },
   // The sheet's own colour behind every card, however few there are.
   sheet: { backgroundColor: color.surfaceElevated, flex: 1 },
 });

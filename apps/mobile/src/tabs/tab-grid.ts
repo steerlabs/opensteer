@@ -7,7 +7,13 @@ import { space } from "../theme.js";
  * onto its own tabs.
  */
 export type GridCell =
-  | { readonly kind: "tab"; readonly key: string; readonly tabId: TabId }
+  | {
+      readonly kind: "tab";
+      readonly key: string;
+      readonly tabId: TabId;
+      /** The group the tab is in, wherever the grid draws it; null for none. */
+      readonly groupId: TabGroupId | null;
+    }
   | {
       readonly kind: "group";
       readonly key: string;
@@ -23,11 +29,35 @@ export interface GridRow {
 }
 
 /** The space between two cards, across and down. */
-export const cardGap = space[12];
+export const cardGap = space[16];
 /** The gutter the screen or sheet holding the grid keeps on each side of it. */
 export const gridEdge = space[16];
 /** The narrowest a card is drawn before the grid takes one fewer across. */
 const cardLeast = 156;
+/**
+ * A card's picture, a little taller than wide, as a phone's browser draws its tabs: a page reads
+ * from its top, so a phone's page shows its head and what is under it, and a computer's wider
+ * page still shows half its width.
+ */
+const pictureShape = 4 / 5;
+/** The one line under a picture: the tab's mark and its title. */
+export const captionHeight = 30;
+
+/** What one card measures in a grid `width` wide, `columns` across. */
+export interface CardSize {
+  readonly width: number;
+  /** The picture alone. */
+  readonly picture: number;
+  /** The picture, its caption and the gap to the row under it: one row of the grid. */
+  readonly row: number;
+}
+
+/** A card's size from the grid's own width, so every row is the same height before it is drawn. */
+export function cardSize(width: number, columns: number): CardSize {
+  const card = Math.max(0, Math.floor((width - 2 * gridEdge - (columns - 1) * cardGap) / columns));
+  const picture = Math.round(card / pictureShape);
+  return { picture, row: picture + captionHeight + cardGap, width: card };
+}
 
 /**
  * How many cards a grid `width` wide shows across: two on any phone, as a phone's browser has
@@ -53,17 +83,18 @@ export function gridCells(
   for (const entry of strip) {
     if (entry.kind === "tab") {
       if (openGroupId === null && keep(entry.tabId))
-        cells.push({ key: entry.tabId, kind: "tab", tabId: entry.tabId });
+        cells.push({ groupId: null, key: entry.tabId, kind: "tab", tabId: entry.tabId });
       continue;
     }
     const kept = entry.tabIds.filter(keep);
+    const { groupId } = entry.group;
     if (openGroupId !== null) {
-      if (entry.group.groupId === openGroupId)
-        for (const tabId of kept) cells.push({ key: tabId, kind: "tab", tabId });
+      if (groupId === openGroupId)
+        for (const tabId of kept) cells.push({ groupId, key: tabId, kind: "tab", tabId });
       continue;
     }
     if (matches !== null) {
-      for (const tabId of kept) cells.push({ key: tabId, kind: "tab", tabId });
+      for (const tabId of kept) cells.push({ groupId, key: tabId, kind: "tab", tabId });
       continue;
     }
     if (entry.tabIds.length > 0)

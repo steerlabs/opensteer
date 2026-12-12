@@ -301,14 +301,18 @@ const RootStack = createNativeStackNavigator({
     // Android's back) returns, and leaving stops nothing.
     OpeningTab: { screen: OpeningTabScreen, options: { title: "Opening…" } },
     // A tab chosen in New tab takes New tab's place, fading in where it stood, as a phone
-    // browser's new tab becomes the page typed into it; one opened from Tabs is pushed.
+    // browser's new tab becomes the page typed into it; one opened from its card in Tabs is put
+    // under that card once it has grown to fill the screen, with no transition of its own; from
+    // anywhere else it is pushed.
     WorkspaceBrowser: {
       screen: WorkspaceBrowserScreen,
       options: ({ route }) => ({
         title: "Tabs",
         ...(isRecord(route.params) && route.params["arrival"] === "new-tab"
           ? { animation: "fade" as const, animationDuration: 220 }
-          : {}),
+          : isRecord(route.params) && route.params["arrival"] === "card"
+            ? { animation: "none" as const }
+            : {}),
       }),
     },
     // The one tab grid, from the Tabs button in a tab's bar, with that tab

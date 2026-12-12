@@ -35,6 +35,7 @@ import {
 } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { stackScreenOptions } from "../navigation-header.js";
+import { lastShownTab } from "../tabs/last-tab.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
 import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
@@ -518,6 +519,8 @@ vi.mock(
   "../ui/placeholder.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
+// No shell draws a zoom here: a tab that arrives out of its card is tab-zoom's own journey.
+vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => null }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p data-gate="deployment">Deployment gate</p>,
 }));
@@ -3053,6 +3056,45 @@ describe("the tab's own agents", () => {
       params: { deploymentId: "deployment-a", tabId: "page-1" },
       type: "PUSH",
     });
+  });
+
+  // Opened from the grid, a tab drew the same grid again as a sheet over itself: two lists of the
+  // same tabs, one Back away from each other.
+  it("goes back to the grid it was opened from, rather than drawing a second list over the tab", async () => {
+    const { container } = await openThree({ threadId: undefined });
+    const home = (place: "NewTask" | "Tabs") =>
+      ({
+        key: "home",
+        name: "Home",
+        state: { index: place === "Tabs" ? 1 : 0, routes: [{ name: "NewTask" }, { name: "Tabs" }] },
+      }) as (typeof state.routes)[number];
+    state.routes = [home("Tabs"), { key: "page", name: "WorkspaceBrowser" }];
+    state.dispatch.mockClear();
+    state.goBack.mockClear();
+    press(container, "Tabs, 3");
+    expect(state.goBack).toHaveBeenCalledOnce();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    // Over Home's new task, or deeper than the grid, there is no list under it to go back to.
+    for (const routes of [
+      [home("NewTask"), { key: "page", name: "WorkspaceBrowser" }],
+      [home("Tabs"), { key: "thread", name: "Thread" }, { key: "page", name: "WorkspaceBrowser" }],
+    ]) {
+      state.routes = routes;
+      state.dispatch.mockClear();
+      state.goBack.mockClear();
+      press(container, "Tabs, 3");
+      expect(state.goBack).not.toHaveBeenCalled();
+      expect(state.dispatch).toHaveBeenLastCalledWith({
+        name: "BrowserTabs",
+        params: { deploymentId: "deployment-a", tabId: "page-1" },
+        type: "PUSH",
+      });
+    }
+  });
+
+  it("is the tab this phone showed last, for the grid to ring and open at", async () => {
+    await openThree({ threadId: undefined });
+    expect(lastShownTab(state.hostClient as never)).toBe("page-1");
   });
 });
 

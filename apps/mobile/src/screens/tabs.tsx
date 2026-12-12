@@ -6,6 +6,8 @@ import { memo, useCallback, useEffect, useSyncExternalStore, type ReactNode } fr
 import { StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
 import { useHereDeviceId } from "../computers/here-device.js";
+import { useTabZoom, type ZoomOrigin } from "../shell/tab-zoom.js";
+import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { TabList } from "../tabs/tab-list.js";
 import { space } from "../theme.js";
@@ -27,9 +29,10 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
  * and desktop list them, groups mixing any of them. A card opens exactly its
  * tab, alone, and an agent's mark on it opens that agent's task. A page's card
  * is a small still the Home already holds of it, asked for once per card and
- * never streamed: a stream per card is what a grid must not cost on cellular. Its bar is New tab
- * and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done with.
- * Kept once shown, it is where it was left each time it is come back to.
+ * never streamed: a stream per card is what a grid must not cost on cellular. The tab this phone
+ * showed last is ringed, and the grid opens there, so going back to it is one tap. Its bar is New
+ * tab and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done
+ * with. Kept once shown, it is where it was left each time it is come back to.
  */
 export const TabsPlace = memo(function TabsPlace(props: {
   readonly deploymentId: string;
@@ -116,6 +119,7 @@ function TabsForReader(props: {
   const top = useContentInsets().top;
   const syncing = useTabsSyncing(hostClient);
   const hereId = useHereDeviceId(deploymentId);
+  const lastShown = useLastShownTab(hostClient);
   const canOpen = useHostSelector(hostClient, selectCanOpen);
   const browsing = useHostSelector(hostClient, selectBrowsing);
   const openApp = useCallback(
@@ -136,10 +140,29 @@ function TabsForReader(props: {
     () => void runReopen(() => hostClient.reopenTab()),
     [hostClient, runReopen],
   );
+  // A tab opens out of its card: the card grows to fill the screen, and only then is the tab
+  // pushed under it, with no transition of its own (`tab-zoom.tsx`). Where the card cannot grow
+  // (Reduce Motion, a card not yet measured) the tab is pushed as any screen is.
+  const zoom = useTabZoom();
   const open = useCallback(
-    (tabId: TabId) =>
-      navigation.dispatch(StackActions.push("WorkspaceBrowser", tabRoute(deploymentId, tabId))),
-    [deploymentId, navigation],
+    (tabId: TabId, from?: ZoomOrigin) => {
+      const push = (arrival?: "card") => {
+        // The person went elsewhere while the card grew: the tab is not pushed over that.
+        if (arrival === "card" && !navigation.isFocused()) {
+          zoom?.arrived();
+          return;
+        }
+        navigation.dispatch(
+          StackActions.push("WorkspaceBrowser", {
+            ...tabRoute(deploymentId, tabId),
+            ...(arrival === undefined ? {} : { arrival }),
+          }),
+        );
+      };
+      if (from === undefined || zoom === null) push();
+      else zoom.open(from, push);
+    },
+    [deploymentId, navigation, zoom],
   );
   const openAgent = useCallback(
     (owner: WorkOwner) =>
@@ -172,7 +195,7 @@ function TabsForReader(props: {
                 Tabs you and your agents open appear here.
               </AppText>
               <View style={styles.emptyActions}>
-                {canOpen ? <SecondaryButton compact label="Open" onPress={openApp} /> : null}
+                {canOpen ? <SecondaryButton compact label="New tab" onPress={openApp} /> : null}
                 <SecondaryButton
                   busy={reopen.running}
                   compact
@@ -190,6 +213,8 @@ function TabsForReader(props: {
         onOpen={open}
         onOpenAgent={openAgent}
         onNewGuestTab={browsing ? openGuest : null}
+        openFromCard
+        selectedTabId={lastShown}
         shown={focused}
         tabDock
         title={noRow ? "Tabs" : null}

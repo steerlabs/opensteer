@@ -31,15 +31,19 @@ import {
   type WorkOwner,
 } from "@opensteer/core";
 import type { TabOrganizeInput } from "@opensteer/protocol";
+import type { MenuComponentRef } from "@expo/ui/community/menu";
+import * as Haptics from "expo-haptics";
 import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   FlatList,
@@ -49,35 +53,52 @@ import {
   ScrollView,
   StyleSheet,
   TextInput,
+  useWindowDimensions,
   View,
+  type AccessibilityActionEvent,
+  type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import { ActingDot } from "../browser/acting-dot.js";
 import { AgentMarks } from "../browser/agent-marks.js";
-import {
-  standingWords,
-  useRankedPlaceAgents,
-  type StandingAgent,
-} from "../browser/place-agents.js";
+import { standingWords, useRankedPlaceAgents } from "../browser/place-agents.js";
 import { tabSiteLabel } from "../browser/site-label.js";
 import { TabPicture } from "../screens/tab-picture.js";
-import { color, controlFontScaleLimit, radius, space, touchTarget, type } from "../theme.js";
+import {
+  color,
+  controlFontScaleLimit,
+  material,
+  plateFill,
+  radius,
+  space,
+  touchTarget,
+  type,
+} from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
-import { ActionLine, RowSubtitle } from "../ui/action-line.js";
+import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
 import { GlassSurface } from "../ui/glass.js";
 import { useKeyboardVisible } from "../ui/keyboard.js";
+import { pressedScale, usePressScale } from "../ui/press-scale.js";
 import { bottomBarHeight, bottomBarRim, useBottomBar } from "../shell/bottom-bar.js";
 import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
 import { useTabDockReserve, useTabDockScroll, useTabDockYield } from "../shell/tab-dock-room.js";
-import { appear, enter, exit } from "../ui/motion.js";
+import type { ZoomOrigin } from "../shell/tab-zoom.js";
+import { appear, duration, enter, exit } from "../ui/motion.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
 import { ClearSearch } from "../ui/search-field.js";
 import { Symbol } from "../ui/symbol.js";
+import { HoldMenu, holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu.js";
 import {
   closeTabGroup,
   closeTabs,
@@ -86,12 +107,15 @@ import {
   type TabActionKind,
 } from "./tab-actions.js";
 import {
+  captionHeight,
   cardGap,
   cardRows,
+  cardSize,
   gridCells,
   gridColumns,
   gridEdge,
   rowOfTab,
+  type CardSize,
   type GridCell,
   type GridRow,
 } from "./tab-grid.js";
@@ -121,12 +145,12 @@ type Naming =
   | { readonly kind: "rename"; readonly group: TabGroup }
   | { readonly kind: "new-group"; readonly tabId: TabId };
 
-/** The narrowing the pills choose: every tab or only those agents use, on every computer or one. */
-interface PillFilter {
+/** What the scope narrows to: every tab or only those agents use, on every computer or one. */
+interface ScopeFilter {
   readonly agents: boolean;
   readonly computerId: string | null;
 }
-const everyTab: PillFilter = { agents: false, computerId: null };
+const everyTab: ScopeFilter = { agents: false, computerId: null };
 
 /** A tab just closed, which Undo brings back. */
 interface Closed {
@@ -136,28 +160,36 @@ interface Closed {
 /** How long Undo stays offered after a close. */
 const undoMs = 5_000;
 
+/** The tabs of the conversation a tab was opened from, as the scope's first choice. */
+export interface TaskScope {
+  /** Whether the list shows only that conversation's tabs now. */
+  readonly only: boolean;
+  readonly onChange: (only: boolean) => void;
+}
+
 export interface TabListProps {
   readonly hostClient: HostClient;
-  /** The tabs the screen lists (a task's, say); the pills and search narrow within them. Null keeps all. */
+  /** The tabs the screen lists (a task's, say); the scope and search narrow within them. Null keeps all. */
   readonly matches?: ReadonlySet<string> | null;
   /**
    * The grid is on screen: a card shows its tab's picture, asked of the Home only while it is,
    * and again each time the grid is come back to.
    */
   readonly shown?: boolean;
-  /** The grid's own title over the pills, with its count; null where the screen's bar has one. */
+  /** The grid's own title over its scope; null where the screen's bar has one. */
   readonly title?: string | null;
   /** How far the grid's head keeps from the top, where no bar over it clears the status bar. */
   readonly topInset?: number;
-  /** The screen's own controls beside the title, such as which tabs a sheet lists. */
-  readonly scope?: ReactElement | null;
+  /** The conversation the list was opened from, which the scope can narrow to; null for none. */
+  readonly task?: TaskScope | null;
   /** Notices that stand over the grid, such as a list that could not be refreshed. */
   readonly header?: ReactElement | null;
   /** What the grid says when there are no tabs at all, before any narrowing. */
   readonly empty?: ReactElement | null;
-  /** This device's id, so a card says which other computer its tab is on. */
+  /** This device's id, so the computers' menu leads with it. */
   readonly hereId?: string | null;
-  readonly onOpen: (tabId: TabId) => void;
+  /** Opens the tab; `from` is where its card's picture stands, for a screen that opens it out of there. */
+  readonly onOpen: (tabId: TabId, from?: ZoomOrigin) => void;
   /** A task's conversation or a connected agent's view, from its mark on a card. */
   readonly onOpenAgent: (owner: WorkOwner) => void;
   /** The new-tab page, from `+`; null where nothing can be opened. */
@@ -171,19 +203,27 @@ export interface TabListProps {
   readonly onDone?: (() => void) | undefined;
   /** The Tabs root: its bar shares its row with the tab dock, and the dock's Tabs returns to the foot. */
   readonly tabDock?: boolean;
-  /** The tab this device is showing, marked as selected and scrolled to. */
+  /** A card opens its tab out of itself: it says where its picture stands as it is pressed. */
+  readonly openFromCard?: boolean;
+  /** The tab this phone is showing, or showed last: ringed, and where the grid opens. */
   readonly selectedTabId?: TabId | null;
 }
 
 /**
  * The one tab switcher, as a phone's browser shows its tabs: every page, Mac window, phone and
  * app as a card in the Host's one layout, and each group as one card of its tabs' marks that
- * opens onto them. It opens at its foot, or at the tab being shown, so the newest tabs are under
- * the thumb; pills above narrow it to agents' tabs or one computer, and the floating bar below
- * opens a new tab, searches and closes it. A card is its tab's picture where one is held (a
- * still, never a stream), else its mark, and says by its edge whether it is shown, an agent works
- * in it, or one waits on the person. Touch has no drag, so each card and group has a menu: Move
- * (then tap where it goes), group, ungroup, close.
+ * opens onto them. A card is its tab's picture with its mark and title under it, and nothing
+ * else: a picture where one is held (a still, never a stream), else its mark. Only what the
+ * person needs to act on is added to it: a ring on the tab this phone showed last, and at the
+ * picture's foot who is in the tab, with "Working" while an agent acts there and "Needs you"
+ * while one waits on the person.
+ *
+ * It opens at the tab shown last, or at its foot, where the newest tabs are under the thumb. A
+ * scope over it narrows to the tabs agents use or to one computer, and is there only when there
+ * is something to narrow by; the floating bar below opens a new tab, searches and closes it.
+ * Close is on the picture's corner. Everything else a tab or group can do is in the menu holding
+ * its card opens: touch has no drag, so Move is there (then tap where it goes), with group,
+ * ungroup and close.
  */
 export function TabList(props: TabListProps): ReactNode {
   const publish = useWorkspaceItems();
@@ -211,6 +251,9 @@ export function TabList(props: TabListProps): ReactNode {
   useTabDockYield(tabDock && searching);
   const keyboardVisible = useKeyboardVisible();
   const reduceMotion = useReducedMotion();
+  // What the scope now keeps arrives with a short fade, so a switch reads as one change.
+  const arriving = useSharedValue(1);
+  const arrive = useAnimatedStyle(() => ({ opacity: arriving.value }));
   // Each tab's and group's own action: the card says how it went, after the menu is gone.
   const act = useCallback(
     (kind: TabActionKind, id: string, work: () => Promise<unknown>) =>
@@ -225,7 +268,17 @@ export function TabList(props: TabListProps): ReactNode {
       ? (tabGroupOf(layout, props.selectedTabId)?.groupId ?? null)
       : null,
   );
-  const [filter, setFilter] = useState<PillFilter>(everyTab);
+  const [filter, setFilterNow] = useState<ScopeFilter>(everyTab);
+  const setFilter = useCallback(
+    (next: ScopeFilter) => {
+      if (!reduceMotion) {
+        arriving.value = 0;
+        arriving.value = withTiming(1, { duration: duration.enter });
+      }
+      setFilterNow(next);
+    },
+    [arriving, reduceMotion],
+  );
   const [query, setQuery] = useState("");
   const [closed, setClosed] = useState<Closed | null>(null);
   const [plusMenu, setPlusMenu] = useState(false);
@@ -234,46 +287,56 @@ export function TabList(props: TabListProps): ReactNode {
     () => strip.entries.flatMap((entry) => (entry.kind === "group" ? [entry.group] : [])),
     [strip],
   );
+  // The groups a tab's menu offers, by id and name: the same list while tabs open, close and
+  // move, so a card's menu, and the card, are built again only when a group itself changes.
+  const groupNames = JSON.stringify(groups.map(({ groupId, name }) => [groupId, name]));
+  const menuGroups = useMemo(
+    () => JSON.parse(groupNames) as readonly (readonly [TabGroupId, string])[],
+    [groupNames],
+  );
   // A group closed or emptied elsewhere takes the grid back out of it.
   const openGroup = groups.find((group) => group.groupId === openGroupId) ?? null;
   useEffect(() => {
     if (openGroupId !== null && openGroup === null) setOpenGroupId(null);
   }, [openGroup, openGroupId]);
 
-  // What the pills, the search and the screen each keep, joined.
+  // What the scope, the search and the screen each keep, joined.
   const shared = useMemo<SharedTabFilter>(
     () => ({ agents: filter.agents, device: filter.computerId, profile: null }),
     [filter],
   );
   const scope = props.matches ?? null;
-  const pillMatches = useTabFilterMatches(hostClient, shared);
+  const scopeMatches = useTabFilterMatches(hostClient, shared);
   const choice = useTabDeviceChoice(hostClient, props.hereId ?? null, null, shared, scope);
   const searchMatches = useSearchMatches(hostClient, query, strip.entries);
   const matches = useMemo(
-    () => intersect([scope, pillMatches, searchMatches]),
-    [pillMatches, scope, searchMatches],
+    () => intersect([scope, scopeMatches, searchMatches]),
+    [scope, scopeMatches, searchMatches],
   );
-  const counts = usePillCounts(hostClient, strip.ordered, scope);
+  const agentTabs = useAgentTabCount(hostClient, strip.ordered, scope);
   const narrowed = filter.agents || filter.computerId !== null || searchMatches !== null;
   useEffect(() => {
     if (
       filter.computerId !== null &&
       !choice.devices.some((device) => device.id === filter.computerId)
     ) {
-      setFilter((current) =>
+      setFilterNow((current) =>
         current.computerId === null ? current : { ...current, computerId: null },
       );
     }
   }, [choice.devices, filter.computerId]);
 
-  // As many cards across as the grid's own width holds; two before it is measured.
+  // As many cards across as the grid's own width holds: the window's, until it is measured.
+  const window = useWindowDimensions();
   const [viewport, setViewport] = useState<{
     readonly height: number;
     readonly width: number;
   } | null>(null);
-  const width = viewport?.width ?? null;
+  const width = viewport?.width ?? Math.round(window.width);
   const viewportHeight = viewport?.height ?? 0;
-  const columns = width === null ? 2 : gridColumns(width);
+  const columns = gridColumns(width);
+  // Every card's size is fixed by the grid's width, so a row's height is known before it is drawn.
+  const size = useMemo(() => cardSize(width, columns), [columns, width]);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     const nextHeight = Math.round(event.nativeEvent.layout.height);
@@ -344,66 +407,80 @@ export function TabList(props: TabListProps): ReactNode {
     return () => clearTimeout(timer);
   }, [closed]);
 
+  // What holding a tab's card offers: where it goes, which group it is in, and closing it.
   const tabActions = useCallback(
-    (place: PlaceItem): readonly (readonly NativeMenuOption[])[] => {
+    (place: PlaceItem, current: TabGroupId | null): readonly HoldMenuItem[] => {
       const tab = place.tab;
-      const current = tabGroupOf(layout, tab.tabId);
+      const others = menuGroups.filter(([groupId]) => groupId !== current);
+      const newGroup: HoldMenuItem = {
+        icon: "plus.square.on.square",
+        id: "new-group",
+        label: "New group…",
+        onPress: () => setNaming({ kind: "new-group", tabId: tab.tabId }),
+      };
       return [
-        [
-          {
-            icon: "arrow.up.left.and.arrow.down.right",
-            id: "move",
-            label: "Move…",
-            onPress: () => setMoving({ kind: "tab", tabId: tab.tabId, title: tabTitle(tab) }),
-          },
-        ],
-        [
-          ...groups
-            .filter((group) => group.groupId !== current?.groupId)
-            .map((group): NativeMenuOption => ({
-              id: `group:${group.groupId}`,
-              label: `Move to ${group.name}`,
-              onPress: () => organize({ group: { groupId: group.groupId }, tabIds: [tab.tabId] }),
-            })),
-          {
-            icon: "plus.square.on.square",
-            id: "new-group",
-            label: "New group",
-            onPress: () => setNaming({ kind: "new-group", tabId: tab.tabId }),
-          },
-          ...(current === null
-            ? []
-            : [
-                {
-                  id: "ungroup",
-                  label: "Remove from group",
-                  onPress: () => organize({ group: null, tabIds: [tab.tabId] }),
-                },
-              ]),
-        ],
-        [
-          {
-            destructive: true,
-            icon: "xmark.circle",
-            id: "close",
-            label: "Close tab",
-            onPress: () => close(tab.tabId, tabTitle(tab)),
-          },
-        ],
+        {
+          icon: "arrow.up.left.and.arrow.down.right",
+          id: "move",
+          label: "Move…",
+          onPress: () => setMoving({ kind: "tab", tabId: tab.tabId, title: tabTitle(tab) }),
+        },
+        // With no other group to choose, a new one is the only place to put it.
+        others.length === 0
+          ? newGroup
+          : {
+              choices: [
+                ...others.map(([groupId, name]): HoldMenuItem => ({
+                  id: `group:${groupId}`,
+                  label: name,
+                  onPress: () => organize({ group: { groupId }, tabIds: [tab.tabId] }),
+                })),
+                newGroup,
+              ],
+              id: "group",
+              label: current === null ? "Add to group" : "Move to group",
+            },
+        ...(current === null
+          ? []
+          : [
+              {
+                id: "ungroup",
+                label: "Remove from group",
+                onPress: () => organize({ group: null, tabIds: [tab.tabId] }),
+              },
+            ]),
+        {
+          destructive: true,
+          icon: "xmark.circle",
+          id: "close",
+          label: "Close tab",
+          onPress: () => close(tab.tabId, tabTitle(tab)),
+        },
       ];
     },
-    [close, groups, layout, organize],
+    [close, menuGroups, organize],
   );
-  const groupActions = useCallback(
-    (group: TabGroup): readonly (readonly NativeMenuOption[])[] => [
-      [
-        {
-          icon: "pencil",
-          id: "rename",
-          label: "Rename",
-          onPress: () => setNaming({ group, kind: "rename" }),
-        },
-        ...(group.tabIds.length === 0
+  // What a group can do, for the menu its card opens when held and the one over its own tabs.
+  const groupChoices = useCallback(
+    (group: TabGroup) => ({
+      close: {
+        destructive: true,
+        icon: "xmark.circle" as const,
+        id: "close",
+        label: "Close tabs in group",
+        onPress: () => act("closeGroup", group.groupId, () => closeTabGroup(client, group.groupId)),
+      },
+      colors: TabGroupColorSchema.options.map((hue): NativeMenuOption => ({
+        id: `color:${hue}`,
+        label: hue[0]!.toUpperCase() + hue.slice(1),
+        onPress: () =>
+          act("changeGroup", group.groupId, () =>
+            client.updateTabGroup({ color: hue, groupId: group.groupId }),
+          ),
+        selected: group.color === hue,
+      })),
+      move:
+        group.tabIds.length === 0
           ? []
           : [
               {
@@ -415,35 +492,41 @@ export function TabList(props: TabListProps): ReactNode {
                   setMoving({ group, kind: "group" });
                 },
               },
-            ]),
-      ],
-      TabGroupColorSchema.options.map((hue): NativeMenuOption => ({
-        id: `color:${hue}`,
-        label: hue[0]!.toUpperCase() + hue.slice(1),
+            ],
+      rename: {
+        icon: "pencil" as const,
+        id: "rename",
+        label: "Rename",
+        onPress: () => setNaming({ group, kind: "rename" }),
+      },
+      ungroup: {
+        id: "ungroup",
+        label: "Ungroup",
         onPress: () =>
-          act("changeGroup", group.groupId, () =>
-            client.updateTabGroup({ color: hue, groupId: group.groupId }),
-          ),
-        selected: group.color === hue,
-      })),
-      [
-        {
-          id: "ungroup",
-          label: "Ungroup",
-          onPress: () =>
-            act("changeGroup", group.groupId, () => client.deleteTabGroup(group.groupId)),
-        },
-        {
-          destructive: true,
-          icon: "xmark.circle" as const,
-          id: "close",
-          label: "Close tabs in group",
-          onPress: () =>
-            act("closeGroup", group.groupId, () => closeTabGroup(client, group.groupId)),
-        },
-      ],
-    ],
+          act("changeGroup", group.groupId, () => client.deleteTabGroup(group.groupId)),
+      },
+    }),
     [act, client],
+  );
+  const groupHeld = useCallback(
+    (group: TabGroup): readonly HoldMenuItem[] => {
+      const choices = groupChoices(group);
+      return [
+        choices.rename,
+        ...choices.move,
+        { choices: choices.colors, id: "color", label: "Color" },
+        choices.ungroup,
+        choices.close,
+      ];
+    },
+    [groupChoices],
+  );
+  const groupSections = useCallback(
+    (group: TabGroup): readonly (readonly NativeMenuOption[])[] => {
+      const choices = groupChoices(group);
+      return [[choices.rename, ...choices.move], choices.colors, [choices.ungroup, choices.close]];
+    },
+    [groupChoices],
   );
   const submitName = useCallback(
     (name: string) => {
@@ -506,10 +589,12 @@ export function TabList(props: TabListProps): ReactNode {
           },
     [onDone, query],
   );
+  const task = props.task ?? null;
   const showAll = useCallback(() => {
-    setFilter(everyTab);
+    setFilterNow(everyTab);
     setQuery("");
-  }, []);
+    task?.onChange(false);
+  }, [task]);
 
   // The chrome under the grid: what is said there, and the bar. Its height is the grid's foot.
   const [chromeHeight, setChromeHeight] = useState(touchTarget + space[24]);
@@ -518,38 +603,48 @@ export function TabList(props: TabListProps): ReactNode {
     [],
   );
 
-  // Every row's height is fixed by the grid's measured width, so initial anchoring hits its row
-  // or the exact bottom of the list without waiting for progressive layout passes.
-  const rowHeight = useMemo(() => {
-    if (width === null || width <= 0) return null;
-    const cardWidth = (width - 2 * gridEdge - (columns - 1) * cardGap) / columns;
-    const bodyHeight = Math.max(0, (cardWidth - cardEdge * 2) / pictureShape);
-    return cardEdge * 2 + cardHeadHeight + bodyHeight + cardGap;
-  }, [columns, width]);
-  const getItemLayout = useMemo(
-    () =>
-      rowHeight === null
-        ? undefined
-        : (_data: ArrayLike<GridRow> | null | undefined, index: number) => ({
-            index,
-            length: rowHeight,
-            offset: space[8] + rowHeight * index,
-          }),
+  // Every row is one height, so initial anchoring hits its row or the exact bottom of the list
+  // without waiting for progressive layout passes.
+  const rowHeight = size.row;
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<GridRow> | null | undefined, index: number) => ({
+      index,
+      length: rowHeight,
+      offset: gridTop + rowHeight * index,
+    }),
     [rowHeight],
   );
 
-  // Opened at its foot, where the newest tabs are, or at the tab being shown; held there while
+  // Opened at the tab shown last, or at its foot, where the newest tabs are; held there while
   // the rows and chrome settle, until the person scrolls. A narrowed grid reads from its top.
   const list = useRef<FlatList<GridRow>>(null);
   const touched = useRef(false);
   // Tabs in the dock, pressed again here, goes back to the foot, where the newest tabs are.
-  useTabDockScroll("Tabs", tabDock ? () => list.current?.scrollToEnd({ animated: true }) : null);
+  useTabDockScroll(
+    "Tabs",
+    tabDock
+      ? () => {
+          // The person's own way to the foot: the grid stays there, not at the ringed tab.
+          touched.current = true;
+          list.current?.scrollToEnd({ animated: true });
+        }
+      : null,
+  );
+  const heldByPerson = useCallback(() => {
+    touched.current = true;
+  }, []);
   const [contentHeight, setContentHeight] = useState(0);
   const measureContent = useCallback((_width: number, height: number) => {
     const next = Math.round(height);
     setContentHeight((current) => (current === next ? current : next));
   }, []);
   const selectedRow = props.selectedTabId ? rowOfTab(rows, props.selectedTabId) : -1;
+  // Another tab came in front, under this grid or over it: the grid finds it again, wherever
+  // the person had scrolled to before.
+  const inFront = props.selectedTabId ?? null;
+  useEffect(() => {
+    touched.current = false;
+  }, [inFront]);
   useEffect(() => {
     touched.current = false;
     if (narrowed) {
@@ -558,10 +653,10 @@ export function TabList(props: TabListProps): ReactNode {
   }, [filter.agents, filter.computerId, narrowed, openGroupId, query]);
   useEffect(() => {
     if (touched.current || narrowed || rows.length === 0) return;
-    if (viewportHeight <= 0 || contentHeight <= 0 || rowHeight === null) return;
+    if (viewportHeight <= 0 || contentHeight <= 0) return;
     const maxOffset = Math.max(0, contentHeight - viewportHeight);
     if (selectedRow >= 0) {
-      const rowTop = space[8] + selectedRow * rowHeight;
+      const rowTop = gridTop + selectedRow * rowHeight;
       const visibleHeight = Math.max(rowHeight, viewportHeight - chromeHeight);
       const desired = rowTop - Math.max(0, (visibleHeight - rowHeight) / 2);
       list.current?.scrollToOffset({
@@ -582,15 +677,22 @@ export function TabList(props: TabListProps): ReactNode {
               cell={cell}
               hostClient={hostClient}
               key={cell.key}
-              menu={groupActions(cell.group)}
+              menu={groupHeld}
               moving={moving}
               onOpen={openGroupCard}
+              selected={
+                props.selectedTabId !== undefined &&
+                props.selectedTabId !== null &&
+                cell.tabIds.includes(props.selectedTabId)
+              }
+              size={size}
             />
           ) : (
             <KeyedTabCard
-              hereId={props.hereId ?? null}
               hostClient={hostClient}
               key={cell.key}
+              groupId={cell.groupId}
+              measure={props.openFromCard === true}
               menu={tabActions}
               moving={moving}
               signInWaiting={signInSet.has(cell.tabId)}
@@ -601,31 +703,28 @@ export function TabList(props: TabListProps): ReactNode {
               showComputer={spans.showComputer}
               showProfile={spans.showProfile}
               shown={shown}
+              size={size}
               tabId={cell.tabId}
               visit={visit}
             />
           ),
         )}
-        {/* A short last row keeps its cards the width of every other row's. */}
-        {Array.from({ length: columns - item.cells.length }, (_, index) => (
-          <View key={`space:${index}`} style={styles.card} />
-        ))}
       </View>
     ),
     [
       close,
-      columns,
-      groupActions,
+      groupHeld,
       hostClient,
       moving,
       onOpen,
       openGroupCard,
       placeBefore,
-      props.hereId,
       props.onOpenAgent,
+      props.openFromCard,
       props.selectedTabId,
       shown,
       signInSet,
+      size,
       spans.showComputer,
       spans.showProfile,
       tabActions,
@@ -643,6 +742,10 @@ export function TabList(props: TabListProps): ReactNode {
       (props.empty ?? null)
     );
 
+  const titled = props.title !== undefined && props.title !== null;
+  // The scope is there only while there is something to narrow by.
+  const scoped = task !== null || agentTabs > 0 || filter.agents || choice.devices.length > 1;
+  const header = props.header ?? null;
   return (
     <KeyboardAvoidingView
       automaticOffset
@@ -650,79 +753,88 @@ export function TabList(props: TabListProps): ReactNode {
       style={styles.switcher}
     >
       <View style={styles.flex}>
-        <View
-          style={[styles.head, props.topInset ? { paddingTop: space[8] + props.topInset } : null]}
-        >
-          {props.header ?? null}
-          {props.title === undefined || props.title === null ? null : (
-            <View style={styles.titleLine}>
-              <View accessibilityRole="header">
+        {header === null && !titled && !scoped && openGroup === null && !props.topInset ? null : (
+          <View
+            style={[styles.head, props.topInset ? { paddingTop: space[8] + props.topInset } : null]}
+          >
+            {header}
+            {titled ? (
+              <View accessibilityRole="header" style={styles.titleLine}>
                 <AppText numberOfLines={1} role="title">
                   {props.title}
                 </AppText>
               </View>
-              {props.scope ?? null}
-            </View>
-          )}
-          {(props.title === undefined || props.title === null) && props.scope ? props.scope : null}
-          {openGroup === null ? (
-            <Pills counts={counts} devices={choice.devices} filter={filter} onChange={setFilter} />
-          ) : (
-            <Animated.View entering={appear} style={styles.titleLine}>
-              <Pressable
-                accessibilityHint="Shows every tab"
-                accessibilityLabel="Tabs"
-                accessibilityRole="button"
-                hitSlop={space[6]}
-                onPress={() => setOpenGroupId(null)}
-                style={({ pressed }) => [styles.backPill, pressed && styles.pressed]}
-              >
-                <Symbol name="chevron.left" size={13} tint={color.ember} weight="semibold" />
-                <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="ember">
-                  Tabs
-                </AppText>
-              </Pressable>
-              <View style={[styles.groupDot, { backgroundColor: tabGroupTint[openGroup.color] }]} />
-              <View accessibilityRole="header" style={styles.flex}>
-                <AppText numberOfLines={1} role="secondaryMedium">
-                  {openGroup.name}
-                </AppText>
-              </View>
-              <AppText role="caption" tone="muted">
-                {tabCountWords(openGroup.tabIds.length)}
-              </AppText>
-              {moving === null ? (
-                <RowActions
-                  busy={false}
-                  label={`${openGroup.name} actions`}
-                  menu={groupActions(openGroup)}
+            ) : null}
+            {openGroup !== null ? (
+              <Animated.View entering={appear} style={styles.titleLine}>
+                <Pressable
+                  accessibilityHint="Shows every tab"
+                  accessibilityLabel="Tabs"
+                  accessibilityRole="button"
+                  hitSlop={space[6]}
+                  onPress={() => setOpenGroupId(null)}
+                  style={({ pressed }) => [styles.backPill, pressed && styles.pressed]}
+                >
+                  <Symbol name="chevron.left" size={13} tint={color.textSoft} weight="semibold" />
+                  <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="soft">
+                    Tabs
+                  </AppText>
+                </Pressable>
+                <View
+                  style={[styles.groupDot, { backgroundColor: tabGroupTint[openGroup.color] }]}
                 />
-              ) : null}
-            </Animated.View>
-          )}
-        </View>
+                <View accessibilityRole="header" style={styles.flex}>
+                  <AppText numberOfLines={1} role="secondaryMedium">
+                    {openGroup.name}
+                  </AppText>
+                </View>
+                <AppText role="caption" tone="muted">
+                  {tabCountWords(openGroup.tabIds.length)}
+                </AppText>
+                {moving === null ? (
+                  <RowActions
+                    busy={false}
+                    label={`${openGroup.name} actions`}
+                    menu={groupSections(openGroup)}
+                  />
+                ) : null}
+              </Animated.View>
+            ) : scoped ? (
+              <ScopeBar
+                agentTabs={agentTabs}
+                devices={choice.devices}
+                filter={filter}
+                onChange={setFilter}
+                task={task}
+              />
+            ) : null}
+          </View>
+        )}
         <Animated.View
           {...(reduceMotion ? {} : { entering: appear })}
           key={openGroup?.groupId ?? "all"}
           style={styles.flex}
         >
-          <FlatList
-            contentContainerStyle={[styles.content, { paddingBottom: chromeHeight + space[16] }]}
-            data={rows}
-            onViewableItemsChanged={reportTabs}
-            getItemLayout={getItemLayout}
-            keyboardDismissMode="on-drag"
-            keyboardShouldPersistTaps="handled"
-            keyExtractor={rowKey}
-            ListEmptyComponent={empty ?? undefined}
-            onContentSizeChange={measureContent}
-            onLayout={measure}
-            onScrollBeginDrag={() => {
-              touched.current = true;
-            }}
-            ref={list}
-            renderItem={renderItem}
-          />
+          <Animated.View style={[styles.flex, arrive]}>
+            <FlatList
+              contentContainerStyle={[styles.content, { paddingBottom: chromeHeight + space[16] }]}
+              data={rows}
+              onViewableItemsChanged={reportTabs}
+              getItemLayout={getItemLayout}
+              keyboardDismissMode="on-drag"
+              keyboardShouldPersistTaps="handled"
+              keyExtractor={rowKey}
+              ListEmptyComponent={empty ?? undefined}
+              onContentSizeChange={measureContent}
+              onLayout={measure}
+              // A drag, or a screen reader's scroll, is the person's: the grid stays where they go.
+              onMomentumScrollBegin={heldByPerson}
+              onScrollBeginDrag={heldByPerson}
+              ref={list}
+              renderItem={renderItem}
+              showsVerticalScrollIndicator={false}
+            />
+          </Animated.View>
         </Animated.View>
         <View onLayout={measureChrome} pointerEvents="box-none" style={styles.chrome}>
           {closed === null ? null : (
@@ -872,6 +984,9 @@ export function TabList(props: TabListProps): ReactNode {
 
 const rowKey = (row: GridRow) => row.key;
 
+/** The room the grid keeps over its first row. */
+const gridTop = space[8];
+
 function tabCountWords(count: number): string {
   return count === 1 ? "1 tab" : `${count} tabs`;
 }
@@ -913,22 +1028,19 @@ function useSearchMatches(
 }
 
 /**
- * How many tabs All and Agents would show, within what the screen lists. Read as one string, so
- * a title arriving redraws nothing.
+ * How many of the tabs the screen lists agents use: none, and the scope has no Agents to offer.
+ * Read as one string, so a title arriving redraws nothing.
  */
-function usePillCounts(
+function useAgentTabCount(
   hostClient: HostClient,
   ordered: readonly TabId[],
   scope: ReadonlySet<string> | null,
-): { readonly all: number; readonly agents: number } {
+): number {
   const agentKeys = useHostSelector(hostClient, selectAgentTabs);
   return useMemo(() => {
     const listed = scope === null ? ordered : ordered.filter((tabId) => scope.has(tabId));
     const withAgents = new Set(agentKeys.split("\n"));
-    return {
-      agents: listed.filter((tabId) => withAgents.has(tabId)).length,
-      all: listed.length,
-    };
+    return listed.filter((tabId) => withAgents.has(tabId)).length;
   }, [agentKeys, ordered, scope]);
 }
 
@@ -958,93 +1070,190 @@ function selectSignIns(snapshot: HostSnapshot): string {
     .join("\n");
 }
 
-/** All, Agents and, across more than one computer, each computer, with what each would show. */
-function Pills(props: {
-  readonly counts: { readonly all: number; readonly agents: number };
+type ScopeChoice = "task" | "all" | "agents";
+
+/**
+ * Which tabs the grid shows, as one small switch: this task's where the list was opened from
+ * one, all of them, or those agents use. Beside it, where the tabs are on more than one
+ * computer, a menu narrows to one. It draws no counts: the grid under it is the answer.
+ */
+function ScopeBar(props: {
+  readonly agentTabs: number;
   readonly devices: readonly {
     readonly id: string;
     readonly name: string;
     readonly count: number;
   }[];
-  readonly filter: PillFilter;
-  readonly onChange: (filter: PillFilter) => void;
+  readonly filter: ScopeFilter;
+  readonly onChange: (filter: ScopeFilter) => void;
+  readonly task: TaskScope | null;
 }): ReactNode {
-  const { filter, onChange } = props;
+  const { filter, onChange, task } = props;
+  const current: ScopeChoice = filter.agents ? "agents" : task?.only === true ? "task" : "all";
+  const choose = (next: ScopeChoice) => {
+    if (next === current) return;
+    void Haptics.selectionAsync();
+    task?.onChange(next === "task");
+    onChange({ ...filter, agents: next === "agents" });
+  };
+  const segments: readonly { readonly key: ScopeChoice; readonly label: string }[] = [
+    ...(task === null ? [] : [{ key: "task" as const, label: "This task" }]),
+    { key: "all", label: "All" },
+    ...(props.agentTabs > 0 || filter.agents ? [{ key: "agents" as const, label: "Agents" }] : []),
+  ];
+  const device = props.devices.find(({ id }) => id === filter.computerId) ?? null;
   return (
+    // It scrolls where a phone is too narrow for it all, and is never cut off.
     <ScrollView
-      contentContainerStyle={styles.pills}
+      contentContainerStyle={styles.scope}
       horizontal
       keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}
     >
-      <Pill
-        count={props.counts.all}
-        label="All"
-        on={!filter.agents && filter.computerId === null}
-        onPress={() => onChange(everyTab)}
-      />
-      <Pill
-        count={props.counts.agents}
-        dot={color.green}
-        label="Agents"
-        on={filter.agents}
-        onPress={() => onChange({ ...filter, agents: !filter.agents })}
-      />
-      {props.devices.length < 2
-        ? null
-        : props.devices.map((device) => (
-            <Pill
-              count={device.count}
-              key={device.id}
-              label={device.name}
-              on={filter.computerId === device.id}
-              onPress={() =>
-                onChange({
-                  ...filter,
-                  computerId: filter.computerId === device.id ? null : device.id,
-                })
-              }
+      {segments.length < 2 ? (
+        <View />
+      ) : (
+        <Segments
+          agentTabs={props.agentTabs}
+          current={current}
+          onChoose={choose}
+          segments={segments}
+        />
+      )}
+      {props.devices.length < 2 ? null : (
+        <NativeMenu
+          accessibilityHint="Chooses which computer's tabs are shown"
+          accessibilityLabel={device === null ? "All computers" : `Only ${device.name}`}
+          options={[
+            [
+              {
+                id: "all",
+                label: "All computers",
+                onPress: () => onChange({ ...filter, computerId: null }),
+                selected: device === null,
+              },
+            ],
+            props.devices.map((each): NativeMenuOption => ({
+              id: each.id,
+              label: each.name,
+              onPress: () => onChange({ ...filter, computerId: each.id }),
+              selected: each.id === filter.computerId,
+            })),
+          ]}
+          triggerStyle={styles.deviceTarget}
+        >
+          {/* The chip drawn inside a target the whole height of a touch. */}
+          <View style={[styles.deviceChip, device !== null && styles.deviceChipOn]}>
+            <Symbol
+              name="line.3.horizontal.decrease"
+              size={13}
+              tint={device === null ? color.textSoft : color.ember}
+              weight="medium"
             />
-          ))}
+            {device === null ? null : (
+              <AppText
+                maxFontSizeMultiplier={controlFontScaleLimit}
+                numberOfLines={1}
+                role="caption"
+                style={styles.deviceChipText}
+              >
+                {device.name}
+              </AppText>
+            )}
+          </View>
+        </NativeMenu>
+      )}
     </ScrollView>
   );
 }
 
-function Pill(props: {
-  readonly count: number;
-  readonly dot?: string;
-  readonly label: string;
-  readonly on: boolean;
-  readonly onPress: () => void;
+/** The key under the choice in force settles on a spring that stops without a visible bounce. */
+const keySpring = { dampingRatio: 0.84, duration: 360 } as const;
+
+/**
+ * The scope's switch: its choices in one track, with a raised key under the one in force that
+ * slides to the next as it is chosen, as the tab dock's does.
+ */
+function Segments(props: {
+  readonly agentTabs: number;
+  readonly current: ScopeChoice;
+  readonly onChoose: (choice: ScopeChoice) => void;
+  readonly segments: readonly { readonly key: ScopeChoice; readonly label: string }[];
 }): ReactNode {
+  const { current } = props;
+  // Where each choice stands in the track, as it is laid out.
+  const [frames, setFrames] = useState<
+    Partial<Record<ScopeChoice, { readonly x: number; readonly width: number }>>
+  >({});
+  const frame = frames[current];
+  const x = useSharedValue(0);
+  const width = useSharedValue(0);
+  const placed = useRef(false);
+  const at = frame?.x;
+  const wide = frame?.width;
+  useLayoutEffect(() => {
+    if (at === undefined || wide === undefined) return;
+    // The key is under the choice in force as the track is first drawn; from then on it moves.
+    if (!placed.current) {
+      placed.current = true;
+      x.value = at;
+      width.value = wide;
+      return;
+    }
+    x.value = withSpring(at, keySpring);
+    width.value = withSpring(wide, keySpring);
+  }, [at, wide, width, x]);
+  const key = useAnimatedStyle(() => ({
+    transform: [{ translateX: x.value }],
+    width: width.value,
+  }));
   return (
-    <Pressable
-      accessibilityLabel={`${props.label}, ${props.count}`}
-      accessibilityRole="button"
-      accessibilityState={{ selected: props.on }}
-      hitSlop={space[6]}
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.pill, props.on && styles.pillOn, pressed && styles.pressed]}
-    >
-      {props.dot === undefined ? null : (
-        <View style={[styles.pillDot, { backgroundColor: props.dot }]} />
+    <View accessibilityRole="tablist" style={styles.segments}>
+      {frame === undefined ? null : (
+        <Animated.View pointerEvents="none" style={[styles.segmentKey, key]} />
       )}
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        numberOfLines={1}
-        role="caption"
-        style={props.on ? styles.pillTextOn : styles.pillText}
-      >
-        {props.label}
-      </AppText>
-      <AppText
-        maxFontSizeMultiplier={controlFontScaleLimit}
-        role="caption"
-        style={[props.on ? styles.pillTextOn : styles.pillText, styles.pillCount]}
-      >
-        {String(props.count)}
-      </AppText>
-    </Pressable>
+      {props.segments.map((segment) => {
+        const on = segment.key === current;
+        return (
+          <Pressable
+            accessibilityLabel={
+              segment.key === "agents"
+                ? `Agents, ${props.agentTabs}`
+                : segment.key === "all"
+                  ? "All tabs"
+                  : segment.label
+            }
+            accessibilityRole="tab"
+            accessibilityState={{ selected: on }}
+            // Each choice's target is the whole height of a touch, though the key is shorter.
+            hitSlop={{ bottom: segmentSlop, top: segmentSlop }}
+            key={segment.key}
+            onLayout={(event) => {
+              const { width: next, x: left } = event.nativeEvent.layout;
+              setFrames((held) =>
+                held[segment.key]?.x === left && held[segment.key]?.width === next
+                  ? held
+                  : { ...held, [segment.key]: { width: next, x: left } },
+              );
+            }}
+            onPress={() => props.onChoose(segment.key)}
+            style={({ pressed }) => [styles.segment, pressed && !on && styles.pressed]}
+          >
+            {segment.key === "agents" ? (
+              <View style={[styles.segmentDot, !on && styles.segmentDotOff]} />
+            ) : null}
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={on ? styles.segmentTextOn : styles.segmentText}
+            >
+              {segment.label}
+            </AppText>
+          </Pressable>
+        );
+      })}
+    </View>
   );
 }
 
@@ -1100,7 +1309,7 @@ function MoveBar(props: {
   const name = props.moving.kind === "tab" ? props.moving.title : props.moving.group.name;
   return (
     <View accessibilityLiveRegion="polite" style={styles.notice}>
-      <AppText role="secondaryMedium">{`Tap the tab to put “${name}” before`}</AppText>
+      <AppText role="secondaryMedium">{`Tap a tab to move “${name}” before it`}</AppText>
       <View style={styles.noticeActions}>
         {props.onEnd === null ? null : (
           <SecondaryButton compact label="Move to end" onPress={props.onEnd} />
@@ -1145,17 +1354,52 @@ function NameField(props: {
 }
 
 /**
- * A group as one card: its colour, name and size over a 2×2 of its tabs' marks, the fourth
- * saying how many more there are. It opens onto the group's own tabs.
+ * What a card needs for the menu holding it opens: the same choices as a screen reader's actions
+ * on the card itself, and `hold`, which each of the card's presses hands to its long press on
+ * Android, whose menu opens from that handle. iOS lifts the card into its context menu from the
+ * hold itself. While the menu is `off` (a move is being placed, or the card's last change is
+ * still under way) it offers nothing.
+ */
+function useHeldMenu(
+  items: readonly HoldMenuItem[],
+  off: boolean,
+): {
+  readonly actions: readonly { readonly label: string; readonly name: string }[];
+  readonly hold: (() => void) | undefined;
+  readonly menuRef: RefObject<MenuComponentRef | null>;
+  readonly onAction: (event: AccessibilityActionEvent) => void;
+} {
+  const menuRef = useRef<MenuComponentRef | null>(null);
+  const actions = useMemo(
+    () => (off ? [] : holdMenuChoices(items).map(({ id, label }) => ({ label, name: id }))),
+    [items, off],
+  );
+  return {
+    actions,
+    hold: !off && Platform.OS === "android" ? () => menuRef.current?.show() : undefined,
+    menuRef,
+    onAction: (event) => {
+      if (!off) runHoldMenuChoice(items, event.nativeEvent.actionName);
+    },
+  };
+}
+
+/**
+ * A group as one card: a 2×2 of its tabs' marks where a tab's picture would be, the fourth
+ * saying how many more there are, with its colour, name and size under it. It opens onto the
+ * group's own tabs.
  */
 const GroupCard = memo(function GroupCard(props: {
   readonly cell: Extract<GridCell, { kind: "group" }>;
   readonly hostClient: HostClient;
-  readonly menu: readonly (readonly NativeMenuOption[])[];
+  readonly menu: (group: TabGroup) => readonly HoldMenuItem[];
   readonly moving: Moving | null;
   readonly onOpen: (group: TabGroup) => void;
+  /** The tab this phone showed last is one of the group's. */
+  readonly selected: boolean;
+  readonly size: CardSize;
 }): ReactNode {
-  const { cell, hostClient } = props;
+  const { cell, hostClient, size } = props;
   const { group } = cell;
   const count = cell.tabIds.length;
   const change = useScreenAction(
@@ -1174,26 +1418,28 @@ const GroupCard = memo(function GroupCard(props: {
   const shown = count > 4 ? cell.tabIds.slice(0, 3) : cell.tabIds.slice(0, 4);
   const more = count - shown.length;
   const tint = tabGroupTint[group.color];
-  return (
-    <View style={[styles.card, styles.cardFrame, movingThis && styles.dimmed]}>
-      <View style={styles.cardHead}>
-        <View style={[styles.groupDot, { backgroundColor: tint }]} />
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="caption"
-          style={[styles.flex, styles.cardTitle]}
-        >
-          {group.name}
+  const { menu } = props;
+  const items = useMemo(() => menu(group), [group, menu]);
+  // Nothing is offered while a move is being placed or the group's last change is under way.
+  const off = props.moving !== null || busy;
+  const held = useHeldMenu(items, off);
+  const tiles: ReactElement[] = shown.map((tabId) => (
+    <GroupMini hostClient={hostClient} key={tabId} tabId={tabId} />
+  ));
+  if (more > 0)
+    tiles.push(
+      <View key="more" style={styles.mini}>
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="secondaryMedium" tone="soft">
+          {`+${more}`}
         </AppText>
-        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
-          {String(count)}
-        </AppText>
-        {props.moving === null ? (
-          <RowActions busy={busy} compact label={`${group.name} actions`} menu={props.menu} />
-        ) : null}
-      </View>
+      </View>,
+    );
+  const press = usePressScale();
+  const frame = { height: size.picture, width: size.width };
+  const picture = (
+    <Animated.View style={[frame, styles.lift, press.style]}>
       <Pressable
+        accessibilityActions={held.actions}
         accessibilityHint={
           props.moving?.kind === "group"
             ? "Puts the group being moved before this one"
@@ -1201,53 +1447,57 @@ const GroupCard = memo(function GroupCard(props: {
         }
         accessibilityLabel={`${group.name}, group of ${count} ${count === 1 ? "tab" : "tabs"}`}
         accessibilityRole="button"
-        accessibilityState={{ disabled: busy || movingThis }}
+        accessibilityState={{ disabled: busy || movingThis, selected: props.selected }}
         disabled={busy || movingThis}
+        onAccessibilityAction={held.onAction}
+        onLongPress={held.hold}
         onPress={() => props.onOpen(group)}
-        style={({ pressed }) => [styles.body, styles.collage, pressed && styles.pressed]}
+        onPressIn={press.onPressIn}
+        onPressOut={press.onPressOut}
+        style={[styles.picture, styles.collage, frame, movingThis && styles.dimmed]}
         testID="group-card"
       >
-        {(() => {
-          const tiles: ReactElement[] = shown.map((tabId) => (
-            <GroupMini hostClient={hostClient} key={tabId} tabId={tabId} />
-          ));
-          if (more > 0) {
-            tiles.push(
-              <View key="more" style={styles.mini}>
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  role="secondaryMedium"
-                  tone="soft"
-                >
-                  {`+${more}`}
-                </AppText>
-              </View>,
-            );
-          }
-          if (tiles.length <= 2) {
-            return <View style={styles.collageRow}>{tiles}</View>;
-          }
-          return (
-            <>
-              <View style={styles.collageRow}>{tiles.slice(0, 2)}</View>
-              <View style={styles.collageRow}>
-                {tiles.slice(2, 4)}
-                {tiles.length === 3 ? <View style={styles.miniSpacer} /> : null}
-              </View>
-            </>
-          );
-        })()}
-      </Pressable>
-      {line === null ? null : (
-        <View style={styles.cardLine}>
-          <RowSubtitle line={line} subtitle={null} />
+        <View style={styles.collageRow}>
+          {tiles.slice(0, 2)}
+          {tiles.length === 1 ? <View style={styles.miniSpacer} /> : null}
         </View>
-      )}
+        <View style={styles.collageRow}>
+          {tiles.slice(2, 4)}
+          {Array.from({ length: Math.max(0, Math.min(2, 4 - tiles.length)) }, (_, index) => (
+            <View key={`space:${index}`} style={styles.miniSpacer} />
+          ))}
+        </View>
+      </Pressable>
+      <View pointerEvents="none" style={styles.edge} />
+      {props.selected ? <View pointerEvents="none" style={styles.ring} /> : null}
+      {line === null ? null : <Outcome line={line} />}
+    </Animated.View>
+  );
+  return (
+    <View style={{ width: size.width }}>
+      {/* Always the same tree, so a move being placed rebuilds no card's native menu. */}
+      <HoldMenu disabled={off} items={items} menuRef={held.menuRef} title={group.name}>
+        {picture}
+      </HoldMenu>
+      <View style={styles.caption}>
+        <View style={[styles.groupDot, { backgroundColor: tint }]} />
+        <AppText
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          numberOfLines={1}
+          role="caption"
+          style={styles.captionTitle}
+        >
+          {group.name}
+        </AppText>
+        <AppText maxFontSizeMultiplier={controlFontScaleLimit} role="caption" tone="muted">
+          {String(count)}
+        </AppText>
+      </View>
     </View>
   );
 });
 
-/** One tab in a group's collage: its mark and, under it, its title. */
+/** One tab in a group's collage: its mark alone, as a folder shows what it holds. */
 const GroupMini = memo(function GroupMini(props: {
   readonly hostClient: HostClient;
   readonly tabId: TabId;
@@ -1259,38 +1509,29 @@ const GroupMini = memo(function GroupMini(props: {
       importantForAccessibility="no-hide-descendants"
       style={styles.mini}
     >
-      {place ? (
-        <>
-          <PlaceMark hostClient={props.hostClient} icon={place.icon} size={20} />
-          <AppText
-            maxFontSizeMultiplier={1}
-            numberOfLines={1}
-            role="caption"
-            style={styles.miniTitle}
-            tone="muted"
-          >
-            {tabTitle(place.tab)}
-          </AppText>
-        </>
-      ) : null}
+      {place ? <PlaceMark hostClient={props.hostClient} icon={place.icon} size={24} /> : null}
     </View>
   );
 });
 
 interface TabCardProps {
-  readonly hereId: string | null;
   readonly hostClient: HostClient;
-  readonly menu: (place: PlaceItem) => readonly (readonly NativeMenuOption[])[];
+  /** The group the tab is in, which its menu offers to move it out of. */
+  readonly groupId: TabGroupId | null;
+  /** The card measures where its picture stands, for the screen to open the tab out of it. */
+  readonly measure: boolean;
+  readonly menu: (place: PlaceItem, groupId: TabGroupId | null) => readonly HoldMenuItem[];
   readonly moving: Moving | null;
   /** A sign-in in this tab waits on the person. */
   readonly signInWaiting: boolean;
   readonly onClose: (tabId: TabId, title: string) => void;
-  readonly onOpen: (tabId: TabId) => void;
+  readonly onOpen: (tabId: TabId, from?: ZoomOrigin) => void;
   readonly onOpenAgent: (owner: WorkOwner) => void;
   readonly selected: boolean;
   readonly shown: boolean;
   readonly showComputer: boolean;
   readonly showProfile: boolean;
+  readonly size: CardSize;
   /** How many times the grid has been come to, so a card asks again for its picture. */
   readonly visit: number;
 }
@@ -1302,13 +1543,17 @@ const KeyedTabCard = memo(function KeyedTabCard({
 }: TabCardProps & { readonly tabId: TabId }): ReactNode {
   const place = usePlace(props.hostClient, tabId);
   // A tab gone between two reads keeps its place in the row, empty, until the row is rebuilt.
-  return place ? <TabCard {...props} place={place} /> : <View style={styles.card} />;
+  return place ? (
+    <TabCard {...props} place={place} />
+  ) : (
+    <View style={{ width: props.size.width }} />
+  );
 });
 
 const TabCard = memo(function TabCard(
   props: TabCardProps & { readonly place: PlaceItem },
 ): ReactNode {
-  const { hostClient, place } = props;
+  const { hostClient, place, size } = props;
   const tab = place.tab;
   // Who uses the tab, each working while the Host reports its Run acting in this very tab, and
   // waiting while a question of theirs waits on the person.
@@ -1321,7 +1566,14 @@ const TabCard = memo(function TabCard(
     : lead?.standing === "needs-you"
       ? "Waiting for your answer"
       : null;
-  const waiting = asking !== null;
+  // The same, in the two words a card has room for.
+  const standing = props.signInWaiting
+    ? "Sign in"
+    : lead?.standing === "needs-you"
+      ? "Needs you"
+      : acting
+        ? "Working"
+        : null;
   // The tab's picture: one this device just took, the Home's kept one, or a still asked for
   // again when the tab changed, an agent started or stopped in it, or the grid was come back to.
   const picture = useTabPreview(hostClient, tab, {
@@ -1348,64 +1600,67 @@ const TabCard = memo(function TabCard(
     tabActionSpecs.reopen,
   );
   const busy = closing.running || moved.running;
-  // An action on this tab answers under its picture, so the card says how it went.
+  // An action on this tab answers under its picture, where its title was.
   const line = closing.line ?? moved.line ?? reopened.line;
   const marks = agents.agents.slice(0, shownMarks);
-  // Which computer, where the grid spans several and it is not this one.
-  const elsewhere =
-    props.showComputer && tab.computer.computerId !== props.hereId ? tab.computer.name : null;
   const site = tab.kind === "page" ? tabSiteLabel(tab.url ?? null) : null;
-  const open = () => props.onOpen(tab.tabId);
-  return (
-    <View
-      style={[
-        styles.card,
-        styles.cardFrame,
-        props.selected && styles.cardSelected,
-        acting && styles.cardActing,
-        waiting && styles.cardWaiting,
-      ]}
-    >
-      <View style={styles.cardHead}>
-        {/* The title opens the tab as its picture does; the picture is what a reader is told. */}
+  // Where the picture stands in the window, so the screen that opens the tab can open it out of
+  // its card. Never while a move is being placed, when a press places rather than opens.
+  const face = useRef<HostInstance>(null);
+  const placing = props.moving !== null;
+  const open = () => {
+    const view = face.current;
+    if (!props.measure || placing || view === null) {
+      props.onOpen(tab.tabId);
+      return;
+    }
+    view.measureInWindow((x, y, width, height) =>
+      props.onOpen(
+        tab.tabId,
+        width > 0 && height > 0 ? { height, picture: picture ?? null, width, x, y } : undefined,
+      ),
+    );
+  };
+  const press = usePressScale();
+  // A tab being closed starts to go at once, before the Home answers; one that could not close
+  // comes back.
+  const leaving = useSharedValue(0);
+  const going = closing.running;
+  useEffect(() => {
+    leaving.value = withTiming(going ? 1 : 0, { duration: duration.exit });
+  }, [going, leaving]);
+  // Pressed and leaving in one transform: two styles' transforms on one view do not combine.
+  const { pressed } = press;
+  const motion = useAnimatedStyle(() => ({
+    opacity: 1 - 0.8 * leaving.value,
+    transform: [{ scale: (1 - (1 - pressedScale) * pressed.value) * (1 - 0.06 * leaving.value) }],
+  }));
+  const { menu, onOpenAgent } = props;
+  // The chip over the picture opens whoever leads the tab; with several in it, each is in the
+  // menu holding the card opens, so none is out of reach.
+  const items = useMemo(
+    (): readonly HoldMenuItem[] => [
+      ...(agents.agents.length < 2
+        ? []
+        : agents.agents.map((agent): HoldMenuItem => ({
+            icon: "bubble.left",
+            id: `agent:${agent.key}`,
+            label: `Open ${agent.title}`,
+            onPress: () => onOpenAgent(agent.owner),
+          }))),
+      ...menu(place, props.groupId),
+    ],
+    [agents.agents, menu, onOpenAgent, place, props.groupId],
+  );
+  // Nothing is offered while a move is being placed or the tab's last change is under way.
+  const off = props.moving !== null || busy;
+  const held = useHeldMenu(items, off);
+  const frame = { height: size.picture, width: size.width };
+  const card = (
+    <View collapsable={false} ref={face} style={frame}>
+      <Animated.View style={[frame, styles.lift, motion]}>
         <Pressable
-          accessibilityElementsHidden
-          accessible={false}
-          disabled={movingThis}
-          importantForAccessibility="no-hide-descendants"
-          onPress={open}
-          style={styles.headPress}
-        >
-          <PlaceMark hostClient={hostClient} icon={place.icon} size={16} />
-          <AppText
-            maxFontSizeMultiplier={controlFontScaleLimit}
-            numberOfLines={1}
-            role="caption"
-            style={[styles.flex, styles.cardTitle]}
-            tone={unavailable ? "muted" : "default"}
-          >
-            {title}
-          </AppText>
-        </Pressable>
-        {props.moving === null ? (
-          <>
-            <RowActions busy={busy} compact label={`${title} actions`} menu={props.menu(place)} />
-            <Pressable
-              accessibilityLabel={`Close ${title}`}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: busy }}
-              disabled={busy}
-              hitSlop={space[6]}
-              onPress={() => props.onClose(tab.tabId, title)}
-              style={({ pressed }) => [styles.closeButton, pressed && styles.closePressed]}
-            >
-              <Symbol name="xmark" size={10} tint={color.muted} weight="bold" />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
-      <View>
-        <Pressable
+          accessibilityActions={held.actions}
           accessibilityHint={
             props.moving === null
               ? `Opens this ${tabKindNoun[tab.kind].toLowerCase()}`
@@ -1417,8 +1672,12 @@ const TabCard = memo(function TabCard(
           accessibilityRole="button"
           accessibilityState={{ disabled: movingThis, selected: props.selected }}
           disabled={movingThis}
+          onAccessibilityAction={held.onAction}
+          onLongPress={held.hold}
           onPress={open}
-          style={({ pressed }) => [styles.body, pressed && styles.pressed]}
+          onPressIn={press.onPressIn}
+          onPressOut={press.onPressOut}
+          style={[styles.picture, frame]}
           testID={`tab:${tab.kind}:${tab.state}`}
         >
           <View style={[styles.fill, (unavailable || movingThis) && styles.dimmed]}>
@@ -1427,12 +1686,12 @@ const TabCard = memo(function TabCard(
             ) : (
               <View style={styles.fallback}>
                 <View style={styles.fallbackTile}>
-                  <PlaceMark hostClient={hostClient} icon={place.icon} size={28} />
+                  <PlaceMark hostClient={hostClient} icon={place.icon} size={32} />
                 </View>
                 {unavailable ? (
                   <AppText
                     maxFontSizeMultiplier={controlFontScaleLimit}
-                    numberOfLines={2}
+                    numberOfLines={3}
                     role="caption"
                     style={styles.fallbackWords}
                     tone="muted"
@@ -1462,75 +1721,146 @@ const TabCard = memo(function TabCard(
             )}
           </View>
         </Pressable>
-        {elsewhere === null ? null : (
-          <View pointerEvents="none" style={styles.deviceChip}>
-            <AppText
-              maxFontSizeMultiplier={1}
-              numberOfLines={1}
-              role="caption"
-              style={styles.chipText}
-            >
-              {elsewhere}
-            </AppText>
-          </View>
+        {/* The card's own edge, lit from above, over whatever page it shows. */}
+        <View pointerEvents="none" style={styles.edge} />
+        {/* The tab this phone showed last: the one ring a card ever wears. */}
+        {props.selected ? <View pointerEvents="none" style={styles.ring} /> : null}
+        {props.moving !== null ? null : (
+          <Pressable
+            accessibilityLabel={`Close ${title}`}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: busy }}
+            disabled={busy}
+            hitSlop={space[10]}
+            onLongPress={held.hold}
+            onPress={() => props.onClose(tab.tabId, title)}
+            style={({ pressed }) => [styles.close, pressed && styles.closePressed]}
+          >
+            <Symbol name="xmark" size={10} tint={color.text} weight="bold" />
+          </Pressable>
         )}
-        {/* Over the picture and beside its press, so each mark is its own target. */}
-        {marks.length === 0 && asking === null && !agents.unnamedActing ? null : (
-          <View pointerEvents="box-none" style={styles.onPicture}>
-            <View style={styles.marks}>
-              {marks.map((agent) => (
-                <AgentMarkButton agent={agent} key={agent.key} onOpen={props.onOpenAgent} />
-              ))}
-              {marks.length === 0 && agents.unnamedActing ? <ActingDot grouped /> : null}
-            </View>
-            {asking === null ? null : (
+        {/* An action on this tab answers over its picture's foot, in place of who is in it. */}
+        {line !== null ? (
+          <Outcome line={line} />
+        ) : marks.length === 0 && standing === null ? null : (
+          // Beside the picture's press, so an agent is a target of its own; with no agent to
+          // open, a touch on the words is the picture's.
+          <View pointerEvents={lead === undefined ? "none" : "box-none"} style={styles.foot}>
+            {lead === undefined ? (
               <View
                 accessibilityElementsHidden
                 importantForAccessibility="no-hide-descendants"
-                style={styles.asking}
+                style={styles.standing}
               >
-                <View style={styles.askingDot} />
-                <AppText
-                  maxFontSizeMultiplier={1}
-                  numberOfLines={1}
-                  role="caption"
-                  style={styles.askingText}
-                >
-                  {asking}
-                </AppText>
+                <StandingWords acting={acting && !props.signInWaiting} dot words={standing} />
               </View>
+            ) : (
+              <Pressable
+                accessibilityHint={lead.kind === "task" ? "Opens its task" : "Opens this agent"}
+                accessibilityLabel={`${lead.title}, ${standingWords(lead.standing)}`}
+                accessibilityRole="button"
+                hitSlop={space[8]}
+                onLongPress={held.hold}
+                onPress={() => onOpenAgent(lead.owner)}
+                style={({ pressed }) => [styles.standing, pressed && styles.pressed]}
+              >
+                <AgentMarks agents={marks} size={16} />
+                <StandingWords acting={standing === "Working"} dot={false} words={standing} />
+              </Pressable>
             )}
           </View>
         )}
+      </Animated.View>
+    </View>
+  );
+  return (
+    <View style={{ width: size.width }}>
+      {/* Always the same tree, so a move being placed rebuilds no card's native menu. */}
+      <HoldMenu disabled={off} items={items} menuRef={held.menuRef} title={title}>
+        {card}
+      </HoldMenu>
+      <View style={styles.caption}>
+        {/* The title opens the tab as its picture does; the picture is what a reader is told. */}
+        <Pressable
+          accessibilityElementsHidden
+          accessible={false}
+          disabled={movingThis}
+          importantForAccessibility="no-hide-descendants"
+          onLongPress={held.hold}
+          onPress={open}
+          style={styles.captionPress}
+        >
+          <PlaceMark hostClient={hostClient} icon={place.icon} size={16} />
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            style={styles.captionTitle}
+            tone={unavailable ? "muted" : "default"}
+          >
+            {title}
+          </AppText>
+        </Pressable>
       </View>
-      {line === null ? null : (
-        <View style={styles.cardLine}>
-          <RowSubtitle line={line} subtitle={null} />
-        </View>
-      )}
     </View>
   );
 });
 
 /**
- * A card's or group's ⋯: its glyph alone is drawn, and the whole target around it is the
+ * How an action on a card went, over its picture's foot: it wraps whole, as every outcome does,
+ * where the picture has the room a one-line caption does not.
+ */
+function Outcome(props: { readonly line: ActionLineValue }): ReactNode {
+  return (
+    <View style={styles.outcome}>
+      <ActionLine line={props.line} />
+    </View>
+  );
+}
+
+/** What an agent is doing in a tab, in the two words a card has room for; nothing while it only holds it. */
+function StandingWords(props: {
+  readonly acting: boolean;
+  /** Leads the words with their colour as a dot, where no agent's mark does. */
+  readonly dot: boolean;
+  readonly words: string | null;
+}): ReactNode {
+  if (props.words === null) return null;
+  return (
+    <>
+      {!props.dot ? null : props.acting ? (
+        <ActingDot grouped />
+      ) : (
+        <View style={styles.waitingDot} />
+      )}
+      <AppText
+        maxFontSizeMultiplier={1}
+        numberOfLines={1}
+        role="caption"
+        style={[styles.standingText, props.acting ? styles.workingText : styles.waitingText]}
+      >
+        {props.words}
+      </AppText>
+    </>
+  );
+}
+
+/**
+ * A group's ⋯ over its own tabs: its glyph alone is drawn, and the whole target around it is the
  * control a finger and a screen reader reach, not the glyph's own size.
  */
 export function RowActions(props: {
   readonly busy: boolean;
-  /** Drawn in a card's head, where it keeps to the head's height. */
-  readonly compact?: boolean;
   readonly label: string;
   readonly menu: readonly (readonly NativeMenuOption[])[];
 }): ReactNode {
-  const style = props.compact === true ? styles.menuCompact : styles.menu;
   return (
     <NativeMenu
       accessibilityLabel={props.label}
       disabledReason={props.busy ? "Wait for the last change to finish." : null}
       options={props.menu}
-      style={style}
-      triggerStyle={style}
+      style={styles.menu}
+      triggerStyle={styles.menu}
     >
       <Symbol name="ellipsis" size={15} tint={color.muted} />
     </NativeMenu>
@@ -1539,39 +1869,18 @@ export function RowActions(props: {
 
 /** Agents' marks a card has room for; the rest are in the tab's own sheet. */
 const shownMarks = 3;
-/** A card's picture: a little taller than wide, as a phone's browser draws its tabs. */
-const pictureShape = 1;
-/** A card's head height: favicon, title, menu and close target. */
-const cardHeadHeight = 34;
-/** A card's edge: wide enough for its colour to say it is shown, an agent works there or waits. */
-const cardEdge = 2;
-
-/**
- * One task or connected agent in a tab, as its mark: it opens that task's conversation or that
- * agent's view, and says which and how it is.
- */
-const AgentMarkButton = memo(function AgentMarkButton(props: {
-  readonly agent: StandingAgent;
-  readonly onOpen: (owner: WorkOwner) => void;
-}): ReactNode {
-  const { agent, onOpen } = props;
-  return (
-    <Pressable
-      accessibilityHint={agent.kind === "task" ? "Opens its task" : "Opens this agent"}
-      accessibilityLabel={`${agent.title}, ${standingWords(agent.standing)}`}
-      accessibilityRole="button"
-      onPress={() => onOpen(agent.owner)}
-      style={({ pressed }) => [styles.markButton, pressed && styles.pressed]}
-    >
-      <AgentMarks agents={[agent]} />
-    </Pressable>
-  );
-});
+/** The ring on the tab this phone showed last. */
+const ringWidth = 2.5;
+/** The scope's switch and the menu beside it: one height, with the track's own room inside it. */
+const scopeHeight = 40;
+const scopeInset = 3;
+/** Above and below each choice of the scope, so its target is a whole touch high. */
+const segmentSlop = (touchTarget - (scopeHeight - 2 * scopeInset - 2)) / 2;
 
 const styles = StyleSheet.create({
   backPill: {
     alignItems: "center",
-    backgroundColor: color.emberWash,
+    backgroundColor: color.surfaceRaised,
     borderRadius: radius.full,
     flexDirection: "row",
     gap: space[2],
@@ -1586,86 +1895,60 @@ const styles = StyleSheet.create({
     gap: space[8],
     paddingTop: space[8],
   },
-  body: {
-    aspectRatio: pictureShape,
-    backgroundColor: color.surfaceCode,
-    overflow: "hidden",
-  },
-  // Cards share a row's width equally, whatever their words.
-  card: { flex: 1, minWidth: 0 },
-  // What the tab waits on the person for, over the picture's foot: the amber dot and its words.
-  asking: {
+  // The one line under a picture, centred on it as a phone's browser has it.
+  caption: {
     alignItems: "center",
-    backgroundColor: color.scrimBadge,
-    borderColor: color.lineStrong,
-    borderRadius: radius.full,
-    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    gap: space[6],
+    height: captionHeight,
+    justifyContent: "center",
+    paddingHorizontal: space[4],
+  },
+  captionPress: {
+    alignItems: "center",
+    alignSelf: "stretch",
     flexDirection: "row",
     flexShrink: 1,
-    gap: space[4],
-    marginStart: space[4],
-    paddingHorizontal: space[6],
-    paddingVertical: space[2],
-  },
-  askingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 6, width: 6 },
-  askingText: { color: color.amber, flexShrink: 1, fontSize: 11, lineHeight: 14 },
-  cardActing: { borderColor: color.green },
-  cardFrame: {
-    backgroundColor: color.surface,
-    borderColor: color.lineStrong,
-    borderRadius: radius.lg,
-    borderWidth: cardEdge,
-    overflow: "hidden",
-  },
-  cardHead: {
-    alignItems: "center",
-    backgroundColor: color.surfaceElevated,
-    borderBottomColor: color.line,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    gap: space[4],
-    height: cardHeadHeight,
-    paddingLeft: space[8],
-  },
-  cardLine: { paddingHorizontal: space[8], paddingVertical: space[4] },
-  cardSelected: { borderColor: color.ember },
-  cardTitle: { fontWeight: "600" },
-  cardWaiting: { borderColor: color.amber },
-  cards: { flexDirection: "row", gap: cardGap, paddingBottom: cardGap },
-  chipText: { color: color.textSoft, fontSize: 11, lineHeight: 14 },
-  chrome: { bottom: 0, left: 0, position: "absolute", right: 0 },
-  closeButton: {
-    alignItems: "center",
-    borderRadius: radius.full,
-    height: 34,
+    gap: space[6],
     justifyContent: "center",
-    width: 30,
+    minWidth: 0,
   },
-  closePressed: { backgroundColor: color.surfacePressed },
-  collage: {
-    flexDirection: "column",
-    gap: space[6],
-    padding: space[8],
-  },
-  collageRow: {
-    flex: 1,
-    flexDirection: "row",
-    gap: space[6],
-    minHeight: 0,
-  },
-  content: { paddingHorizontal: gridEdge, paddingTop: space[8] },
-  deviceChip: {
+  captionTitle: { flexShrink: 1, fontWeight: "500" },
+  cards: { flexDirection: "row", gap: cardGap, paddingBottom: cardGap },
+  chrome: { bottom: 0, left: 0, position: "absolute", right: 0 },
+  // Close, on the picture's corner: small on a scrim that reads over any page.
+  close: {
+    alignItems: "center",
     backgroundColor: color.scrimBadge,
     borderColor: color.lineStrong,
     borderRadius: radius.full,
     borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: "70%",
-    paddingHorizontal: space[6],
-    paddingVertical: space[2],
+    height: 26,
+    justifyContent: "center",
     position: "absolute",
-    right: space[6],
-    top: space[6],
+    right: space[8],
+    top: space[8],
+    width: 26,
   },
+  closePressed: { backgroundColor: color.surfacePressed },
+  collage: { flexDirection: "column", gap: space[8], padding: space[10] },
+  collageRow: { flex: 1, flexDirection: "row", gap: space[8], minHeight: 0 },
+  content: { paddingHorizontal: gridEdge, paddingTop: gridTop },
+  deviceChip: {
+    ...material.plate,
+    alignItems: "center",
+    borderRadius: radius.full,
+    flexDirection: "row",
+    gap: space[6],
+    height: scopeHeight,
+    justifyContent: "center",
+    maxWidth: 168,
+    minWidth: scopeHeight + space[8],
+    paddingHorizontal: space[12],
+  },
+  deviceChipOn: { backgroundColor: color.emberWash, borderColor: color.emberLine },
+  deviceChipText: { color: color.ember, flexShrink: 1, fontWeight: "500" },
+  deviceTarget: { justifyContent: "center", minHeight: touchTarget },
   dimmed: { opacity: 0.45 },
   dock: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[8] },
   done: {
@@ -1686,54 +1969,42 @@ const styles = StyleSheet.create({
   fallback: {
     alignItems: "center",
     flex: 1,
-    gap: space[8],
+    gap: space[10],
     justifyContent: "center",
-    padding: space[8],
+    padding: space[12],
   },
   fallbackTile: {
+    ...material.raised,
     alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderColor: color.line,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    height: 46,
+    borderRadius: radius.lg,
+    height: 56,
     justifyContent: "center",
-    width: 46,
+    width: 56,
   },
   fallbackWords: { textAlign: "center" },
   fill: { flex: 1 },
   flex: { flex: 1, minWidth: 0 },
+  // What stands over a picture's foot: who is in the tab, and what they are doing there.
+  foot: {
+    bottom: space[8],
+    flexDirection: "row",
+    left: space[8],
+    position: "absolute",
+    right: space[8],
+  },
   groupDot: { borderRadius: 5, height: 10, width: 10 },
   head: {
     gap: space[8],
-    paddingBottom: space[8],
+    paddingBottom: space[4],
     paddingHorizontal: gridEdge,
     paddingTop: space[8],
   },
-  headPress: {
-    alignItems: "center",
-    alignSelf: "stretch",
-    flex: 1,
-    flexDirection: "row",
-    gap: space[6],
-    minWidth: 0,
-  },
-  // Side by side with no overlap, so each mark is its own target.
-  markButton: {
-    alignItems: "center",
-    borderRadius: radius.sm,
-    height: touchTarget,
-    justifyContent: "center",
-    width: touchTarget - space[12],
-  },
-  marks: { alignItems: "center", flexDirection: "row" },
   menu: {
     alignItems: "center",
     justifyContent: "center",
     minHeight: touchTarget,
     minWidth: touchTarget,
   },
-  menuCompact: { alignItems: "center", height: 34, justifyContent: "center", width: 28 },
   menuLine: {
     alignItems: "center",
     flexDirection: "row",
@@ -1743,21 +2014,16 @@ const styles = StyleSheet.create({
   },
   menuLinePressed: { backgroundColor: color.surfacePressed },
   mini: {
+    ...material.raised,
     alignItems: "center",
-    backgroundColor: color.surfaceElevated,
-    borderColor: color.line,
-    borderRadius: radius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
     flex: 1,
-    gap: space[4],
     justifyContent: "center",
     minHeight: 0,
     minWidth: 0,
     overflow: "hidden",
-    paddingHorizontal: space[4],
   },
   miniSpacer: { flex: 1, minHeight: 0, minWidth: 0 },
-  miniTitle: { fontSize: 10, lineHeight: 13, maxWidth: "100%" },
   notice: {
     backgroundColor: color.surfaceRaised,
     borderColor: color.lineStrong,
@@ -1767,37 +2033,47 @@ const styles = StyleSheet.create({
     padding: space[12],
   },
   noticeActions: { flexDirection: "row", gap: space[8] },
-  // What stands over a picture's foot: the agents in the tab, and that it waits on the person.
-  onPicture: {
-    alignItems: "center",
-    bottom: 0,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    left: 0,
-    paddingRight: space[6],
-    position: "absolute",
-    right: 0,
-  },
-  pill: {
-    alignItems: "center",
-    backgroundColor: color.surface,
-    borderColor: color.line,
-    borderRadius: radius.full,
-    borderWidth: 1,
-    flexDirection: "row",
-    gap: space[4],
-    height: 30,
-    paddingHorizontal: space[12],
-  },
-  pillCount: { opacity: 0.7 },
-  pillDot: { borderRadius: 3, height: 6, width: 6 },
-  pillOn: { backgroundColor: color.ember, borderColor: "transparent" },
-  pillText: { color: color.textSoft, fontWeight: "500" },
-  pillTextOn: { color: color.inkOnEmber, fontWeight: "600" },
-  pills: { gap: space[6] },
+  // A tab's picture, or what stands for one: the whole card but its caption. Its edge is drawn
+  // over it (`edge`), since a picture would cover a rim of its own.
+  picture: { backgroundColor: plateFill, borderRadius: radius.lg, overflow: "hidden" },
   popover: { left: space[12], marginBottom: space[8], width: 230 },
   popoverGlass: { overflow: "hidden", paddingVertical: space[4] },
+  outcome: {
+    backgroundColor: color.scrimBadge,
+    borderColor: color.lineStrong,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    bottom: space[8],
+    left: space[8],
+    paddingHorizontal: space[8],
+    paddingVertical: space[6],
+    position: "absolute",
+    right: space[8],
+  },
   pressed: { opacity: 0.72 },
+  // A card is a thing set down on the grid: a rim, a line of light along its top edge, and
+  // (`lift`) the short shadow it casts.
+  edge: {
+    ...StyleSheet.absoluteFill,
+    borderColor: color.lineStrong,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    boxShadow: [
+      { blurRadius: 0, color: "rgba(255, 255, 255, 0.16)", inset: true, offsetX: 0, offsetY: 1 },
+    ],
+  },
+  lift: {
+    borderRadius: radius.lg,
+    boxShadow: [
+      { blurRadius: 18, color: "rgba(0, 0, 0, 0.55)", offsetX: 0, offsetY: 8, spreadDistance: -8 },
+    ],
+  },
+  ring: {
+    ...StyleSheet.absoluteFill,
+    borderColor: color.ember,
+    borderRadius: radius.lg,
+    borderWidth: ringWidth,
+  },
   // Each piece of the bar is the composer's glass: 48 points inside its hairline rim.
   round: {
     borderColor: color.lineStrong,
@@ -1806,6 +2082,15 @@ const styles = StyleSheet.create({
     width: bottomBarHeight,
   },
   roundPress: { alignItems: "center", flex: 1, justifyContent: "center" },
+  // Its switch at the leading end and the computers' menu at the trailing one, while both fit.
+  scope: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexGrow: 1,
+    gap: space[8],
+    justifyContent: "space-between",
+    minHeight: touchTarget,
+  },
   search: {
     alignItems: "center",
     borderColor: color.lineStrong,
@@ -1817,6 +2102,50 @@ const styles = StyleSheet.create({
   },
   searchSlot: { flex: 1, minWidth: 0 },
   searchInput: { ...type.secondary, color: color.text, flex: 1, minWidth: 0, paddingVertical: 0 },
+  segment: {
+    alignItems: "center",
+    borderRadius: radius.full,
+    flexDirection: "row",
+    gap: space[6],
+    height: scopeHeight - 2 * scopeInset - 2,
+    justifyContent: "center",
+    paddingHorizontal: space[14],
+  },
+  // What agents are in, in the green an agent at work is drawn with everywhere.
+  segmentDot: { backgroundColor: color.green, borderRadius: 3, height: 6, width: 6 },
+  segmentDotOff: { opacity: 0.7 },
+  segmentText: { color: color.muted, fontWeight: "500" },
+  segmentTextOn: { color: color.text, fontWeight: "600" },
+  // The raised key under the choice in force: a step lighter than the track and lit from above,
+  // never the accent.
+  segmentKey: {
+    ...material.raised,
+    borderRadius: radius.full,
+    height: scopeHeight - 2 * scopeInset - 2,
+    left: 0,
+    position: "absolute",
+    top: scopeInset,
+  },
+  segments: {
+    ...material.plate,
+    borderRadius: radius.full,
+    flexDirection: "row",
+    padding: scopeInset,
+  },
+  // Who is in the tab and what they are doing, on a scrim that reads over any page.
+  standing: {
+    alignItems: "center",
+    backgroundColor: color.scrimBadge,
+    borderColor: color.lineStrong,
+    borderRadius: radius.full,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: "row",
+    flexShrink: 1,
+    gap: space[6],
+    minHeight: 28,
+    paddingHorizontal: space[6],
+  },
+  standingText: { flexShrink: 1, fontSize: 12, fontWeight: "500", lineHeight: 16 },
   switcher: { flex: 1 },
   titleLine: { alignItems: "center", flexDirection: "row", gap: space[8], minHeight: touchTarget },
   toast: {
@@ -1829,4 +2158,7 @@ const styles = StyleSheet.create({
     paddingRight: space[6],
   },
   toastAction: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
+  waitingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 7, width: 7 },
+  waitingText: { color: color.amber, paddingRight: space[4] },
+  workingText: { color: color.green, paddingRight: space[4] },
 });

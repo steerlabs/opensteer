@@ -103,6 +103,8 @@ import { useHereDeviceId } from "../computers/here-device.js";
 import { usePhoneBrowserManager } from "../phone-browser/runtime.js";
 import { usePhoneTabPresentation } from "../phone-browser/presentation.js";
 import { ComputerOwnerView } from "../computers/phone-display.js";
+import { useTabZoom } from "../shell/tab-zoom.js";
+import { rememberShownTab } from "../tabs/last-tab.js";
 import { tabTitle } from "../tabs/tab-entries.js";
 import { useListedTabCount } from "../tabs/use-tabs.js";
 import { useTabViewer, type OpenIntent } from "../tabs/use-tab-viewer.js";
@@ -135,6 +137,7 @@ import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
+import { homePlace, type StackView } from "../top-level.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
@@ -181,17 +184,28 @@ export function WorkspaceBrowserScreen({ route }: StaticScreenProps<TabRoute>): 
 }
 
 /**
- * A tab that faded in where New tab stood is, once there, any other tab: its Back and its swipe
- * slide as a pushed tab's do, and are followed by the finger.
+ * A tab that faded in, where New tab stood or under the card it opened out of, is, once there,
+ * any other tab: its Back and its swipe slide as a pushed tab's do, and are followed by the
+ * finger.
  */
 function useArrivalSettled(arrival: TabRoute["arrival"]): void {
   const navigation = useNavigation<NativeStackNavigationProp<RootParamList, "WorkspaceBrowser">>();
+  const zoom = useTabZoom();
   useEffect(() => {
     if (arrival === undefined) return;
     return navigation.addListener("transitionEnd", (event) => {
       if (!event.data.closing) navigation.setParams({ arrival: undefined });
     });
   }, [arrival, navigation]);
+  // The card this tab opened out of lets go once the tab is drawn under it: it arrived with no
+  // transition to wait out, so that is the frame after its first. Decided as it mounts, so the
+  // arrival being let go above, in whatever order, never takes the card's release with it.
+  const [fromCard] = useState(arrival === "card");
+  useEffect(() => {
+    if (!fromCard || zoom === null) return;
+    const frame = requestAnimationFrame(() => zoom.arrived());
+    return () => cancelAnimationFrame(frame);
+  }, [fromCard, zoom]);
 }
 
 function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabRoute }): ReactNode {
@@ -723,8 +737,19 @@ function Focused(
     },
     [deploymentId, navigation, route.threadId],
   );
-  // The list starts with the tabs of the conversation the tab was opened from, if it was.
+  // This phone's browser comes back to the tab it showed last: the grid rings it and opens there.
+  const inFront = props.presence.shown;
+  useEffect(() => {
+    if (inFront) rememberShownTab(hostClient, tab.tabId);
+  }, [hostClient, inFront, tab.tabId]);
+  // A tab opened from the grid has the list right under it: Tabs goes back to that one grid, this
+  // tab ringed in it, rather than drawing a second over the tab. From anywhere else the list is a
+  // sheet over the tab, starting with the tabs of the conversation it was opened from, if it was.
   const onShowTabs = useCallback(() => {
+    if (route.threadId === undefined && overTabsGrid(navigation.getState())) {
+      navigation.goBack();
+      return;
+    }
     navigation.dispatch(
       StackActions.push("BrowserTabs", {
         deploymentId,
@@ -1036,6 +1061,13 @@ function Focused(
 
 /** Wide enough for a task's name, never wider than a pane beside a page leaves it. */
 const companionPillWidth = 320;
+
+/** Whether the screen in front stands directly on Home with its Tabs grid in front. */
+function overTabsGrid(state: StackView | undefined): boolean {
+  if (state === undefined || state.index !== 1) return false;
+  const home = state.routes[0];
+  return home?.name === "Home" && homePlace(home) === "Tabs";
+}
 
 /**
  * The native bar the tab stands in for (`usePageHeader`). An app's bar carries its Tabs
