@@ -34,15 +34,17 @@ async function sharingHome(root: string): Promise<string> {
 describe("integration-test launcher", () => {
   it.each(["--help", "-h"])("handles %s after a package script's preset config", (flag) => {
     const preset = ["--config", "vitest.device.config.ts"];
-    expect(integrationTestArguments([...preset, flag])).toEqual({
-      config: "vitest.device.config.ts",
-      help: true,
-      vitestArguments: [],
-    });
-    expect(integrationTestArguments([...preset, "--", "-t", flag])).toEqual({
-      config: "vitest.device.config.ts",
-      vitestArguments: ["-t", flag],
-    });
+    for (const separator of [[], ["--"]]) {
+      expect(integrationTestArguments([...preset, ...separator, flag])).toEqual({
+        config: "vitest.device.config.ts",
+        help: true,
+        vitestArguments: [],
+      });
+      expect(integrationTestArguments([...preset, ...separator, "-t", flag])).toEqual({
+        config: "vitest.device.config.ts",
+        vitestArguments: ["-t", flag],
+      });
+    }
   });
 
   it("rejects an unshared bind source before Docker and respects path boundaries", () => {

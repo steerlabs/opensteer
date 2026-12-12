@@ -586,18 +586,14 @@ export function integrationTestArguments(arguments_: readonly string[]): Pick<
   if (rest[0] !== "--config") return { ...flags, vitestArguments: rest };
   const config = rest[1];
   if (!config) throw new Error("--config needs a Vitest configuration file.");
-  const vitestArguments = rest.slice(2);
+  const vitestArguments = rest.slice(rest[2] === "--" ? 3 : 2);
   // Package scripts prepend --config. Standalone help must exit before starting PostgreSQL.
   if (
     vitestArguments.length === 1 &&
     (vitestArguments[0] === "--help" || vitestArguments[0] === "-h")
   )
     return { ...flags, config, help: true, vitestArguments: [] };
-  return {
-    ...flags,
-    config,
-    vitestArguments: vitestArguments[0] === "--" ? vitestArguments.slice(1) : vitestArguments,
-  };
+  return { ...flags, config, vitestArguments };
 }
 
 export interface IntegrationLaunchOptions extends IntegrationTestOptions {
