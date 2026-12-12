@@ -1,0 +1,322 @@
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { takeExclusiveLock } from "../engine-ownership.js";
+import { HostInvocations } from "./host-capabilities.js";
+import { memoryCapabilities } from "./host-capabilities.test-support.js";
+import { hostSecretVariables } from "./host-config.js";
+import { PluginHostError } from "./host-error.js";
+import {
+  HostLaunchError,
+  type HostChild,
+  type HostExit,
+  type HostLaunchInput,
+} from "./host-launch.js";
+import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
+
+/** A host process that does what the test says. Its pid names no process on this machine. */
+class FakeChild implements HostChild {
+  static next = 9_000_000;
+  readonly pid = FakeChild.next++;
+  readonly url = "http://127.0.0.1:9";
+  readonly signals: NodeJS.Signals[] = [];
+  readonly exited: Promise<HostExit>;
+  #exit!: (exit: HostExit) => void;
+  constructor() {
+    this.exited = new Promise((resolve) => (this.#exit = resolve));
+  }
+  kill(signal: NodeJS.Signals) {
+    this.signals.push(signal);
+    this.exit({ code: null, signal });
+  }
+  exit(exit: HostExit) {
+    this.#exit(exit);
+  }
+}
+
+let directory: string;
+let launches: { input: HostLaunchInput; child: FakeChild }[];
+let failNext: HostLaunchError[];
+let states: PluginHostState[];
+let host: PluginHostProcess;
+let wakeAt: number | null;
+let busy: boolean;
+
+function supervisor(options: Partial<ConstructorParameters<typeof PluginHostProcess>[0]> = {}) {
+  return new PluginHostProcess({
+    dataDirectory: directory,
+    credentialKey: new Uint8Array(32).fill(7),
+    selfOrigin: "https://home.example.com",
+    invocations: new HostInvocations(),
+    handlers: memoryCapabilities().handlers,
+    artifact: "/artifact",
+    binary: () => "/bin/workerd",
+    unavailableReason: async () => undefined,
+    nextWakeAt: () => wakeAt,
+    busy: () => busy,
+    directoryWaitMs: 0,
+    onState: (state) => states.push(state),
+    launcher: async (input) => {
+      const child = new FakeChild();
+      await input.onSpawn(child.pid);
+      const failure = failNext.shift();
+      if (failure) throw failure;
+      launches.push({ input, child });
+      return child;
+    },
+    ...options,
+  });
+}
+
+const last = () => launches.at(-1)!.child;
+const lastState = () => states.at(-1)!;
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  directory = await mkdtemp(join(tmpdir(), "host-process-"));
+  launches = [];
+  failNext = [];
+  states = [];
+  wakeAt = null;
+  busy = false;
+  host = supervisor();
+  host.start();
+});
+afterEach(async () => {
+  await host.close();
+  vi.useRealTimers();
+  await rm(directory, { recursive: true, force: true });
+});
+
+describe("PluginHostProcess", () => {
+  it("starts nothing until a request needs it, then launches once for concurrent requests", async () => {
+    expect(host.state()).toEqual({ status: "idle", generation: 0 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(launches).toHaveLength(0);
+    const [a, b] = await Promise.all([host.lease(), host.lease()]);
+    expect(launches).toHaveLength(1);
+    expect(a.url).toBe(last().url);
+    expect(a.token).toBe(b.token);
+    expect(states.map((s) => s.status)).toEqual(["starting", "ready"]);
+    expect(lastState()).toEqual({ status: "ready", generation: 1, pid: last().pid });
+  });
+
+  it("launches workerd with its configuration, artifact and only its secrets in the environment", async () => {
+    const lease = await host.lease();
+    const { input } = launches[0]!;
+    expect(input).toMatchObject({
+      binary: "/bin/workerd",
+      artifact: "/artifact",
+      cwd: host.directory,
+      config: join(host.directory, "config.capnp"),
+      token: lease.token,
+    });
+    const variables = Object.values(hostSecretVariables);
+    expect(Object.keys(input.env).sort()).toEqual(
+      process.platform === "win32"
+        ? expect.arrayContaining(variables)
+        : [...variables].sort(),
+    );
+    expect(input.env[hostSecretVariables.HOST_TOKEN]).toBe(lease.token);
+    expect(input.env[hostSecretVariables.HOME_TOKEN]).toMatch(/^[0-9a-f]{64}$/u);
+    expect(input.env[hostSecretVariables.HOME_TOKEN]).not.toBe(lease.token);
+    expect(input.env[hostSecretVariables.CREDENTIAL_SECRET]).toMatch(/^[0-9a-f]{64}$/u);
+    const config = await readFile(input.config, "utf8");
+    expect(config).toMatch(/address = "127\.0\.0\.1:\d+"/u);
+    for (const value of Object.values(input.env)) expect(config).not.toContain(value);
+    // The pid record names this launch, for a later Home to clear if this one dies.
+    expect(JSON.parse(await readFile(join(host.directory, "host.pid"), "utf8"))).toMatchObject({
+      pid: last().pid,
+      config: input.config,
+    });
+  });
+
+  it("uses new tokens for each launch and a credential secret apart from the engine's", async () => {
+    const first = (await host.lease()).token;
+    last().exit({ code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(250);
+    const second = await host.lease();
+    expect(second.token).not.toBe(first);
+    const [one, two] = launches.map(({ input }) => input.env);
+    expect(one![hostSecretVariables.HOME_TOKEN]).not.toBe(two![hostSecretVariables.HOME_TOKEN]);
+    expect(one![hostSecretVariables.CREDENTIAL_SECRET]).toBe(
+      two![hostSecretVariables.CREDENTIAL_SECRET],
+    );
+    const engine = Buffer.from(
+      (await import("node:crypto")).hkdfSync(
+        "sha256",
+        new Uint8Array(32).fill(7),
+        "",
+        "opensteer/plugin-engine/credentials/v1",
+        32,
+      ),
+    ).toString("hex");
+    expect(one![hostSecretVariables.CREDENTIAL_SECRET]).not.toBe(engine);
+  });
+
+  it("interrupts requests in flight when the host stops, and restarts with backoff until three failures", async () => {
+    const lease = await host.lease();
+    last().exit({ code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.lost.aborted).toBe(true);
+    expect(lease.lost.reason).toBeInstanceOf(PluginHostError);
+    expect((lease.lost.reason as PluginHostError).kind).toBe("interrupted");
+    expect(lastState()).toMatchObject({ status: "restarting" });
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(launches).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await host.lease();
+    expect(launches).toHaveLength(2);
+
+    last().exit({ code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(launches).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await host.lease();
+    expect(launches).toHaveLength(3);
+
+    last().exit({ code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(launches).toHaveLength(3);
+    expect(lastState()).toMatchObject({
+      status: "unavailable",
+      reason: "The plugin host repeatedly stopped",
+    });
+    await expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+  });
+
+  it("forgives earlier failures after a healthy minute", async () => {
+    await host.lease();
+    last().exit({ code: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(250);
+    await host.lease();
+    await vi.advanceTimersByTimeAsync(60_000);
+    last().exit({ code: 1, signal: null });
+    // The first failure again: the next try is 250 ms away, not 500.
+    await vi.advanceTimersByTimeAsync(250);
+    await host.lease();
+    expect(launches).toHaveLength(3);
+  });
+
+  it("does not relaunch a host that was SIGKILLed", async () => {
+    const lease = await host.lease();
+    last().exit({ code: null, signal: "SIGKILL" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(launches).toHaveLength(1);
+    expect(lease.lost.aborted).toBe(true);
+    expect(lastState()).toMatchObject({
+      status: "unavailable",
+      reason: expect.stringMatching(/killed/u),
+    });
+    await expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+  });
+
+  it("fails the request that started a launch that never became ready, and retries", async () => {
+    failNext.push(new HostLaunchError("bad config", { code: 1, signal: null }));
+    await expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+    expect(lastState()).toMatchObject({ status: "restarting" });
+    await vi.advanceTimersByTimeAsync(250);
+    await host.lease();
+    expect(launches).toHaveLength(1);
+  });
+
+  it("gives up on a launch the kernel killed", async () => {
+    failNext.push(new HostLaunchError("killed", { code: null, signal: "SIGKILL" }));
+    await expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+    expect(lastState()).toMatchObject({ status: "unavailable" });
+  });
+
+  it("stops when idle, but not with a request in flight, busy work, recent activity or a wake due soon", async () => {
+    const lease = await host.lease();
+    const child = last();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(await host.stopIfIdle()).toBe(false);
+    lease.release();
+    expect(await host.stopIfIdle()).toBe(false);
+    busy = true;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await host.stopIfIdle()).toBe(false);
+    busy = false;
+    wakeAt = Date.now() + 119_000;
+    expect(await host.stopIfIdle()).toBe(false);
+    wakeAt = Date.now() + 121_000;
+    expect(await host.stopIfIdle()).toBe(true);
+    expect(child.signals).toEqual(["SIGTERM"]);
+    expect(lastState()).toEqual({ status: "idle", generation: 1 });
+    await host.waitForCleanup();
+    await expect(readFile(join(host.directory, "host.pid"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    // The next request starts it again.
+    await host.lease();
+    expect(launches).toHaveLength(2);
+    expect(lastState()).toMatchObject({ status: "ready", generation: 2 });
+  });
+
+  it("checks for idleness every minute on its own", async () => {
+    (await host.lease()).release();
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 60_000);
+    expect(last().signals).toEqual(["SIGTERM"]);
+    expect(lastState()).toMatchObject({ status: "idle" });
+  });
+
+  it("reports a system that cannot run workerd as unavailable", async () => {
+    await host.close();
+    host = supervisor({
+      unavailableReason: async () => ({
+        code: "missing-runtime",
+        detail: "Plugins are unavailable: the workerd runtime is missing",
+      }),
+    });
+    await expect(host.lease()).rejects.toMatchObject({
+      kind: "not-started",
+      message: "Plugins are unavailable: the workerd runtime is missing",
+    });
+    expect(host.state()).toMatchObject({
+      status: "unavailable",
+      unavailable: { code: "missing-runtime" },
+    });
+    expect(launches).toHaveLength(0);
+  });
+
+  it("refuses to start while another holder keeps the directory, and starts once it is free", async () => {
+    await host.close();
+    host = supervisor();
+    await mkdir(host.directory, { recursive: true });
+    const other = takeExclusiveLock(join(host.directory, "host.lock"));
+    try {
+      await expect(host.lease()).rejects.toMatchObject({
+        kind: "not-started",
+        message: expect.stringMatching(/Another Home/u),
+      });
+      expect(launches).toHaveLength(0);
+    } finally {
+      other?.close();
+    }
+    await host.lease();
+    expect(launches).toHaveLength(1);
+  });
+
+  it("closes: stops the host, refuses requests and lets another Home take the directory", async () => {
+    await host.lease();
+    const child = last();
+    await host.close();
+    expect(child.signals).toEqual(["SIGTERM"]);
+    await expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+    const next = takeExclusiveLock(join(host.directory, "host.lock"));
+    expect(next).toBeDefined();
+    next?.close();
+  });
+});
+
+describe("pluginHostArtifact", () => {
+  it("finds the worker beside a built Home module, and the package's build output from source", () => {
+    expect(pluginHostArtifact("file:///opt/opensteer/services/host.mjs")).toBe(
+      "/opt/opensteer/services/plugin-host/",
+    );
+    expect(pluginHostArtifact("file:///app/dist/chunk-ABC.js")).toBe("/app/dist/plugin-host/");
+    expect(pluginHostArtifact(import.meta.url)).toMatch(/packages[\\/]plugin-host[\\/]dist[\\/]worker$/u);
+  });
+});

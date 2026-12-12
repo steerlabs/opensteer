@@ -11,7 +11,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
-import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
+import {
+  replacePrivateFileAtomically,
+  securePrivateDirectory,
+} from "@opensteer/shared/atomicPrivateFile";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { z } from "zod";
@@ -68,11 +71,13 @@ function groupAlive(pid: number) {
 }
 
 export class HostDirectory {
+  readonly #directory: string;
   readonly #lockFile: string;
   readonly #recordFile: string;
   #lock: DatabaseSync | undefined;
 
   constructor(directory: string) {
+    this.#directory = directory;
     this.#lockFile = join(directory, "host.lock");
     this.#recordFile = join(directory, "host.pid");
   }
@@ -87,6 +92,7 @@ export class HostDirectory {
    */
   async hold(waitMs: number): Promise<boolean> {
     const deadline = performance.now() + waitMs;
+    await securePrivateDirectory(this.#directory);
     while (this.#lock === undefined) {
       this.#lock = takeExclusiveLock(this.#lockFile);
       if (this.#lock !== undefined) break;
