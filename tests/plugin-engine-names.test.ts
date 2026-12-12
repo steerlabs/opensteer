@@ -33,6 +33,7 @@ test("fails wherever an old string is added, and only there", async (context) =>
   // The bare word is ordinary English outside plugin code, and a longer word is not a form.
   await write("apps/runner/src/queue.ts", `const ${bare} = pool; ${bare}.shutdown();\n`);
   await write("packages/plugin-engine/sdk/src/run.ts", `// ${bare} runs it\n`);
+  await write("packages/plugin-framework/src/entry.ts", `// ${bare} runs it\n`);
   await write("apps/host/src/plugins/name.ts", `export const name = "${bare.toUpperCase()}";\n`);
   await write("tests/plugin-flow.test.ts", `test("${bare}", () => {});\n`);
   await write(`scripts/plugin-engine/${bare}.ts`, "export {};\n");
@@ -48,6 +49,7 @@ test("fails wherever an old string is added, and only there", async (context) =>
       "apps/runner/src/headers.ts:1",
       `docs/${domain}.md`,
       "packages/plugin-engine/sdk/src/run.ts:1",
+      "packages/plugin-framework/src/entry.ts:1",
       `scripts/plugin-engine/${bare}.ts`,
       "tests/plugin-flow.test.ts:1",
     ].sort(),

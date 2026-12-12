@@ -2,7 +2,7 @@
  * The name guard. Upstream's identifying forms (its domains, package scope and author) and every
  * old string the rename rules replace are forbidden in the names and contents of all tracked
  * files. Its bare name, an ordinary English word elsewhere in Opensteer, and the other bare words
- * of `identity.pluginCode` are forbidden in the plugin engine's own code and the plugin Host code,
+ * of `identity.pluginCode` are forbidden in both plugin frameworks, the plugin engine and Host code,
  * tests and docs. The forms come from packages/plugin-engine/upstream-names.json, the one file
  * besides THIRD_PARTY_NOTICES.md that may hold them.
  */
@@ -15,6 +15,7 @@ const dataFile = "packages/plugin-engine/upstream-names.json";
 const exempt = new Set(["THIRD_PARTY_NOTICES.md", dataFile]);
 const pluginPrefixes = [
   "packages/plugin-engine/",
+  "packages/plugin-framework/",
   "packages/plugin-source/",
   "apps/host/src/plugins/",
   "scripts/plugin-engine/",
