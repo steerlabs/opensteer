@@ -1,12 +1,9 @@
-/* The workspace stays diffuse behind Settings. The glass tokens resolve to an
-   opaque surface when transparency is reduced or unsupported. Other dialogs
-   (including the switcher) retain their own materials. */
+/* The scrim blurs the workspace. A filter on the dialog itself would anchor
+   fixed layers opened from Settings, including the window drag strip, to it. */
 .dialog--large:has(> .dialog__body > .settings-layout) {
   --ground: var(--surface);
   border-color: var(--rim-selected);
   background: var(--sheen) color-mix(in srgb, var(--fill-glass) 74%, var(--bg));
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
   box-shadow: var(--edge-plate), var(--lift-dialog);
 }
 
@@ -522,8 +519,9 @@ button.settings-navigation__connection:hover {
   border-top: 1px solid var(--line);
 }
 
-.settings-disclosure > summary {
-  list-style: none;
+.settings-disclosure__toggle {
+  width: 100%;
+  text-align: start;
   display: flex;
   align-items: center;
   gap: var(--space-12);
@@ -532,16 +530,13 @@ button.settings-navigation__connection:hover {
   color: var(--settings-secondary);
 }
 
-.settings-disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-.settings-disclosure > summary:focus-visible {
+.settings-disclosure__toggle:focus-visible {
   outline-offset: -2px;
 }
-.settings-disclosure > summary:hover {
+.settings-disclosure__toggle:hover {
   background: var(--fill-quiet);
 }
-.settings-disclosure > summary > svg:first-child {
+.settings-disclosure__toggle > svg:first-child {
   width: 18px;
   height: 18px;
 }
@@ -561,10 +556,10 @@ button.settings-navigation__connection:hover {
   color: var(--text-soft);
 }
 .settings-disclosure__status[data-attention],
-.settings-disclosure[open] > summary .settings-disclosure__title {
+.settings-disclosure__toggle[aria-expanded="true"] .settings-disclosure__title {
   color: var(--ember-bright);
 }
-.settings-disclosure[open] > summary > svg:last-child {
+.settings-disclosure__toggle[aria-expanded="true"] > svg:last-child {
   transform: rotate(90deg);
 }
 .settings-disclosure__body {
@@ -1022,7 +1017,7 @@ button.card__row > .card__row-body {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.settings-content__inner summary:not(.settings-disclosure > summary) {
+.settings-content__inner summary {
   min-height: 44px;
   cursor: pointer;
   padding: var(--space-12);

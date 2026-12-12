@@ -1,5 +1,13 @@
 import { Dialog } from "../dialog.js";
-import { createContext, use, useCallback, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { DeploymentDisplayKind } from "@opensteer/core";
 import type { DesktopDeploymentSummary } from "@opensteer/protocol/desktop";
 import { Icon, type IconName } from "../icon.js";
@@ -23,12 +31,16 @@ export interface SettingsView {
  * Let that row reveal itself once per visit, including repeat searches. */
 export const SettingsDestination = createContext<{ readonly hash: string } | null>(null);
 
-function useSettingsTarget(id: string | undefined) {
+function useSettingsDestination(id: string | undefined) {
   const destination = use(SettingsDestination);
+  return id && destination?.hash === `#${id}` ? destination : null;
+}
+
+function useSettingsTarget(id: string | undefined) {
+  const destination = useSettingsDestination(id);
   const reveal = useCallback(
     (node: HTMLElement | null) => {
       if (!node || !destination) return;
-      if (node instanceof HTMLDetailsElement) node.open = true;
       const control = node.querySelector<HTMLElement>(
         "summary, input:not(:disabled), select:not(:disabled), button:not(:disabled), a[href]",
       );
@@ -37,7 +49,7 @@ function useSettingsTarget(id: string | undefined) {
     },
     [destination],
   );
-  return id && destination?.hash === `#${id}` ? { ref: reveal, tabIndex: -1 } : {};
+  return destination ? { ref: reveal, tabIndex: -1 } : {};
 }
 
 /** The heading block each Settings section opens with. */
@@ -128,7 +140,8 @@ export function SettingsGroup({
   );
 }
 
-/** Keep the live summary in view. Native disclosure keeps forms and reads mounted when closed. */
+/** Keep forms mounted while closed. A button and panel give the desktop window
+ * explicit hit regions for the whole disclosure, including its header. */
 export function SettingsDisclosure({
   id,
   icon,
@@ -144,19 +157,35 @@ export function SettingsDisclosure({
   readonly attention?: boolean;
   readonly children: ReactNode;
 }) {
+  const destination = useSettingsDestination(id);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(attention || !!destination);
+
+  useLayoutEffect(() => {
+    if (attention) setExpanded(true);
+  }, [attention]);
+
+  useLayoutEffect(() => {
+    if (!destination) return;
+    setExpanded(true);
+    toggle.current?.focus({ preventScroll: true });
+  }, [destination]);
+
+  useLayoutEffect(() => {
+    if (expanded && toggle.current === document.activeElement)
+      toggle.current?.parentElement?.scrollIntoView({ block: "nearest" });
+  }, [expanded, destination]);
+
   return (
-    <details
-      {...useSettingsTarget(id)}
-      className="settings-disclosure"
-      id={id}
-      open={attention || undefined}
-      onToggle={(event) => {
-        const item = event.currentTarget;
-        if (item.open && item.firstElementChild === document.activeElement)
-          item.scrollIntoView({ block: "nearest" });
-      }}
-    >
-      <summary>
+    <div className="settings-disclosure" id={id}>
+      <button
+        ref={toggle}
+        className="settings-disclosure__toggle"
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={`${id}-body`}
+        onClick={() => setExpanded(!expanded)}
+      >
         <Icon name={icon} />
         <span className="settings-disclosure__title">{title}</span>
         {status ? (
@@ -165,9 +194,11 @@ export function SettingsDisclosure({
           </span>
         ) : null}
         <Icon name="chevron-right" />
-      </summary>
-      <div className="settings-disclosure__body">{children}</div>
-    </details>
+      </button>
+      <div className="settings-disclosure__body" id={`${id}-body`} hidden={!expanded}>
+        {children}
+      </div>
+    </div>
   );
 }
 

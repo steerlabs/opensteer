@@ -101,11 +101,26 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     );
     await press(input, { key: "Enter" });
     await until("The search result was never revealed", () => {
-      expect(element<HTMLDetailsElement>("#settings-general-problems").open).toBe(true);
-      expect(document.activeElement).toBe(element("#settings-general-problems summary"));
+      const toggle = element("#settings-general-problems button[aria-expanded]");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
     });
     expect(input.value).toBe("");
     expect(settingsDialog()).toBe(dialog);
+
+    const toggle = element("#settings-general-problems button[aria-expanded]");
+    const panel = element<HTMLElement>(`#${toggle.getAttribute("aria-controls")}`);
+    expect(panel.hidden).toBe(false);
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+
+    await press(toggle, { key: "/" });
+    expect(document.activeElement).toBe(input);
+    await searchSettings("diagnostics");
+    await press(input, { key: "Enter" });
+    expect(panel.hidden).toBe(false);
+    expect(document.activeElement).toBe(toggle);
   });
 
   it("keeps keyboard focus in Settings when a section search result disappears", async () => {
@@ -148,8 +163,9 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     await click(element(".settings-navigation__links a"));
     expect(rail.hasAttribute("inert")).toBe(true);
     await until("Interface was not revealed", () => {
-      expect(element<HTMLDetailsElement>("#settings-general-interface").open).toBe(true);
-      expect(document.activeElement).toBe(element("#settings-general-interface summary"));
+      const toggle = element("#settings-general-interface button[aria-expanded]");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
     });
   });
 
