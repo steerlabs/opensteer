@@ -15,14 +15,16 @@ export const pluginFrameworkTests: Plugin = {
   name: "opensteer-plugin-framework",
   enforce: "pre",
   resolveId(id, importer) {
-    if (!importer?.startsWith(root)) return;
+    if (!importer?.startsWith(root)) return undefined;
     if (id === "@effect/vitest") return path.join(root, "testing/vitest.ts");
     if (id === "apps" || id.startsWith("apps/")) {
       return framework.resolve("@opensteer/plugin-framework" + id.slice("apps".length));
     }
+    return undefined;
   },
   transform(code, id) {
     if (id.startsWith(root) && /\.(md|sql)$/u.test(id))
       return { code: `export default ${JSON.stringify(code)};`, map: null };
+    return undefined;
   },
 };
