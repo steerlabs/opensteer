@@ -733,6 +733,143 @@ describe("Runner connection registry", () => {
     await dispatch;
     expect(dispatchFinished).toBe(true);
   });
+  async function heldAnswerReceipt() {
+    const onEvent = vi.fn(commitThrough);
+    const registry = new RunnerRegistry({ hooks: { authorize: async () => undefined, onEvent } });
+    const environmentId = createId("environment");
+    const peer = new MemoryRunnerPeer("runner");
+    await registerAttached(registry, hello(createId("runner"), environmentId, "boot-1"), peer);
+    const fence = fenceOf(peer);
+    const signal = new AbortController().signal;
+    const accept = async (command: RunnerCommand) => {
+      await waitFor(() =>
+        peer.messages.some(
+          (message) =>
+            message.type === "host.command" && message.command.commandId === command.commandId,
+        ),
+      );
+      await registry.handle(peer, {
+        ...fence,
+        commandId: command.commandId,
+        correlationId: command.correlationId,
+        type: "runner.command-accepted",
+      });
+    };
+    const start = async () => {
+      const command = executeCommand(environmentId);
+      const dispatched = registry.dispatch(command, signal);
+      await accept(command);
+      await dispatched;
+      return command.context;
+    };
+    const complete = ({ runId, threadId, bindingGeneration }: Awaited<ReturnType<typeof start>>) =>
+      registry.handle(peer, {
+        ...fence,
+        type: "runner.event",
+        event: {
+          runId,
+          threadId,
+          bindingGeneration,
+          environmentId,
+          ordinal: 1,
+          emittedAt: new Date().toISOString(),
+          type: "run.completed",
+          data: { status: "completed" },
+        },
+      });
+    const asking = await start();
+    const commandId = createId("command");
+    const answer: RunnerCommand = {
+      commandId,
+      correlationId: CorrelationIdSchema.parse(commandId),
+      environmentId,
+      runId: asking.runId,
+      bindingGeneration: asking.bindingGeneration,
+      type: "request.resolve",
+      requestId: createId("request"),
+      response: { kind: "choice", optionId: "yes" },
+    };
+    const commit = Promise.withResolvers<void>();
+    const beforeAck = vi.fn(() => commit.promise);
+    const sent = registry.dispatch(answer, signal, {
+      connectionGeneration: fence.connectionGeneration,
+      fenceRequestSend: async (enqueue) => enqueue(asking),
+      beforeAck,
+    });
+    const accepted = accept(answer);
+    await waitFor(() => beforeAck.mock.calls.length === 1);
+    return { registry, peer, commit, accepted, sent, asking, complete, start, onEvent };
+  }
+  it("commits an answer receipt before the resulting terminal event without holding a sibling Run", async () => {
+    const { registry, commit, accepted, sent, asking, complete, start, onEvent } =
+      await heldAnswerReceipt();
+    const sibling = await start();
+    const terminal = complete(asking);
+    try {
+      await complete(sibling);
+      expect(onEvent.mock.calls.map(([, event]) => event.runId)).toEqual([sibling.runId]);
+    } finally {
+      commit.resolve();
+      await Promise.all([sent, accepted, terminal]);
+      await registry.close();
+    }
+    expect(onEvent.mock.calls.map(([, event]) => event.runId)).toEqual([
+      sibling.runId,
+      asking.runId,
+    ]);
+  });
+  it("leaves a terminal event waiting on an answer for replay if its connection is lost", async () => {
+    const { registry, peer, commit, sent, accepted, asking, complete, onEvent } =
+      await heldAnswerReceipt();
+    const terminal = complete(asking);
+    const interrupted = expect(sent).rejects.toMatchObject({ disposition: "uncertain" });
+    registry.disconnect(peer);
+    commit.resolve();
+    await Promise.all([interrupted, accepted, terminal]);
+    await registry.close();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+  it("never sends a late event refusal to the connection that replaced the reporting Runner", async () => {
+    const write = Promise.withResolvers<void>();
+    const onEventRefused = vi.fn(() => write.promise);
+    const registry = new RunnerRegistry({
+      hooks: {
+        authorize: async () => undefined,
+        onEvent: async () => {
+          throw new OpensteerError({ code: "conflict", message: "Expired binding" });
+        },
+        onEventRefused,
+      },
+    });
+    const environmentId = createId("environment");
+    const runnerId = createId("runner");
+    const peer = new MemoryRunnerPeer("first");
+    const replacement = new MemoryRunnerPeer("second");
+    await registerAttached(registry, hello(runnerId, environmentId, "boot-1"), peer);
+    const event = registry.handle(peer, {
+      ...fenceOf(peer),
+      type: "runner.event",
+      event: {
+        runId: createId("run"),
+        threadId: createId("thread"),
+        bindingGeneration: 1,
+        environmentId,
+        ordinal: 1,
+        emittedAt: new Date().toISOString(),
+        type: "run.completed",
+        data: { status: "completed" },
+      },
+    });
+    try {
+      await waitFor(() => onEventRefused.mock.calls.length === 1);
+      await registerAttached(registry, hello(runnerId, environmentId, "boot-2"), replacement);
+    } finally {
+      write.resolve();
+      await event;
+      await registry.close();
+    }
+    expect(replacement.messages.some((frame) => frame.type === "host.runs.revoked")).toBe(false);
+  });
   it("finishes watch reconciliation when the Runner accepts the desired set", async () => {
     const onCommandAccepted = vi.fn(async () => undefined);
     const registry = new RunnerRegistry({

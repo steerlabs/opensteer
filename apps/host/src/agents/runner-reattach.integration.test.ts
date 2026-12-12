@@ -1986,6 +1986,16 @@ await import(${JSON.stringify(fakeCodexAppServer)});`,
     );
     const after = await connectionGeneration(active);
     expect(after).toBe(generation);
+    await expect(
+      active.host.store.database
+        .selectFrom("requests")
+        .select(["status", "response"])
+        .where("id", "=", request.id)
+        .executeTakeFirstOrThrow(),
+    ).resolves.toMatchObject({
+      status: "fulfilled",
+      response: { kind: "choice", optionId: allow.id },
+    });
     const outputDirectory =
       process.env.OPENSTEER_EXECUTION_PLANE_E2E_OUTPUT ??
       (await mkdtemp(join(tmpdir(), "opensteer-sibling-approval-")));

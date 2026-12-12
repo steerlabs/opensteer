@@ -421,6 +421,8 @@ export interface RunnerRegistryHooks {
 }
 interface PendingAck {
   rejectedBeforeAdmission?: true;
+  /** The attempt this command was sent to, even if the Run is later rebound. */
+  effectBinding?: OwnedRunBinding;
   readonly beforeAck?: () => Promise<void>;
   readonly commandType: RunnerCommand["type"];
   readonly runBinding?: { readonly runId: RunId; readonly bindingGeneration: number };
@@ -482,6 +484,8 @@ interface OwnedRunBinding {
   readonly environmentId: EnvironmentId;
   readonly bindingGeneration: number;
   readonly threadId: ThreadId;
+  /** Only receipts already on the wire whose durable writes are still in progress. */
+  accepting?: Set<Promise<void>>;
 }
 interface RunnerConnection {
   agentHomeReady: boolean;
@@ -2663,7 +2667,7 @@ export class RunnerRegistry {
     // A disconnect can reject it before anything awaits it, during the
     // caller's authority check or a failed send; the await below still sees it.
     void ack.promise.catch(() => undefined);
-    connection.pendingAcks.set(command.commandId, {
+    const pending: PendingAck = {
       ...ack,
       commandType: command.type,
       ...(beforeAck
@@ -2677,7 +2681,8 @@ export class RunnerRegistry {
             triggerOccurrenceId: occurrenceId,
           }
         : {}),
-    });
+    };
+    connection.pendingAcks.set(command.commandId, pending);
     // A Trigger program's dispatch lasts until its result. A Run's ends when the
     // Runner accepts it: its outcome arrives as events, and a Run that waits on
     // a person must not hold a Host dispatch slot while it does.
@@ -2731,6 +2736,14 @@ export class RunnerRegistry {
       };
       const enqueue = () => {
         checkStillSendable();
+        const effectRunId = "runId" in command ? command.runId : runId;
+        const binding = effectRunId && connection.ownedRunBindings.get(effectRunId);
+        const generation =
+          "bindingGeneration" in command
+            ? command.bindingGeneration
+            : runBinding?.bindingGeneration;
+        if (binding && (generation === undefined || generation === binding.bindingGeneration))
+          pending.effectBinding = binding;
         sent = true;
         const sending = prepared ? prepared() : connection.peer.send(frame);
         void sending.catch(() => undefined);
@@ -3160,17 +3173,19 @@ export class RunnerRegistry {
       case "runner.command-accepted":
         {
           const pending = connection.pendingAcks.get(message.commandId);
+          const binding = pending?.effectBinding;
+          const commit = this.#runHook(
+            pending?.beforeAck ??
+              (() => this.#hooks.onCommandAccepted?.(connection.identity, message)),
+          );
+          if (binding) (binding.accepting ??= new Set()).add(commit);
           try {
-            if (pending?.beforeAck) {
-              await this.#runHook(pending.beforeAck);
-            } else if (this.#hooks.onCommandAccepted) {
-              await this.#runHook(() =>
-                this.#hooks.onCommandAccepted?.(connection.identity, message),
-              );
-            }
+            await commit;
           } catch (error) {
             pending?.reject(error);
             throw error;
+          } finally {
+            binding?.accepting?.delete(commit);
           }
           pending?.resolve(message);
         }
@@ -3230,6 +3245,15 @@ export class RunnerRegistry {
           });
         }
         const { event } = message;
+        // The Runner sends acceptance before its effects, but receipts and events use
+        // independent lanes. A completion must not cancel the answer that enabled it.
+        // Never wait for a future receipt or for a different Run's transaction.
+        const binding = connection.ownedRunBindings.get(event.runId);
+        if (binding?.bindingGeneration === event.bindingGeneration && binding.accepting?.size) {
+          await Promise.all(binding.accepting);
+          // A lost connection replays its unacknowledged events on attach.
+          if (connection.ownedRunBindings.get(event.runId) !== binding) break;
+        }
         const terminal =
           event.type === "run.completed" ||
           event.type === "run.failed" ||
@@ -3629,6 +3653,7 @@ export class RunnerRegistry {
     // A report from a binding this connection no longer runs the Run under —
     // one a recovery retired — names an execution already replaced here.
     // Revocation is by Run, so it would stop the replacement instead.
+    if (this.#byRunner.get(connection.identity.runnerId) !== connection) return;
     const owned = connection.ownedRunBindings.get(event.runId);
     if (owned && owned.bindingGeneration !== event.bindingGeneration) return;
     await this.revokeRuns(connection.identity.runnerId, [
