@@ -1351,7 +1351,7 @@ it("waits for the worker's agent sessions to close before confirming its disconn
   ).resolves.toMatchObject({
     result: { sessionId },
   });
-  const confirmed = h.server.workerDisconnected();
+  const confirmed = h.server.workerDisconnected().withinGrace;
   runner.close();
   await expect(confirmed).resolves.toBe(true);
   expect(h.calls).toContainEqual(["session.close", { sessionId }]);
@@ -1369,14 +1369,42 @@ it.each([true, false])(
     });
     const runner = await h.connect(h.token, undefined, undefined, true);
     const confirmed = vi.fn();
-    const drained = h.server.workerDisconnected().then(confirmed);
+    const drained = h.server.workerDisconnected().withinGrace.then(confirmed);
     runner.close();
     await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
     expect(confirmed).not.toHaveBeenCalled();
     nativeClosed.resolve(success);
     await drained;
     expect(confirmed).toHaveBeenCalledWith(success);
-    await expect(h.server.workerDisconnected()).resolves.toBe(success);
+    await expect(h.server.workerDisconnected().withinGrace).resolves.toBe(success);
+  },
+);
+
+it.each([true, false])(
+  "keeps the old worker fenced until its exact close result (%s)",
+  async (confirmed) => {
+    const closed = Promise.withResolvers<boolean>();
+    const close = vi.fn(() => closed.promise);
+    const h = await bridgeHarness({
+      iphone: { connect: () => ({ request: vi.fn(), close }) },
+    });
+    const first = await h.connect(h.token, undefined, undefined, true);
+    const receipt = h.server.workerDisconnected();
+    expect(h.server.workerDisconnected()).toBe(receipt);
+    first.close();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    await expect(h.connect(h.token)).rejects.toThrow(/409/u);
+    const restart = h.server.resumeWorker();
+    closed.resolve(confirmed);
+    if (confirmed) {
+      await restart;
+      const next = await h.connect(h.token);
+      expect(h.server.workerDisconnected()).not.toBe(receipt);
+      next.close();
+    } else {
+      await expect(restart).rejects.toThrow("did not confirm cleanup");
+      await expect(h.connect(h.token)).rejects.toThrow(/409/u);
+    }
   },
 );
 

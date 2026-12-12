@@ -2022,6 +2022,160 @@ describe("LocalRunnerService", () => {
     await checked;
   });
 
+  it.each(["deadline", "shutdown"])(
+    "releases reconciliation on %s during stalled Device cleanup",
+    async (outcome) => {
+      const targets = mutableTargetAuthority();
+      const target = targets.add("https://first.opensteer.test");
+      const other = targets.add("https://second.opensteer.test");
+      const settled = Promise.withResolvers<boolean>();
+      const bridge = fakeComputerUse();
+      const computerUse = {
+        startForSlot: vi.fn(async (id: string) => {
+          if (id === target.deploymentId && bridge.startForSlot.mock.calls.length)
+            await settled.promise;
+          return bridge.startForSlot();
+        }),
+        stopForSlot: bridge.stopForSlot,
+        workerDisconnected: vi.fn(() => ({
+          settled: settled.promise,
+          withinGrace: Promise.resolve(false),
+        })),
+      };
+      const running = fixture(
+        await configuration(await temporaryDirectory()),
+        targets,
+        () => 60_000,
+        undefined,
+        {
+          computerUse,
+          stopTimeouts: { workerCleanupMs: outcome === "deadline" ? 150 : 60_000 },
+        },
+      );
+      try {
+        const start = running.service.start(startInput(target.deploymentId));
+        await eventually(() => running.children.length === 1);
+        const first = childAt(running.children, 0);
+        connect(first);
+        await start;
+        first.emit("exit", 1);
+        await eventually(() => computerUse.workerDisconnected.mock.calls.length === 1);
+        const reconciliation = running.service.reconcile();
+        await eventually(
+          async () =>
+            (await running.service.status(target.deploymentId)).runner.state === "starting",
+        );
+        if (outcome === "shutdown") {
+          const shutdown = expect(running.service.shutdown()).rejects.toThrow("Couldn't confirm");
+          await withTimeout(Promise.all([reconciliation, shutdown]), 1000, {
+            timeoutError: () => new Error("Stalled cleanup held the Device reconciliation queue"),
+          });
+          settled.resolve(true);
+          await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+          expect(running.children).toHaveLength(1);
+          expect(computerUse.startForSlot).toHaveBeenCalledOnce();
+          return;
+        }
+        // A start on a second Home queues behind this reconciliation.
+        const otherStart = running.service.start(startInput(other.deploymentId));
+        await eventually(() => running.children.length === 2);
+        connect(childAt(running.children, 1));
+        await otherStart;
+        await reconciliation;
+        expect(computerUse.startForSlot.mock.calls.map(([id]) => id)).toEqual([
+          target.deploymentId,
+          other.deploymentId,
+        ]);
+        expect((await running.service.status(target.deploymentId)).runner).toMatchObject({
+          state: "failed",
+          detail: expect.stringContaining("Computer use is still closing"),
+        });
+        settled.resolve(true);
+        await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+        expect(running.children).toHaveLength(2);
+        const retry = running.service.reconcile();
+        await eventually(() => running.children.length === 3);
+        connect(childAt(running.children, 2));
+        await retry;
+        expect((await running.service.status(target.deploymentId)).runner.state).toBe("running");
+        expect((await running.service.status(other.deploymentId)).runner.state).toBe("running");
+      } finally {
+        running.service.dispose();
+        settled.resolve(true);
+      }
+    },
+  );
+
+  it("waits for exact computer-use cleanup and clears a bounded false result for the same stop", async () => {
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://computer-use-drain.opensteer.test");
+    let stoppedSince: string | null = null;
+    const withinGrace = Promise.withResolvers<boolean>();
+    const settled = Promise.withResolvers<boolean>();
+    let starts = 0;
+    const handle = {
+      token: "c".repeat(43),
+      url: new URL("ws://127.0.0.1:7788/v1/computer-use"),
+    };
+    const computerUse = {
+      startForSlot: vi.fn(async () => {
+        if (starts++ > 0 && !(await settled.promise)) throw new Error("cleanup failed");
+        return handle;
+      }),
+      stopForSlot: vi.fn(async () => undefined),
+      workerDisconnected: vi.fn(() => ({
+        settled: settled.promise,
+        withinGrace: withinGrace.promise,
+      })),
+    };
+    const running = fixture(
+      await configuration(await temporaryDirectory()),
+      targets,
+      undefined,
+      undefined,
+      { agentsStoppedSince: () => stoppedSince, computerUse },
+    );
+    const starting = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const first = childAt(running.children, 0);
+    connect(first);
+    await starting;
+
+    stoppedSince = "2026-12-12T00:00:00.000Z";
+    const transition = running.service.restartForAgentMode();
+    await eventually(() => hasStopMessage(first));
+    first.emit("message", {
+      type: "runner.worker.stopped",
+      proof: {
+        bootId: "rbt_computer-use-drain",
+        processIdentities: [],
+        termination: "proven",
+        unconfirmedScopes: [],
+      },
+    });
+    withinGrace.resolve(false);
+    await eventually(
+      async () => (await running.service.status(target.deploymentId)).runner.state === "starting",
+    );
+    expect(computerUse.startForSlot).toHaveBeenCalledOnce();
+    expect(running.children).toHaveLength(1);
+
+    settled.resolve(true);
+    await eventually(() => running.children.length === 2);
+    const replacement = childAt(running.children, 1);
+    replacement.emit("message", {
+      type: "runner.worker.ready",
+      control: {
+        port: 32123,
+        token: crypto.randomUUID(),
+        earlierBootsContained: true,
+      },
+    });
+    connect(replacement);
+    await expect(transition).resolves.toBeUndefined();
+    expect(computerUse.workerDisconnected).toHaveBeenCalledTimes(1);
+  });
+
   it("reports an uncontained earlier boot from the first restored stopped worker", async () => {
     const targets = mutableTargetAuthority();
     const target = targets.add("https://first.opensteer.test");
@@ -2086,6 +2240,43 @@ describe("LocalRunnerService", () => {
     });
     connect(replacement);
     await checked;
+    running.service.dispose();
+  });
+
+  it("keeps a removed Device busy for updates until computer use closes", async () => {
+    const targets = mutableTargetAuthority();
+    const target = targets.add("https://first.opensteer.test");
+    const settled = Promise.withResolvers<boolean>();
+    const running = fixture(
+      await configuration(await temporaryDirectory()),
+      targets,
+      undefined,
+      undefined,
+      {
+        computerUse: {
+          ...fakeComputerUse(),
+          workerDisconnected: () => ({
+            settled: settled.promise,
+            withinGrace: Promise.resolve(false),
+          }),
+        },
+      },
+    );
+    const start = running.service.start(startInput(target.deploymentId));
+    await eventually(() => running.children.length === 1);
+    const child = childAt(running.children, 0);
+    connect(child);
+    await start;
+    const removing = removeDevice(running.service, target.deploymentId);
+    await eventually(() => hasStopMessage(child));
+    child.emit("exit", 0);
+    await removing;
+    expect(await running.service.holdIdleForUpdate()).toBeNull();
+
+    settled.resolve(true);
+    const idle = await running.service.holdIdleForUpdate();
+    expect(idle?.current()).toBe(true);
+    await idle?.release();
     running.service.dispose();
   });
 

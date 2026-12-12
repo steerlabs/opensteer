@@ -5,16 +5,9 @@ import type { Serializable } from "node:child_process";
 // Only the parentPort transport is adapted; the Runner daemon is unchanged.
 const parent = Object.assign(new EventEmitter(), {
   postMessage(value: Serializable): void {
-    process.send?.(value, () => {
-      if (
-        typeof value === "object" &&
-        value !== null &&
-        "type" in value &&
-        (value.type === "runner.worker.stopped" || value.type === "runner.worker.failed")
-      ) {
-        process.disconnect?.();
-      }
-    });
+    // The supervisor terminates the worker after handling its final message.
+    // Closing IPC here can race the Stop it sends while processing a revocation.
+    process.send?.(value);
   },
 });
 process.parentPort = parent;

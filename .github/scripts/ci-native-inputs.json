@@ -73,6 +73,7 @@
     "apps/desktop/src/computer-use/helper-paths.ts",
     "apps/desktop/src/computer-use/lifecycle-lock-holder.fixture.ts",
     "apps/desktop/src/computer-use/release-identity.ts",
+    "apps/desktop/src/computer-use/worker-drain.ts",
     "apps/desktop/src/iphone/iphone-service.ts",
     "apps/desktop/src/iphone/iphone-store.ts",
     "apps/desktop/src/iphone/test-support.ts",

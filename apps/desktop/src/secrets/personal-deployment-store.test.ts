@@ -61,6 +61,7 @@ describe("NativePersonalDeploymentFilesystem", () => {
       privateFiles,
     });
 
+    await expect(files.inspectManifest()).resolves.toEqual({ kind: "invalid" });
     await expect(files.load()).resolves.toBeNull();
     expect(writeFileAtomic).not.toHaveBeenCalled();
 
@@ -77,11 +78,15 @@ describe("NativePersonalDeploymentFilesystem", () => {
     const dataDirectory = path.join(root, "data");
     const files = new NativePersonalDeploymentFilesystem({ dataDirectory, minimumFreeBytes: 0 });
     await mkdir(dataDirectory);
+    await expect(files.inspectManifest()).resolves.toEqual({ kind: "absent" });
     await writeFile(files.manifestPath, '{"schemaVersion":1}\n');
+    await expect(files.inspectManifest()).resolves.toEqual({ kind: "invalid" });
     await expect(files.load()).resolves.toBeNull();
     await writeFile(files.manifestPath, '{"schemaVersion":3}\n');
+    await expect(files.inspectManifest()).resolves.toEqual({ kind: "invalid" });
     await expect(files.load()).resolves.toBeNull();
     await writeFile(files.manifestPath, "not-json\n");
+    await expect(files.inspectManifest()).resolves.toEqual({ kind: "invalid" });
     await expect(files.load()).resolves.toBeNull();
     await writeFile(files.manifestPath, "x".repeat(64 * 1_024 + 1));
     await expect(files.load()).rejects.toThrow(/too large/u);
