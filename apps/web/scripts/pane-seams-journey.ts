@@ -3,10 +3,11 @@
  * against the mock Host: the production web build and real pointer input. Each is a gap with no
  * line; a pill finds the pointer after a moment and follows it; held, its pane follows the pointer
  * with React committing almost nothing; past a limit the pane gives and springs back; it catches
- * at the default; pulled far enough, the sidebar and the conversation hide and come back at the
- * width kept; a double-click springs home, or lands at once for reduced motion. And every gap
- * between surfaces is the one gutter, whatever stands beside the sheet. Screenshots of each state
- * land in the artifact directory.
+ * at the default, and the conversation at an even split with the place, which it keeps as the
+ * window and the sidebar change; pulled far enough, the sidebar and the conversation hide and
+ * come back at the width kept; a double-click springs home, or lands at once for reduced motion.
+ * And every gap between surfaces is the one gutter, whatever stands beside the sheet. Screenshots
+ * of each state land in the artifact directory.
  */
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -486,6 +487,133 @@ try {
       "the double-click did not land at the default",
     );
     expectThat(observed, new Set(spring).size >= 4, "the double-click jumped instead of springing");
+    return observed;
+  });
+
+  await check("it catches at an even split and keeps it as the room changes", async () => {
+    const fresh = await web.browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const page = await openWork(fresh);
+    const seam = page.getByRole("separator", { name: dock.name, exact: true });
+    /** How far the seam stands from the room's middle, and the two sides it divides. */
+    const split = () =>
+      page.evaluate((name) => {
+        const gutter = parseFloat(
+          getComputedStyle(document.documentElement).getPropertyValue("--sheet-gutter"),
+        );
+        const room = document.querySelector(".workspace")!.getBoundingClientRect();
+        const seam = document.querySelector(`[aria-label="${name}"]`)!.getBoundingClientRect();
+        const place = document.querySelector(".place")!.getBoundingClientRect();
+        const conversation = document
+          .querySelector(".workspace__conversation")!
+          .getBoundingClientRect();
+        return {
+          offMiddle: seam.left + seam.width / 2 - (room.left + room.width / 2),
+          place: place.width,
+          // The conversation keeps one gutter from the window's edge, as the place does from the
+          // sidebar's.
+          conversation: conversation.width - gutter,
+          dock: conversation.width,
+          stored: localStorage.getItem("opensteer.dock-width"),
+        };
+      }, dock.name);
+    const even = (state: Awaited<ReturnType<typeof split>>) =>
+      Math.abs(state.offMiddle) <= 1 &&
+      Math.abs(state.place - state.conversation) <= 1 &&
+      state.stored === "half";
+
+    // Let go a few pixels short of the middle: the seam catches there.
+    const at = await seamAt(page, dock.name);
+    const room = (await page.locator(".workspace").boundingBox())!;
+    const held = await hold(page, dock.name, dock.pane, room.x + room.width / 2 - at.x + 4, 20);
+    await held.release();
+    await settle(page);
+    const caught = await split();
+    await shot(page, "08-dock-even.png");
+    // The sidebar's seam moves the room: the split stays even as it moves, and the workspace
+    // renders no frame of it.
+    const sidebarHeld = await hold(page, sidebar.name, sidebar.pane, 40);
+    const sidebarMoving = await split();
+    const { ownerRenders } = await sidebarHeld.release();
+    await settle(page);
+    const sidebarMoved = await split();
+    // Clicked while the sidebar still springs back from past its most, the dock's seam changes
+    // nothing, though the dock has moved since the workspace last rendered.
+    const springing = await hold(page, sidebar.name, sidebar.pane, 200);
+    await springing.release();
+    const stillSpringing = await page.evaluate(() =>
+      document.documentElement.classList.contains("is-resizing-pane"),
+    );
+    const clickAt = await seamAt(page, dock.name);
+    await page.mouse.click(clickAt.x, clickAt.y);
+    await settle(page);
+    const clicked = await split();
+    await page.getByRole("button", { name: "Collapse sidebar" }).click();
+    await settle(page);
+    const sidebarAway = await split();
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await settle(page);
+    const narrower = await split();
+    await page.reload();
+    await seam.waitFor();
+    await settle(page);
+    const reloaded = await split();
+    // Dragged off it, the dock keeps pixels again; a key's step stops at the even split.
+    const off = await hold(page, dock.name, dock.pane, -50);
+    await off.release();
+    await settle(page);
+    const dragged = await split();
+    for (let press = 0; press < 3; press++) await seam.press("ArrowRight");
+    const keyed = await split();
+    // Where the even split stands at the default, a double-click is still a reset to it.
+    await page.setViewportSize({ width: 806, height: 800 });
+    await settle(page);
+    const together = await split();
+    await seam.dblclick();
+    await settle(page);
+    const reset = await split();
+    await fresh.close();
+    const observed = {
+      caught,
+      sidebarMoving,
+      sidebarMoved,
+      ownerRenders,
+      stillSpringing,
+      clicked,
+      sidebarAway,
+      narrower,
+      reloaded,
+      dragged,
+      keyed,
+      together,
+      reset,
+    };
+    expectThat(observed, even(caught), "the seam did not catch at the even split");
+    expectThat(
+      observed,
+      // The sidebar widened by 40: each side gives half.
+      even(sidebarMoving) && even(sidebarMoved) && sidebarMoved.place === caught.place - 20,
+      "the sidebar's seam did not keep the split even",
+    );
+    expectThat(observed, ownerRenders === 0, "the workspace rendered while the sidebar moved");
+    expectThat(observed, even(clicked), "a click on the dock's seam lost the even split");
+    expectThat(
+      observed,
+      even(sidebarAway) && sidebarAway.place > caught.place,
+      "putting the sidebar away did not keep the split even",
+    );
+    expectThat(observed, even(narrower), "a narrower window did not keep the split even");
+    expectThat(observed, even(reloaded), "the even split did not survive a reload");
+    expectThat(
+      observed,
+      dragged.stored === String(reloaded.dock + 50),
+      "dragged off the even split, the dock did not keep its width",
+    );
+    expectThat(observed, even(keyed), "the keys stepped past the even split");
+    expectThat(
+      observed,
+      even(together) && together.dock === dock.home && reset.stored === String(dock.home),
+      "where the even split is the default, a double-click did not reset to the default",
+    );
     return observed;
   });
 
