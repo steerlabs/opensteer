@@ -25,7 +25,6 @@ import {
   StorageError,
   StorageHost,
   VersionBuildFailed,
-  appSlug,
   linkedRequirements,
   plainAccount,
   resolveLinkedAccounts,
@@ -94,40 +93,6 @@ const canonical = (value: unknown): string =>
       : field,
   );
 
-/** The registry's namespace for an engine app's slug. */
-const engineNamespace = (slug: string) =>
-  /^(local|plugin)-/u.test(slug)
-    ? `plugin-${slug.slice(0, 45)}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}`
-    : slug;
-
-/**
- * The name a new app is made under. The engine keeps one app per name and per address
- * (`tools.<address>`, derived from the name), so a name whose address one of the owner's apps
- * already has takes the next free one (`notes-2`, `notes-3`, …). A publish that names no plugin
- * therefore always makes a new plugin, and nobody learns from a refusal that another exists. The
- * name keeps its own words when its numbered address still holds the number.
- *
- * `reserved` holds the namespaces the owner's other plugins hold in the Home registry. A plugin
- * the Home runs outside the engine has a namespace there and no engine app, and the registry
- * allows one plugin per namespace, so an address whose namespace is reserved is taken too.
- */
-export function freeAppName(
-  name: string,
-  taken: ReadonlySet<string>,
-  reserved: ReadonlySet<string>,
-): string {
-  const free = (address: string) => !taken.has(address) && !reserved.has(engineNamespace(address));
-  const base = appSlug(name);
-  if (free(base)) return name;
-  for (let n = 2; ; n += 1) {
-    const suffix = `-${n}`;
-    const address = `${base.slice(0, 63 - suffix.length).replace(/-+$/u, "")}${suffix}`;
-    if (!free(address)) continue;
-    const numbered = `${name} ${n}`;
-    return appSlug(numbered) === address ? numbered : address;
-  }
-}
-
 /**
  * Writes an engine app's name into the plugin row the Host reserved for it. The engine never
  * makes that row: an app with no reserved plugin is refused, so every plugin counts once.
@@ -135,7 +100,7 @@ export function freeAppName(
 async function writeEngineIdentity(tx: Transaction<DatabaseSchema>, userId: UserId, app: App) {
   const updated = await tx
     .updateTable("plugins")
-    .set({ name: app.name, namespace: engineNamespace(app.slug), updatedAt: new Date() })
+    .set({ name: app.name, namespace: pluginNamespace(app.slug), updatedAt: new Date() })
     .where("id", "=", app.id)
     .where("ownerId", "=", userId)
     .where("deleting", "=", false)
@@ -946,7 +911,7 @@ export function engineAccounts(options: {
                 // What the publisher held may have narrowed while the sandbox built.
                 admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,
-                namespace: engineNamespace(app.slug),
+                namespace: pluginNamespace(app.slug),
                 ...(author ? { author } : {}),
                 sandbox: {
                   deploymentId: version.id,

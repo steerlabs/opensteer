@@ -627,9 +627,10 @@ export class PluginOwnerApi {
                 },
         };
       }
-      case "plugins.version.activate":
-        await publisher.activate(context, command).catch(hostError);
-        return { type: command.type };
+      case "plugins.version.activate": {
+        const { warnings } = await publisher.activate(context, command).catch(hostError);
+        return { type: command.type, ...(warnings.length ? { warnings: [...warnings] } : {}) };
+      }
       case "plugins.remove":
         await publisher.remove(context, command).catch(hostError);
         return { type: command.type };

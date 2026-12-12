@@ -212,8 +212,8 @@ type SavedDirect = Pick<PluginDirectScope, "plugin" | "write" | "version" | "pro
 /** PostgreSQL jsonb may reorder properties. Preserve the exact argument bytes
  * that the plugin signed, and keep form state and answers out of public receipts. */
 export class HostWaits {
-  readonly #vault: AesGcmSecretVault;
-  constructor(vault: AesGcmSecretVault) {
+  readonly #vault: Pick<AesGcmSecretVault, "seal" | "open">;
+  constructor(vault: Pick<AesGcmSecretVault, "seal" | "open">) {
     this.#vault = vault;
   }
   #context(row: PluginExecutionRecord, record: PluginHostCall) {

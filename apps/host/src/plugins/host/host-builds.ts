@@ -11,9 +11,11 @@ import { compile, limits, type Compile } from "@opensteer/plugin-host/protocol";
 import {
   createPrivateFileAtomically,
   privateFileTemporaryTarget,
+  replacePrivateFileAtomically,
   securePrivateDirectory,
 } from "@opensteer/shared/atomicPrivateFile";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
+import { isNodeError } from "@opensteer/shared/nodeError";
 import { readBoundedRegularFile } from "@opensteer/shared/privateFiles";
 import { archivedTreeDeletions } from "../../transfer/archived-tree-deletions.js";
 
@@ -21,6 +23,8 @@ import { archivedTreeDeletions } from "../../transfer/archived-tree-deletions.js
 export type HostSource = Compile;
 
 const digestPattern = /^[0-9a-f]{64}$/u;
+/** The registry's plugin ids: safe as file names, and nothing else is. */
+const pluginIdPattern = /^app_[0-9A-Za-z-]{1,100}$/u;
 /** A build compiled for a version not yet committed is younger than this and kept. */
 const gcGraceMs = 10 * 60 * 1_000;
 /** A source snapshot holds the source and its encoding; base64 grows binary files by a third. */
@@ -36,11 +40,13 @@ function checked(digest: string) {
 export class HostBuildFiles {
   readonly builds: string;
   readonly sources: string;
+  readonly prepared: string;
 
   /** `directory` is the plugin host's own: `<data>/plugins/host`. */
   constructor(directory: string) {
     this.builds = join(directory, "builds");
     this.sources = join(directory, "sources");
+    this.prepared = join(directory, "prepared");
   }
 
   buildPath(digest: string): string {
@@ -81,6 +87,34 @@ export class HostBuildFiles {
   async readSource(digest: string): Promise<HostSource | null> {
     const bytes = await this.#read(this.sourcePath(digest), digest, sourceMaximumBytes);
     return bytes ? compile.parse(JSON.parse(bytes.toString("utf8"))) : null;
+  }
+
+  /**
+   * Notes that the host is about to hold data for a plugin no committed version names yet. A Home
+   * that stops before the version commits leaves the note, and the host's next start deletes that
+   * data unless a version came to name it.
+   */
+  async markPrepared(pluginId: string): Promise<void> {
+    await securePrivateDirectory(this.prepared);
+    await replacePrivateFileAtomically(this.#preparedPath(pluginId), `${pluginId}\n`);
+  }
+
+  /** The plugins with a note from `markPrepared` still standing. */
+  async preparedPlugins(): Promise<readonly string[]> {
+    const names = await readdir(this.prepared).catch((error: unknown) => {
+      if (isNodeError(error) && error.code === "ENOENT") return [];
+      throw error;
+    });
+    return names.filter((name) => pluginIdPattern.test(name)).sort();
+  }
+
+  async clearPrepared(pluginId: string): Promise<void> {
+    await rm(this.#preparedPath(pluginId), { force: true });
+  }
+
+  #preparedPath(pluginId: string) {
+    if (!pluginIdPattern.test(pluginId)) throw new Error("Not a plugin id");
+    return join(this.prepared, pluginId);
   }
 
   /**

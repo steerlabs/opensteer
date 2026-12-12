@@ -33,7 +33,8 @@ import { pluginTargetBlocked, pluginToolReason } from "../target-blocked.js";
 import type { PluginHostClient } from "./host-client.js";
 import type { PluginHostProcess } from "./host-process.js";
 import type { HostBuildFiles } from "./host-builds.js";
-import { hostMcp, listPages, type HostToolInvocations, type McpOptions } from "./host-mcp.js";
+import type { HostGrants } from "./host-grants.js";
+import { hostMcp, listPages, type McpOptions } from "./host-mcp.js";
 import { mergedSearch, type Listed, type Search } from "./host-search.js";
 import { hostRoute } from "./host-program.js";
 
@@ -112,7 +113,7 @@ export interface HostToolsOptions {
   service: PluginService;
   client: PluginHostClient;
   process: Pick<PluginHostProcess, "state">;
-  invocations: HostToolInvocations;
+  grants: Pick<HostGrants, "issue">;
   builds: HostBuildFiles;
   authority: PluginAuthority;
   localProviders?: Pick<HostProviders, "providers">;
@@ -240,7 +241,7 @@ export class HostTools {
     if (app.slots.length && !detail) throw changed();
     return hostMcp(
       this.options.client,
-      this.options.invocations,
+      this.options.grants,
       {
         ownerId: app.ownerId,
         plugin: app.id,
@@ -258,6 +259,13 @@ export class HostTools {
           : { onToolsChanged: () => this.changed(app.ownerId, app.id) }),
       },
     );
+  }
+
+  /** Drops what this Home remembers of a removed plugin's listing; its rows go with the plugin. */
+  forget(plugin: string) {
+    this.#listed.delete(plugin);
+    this.#details.delete(plugin);
+    this.#failures.delete(plugin);
   }
 
   changed(owner: UserId, plugin: string) {
@@ -657,8 +665,4 @@ export class HostTools {
         : null;
     });
   }
-}
-
-export function refreshListedTools(tools: HostTools, owner: UserId, plugin: string) {
-  return tools.refresh(owner, plugin);
 }

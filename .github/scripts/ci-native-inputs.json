@@ -481,6 +481,7 @@
     "apps/host/src/plugins/plugin-home-tools.ts",
     "apps/host/src/plugins/plugin-hosting.ts",
     "apps/host/src/plugins/plugin-icons.ts",
+    "apps/host/src/plugins/plugin-namespaces.ts",
     "apps/host/src/plugins/plugin-oauth-routes.ts",
     "apps/host/src/plugins/plugin-oauth-service.ts",
     "apps/host/src/plugins/plugin-oauth-store.ts",

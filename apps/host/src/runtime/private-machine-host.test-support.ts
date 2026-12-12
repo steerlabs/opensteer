@@ -55,6 +55,11 @@ import {
 export { freePort, configurePersonalRemoteAccess, enrollmentToken, createMachineAccessDatabase };
 export type MachineAccessDatabase = Awaited<ReturnType<typeof createMachineAccessDatabase>>;
 export interface PrivateMachineHost extends BaseMachineAccessHost {
+  /**
+   * Stops this Home and starts it again on the same data directory and database, as after a
+   * restart of the computer; `runtime` and `store` are the new Home's afterwards.
+   */
+  restart(): Promise<void>;
   readonly hostingRunnerEnrollmentToken: string;
   readonly hostingPrivateKey: KeyObject;
   readonly ownerEnvironmentId: EnvironmentId;
@@ -150,8 +155,9 @@ export async function startPrivateMachineHost(
       await rm(directory, { recursive: true, force: true });
     }
   };
-  try {
-    const owned = await ownTestDatabaseProducer(databaseUrl, async () => {
+  // The first Home's producer closes the whole fixture; a restarted one, only itself.
+  const start = (closeOwned?: () => Promise<void>) =>
+    ownTestDatabaseProducer(databaseUrl, async () => {
       const replWorkerEntry = builtReplWorkerEntry();
       const created = await createHostRuntime(config, {
         ...options,
@@ -163,8 +169,10 @@ export async function startPrivateMachineHost(
         throw new Error("Expected Personal Host");
       }
       runtime = created;
-      return { runtime: created, close };
+      return { runtime: created, close: closeOwned ?? (() => created.close()) };
     });
+  try {
+    const owned = await start(close);
     const current = owned.runtime;
     await current.listen();
     const ownerHeaders = await claimPrivateMachineOwner(current, config);
@@ -223,8 +231,18 @@ export async function startPrivateMachineHost(
       agentHome: { computerId: settings.agentHomeComputerId, path: settings.agentHomePath },
       origin,
       remoteAccess: options.remoteAccess ?? false,
-      runtime: current,
-      store: current.store,
+      get runtime() {
+        if (!runtime) throw new Error("The Home is not running");
+        return runtime;
+      },
+      get store() {
+        return this.runtime.store;
+      },
+      async restart() {
+        await runtime?.close();
+        runtime = undefined;
+        await (await start()).runtime.listen();
+      },
       config,
       ownerHeaders,
       hostPort: config.port,

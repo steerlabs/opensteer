@@ -267,13 +267,19 @@ test("a later version's migrations run forward only, and a rollback keeps the ne
 
   // Back to version 1: it runs beside the schema its successor added.
   const back = await command({ type: "plugins.version.activate", pluginId, version: 1 });
-  expect(back.ok, JSON.stringify(back)).toBe(true);
+  // The person and agent are told which of the data's migrations version 1 does not know.
+  expect(back.ok ? back.data : back.error).toEqual({
+    type: "plugins.version.activate",
+    warnings: [
+      'Version 1 does not know a migration the plugin\'s data already ran: 3 "more". It stays applied, and version 1 runs beside the schema it made.',
+    ],
+  });
   expect(await rows(name)).toEqual([{ id: pluginId, activeVersion: 1 }]);
   expect(await background(pluginId, 1)).toBeDefined();
   expect(await background(pluginId, 2)).toBeUndefined();
   expect(await tables(pluginId)).toEqual(["more", "notes"]);
   const forward = await command({ type: "plugins.version.activate", pluginId, version: 2 });
-  expect(forward.ok, JSON.stringify(forward)).toBe(true);
+  expect(forward.ok ? forward.data : forward.error).toEqual({ type: "plugins.version.activate" });
   expect(await background(pluginId, 2)).toBeDefined();
 
   // A migration below one the database ran, or a changed one, is refused and leaves no version.

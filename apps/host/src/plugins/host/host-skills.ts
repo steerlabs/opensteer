@@ -157,6 +157,17 @@ async function catalog(
   };
 }
 
+/** The skills a plugin's screen lists: its packaged skills and those its MCP server serves. */
+export async function hostSkillSummaries(
+  tools: HostTools,
+  app: HostPlugin,
+  context: PluginCaller,
+  signal?: AbortSignal,
+) {
+  const { skills } = await catalog(tools, app, context, signal);
+  return skills.map(({ name, description }) => ({ name, description }));
+}
+
 export async function hostSkills(
   tools: HostTools,
   owner: UserId,

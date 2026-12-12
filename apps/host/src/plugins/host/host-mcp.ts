@@ -1,126 +1,22 @@
 import { randomUUID } from "node:crypto";
-import type { UserId } from "@opensteer/core";
 import { defaultMcpLimits } from "@opensteer/plugin-engine-mcp";
 import type { CallContext } from "@opensteer/plugin-host/protocol";
 import { z } from "zod";
-import type {
-  HostInvocation,
-  HostInvocations,
-  HostCapabilityHandlers,
-} from "./host-capabilities.js";
-import type { PluginAccountInvocation, PluginAccounts } from "./host-accounts.js";
+import type { HostGrant, HostGrants } from "./host-grants.js";
 import { mcpRevision, type PluginHostClient } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 
-type Grant = Omit<PluginAccountInvocation, "invocation" | "purpose" | "caller"> & {
-  ownerId: UserId;
-  authorize: () => Promise<void>;
+/**
+ * What one MCP request to a plugin may do. `authorize` runs before it is sent and again before
+ * each capability call the plugin makes while answering it; `accounts` replaces the engine's
+ * linked accounts for a plugin run in isolation.
+ */
+export type HostCallGrant = Pick<
+  HostGrant,
+  "ownerId" | "plugin" | "build" | "slots" | "links" | "accounts"
+> & {
+  readonly authorize: () => Promise<void>;
 };
-
-/** Capability HTTP requests have no ambient agent scope. Retain the actual admission
- * and its credential issuer only until the response stream and call report drain. */
-export class HostToolInvocations {
-  readonly #live = new Map<
-    HostInvocation,
-    { accounts: PluginAccounts; authorize: Grant["authorize"] }
-  >();
-  readonly #registry: HostInvocations;
-  readonly #accounts: (grant: PluginAccountInvocation) => PluginAccounts;
-
-  constructor(
-    registry: HostInvocations,
-    accounts: (grant: PluginAccountInvocation) => PluginAccounts,
-  ) {
-    this.#registry = registry;
-    this.#accounts = accounts;
-  }
-
-  handlers(base: HostCapabilityHandlers): HostCapabilityHandlers {
-    const wrap = <P extends keyof HostCapabilityHandlers>(
-      path: P,
-      use?: (accounts: PluginAccounts) => HostCapabilityHandlers[P],
-    ): HostCapabilityHandlers[P] => {
-      const handler = async (
-        call: Parameters<HostCapabilityHandlers[P]>[0],
-        signal: AbortSignal,
-      ) => {
-        const entry = this.#live.get(call.invocation);
-        if (entry) {
-          await entry.authorize();
-          if (!this.#live.has(call.invocation)) throw new Error("Plugin invocation ended.");
-        }
-        const response = await (entry && use ? use(entry.accounts) : base[path])(call, signal);
-        signal.throwIfAborted();
-        if (entry && !this.#live.has(call.invocation)) throw new Error("Plugin invocation ended.");
-        return response;
-      };
-      return handler as HostCapabilityHandlers[P];
-    };
-    return {
-      "/capabilities/accounts/token": wrap(
-        "/capabilities/accounts/token",
-        (a) =>
-          ({ input }) =>
-            a.token(input),
-      ),
-      "/capabilities/accounts/list": wrap(
-        "/capabilities/accounts/list",
-        (a) =>
-          ({ input }) =>
-            a.list(input),
-      ),
-      "/capabilities/accounts/owners": wrap(
-        "/capabilities/accounts/owners",
-        (a) =>
-          ({ input }) =>
-            a.owners(input),
-      ),
-      "/capabilities/accounts/rejected": wrap(
-        "/capabilities/accounts/rejected",
-        (a) =>
-          ({ input }) =>
-            a.rejected(input),
-      ),
-      "/capabilities/settings/read": wrap("/capabilities/settings/read"),
-      "/capabilities/pages/changed": wrap("/capabilities/pages/changed"),
-      "/capabilities/telemetry/export": wrap("/capabilities/telemetry/export"),
-      "/report": base["/report"],
-    };
-  }
-
-  issue(grant: Grant, internal: boolean) {
-    const { ownerId, plugin, build, links, authorize, slots } = grant;
-    const caller = internal ? null : ownerId;
-    const issued = this.#registry.issue({
-      caller,
-      plugin,
-      build,
-      links: links.filter((l) => l.current).map((l) => l.account),
-    });
-    const { invocation } = issued;
-    const release = () => {
-      this.#live.delete(invocation);
-      issued.release();
-    };
-    try {
-      const accounts = this.#accounts({
-        ownerId,
-        caller,
-        plugin,
-        build,
-        links,
-        slots,
-        invocation: invocation.id,
-        purpose: "call",
-      });
-      this.#live.set(invocation, { accounts, authorize });
-      return { invocation, release };
-    } catch (error) {
-      release();
-      throw error;
-    }
-  }
-}
 
 export class McpFailure extends Error {
   readonly code: number;
@@ -147,8 +43,8 @@ export interface McpOptions {
 
 export async function hostMcp(
   client: PluginHostClient,
-  invocations: HostToolInvocations,
-  grant: Grant,
+  grants: Pick<HostGrants, "issue">,
+  grant: HostCallGrant,
   method: string,
   params: Record<string, unknown>,
   options: McpOptions = {},
@@ -158,7 +54,12 @@ export async function hostMcp(
   const signal = options.signal;
   signal?.throwIfAborted();
   await grant.authorize();
-  const { invocation, release } = invocations.issue(grant, method === "tools/list");
+  // A listing is the Home's own question, for no one; any other request acts for the person.
+  const { invocation, release } = grants.issue({
+    ...grant,
+    caller: method === "tools/list" ? null : grant.ownerId,
+    purpose: "call",
+  });
   signal?.addEventListener("abort", release, { once: true });
   try {
     signal?.throwIfAborted();

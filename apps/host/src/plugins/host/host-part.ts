@@ -49,15 +49,25 @@ export interface HostPartOptions {
   >;
   /** Whether the host process runs now; a removal swept at start waits for it. */
   readonly running: () => boolean;
-  readonly builds: Pick<HostBuildFiles, "putBuild" | "putSource" | "readSource">;
+  readonly builds: Pick<
+    HostBuildFiles,
+    "putBuild" | "putSource" | "readSource" | "markPrepared" | "preparedPlugins" | "clearPrepared"
+  >;
   readonly store: Pick<PluginHostStore, "recordBuild" | "build">;
-  readonly plugins: Pick<PluginStore, "get" | "inventoryPage">;
+  readonly plugins: Pick<PluginStore, "get" | "inventoryPage" | "versions">;
   readonly settings: Pick<HostSettings, "generate">;
   readonly grants: Pick<HostGrants, "issue" | "background" | "endBackground">;
   /** The plugin engine, which keeps every plugin's linked accounts. */
-  readonly engine: () => Engine;
-  /** Lists the active build's tools for the agent surface, after activation and link changes. */
-  readonly listTools: (owner: UserId, pluginId: string, build: string) => Promise<void>;
+  readonly engine: Engine;
+  /**
+   * The agent surface's listing of each plugin's tools: taken again after an activation or a link
+   * change, forgotten on removal. It runs inside this part's per-plugin queue, so it never waits
+   * on an activation or a link change of its own.
+   */
+  readonly listing: {
+    refresh(owner: UserId, pluginId: string): Promise<void>;
+    forget(pluginId: string): void;
+  };
   /** Follow-up work that failed after its command's effect settled. */
   readonly onError: (error: unknown) => void;
 }
@@ -94,6 +104,8 @@ export class HostPart {
   readonly #queue = new KeyedMutationQueue();
   /** The build each plugin's host was last brought to while this Home runs. */
   readonly #activated = new Map<string, string>();
+  /** Plugins a publish of this Home prepared and has not yet committed or abandoned. */
+  readonly #unsettled = new Set<string>();
 
   constructor(options: HostPartOptions) {
     this.#options = options;
@@ -129,32 +141,43 @@ export class HostPart {
    * database ran or adds one numbered below it, and a build without the database's newest ones
    * runs beside their schema.
    */
-  async prepare(owner: UserId, pluginId: string, build: string, signal?: AbortSignal) {
-    const { invocation, release } = this.#options.grants.issue({
-      ownerId: owner,
-      plugin: pluginId,
-      build,
-      caller: null,
-      purpose: "hook",
-      slots: [],
-      links: [],
+  prepare(owner: UserId, pluginId: string, build: string, signal?: AbortSignal) {
+    return this.#queue.run(pluginId, async () => {
+      // Data for a plugin no committed version names is noted first: if this Home stops before
+      // a version commits, the host's next start deletes it.
+      const named = (await this.#options.plugins.versions(owner, pluginId, true)).some(
+        (version) => version.host,
+      );
+      if (!named) {
+        this.#unsettled.add(pluginId);
+        await this.#options.builds.markPrepared(pluginId);
+      }
+      const { invocation, release } = this.#options.grants.issue({
+        ownerId: owner,
+        plugin: pluginId,
+        build,
+        caller: null,
+        purpose: "hook",
+        slots: [],
+        links: [],
+      });
+      let prepared;
+      try {
+        prepared = await this.#options.client
+          .prepare(pluginId, build, invocation.id, signal)
+          .catch((error: unknown) =>
+            hostPartError(
+              error,
+              (message) => `This version cannot run on the plugin's data. ${message}`,
+            ),
+          );
+      } finally {
+        release();
+      }
+      checkHostDescription(prepared.description);
+      await this.#options.store.recordBuild(build, prepared.description);
+      return prepared;
     });
-    let prepared;
-    try {
-      prepared = await this.#options.client
-        .prepare(pluginId, build, invocation.id, signal)
-        .catch((error: unknown) =>
-          hostPartError(
-            error,
-            (message) => `This version cannot run on the plugin's data. ${message}`,
-          ),
-        );
-    } finally {
-      release();
-    }
-    checkHostDescription(prepared.description);
-    await this.#options.store.recordBuild(build, prepared.description);
-    return prepared;
   }
 
   /**
@@ -171,11 +194,12 @@ export class HostPart {
     return this.#queue.run(pluginId, async () => {
       const active = await this.#active(owner, pluginId);
       if (!active) return;
+      await this.#settled(pluginId);
       const { code, description, accountsOnly } = active;
       if (options.unlessCurrent && this.#activated.get(pluginId) === code.build) return;
       await this.#options.settings.generate(pluginId, description);
       // The engine hides the slots a new declaration dropped but keeps their links; unlink them.
-      if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine(), pluginId);
+      if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine, pluginId);
       const links = await this.#links(pluginId, description);
       const { invocation } = this.#options.grants.background({
         ownerId: owner,
@@ -191,7 +215,7 @@ export class HostPart {
       if (description.hooks?.onLink)
         for (const link of links.filter(({ current }) => current))
           await this.#event(owner, pluginId, code.build, description, links, "deploy", link);
-      await this.#options.listTools(owner, pluginId, code.build).catch(this.#options.onError);
+      await this.#options.listing.refresh(owner, pluginId).catch(this.#options.onError);
     });
   }
 
@@ -204,6 +228,29 @@ export class HostPart {
     const { items } = await this.#options.plugins.inventoryPage(owner, { limit: pluginListLimit });
     for (const item of items.filter(({ host }) => host))
       await this.activate(owner, item.id, { unlessCurrent: true }).catch(this.#options.onError);
+    for (const pluginId of await this.#options.builds.preparedPlugins())
+      await this.#abandoned(owner, pluginId).catch(this.#options.onError);
+  }
+
+  /**
+   * Deletes the data a publish prepared for a plugin whose version never committed, once no
+   * publish of this Home still holds it. Data a committed version names stays.
+   */
+  #abandoned(owner: UserId, pluginId: string): Promise<void> {
+    return this.#queue.run(pluginId, async () => {
+      if (this.#unsettled.has(pluginId)) return;
+      const named = (await this.#options.plugins.versions(owner, pluginId, true)).some(
+        (version) => version.host,
+      );
+      if (!named)
+        await this.#options.client.remove(pluginId).catch((error: unknown) => hostPartError(error));
+      await this.#options.builds.clearPrepared(pluginId);
+    });
+  }
+
+  async #settled(pluginId: string) {
+    this.#unsettled.delete(pluginId);
+    await this.#options.builds.clearPrepared(pluginId);
   }
 
   /**
@@ -237,7 +284,7 @@ export class HostPart {
             link.scope === linked.scope
           )
             await this.#event(owner, pluginId, code.build, description, links, "link", link);
-      await this.#options.listTools(owner, pluginId, code.build).catch(this.#options.onError);
+      await this.#options.listing.refresh(owner, pluginId).catch(this.#options.onError);
     });
   }
 
@@ -288,11 +335,21 @@ export class HostPart {
    * swept at the Home's start does not start the host; it finishes when the host next runs.
    */
   async remove(pluginId: string, options: { readonly start: boolean }): Promise<boolean> {
-    if (!options.start && !this.#options.running()) return false;
+    if (!options.start && !this.#options.running()) {
+      this.#unsettled.delete(pluginId);
+      return false;
+    }
     return this.#queue.run(pluginId, async () => {
       this.#options.grants.endBackground(pluginId);
       this.#activated.delete(pluginId);
-      await this.#options.client.remove(pluginId).catch((error: unknown) => hostPartError(error));
+      this.#options.listing.forget(pluginId);
+      try {
+        await this.#options.client.remove(pluginId).catch((error: unknown) => hostPartError(error));
+        await this.#options.builds.clearPrepared(pluginId);
+      } finally {
+        // A removal that failed leaves the note for the host's next start to finish.
+        this.#unsettled.delete(pluginId);
+      }
       return true;
     });
   }
@@ -312,7 +369,7 @@ export class HostPart {
 
   async #links(pluginId: string, description: Description): Promise<Links> {
     if (!description.accounts.length) return [];
-    const [installed] = await this.#options.engine().installed({ plugins: [pluginId] }, personal);
+    const [installed] = await this.#options.engine.installed({ plugins: [pluginId] }, personal);
     return installed?.plugin.id === pluginId ? installed.links : [];
   }
 
@@ -336,12 +393,10 @@ export class HostPart {
       links,
     });
     try {
-      const { accounts } = await this.#options
-        .engine()
-        .accountList(
-          { plugin: pluginId, requirement: link.requirement, scope: link.scope },
-          personal,
-        );
+      const { accounts } = await this.#options.engine.accountList(
+        { plugin: pluginId, requirement: link.requirement, scope: link.scope },
+        personal,
+      );
       const answer = await this.#options.client.accountEvent(
         pluginId,
         {

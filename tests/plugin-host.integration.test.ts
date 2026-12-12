@@ -43,17 +43,21 @@ afterAll(async () => {
 });
 
 test("internal listings are anonymous, release their invocation and search and describe beside the engine", async () => {
-  const listing = f.memory.calls.findLast(
-    (call) => call.path === "/report" && call.invocation.plugin === notes,
-  );
-  expect(listing?.invocation.caller).toBeNull();
-  expect(
-    f.home.invocations.resolve({
-      plugin: notes,
-      invocation: listing!.invocation.id,
-      build: listing!.invocation.build,
-    }),
-  ).toBeUndefined();
+  const issue = vi.spyOn(f.home.grants, "issue");
+  try {
+    await f.home.tools.refresh(f.owner, notes);
+    const listing = issue.mock.results.at(-1)?.value;
+    expect(listing?.invocation).toMatchObject({ plugin: notes, caller: null });
+    expect(
+      f.home.invocations.resolve({
+        plugin: notes,
+        invocation: listing!.invocation.id,
+        build: listing!.invocation.build,
+      }),
+    ).toBeUndefined();
+  } finally {
+    issue.mockRestore();
+  }
   expect(await f.storage.tools(f.owner, [notes])).toHaveLength(4);
   const caller = await f.run();
   const found = await f.call(caller, "plugin_search", { limit: 50 });
@@ -226,7 +230,18 @@ test("a settings change refreshes the listing and invalidates an earlier approva
   );
   await f.answer(requestId);
   const listed = (await f.storage.tool(f.owner, notes, "count"))!.listedAt;
-  await f.storage.generateSettings(notes, [{ name: "KEY", encryptedValue: "sealed" }]);
+  await f.home.settings.generate(notes, {
+    settings: [
+      {
+        name: "KEY",
+        kind: "generated",
+        label: null,
+        description: null,
+        default: null,
+        checked: false,
+      },
+    ],
+  });
   await f.call(caller, "plugin_search", { namespace: "tools.notes" });
   const refreshed = (await f.storage.tool(f.owner, notes, "count"))!.listedAt;
   expect(refreshed.getTime()).toBeGreaterThan(listed.getTime());

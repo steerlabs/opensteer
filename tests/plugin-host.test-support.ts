@@ -29,15 +29,8 @@ import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
 import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js";
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
-import { HostBuildFiles } from "../apps/host/src/plugins/host/host-builds.js";
-import { HostInvocations } from "../apps/host/src/plugins/host/host-capabilities.js";
-import { PluginHostClient } from "../apps/host/src/plugins/host/host-client.js";
-import { PluginHostProcess } from "../apps/host/src/plugins/host/host-process.js";
-import { hostMcp, HostToolInvocations } from "../apps/host/src/plugins/host/host-mcp.js";
-import { HostCalls } from "../apps/host/src/plugins/host/host-calls.js";
-import { PluginAccounts } from "../apps/host/src/plugins/host/host-accounts.js";
-import { HostTools, refreshListedTools } from "../apps/host/src/plugins/host/host-tools.js";
-import { memoryCapabilities } from "../apps/host/src/plugins/host/host-capabilities.test-support.js";
+import { hostMcp } from "../apps/host/src/plugins/host/host-mcp.js";
+import { createPluginHost } from "../apps/host/src/plugins/host/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 
 const files = async () => {
@@ -89,7 +82,6 @@ export async function hostFixture() {
   const onError = (error: unknown) => {
     errors.push(error);
   };
-  const memory = memoryCapabilities();
   const storage = new PluginHostStore(database);
   let executions: PluginExecutions;
   const start = async () => {
@@ -116,48 +108,33 @@ export async function hostFixture() {
       onExecution: (e) => executions.report(e),
       purgeAccountData: (plugins) => executions.purgeAccountData(owner, plugins),
     });
-    const invocations = new HostInvocations();
-    const scoped = new HostToolInvocations(
-      invocations,
-      (grant) => new PluginAccounts(service, grant),
-    );
-    const process = new PluginHostProcess({
-      dataDirectory: directory,
-      artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
-      selfOrigin: "https://home.example.com",
-      credentialKey,
-      invocations,
-      idleMs: 0,
-      handlers: scoped.handlers({
-        ...memory.handlers,
-        "/report": async (call, signal) => {
-          const { report, plugin } = call.input;
-          await storage.report(plugin, {
-            nextWakeAt: report.nextWakeAt === null ? null : new Date(report.nextWakeAt),
-            failure: report.status.failure,
-            parked: report.status.parked,
-          });
-          return memory.handlers["/report"](call, signal);
-        },
-      }),
-    });
-    const client = new PluginHostClient(process);
-    const builds = new HostBuildFiles(process.directory);
-    const tools = new HostTools({
-      service,
-      store: storage,
-      process,
-      client,
-      builds,
-      authority,
-      invocations: scoped,
-      onError,
-    });
     const vault = new AesGcmSecretVault(
       new StaticEncryptionKeyProvider(new Map([[1, credentialKey]]), 1),
     );
-    const host = new HostCalls({ tools, records, vault });
-    executions = new PluginExecutions({ service, store, authority, records, host, onError });
+    const host = createPluginHost({
+      database,
+      dataDirectory: directory,
+      credentialKey,
+      selfOrigin: "https://home.example.com",
+      artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
+      idleMs: 0,
+      vault,
+      engine: service,
+      authority,
+      records,
+      owner: async () => owner,
+      dataChanged: () => {},
+      onError,
+    });
+    await host.start();
+    executions = new PluginExecutions({
+      service,
+      store,
+      authority,
+      records,
+      host: host.calls,
+      onError,
+    });
     const agentWork = new AgentWorkService({
       store,
       holdMs: 0,
@@ -172,7 +149,7 @@ export async function hostFixture() {
       store,
       settings: records,
       executions,
-      host: tools,
+      host: host.tools,
       owner: () => {
         throw new Error("No owner inventory");
       },
@@ -186,18 +163,14 @@ export async function hostFixture() {
       agentWork.shutdown();
       await agentWork.drain();
       await executions.close();
-      await process.close();
+      await host.close();
       await service.close();
     };
     return {
+      ...host,
       store,
       records,
-      invocations,
       service,
-      client,
-      builds,
-      process,
-      tools,
       authority,
       handlers,
       close,
@@ -242,22 +215,16 @@ export async function hostFixture() {
     });
     if (reserved.kind !== "reserved") throw new Error("Already published");
     const plugin = reserved.pluginId;
-    const issued = home.invocations.issue({ caller: null, plugin, build, links: [] });
-    try {
-      const { description } = await home.client.prepare(plugin, build, issued.invocation.id);
-      const { appsVersion, effectVersion, contractVersion } = description;
-      await storage.recordBuild(build, description);
-      await home.client.activate(plugin, build, issued.invocation.id);
-      await publishTestPlugin(database, {
-        ...input,
-        pageSource: null,
-        host: { build, sourceDigest, appsVersion, effectVersion, contractVersion, bytes },
-      });
-      await refreshListedTools(home.tools, owner, plugin);
-      return plugin;
-    } finally {
-      issued.release();
-    }
+    const { description } = await home.part.prepare(owner, plugin, build);
+    const { appsVersion, effectVersion, contractVersion } = description;
+    await publishTestPlugin(database, {
+      ...input,
+      pageSource: null,
+      host: { build, sourceDigest, appsVersion, effectVersion, contractVersion, bytes },
+    });
+    // As the publisher does once the version commits: the host runs it and its tools are listed.
+    await home.part.activate(owner, plugin);
+    return plugin;
   }
   async function foreignAccount() {
     const source = await readFile(
@@ -285,13 +252,19 @@ export async function hostFixture() {
     if (draft.kind !== "reserved") throw new Error("No bank draft");
     const plugin = draft.pluginId;
     const build = built.digest;
-    const grant = home.invocations.issue({ plugin, build, caller: null, links: [] });
+    const prepared = await home.part.prepare(owner, plugin, build);
+    const background = home.grants.background({
+      ownerId: owner,
+      plugin,
+      build,
+      slots: [],
+      links: [],
+    });
     try {
-      const prepared = await home.client.prepare(plugin, build, grant.invocation.id);
-      await home.client.activate(plugin, build, grant.invocation.id);
+      await home.client.activate(plugin, build, background.invocation.id);
       return await hostMcp(
         home.client,
-        home.tools.options.invocations,
+        home.grants,
         {
           ownerId: owner,
           build,
@@ -312,7 +285,7 @@ export async function hostFixture() {
         { context: { kind: "tool", name: "my_accounts", via: "call", reference: randomUUID() } },
       );
     } finally {
-      grant.release();
+      home.grants.endBackground(plugin);
     }
   }
   async function install(name: string) {
@@ -409,7 +382,6 @@ export async function hostFixture() {
     database,
     storage,
     owner,
-    memory,
     errors,
     run,
     call,

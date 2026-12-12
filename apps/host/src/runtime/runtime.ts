@@ -76,7 +76,11 @@ import {
   pluginEngineStateView,
   type PluginOwnerApiOptions,
 } from "../plugins/plugin-owner-api.js";
-import { createPluginHost, type PluginHostServices } from "../plugins/host/index.js";
+import {
+  createPluginHost,
+  type PluginHostServices,
+  type PluginHostServicesOptions,
+} from "../plugins/host/index.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
 import { TemporaryComputers } from "./temporary-computers.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
@@ -554,8 +558,8 @@ export interface HostRuntimeOptions {
     import("../plugins/plugin-service.js").PluginServiceOptions,
     "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
   >;
-  /** Where the plugin host's worker modules are, and how soon an idle host stops; for tests. */
-  readonly pluginHost?: { readonly artifact?: string; readonly idleMs?: number };
+  /** Where the plugin host's worker modules are, how soon an idle host stops, and how it starts. */
+  readonly pluginHost?: Pick<PluginHostServicesOptions, "artifact" | "idleMs" | "launcher">;
   readonly defaultPlugins?: readonly DefaultPlugin[];
   /** Override the REPL worker entry; test Hosts run the built JS worker instead of source under tsx. */
   readonly replWorkerEntry?: URL;
@@ -1957,31 +1961,6 @@ export async function createHostRuntime(
     let lastEngineStatus: string | undefined;
     let lastHostStatus: string | undefined;
     let finishPluginRemovals: ((owner: UserId) => Promise<void>) | undefined;
-    const hostServices = createPluginHost({
-      database,
-      dataDirectory,
-      credentialKey,
-      selfOrigin: config.canonicalOrigin.origin,
-      ...(options.pluginEngine?.npmRegistry === undefined
-        ? {}
-        : { npmRegistry: options.pluginEngine.npmRegistry }),
-      ...options.pluginHost,
-      vault: integrationVault,
-      engine: () => pluginService!,
-      owner: async () => (await personalSettings(database)).ownerId,
-      dataChanged: (owner, plugin) => notices.dataChanged(owner, plugin),
-      afterStart: (owner) => finishPluginRemovals?.(owner) ?? Promise.resolve(),
-      onState: (state) => {
-        // The person sees one plugin banner: the host's trouble shows when the engine has none.
-        const status = state.status === "unavailable" ? JSON.stringify(state) : undefined;
-        if (status !== lastHostStatus) {
-          lastHostStatus = status;
-          announceResources("plugin-engine");
-        }
-      },
-      onError: (error, context) => app.log.warn({ err: error, context }, "Plugin host work failed"),
-    });
-    pluginHost = hostServices;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
       databaseUrl: config.databaseUrl,
@@ -2913,10 +2892,39 @@ export async function createHostRuntime(
       authority: pluginAuthority,
     });
     const providerNames = localProviders;
+    const hostServices = createPluginHost({
+      database,
+      dataDirectory,
+      credentialKey,
+      selfOrigin: config.canonicalOrigin.origin,
+      ...(options.pluginEngine?.npmRegistry === undefined
+        ? {}
+        : { npmRegistry: options.pluginEngine.npmRegistry }),
+      ...options.pluginHost,
+      vault: integrationVault,
+      engine: pluginService,
+      authority: pluginAuthority,
+      records: pluginAgentStore,
+      localProviders: providerNames,
+      owner: async () => (await personalSettings(database)).ownerId,
+      dataChanged: (owner, plugin) => notices.dataChanged(owner, plugin),
+      afterStart: (owner) => finishPluginRemovals?.(owner) ?? Promise.resolve(),
+      onState: (state) => {
+        // The person sees one plugin banner: the host's trouble shows when the engine has none.
+        const status = state.status === "unavailable" ? JSON.stringify(state) : undefined;
+        if (status !== lastHostStatus) {
+          lastHostStatus = status;
+          announceResources("plugin-engine");
+        }
+      },
+      onError: (error, context) => app.log.warn({ err: error, context }, "Plugin host work failed"),
+    });
+    pluginHost = hostServices;
     pluginExecutions = new PluginExecutions({
       localServerTool: (...input) => providerNames.ownerServerTool(...input),
       localName: (context, plugin) => providerNames.name(context, plugin),
       service: pluginService,
+      host: hostServices.calls,
       store,
       records: pluginAgentStore,
       authority: pluginAuthority,
@@ -4496,6 +4504,7 @@ export async function createHostRuntime(
     });
     const pluginTools = new PluginToolHandlers({
       service: pluginService,
+      host: hostServices.tools,
       localProviders: providerNames,
       authority: pluginAuthority,
       executions: pluginExecutions,
@@ -4538,6 +4547,7 @@ export async function createHostRuntime(
       settings: pluginAgentStore,
       accountLinked: pluginAccountLinked,
       host: hostServices.part,
+      hostCode: (owner, pluginId) => hostServices.code(owner, pluginId),
       hostState: () => hostServices.process.state(),
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
       assertOwner: (userId) => requirePersonalOwner(database, userId),

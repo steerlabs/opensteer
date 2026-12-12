@@ -36,6 +36,7 @@ import type { SandboxCommit, SandboxFiles } from "./engine-protocol.js";
 import { accountDeclarationSource } from "./host/account-declaration.js";
 import type { HostBuilt, HostPart } from "./host/host-part.js";
 import { isHostSource } from "./host/host-source.js";
+import { freeHostNamespace } from "./plugin-namespaces.js";
 import type { PagesPart } from "./parts/pages-part.js";
 import {
   buildErrorMessage,
@@ -126,6 +127,25 @@ const accountsPredate = () =>
   );
 const noHost = () =>
   invalidPublication("This Home cannot run plugins written for the plugin host.");
+
+/**
+ * A version that predates migrations the plugin's data already ran still runs, beside their
+ * schema; the person and agent are told which, since its code may not expect those tables.
+ */
+export function unknownMigrations(
+  version: number,
+  unknown: readonly (readonly [number, string])[],
+): string[] {
+  if (!unknown.length) return [];
+  const listed = unknown.map(([id, name]) => `${id} "${name}"`).join(", ");
+  const one = unknown.length === 1;
+  return [
+    `Version ${version} does not know ${one ? "a migration" : "migrations"} the plugin's data already ran: ${listed}. ${one ? "It stays" : "They stay"} applied, and version ${version} runs beside the schema ${one ? "it" : "they"} made.`.slice(
+      0,
+      1_000,
+    ),
+  ];
+}
 
 /** Which runtime a version's code runs on: the engine, the plugin host, or none (no code). */
 function codeFormat(
@@ -455,7 +475,10 @@ export class PluginPublisher {
    * changes or drops is stopped first, with evidence; the target's server starts again when the
    * plugin's server was running.
    */
-  async activate(context: PublisherContext, command: Activate): Promise<void> {
+  async activate(
+    context: PublisherContext,
+    command: Activate,
+  ): Promise<{ readonly warnings: readonly string[] }> {
     const { owner } = context;
     const { pluginId } = command;
     const admit = this.#admission(context, command, false);
@@ -470,7 +493,7 @@ export class PluginPublisher {
         return { current, target: target.version };
       })(),
     );
-    if (target.version === current.version!.version) return;
+    if (target.version === current.version!.version) return { warnings: [] };
     const [from, to] = [codeFormat(current.version!), codeFormat(target)];
     if (from && to && from !== to) throw formatChanged();
     if (from && !to) throw sandboxStays();
@@ -479,7 +502,11 @@ export class PluginPublisher {
     const host = target.host ? this.#options.host : undefined;
     if (target.host && !host) throw noHost();
     // The target's migrations run before it takes traffic; data the host refuses for it stops here.
-    if (host && target.host) await host.prepare(owner, pluginId, target.host.build, context.signal);
+    const prepared =
+      host && target.host
+        ? await host.prepare(owner, pluginId, target.host.build, context.signal)
+        : undefined;
+    const warnings = prepared ? unknownMigrations(target.version, prepared.migrated.unknown) : [];
     // Kept for 0.1.808: refuse activating a version with a server part on an unsupported computer
     // before stopping a waiting server or committing the version switch.
     if (target.server && current.placement) {
@@ -530,6 +557,7 @@ export class PluginPublisher {
     this.#options.changed(owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
     if (host) await host.activate(owner, pluginId);
     if (restarts && target.server) await start();
+    return { warnings };
   }
 
   /**
@@ -707,18 +735,27 @@ export class PluginPublisher {
         );
       return this.#committed(owner, publishKey(context, command));
     }
-    return commitPersonalMutation(this.#options.database, (tx) =>
-      this.#plugins.commitVersion(tx, {
+    return commitPersonalMutation(this.#options.database, async (tx) => {
+      // The engine has no app for this plugin to name its tools by: the Home gives it its address.
+      const held = await tx
+        .selectFrom("plugins")
+        .select("namespace")
+        .where("id", "=", commit.pluginId)
+        .executeTakeFirst();
+      return this.#plugins.commitVersion(tx, {
         ...commit,
         ...(commit.binding && context.widens && !context.authority
           ? { binding: { ...commit.binding, widens: context.widens } }
           : {}),
+        ...(held?.namespace
+          ? {}
+          : { namespace: await freeHostNamespace(tx, owner, commit.pluginId, commit.name) }),
         sandbox: null,
         host: built.code,
         pageSource: commit.pageSource ?? null,
         admit: input.admit,
-      }),
-    );
+      });
+    });
   }
 
   /** The engine builds the source and commits `commit` in its deploy transaction. */

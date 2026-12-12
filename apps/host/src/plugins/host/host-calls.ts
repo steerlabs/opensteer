@@ -135,7 +135,7 @@ export class HostCalls {
   constructor(options: {
     tools: HostTools;
     records: PluginAgentStore;
-    vault: AesGcmSecretVault;
+    vault: Pick<AesGcmSecretVault, "seal" | "open">;
     interactionTtlMs?: number;
   }) {
     this.tools = options.tools;

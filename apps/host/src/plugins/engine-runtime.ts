@@ -151,13 +151,13 @@ import {
 } from "@opensteer/plugin-engine-mcp";
 import {
   engineAccounts,
-  freeAppName,
   InstallAuthor,
   PublishSandbox,
   ActivateSandbox,
   SandboxPage,
   migrateEngineProduct,
 } from "./engine-accounts.js";
+import { freeAppName } from "./plugin-namespaces.js";
 import {
   accountSelectionDigest,
   compositeBackend,

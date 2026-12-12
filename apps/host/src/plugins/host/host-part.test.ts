@@ -29,9 +29,20 @@ const bank: Description["accounts"][number] = {
   provider: { name: "Bank", auth: {}, hosts: ["api.bank.example"] },
 };
 
-/** A host part over fakes: one plugin, `p`, active on `build` with the given description. */
-function part(options: { accountsOnly: boolean; accounts?: Description["accounts"] }) {
+/**
+ * A host part over fakes: one plugin, `p`, active on `build` with the given description. With
+ * `named: false` no committed version names a host build, as before a new plugin's first publish
+ * commits.
+ */
+function part(options: {
+  accountsOnly: boolean;
+  accounts?: Description["accounts"];
+  named?: boolean;
+  prepared?: readonly string[];
+}) {
   const calls: string[] = [];
+  const named = options.named ?? true;
+  const prepared = new Set(options.prepared);
   const installed = vi.fn(async () => [
     {
       plugin: { id: "p", requirements: { accounts: { bank: { scope: "user" } } } },
@@ -45,7 +56,10 @@ function part(options: { accountsOnly: boolean; accounts?: Description["accounts
   const options_: HostPartOptions = {
     client: {
       compile: vi.fn(),
-      prepare: vi.fn(),
+      prepare: vi.fn(async (plugin: string) => {
+        calls.push(`prepare ${plugin}`);
+        return { description: description(options.accounts ?? []), migrated: [] };
+      }) as never,
       activate: vi.fn(async (plugin: string, built: string, invocation: string) => {
         calls.push(`activate ${plugin} ${built} ${invocation}`);
         return { ok: true };
@@ -57,36 +71,66 @@ function part(options: { accountsOnly: boolean; accounts?: Description["accounts
       }) as never,
     },
     running: () => false,
-    builds: { putBuild: vi.fn(), putSource: vi.fn(), readSource: vi.fn() },
+    builds: {
+      putBuild: vi.fn(),
+      putSource: vi.fn(),
+      readSource: vi.fn(),
+      markPrepared: vi.fn(async (plugin: string) => {
+        prepared.add(plugin);
+      }),
+      preparedPlugins: vi.fn(async () => [...prepared].sort()),
+      clearPrepared: vi.fn(async (plugin: string) => {
+        prepared.delete(plugin);
+      }),
+    },
     store: {
       recordBuild: vi.fn(),
       build: vi.fn(async () => description(options.accounts ?? []) as never),
     },
     plugins: {
-      get: vi.fn(async () => ({
-        version: {
-          host: { build, sourceDigest: build },
-          sandbox: options.accountsOnly ? { accountsOnly: true } : null,
-        },
+      get: vi.fn(async () =>
+        named
+          ? {
+              version: {
+                host: { build, sourceDigest: build },
+                sandbox: options.accountsOnly ? { accountsOnly: true } : null,
+              },
+            }
+          : { version: null },
+      ) as never,
+      inventoryPage: vi.fn(async () => ({
+        items: named ? [{ id: "p", host: true }] : [],
       })) as never,
-      inventoryPage: vi.fn(async () => ({ items: [{ id: "p", host: true }] })) as never,
+      versions: vi.fn(async () =>
+        named ? [{ version: 1, host: { build, sourceDigest: build } }] : [],
+      ) as never,
     },
     settings: { generate: vi.fn(async () => calls.push("settings")) as never },
     grants: {
-      issue: vi.fn(),
+      issue: vi.fn(() => ({ invocation: { id: "hook" }, release: () => {} }) as never),
       background: vi.fn((grant: Parameters<HostPartOptions["grants"]["background"]>[0]) => {
         calls.push(`background ${grant.links.map(({ account }) => account).join(",")}`);
         return { invocation: { id: "background:p" }, release: () => {} } as never;
       }),
       endBackground: vi.fn(() => calls.push("end background")),
     },
-    engine: () => ({ installed, unlinkAccount, accountList: vi.fn() }) as never,
-    listTools: vi.fn(async () => {
-      calls.push("list tools");
-    }),
+    engine: { installed, unlinkAccount, accountList: vi.fn() } as never,
+    listing: {
+      refresh: vi.fn(async () => {
+        calls.push("list tools");
+      }),
+      forget: vi.fn(() => calls.push("forget tools")),
+    },
     onError: vi.fn(),
   };
-  return { part: new HostPart(options_), calls, installed, unlinkAccount, options: options_ };
+  return {
+    part: new HostPart(options_),
+    calls,
+    installed,
+    unlinkAccount,
+    prepared,
+    options: options_,
+  };
 }
 
 describe("activate", () => {
@@ -125,6 +169,59 @@ describe("activate", () => {
   });
 });
 
+describe("data a publish prepared", () => {
+  test("is noted before the host migrates it, and the note goes once a version is active", async () => {
+    const fixture = part({ accountsOnly: false, named: false });
+    await fixture.part.prepare(owner, "p", build);
+    expect(fixture.calls).toEqual(["prepare p"]);
+    expect([...fixture.prepared]).toEqual(["p"]);
+    await fixture.part.activate(owner, "p");
+    // No version committed, so there is nothing to activate and the note stays.
+    expect([...fixture.prepared]).toEqual(["p"]);
+  });
+
+  test("a plugin with a committed host version is not noted, and activation clears an old note", async () => {
+    const fixture = part({ accountsOnly: false, prepared: ["p"] });
+    await fixture.part.prepare(owner, "p", build);
+    expect(fixture.options.builds.markPrepared).not.toHaveBeenCalled();
+    await fixture.part.activate(owner, "p");
+    expect([...fixture.prepared]).toEqual([]);
+  });
+
+  test("the host's start deletes data no committed version names", async () => {
+    const fixture = part({ accountsOnly: false, named: false, prepared: ["p"] });
+    await fixture.part.reconcile(owner);
+    expect(fixture.calls).toEqual(["remove p"]);
+    expect([...fixture.prepared]).toEqual([]);
+  });
+
+  test("the host's start keeps data a committed version names", async () => {
+    const fixture = part({ accountsOnly: false, prepared: ["p"] });
+    await fixture.part.reconcile(owner);
+    expect(fixture.calls).not.toContain("remove p");
+    expect([...fixture.prepared]).toEqual([]);
+  });
+
+  test("the host's start leaves data a publish of this Home is still preparing", async () => {
+    const fixture = part({ accountsOnly: false, named: false });
+    await fixture.part.prepare(owner, "p", build);
+    await fixture.part.reconcile(owner);
+    expect(fixture.calls).toEqual(["prepare p"]);
+    expect([...fixture.prepared]).toEqual(["p"]);
+  });
+
+  test("a removal that fails keeps the note for the host's next start", async () => {
+    const fixture = part({ accountsOnly: false, named: false });
+    await fixture.part.prepare(owner, "p", build);
+    vi.mocked(fixture.options.client.remove).mockRejectedValueOnce(new Error("lost"));
+    await expect(fixture.part.remove("p", { start: true })).rejects.toThrow("lost");
+    expect([...fixture.prepared]).toEqual(["p"]);
+    await fixture.part.reconcile(owner);
+    expect(fixture.calls.filter((call) => call === "remove p")).toHaveLength(1);
+    expect([...fixture.prepared]).toEqual([]);
+  });
+});
+
 describe("remove", () => {
   test("a removal swept while the host is stopped waits for it", async () => {
     const { part: host, calls } = part({ accountsOnly: false });
@@ -135,7 +232,7 @@ describe("remove", () => {
   test("a removal that may start the host ends the background work and deletes the data", async () => {
     const { part: host, calls } = part({ accountsOnly: false });
     expect(await host.remove("p", { start: true })).toBe(true);
-    expect(calls).toEqual(["end background", "remove p"]);
+    expect(calls).toEqual(["end background", "forget tools", "remove p"]);
   });
 });
 
