@@ -1,14 +1,10 @@
 import { brandIcon } from "../icons/brands.js";
-import { ic, type StoryTask } from "../story/kit.js";
-import { agentPointer } from "../story/sites.js";
 import arrowLogo from "../assets/arrow-logo.svg";
 import mouserLogo from "../assets/mouser-logo.svg";
+import { ic, type StoryTask } from "../story/kit.js";
+import { agentPointer } from "../story/sites.js";
 
-/**
- * One restock, priced three ways: the same eight parts in Maya's signed-in lists at DigiKey, Mouser
- * and Arrow, where her account's prices show, and the Excel workbook the agent fills from them.
- */
-
+/** Three sample quotes, stored in the buyer’s internal portal, for the same eight parts. */
 export type SupplierId = "dk" | "mo" | "ar";
 export const SUPPLIERS: SupplierId[] = ["dk", "mo", "ar"];
 export const SUPPLIER_NAME: Record<SupplierId, string> = {
@@ -73,17 +69,13 @@ export const usd = (n: number, cents = true): string =>
   });
 
 // ---------------------------------------------------------------------------
-// Favicons, drawn as each site's own mark at tab size.
+// These are saved documents on one private site. The quote carries the vendor’s mark.
+const vendorLogo: Record<SupplierId, string> = {
+  dk: brandIcon("digikey"),
+  mo: `<img src="${mouserLogo}" alt="Mouser Electronics">`,
+  ar: `<img src="${arrowLogo}" alt="Arrow Electronics">`,
+};
 
-export const dkFav = `<span class="fav fav--dk" aria-hidden="true">DK</span>`;
-export const moFav = `<span class="fav fav--mo" aria-hidden="true"><img src="${mouserLogo}" alt="" /></span>`;
-export const arFav = `<span class="fav fav--ar" aria-hidden="true">A</span>`;
-
-// ---------------------------------------------------------------------------
-// The suppliers' saved lists, each in its own site's dress, signed in as Maya.
-
-/** Each list shows the account's price at 500 and its next break at 2,500, as these sites list
- * price breaks, so the workbook can price either quantity. */
 const listRows = (i: number): string =>
   PARTS.map(
     (p, r) =>
@@ -93,57 +85,22 @@ const listRows = (i: number): string =>
 const listTable = (i: number, priceHead: string): string =>
   `<table class="sp__table"><thead><tr><th>Part</th><th>Qty</th><th class="sp__priceHead">${priceHead}<small>500+</small></th><th>${priceHead}<small>2,500+</small></th></tr></thead><tbody>${listRows(i)}</tbody></table>`;
 
-export const digikey = (task: StoryTask): string => `<div class="site sp sp--dk">
-  <header class="sp__mast">
-    <span class="sp__logo">${brandIcon("digikey")}</span>
-    <span class="sp__search">${ic("ui-search")}Enter keyword or part #</span>
-    <span class="sp__acct"><small>Hello, Maya</small><b>myDigiKey</b></span>
-    <span class="sp__cart">${ic("ui-package")}<i>0</i></span>
-  </header>
-  <nav class="sp__nav"><span>Products</span><span>Manufacturers</span><span>Resources</span><b>myLists</b></nav>
-  <div class="sp__body">
-    <div class="sp__crumb">myLists <i>›</i> Bracken Supply</div>
-    <div class="sp__head"><h3>Line 4 restock</h3><span class="sp__tag">${ic("ui-check")}Your pricing · Net 30</span></div>
-    ${listTable(0, "Your price")}
-  </div>
-  ${agentPointer(task.tone, task.glyph, task.title)}
-</div>`;
-
-export const mouser = (task: StoryTask): string => `<div class="site sp sp--mo">
-  <header class="sp__mast">
-    <img class="sp__logo" src="${mouserLogo}" alt="Mouser Electronics" />
-    <span class="sp__search">All<i></i>Part # / Keyword${ic("ui-search")}</span>
-    <span class="sp__acct"><small>Hello Maya</small><b>My Mouser</b></span>
-    <span class="sp__cart">${ic("ui-package")}<i>0</i></span>
-  </header>
-  <nav class="sp__nav"><span>Products</span><span>Manufacturers</span><span>Applications</span><b>Projects</b></nav>
-  <div class="sp__body">
-    <div class="sp__crumb">My Mouser <i>›</i> Projects</div>
-    <div class="sp__head"><h3>Line 4 restock</h3><span class="sp__tag">${ic("ui-check")}Account pricing</span></div>
-    ${listTable(1, "Unit price")}
-  </div>
-  ${agentPointer(task.tone, task.glyph, task.title)}
-</div>`;
-
-export const arrow = (task: StoryTask): string => `<div class="site sp sp--ar">
-  <header class="sp__mast">
-    <img class="sp__logo" src="${arrowLogo}" alt="Arrow Electronics" />
-    <span class="sp__search">Search parts${ic("ui-search")}</span>
-    <span class="sp__acct"><small>Signed in</small><b>Maya Chen</b></span>
-    <span class="sp__cart">${ic("ui-package")}<i>0</i></span>
-  </header>
-  <nav class="sp__nav"><span>Products</span><span>Manufacturers</span><span>Research</span><b>BOM Tool</b></nav>
-  <div class="sp__body">
-    <div class="sp__crumb">BOM Tool <i>›</i> Saved BOMs</div>
-    <div class="sp__head"><h3>Line 4 restock</h3><span class="sp__tag">${ic("ui-check")}Contract price</span></div>
-    ${listTable(2, "Your price")}
-  </div>
-  ${agentPointer(task.tone, task.glyph, task.title)}
-</div>`;
-
+export function quote(id: SupplierId, task: StoryTask): string {
+  const index = SUPPLIERS.indexOf(id);
+  const ref = ["42176", "42182", "42209"][index];
+  return `<div class="site sp sp--${id}">
+   <header class="sp__mast">${brandIcon("quotes")}<b>Purchasing</b><span>Requests</span><span class="sp__current">Quotes</span><span>Orders</span><i>MC</i>Maya Chen</header>
+   <div class="sp__path">Quotes ${ic("ui-chevron-right")} Line 4 restock ${ic("ui-chevron-right")} <b>${SUPPLIER_NAME[id]}–${ref}.pdf</b> <span>${ic("ui-download")} Download</span></div>
+   <div class="sp__paper">
+     <div class="sp__heading"><div class="sp__logo">${vendorLogo[id]}</div><div><b>Quotation</b><small>Ref. ${ref}</small></div></div>
+     <div class="sp__meta"><b>Line 4 restock</b><span>8 items</span><span>Currency USD</span></div>
+     ${listTable(index, "Unit price")}
+   </div>
+   ${agentPointer(task.tone, task.glyph, "Gemini")}
+ </div>`;
+}
 // ---------------------------------------------------------------------------
-// Excel for Mac, the workbook open on Maya's Mac, streamed as it is: no pointer is drawn over a Mac
-// app, so what the agent does shows as Excel's own selection and the values arriving.
+// The buyer’s local bid sheet. Cell selection and the incoming values show the work.
 
 const COLS = ["A", "B", "C", "D", "E", "F", "G", "H"];
 const ROWS = SAVED_ROW + 4;
@@ -153,7 +110,7 @@ const cell = (ref: string, text = "", cls = ""): string =>
 
 function sheetCells(): string {
   const out: string[] = [];
-  const header = ["Part", "DigiKey", "Mouser", "Arrow", "Best price", "Buy from"];
+  const header = ["Part", ...SUPPLIERS.map((id) => SUPPLIER_NAME[id]), "Best price", "Buy from"];
   for (let r = 1; r <= ROWS; r++) {
     out.push(`<b class="xl__rh" data-row="${r}">${r}</b>`);
     for (const c of COLS) {
@@ -178,33 +135,23 @@ function sheetCells(): string {
   return out.join("");
 }
 
-const ribbonTabs = [
-  "Home",
-  "Insert",
-  "Draw",
-  "Page Layout",
-  "Formulas",
-  "Data",
-  "Review",
-  "View",
-  "Automate",
-];
+const ribbonTabs = ["Price comparison", "Supplier quotes", "Delivery", "Purchase orders"];
 
 export const workbook = (): string => `<div class="site xl">
   <header class="xl__bar">
     <span class="nm__lights"><i></i><i></i><i></i></span>
-    <span class="xl__save"><small>AutoSave</small><i class="xl__toggle"></i></span>
+    <span class="xl__save"><small>On this Mac</small><i class="xl__toggle"></i></span>
     <span class="xl__quick">${ic("ui-home")}${ic("ui-download")}${ic("ui-undo")}</span>
-    <b class="xl__name">Line 4 Restock</b>
-    <span class="xl__find">${ic("ui-search")}Search (⌘ + ⌃ + U)</span>
+    <b class="xl__name">Line 4 Restock · Draft</b>
+    <span class="xl__find">${ic("ui-search")}Find a part</span>
   </header>
-  <nav class="xl__tabs">${ribbonTabs.map((t, i) => `<span${i ? "" : ' class="is-on"'}>${t}</span>`).join("")}<span class="xl__share">${ic("ui-share")}Share</span></nav>
-  <div class="xl__ribbon">
-    <span class="xl__grp xl__paste">${ic("ui-clipboard")}<small>Paste</small></span>
-    <span class="xl__grp xl__font"><span class="xl__drop">Aptos (Body)${ic("ui-chevron-down")}</span><span class="xl__drop xl__size">12${ic("ui-chevron-down")}</span><span class="xl__fmt">${ic("ui-bold")}${ic("ui-italic")}${ic("ui-underline")}</span></span>
-    <span class="xl__grp xl__num"><span class="xl__drop">Currency${ic("ui-chevron-down")}</span><span class="xl__fmt"><b>$</b><b>%</b><b>,</b></span></span>
-    <span class="xl__grp xl__styles"><span>${ic("ui-layout")}<small>Conditional<br>Formatting</small></span><span>${ic("ui-table")}<small>Format<br>as Table</small></span><span>${ic("ui-grid")}<small>Cell<br>Styles</small></span></span>
-    <span class="xl__grp xl__edit"><span><b>Σ</b><small>AutoSum</small></span><span>${ic("ui-list")}<small>Sort &amp;<br>Filter</small></span></span>
+  <nav class="xl__tabs">${ribbonTabs.map((t, i) => `<span${i ? "" : ' class="is-on"'}>${t}</span>`).join("")}<span class="xl__share">${ic("ui-file")}Save PDF</span></nav>
+  <div class="xl__terms">
+    <span>Buyer<b>Maya Chen</b></span>
+    <span>Deliver to<b>Reno · Line 4</b></span>
+    <span>Currency<b>USD ${ic("ui-chevron-down")}</b></span>
+    <span>Compare by<b>Unit price ${ic("ui-chevron-down")}</b></span>
+    <span>Quote basis<b>Contract rates</b></span>
   </div>
   <div class="xl__formula"><span class="xl__ref">B2${ic("ui-chevron-down")}</span><span class="xl__fx"><i>${ic("ui-close")}</i><i>${ic("ui-check")}</i><em>fx</em></span><span class="xl__f">500</span></div>
   <div class="xl__sheet">

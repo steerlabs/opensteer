@@ -1,25 +1,3 @@
-.demo-page {
-  --paper: #f4f6f5;
-  --accent: #18624b;
-  background: var(--paper);
-  color: #191f26;
-  font-size: 17px;
-}
-.demo-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 54px;
-  padding: 7px 20px;
-  border-bottom: 1px solid #dde2e5;
-  background: white;
-  font-size: 17px;
-}
-.demo-bar > span:last-child {
-  margin-left: 10px;
-  color: #525963;
-  font-size: 14px;
-}
 .demo-logo {
   display: inline-grid;
   place-items: center;
@@ -45,56 +23,6 @@
   width: 100%;
   height: 100%;
 }
-.demo-logo--blue {
-  background: #2563ac;
-}
-.demo-content {
-  width: min(100%, 810px);
-  padding: 21px 24px;
-}
-.demo-content h3 {
-  margin: 0;
-  font-size: 32px;
-  font-weight: 660;
-  letter-spacing: -0.035em;
-  line-height: 1.12;
-}
-.demo-content h4 {
-  margin: 0;
-  font-size: 19px;
-}
-.demo-content p {
-  margin: 8px 0 16px;
-}
-.demo-meta {
-  color: #505963;
-  font-size: 15px;
-}
-.demo-table {
-  width: 100%;
-  margin-top: 17px;
-  border-collapse: separate;
-  border-spacing: 0;
-  border: 1px solid #dce2e4;
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fff;
-  font-size: 16px;
-}
-.demo-table th,
-.demo-table td {
-  padding: 10px 12px;
-  border-bottom: 1px solid #e5e7e9;
-  text-align: left;
-}
-.demo-table th {
-  background: #edf2f2;
-  color: #3c4650;
-  font-size: 14px;
-}
-.demo-table tr:last-child td {
-  border-bottom: 0;
-}
 .demo-pill {
   display: inline-block;
   padding: 4px 8px;
@@ -105,38 +33,10 @@
   font-weight: 650;
   white-space: nowrap;
 }
-.demo-pill--amber {
-  background: #faecd5;
-  color: #854414;
-}
 .demo-pill--blue {
   background: #e1ebf9;
   color: #244c82;
 }
-.demo-pill--gray {
-  background: #edf0f3;
-  color: #424a54;
-}
-.demo-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 13px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 16px;
-  font-weight: 650;
-}
-.demo-result {
-  padding: 11px 13px;
-  border-radius: 8px;
-  background: #e3f1e8;
-  color: #14523b;
-  font-size: 16px;
-  font-weight: 650;
-}
-.demo-state[hidden],
-.demo-panel[hidden] {
+.demo-state[hidden] {
   display: none !important;
 }

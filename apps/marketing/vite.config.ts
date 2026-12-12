@@ -89,7 +89,7 @@ function siteShell(): Plugin {
           meta(
             "property",
             "og:image:alt",
-            "Opensteer: the last human interface for every AI agent",
+            "Opensteer — The last human interface for every AI agent",
           ),
           meta("name", "twitter:card", "summary_large_image"),
         );

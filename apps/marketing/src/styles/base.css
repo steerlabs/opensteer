@@ -163,6 +163,15 @@ button {
   transition: transform 420ms var(--ease-out);
 }
 /* Tucked away, it is hidden outright, so no part of it (a glow, a descender) shows over the hero. */
+/* Start in the hidden position before the landing script runs, including the first paint on iOS. */
+@media (scripting: enabled) {
+  html:not(.js) .home .nav {
+    position: fixed;
+    visibility: hidden;
+    transform: translateY(calc(-100% - 2px));
+    transition: none;
+  }
+}
 .js .home .nav {
   position: fixed;
   inset: env(safe-area-inset-top, 0px) 0 auto;

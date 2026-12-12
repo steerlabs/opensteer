@@ -3,7 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Opensteer: the last human interface for every AI agent</title>
+    <title>Opensteer — The last human interface for every AI agent</title>
+    <link
+      rel="preload"
+      as="image"
+      type="image/webp"
+      href="/src/demo/assets/northstar.webp"
+      fetchpriority="low"
+    />
     <meta
       name="description"
       content="Manage and collaborate with all your agents across your computer, phone, browsers, and apps. Run Claude, Codex, Gemini, or local models on your real accounts. Free and open source."
@@ -88,94 +95,11 @@
           stroke-linejoin="round"
         />
       </symbol>
-      <symbol id="l-open" viewBox="0 0 32 32">
-        <g
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M10.5 9.5 4 16l6.5 6.5M21.5 9.5 28 16l-6.5 6.5M18.2 6.5l-4.4 19" />
-        </g>
-      </symbol>
-      <symbol id="l-vault" viewBox="0 0 32 32">
-        <g
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <rect x="4.5" y="5.5" width="23" height="20" rx="3" />
-          <circle cx="15" cy="15.5" r="5" />
-          <path
-            d="M15 12.4v1.4M15 17.2v1.4M11.9 15.5h1.4M16.7 15.5h1.4M23.5 12.5v6M8 25.5v2M24 25.5v2"
-          />
-        </g>
-      </symbol>
-      <symbol id="l-stop" viewBox="0 0 32 32">
-        <g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
-          <circle cx="16" cy="16" r="11.5" />
-          <rect x="11.5" y="11.5" width="9" height="9" rx="1.6" />
-        </g>
-      </symbol>
-      <symbol id="l-log" viewBox="0 0 32 32">
-        <g
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <rect x="7" y="5.5" width="18" height="22" rx="2.5" />
-          <path d="M12.5 4h7v3.5h-7zM11.5 13h9M11.5 17.5h9M11.5 22h5.5" />
-        </g>
-      </symbol>
-      <symbol id="l-routine" viewBox="0 0 32 32">
-        <g
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M26.5 16A10.5 10.5 0 1 1 22.4 7.7" />
-          <path d="M23.2 3.8l-.6 4.2 4.2.6" />
-          <path d="M16 10.5V16l3.6 2.4" />
-        </g>
-      </symbol>
-      <symbol id="l-profiles" viewBox="0 0 32 32">
-        <g
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.25"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <circle cx="16" cy="16" r="11.5" />
-          <circle cx="16" cy="16" r="4.4" />
-          <path d="M16 11.6h10.6M12.2 18.2 6.9 9.1M19.8 18.2l-5.3 9.2" />
-        </g>
-      </symbol>
-      <symbol id="l-cube" viewBox="0 0 32 32">
-        <g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
-          <path d="M16 4 26.5 10v12L16 28 5.5 22V10z" />
-          <path d="M5.5 10 16 16l10.5-6M16 16v12" />
-        </g>
-      </symbol>
-      <symbol id="l-layers" viewBox="0 0 32 32">
-        <g fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
-          <path d="M16 5 28 11l-12 6-12-6z" />
-          <path d="M4 16l12 6 12-6M4 21l12 6 12-6" />
-        </g>
-      </symbol>
     </svg>
 
     <!-- site:nav -->
 
     <main id="top">
-      <!-- 1. Hero: the words on the left, the film of Opensteer at work on the right -->
       <section class="hero" aria-labelledby="hero-title">
         <span class="hero__end" aria-hidden="true"></span>
         <div class="pane hero__copy">
@@ -183,7 +107,7 @@
             <span class="orb orb--hero" aria-hidden="true"></span>opensteer
           </div>
           <h1 class="intro__title" id="hero-title">
-            <span>The last human interface</span> <em>for every AI agent.</em>
+            <span>The last <span>human interface</span></span> <em>for every AI agent.</em>
           </h1>
           <div class="hero__aside">
             <p class="intro__sub">
@@ -199,7 +123,8 @@
                 href="https://github.com/steerlabs/opensteer"
                 target="_blank"
                 rel="noopener"
-                ><svg aria-hidden="true"><use href="#i-star" /></svg>Star on GitHub</a
+                ><svg aria-hidden="true"><use href="#i-star" /></svg
+                ><span><span class="cta-verb">Star on </span>GitHub</span></a
               >
             </div>
           </div>
@@ -209,305 +134,344 @@
             class="film-view"
             id="film-view"
             role="img"
-            aria-label="Opensteer on a Mac: Claude builds a board deck in PowerPoint from a Salesforce report, Alex enters a Microsoft sign-in code only Alex should enter, Claude checks every slide on Alex’s iPhone, Alex approves the send from the phone, and ChatGPT, asked in its own app, reads Alex’s Salesforce dashboard after Alex allows it once in Opensteer, then answers in ChatGPT"
+            aria-label="From an iPhone, Alex asks Claude to build a deck on a Mac from a private sales portal with no API. Alex signs in, Claude checks the slides in the board’s iPhone app, and Alex approves sharing them. ChatGPT reads the same report to draft an investor update."
           ></div>
-          <button type="button" class="film-toggle" id="film-toggle" aria-label="Pause">
-            <svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="4" y="3" width="2.6" height="10" rx="1" />
-              <rect x="9.4" y="3" width="2.6" height="10" rx="1" />
-            </svg>
-            <svg class="i-play" viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M5 3.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L5.9 2.7a.6.6 0 0 0-.9.5z"
-              />
-            </svg>
-          </button>
+          <div class="player">
+            <span id="film-caption"></span>
+            <button
+              type="button"
+              class="film-toggle"
+              id="film-toggle"
+              aria-label="Pause demo"
+              aria-controls="film-view"
+              aria-describedby="film-caption"
+              aria-keyshortcuts="ArrowLeft ArrowRight"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                <path
+                  class="i-pause"
+                  d="M9 7v10M15 7v10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="3"
+                  stroke-linecap="round"
+                />
+                <path
+                  class="i-play"
+                  d="M8 6.8q0-1.65 1.5-.8l9 5.2q1.4.8 0 1.6l-9 5.2Q8 18.85 8 17.2Z"
+                />
+                <path
+                  class="i-next"
+                  d="m10 6 6 6-6 6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          </div>
         </div>
       </section>
 
-      <!-- 2. Four agents on launch day, and the one question that needs the person -->
-      <section class="pane thesis" aria-label="See every task in one workspace">
-        <div class="thesis__words reveal">
+      <section id="workspace" class="pane thesis" aria-labelledby="parallel-title">
+        <div class="section-intro reveal">
+          <h2 id="parallel-title" class="headline">One computer. <br /><em>Four cursors.</em></h2>
           <p class="lead">
-            <b>See what every agent is doing.</b> Claude traces signups in Google Analytics, Gemini
-            books a press call in Calendar, GPT drafts Slack updates, and Qwen handles Gmail on your
-            Mac.
-          </p>
-          <p class="lead lead--kicker">
-            Four agents run launch day. You make the one call that needs you.
+            One agent waits for you to pick a cover. The other three keep working, including a local
+            model on your Mac.
           </p>
         </div>
         <div class="thesis__stage" id="handoff"></div>
       </section>
 
-      <!-- 3. The words left, an agent working in signed-in apps right -->
-      <section class="split" aria-label="Your real computer">
+      <section id="demos" class="split" aria-labelledby="apps-title">
         <div class="pane split__words">
           <div class="split__inner reveal">
+            <h2 class="headline" id="apps-title">Your apps are <em>the API.</em></h2>
             <p class="lead">
-              <b>Your apps, signed in and ready.</b> Agents work in the Chrome sign-ins and Mac apps
-              you already use. Watch one price a restock at three suppliers, at your prices,
-              straight into Excel.
+              Your purchasing portal has no API. Gemini reads three private quotes and fills in the
+              bid sheet on your Mac.
             </p>
             <div class="pillars">
               <div class="pillar">
                 <svg class="line" aria-hidden="true"><use href="#l-accounts" /></svg>
-                <h3>Your sign-ins, your prices</h3>
-                <p>
-                  Agents open approved sites in your Chrome profile, so they see your saved lists
-                  and your account pricing.
-                </p>
+                <h3>Already signed in</h3>
+                <p>Share a Chrome tab with your team’s negotiated prices.</p>
               </div>
               <div class="pillar">
                 <svg class="line" aria-hidden="true"><use href="#l-cursors" /></svg>
-                <h3>Step into the app</h3>
-                <p>
-                  Click into the same Excel window. Order 2,500 instead of 500 and watch the
-                  cheapest supplier change.
-                </p>
+                <h3>Take the mouse</h3>
+                <p>Change the order from 500 to 2,500 units. Gemini rechecks every bid.</p>
               </div>
             </div>
           </div>
         </div>
-        <div
-          class="pane split__art"
-          id="lightsplit"
-          aria-label="Gemini reads parts prices at DigiKey, Mouser and Arrow and fills an Excel workbook"
-        ></div>
+        <div class="pane split__art" id="lightsplit"></div>
       </section>
 
-      <!-- 4. Four films behind a tab switcher -->
-      <section class="pane gallery" aria-label="One interface for every way you work">
-        <div class="gallery__top reveal">
-          <p class="lead">
-            <b>Work with agents your way.</b> Give each agent its own job, or work in the same doc
-            and decide what happens next.
-          </p>
-          <div class="chips chips--top">
-            <a class="chip" href="{{macDownload}}"
-              >Download for Mac<svg aria-hidden="true"><use href="#i-arrow" /></svg
-            ></a>
-            <a
-              class="chip"
-              href="https://github.com/steerlabs/opensteer"
-              target="_blank"
-              rel="noopener"
-              >GitHub<svg aria-hidden="true"><use href="#i-arrow" /></svg
-            ></a>
-          </div>
-        </div>
-        <div class="gallery__stage" id="gallery" role="tabpanel" aria-labelledby="gal-tab-0"></div>
-        <div class="gallery__dock">
-          <div class="pill" role="tablist" aria-label="Ways of working" id="gal-tabs">
-            <button
-              type="button"
-              role="tab"
-              aria-selected="true"
-              id="gal-tab-0"
-              aria-controls="gallery"
-              data-gal="0"
-            >
-              Parallel agents
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="false"
-              id="gal-tab-1"
-              aria-controls="gallery"
-              data-gal="1"
-            >
-              Chrome &amp; Mac apps
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="false"
-              id="gal-tab-2"
-              aria-controls="gallery"
-              data-gal="2"
-            >
-              Edit together live
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected="false"
-              id="gal-tab-3"
-              aria-controls="gallery"
-              data-gal="3"
-            >
-              Approve or stop
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. Two close ups: the task stream left, permission and Stop right -->
-      <section class="twin twin--grid" aria-label="Tasks and permissions">
+      <section class="twin twin--grid" aria-label="Notifications and permissions">
         <div class="pane twin__pane">
           <div class="closeup" id="stream"></div>
-          <p class="lead lead--sm twin__caption reveal">
-            <b>Know what needs you.</b> Agents keep working while you’re in a meeting. When one
-            needs a call only you can make, like a $48,200 bill, click the notification and answer.
-          </p>
+          <div class="twin__caption reveal">
+            <h2 class="headline">Skip the play-by-play.</h2>
+            <p class="lead">
+              Claude spots duplicate charges in a freight portal. Put the $48,200 invoice on hold
+              without leaving your call.
+            </p>
+          </div>
         </div>
         <div class="pane twin__pane">
           <div class="closeup" id="controls"></div>
-          <p class="lead lead--sm twin__caption reveal">
-            <b>Choose what an agent can use.</b> Grant access to a browser profile, app, or device.
-            Let an agent use your Gusto login once to check benefits renewal dates.
-          </p>
+          <div class="twin__caption reveal">
+            <h2 class="headline">Give access once.</h2>
+            <p class="lead">
+              Let an agent sign in to your private benefits portal once to check the renewal
+              deadline.
+            </p>
+          </div>
         </div>
       </section>
 
-      <!-- 6. Every device left, open source right -->
-      <section class="twin twin--devices" aria-label="Devices and open source">
+      <section class="twin twin--devices" id="devices-and-hosting" aria-label="Devices and hosting">
         <div class="pane twin__pane screens">
-          <div class="devices" id="devices" role="tabpanel" aria-labelledby="device-mac"></div>
           <div class="twin__foot reveal">
-            <p class="lead lead--sm">
-              <b>Put your other devices to work.</b> Export a catalog on a Mac mini, install a
-              TestFlight beta on your iPhone, or reconcile Shopify inventory on an Android Agent
-              Phone.
+            <h2 class="headline">Let agents control <em>your phone.</em></h2>
+            <p class="lead captions" id="device-caption">
+              <span aria-hidden="false"
+                >Claude drags the Brilliance slider in Photos on your iPhone. Watch the light change
+                as it moves.</span
+              >
+              <span aria-hidden="true"
+                >On Android, Claude types a photo note into an offline field journal. You decide
+                when to save it.</span
+              >
             </p>
-            <div class="pill pill--sm" role="tablist" aria-label="Device" id="device-seg">
-              <button
-                type="button"
-                role="tab"
-                aria-selected="true"
-                id="device-mac"
-                aria-controls="devices"
-                data-device="mac"
-              >
-                Mac
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                id="device-iphone"
-                aria-controls="devices"
-                data-device="iphone"
-              >
-                iPhone
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected="false"
-                id="device-android"
-                aria-controls="devices"
-                data-device="android"
-              >
-                Android
-              </button>
+            <div class="phone-controls">
+              <div class="pill pill--sm" role="tablist" aria-label="Phone demo" id="device-seg">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="true"
+                  id="device-iphone"
+                  aria-controls="devices"
+                >
+                  iPhone
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected="false"
+                  id="device-android"
+                  aria-controls="devices"
+                >
+                  Android
+                </button>
+              </div>
+              <div class="phone-activity" aria-hidden="true">
+                <span data-mark="claude"></span><b>Claude</b>
+                <span id="phone-action">Editing photo</span>
+              </div>
             </div>
           </div>
+          <div
+            class="devices"
+            id="devices"
+            aria-describedby="device-caption"
+            role="tabpanel"
+            aria-labelledby="device-iphone"
+          ></div>
         </div>
-        <div class="pane twin__pane open">
-          <div class="sculpt" aria-hidden="true">
-            <span class="sculpt__halo"></span>
-            <span class="orb sculpt__pearl"></span>
-          </div>
+        <section class="pane twin__pane cloud" id="cloud-computer" aria-labelledby="cloud-title">
           <div class="twin__foot reveal">
-            <p class="lead lead--sm">
-              <b>Open source, including the tools.</b> Read the MIT-licensed code, run Opensteer on
-              your own Mac, or write a plugin for the internal tool only your company uses.
+            <h2 class="headline" id="cloud-title">Close your laptop. <em>Keep going.</em></h2>
+            <p class="lead">
+              Run agents 24/7 on a Cloud Computer, or host Opensteer free on your Mac or Linux
+              server.
             </p>
             <div class="chips">
+              <a class="chip" href="{{cloudComputer}}"
+                >Cloud Computer<svg aria-hidden="true"><use href="#i-arrow" /></svg
+              ></a>
               <a
                 class="chip"
                 href="https://github.com/steerlabs/opensteer"
                 target="_blank"
                 rel="noopener"
-                >GitHub<svg aria-hidden="true"><use href="#i-arrow" /></svg
+                >Source code<svg aria-hidden="true"><use href="#i-arrow" /></svg
               ></a>
             </div>
           </div>
-        </div>
+          <div class="cloud__stage" id="cloud-stack">
+            <noscript><div class="cloud__computer"></div></noscript>
+          </div>
+        </section>
       </section>
 
-      <!-- 7. The ribbon of apps, agents and models Opensteer works with -->
-      <section class="pane eco" aria-label="Models and tools">
+      <section class="pane eco" id="agents" aria-labelledby="agents-title">
         <div class="eco__ribbon" id="ribbon"></div>
-        <div class="eco__bottom">
-          <div class="eco__words reveal">
+        <div class="eco__bottom reveal">
+          <div>
+            <h2 class="headline" id="agents-title">
+              Change agents. <br /><em>Keep your setup.</em>
+            </h2>
             <p class="lead">
-              <b>Bring every model, subscription, and tool.</b> Sign in with the Claude, ChatGPT, or
-              Gemini plan you already pay for, run free models on your own Mac, and plug in anything
-              else with an API key or MCP.
+              Switch agents without reconnecting your apps, files, or browser profiles.
             </p>
-            <div class="pillars pillars--tight">
-              <div class="pillar">
-                <svg class="line" aria-hidden="true"><use href="#l-models" /></svg>
-                <h3>Choose a model per task</h3>
-                <p>
-                  Put the strongest model on the contract and a free local one on 4,000 receipts.
-                  Connect Ollama, LM Studio, or any OpenAI-compatible server.
-                </p>
-              </div>
-              <div class="pillar">
-                <svg class="line" aria-hidden="true"><use href="#l-plug" /></svg>
-                <h3>Plugins, skills, and MCP</h3>
-                <p>
-                  Install tools and skills, or add any MCP server. Let ChatGPT or Claude.ai use your
-                  apps too, and approve what they can do.
-                </p>
-              </div>
+          </div>
+          <div class="pillars">
+            <div class="pillar">
+              <svg class="line" aria-hidden="true"><use href="#l-models" /></svg>
+              <h3>Bring your subscriptions</h3>
+              <p>
+                Use your Claude Code or Codex plan, or run models locally with Ollama or LM Studio.
+              </p>
+            </div>
+            <div class="pillar">
+              <svg class="line" aria-hidden="true"><use href="#l-plug" /></svg>
+              <h3>Stay in your AI app</h3>
+              <p>
+                Connect ChatGPT, Claude, or Cursor over MCP. Control your devices from the chat
+                you’re in.
+              </p>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 8. The 4 by 2 spec grid -->
-      <section class="pane spec" aria-label="Details">
-        <ul class="spec__grid reveal">
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-open" /></svg>
-            <h3>Open source</h3>
-            <p>MIT-licensed code on GitHub.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-vault" /></svg>
-            <h3>Mac vault</h3>
-            <p>Saved logins and cards stay on the Mac that holds them.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-stop" /></svg>
-            <h3>Stop a run</h3>
-            <p>End active work from your Mac or phone.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-log" /></svg>
-            <h3>Work history</h3>
-            <p>Review task activity and connected-agent operations.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-routine" /></svg>
-            <h3>Scheduled work</h3>
-            <p>Have an agent clear your inbox every morning at 7.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-profiles" /></svg>
-            <h3>Chrome sign-ins</h3>
-            <p>Reuse approved site sign-ins from your Chrome profile.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-cube" /></svg>
-            <h3>Your AI accounts</h3>
-            <p>Pick a model from your connected accounts.</p>
-          </li>
-          <li>
-            <svg class="line" aria-hidden="true"><use href="#l-layers" /></svg>
-            <h3>Your own tools</h3>
-            <p>Add plugins, skills, and compatible MCP servers.</p>
-          </li>
-        </ul>
+      <section class="pane routine" id="automations" aria-labelledby="details-title">
+        <div class="routine__inner">
+          <div class="reveal">
+            <h2 class="headline" id="details-title">Ask once. <em>Run it every week.</em></h2>
+            <p class="lead">
+              Give Opensteer a task and a schedule. Your agent works in your signed-in browser and
+              Mac apps while you’re away. Review the result from your phone.
+            </p>
+          </div>
+          <figure class="routine__thread reveal" aria-label="Example of a weekly task in Opensteer">
+            <blockquote>
+              Every Friday at 4 PM, check my hours in the studio portal and draft Northstar’s
+              invoice in Pages. Let me review it first.
+            </blockquote>
+            <figcaption>
+              <div class="routine__agent">
+                <span data-mark="claude" aria-hidden="true"></span>Claude
+                <time datetime="2026-12-11T16:02">Friday, 4:02 PM</time>
+              </div>
+              <p>I found 32 billable hours. The $4,000 draft is ready in Pages.</p>
+              <button
+                class="routine__file"
+                type="button"
+                id="review-draft"
+                aria-haspopup="dialog"
+                aria-controls="invoice"
+              >
+                <span class="routine__thumb" aria-hidden="true"></span>
+                <span>Invoice #1042 <small>Review draft</small></span>
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M14 4h6v6m0-6-6.5 6.5M10 20H4v-6m0 6 6.5-6.5" />
+                </svg>
+              </button>
+            </figcaption>
+          </figure>
+        </div>
+        <dialog class="invoice" id="invoice" aria-label="Example invoice draft">
+          <form method="dialog">
+            <span>Draft preview</span>
+            <button type="submit" aria-label="Close preview" autofocus>
+              <svg
+                viewBox="0 0 24 24"
+                width="19"
+                height="19"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="m6 6 12 12 M6 18 18 6" />
+              </svg>
+            </button>
+          </form>
+          <article class="invoice__sheet">
+            <header>
+              <strong
+                ><svg
+                  viewBox="0 0 36 24"
+                  width="36"
+                  height="24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M0 24 12 0h6L6 24zm9 0L21 0h6L15 24zm9 0L30 0h6L24 24z" /></svg
+                >Vale Studio</strong
+              >
+              <span>Dec 11, 2026</span>
+            </header>
+            <h3>Invoice <span>#1042</span></h3>
+            <dl>
+              <div>
+                <dt>Bill to</dt>
+                <dd>Northstar</dd>
+              </div>
+              <div>
+                <dt>Work week</dt>
+                <dd>Dec 7–11, 2026</dd>
+              </div>
+            </dl>
+            <table aria-label="Billable hours">
+              <thead>
+                <tr>
+                  <th scope="col">Service</th>
+                  <th scope="col">Hours</th>
+                  <th scope="col">Rate</th>
+                  <th scope="col">Amount</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Art direction</th>
+                  <td>8</td>
+                  <td>$125</td>
+                  <td>$1,000</td>
+                </tr>
+                <tr>
+                  <th scope="row">Design</th>
+                  <td>18</td>
+                  <td>$125</td>
+                  <td>$2,250</td>
+                </tr>
+                <tr>
+                  <th scope="row">Revisions</th>
+                  <td>6</td>
+                  <td>$125</td>
+                  <td>$750</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">Total</th>
+                  <td>32</td>
+                  <td colspan="2">$4,000</td>
+                </tr>
+              </tfoot>
+            </table>
+          </article>
+        </dialog>
       </section>
 
-      <!-- 9. The closing strip: the app, the hero's line in its serif, and the download -->
-      <section class="pane closing" aria-label="Get Opensteer">
+      <section class="pane closing" aria-labelledby="closing-title">
         <span class="closing__icon appicon" aria-hidden="true"
           ><img
             src="/src/demo/icons/opensteer-mac.png"
@@ -518,25 +482,16 @@
             decoding="async"
         /></span>
         <div class="closing__words reveal">
-          <h2 class="closing__title">
-            <span>Your agents do the work.</span> <em>You make the calls.</em>
-          </h2>
-          <p class="closing__meta">
-            <span>macOS 13 or later</span><span>Apple silicon</span><span>iPhone and Android</span
-            ><span>MIT license</span>
-          </p>
+          <h2 class="headline" id="closing-title">Give your agents <em>a computer.</em></h2>
+          <p class="closing__meta">Free and open source · macOS 13+ · <span>Apple silicon</span></p>
         </div>
         <div class="closing__ctas reveal">
           <a class="btn btn--ember btn--lg" href="{{macDownload}}"
-            ><svg aria-hidden="true"><use href="#i-download" /></svg>Download for Mac</a
+            ><span data-mark="apple" aria-hidden="true"></span>Download for Mac</a
           >
-          <a
-            class="btn btn--lg"
-            href="https://github.com/steerlabs/opensteer"
-            target="_blank"
-            rel="noopener"
-            ><svg aria-hidden="true"><use href="#i-star" /></svg>Star on GitHub</a
-          >
+          <a class="chip" href="/download"
+            >Setup guide<svg aria-hidden="true"><use href="#i-arrow" /></svg
+          ></a>
         </div>
       </section>
     </main>

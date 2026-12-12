@@ -1,6 +1,6 @@
 import type { Chapter } from "./story/engine.js";
-import { ic, type StoryTask } from "./story/kit.js";
-import { composer, questionCard, taskRow, threadDock, workLog } from "./story/mac.js";
+import { favicon, ic, profile, type StoryTask } from "./story/kit.js";
+import { composer, questionCard, sidebar, threadDock, workLog } from "./story/mac.js";
 import { clickOn, hover, say, setRow, YOU } from "./story/moves.js";
 import { frame, isCompact, mountScene, windowStage } from "./story/scene.js";
 import { brandIcon } from "./icons/brands.js";
@@ -9,8 +9,8 @@ import { enterHand } from "./scenes/work.js";
 import "./closeups.css";
 
 // ---------------------------------------------------------------------------
-// Know what needs you: Maya is on a Zoom call while agents work. A notification comes in: Claude
-// needs her answer on a $48,200 AWS bill. She clicks it, Opensteer opens straight to the question
+// Know what needs you: Maya is on a team call while agents work. A notification comes in: Claude
+// needs her answer on a $48,200 freight bill. She clicks it, Opensteer opens straight to the question
 // with every other task still running beside it, and she makes the call only she should.
 
 /** The menu bar mark, drawn as desktop main draws its template image: a disc, and a dot cut
@@ -20,9 +20,9 @@ const osGlyph = `<svg class="ny__glyph" viewBox="0 0 16 16" aria-hidden="true">
   <circle cx="8" cy="8" r="5.76" fill="currentColor" mask="url(#ny-gap)"/><circle class="ny__dot" cx="12.8" cy="12.8" r="2.4" fill="currentColor"/>
 </svg>`;
 const tile = (name: string, cls = ""): string =>
-  `<div class="zm__tile${cls ? ` ${cls}` : ""}"><b>${name}</b><span>${ic("ui-mic-off")}${name}</span></div>`;
+  `<div class="zm__tile${cls ? ` ${cls}` : ""}"><span>${ic("ui-mic-off")}${name}</span></div>`;
 
-const zoomCall = `<div class="zm">
+const teamCall = `<div class="zm">
   <div class="zm__bar"><span class="nm__lights"><i></i><i></i><i></i></span><span class="zm__lock">${brandIcon("zoom")}</span><b>Zoom Meeting</b><span class="zm__view">View</span></div>
   <div class="zm__grid">
     ${tile("Priya Raman", "is-talking")}${tile("Dan Okafor")}${tile("Lena Fischer")}${tile("Maya Chen", "is-you")}
@@ -36,7 +36,7 @@ const zoomCall = `<div class="zm">
 const banner = `<div class="ny__note">
   <span class="ny__x">${ic("ui-close")}</span>
   <img src="${opensteerIcon}" width="40" height="40" alt="" />
-  <div><b>Pay vendor bills</b><p>Pay the $48,200 AWS invoice?</p></div>
+  <div><b>Pay vendor bills</b><p>Pay the $48,200 freight invoice?</p></div>
   <small>now</small>
 </div>`;
 
@@ -45,12 +45,12 @@ const bills: StoryTask = {
   tone: "amber",
   glyph: "task-receipt",
   title: "Pay vendor bills",
-  ask: "Pay the $48,200 AWS invoice?",
+  ask: "Pay the $48,200 freight invoice?",
 };
 const chase: StoryTask = {
   id: "chase",
   tone: "sky",
-  glyph: "task-inbox",
+  glyph: "task-document",
   title: "Chase late invoices",
 };
 const close: StoryTask = {
@@ -72,36 +72,40 @@ const billsDock = threadDock(bills, {
   cls: "is-shown is-asking",
   body: `<div class="msg">Pay this month’s vendor bills. Ask me before anything over $10k.</div>
     ${workLog(bills.id, [], { done: "Worked for 3m 12s" }).replace('class="work"', 'class="work is-done"')}
-    <p class="say">September’s AWS bill is <b>$48,200</b>, twice August’s. 31 GPU instances in us-east-1 sat idle for 18 days.</p>
+    <p class="say">September’s freight bill is <b>$48,200</b>, twice August’s. The same 31 deliveries appear on two invoices.</p>
     <div class="msg msg--later" data-say="answer">Don’t pay yet</div>
-    <p class="say" data-say="held">Holding it. I’ll ask AWS to credit the idle instances and bring you their answer.</p>`,
+    <p class="say" data-say="held">Holding it. I’ll flag the duplicate deliveries in the carrier portal and follow up.</p>`,
   foot: `${questionCard(
     "bills",
-    "Pay the $48,200 AWS invoice?",
-    "Bill.com · From Operating ••4410 · Due Oct 10",
+    "Pay the $48,200 freight invoice?",
+    "Carrier portal · Invoice #2018 · Due Oct 10",
     [
-      ["Pay it now", "Pays AWS $48,200 today"],
-      ["Don’t pay yet", "Ask AWS about the idle instances first"],
+      ["Pay it now", "Pays the carrier $48,200 today"],
+      ["Don’t pay yet", "Check the duplicate deliveries first"],
     ],
   )}${composer({ hint: "Type your own answer…", computer: "Studio Mac", send: "stop", cls: "cmp--attached" })}`,
 });
 
 /** Opensteer, opened from the notification straight to the question, the other work still going. */
 const appWindow = `<div class="nyw">
-  <aside class="nyw__side">
-    <header class="nyw__sideHead"><span class="nm__lights"><i></i><i></i><i></i></span><span class="nyw__icons">${ic("ui-agents")}${ic("ui-waveform")}${ic("ui-search")}${ic("ui-collapse")}</span></header>
-    <div class="nyw__tasksHead"><span>Tasks</span><span class="nyw__filter">Active${ic("ui-chevron-down")}</span></div>
-    <div class="nyw__tasks">
-      ${taskRow(bills, "ask")}${taskRow(chase, "work")}${taskRow(close, "work")}${taskRow(renewals, "work")}
-    </div>
-  </aside>
+  ${sidebar({
+    me: "Maya",
+    tasks: [
+      { task: bills, state: "ask" },
+      ...[chase, close, renewals].map((task) => ({ task, state: "work" })),
+    ],
+    tabs: [
+      { id: "freight", icon: favicon("dispatch") + profile("W", "w"), title: "Carrier portal" },
+      { id: "invoices", icon: favicon("ledger") + profile("W", "w"), title: "Vendor invoices" },
+    ],
+  })}
   <main class="nyw__main">${billsDock}</main>
 </div>`;
 
 const needsYou = (): string =>
   windowStage(`<div class="ny">
   <div class="ny__wall"></div>
-  <div class="ny__call">${zoomCall}</div>
+  <div class="ny__call">${teamCall}</div>
   <div class="ny__bar">
     <span class="ny__menus"><span>View</span><span>Meeting</span><span>Window</span><span>Help</span></span>
     <span class="ny__extras">
@@ -120,12 +124,11 @@ const W = 680;
 const H = 640;
 const whole = { x: 0, y: 0, w: W, h: H };
 /** On a phone: the top right corner, where the notification lands, then the open question. */
-const corner = { x: 250, y: 0, w: 430, h: 404 };
-const question = { x: 204, y: 112, w: 440, h: 468 };
+const corner = { x: 250, y: 0, w: 430, h: 342 };
+const question = { x: 222, y: 187, w: 438, h: 348 };
 
 const notice: Chapter = {
   id: "needs-you",
-  ms: 13300,
   async run(ctx) {
     const ny = ".ny";
     await frame(ctx, whole, corner);
@@ -136,6 +139,7 @@ const notice: Chapter = {
     // Mid-call, the question arrives as a notification.
     ctx.cls(ny, "is-attn");
     ctx.cls(ny, "is-note");
+    if (ctx.poster && isCompact(ctx)) return;
     await ctx.wait(1700);
 
     // Maya clicks it, and Opensteer opens straight to the question.
@@ -166,7 +170,7 @@ const notice: Chapter = {
 export function mountStream(el: HTMLElement): void {
   mountScene(el, {
     label:
-      "Maya is on a Zoom call when a notification arrives: Claude asks whether to pay a $48,200 AWS invoice, twice August’s. She clicks it, Opensteer opens straight to the question while her other tasks keep running, and she tells Claude not to pay yet.",
+      "Maya is on a team call when a notification arrives: Claude asks whether to pay a $48,200 freight invoice, twice August’s. She clicks it, Opensteer opens straight to the question while her other tasks keep running, and she tells Claude not to pay yet.",
     width: W,
     height: H,
     render: needsYou,

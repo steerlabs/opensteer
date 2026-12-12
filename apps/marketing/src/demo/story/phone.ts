@@ -44,6 +44,7 @@ export const drawerScreen = (
       .join("")}
   </div>
   <small class="ip__sec ip__sec--done">Done <em>12</em></small>
+  <small class="ip__sec ip__sec--done">Scheduled</small>
   <div class="ip__drawerFoot"><span class="ip__glass ip__me">A</span><span class="ip__glass ip__search">${ic("ui-search")}</span><span class="ip__new">${ic("ui-compose")}</span></div>
 </section>`;
 

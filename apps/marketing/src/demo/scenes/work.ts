@@ -1,20 +1,16 @@
 import { brandIcon, type BrandIcon } from "../icons/brands.js";
 import type { Ctx } from "../story/engine.js";
-import { ic, mark, profile, type StoryTask } from "../story/kit.js";
+import { mark, profile, type StoryTask } from "../story/kit.js";
 import { desktopWindow, sidebar, webPlace, type TabSpec } from "../story/mac.js";
 import { occupy, YOU } from "../story/moves.js";
-import { agentPointer } from "../story/sites.js";
 import "./work.css";
 
 export const studio = "Studio Mac";
 
-export const logo = (glyph: string, tone: string): string =>
-  `<span class="demo-logo demo-logo--${tone}">${ic(glyph)}</span>`;
-
 export const appLogo = (name: BrandIcon): string =>
   `<span class="demo-logo demo-logo--brand">${brandIcon(name)}</span>`;
 
-export const previewLogo = logo("ui-image", "blue");
+export const previewLogo = `<img class="os-app-art" src="/demo/Preview.webp" alt="">`;
 
 export const workTab = (id: string, icon: string, title: string): TabSpec => ({
   id,
@@ -63,26 +59,6 @@ export async function enterHand(ctx: Ctx, start: string, fx = 0.8, fy = 0.9): Pr
   await ctx.fly(YOU, ctx.at(start, fx, fy), { ms: 0 });
   ctx.cls(YOU, "is-on");
 }
-
-export const demoPage = (
-  cls: string,
-  {
-    icon,
-    brand,
-    user,
-    body,
-    task,
-  }: { icon: string; brand: string; user: string; body: string; task?: StoryTask },
-): string =>
-  `<div class="site demo-page ${cls}">
-    <div class="demo-bar">${icon}<b>${brand}</b><span>${user}</span></div>
-    <div class="demo-content">${body}</div>
-    ${task ? agentPointer(task.tone, task.glyph, task.title) : ""}
-  </div>`;
-
-export const demoTable = (head: string[], rows: string[][]): string =>
-  `<table class="demo-table"><thead><tr>${head.map((cell) => `<th>${cell}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 
 export const pill = (label: string, tone = "green"): string =>
   `<span class="demo-pill demo-pill--${tone}">${label}</span>`;

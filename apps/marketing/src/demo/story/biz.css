@@ -1,6 +1,6 @@
 /* The light desktop app surfaces in the film. */
 
-/* ---------- Salesforce: Q3 pipeline report ---------- */
+/* ---------- Northstar: Q3 sales ledger ---------- */
 .crm {
   background: #edf2f9;
   color: #172b4d;
@@ -9,7 +9,7 @@
 .crm__nav {
   height: 56px;
   background: #fff;
-  border-bottom: 2px solid #0176d3;
+  border-bottom: 2px solid #166d69;
 }
 .crm__global,
 .crm__navigation {
@@ -24,10 +24,20 @@
   height: 30px;
   border-bottom: 1px solid #dce2ec;
 }
+.crm__logo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.crm__logo b {
+  font-weight: 450;
+  color: #627485;
+}
 .crm__logo svg {
-  display: block;
-  width: 37px;
-  height: 25px;
+  width: 21px;
+  height: 21px;
 }
 .crm__search {
   position: absolute;
@@ -123,7 +133,7 @@
 .crm__head small .ic {
   width: 13px;
   height: 13px;
-  color: #0176d3;
+  color: #166d69;
 }
 .crm__head h3 {
   margin: 2px 0 10px;
@@ -154,13 +164,13 @@
   height: 11px;
 }
 .crm[data-q~="filter"] .crm__chip--q {
-  border-color: #0176d3;
+  border-color: #166d69;
   background: #eaf5fe;
   color: #0b5cab;
 }
-.crm__export {
+.crm__access {
   position: absolute;
-  top: 16px;
+  top: 34px;
   right: 18px;
   display: inline-flex;
   align-items: center;
@@ -173,12 +183,9 @@
   font-size: 12.5px;
   font-weight: 650;
 }
-.crm__export .ic {
+.crm__access .ic {
   width: 13px;
   height: 13px;
-}
-.crm__export.is-press {
-  background: #eaf5fe;
 }
 .crm__kpis {
   display: grid;
@@ -244,7 +251,7 @@
   background: #aacbff;
 }
 .crm .is-q3 {
-  background: #0176d3;
+  background: #166d69;
 }
 .crm__bars {
   display: grid;
@@ -341,7 +348,7 @@
   background: #f3f9ff;
 }
 
-/* ---------- PowerPoint: the board deck ---------- */
+/* ---------- Keynote: the board deck ---------- */
 .pp {
   display: grid;
   place-items: center;
@@ -356,151 +363,80 @@
   overflow: hidden;
   background: #f3f2f1;
 }
+
 .pp__bar {
   display: flex;
-  align-items: center;
-  gap: 13px;
-  height: 38px;
   flex: none;
-  padding: 0 12px;
-  border-bottom: 1px solid #ebdfdc;
-  background: #fff6f2;
-  color: #292521;
+  align-items: center;
+  gap: 12px;
+  height: 54px;
+  padding: 0 14px;
+  background: #303032;
+  color: #f5f5f6;
+  border-bottom: 1px solid #ffffff12;
 }
-.pp__bar .nm__lights i:nth-child(1) {
+.pp__bar .nm__lights i:first-child {
   background: #ff5f57;
 }
 .pp__bar .nm__lights i:nth-child(2) {
   background: #febc2e;
 }
-.pp__bar .nm__lights i:nth-child(3) {
+.pp__bar .nm__lights i:last-child {
   background: #28c840;
 }
-.pp__quick {
-  display: inline-flex;
+.pp__file,
+.pp__tools,
+.pp__tools span,
+.pp__share,
+.pp__format {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 9px;
-  color: #6a615b;
-}
-.pp__quick .ic {
-  width: 13px;
-  height: 13px;
-}
-.pp__file {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0 auto;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.pp__file svg {
-  width: 17px;
-  height: 17px;
-}
-.pp__people {
-  display: flex;
-}
-.pp__people i {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  margin-left: -5px;
-  border: 2px solid #fff6f2;
-  border-radius: 50%;
-  background: #a86050;
-  color: #fff;
-  font-size: 10px;
-  font-style: normal;
-  font-weight: 700;
-}
-.pp__people .pp__bot {
-  background: var(--tone, #007eab);
-}
-.pp__people .pp__bot .ic {
-  width: 11px;
-  height: 11px;
-  stroke-width: 2.6;
-}
-.pp__share {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 5px;
-  background: #a92d16;
-  color: #fff;
-  font-size: 11.5px;
-  font-weight: 600;
-}
-.pp__share .ic {
-  width: 12px;
-  height: 12px;
-}
-.pp__ribbon {
-  display: flex;
-  align-items: stretch;
-  gap: 17px;
-  height: 28px;
-  flex: none;
-  padding: 0 14px;
-  background: #fff;
-  color: #46413d;
-  font-size: 11.5px;
-}
-.pp__ribbon span {
-  display: flex;
-  align-items: center;
   white-space: nowrap;
 }
-.pp__ribbon .is-on {
-  color: #a92d16;
-  font-weight: 650;
-  box-shadow: inset 0 -2px #a92d16;
+.pp__file {
+  margin-right: auto;
+  font-weight: 600;
+  font-size: 13px;
+}
+.pp__file .ic {
+  width: 11px;
+  height: 11px;
+  color: #aaa;
 }
 .pp__tools {
-  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.pp__tools span,
+.pp__share,
+.pp__format {
+  border-radius: 999px;
+  background: #ffffff0d;
+  box-shadow:
+    inset 0 1px #ffffff14,
+    0 1px 2px #0002;
   height: 32px;
-  flex: none;
-  align-items: center;
-  padding: 0 10px;
-  border-block: 1px solid #e9e4df;
-  background: #fcfbfa;
-  color: #423d3a;
+  min-width: 32px;
+  padding-inline: 9px;
+  gap: 12px;
 }
-.pp__toolGroup,
-.pp__toolGroup > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.pp__tools span[title] .ic {
+  border: 1.4px solid currentColor;
+  border-radius: 3px;
+  width: 17px;
+  height: 13px;
 }
-.pp__toolGroup {
-  height: 20px;
-  gap: 11px;
-  padding: 0 10px;
-  border-right: 1px solid #e6e1dd;
-}
-.pp__toolGroup:last-child {
-  border-right: 0;
-}
-.pp__toolGroup .ic {
+.pp__tools .ic,
+.pp__share .ic,
+.pp__format .ic {
   width: 15px;
   height: 15px;
 }
-.pp__toolGroup .ic + .ic {
+.pp__tools span:nth-child(5) .ic {
   width: 10px;
-  height: 10px;
-}
-.pp__font {
-  justify-content: space-between;
-  width: 58px;
-  padding: 2px 5px;
-  border: 1px solid #ded9d4;
-  border-radius: 3px;
-}
-.pp__font .ic {
-  width: 13px;
-  height: 13px;
 }
 .pp__body {
   display: flex;
@@ -548,7 +484,7 @@
   animation: tr-rise 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .pp__thumb.is-cur .pp__mini {
-  box-shadow: 0 0 0 2px #c43e1c;
+  box-shadow: 0 0 0 2px #6561d8;
 }
 .pp__stage {
   position: relative;
@@ -586,27 +522,29 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  background:
-    radial-gradient(120% 120% at 100% 100%, #f9e5dd, transparent 60%),
-    linear-gradient(135deg, #fff 30%, #fbf1ec);
-}
-.sl__mark {
-  width: 40px;
-  height: 5px;
-  margin-bottom: 18px;
-  border-radius: 3px;
-  background: #c43e1c;
+  color: white;
+  background: #0d2334 url(../assets/northstar.webp) center / cover;
 }
 .sl--title h5 {
   margin: 0;
-  font-size: 34px;
-  font-weight: 750;
-  letter-spacing: -0.03em;
+  font-size: 49px;
+  font-weight: 560;
+  line-height: 1.04;
+  letter-spacing: -0.054em;
 }
 .sl--title p {
-  margin: 8px 0 0;
-  color: #666;
-  font-size: 15px;
+  min-height: 20px;
+  margin: 20px 0 0;
+  color: #f9ece0;
+  font-size: 14px;
+  font-weight: 500;
+}
+.sl--title p.is-typing::after {
+  content: "";
+  display: inline-block;
+  vertical-align: text-bottom;
+  height: 1em;
+  border-right: 1px solid;
 }
 .sl__h {
   margin: 0 0 14px;
@@ -654,7 +592,7 @@
 .sl__bar i {
   height: var(--h);
   border-radius: 4px 4px 0 0;
-  background: linear-gradient(#d9603a, #c43e1c);
+  background: linear-gradient(#827ee8, #5049b4);
   transform-origin: 50% 100%;
   transition: scale 700ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--i) * 160ms);
 }
@@ -721,7 +659,7 @@
   gap: 12px;
 }
 .sl__big b {
-  color: #c43e1c;
+  color: #6561d8;
   font-size: 64px;
   font-weight: 760;
   letter-spacing: -0.04em;
@@ -738,7 +676,7 @@
 }
 .sl__line polyline {
   fill: none;
-  stroke: #c43e1c;
+  stroke: #6561d8;
   stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -864,11 +802,50 @@
   color: #8a8a8a;
   font-size: 11px;
 }
+.gpt__side .gpt__home,
+.gpt__account,
+.gpt__model span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.gpt__model span {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+}
+.gpt__model span .ic:last-child {
+  margin-left: 6px;
+}
+.gpt__home {
+  justify-content: space-between;
+  margin-bottom: 9px;
+}
+.gpt__home .brand-icon {
+  width: 21px;
+  height: 21px;
+}
+.gpt__account {
+  margin-top: auto;
+  font-weight: 550;
+}
+.gpt__account i {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #25576d;
+  color: #fff;
+  font:
+    550 11px "Inter Variable",
+    sans-serif;
+}
 .gpt__new {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  font-weight: 470;
 }
 .gpt__new svg {
   width: 15px;
@@ -890,11 +867,6 @@
   padding: 12px 18px 6px;
   font-size: 15px;
   font-weight: 600;
-}
-.gpt__model em {
-  color: #8a8a8a;
-  font-style: normal;
-  font-weight: 500;
 }
 .gpt__model svg {
   width: 14px;
@@ -1103,26 +1075,12 @@
 }
 
 /* The person's selection, before they type over it. */
-/* Microsoft's sign-in check over PowerPoint. Only the person enters the code. */
-.pp__win {
-  position: relative;
-}
+/* Boardroom’s sign-in check. Only the person enters the code. */
 .msv {
-  position: absolute;
-  inset: 0;
   display: grid;
   place-items: center;
-  background: rgb(0 0 0 / 28%);
-  opacity: 0;
-  visibility: hidden;
-  transition:
-    opacity 260ms ease,
-    visibility 0s linear 260ms;
-}
-.site.pp.is-verifying .msv {
-  opacity: 1;
-  visibility: visible;
-  transition: opacity 260ms ease;
+  background: radial-gradient(ellipse at 55% 23%, #fafaff, #eaebf3);
+  letter-spacing: -0.01em;
 }
 .msv__card {
   width: 380px;
@@ -1184,7 +1142,7 @@
   display: none;
 }
 .msv__field.is-focus {
-  border-bottom: 2px solid #0067b8;
+  border-bottom: 2px solid #504abb;
 }
 .msv__code.is-typing::after {
   content: "";
@@ -1202,35 +1160,63 @@
 }
 .msv__btn {
   padding: 8px 36px;
-  background: #0067b8;
+  background: #504abb;
   color: #fff;
   font-size: 15px;
 }
 .msv__btn.is-down {
-  background: #005da6;
+  background: #423c9b;
 }
 .msv__saved {
-  position: absolute;
-  top: 108px;
-  right: 18px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  background: #e7f3e8;
-  color: #1e6b33;
-  font:
-    600 14px/1.2 "Inter Variable",
-    sans-serif;
-  opacity: 0;
-  transition: opacity 300ms ease;
-}
-.site.pp.is-saved .msv__saved {
-  opacity: 1;
-}
-.site.pp.is-saved .msv {
-  opacity: 1;
-  visibility: visible;
-  background: none;
-}
-.site.pp.is-saved .msv__card {
   display: none;
+  gap: 12px;
+  align-items: center;
+  padding: 20px 26px;
+  color: #206750;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 8px 30px #19224918;
+  font-weight: 550;
+  font-size: 16px;
+}
+.msv.is-saved .msv__saved {
+  display: flex;
+}
+.msv.is-saved .msv__card {
+  display: none;
+}
+.msv__card,
+.msv__field,
+.msv__btn {
+  border-radius: 9px;
+}
+.msv__card {
+  box-shadow:
+    0 12px 60px #1c25441c,
+    0 0 0 1px #0817240d;
+}
+.msv__brand {
+  color: #282449;
+}
+.msv__btn {
+  font-weight: 550;
+}
+.pp__thumbs {
+  background: #2b2b2d;
+  border-color: #ffffff18;
+}
+.pp__thumb {
+  color: #c6c6c7;
+}
+.pp__thumb .pp__mini {
+  box-shadow: 0 0 0 1px #ffffff29;
+}
+.pp__thumb.is-cur .pp__mini {
+  box-shadow: 0 0 0 2px #4295ff;
+}
+.pp__stage {
+  background: #1f1f21;
+}
+.pp__slide {
+  box-shadow: 0 4px 14px #0005;
 }

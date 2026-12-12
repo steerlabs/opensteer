@@ -11,8 +11,6 @@ export const MARK = {
   apple: () => BRAND_SVG.apple,
   mcp: () => BRAND_SVG.mcp,
   chrome: () => BRAND_SVG.chrome,
-  excel: () => BRAND_SVG.excel,
-  slack: () => BRAND_SVG.slack,
 };
 
 type MarkName = keyof typeof MARK;

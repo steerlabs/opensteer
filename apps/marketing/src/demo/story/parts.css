@@ -1,5 +1,5 @@
 /* Parts every scene shares: lab marks, the model menu, the take-control bar under an app, iOS and
-   PowerPoint for iPhone, an agent's touch on a phone, and the screens of the pooled devices. */
+   Boardroom for iPhone, an agent's touch on a phone, and the screens of the pooled devices. */
 
 /* ---------- AI labs' marks (not the site nav's .brand) ---------- */
 .labmark {
@@ -99,6 +99,17 @@
 /* ---------- Under an app an agent is using: watching it, or using it yourself ---------- */
 .pl__watch {
   gap: 10px;
+}
+.pl__take {
+  flex: none;
+  transition: background-color 140ms;
+}
+.pl__watch .pl__take.is-press {
+  background-color: var(--surface-hover);
+}
+.pl--app[data-ctl="you"] .pl__watch,
+.pl--app[data-ctl="you"] .pb__stop {
+  display: none;
 }
 .pl__say {
   display: none;
@@ -238,45 +249,6 @@
   width: 42px;
   height: 42px;
 }
-.ios__tile .ic {
-  width: 30px;
-  height: 30px;
-  stroke-width: 1.8;
-}
-.ios__cal {
-  align-content: center;
-  background: #fff;
-  color: #151518;
-}
-.ios__cal small {
-  color: #ce2d32;
-  font-size: 11px;
-  font-weight: 650;
-}
-.ios__cal b {
-  font-size: 29px;
-  font-weight: 400;
-  line-height: 1;
-  letter-spacing: -0.04em;
-}
-.ios__mail {
-  background: linear-gradient(#4caafa, #1c65cc);
-}
-.ios__notes {
-  background: linear-gradient(#ffdb4a 0 26%, #fff8dd 26%);
-  color: #614900;
-}
-.ios__phone,
-.ios__messages {
-  background: linear-gradient(#55cd6f, #278d49);
-}
-.ios__safari {
-  background: #edf7ff;
-  color: #1868b0;
-}
-.ios__photos {
-  background: linear-gradient(145deg, #cc5376, #7748b2 49%, #3e6bab);
-}
 .ios__dots {
   display: flex;
   justify-content: center;
@@ -304,11 +276,11 @@
   backdrop-filter: blur(24px) saturate(1.25);
 }
 
-/* PowerPoint's mobile editor. The slide viewer and swipe targets share the same stage. */
-:is(.ip, .ipm)[data-scr="ppt"] .ip__status {
+/* Boardroom's mobile editor. The slide viewer and swipe targets share the same stage. */
+:is(.ip, .ipm)[data-scr="board"] .ip__status {
   color: #202124;
 }
-:is(.ip, .ipm)[data-scr="ppt"] .ip__home {
+:is(.ip, .ipm)[data-scr="board"] .ip__home {
   background: rgb(0 0 0 / 75%);
 }
 .ppi {
@@ -323,7 +295,7 @@
   height: 50px;
   padding: 0 13px;
   border-bottom: 1px solid #e3dbd6;
-  background: #fff9f5;
+  background: #f8f8ff;
   font-size: 16px;
 }
 .ppi__bar b {
@@ -337,7 +309,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: #a52d19;
+  color: #5049b4;
   font-size: 15px;
 }
 .ppi__more {
@@ -346,7 +318,7 @@
   place-items: center;
   width: 34px;
   height: 34px;
-  color: #a52d19;
+  color: #5049b4;
 }
 .ppi .ic {
   width: 19px;
@@ -402,7 +374,7 @@
   border: 1px solid #e0d9d3;
   border-radius: 14px;
   background: #fff;
-  color: #a52d19;
+  color: #5049b4;
 }
 .ppi__tools span {
   display: grid;
@@ -567,10 +539,7 @@
 .pl[data-pl="crm2"] .acur {
   scale: 1.35;
 }
-.fav--sf svg {
-  width: 16px;
-  height: 12px;
-}
+
 .ip__live--deck .ip__liveIn {
   width: 720px;
   height: 495px;

@@ -22,7 +22,7 @@ interface Waiter {
 }
 
 /** Story time: advances only while the film plays. */
-class Clock {
+export class Clock {
   now = 0;
   gen = 0;
   private playing = false;
@@ -46,7 +46,7 @@ class Clock {
       this.last = stamp;
       this.flush();
       for (const fn of this.listeners) fn(this.now);
-      this.frame = requestAnimationFrame(loop);
+      if (this.playing) this.frame = requestAnimationFrame(loop);
     };
     this.frame = requestAnimationFrame(loop);
   }
@@ -54,10 +54,6 @@ class Clock {
   pause(): void {
     this.playing = false;
     cancelAnimationFrame(this.frame);
-  }
-
-  get isPlaying(): boolean {
-    return this.playing;
   }
 
   wait(ms: number): Promise<void> {
@@ -76,14 +72,14 @@ class Clock {
   }
 
   private flush(): void {
-    if (this.waiters.length === 0) return;
-    const due = this.waiters.filter((w) => w.at <= this.now);
-    if (due.length === 0) return;
-    this.waiters = this.waiters.filter((w) => w.at > this.now);
-    for (const w of due) {
-      if (w.gen === this.gen) w.resolve();
+    // Compact in place. Promise continuations run after this frame callback.
+    let pending = 0;
+    for (const w of this.waiters) {
+      if (w.at > this.now) this.waiters[pending++] = w;
+      else if (w.gen === this.gen) w.resolve();
       else w.reject(new Aborted());
     }
+    this.waiters.length = pending;
   }
 }
 
@@ -198,11 +194,14 @@ function render(el: HTMLElement, x: number, y: number): void {
   el.style.translate = `${x.toFixed(2)}px ${y.toFixed(2)}px`;
 }
 
+export type FilmLayout = "narrow" | "mid" | "wide";
+
 export interface Ctx {
-  /** True while replaying earlier chapters to rebuild a state: no waiting, no motion. */
+  /** Reconstruct a scene without waiting or playing motion. */
   readonly instant: boolean;
-  readonly root: HTMLElement;
-  readonly canvas: HTMLElement;
+  /** The selected still frame. Earlier chapters always replay to completion. */
+  readonly poster: boolean;
+  readonly layout: FilmLayout;
   wait(ms: number): Promise<void>;
   /** Every match inside the film, so a live mirror (the phone's view) changes with its source. */
   all<T extends HTMLElement = HTMLElement>(sel: string): T[];
@@ -251,22 +250,18 @@ export interface Shot {
 
 export interface Chapter {
   id: string;
-  /** About how long the chapter plays, for a progress bar (the gallery's tabs show one). */
-  ms: number;
   run(ctx: Ctx): Promise<void>;
 }
 
 interface FilmOptions {
-  root: HTMLElement;
-  /** Where the canvas lives; its size is the film's viewport. */
   viewport: HTMLElement;
+  layout(width: number, height: number): FilmLayout;
   /** The canvas's design size. */
   width: number;
   height: number;
   render(): string;
   chapters: Chapter[];
-  /** Called as the film moves between chapters, with the chapter's progress 0 to 1. */
-  onProgress?: ((index: number, progress: number) => void) | undefined;
+  onChapter?: (index: number) => void;
   /** Shows each chapter's finished state instead of playing it. */
   reducedMotion: boolean;
 }
@@ -277,14 +272,12 @@ export class Film {
   private canvas!: HTMLElement;
   private index = 0;
   private seekToken = 0;
-  /** A chapter the film stops at the end of instead of moving on, once someone picked it. */
-  private holdAt: number | null = null;
-  private chapterStart = 0;
   private visible = false;
   private userPaused = false;
   /** On a still or held frame with nothing left to play, so the clock stays stopped. */
   private resting = false;
   private shot: Shot;
+  private layout: FilmLayout;
   private running = false;
   /** Every loop and every seek moves the hand the same way. */
   private rng = seeded(7);
@@ -295,14 +288,19 @@ export class Film {
     this.opts = opts;
     this.shot = { x: 0, y: 0, w: opts.width, h: opts.height };
     this.clock.onTick((t) => this.glider.step(t));
-    this.clock.onTick((t) => {
-      const ch = this.opts.chapters[this.index];
-      if (ch) this.opts.onProgress?.(this.index, Math.min(1, (t - this.chapterStart) / ch.ms));
-    });
-    new ResizeObserver(() => this.applyCamera(false)).observe(opts.viewport);
+    const { viewport } = opts;
+    const measure = () => opts.layout(viewport.clientWidth, viewport.clientHeight);
+    this.layout = measure();
+    new ResizeObserver(() => {
+      // Rescale the current shot freely. Rebuild only when the framing changes.
+      const next = measure();
+      if (next === this.layout) return this.applyCamera(false);
+      this.layout = next;
+      void this.seek(this.index, { thenPause: this.userPaused });
+    }).observe(viewport);
     new IntersectionObserver(
       ([entry]) => {
-        this.visible = entry?.isIntersecting ?? false;
+        this.visible = (entry?.intersectionRatio ?? 0) >= 0.15;
         this.sync();
       },
       { threshold: 0.15 },
@@ -318,18 +316,10 @@ export class Film {
     return this.index;
   }
 
-  /** Plays only this chapter from now on and stays on its last frame; null resumes the loop. */
-  hold(index: number | null): void {
-    this.holdAt = index;
-  }
-
   setPaused(paused: boolean): void {
     this.userPaused = paused;
-    // A film paused onto a still frame picks up at the next chapter.
-    if (!paused && this.resting && !this.opts.reducedMotion && this.holdAt !== this.index) {
-      this.resting = false;
-      void this.play(this.index + 1);
-    }
+    // A chapter chosen while paused shows its still frame. Play it from the start on resume.
+    if (!paused && this.resting && !this.opts.reducedMotion) void this.seek(this.index);
     this.sync();
   }
 
@@ -338,13 +328,18 @@ export class Film {
     // Only the newest seek may publish its state or start playback; an older one still replaying
     // unwinds at its next wait and only ever touched the canvas it built.
     const token = ++this.seekToken;
-    this.opts.viewport.classList.remove("is-rewinding");
     this.clock.cut();
     this.resting = false;
     this.drive();
     this.rng = seeded(7 + index);
     this.build();
-    const ctx = this.ctx(true, token);
+    // A normal start has nothing to reconstruct. Avoid invalidating the styles
+    // of every node in the film twice just to remove the replay class.
+    if (index === 0 && !this.opts.reducedMotion && !thenPause) {
+      void this.play(0);
+      return;
+    }
+    const ctx = this.ctx("replay", token);
     this.canvas.classList.add("is-snap");
     try {
       for (let i = 0; i < index; i += 1) await this.opts.chapters[i]!.run(ctx);
@@ -352,46 +347,47 @@ export class Film {
       if (!(error instanceof Aborted)) throw error;
     }
     if (token !== this.seekToken) return;
-    void this.canvas.offsetWidth;
-    this.canvas.classList.remove("is-snap");
     this.index = index;
     if (this.opts.reducedMotion || thenPause) {
-      // Show the chapter's finished state instead of playing it.
-      this.canvas.classList.add("is-snap");
-      await this.opts.chapters[index]!.run(ctx).catch(() => undefined);
+      // Chapters with a short-lived interaction can stop on that moment.
+      try {
+        await this.opts.chapters[index]!.run(this.ctx("poster", token));
+      } catch (error) {
+        if (!(error instanceof Aborted)) throw error;
+      }
       if (token !== this.seekToken) return;
       void this.canvas.offsetWidth;
       this.canvas.classList.remove("is-snap");
-      this.opts.onProgress?.(index, 1);
+      this.opts.onChapter?.(index);
       this.rest();
       return;
     }
+    void this.canvas.offsetWidth;
+    this.canvas.classList.remove("is-snap");
     void this.play(index);
   }
 
   private async play(from: number): Promise<void> {
     const gen = this.clock.gen;
-    const ctx = this.ctx(false);
+    const ctx = this.ctx("play");
     try {
       for (let i = from; i < this.opts.chapters.length; i += 1) {
         this.index = i;
-        this.chapterStart = this.clock.now;
-        this.opts.onProgress?.(i, 0);
+        this.opts.onChapter?.(i);
         await this.opts.chapters[i]!.run(ctx);
-        if (this.holdAt === i) {
-          if (gen !== this.clock.gen) return;
-          this.opts.onProgress?.(i, 1);
-          this.rest();
-          return;
-        }
       }
       await ctx.wait(2600);
       if (gen !== this.clock.gen) return;
-      // Fade to the top and begin again.
-      this.opts.viewport.classList.add("is-rewinding");
-      await ctx.wait(700);
-      this.opts.viewport.classList.remove("is-rewinding");
+      // Keep the last frame over the fresh canvas during the dissolve. A pause
+      // or a scroll out of view can never leave a blank panel between loops.
+      const previous = this.canvas;
       void this.seek(0);
+      this.opts.viewport.append(previous);
+      const dissolve = previous.animate(
+        { opacity: [1, 0] },
+        { duration: 480, easing: "ease-in-out" },
+      );
+      dissolve.onfinish = dissolve.oncancel = () => previous.remove();
     } catch (error) {
       if (!(error instanceof Aborted)) throw error;
     }
@@ -425,6 +421,7 @@ export class Film {
     const { viewport, width, height } = this.opts;
     viewport.innerHTML = `<div class="film" style="width:${width}px;height:${height}px">${this.opts.render()}</div>`;
     this.canvas = viewport.firstElementChild as HTMLElement;
+    this.canvas.inert = true;
     this.glider.clear();
     this.shot = { x: 0, y: 0, w: width, h: height };
     this.applyCamera(false);
@@ -449,14 +446,14 @@ export class Film {
     this.canvas.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
   }
 
-  private ctx(instant: boolean, token = this.seekToken): Ctx {
+  private ctx(mode: "play" | "replay" | "poster", token = this.seekToken): Ctx {
+    const instant = mode !== "play";
     // Arrow functions keep the film in reach from the ctx's own methods.
     const clock = this.clock;
     const glider = this.glider;
-    // A replay stays on the canvas it was built for, and stops once a newer seek begins.
-    const own = this.canvas;
-    const canvas = (): HTMLElement => (instant ? own : this.canvas);
-    const stale = (): boolean => instant && token !== this.seekToken;
+    // Every script stays on the canvas and layout it started with, even across a resize.
+    const canvas = this.canvas;
+    const stale = (): boolean => token !== this.seekToken;
     const replayWait = (): Promise<void> =>
       stale() ? Promise.reject(new Aborted()) : Promise.resolve();
     const running = (): boolean => this.running;
@@ -470,15 +467,13 @@ export class Film {
     const rand = (): number => this.rng();
     const ctx: Ctx = {
       instant,
-      root: this.opts.root,
-      get canvas() {
-        return canvas();
-      },
+      poster: mode === "poster",
+      layout: this.layout,
       wait: instant ? replayWait : (ms) => clock.wait(ms),
       rand,
-      all: <T extends HTMLElement>(sel: string) => [...canvas().querySelectorAll<T>(sel)],
+      all: <T extends HTMLElement>(sel: string) => [...canvas.querySelectorAll<T>(sel)],
       one: <T extends HTMLElement>(sel: string) => {
-        const el = canvas().querySelector<T>(sel);
+        const el = canvas.querySelector<T>(sel);
         if (!el) throw new Error(`Film is missing ${sel}`);
         return el;
       },
@@ -506,9 +501,9 @@ export class Film {
       },
       at(target, fx = 0.5, fy = 0.5) {
         const el = pick(target);
-        const c = canvas().getBoundingClientRect();
+        const c = canvas.getBoundingClientRect();
         const r = el.getBoundingClientRect();
-        const k = c.width / canvas().offsetWidth || 1;
+        const k = c.width / canvas.offsetWidth || 1;
         return { x: (r.left - c.left + r.width * fx) / k, y: (r.top - c.top + r.height * fy) / k };
       },
       async fly(cursor, to, { ms } = {}) {
@@ -572,7 +567,7 @@ export class Film {
         const comet = document.createElement("span");
         comet.className = "beam";
         comet.style.offsetPath = `path("${d}")`;
-        canvas().append(comet);
+        canvas.append(comet);
         const run = comet.animate(
           { offsetDistance: reverse ? ["100%", "0%"] : ["0%", "100%"] },
           { duration: ms, easing: "cubic-bezier(0.55, 0, 0.25, 1)", fill: "forwards" },
@@ -585,7 +580,7 @@ export class Film {
         const hit = document.createElement("span");
         hit.className = "beam-hit";
         hit.style.translate = `${end.x}px ${end.y}px`;
-        canvas().append(hit);
+        canvas.append(hit);
         const flash = hit.animate(
           [
             { opacity: 1, scale: 0.3 },
