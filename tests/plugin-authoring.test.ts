@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import manifest from "../packages/plugin-framework/package.json" with { type: "json" };
+import { stageAgentSkills } from "../apps/desktop/scripts/build-personal-runtime.js";
 import { loadAgentSkillBundle } from "../apps/runner/src/skills/agent-skills.js";
 
 const run = promisify(execFile);
@@ -49,18 +50,22 @@ test("every sandbox authoring code block quotes its tested sample exactly", asyn
 });
 
 describe("the Runner's offline kit typechecks and runs the samples in a clean folder", () => {
+  let temp: string;
   let cwd: string;
   beforeAll(async () => {
-    // Unit lanes can run without a preceding Runner build.
-    await run(process.execPath, ["packages/plugin-framework/scripts/authoring.mjs"], { cwd: root });
-    cwd = await mkdtemp(join(tmpdir(), "opensteer-author-"));
-    await cp(samples, cwd, { recursive: true });
-    await run("tar", ["-xzf", join(skill, "framework", archive)], { cwd });
+    // Build the actual release tree. The scratch project sees only the shipped files.
+    temp = await mkdtemp(join(tmpdir(), "opensteer-author-"));
+    await stageAgentSkills(temp);
+    const release = await loadAgentSkillBundle(join(temp, "agent-skills"));
+    const shipped = release.paths["opensteer:plugins"];
+    cwd = join(temp, "project");
+    await cp(join(shipped, "samples"), cwd, { recursive: true });
+    await run("tar", ["-xzf", join(shipped, "framework", archive)], { cwd });
     // Compile the complete project once before running any example.
     await node("node_modules/typescript/lib/tsc.js", "--noEmit");
   }, 120_000);
   afterAll(async () => {
-    if (cwd) await rm(cwd, { recursive: true, force: true });
+    if (temp) await rm(temp, { recursive: true, force: true });
   });
   const node = async (...args: string[]) => {
     const { stdout } = await run(process.execPath, args, {
