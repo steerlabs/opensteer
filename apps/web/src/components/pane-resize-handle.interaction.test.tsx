@@ -154,11 +154,26 @@ describe("PaneResizeHandle gestures", () => {
     expect(onCommit).toHaveBeenLastCalledWith(315, null);
   });
 
-  it("chooses no detent for a press let go without moving the pane", () => {
-    const { handle, onCommit } = mount({ detents: { snap: 260 }, value: 260 });
+  it("changes nothing for a press let go without moving, where its owner has moved the pane", () => {
+    const { handle, onCommit, shown } = mount({
+      detents: { snap: 300 },
+      shownSize: () => 300,
+      value: 260,
+    });
     act(() => pointer(handle, "pointerdown", 500));
     act(() => pointer(handle, "pointerup", 500));
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(260, null);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(shown.filter((size) => size !== 300)).toEqual([]);
+  });
+
+  it("changes nothing let go where it was grabbed, or stepped against a limit", async () => {
+    const { handle, onCommit, shown } = mount({ value: range.max });
+    await drag(handle, 560);
+    await drag(handle, 400, 500);
+    for (const key of ["End", "ArrowRight"])
+      act(() => void handle.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key })));
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(shown.at(-1)).toBe(range.max);
   });
 
   it("where a named detent stands at the default, chooses the default", async () => {
@@ -265,6 +280,25 @@ describe("PaneResizeHandle gestures", () => {
   describe("with motion", () => {
     beforeEach(() => vi.stubGlobal("matchMedia", () => ({ matches: false })));
 
+    /** Runs frames on a clock stepped 16ms at a time: the spring runs on frames' timestamps. */
+    function steppedFrames() {
+      const waiting = new Map<number, FrameRequestCallback>();
+      let next = 0;
+      let now = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        waiting.set(++next, callback);
+        return next;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => waiting.delete(id));
+      return () =>
+        act(() => {
+          now += 16;
+          const due = [...waiting.values()];
+          waiting.clear();
+          for (const callback of due) callback(now);
+        });
+    }
+
     it("steps by key from where a spring was taking the pane, and shows it at once", async () => {
       const { handle, onCommit, shown } = mount({ value: 320 });
       act(() => void handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
@@ -284,22 +318,7 @@ describe("PaneResizeHandle gestures", () => {
     });
 
     it("comes to rest within limits that narrow while it springs", () => {
-      // The spring runs on frames' timestamps: a clock steps them 16ms at a time.
-      const waiting = new Map<number, FrameRequestCallback>();
-      let next = 0;
-      let now = 0;
-      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-        waiting.set(++next, callback);
-        return next;
-      });
-      vi.stubGlobal("cancelAnimationFrame", (id: number) => waiting.delete(id));
-      const tick = () =>
-        act(() => {
-          now += 16;
-          const due = [...waiting.values()];
-          waiting.clear();
-          for (const callback of due) callback(now);
-        });
+      const tick = steppedFrames();
       const { handle, onCommit, render, shown } = mount({ value: 320 });
       act(() => void handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
       tick();
@@ -309,6 +328,20 @@ describe("PaneResizeHandle gestures", () => {
       // The default it was springing to, within the narrower limits.
       expect(onCommit).toHaveBeenCalledExactlyOnceWith(240, "default");
       expect(shown.at(-1)).toBe(240);
+    });
+
+    it("lets a spring a press caught land, the press let go without moving", () => {
+      const tick = steppedFrames();
+      const { handle, onCommit, shown } = mount({ value: 320 });
+      act(() => void handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+      tick();
+      tick();
+      act(() => pointer(handle, "pointerdown", 500));
+      act(() => pointer(handle, "pointerup", 500));
+      expect(onCommit).not.toHaveBeenCalled();
+      for (let i = 0; i < 200 && !onCommit.mock.calls.length; i++) tick();
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue, "default");
+      expect(shown.at(-1)).toBe(range.defaultValue);
     });
 
     it("taken away mid-spring, keeps where the spring was going", async () => {

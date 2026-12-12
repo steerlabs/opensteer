@@ -536,6 +536,17 @@ try {
     const { ownerRenders } = await sidebarHeld.release();
     await settle(page);
     const sidebarMoved = await split();
+    // Clicked while the sidebar still springs back from past its most, the dock's seam changes
+    // nothing, though the dock has moved since the workspace last rendered.
+    const springing = await hold(page, sidebar.name, sidebar.pane, 200);
+    await springing.release();
+    const stillSpringing = await page.evaluate(() =>
+      document.documentElement.classList.contains("is-resizing-pane"),
+    );
+    const clickAt = await seamAt(page, dock.name);
+    await page.mouse.click(clickAt.x, clickAt.y);
+    await settle(page);
+    const clicked = await split();
     await page.getByRole("button", { name: "Collapse sidebar" }).click();
     await settle(page);
     const sidebarAway = await split();
@@ -566,6 +577,8 @@ try {
       sidebarMoving,
       sidebarMoved,
       ownerRenders,
+      stillSpringing,
+      clicked,
       sidebarAway,
       narrower,
       reloaded,
@@ -582,6 +595,7 @@ try {
       "the sidebar's seam did not keep the split even",
     );
     expectThat(observed, ownerRenders === 0, "the workspace rendered while the sidebar moved");
+    expectThat(observed, even(clicked), "a click on the dock's seam lost the even split");
     expectThat(
       observed,
       even(sidebarAway) && sidebarAway.place > caught.place,

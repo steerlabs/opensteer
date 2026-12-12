@@ -108,28 +108,28 @@ export function WorkspaceLayout({
       });
     };
     const publish = (next: DockRoom) => setRoom((room) => (sameDockRoom(room, next) ? room : next));
-    let followingSidebar = false;
+    let unpublished = false;
     const follow = () => {
       const next = measure();
       // The dock takes its width in the new room before the frame paints, so the seam keeps its
       // place as the room moves: an even split stays even. Held, the dock's own seam shows it.
       const width = dockWidthIn(keptDock, next);
       if (dock.open && !movingDock.current && width !== shownDock.current) showDock(width);
-      // While the sidebar's seam moves the room, the workspace renders no frame of it.
-      followingSidebar = layout.get() === "dragging" && !movingDock.current;
-      if (!followingSidebar) publish(next);
+      // While a seam is held or settling, the workspace renders no frame of the room, and none
+      // that would show the dock anywhere but where its own seam holds it.
+      unpublished = layout.get() === "dragging";
+      if (!unpublished) publish(next);
     };
     follow();
     // Followed as the room is delivered, not a frame later: the write only resizes what the
     // workspace holds, never the workspace or what holds it.
     const resize = new ResizeObserver(follow);
     resize.observe(element);
-    // Once the sidebar settles, the dock's seam takes the room it left. The dock stands in it
-    // already, and a width its own seam kept meanwhile may not have rendered yet: only the room
-    // is published.
+    // Once the seams settle, the room they left is published. The dock stands in it already,
+    // and a width its own seam kept meanwhile may not have rendered yet: only the room is.
     const stopPhase = layout.subscribe(() => {
-      if (!followingSidebar || layout.get() === "dragging") return;
-      followingSidebar = false;
+      if (!unpublished || layout.get() === "dragging") return;
+      unpublished = false;
       publish(measure());
     });
     return () => {
@@ -306,13 +306,9 @@ export function WorkspaceLayout({
           detents={{ half: room.half }}
           max={room.max}
           min={dockWidthRange.min}
-          onCommit={(width, detent) => {
-            // The even split, or the default (a reset), is kept as chosen. Any other width is kept
-            // only when it changes: a click, or an outward key at a temporary limit, must keep the
-            // wider width.
-            if (detent === "half") keepDock("half");
-            else if (detent === "default" || width !== dockWidth) keepDock(width);
-          }}
+          // The seam commits only a change, so a click or an outward key against a narrow
+          // window keeps what was kept; an even split is kept as one.
+          onCommit={(width, detent) => keepDock(detent === "half" ? "half" : width)}
           onHide={dock.close}
           onMovingChange={holdDock}
           range={dockWidthRange}

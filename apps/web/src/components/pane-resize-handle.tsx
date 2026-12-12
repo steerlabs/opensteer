@@ -298,7 +298,7 @@ interface Gesture {
   readonly startX: number;
   edge: PaneEdge;
   size: number;
-  /** Whether the pane's size has changed: a press let go without moving it chooses nothing. */
+  /** Whether the pane's size has changed: a press let go without moving it catches at no detent. */
   moved: boolean;
   frame: number | null;
 }
@@ -309,7 +309,8 @@ interface Gesture {
  * nothing renders while it moves; past a limit it gives a little and springs back on release; it
  * catches at its detents; and, for a pane that can hide, pulled far enough under its least it
  * offers to hide it, as it does the sheet beside, pulled far enough past that sheet's floor.
- * Only the size it lands at is committed, with the detent it chose there.
+ * Only a change is committed: the size it lands at, with the detent it chose there. Let go where
+ * it was grabbed, caught at no detent, or stepped by a key against a limit, it changes nothing.
  */
 export function PaneResizeHandle<Detent extends string = never>({
   ariaControls,
@@ -339,8 +340,8 @@ export function PaneResizeHandle<Detent extends string = never>({
   max: number;
   min: number;
   /**
-   * The width a gesture ended at (a release, a key, a double-click) and the detent it chose
-   * there: one of `detents`, the default (a double-click, or caught at it), or none.
+   * The width a gesture changed the pane to (a release, a key, a double-click) and the detent it
+   * chose there: one of `detents`, the default (a double-click, or caught at it), or none.
    */
   onCommit: (value: number, detent: Detent | "default" | null) => void;
   /** Hides the pane when it is let go far enough under its least. Without it, the pane only resists. */
@@ -366,8 +367,9 @@ export function PaneResizeHandle<Detent extends string = never>({
   const shown = useRef(value);
   // Where the pane comes to rest: `value` once the spring in flight commits.
   const resting = useRef(value);
-  // The detent the pane comes to rest at, if it chose one.
-  const restingAt = useRef<Detent | "default" | null>(null);
+  // What the spring in flight commits as it lands: the detent chosen there, if any. Null at rest,
+  // and for a spring that only takes the pane back to where it was.
+  const committing = useRef<{ readonly detent: Detent | "default" | null } | null>(null);
   // The default catches the pane too, within the limits as they stand, and first: where a named
   // detent stands at the same size, the default is the one chosen.
   const catches = [
@@ -420,12 +422,16 @@ export function PaneResizeHandle<Detent extends string = never>({
     resting.current = size;
   }, []);
 
-  /** The detent a gesture chose: one it was caught at once the pane moved. */
-  const chosen = useCallback(
-    (current: Gesture) =>
-      current.moved && current.edge === "detent" ? latest.current.detentAt(current.size) : null,
-    [],
-  );
+  /**
+   * What a gesture chose: the size it lands at, with the detent it was caught at once the pane
+   * moved. Let go where it was grabbed and caught at none, it chose nothing.
+   */
+  const chosen = useCallback((current: Gesture) => {
+    const { detentAt, max, min } = latest.current;
+    const size = clampPaneSize(current.size, min, max);
+    const detent = current.moved && current.edge === "detent" ? detentAt(current.size) : null;
+    return size === current.startSize && detent === null ? null : { detent, size };
+  }, []);
 
   // Held or settling, the pane's size moves a frame at a time: the page's own width
   // transitions and text selection stand aside until it rests.
@@ -444,19 +450,23 @@ export function PaneResizeHandle<Detent extends string = never>({
     else handle.setAttribute("data-edge", edge);
   }, []);
 
-  /** Moves the pane to `to`, at `detent` if it chose one, on a spring, then keeps it there. */
+  /**
+   * Moves the pane to `to` on a spring, then keeps it there, committing it with the detent chosen
+   * there; or, without `commit`, only taking it back to where it was.
+   */
   const settleAt = useCallback(
-    (to: number, detent: Detent | "default" | null) => {
+    (to: number, commit: { readonly detent: Detent | "default" | null } | null) => {
       settling.current?.cancel();
       settling.current = null;
       resting.current = to;
-      restingAt.current = detent;
+      committing.current = commit;
       setMoving(true);
       let landed = false;
       const run = springPaneSize(shown.current, to, showSize, () => {
         landed = true;
         settling.current = null;
-        latest.current.onCommit(to, detent);
+        committing.current = null;
+        if (commit) latest.current.onCommit(to, commit.detent);
         setMoving(false);
       });
       // A spring that lands at once (reduced motion, nowhere to go) is already done.
@@ -473,7 +483,7 @@ export function PaneResizeHandle<Detent extends string = never>({
   useLayoutEffect(() => {
     if (!settling.current) return;
     const to = clampPaneSize(resting.current, min, max);
-    if (to !== resting.current) settleAt(to, restingAt.current);
+    if (to !== resting.current) settleAt(to, committing.current);
   }, [max, min, settleAt]);
 
   const release = useCallback(
@@ -492,12 +502,17 @@ export function PaneResizeHandle<Detent extends string = never>({
         // size it keeps next time.
         shown.current = value;
         resting.current = value;
+        committing.current = null;
         setMoving(false);
         hide();
         return;
       }
       if (current.edge === "hide-beside") beside?.onReach(false);
-      settleAt(clampPaneSize(current.size, min, max), chosen(current));
+      const chose = chosen(current);
+      // Choosing nothing, it changes nothing: the pane goes back to where it was coming to rest,
+      // and a spring the press caught lands as it would have.
+      if (chose) settleAt(chose.size, chose);
+      else settleAt(clampPaneSize(resting.current, min, max), committing.current);
     },
     [chosen, markEdge, setMoving, settleAt],
   );
@@ -512,8 +527,11 @@ export function PaneResizeHandle<Detent extends string = never>({
       settling.current = null;
       const { beside, max, min, onCommit } = latest.current;
       if (current?.edge === "hide-beside") beside?.onReach(false);
-      if (current) onCommit(clampPaneSize(current.size, min, max), chosen(current));
-      else if (moving.current) onCommit(resting.current, restingAt.current);
+      const chose = current ? chosen(current) : null;
+      if (chose) onCommit(chose.size, chose.detent);
+      else if (committing.current)
+        onCommit(clampPaneSize(resting.current, min, max), committing.current.detent);
+      committing.current = null;
       setMoving(false);
     },
     [chosen, setMoving],
@@ -591,7 +609,7 @@ export function PaneResizeHandle<Detent extends string = never>({
   };
 
   // A key moves the pane at once, a step from where it was coming to rest, and chooses the
-  // detent it lands at.
+  // detent it lands at. Against a limit it changes nothing, and a spring in flight lands.
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (gesture.current) return;
     standAsShown();
@@ -606,13 +624,14 @@ export function PaneResizeHandle<Detent extends string = never>({
     });
     if (next === null) return;
     event.preventDefault();
+    if (next === resting.current) return;
     settling.current?.cancel();
     settling.current = null;
     resting.current = next;
-    restingAt.current = detentAt(next);
+    committing.current = null;
     showSize(next);
     setMoving(false);
-    onCommit(next, restingAt.current);
+    onCommit(next, detentAt(next));
   };
 
   return (
@@ -627,8 +646,9 @@ export function PaneResizeHandle<Detent extends string = never>({
       className="seam pane-resize-handle"
       data-pane-side={side}
       onDoubleClick={() => {
+        // A reset is chosen even where the pane stands at the default already.
         standAsShown();
-        settleAt(clampPaneSize(range.defaultValue, min, max), "default");
+        settleAt(clampPaneSize(range.defaultValue, min, max), { detent: "default" });
       }}
       onKeyDown={handleKeyDown}
       onLostPointerCapture={() => release(false)}
