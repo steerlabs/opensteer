@@ -1,170 +1,351 @@
+import { PluginAccounts } from "../apps/host/src/plugins/host/host-accounts.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
-import { RequestIdSchema,ThreadAccessModeSchema } from "../packages/core/src/index.js";
+import { RequestIdSchema, ThreadAccessModeSchema } from "../packages/core/src/index.js";
 import { hostFixture } from "./plugin-host.test-support.js";
 
-let f:Awaited<ReturnType<typeof hostFixture>>;
-let notes:string;
-const pending=z.object({status:z.literal("pending"),executionId:z.string(),requestId:RequestIdSchema});
-const receipt=z.object({status:z.string(),executionId:z.string()});
-const count={path:"tools.notes.count",input:{}};
-const add={path:"tools.notes.add_note",input:{text:"a note"}};
-const slow={path:"tools.notes.slow",input:{}};
-const value=(value:unknown)=>({status:"completed",result:{execution:{ok:true,value:{ok:true,value}}}});
-const query=async(sql:string)=>{
-  const answer=await f.home.client.query(notes,{sql,maxRows:100,maxBytes:10000,maxCellChars:100});
-  if(!answer.ok) throw new Error(answer.error.message);
+let f: Awaited<ReturnType<typeof hostFixture>>;
+let notes: string;
+const pending = z.object({
+  status: z.literal("pending"),
+  executionId: z.string(),
+  requestId: RequestIdSchema,
+});
+const receipt = z.object({ status: z.string(), executionId: z.string() });
+const count = { path: "tools.notes.count", input: {} };
+const add = { path: "tools.notes.add_note", input: { text: "a note" } };
+const slow = { path: "tools.notes.slow", input: {} };
+const value = (value: unknown) => ({
+  status: "completed",
+  result: { execution: { ok: true, value: { ok: true, value } } },
+});
+const query = async (sql: string) => {
+  const answer = await f.home.client.query(notes, {
+    sql,
+    maxRows: 100,
+    maxBytes: 10000,
+    maxCellChars: 100,
+  });
+  if (!answer.ok) throw new Error(answer.error.message);
   return answer.value.rows;
 };
-const saved=async()=>Number((await query("SELECT count(*) FROM notes"))[0]![0]);
-beforeAll(async()=>{
-  f=await hostFixture();
-  notes=await f.publish("notes");
+const saved = async () => Number((await query("SELECT count(*) FROM notes"))[0]![0]);
+beforeAll(async () => {
+  f = await hostFixture();
+  notes = await f.publish("notes");
   await f.publish("other");
   await f.install("Fixture");
-},120000);
-afterEach(()=>expect(f.errors.splice(0)).toEqual([]));
-afterAll(async()=>{await f?.close();});
+}, 120000);
+afterEach(() => expect(f.errors.splice(0)).toEqual([]));
+afterAll(async () => {
+  await f?.close();
+});
 
-test("internal listings are anonymous, release their invocation and search and describe beside the engine",async()=>{
-  const listing=f.memory.calls.findLast(call=>call.path==="/report"&&call.invocation.plugin===notes);
+test("internal listings are anonymous, release their invocation and search and describe beside the engine", async () => {
+  const listing = f.memory.calls.findLast(
+    (call) => call.path === "/report" && call.invocation.plugin === notes,
+  );
   expect(listing?.invocation.caller).toBeNull();
-  expect(f.home.invocations.resolve({plugin:notes,invocation:listing!.invocation.id,build:listing!.invocation.build})).toBeUndefined();
-  expect(await f.storage.tools(f.owner,[notes])).toHaveLength(4);
-  const caller=await f.run();
-  const found=await f.call(caller,"plugin_search",{limit:50});
-  expect(found).toMatchObject({items:expect.arrayContaining([expect.objectContaining({path:count.path}),expect.objectContaining({path:"tools.fixture.read"})])});
-  const detail=await f.call(caller,"plugin_describe",{paths:[add.path,"tools.fixture.read","tools.notes.coun"]});
-  expect(detail).toMatchObject({items:[{path:add.path,signature:expect.stringContaining("text")},{path:"tools.fixture.read",signature:expect.stringContaining("amount")}],missing:[{path:"tools.notes.coun",matches:expect.arrayContaining([count.path])}]});
-  expect(await f.call(caller,"plugin_call",{calls:{path:"tools.fixture.read",input:{amount:3}}})).toMatchObject(value(4));
+  expect(
+    f.home.invocations.resolve({
+      plugin: notes,
+      invocation: listing!.invocation.id,
+      build: listing!.invocation.build,
+    }),
+  ).toBeUndefined();
+  expect(await f.storage.tools(f.owner, [notes])).toHaveLength(4);
+  const caller = await f.run();
+  const found = await f.call(caller, "plugin_search", { limit: 50 });
+  expect(found).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({ path: count.path }),
+      expect.objectContaining({ path: "tools.fixture.read" }),
+    ]),
+  });
+  const detail = await f.call(caller, "plugin_describe", {
+    paths: [add.path, "tools.fixture.read", "tools.notes.coun"],
+  });
+  expect(detail).toMatchObject({
+    items: [
+      { path: add.path, signature: expect.stringContaining("text") },
+      { path: "tools.fixture.read", signature: expect.stringContaining("amount") },
+    ],
+    missing: [{ path: "tools.notes.coun", matches: expect.arrayContaining([count.path]) }],
+  });
+  expect(
+    await f.call(caller, "plugin_call", {
+      calls: { path: "tools.fixture.read", input: { amount: 3 } },
+    }),
+  ).toMatchObject(value(4));
 });
 
-test.each(ThreadAccessModeSchema.options)("a read completes without a Request in %s",async mode=>{
-  const caller=await f.run(mode);
-  const result=await f.call(caller,"plugin_call",{calls:count});
-  expect(result).toMatchObject(value({notes:await saved()}));
-  expect(await f.home.records.execution(receipt.parse(result).executionId)).toMatchObject({runner:"host",requestId:null});
-});
+test.each(ThreadAccessModeSchema.options)(
+  "a read completes without a Request in %s",
+  async (mode) => {
+    const caller = await f.run(mode);
+    const result = await f.call(caller, "plugin_call", { calls: count });
+    expect(result).toMatchObject(value({ notes: await saved() }));
+    expect(await f.home.records.execution(receipt.parse(result).executionId)).toMatchObject({
+      runner: "host",
+      requestId: null,
+    });
+  },
+);
 
-test("an approval and its exact argument survive restart, dispatch once and replay the receipt",async()=>{
-  const caller=await f.run();
-  const before=await saved();
-  const {executionId,requestId}=pending.parse(await f.call(caller,"plugin_call",{calls:add}));
-  expect(await f.home.store.requests.get(requestId)).toMatchObject({kind:"plugin.approval",presentation:{plugin:{decision:{arguments:add.input}}}});
+test("an approval and its exact argument survive restart, dispatch once and replay the receipt", async () => {
+  const caller = await f.run();
+  const before = await saved();
+  const { executionId, requestId } = pending.parse(
+    await f.call(caller, "plugin_call", { calls: add }),
+  );
+  expect(await f.home.store.requests.get(requestId)).toMatchObject({
+    kind: "plugin.approval",
+    presentation: { plugin: { decision: { arguments: add.input } } },
+  });
   expect(await saved()).toBe(before);
   await f.answer(requestId);
   await f.restart();
-  for(let i=0;i<2;i++)expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject(value({notes:before+1}));
-  expect(await saved()).toBe(before+1);
-  const row=await f.home.records.execution(executionId);
+  for (let i = 0; i < 2; i++)
+    expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject(
+      value({ notes: before + 1 }),
+    );
+  expect(await saved()).toBe(before + 1);
+  const row = await f.home.records.execution(executionId);
   expect(row?.hostCall).not.toHaveProperty("sealed");
 });
 
-test("an autonomous write and mixed outcomes in a batch keep their original indexes",async()=>{
-  const caller=await f.run("auto");
-  const before=await saved();
-  expect(await f.call(caller,"plugin_call",{calls:add})).toMatchObject(value({notes:before+1}));
-  expect(await f.call(caller,"plugin_call",{calls:[count,{path:"tools.other.missing",input:{}},add]})).toMatchObject({
-    status:"completed",result:{execution:{value:[{path:count.path,ok:true},{path:"tools.other.missing",ok:false},{path:add.path,ok:true}]}}});
-  expect(await saved()).toBe(before+2);
+test("an autonomous write and mixed outcomes in a batch keep their original indexes", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  expect(await f.call(caller, "plugin_call", { calls: add })).toMatchObject(
+    value({ notes: before + 1 }),
+  );
+  expect(
+    await f.call(caller, "plugin_call", {
+      calls: [count, { path: "tools.other.missing", input: {} }, add],
+    }),
+  ).toMatchObject({
+    status: "completed",
+    result: {
+      execution: {
+        value: [
+          { path: count.path, ok: true },
+          { path: "tools.other.missing", ok: false },
+          { path: add.path, ok: true },
+        ],
+      },
+    },
+  });
+  expect(await saved()).toBe(before + 2);
 });
 
-test("a different argument digest cannot inherit an approval",async()=>{
-  const caller=await f.run();
-  const before=await saved();
-  const {executionId,requestId}=pending.parse(await f.call(caller,"plugin_call",{calls:add}));
+test("a different argument digest cannot inherit an approval", async () => {
+  const caller = await f.run();
+  const before = await saved();
+  const { executionId, requestId } = pending.parse(
+    await f.call(caller, "plugin_call", { calls: add }),
+  );
   await f.answer(requestId);
-  const call=(await f.home.records.execution(executionId))!.hostCall!;
-  await f.home.records.update(executionId,{hostCall:{...call,calls:call.calls.map(item=>({...item,inputDigest:"a".repeat(64)}))}});
-  expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject({status:"failed",reason:expect.stringMatching(/changed/i)});
+  const call = (await f.home.records.execution(executionId))!.hostCall!;
+  await f.home.records.update(executionId, {
+    hostCall: {
+      ...call,
+      calls: call.calls.map((item) => ({ ...item, inputDigest: "a".repeat(64) })),
+    },
+  });
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject({
+    status: "failed",
+    reason: expect.stringMatching(/changed/i),
+  });
   expect(await saved()).toBe(before);
 });
 
-test("a different version of the same build cannot inherit an approval",async()=>{
-  const caller=await f.run();
-  const before=await saved();
-  const {executionId,requestId}=pending.parse(await f.call(caller,"plugin_call",{calls:add}));
+test("a different version of the same build cannot inherit an approval", async () => {
+  const caller = await f.run();
+  const before = await saved();
+  const { executionId, requestId } = pending.parse(
+    await f.call(caller, "plugin_call", { calls: add }),
+  );
   await f.answer(requestId);
-  await f.publish("notes",notes);
-  expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject({status:"failed",reason:expect.stringContaining("context-changed")});
+  await f.publish("notes", notes);
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject({
+    status: "failed",
+    reason: expect.stringContaining("context-changed"),
+  });
   expect(await saved()).toBe(before);
 });
 
-test("a plugin question can be answered after Home and workerd restart",async()=>{
-  const caller=await f.run("full-access");
-  const result=await f.call(caller,"plugin_call",{calls:{path:"tools.notes.clear_notes",input:{}}});
-  expect(result).toMatchObject({status:"pending"});
-  const {executionId,requestId}=pending.parse(result);
-  expect(await f.home.store.requests.get(requestId)).toMatchObject({kind:"plugin.input",presentation:{detail:"Delete all notes?"}});
+test("a plugin question can be answered after Home and workerd restart", async () => {
+  const caller = await f.run("full-access");
+  const result = await f.call(caller, "plugin_call", {
+    calls: { path: "tools.notes.clear_notes", input: {} },
+  });
+  expect(result).toMatchObject({ status: "pending" });
+  const { executionId, requestId } = pending.parse(result);
+  expect(await f.home.store.requests.get(requestId)).toMatchObject({
+    kind: "plugin.input",
+    presentation: { detail: "Delete all notes?" },
+  });
   await f.restart();
   await f.answer(requestId);
-  expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject(value({outcome:expect.stringMatching(/^deleted /),handlerRuns:2}));
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject(
+    value({ outcome: expect.stringMatching(/^deleted /), handlerRuns: 2 }),
+  );
   expect(await saved()).toBe(0);
 });
 
-test("one confined program calls two host plugins with approval inside the program",async()=>{
-  const caller=await f.run();
-  const result=await f.call(caller,"plugin_execute",{code:'const a=await tools.other.count({}); return await tools.notes.add_note({text:String(a.notes)})'});
-  expect(result).toMatchObject({status:"pending"});
-  const {executionId,requestId}=pending.parse(result);
+test("one confined program calls two host plugins with approval inside the program", async () => {
+  const caller = await f.run();
+  const result = await f.call(caller, "plugin_execute", {
+    code: "const a=await tools.other.count({}); return await tools.notes.add_note({text:String(a.notes)})",
+  });
+  expect(result).toMatchObject({ status: "pending" });
+  const { executionId, requestId } = pending.parse(result);
   await f.answer(requestId);
-  expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject({status:"completed",result:{execution:{ok:true,value:{notes:expect.any(Number)}}}});
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject({
+    status: "completed",
+    result: { execution: { ok: true, value: { notes: expect.any(Number) } } },
+  });
 });
 
-test("a mixed batch or program is rejected before the first write",async()=>{
-  const caller=await f.run("auto");
-  const before=await saved();
-  await expect(f.call(caller,"plugin_call",{calls:[add,{path:"tools.fixture.read",input:{amount:1}}]})).rejects.toThrow(/split/i);
-  await expect(f.call(caller,"plugin_execute",{code:'await tools.notes.add_note({text:"no"});return tools.fixture.read({amount:1})'})).rejects.toThrow(/split/i);
+test("a mixed batch or program is rejected before the first write", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  await expect(
+    f.call(caller, "plugin_call", {
+      calls: [add, { path: "tools.fixture.read", input: { amount: 1 } }],
+    }),
+  ).rejects.toThrow(/split/i);
+  await expect(
+    f.call(caller, "plugin_execute", {
+      code: 'await tools.notes.add_note({text:"no"});return tools.fixture.read({amount:1})',
+    }),
+  ).rejects.toThrow(/split/i);
   expect(await saved()).toBe(before);
 });
 
-test("the owner's call uses the same host and one receipt per write key",async()=>{
-  const before=await saved();
-  const input={pluginId:notes,tool:"add_note",input:add.input,idempotencyKey:randomUUID()};
-  for(let i=0;i<2;i++) expect(await f.executions.callOwner(f.owner,input)).toMatchObject({result:{status:"completed",value:{notes:before+1}}});
-  expect(await f.executions.callOwner(f.owner,{...input,idempotencyKey:randomUUID(),tool:"count",input:{},readOnly:true})).toMatchObject({result:{status:"completed",value:{notes:before+1}}});
+test("the owner's call uses the same host and one receipt per write key", async () => {
+  const before = await saved();
+  const input = {
+    pluginId: notes,
+    tool: "add_note",
+    input: add.input,
+    idempotencyKey: randomUUID(),
+  };
+  for (let i = 0; i < 2; i++)
+    expect(await f.executions.callOwner(f.owner, input)).toMatchObject({
+      result: { status: "completed", value: { notes: before + 1 } },
+    });
+  expect(
+    await f.executions.callOwner(f.owner, {
+      ...input,
+      idempotencyKey: randomUUID(),
+      tool: "count",
+      input: {},
+      readOnly: true,
+    }),
+  ).toMatchObject({ result: { status: "completed", value: { notes: before + 1 } } });
 });
 
-test("skills are listed and read from both sources and background resources are empty",async()=>{
-  const caller=await f.run();
-  const list=await f.call(caller,"plugin_skills",{app:"notes"});
-  expect(list).toMatchObject({skills:[{name:"packaged"},{name:"served"}]});
-  for(const name of ["packaged","served"]) expect(await f.call(caller,"plugin_skills",{app:"notes",name})).toMatchObject({name,content:expect.stringContaining("notes."),files:["SKILL.md"]});
-  await expect(f.call(caller,"plugin_skills",{app:"notes",name:"served",revision:"f".repeat(64)})).rejects.toThrow(/changed/iu);
-  expect(await f.call(caller,"plugin_resources",{pluginId:notes,resource:"schedules"})).toEqual({definitions:[],schedules:[],runs:[]});
-  expect(await f.call(caller,"opensteer_plugin_resource_update",{pluginId:notes,change:{action:"workflow.stop",runId:"missing"}})).toEqual({items:[],changed:false});
+test("skills are listed and read from both sources and background resources are empty", async () => {
+  const caller = await f.run();
+  const list = await f.call(caller, "plugin_skills", { app: "notes" });
+  expect(list).toMatchObject({ skills: [{ name: "packaged" }, { name: "served" }] });
+  for (const name of ["packaged", "served"])
+    expect(await f.call(caller, "plugin_skills", { app: "notes", name })).toMatchObject({
+      name,
+      content: expect.stringContaining("notes."),
+      files: ["SKILL.md"],
+    });
+  await expect(
+    f.call(caller, "plugin_skills", { app: "notes", name: "served", revision: "f".repeat(64) }),
+  ).rejects.toThrow(/changed/iu);
+  expect(
+    await f.call(caller, "plugin_resources", { pluginId: notes, resource: "schedules" }),
+  ).toEqual({ definitions: [], schedules: [], runs: [] });
+  expect(
+    await f.call(caller, "opensteer_plugin_resource_update", {
+      pluginId: notes,
+      change: { action: "workflow.stop", runId: "missing" },
+    }),
+  ).toEqual({ items: [], changed: false });
 });
 
-test("the registry and engine cannot take each other's namespace",async()=>{
-  const duplicate=await f.install("Notes");
+test("a plugin cannot request a different owner's account through the live capability server", async () => {
+  const list = vi.spyOn(PluginAccounts.prototype, "list");
+  const credential = vi.spyOn(f.home.service, "accountCredential");
+  try {
+    await f.foreignAccount().catch((error: unknown) => {
+      if (!(error instanceof Error)) throw error;
+    });
+    const index = list.mock.calls.findIndex(
+      ([request]) => request.owner.kind === "user" && request.owner.userId === "another-owner",
+    );
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(await list.mock.results[index]!.value).toMatchObject({
+      ok: false,
+      error: { reason: "NotLinked" },
+    });
+    expect(credential).not.toHaveBeenCalled();
+  } finally {
+    list.mockRestore();
+    credential.mockRestore();
+  }
+});
+
+test("the registry and engine cannot take each other's namespace", async () => {
+  const duplicate = await f.install("Notes");
   expect(duplicate.slug).toBe("notes-2");
   await expect(f.publish("fixture")).rejects.toThrow(/namespace|unique/i);
 });
 
-test("cancelling the task interrupts workerd's live tool",async()=>{
-  const caller=await f.run("auto");
-  const before=await saved();
-  const answer=f.call(caller,"plugin_call",{calls:slow});
-  await vi.waitFor(async()=>expect(await saved()).toBe(before+1),{timeout:8000});
+test("cancelling the task interrupts workerd's live tool", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  const answer = f.call(caller, "plugin_call", { calls: slow });
+  await vi.waitFor(async () => expect(await saved()).toBe(before + 1), { timeout: 8000 });
   await f.executions.stopRun(caller.claims.runId);
-  expect(await answer).toMatchObject({status:"interrupted",reason:expect.stringContaining("outcome-unknown")});
-  await vi.waitFor(async()=>expect(await query("SELECT text FROM notes WHERE text='cancelled'")).toEqual([["cancelled"]]),{timeout:8000});
+  expect(await answer).toMatchObject({
+    status: "interrupted",
+    reason: expect.stringContaining("outcome-unknown"),
+  });
+  await vi.waitFor(
+    async () =>
+      expect(await query("SELECT text FROM notes WHERE text='cancelled'")).toEqual([["cancelled"]]),
+    { timeout: 8000 },
+  );
 });
 
-test("a lost write stays unknown without retry and a host failure stays scoped",async()=>{
-  const caller=await f.run("auto");
-  const before=await saved();
-  const answer=f.call(caller,"plugin_call",{calls:slow});
-  await vi.waitFor(async()=>expect(await saved()).toBe(before+1),{timeout:8000});
-  process.kill(f.home.process.currentProcess()!.pid,"SIGKILL");
-  const result=await answer;
-  expect(result).toMatchObject({status:"interrupted",reason:expect.stringContaining("outcome-unknown")});
-  const {executionId}=receipt.parse(result);
-  expect(await f.call(caller,"plugin_resume",{executionId})).toMatchObject({status:"interrupted",reason:expect.stringContaining("Check")});
-  expect(await f.call(caller,"plugin_search",{namespace:"tools.notes"})).toMatchObject({items:expect.arrayContaining([expect.objectContaining({path:count.path,blocked:expect.objectContaining({code:"unavailable"})})])});
-  expect(await f.call(caller,"plugin_call",{calls:{path:"tools.fixture.read",input:{amount:2}}})).toMatchObject(value(3));
+test("a lost write stays unknown without retry and a host failure stays scoped", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  const answer = f.call(caller, "plugin_call", { calls: slow });
+  await vi.waitFor(async () => expect(await saved()).toBe(before + 1), { timeout: 8000 });
+  process.kill(f.home.process.currentProcess()!.pid, "SIGKILL");
+  const result = await answer;
+  expect(result).toMatchObject({
+    status: "interrupted",
+    reason: expect.stringContaining("outcome-unknown"),
+  });
+  const { executionId } = receipt.parse(result);
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject({
+    status: "interrupted",
+    reason: expect.stringContaining("Check"),
+  });
+  expect(await f.call(caller, "plugin_search", { namespace: "tools.notes" })).toMatchObject({
+    items: expect.arrayContaining([
+      expect.objectContaining({
+        path: count.path,
+        blocked: expect.objectContaining({ code: "unavailable" }),
+      }),
+    ]),
+  });
+  expect(
+    await f.call(caller, "plugin_call", {
+      calls: { path: "tools.fixture.read", input: { amount: 2 } },
+    }),
+  ).toMatchObject(value(3));
   await f.restart();
-  expect(await saved()).toBe(before+1);
+  expect(await saved()).toBe(before + 1);
 });

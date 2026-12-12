@@ -1,6 +1,6 @@
 import { hostSkills } from "../../plugins/host/host-skills.js";
 import { hostBackgroundResources } from "../../plugins/host/host-resources.js";
-import { hostVersion } from "../../plugins/host/host-tools.js";
+import { hostVersion, type HostTools } from "../../plugins/host/host-tools.js";
 import { grantHolds, pluginGrantTarget } from "../../plugins/plugin-authority.js";
 import { parseToolPath } from "@opensteer/plugin-engine-mcp";
 import { pluginTargetBlocked } from "../../plugins/target-blocked.js";
@@ -68,6 +68,7 @@ export const catalogUnavailable: Blocked = {
 export class PluginToolHandlers {
   readonly options: {
     service: PluginService;
+    host?: HostTools;
     /** Device data apps and local servers, which list beside plugins. */
     localProviders?: Pick<HostProviders, "providers">;
     authority: PluginAuthority;
@@ -102,7 +103,7 @@ export class PluginToolHandlers {
    * for its first approved launch has no tools yet; this list is where it appears, blocked with why.
    */
   async list(c: ToolCall<"opensteer_plugin_list">) {
-    const host=this.options.executions?.options?.host?.tools;
+    const host = this.options.host;
     const caller = c.caller;
     const context = this.options.authority.admit(caller);
     const settings = await this.options.settings.settings(caller.userId);
@@ -140,8 +141,8 @@ export class PluginToolHandlers {
         .owner()
         .agentInventory(caller.userId, (id) => !grant || grantHolds(grant, id, false), filter),
     ]);
-    const hosted=await host?.plugins(caller.userId)??[];
-    const hostIds=new Set(hosted.map(app=>app.id));
+    const hosted = (await host?.plugins(caller.userId)) ?? [];
+    const hostIds = new Set(hosted.map((app) => app.id));
     const rows = new Map(inventory.map((row) => [row.id, row]));
     const visible = inventory.filter(
       (row) =>
@@ -184,8 +185,10 @@ export class PluginToolHandlers {
           )
         : [],
     ]);
-    const hostPage=hosted.filter(app=>pagePlugins.includes(app.id));
-    const catalog=hostPage.length ? await host?.catalog(caller.userId,context,hostPage,undefined,c.signal):undefined;
+    const hostPage = hosted.filter((app) => pagePlugins.includes(app.id));
+    const catalog = hostPage.length
+      ? await host?.catalog(caller.userId, context, hostPage, undefined, c.signal)
+      : undefined;
     const versionsByPlugin = new Map<
       string,
       {
@@ -233,13 +236,26 @@ export class PluginToolHandlers {
         access: access(id) as "all" | "read-only",
       };
       const detail = installed.find(({ plugin }) => plugin.id === id);
-      if(hostIds.has(id)) {
-        const tools=catalog?.tools.filter(t=>t.app.id===id)??[];
-        const blocked=catalog?.unavailableApps.find(item=>item.app===id)?.blocked;
-        return {...base,toolCount:tools.length,readOnlyToolCount:tools.filter(t=>t.readOnly).length,
-          requirements:Object.fromEntries(Object.entries(detail?.plugin.requirements.accounts??{}).map(([key,r])=>[key,{scope:r.scope,provider:r.provider}])),
-          links:detail?.links.slice(0,100).map(({requirement,scope,account})=>({requirement,scope,account}))??[],
-          ...(blocked?{blocked}:{}),status:blocked?"unavailable":"active"};
+      if (hostIds.has(id)) {
+        const tools = catalog?.tools.filter((t) => t.app.id === id) ?? [];
+        const blocked = catalog?.unavailableApps.find((item) => item.app === id)?.blocked;
+        return {
+          ...base,
+          toolCount: tools.length,
+          readOnlyToolCount: tools.filter((t) => t.readOnly).length,
+          requirements: Object.fromEntries(
+            Object.entries(detail?.plugin.requirements.accounts ?? {}).map(([key, r]) => [
+              key,
+              { scope: r.scope, provider: r.provider },
+            ]),
+          ),
+          links:
+            detail?.links
+              .slice(0, 100)
+              .map(({ requirement, scope, account }) => ({ requirement, scope, account })) ?? [],
+          ...(blocked ? { blocked } : {}),
+          status: blocked ? "unavailable" : "active",
+        };
       }
       if (!detail) {
         if (row.sandbox) return { ...base, details: "load on use" as const };
@@ -382,17 +398,27 @@ export class PluginToolHandlers {
     let tool: "plugin_call" | "plugin_execute" | "plugin_resume";
     let input: { calls: PluginInput<"call">["calls"] } | { code: string } | { executionId: string };
     let calls: string;
-    const host=o.executions.options?.host?.tools;
-    let hostOnly=false;
+    const host = o.host;
+    let hostOnly = false;
     const providers = async () => {
-      const apps=host ? (await host.visible(context,await host.plugins(caller.userId))).apps : [];
-      if(hostOnly) return apps.map(app=>({id:app.id,slug:app.namespace,name:app.name,version:hostVersion(app)}));
+      const apps = host
+        ? (await host.visible(context, await host.plugins(caller.userId))).apps
+        : [];
+      if (hostOnly)
+        return apps.map((app) => ({
+          id: app.id,
+          slug: app.namespace,
+          name: app.name,
+          version: hostVersion(app),
+        }));
       const [installed, local] = await Promise.all([
         o.service.list({}, context, signal),
         o.localProviders?.providers(context) ?? [],
       ]);
       return [
-        ...installed.filter(item=>!apps.some(app=>app.id===item.id)).map((item) => ({ ...item, version: item.activeVersion })),
+        ...installed
+          .filter((item) => !apps.some((app) => app.id === item.id))
+          .map((item) => ({ ...item, version: item.activeVersion })),
         ...local.map((item) => ({
           ...item,
           slug: item.componentOf ? item.slug : localNamespace(item.slug, item.id),
@@ -434,9 +460,12 @@ export class PluginToolHandlers {
       const paths = (Array.isArray(input.calls) ? input.calls : [input.calls]).map(
         ({ path }) => path,
       );
-      hostOnly=await host?.routes(caller.userId,{paths})??false;
+      hostOnly = (await host?.routes(caller.userId, { paths })) ?? false;
       assertPluginPaths(paths);
-      const resolved = hostOnly && host ? await host.resolveTools(caller.userId,context,paths,signal):await o.service.resolveTools({ paths }, context, signal);
+      const resolved =
+        hostOnly && host
+          ? await host.resolveTools(caller.userId, context, paths, signal)
+          : await o.service.resolveTools({ paths }, context, signal);
       // A blocked tool this call's own grant holds (its level, the person's plugin setting, read
       // against write, for the tool the engine named) says why: never that it does not exist,
       // and never a Request for what cannot run. One it does not hold, or one the grant does not
@@ -479,7 +508,7 @@ export class PluginToolHandlers {
           message: "Supply the one plugin namespace from discover.",
         });
       assertCallsLength(calls);
-      hostOnly=await host?.routes(caller.userId,input)??false;
+      hostOnly = (await host?.routes(caller.userId, input)) ?? false;
       const matches = (await providers()).filter((item) => localToolPath(item.slug) === namespace);
       const visible = matches.filter(
         (item) =>
@@ -501,7 +530,7 @@ export class PluginToolHandlers {
       calls = canonicalJson(input);
       assertCallsLength(calls);
       const row = await o.executions.agentExecution(caller, input.executionId);
-      hostOnly=row.runner==="host";
+      hostOnly = row.runner === "host";
       const origin = directPluginOperation(row.caller);
       if (!origin) throw unavailable();
       const receipt = await o.store.database
@@ -842,12 +871,12 @@ export class PluginToolHandlers {
         ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
       });
     }
-    this.options.executions?.options?.host?.tools.changed(input.owner,input.plugin);
+    this.options.host.changed(input.owner, input.plugin);
     this.options.changed?.(input.owner);
   }
   handlers(): Partial<AgentToolHandlers> {
     const o = this.options;
-    const host=o.executions?.options?.host?.tools;
+    const host = o.host;
     const handlers: Partial<AgentToolHandlers> = {
       opensteer_plugin_catalog: async (c) => {
         const page = await o.service.catalogList(
@@ -884,11 +913,17 @@ export class PluginToolHandlers {
           cursor: page.cursor,
         };
       },
-      plugin_skills: (c) => host ? hostSkills(host,c.caller.userId,o.authority.admit(c.caller),c.input,c.signal):o.service.skills(c.input,o.authority.admit(c.caller),c.signal),
-      plugin_resources: async (c) =>{
-        const input={...c.input,outputs:c.caller.kind!=="connection"};
-        const context=o.authority.admit(c.caller);
-        return (host && await hostBackgroundResources(host,c.caller.userId,context,input))??o.service.resourcesRead(input,context,c.signal);
+      plugin_skills: (c) =>
+        host
+          ? hostSkills(host, c.caller.userId, o.authority.admit(c.caller), c.input, c.signal)
+          : o.service.skills(c.input, o.authority.admit(c.caller), c.signal),
+      plugin_resources: async (c) => {
+        const input = { ...c.input, outputs: c.caller.kind !== "connection" };
+        const context = o.authority.admit(c.caller);
+        return (
+          (host && (await hostBackgroundResources(host, c.caller.userId, context, input))) ??
+          o.service.resourcesRead(input, context, c.signal)
+        );
       },
       // Background work changes the Home: each change is its command, through the one door,
       // where the task's mode decides whether it runs now or the person is asked.
@@ -896,8 +931,15 @@ export class PluginToolHandlers {
         const change = c.input.change;
         const pluginId = c.input.pluginId;
         await c.checkLive?.();
-        const result=host && await hostBackgroundResources(host,c.caller.userId,o.authority.admit(c.caller),c.input);
-        if(result) return result;
+        const result =
+          host &&
+          (await hostBackgroundResources(
+            host,
+            c.caller.userId,
+            o.authority.admit(c.caller),
+            c.input,
+          ));
+        if (result) return result;
         return this.#door({
           ...c,
           ...(change.action === "workflow.start" ? { operationKey: change.key } : {}),
@@ -932,11 +974,21 @@ export class PluginToolHandlers {
       },
       plugin_search: async (c) => {
         const context = o.authority.admit(c.caller);
-        return this.discoveryResult(context, host ? await host.search(c.caller.userId,context,c.input,c.signal) : await o.service.search(c.input, context, c.signal));
+        return this.discoveryResult(
+          context,
+          host
+            ? await host.search(c.caller.userId, context, c.input, c.signal)
+            : await o.service.search(c.input, context, c.signal),
+        );
       },
       plugin_describe: async (c) => {
         const context = o.authority.admit(c.caller);
-        return this.discoveryResult(context, host ? await host.describe(c.caller.userId,context,c.input,c.signal) : await o.service.describe(c.input, context, c.signal));
+        return this.discoveryResult(
+          context,
+          host
+            ? await host.describe(c.caller.userId, context, c.input, c.signal)
+            : await o.service.describe(c.input, context, c.signal),
+        );
       },
       plugin_call: (c) =>
         c.caller.kind === "connection"

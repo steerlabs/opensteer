@@ -301,7 +301,11 @@ export class PluginHostClient {
         )
         .filter(Boolean)
         .map((data) => JSON.parse(data) as { id?: unknown; method?: unknown });
-      if (messages.some((item) => item.id === undefined && item.method === "notifications/tools/list_changed"))
+      if (
+        messages.some(
+          (item) => item.id === undefined && item.method === "notifications/tools/list_changed",
+        )
+      )
         options.onToolsChanged?.();
       const answers = messages.filter((item) => item.id === message.id);
       if (answers.length === 1) return answers[0];

@@ -2246,10 +2246,7 @@ export const resolveCatalogTools = (backend: McpBackend<Error>, paths: readonly 
 export const programNamespaces = (code: string) => Effect.runSync(programReach(code));
 export { toolPath as encodeToolName, nearest };
 
-export function toolTypes(
-  input: Tool.JsonSchema,
-  output?: Tool.JsonSchema | null,
-) {
+export function toolTypes(input: Tool.JsonSchema, output?: Tool.JsonSchema | null) {
   const schemas = {
     input: renderableSchema(input),
     output: output == null ? undefined : renderableSchema(output),

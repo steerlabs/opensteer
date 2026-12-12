@@ -7,24 +7,34 @@ import {
   programNamespaces,
 } from "@opensteer/plugin-engine-mcp";
 import { hostWorkerUrl } from "../../process-entries.js";
-import { executionResultBytes, jsonBytes, pluginResultTooLarge, type PluginExecution } from "../engine-protocol.js";
+import {
+  executionResultBytes,
+  jsonBytes,
+  pluginResultTooLarge,
+  type PluginExecution,
+} from "../engine-protocol.js";
 
 export type ProgramResult = NonNullable<NonNullable<PluginExecution["result"]>["execution"]>;
 
-export function hostRoute(namespaces: ReadonlySet<string>, input: { code: string } | { paths: readonly string[] }) {
+export function hostRoute(
+  namespaces: ReadonlySet<string>,
+  input: { code: string } | { paths: readonly string[] },
+) {
   if (!namespaces.size) return false;
   const reach = "code" in input ? programNamespaces(input.code) : undefined;
-  const names = "paths" in input
-    ? input.paths.map((path) => parseToolPath(path).namespace)
-    : [...reach!.apps].filter((name) => name !== "search");
+  const names =
+    "paths" in input
+      ? input.paths.map((path) => parseToolPath(path).namespace)
+      : [...reach!.apps].filter((name) => name !== "search");
   const owned = names.filter((name) => name && namespaces.has(name));
   if (owned.length === 0) return false;
   if (owned.length !== names.length || reach?.reason === "dynamic")
     throw new OpensteerError({
       code: "bad_request",
-      message: "code" in input
-        ? "Split this program into separate programs for each plugin runtime and name each namespace explicitly."
-        : "Split these tools into separate batches for each plugin runtime.",
+      message:
+        "code" in input
+          ? "Split this program into separate programs for each plugin runtime and name each namespace explicitly."
+          : "Split these tools into separate batches for each plugin runtime.",
     });
   return true;
 }
@@ -52,7 +62,10 @@ export class HostProgram {
     if (code.length > defaultMcpRuntimeLimits.maxCodeChars)
       throw new OpensteerError({ code: "bad_request", message: "Plugin program is too long." });
     if (HostProgram.#live >= defaultMcpRuntimeLimits.maxExecutions)
-      throw new OpensteerError({ code: "resource_exhausted", message: "Too many live plugin programs." });
+      throw new OpensteerError({
+        code: "resource_exhausted",
+        message: "Too many live plugin programs.",
+      });
     const url = hostWorkerUrl("host-program-worker", import.meta.url);
     this.#worker = new Worker(url, {
       workerData: { code, names },
@@ -73,14 +86,19 @@ export class HostProgram {
     this.#worker.on("message", (message: Message) => {
       if (this.#closed) return;
       if ("result" in message) {
-        if (jsonBytes(message.result) > executionResultBytes) this.cancel(new Error(pluginResultTooLarge));
+        if (jsonBytes(message.result) > executionResultBytes)
+          this.cancel(new Error(pluginResultTooLarge));
         else this.#answer.resolve(message.result);
         return;
       }
       const { id, name, input } = message;
       void invoke(name, input).then(
         (value) => this.#worker.postMessage({ id, value }),
-        (error: unknown) => this.#worker.postMessage({ id, error: error instanceof Error ? error.message : "Tool failed." }),
+        (error: unknown) =>
+          this.#worker.postMessage({
+            id,
+            error: error instanceof Error ? error.message : "Tool failed.",
+          }),
       );
     });
   }

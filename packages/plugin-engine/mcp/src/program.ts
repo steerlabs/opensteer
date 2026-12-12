@@ -26,7 +26,8 @@ export function runProgram(
     CodeMode.execute({
       code,
       tools,
-      search: (input) => call("search.global", input) as Effect.Effect<CodeMode.SearchPage, unknown>,
+      search: (input) =>
+        call("search.global", input) as Effect.Effect<CodeMode.SearchPage, unknown>,
       limits: { maxToolCalls: defaultMcpLimits.maxToolCalls },
     }),
   );
