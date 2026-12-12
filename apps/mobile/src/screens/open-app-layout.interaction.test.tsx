@@ -88,15 +88,11 @@ vi.mock("../ui/symbol.js", async () => {
     ),
   };
 });
+vi.mock(
+  "expo-image",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).expoImage,
+);
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
-vi.mock("../computers/app-mark.js", async () => {
-  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
-  return {
-    AppMark: (props: { size?: number }) => (
-      <View style={{ height: props.size ?? 32, width: props.size ?? 32 }} />
-    ),
-  };
-});
 // Every Mac has lent its apps' icons, so each is drawn as its own artwork.
 vi.mock("@opensteer/client/react", async (actual) => ({
   ...(await actual<typeof import("@opensteer/client/react")>()),
@@ -315,28 +311,28 @@ describe("New tab's one edge", () => {
 
 describe("New tab's tiles", () => {
   for (const [name, across] of [
-    ["the smallest phone", 4],
+    ["the smallest phone", 3],
     ["a 4.7-inch phone", 4],
-    ["a 6.1-inch phone", 5],
-    ["a 6.3-inch phone", 5],
-    ["a 6.9-inch phone", 5],
-    ["iPhone Duo beside its vertical bar", 5],
-    ["iPhone Duo unfolded", 9],
-    ["a tablet's pane beside its sidebar", 11],
+    ["a 6.1-inch phone", 4],
+    ["a 6.3-inch phone", 4],
+    ["a 6.9-inch phone", 4],
+    ["iPhone Duo beside its vertical bar", 4],
+    ["iPhone Duo unfolded", 8],
+    ["a tablet's pane beside its sidebar", 10],
   ] as const)
-    it(`stands ${across} across, the body and three fifths apart or more, each a finger's size, on ${name}`, async () => {
+    it(`stands ${across} across, with room for larger icons and labels, each a finger's size, on ${name}`, async () => {
       const phone = pane(name);
       const { container, frames } = await newTab(phone, 1);
       const grid = placeGrid(container);
       const row = firstRow(frames, grid);
       const body = row[0]!.width;
-      expect(body).toBe(44);
+      expect(body).toBe(48);
       const pitch = row[1]!.x - row[0]!.x;
       // How many bodies fit between the shared edges at that pitch.
       const inner = phone.window.width - phone.insets.left - phone.insets.right - 2 * 28;
       expect(Math.round((inner - body) / pitch) + 1).toBe(across);
-      expect(pitch / body).toBeGreaterThanOrEqual(1.6 - 0.01);
-      expect(pitch / body).toBeLessThanOrEqual(2.2);
+      expect(pitch / body).toBeGreaterThanOrEqual(1.75 - 0.01);
+      expect(pitch / body).toBeLessThanOrEqual(2.3);
       // However small the picture, each tile is at least 44 points each way, and so is the
       // chosen place's way on.
       for (const tile of all(grid, '[data-testid^="new-tab-tile:"]')) {
@@ -355,9 +351,9 @@ describe("New tab's tiles", () => {
     const macBody = canvas.closest('[data-testid="new-tab-tile-icon"]')!;
     const canvasFrame = frames.frame(canvas);
     const macFrame = frames.frame(macBody);
-    expect(canvasFrame.width).toBe(54);
-    expect(macFrame.width).toBe(44);
-    expect(macFrame.height).toBe(44);
+    expect(canvasFrame.width).toBe(58);
+    expect(macFrame.width).toBe(48);
+    expect(macFrame.height).toBe(48);
     // Reaching past the body evenly on every side.
     expect(canvasFrame.x + canvasFrame.width / 2).toBeCloseTo(macFrame.x + macFrame.width / 2, 1);
     expect(canvasFrame.y + canvasFrame.height / 2).toBeCloseTo(macFrame.y + macFrame.height / 2, 1);
@@ -365,14 +361,14 @@ describe("New tab's tiles", () => {
     const cover = frames.frame(
       one(one(container, '[data-testid="new-tab-pinned"]'), '[data-testid="new-tab-tile-icon"]'),
     );
-    expect(cover.width).toBe(44);
-    expect(cover.height).toBe(44);
+    expect(cover.width).toBe(48);
+    expect(cover.height).toBe(48);
     expect(cover.x).toBeCloseTo(macFrame.x, 1);
   });
 
   for (const name of [...phones, "the smallest phone"])
     for (const fontScale of layoutTextSizes)
-      it(`keeps every name on one line, level across its row and clear of the next, on ${name} at text size ${fontScale}`, async () => {
+      it(`keeps names within two lines, level across each row and clear of the next, on ${name} at text size ${fontScale}`, async () => {
         const phone = pane(name);
         const { container, frames } = await newTab(phone, fontScale, "Phones");
         const line = 16 * Math.min(fontScale, 1.35);
@@ -383,8 +379,7 @@ describe("New tab's tiles", () => {
           const sameRow = tiles.filter((tile) => Math.abs(frames.frame(tile).y - rowY) < 0.5);
           const names = sameRow.map((tile) => all(tile, '[data-rn="Text"]')[0]!);
           for (const each of names) {
-            // One line, however long: a long name ends in an ellipsis and its label says it whole.
-            expect(frames.frame(each).height).toBeLessThan(line * 1.5);
+            expect(frames.frame(each).height).toBeLessThanOrEqual(2 * line + 1);
             expect(frames.frame(each).y).toBeCloseTo(frames.frame(names[0]!).y, 1);
           }
           // Each name's room stays clear of the next one's.
@@ -399,10 +394,19 @@ describe("New tab's tiles", () => {
         expect(frames.cut(all(pixel, '[data-rn="Text"]')[0]!)).toBe(false);
       });
 
+  it("uses the second line for long app names on a four-column phone", async () => {
+    const { container, frames } = await newTab(pane("a 4.7-inch phone"), 1);
+    const name = all(placeGrid(container), '[data-rn="Text"]').find(
+      (node) => node.textContent === "Inventory sync",
+    )!;
+    expect(frames.frame(name).height).toBeGreaterThan(16);
+    expect(frames.cut(name)).toBe(false);
+  });
+
   it("keeps a line for where things live only in a row where something says it", async () => {
-    // The smallest phone stands four across: a row of the person's own apps, which live here, and
+    // A 4.7-inch phone stands four across: a row of the person's own apps, which live here, and
     // a row with a Mac app, which says its computer.
-    const phone = pane("the smallest phone");
+    const phone = pane("a 4.7-inch phone");
     const { container } = await newTab(phone, 1);
     const own = all(placeGrid(container), '[data-testid^="new-tab-tile:"]').map((tile) =>
       tile.getAttribute("data-testid")!.slice("new-tab-tile:".length),

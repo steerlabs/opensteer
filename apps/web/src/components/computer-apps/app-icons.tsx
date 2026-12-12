@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import type { ComputerAppIdentity } from "@opensteer/protocol";
 import type { HostClient } from "@opensteer/client/host";
 import { useAppIcon as useSharedAppIcon } from "@opensteer/client/react";
@@ -37,9 +37,17 @@ export function AppMark({
   const className = "intg-icon computer-use__app-mark";
   const read = useAppIcon(iconPng ? null : machineId, identity);
   const png = iconPng ?? read;
-  if (png) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (png && failed !== png) {
     return (
-      <img alt="" className={className} decoding="async" src={`data:image/png;base64,${png}`} />
+      <img
+        alt=""
+        className={className}
+        decoding="async"
+        draggable={false}
+        onError={() => setFailed(png)}
+        src={`data:image/png;base64,${png}`}
+      />
     );
   }
   return (

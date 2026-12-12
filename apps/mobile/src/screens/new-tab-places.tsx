@@ -25,7 +25,6 @@ import {
   color,
   controlFontScaleLimit,
   material,
-  pillHeight,
   radius,
   space,
   stackedFontScale,
@@ -148,13 +147,13 @@ function PlaceChip(props: {
 }): ReactNode {
   const { chosen, place } = props;
   const status = place.readiness === null ? null : computerNotReadyStatus(place.readiness);
-  const ink = chosen ? color.surface : status === null ? color.textSoft : color.muted;
+  const ink = chosen ? color.text : status === null ? color.textSoft : color.muted;
   return (
     <Pressable
       accessibilityLabel={`${place.name}, ${status === null ? startPagePlaceCount(place) : status.label}`}
       accessibilityRole="tab"
       accessibilityState={{ selected: chosen }}
-      hitSlop={{ bottom: (touchTarget - pillHeight) / 2, top: (touchTarget - pillHeight) / 2 }}
+      hitSlop={{ bottom: space[4], top: space[4] }}
       onLayout={(event) => props.onLayout(event.nativeEvent.layout)}
       onPress={() => props.onChoose(place.key)}
       style={({ pressed }) => [
@@ -163,7 +162,7 @@ function PlaceChip(props: {
       ]}
       testID={`new-tab-place:${place.key}`}
     >
-      <Symbol name={placeSymbol(place)} size={13} tint={chosen ? color.surface : color.muted} />
+      <Symbol name={placeSymbol(place)} size={15} tint={chosen ? color.ember : color.muted} />
       <AppText
         maxFontSizeMultiplier={controlFontScaleLimit}
         numberOfLines={1}
@@ -419,20 +418,23 @@ const styles = StyleSheet.create({
     height: dot,
     width: dot,
   },
-  // A page's own chips: quiet plates, the chosen one a light raised key — never the accent,
-  // which belongs to a choice in force.
   chip: {
-    ...material.plate,
+    ...material.quiet,
     alignItems: "center",
     borderRadius: radius.full,
     flexDirection: "row",
     gap: space[6],
-    height: pillHeight,
+    minHeight: 36,
     paddingHorizontal: space[12],
   },
-  chipChosen: { ...material.chosen },
+  chipChosen: {
+    backgroundColor: color.surfacePressed,
+    borderColor: color.emberLine,
+    borderWidth: 1,
+    paddingHorizontal: space[12] - 1,
+  },
   chipName: { fontWeight: "500" },
-  chipPressed: { ...material.platePressed },
+  chipPressed: { backgroundColor: color.surfacePressed },
   count: { flexShrink: 1 },
   // How many the chosen place holds on the shared edge, its way on at the far end, a finger tall.
   head: {
@@ -440,11 +442,10 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: space[8],
     justifyContent: "space-between",
-    marginTop: space[8],
     minHeight: touchTarget,
     paddingHorizontal: libraryInset,
   },
-  line: { alignItems: "center", gap: space[8] },
+  line: { alignItems: "center", gap: space[8], minHeight: touchTarget },
   // A card on the screen's gutters, as every card is: its sign inside its rim on the chips' edge
   // and the tiles' icons, its words the reading column's width once they stand under it.
   notice: {

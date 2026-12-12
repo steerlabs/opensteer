@@ -165,8 +165,7 @@ export function appsSummary(plugins: readonly Pick<PluginSummaryView, "server">[
 
 /**
  * The chat that published a plugin, while it exists: its title ("" until known) and its mark as
- * the chat holds it. An unnamed chat's icon stays null here, so the cover can fall back on the
- * plugin's own kind; a mark drawn from it fills in the default symbol itself.
+ * the chat holds it. An unnamed chat leaves its icon null so an app can show its own initials.
  */
 export interface AppOrigin {
   readonly threadId: string;
@@ -194,25 +193,40 @@ export function sameAppOrigin(left: AppOrigin | null, right: AppOrigin | null): 
   );
 }
 
-/** A plugin's face: a symbol on a colour. */
-export interface AppCover {
-  readonly icon: IconName;
-  readonly color: MarkColor;
+/** Keep the chat's colour in the symbol, on a near-neutral charcoal tile. */
+export const appCoverPaint: Readonly<Record<MarkColor, { ink: string; surface: string }>> = {
+  lime: { ink: "#d5cba9", surface: "#24231f" },
+  green: { ink: "#b1c9b6", surface: "#1e2320" },
+  teal: { ink: "#a8c9c6", surface: "#1e2323" },
+  sky: { ink: "#afc7d7", surface: "#1f2225" },
+  blue: { ink: "#b7c3dd", surface: "#202227" },
+  purple: { ink: "#c8bddb", surface: "#232126" },
+  magenta: { ink: "#d9b9bd", surface: "#262123" },
+};
+
+export type AppCover = { readonly color: MarkColor } & (
+  { readonly icon: IconName } | { readonly initials: string }
+);
+
+/** First and last words distinguish related apps with a shared prefix. */
+function appInitials(name: string): string {
+  const words = name.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+  const first = Array.from(words[0] ?? "")[0] ?? "";
+  const last = words.length > 1 ? Array.from(words.at(-1)!)[0]! : "";
+  return Array.from((first + last).toUpperCase())
+    .slice(0, 2)
+    .join("");
 }
 
-/**
- * The chat that made a plugin lends it its mark, so they read as one thing. Without one (no task,
- * or the chat has no mark yet), whether it has a server picks the symbol and its id a colour that
- * never changes between reads or clients.
- */
+/** Fallback for an app without artwork. What runs it is independent of how it looks. */
 export function appCover(
-  plugin: Pick<PluginSummaryView, "id" | "server">,
+  plugin: Pick<PluginSummaryView, "id" | "name">,
   origin: TaskMark | null,
 ): AppCover {
-  return {
-    icon: origin?.icon ?? (appIsServer(plugin) ? "server" : "document"),
-    color: origin?.color ?? markColors[stableIndex(plugin.id, markColors.length)]!,
-  };
+  const color = origin?.color ?? markColors[stableIndex(plugin.id, markColors.length)]!;
+  if (origin?.icon) return { color, icon: origin.icon };
+  const initials = appInitials(plugin.name);
+  return initials ? { color, initials } : { color, icon: "sparkles" };
 }
 
 function stableIndex(text: string, size: number): number {

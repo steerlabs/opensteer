@@ -15,7 +15,7 @@ import {
 } from "@opensteer/client/host";
 import { MockHostClient } from "@opensteer/client/mock";
 import { computerReasonWords } from "@opensteer/client/integrations";
-import { WindowIdSchema, type Tab } from "@opensteer/core";
+import { BrowserProfileIdSchema, WindowIdSchema, type Tab } from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
@@ -70,6 +70,10 @@ vi.mock("../ui/pane.js", () => ({
 vi.mock("../computers/app-mark.js", () => ({ AppMark: () => null, MacAppIcon: () => null }));
 vi.mock("../computers/here-device.js", () => ({ useHereDeviceId: () => null }));
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock(
+  "expo-image",
+  async () => (await import("../../test-support/tab-screen-mocks.js")).expoImage,
+);
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/address-text.js", () => ({
   AddressText: (props: { value: string }) => <span>{props.value}</span>,
@@ -1112,6 +1116,32 @@ it("shows the sites of every profile among Recent, each naming and opening in it
   expect(w.open.mock.calls.at(-1)).toEqual([
     { kind: "page", profileId: personal.id, url: "https://www.example.org/" },
   ]);
+});
+
+it("looks up each history match's favicon in the profile that visited it", async () => {
+  const w = await setup({ guest: true });
+  const profileId = (name: string) =>
+    BrowserProfileIdSchema.parse(
+      w.snapshot.browserProfiles.find((profile) => profile.name === name)?.id,
+    );
+  const personal = profileId("Personal");
+  const work = profileId("Work");
+  const page = {
+    url: "https://example.org/shared",
+    title: "Shared page",
+    lastVisitAt: new Date().toISOString(),
+    typedCount: 1,
+    visitCount: 1,
+  };
+  vi.spyOn(w.host.browserHistory, "entries").mockReturnValue([
+    { ...page, profileId: personal },
+    { ...page, profileId: work },
+  ]);
+  await w.render();
+  const iconRef = vi.spyOn(w.host.browserHistory, "iconRef");
+  await type("shared");
+  expect(iconRef).toHaveBeenCalledWith(personal, page.url);
+  expect(iconRef).toHaveBeenCalledWith(work, page.url);
 });
 
 it("retries the approved list", async () => {

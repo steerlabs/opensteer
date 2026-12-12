@@ -110,6 +110,19 @@ describe("New tab's library", () => {
     );
   });
 
+  it("keeps the Mac app identifiable if its native artwork cannot decode", async () => {
+    await openStartPage();
+    const mac = await startPlace("Mac mini");
+    const calendar = element(".start-tile[aria-label^='Calendar']", mac);
+    const image = await until("Calendar artwork never loaded", () =>
+      element<HTMLImageElement>("img.computer-use__app-mark", calendar),
+    );
+    expect(image.src).toMatch(/^data:image\/png;base64,/u);
+    await act(async () => image.dispatchEvent(new Event("error")));
+    expect(element(".computer-use__app-mark", calendar).textContent).toBe("C");
+    expect(tileNames(mac)).toEqual(["Calendar", "Notes"]);
+  });
+
   it("keeps Recent to two rows of as many tiles as the pane lays across", async () => {
     // Laid out one across, as in the narrowest pane, it holds two of all it has.
     const laidOut = window.getComputedStyle.bind(window);

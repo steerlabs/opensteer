@@ -43,7 +43,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   };
   expect(container.textContent).toBe("");
   expect(container.querySelector("img")).toBeNull();
-  expect(dimensions()).toEqual(["20px", "20px", "5px"]);
+  expect(dimensions()).toEqual(["26px", "26px", "6px"]);
   let finish!: () => void;
   const decoded = new Promise<void>((resolve) => {
     finish = resolve;
@@ -61,7 +61,7 @@ it("holds a neutral tile mark until the image decodes, then fades it in without 
   await act(async () => finish());
   expect(getComputedStyle(image).opacity).toBe("1");
   expect(getComputedStyle(container.querySelector(".site-mark > svg")!).opacity).toBe("0");
-  expect(dimensions()).toEqual(["20px", "20px", "5px"]);
+  expect(dimensions()).toEqual(["26px", "26px", "6px"]);
 });
 
 it("shows a neutral globe without a letter when no icon exists", async () => {
@@ -116,7 +116,7 @@ const blueLetter =
 
 // happy-dom keeps an ancestor's computed style when only a descendant changes, so the mark's own
 // style is read before the image's.
-it("stands an icon drawn only in dark marks on a light backing, inset, once it shows", async () => {
+it("uses the whole launcher tile to back a dark icon once it shows", async () => {
   let finish!: () => void;
   const decoded = new Promise<void>((resolve) => {
     finish = resolve;
@@ -130,8 +130,9 @@ it("stands an icon drawn only in dark marks on a light backing, inset, once it s
   await act(async () => finish());
   expect(image.classList.contains("is-ready")).toBe(true);
   expect(getComputedStyle(mark).background).toContain("#e9e7e4");
-  expect(getComputedStyle(image).inset).toBe("12.5%");
-  expect(getComputedStyle(image).width).toBe("75%");
+  // The whole launcher tile backs the favicon, so the image needs no second inset.
+  expect(getComputedStyle(image).inset).toBe("0");
+  expect(getComputedStyle(image).width).toBe("100%");
 });
 
 it("draws an icon whose marks are seen on dark surfaces as it is", async () => {
