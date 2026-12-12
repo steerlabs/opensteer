@@ -183,7 +183,7 @@ describe("the task switcher", () => {
     expect(shown()).toBe(page!.key);
   });
 
-  it("shows the attention dot when the hidden open task is asking, and on Home with the sidebar put away", async () => {
+  it("shows the attention dot when the hidden open task is asking", async () => {
     putAway();
     const [page] = pages();
     const [asking] = taskAttention(client.getSnapshot());
@@ -192,7 +192,10 @@ describe("the task switcher", () => {
     // Dock closed: the hidden task is asking, so the closed toggle carries the dot.
     await click(element(".chat-toggle__main"));
     expect(document.querySelector(".chat-toggle .attention-dot")).toBeTruthy();
+  });
 
+  it("shows the attention dot and opens the task switcher on Home with the sidebar put away", async () => {
+    putAway();
     await mount("/");
     expect(document.querySelector(".conv-header--area .attention-dot")).toBeTruthy();
     await click(element(".conv-header--area .conv-header__menu"));
