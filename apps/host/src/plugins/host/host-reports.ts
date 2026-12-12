@@ -45,12 +45,16 @@ export async function recordHostReport(
   if (runs.length || failure || parked.length)
     notices.pluginChanged(owner, {
       pluginIds: [plugin],
-      categories: [
-        ...(runs.some((r) => r.kind === "scheduled")
-          ? ["scheduledRuns" as const, "schedules" as const]
-          : []),
-        ...(runs.some((r) => r.kind === "workflow") ? ["workflowRuns" as const] : []),
-      ],
+      ...(runs.length
+        ? {
+            categories: [
+              ...(runs.some((r) => r.kind === "scheduled")
+                ? ["scheduledRuns" as const, "schedules" as const]
+                : []),
+              ...(runs.some((r) => r.kind === "workflow") ? ["workflowRuns" as const] : []),
+            ],
+          }
+        : {}),
     });
   return true;
 }
