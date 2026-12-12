@@ -44,6 +44,7 @@ export type SFSymbolName =
   | "bell"
   | "bolt"
   | "bubble.left"
+  | "bubble.left.fill"
   | "bubble.left.and.bubble.right"
   | "calendar"
   | "camera"
@@ -173,7 +174,7 @@ export function Symbol(props: {
         art === undefined ? (
           <Glyph name={props.name} {...appearance} />
         ) : (
-          <Art art={art} {...appearance} />
+          <Art art={art} filled={props.name === "bubble.left.fill"} {...appearance} />
         )
       }
       name={props.name}
@@ -221,6 +222,7 @@ function Glyph(props: {
 /** The glyph drawn in strokes, where a character would read as a box or an emoji. */
 function Art(props: {
   readonly art: string;
+  readonly filled?: boolean;
   readonly label: string | undefined;
   readonly size: number;
   readonly tint: string;
@@ -229,7 +231,7 @@ function Art(props: {
   return (
     <Svg
       {...accessibility(props.label)}
-      fill="none"
+      fill={props.filled ? props.tint : "none"}
       height={props.size}
       stroke={props.tint}
       strokeLinecap="round"
@@ -277,6 +279,7 @@ const glyph: Record<SFSymbolName, string> = {
   bell: "◔",
   bolt: "ϟ",
   "bubble.left": "✉\uFE0E",
+  "bubble.left.fill": "✉\uFE0E",
   "bubble.left.and.bubble.right": "◌",
   calendar: "▦",
   camera: "◙",

@@ -138,7 +138,7 @@ function homeBar(
     // With no row there is nowhere in the bar to say it: the pill does.
     headerTitle: noRow ? "" : connectionTitle,
     headerTransparent: noRow,
-    title: "Home",
+    title: "New task",
     ...searchHeaderOptions(onSearch),
   };
 }

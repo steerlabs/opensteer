@@ -94,7 +94,7 @@ const harness = vi.hoisted(() => ({
   dock: null as null | {
     readonly covered: boolean;
     readonly current: string | null;
-    readonly onSelect: (destination: "NewTask" | "Tabs") => void;
+    readonly onSelect: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
     readonly placement: string | null;
   },
   openDrawer: vi.fn(),
@@ -113,7 +113,7 @@ vi.mock("../shell/tab-dock.js", () => ({
     children?: ReactNode;
     covered: boolean;
     current: string | null;
-    onSelect: (destination: "NewTask" | "Tabs") => void;
+    onSelect: (destination: "NewTask" | "Tabs" | "Thread" | "ThreadTabs") => void;
     placement: string | null;
   }) => {
     harness.dock = {
@@ -356,12 +356,13 @@ async function mount(routes: readonly Route[] = [home]) {
   const root = createRoot(container);
   roots.push(root);
   let state = { index: routes.length - 1, routes };
+  const getState = vi.fn(() => state);
   /** Draws the shell again, over a different stack when one is given. */
   const render = async (next: readonly Route[] = state.routes) => {
     state = { index: next.length - 1, routes: next };
     await act(async () =>
       root.render(
-        <SidebarShell navigation={{ dispatch: harness.dispatch }} state={state}>
+        <SidebarShell navigation={{ dispatch: harness.dispatch, getState }} state={state}>
           <Stack />
         </SidebarShell>,
       ),
@@ -369,7 +370,7 @@ async function mount(routes: readonly Route[] = [home]) {
     await act(async () => undefined);
   };
   await render();
-  return { container, render };
+  return { container, getState, render };
 }
 
 function main(container: HTMLElement): HTMLElement {
@@ -575,15 +576,15 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dock?.covered).toBe(true);
     await render([home]);
     expect(harness.dock).toMatchObject({ covered: false, current: "NewTask" });
-    // A task, a tab and anything else drilled into have the whole screen.
+    // Full-screen tasks share the switch, including tasks opened from the grid.
     await render([home, threadA]);
-    expect(harness.dock?.current).toBeNull();
+    expect(harness.dock?.current).toBe("Thread");
     await render([onTabs, { key: "tab", name: "WorkspaceBrowser", params: tabBRoute }]);
     expect(harness.dock?.current).toBeNull();
     await render([onTabs, { key: "new-tab", name: "OpenApp" }]);
     expect(harness.dock?.current).toBeNull();
     await render([onTabs, { ...threadA, key: "from-tabs" }]);
-    expect(harness.dock?.current).toBeNull();
+    expect(harness.dock?.current).toBe("Thread");
     await render([
       home,
       { key: "done", name: "DoneTasks", params: { deploymentId: "deployment-a" } },
@@ -613,6 +614,39 @@ describe("the sidebar as the window changes shape", () => {
     expect(harness.dispatch).toHaveBeenLastCalledWith(showing(onTabs, 0));
     expect(harness.dispatch).toHaveBeenCalledTimes(2);
     expect(mounts).toEqual({ count: 1, unmounts: 0 });
+  });
+
+  it("keeps the exact thread under its grid, including a task opened from Search", async () => {
+    const { getState, render } = await mount([home, threadA]);
+    const grid = {
+      name: "ThreadTabs",
+      params: { deploymentId: "deployment-a", originThreadId: "thread-a" },
+    };
+    const route = { key: "grid", ...grid };
+    const select = harness.dock!.onSelect;
+    act(() => select("ThreadTabs"));
+    expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "PUSH", payload: grid });
+    getState.mockReturnValueOnce({ index: 2, routes: [home, threadA, route] });
+    act(() => select("ThreadTabs"));
+    expect(harness.dispatch).toHaveBeenCalledTimes(1);
+    await render([home, threadA, route]);
+    expect(lastPanel().destination).toBe("Tabs");
+    expect(harness.drawer.swipeOpen).toBe(true);
+    expect(harness.dock?.current).toBe("ThreadTabs");
+    act(() => select("ThreadTabs"));
+    expect(harness.dispatch).toHaveBeenCalledTimes(1);
+    await render([home, threadA, route, { name: "ThreadSettings", key: "sheet" }]);
+    expect(harness.dock).toMatchObject({ current: "ThreadTabs", covered: true });
+    act(() => select("Thread"));
+    expect(harness.dispatch).toHaveBeenCalledTimes(1);
+    const search = { key: "search", name: "TaskSearch" };
+    await render([home, search, threadA]);
+    expect(harness.dock?.current).toBe("Thread");
+    expect(harness.drawer.swipeOpen).toBe(false);
+    await render([home, search, threadA, route]);
+    expect(harness.drawer.swipeOpen).toBe(false);
+    act(() => select("Thread"));
+    expect(harness.dispatch).toHaveBeenLastCalledWith({ type: "POP", payload: { count: 1 } });
   });
 
   it("keeps the stack mounted with its draft, and navigates nowhere, through unfold and fold", async () => {

@@ -1,14 +1,15 @@
 import { personalRouteInvalid } from "../side-memory-validity.js";
 import { sideMemory } from "../side-memory.js";
+import { isTabsGrid } from "../navigation-places.js";
 import { layoutRoute, presentedFrom } from "../navigation-presentations.js";
 import { StackActions, type NavigationAction } from "@react-navigation/native";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
-  homePlace,
+  dockPlace,
   openTopLevel,
-  placeTarget,
+  switchDock,
   topLevelRoute,
-  type HomePlace,
+  type DockPlace,
   type StackView,
   type TopLevelTarget,
 } from "../top-level.js";
@@ -102,8 +103,8 @@ import { SidebarPanel, type ShelfMemory, type SidebarActions } from "./sidebar-p
  * screen's own bar items in it, the screen stays where it is under the glass,
  * so the Menu is never pulled away from its bar.
  *
- * Over the stack's own pane it draws the tab dock between Home's two places,
- * a new task and Tabs (`TabDockLayer`), once, so the glass covers it and
+ * Over the stack's own pane it draws one tab dock between the current task
+ * and Tabs (`TabDockLayer`), so the glass covers it and
  * switching fades one place into the other beneath a dock that stays where it
  * is.
  * Docked as a column, the sidebar's rows switch between them and there is no
@@ -114,7 +115,10 @@ const sidebarMinimumWidth = 260;
 
 interface ShellProps {
   readonly children: ReactNode;
-  readonly navigation: { readonly dispatch: (action: NavigationAction) => void };
+  readonly navigation: {
+    readonly dispatch: (action: NavigationAction) => void;
+    readonly getState: () => StackView;
+  };
   readonly state: StackView;
 }
 
@@ -151,10 +155,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   const [visible, setVisible] = useState(false);
   const trigger = useRef<HostInstance | null>(null);
   const restoreFocus = useRef(false);
-  const latest = useRef(props.state);
-  useLayoutEffect(() => {
-    latest.current = props.state;
-  });
 
   const base = props.state.routes[0];
   const deploymentId =
@@ -172,23 +172,17 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
   // The sidebar marks it, and tapping its mark returns to it: a subagent opened from a task leaves
   // that task marked, and a tab opened from Tabs leaves Tabs marked.
   const current = deploymentId === null ? undefined : topLevelRoute(props.state);
-  // Which of Home's places is in front, while Home is the root.
-  const place = current?.name === "Home" ? homePlace(current) : null;
   const destination =
-    current?.name === "Deployment" ? "Deployment" : place === "Tabs" ? "Tabs" : null;
+    current?.name === "Deployment" ? "Deployment" : isTabsGrid(current) ? "Tabs" : null;
   const selectedThreadId = current?.name === "Thread" ? threadIdOf(current.params) : null;
   // The screen in front, sheets included: Find over a task is not the task.
   const front = props.state.routes[props.state.index];
   const viewedThreadId = front?.name === "Thread" ? threadIdOf(front.params) : null;
-  // Whether the screen in front, sheets aside, is that root: only there may a swipe open the
-  // drawer, and only there does the dock stand.
+  // The drawer's swipe belongs to roots. A nested conversation still gets the dock.
   const atRoot = focused !== undefined && focused.key === current?.key;
-  // The dock marks Home's place while Home is the screen in front; a task's own composer stands
-  // at its foot. It is away while anything is presented over Home (`covered`), on every
-  // platform: Android draws a sheet inside the stack's view, where a dock left in view would
-  // stand over it and take its taps.
+  // Sheets keep the underlying field's geometry while taking all input themselves.
   const covered = presented >= 0;
-  const root: HomePlace | null = atRoot ? place : null;
+  const dock = dockPlace(props.state);
   // However it was reached, a page in front — a tab, app or phone its route
   // names — arranges itself and whoever is beside it around the folds it can
   // use, in the sidebar's room too.
@@ -319,7 +313,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     if (hostClient === null) return;
     const reconcile = (): void => {
       const snapshot = hostClient.getSnapshot();
-      const action = sideMemory.trim(latest.current, (route) =>
+      const action = sideMemory.trim(props.navigation.getState(), (route) =>
         personalRouteInvalid(route, snapshot),
       );
       if (action !== null) props.navigation.dispatch(action);
@@ -350,11 +344,11 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     /** An explicit row replaces its own side over the mounted Home. */
     const go = (target: TopLevelTarget): void => {
       leave();
-      const action = openTopLevel(latest.current, target);
+      const action = openTopLevel(navigation.getState(), target);
       if (action !== null) navigation.dispatch(action);
     };
     const homeDeployment = (): string | null => {
-      const home = latest.current.routes[0];
+      const home = navigation.getState().routes[0];
       return home !== undefined &&
         isRecord(home.params) &&
         typeof home.params["deploymentId"] === "string"
@@ -415,14 +409,10 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     };
   }, [close, leave, props.navigation]);
 
-  // The dock goes between Home's places the same way the sidebar's rows do.
   const switchPlace = useCallback(
-    (to: HomePlace) => {
-      const home = latest.current.routes[0];
-      const deployment =
-        home !== undefined && isRecord(home.params) ? home.params["deploymentId"] : undefined;
-      if (typeof deployment !== "string") return;
-      const action = openTopLevel(latest.current, placeTarget(to, deployment));
+    (to: DockPlace) => {
+      // Two taps may arrive before the shell renders the first navigation.
+      const action = switchDock(props.navigation.getState(), to);
       if (action !== null) props.navigation.dispatch(action);
     },
     [props.navigation],
@@ -532,7 +522,7 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                   <TabZoomLayer enabled={wholeSurface}>
                     <TabDockLayer
                       covered={covered}
-                      current={root}
+                      current={dock}
                       onSelect={switchPlace}
                       placement={
                         deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"

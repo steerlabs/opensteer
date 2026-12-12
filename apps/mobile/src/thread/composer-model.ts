@@ -33,6 +33,8 @@ export interface ComposerState {
   readonly canRespond: boolean;
   /** What stops this Thread accepting anything, in words, or null. */
   readonly disabledReason: string | null;
+  /** A resting docked field shows a single line and the number of attachments. */
+  readonly compactAtRest?: boolean;
   readonly focused: boolean;
   /** A durable message this phone still owes the Host. */
   readonly pendingCommand: boolean;
@@ -83,10 +85,9 @@ export function composerView(state: ComposerState): ComposerView {
   const expanded =
     !state.readOnly &&
     (state.focused ||
-      state.text.length > 0 ||
-      state.attachments > 0 ||
-      state.quote === true ||
-      state.presenting);
+      state.presenting ||
+      (state.compactAtRest !== true &&
+        (state.text.length > 0 || state.attachments > 0 || state.quote === true)));
   return {
     // One circle, never two. A run with something typed keeps Send, because the
     // typed thing is what the person came back for; Stop stays reachable in the

@@ -6,11 +6,11 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
-import { useListedTabCount, useTaskTabs } from "../tabs/use-tabs.js";
+import { useMatchingTabCount, useTaskTabScope } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space } from "../theme.js";
@@ -63,15 +63,8 @@ function BrowserTabs(props: {
   const hereId = useHereDeviceId(deploymentId);
   const browsing = useHostSelector(hostClient, selectBrowsing);
   const syncing = useTabsSyncing(hostClient);
-  const [taskOnly, setTaskOnly] = useState(threadId !== null);
-  const scope = taskOnly ? threadId : null;
-  const matches = useTaskTabs(hostClient, scope, tabId);
-  // The Tabs button that opened the sheet says this same number for the scope it opens on.
-  const count = useListedTabCount(hostClient, scope, tabId);
-  const task = useMemo(
-    () => (threadId === null ? null : { onChange: setTaskOnly, only: taskOnly }),
-    [taskOnly, threadId],
-  );
+  const { matches, task } = useTaskTabScope(hostClient, threadId, tabId);
+  const count = useMatchingTabCount(hostClient, matches);
 
   // The tab under this sheet takes the chosen one; it is the screen the sheet
   // was presented over, so it is found by where it is rather than by name.

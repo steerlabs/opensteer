@@ -1871,6 +1871,21 @@ describe("the page's bar", () => {
     expect(state.dispatch).not.toHaveBeenCalled();
   });
 
+  it("returns through the task's grid when the chosen agent is the task that opened it", async () => {
+    const opened = await openPage([{ acting: true, threadId: "thread-trip" }]);
+    state.routes = [
+      { name: "Home" },
+      { name: "Thread", params: { deploymentId: "deployment-a", threadId: "thread-trip" } },
+      {
+        name: "ThreadTabs",
+        params: { deploymentId: "deployment-a", originThreadId: "thread-trip" },
+      },
+      { name: "WorkspaceBrowser", params: { sessionId, tabId: "page-1" } },
+    ];
+    await choose(opened, { kind: "agent", owner: { kind: "task", threadId: "thread-trip" } });
+    expect(state.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "POP", count: 2 });
+  });
+
   it("pushes the page of the device a tab runs on from the first choice in More, not a slot of the bar", async () => {
     const opened = await setup({ sessionId, tabId: "page-1" } as Partial<TestRoute>);
     state.snapshot = {
@@ -3070,6 +3085,16 @@ describe("the tab's own agents", () => {
       }) as (typeof state.routes)[number];
     state.routes = [home("Tabs"), { key: "page", name: "WorkspaceBrowser" }];
     state.dispatch.mockClear();
+    state.goBack.mockClear();
+    press(container, "Tabs, 3");
+    expect(state.goBack).toHaveBeenCalledOnce();
+    expect(state.dispatch).not.toHaveBeenCalled();
+    state.routes = [
+      home("NewTask"),
+      { name: "Thread" },
+      { name: "ThreadTabs" },
+      { name: "WorkspaceBrowser" },
+    ];
     state.goBack.mockClear();
     press(container, "Tabs, 3");
     expect(state.goBack).toHaveBeenCalledOnce();

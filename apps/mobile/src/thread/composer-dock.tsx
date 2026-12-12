@@ -2,6 +2,7 @@ import {
   createContext,
   use,
   useCallback,
+  useEffect,
   useMemo,
   useState,
   type ComponentType,
@@ -22,7 +23,7 @@ import {
   useReanimatedKeyboardAnimation,
 } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
-import { useBottomBar } from "../shell/bottom-bar.js";
+import { bottomBarHeight, useBottomBar } from "../shell/bottom-bar.js";
 import { useTabDockReserve } from "../shell/tab-dock-room.js";
 import { color, space } from "../theme.js";
 import { move } from "../ui/motion.js";
@@ -35,14 +36,59 @@ const KeyboardDockScrollView = KeyboardChatScrollView as ComponentType<
 /** The resting bar and the air above it, until the dock has measured itself. */
 const firstGuess = 56;
 
-interface DockKeyboard {
+interface DockLayout {
+  readonly tabDock: boolean;
   /** False where a parent already keeps the pane clear of the keyboard. */
   readonly follow: boolean;
   /** The bottom inset the dock gives up while the keyboard covers it. */
   readonly settle: number;
 }
 
-const DockKeyboardContext = createContext<DockKeyboard>({ follow: false, settle: 0 });
+const DockLayoutContext = createContext<DockLayout>({ follow: false, settle: 0, tabDock: false });
+
+export function useComposerTabDock(): boolean {
+  return use(DockLayoutContext).tabDock;
+}
+
+export interface ComposerMenu {
+  readonly held: boolean;
+  readonly hold: () => void;
+  readonly settle: () => void;
+}
+
+/**
+ * A native menu can take focus from the editor. Keep its anchor in the open row
+ * until it closes. SwiftUI can dismiss without a close event, so the next touch
+ * in the scrolling content, refocus of the field or leaving the pane releases it too.
+ */
+export function useComposerMenu(active: boolean): ComposerMenu {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!active) setHeld(false);
+  }, [active]);
+  return useMemo(
+    () => ({
+      held,
+      hold: () => setHeld(true),
+      settle: () => setHeld(false),
+    }),
+    [held],
+  );
+}
+
+/** Only the bottom controls share space with the switch. Cards and notices above keep the full column. */
+export function ComposerDockRow({ children }: { readonly children: ReactNode }): ReactNode {
+  const active = useComposerTabDock();
+  const reserve = useTabDockReserve(active);
+  return (
+    <Animated.View
+      style={[styles.row, active && styles.sharedRow, reserve]}
+      testID="composer-dock-row"
+    >
+      {children}
+    </Animated.View>
+  );
+}
 
 /**
  * A pane whose scrolling content runs to its bottom edge, with the composer
@@ -61,9 +107,8 @@ const DockKeyboardContext = createContext<DockKeyboard>({ follow: false, settle:
  * `avoidKeyboard` is false where a parent already keeps this pane clear of
  * the keyboard: following it here too would lift the dock twice.
  *
- * Its bar is a root's bottom row (`useBottomBar`). On Tasks (`tabDock`) what is
- * docked keeps room at its trailing end for the tab dock beside the bar, and
- * takes that room back while the tab dock is away. There the row stands on
+ * On the new task and in standalone threads, ComposerDockRow keeps room for
+ * the switch and takes it back when the switch hides. The row stands on
  * the ground rather than over the content: what scrolls fades out just above
  * the row and the whole width under it, the dock's column included, is the
  * ground, so no line of the list is ever read beside, between or through the
@@ -74,11 +119,10 @@ export function ComposerDockLayout(props: {
   readonly children: (clearance: number) => ReactNode;
   /** The notices, requests, queued words and composer standing over the content. */
   readonly dock: ReactNode;
-  /** A root's own composer, sharing its row with the tab dock. */
+  /** Whether the bottom row shares its space with the tab dock. */
   readonly tabDock?: boolean;
 }): ReactNode {
   const bar = useBottomBar();
-  const reserve = useTabDockReserve(props.tabDock === true);
   const [height, setHeight] = useState(firstGuess);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const next = event.nativeEvent.layout.height;
@@ -86,12 +130,16 @@ export function ComposerDockLayout(props: {
   }, []);
   const { bottom } = bar;
   const clearance = height + bottom;
-  const keyboard = useMemo(
-    () => ({ follow: props.avoidKeyboard, settle: bottom - space[8] }),
-    [bottom, props.avoidKeyboard],
+  const layout = useMemo(
+    () => ({
+      follow: props.avoidKeyboard,
+      settle: bottom - space[8],
+      tabDock: props.tabDock === true,
+    }),
+    [bottom, props.avoidKeyboard, props.tabDock],
   );
   return (
-    <DockKeyboardContext value={keyboard}>
+    <DockLayoutContext value={layout}>
       <View style={styles.fill}>
         {props.children(clearance)}
         <OverDock>
@@ -116,19 +164,19 @@ export function ComposerDockLayout(props: {
               ]}
               testID="composer-dock"
             >
-              <Animated.View
+              <View
                 onLayout={measure}
                 pointerEvents="box-none"
-                style={[styles.stack, reserve]}
+                style={styles.stack}
                 testID="composer-dock-stack"
               >
                 {props.dock}
-              </Animated.View>
+              </View>
             </View>
           </Animated.View>
         </OverDock>
       </View>
-    </DockKeyboardContext>
+    </DockLayoutContext>
   );
 }
 
@@ -159,7 +207,7 @@ export function useDockKeyboard(): {
   readonly progress: SharedValue<number>;
   readonly settle: number;
 } {
-  const { follow, settle } = use(DockKeyboardContext);
+  const { follow, settle } = use(DockLayoutContext);
   const { height, progress } = useReanimatedKeyboardAnimation();
   return { follow, height, progress, settle };
 }
@@ -193,7 +241,7 @@ export function DockScrollView(
     readonly keyboardLiftBehavior?: KeyboardChatScrollViewProps["keyboardLiftBehavior"] | undefined;
   },
 ): ReactNode {
-  const { follow, settle } = use(DockKeyboardContext);
+  const { follow, settle } = use(DockLayoutContext);
   if (!follow) {
     const {
       inverted: _inverted,
@@ -238,5 +286,7 @@ const styles = StyleSheet.create({
     top: 0,
   },
   scrim: { bottom: 0, left: 0, position: "absolute", right: 0, top: -space[12] },
+  row: { gap: space[8] },
+  sharedRow: { minHeight: bottomBarHeight },
   stack: { gap: space[8], paddingTop: space[8] },
 });

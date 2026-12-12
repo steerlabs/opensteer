@@ -3,20 +3,17 @@ import { isRecord } from "@opensteer/shared/isRecord";
 import { presentedFrom } from "./navigation-presentations.js";
 import {
   homePlace,
-  homePlaces,
+  showing,
   type HomePlace,
   type StackView,
   type TopLevelTarget,
-} from "./top-level.js";
+} from "./navigation-places.js";
 
 type SideRoute = {
   readonly name: string;
   readonly key?: string;
   readonly params?: object | undefined;
 };
-
-/** The Home route as the stack holds it, with its places' own state once they have one. */
-type HomeRoute = StackView["routes"][number];
 
 const landingParams = new Set([
   "messageId",
@@ -129,21 +126,6 @@ export class SideMemory {
     const action = CommonActions.reset({ index: chain.length, routes: [shown, ...chain] });
     return { type: action.type, payload: action.payload ?? {} };
   }
-}
-
-/**
- * Home with `place` in front. Its places keep their routes, and so their screens, the draft and
- * where the grid was: the state is handed back partial, for Home's navigator to settle as it
- * would any reset, its routes' keys kept. A Home whose navigator has no state yet names its
- * places, which mount as it first renders them.
- */
-function showing(home: HomeRoute, place: HomePlace): HomeRoute {
-  const routes = home.state?.routes ?? homePlaces.map((name) => ({ name }));
-  const index = Math.max(
-    0,
-    routes.findIndex((route) => route.name === place),
-  );
-  return { ...home, state: { index, routes, stale: true } };
 }
 
 /**

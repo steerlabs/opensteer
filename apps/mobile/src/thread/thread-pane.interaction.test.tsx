@@ -222,7 +222,7 @@ vi.mock("react-native", async () => {
       }));
       harness.list = props as NonNullable<typeof harness.list>;
       return (
-        <div>
+        <div data-testid="transcript-list">
           {props.ListHeaderComponent}
           {props.data.length === 0
             ? props.ListEmptyComponent
@@ -345,6 +345,7 @@ vi.mock("react-native", async () => {
           nativeEvent: { layout: { height: number; width: number } };
         }) => void;
         readonly style?: unknown;
+        readonly onTouchStart?: () => void;
         readonly ref?: Ref<HTMLDivElement>;
         readonly testID?: string;
       },
@@ -355,6 +356,7 @@ vi.mock("react-native", async () => {
         <div
           ref={props.ref}
           aria-label={props.accessibilityLabel}
+          onTouchStart={props.onTouchStart}
           data-margin-top={marginTopOf(props.style)}
           data-style={props.testID === undefined ? undefined : JSON.stringify(flatten(props.style))}
           data-testid={props.testID}
@@ -765,11 +767,19 @@ vi.mock("./composer-menu.js", () => ({
   NativeMenu: (props: {
     readonly accessibilityLabel: string;
     readonly children?: ReactNode;
+    readonly onPresent?: () => void;
+    readonly onSettle?: () => void;
     readonly options: readonly (MenuOption | readonly MenuOption[])[];
     readonly title?: string;
     readonly triggerRef?: Ref<HTMLDivElement>;
   }) => (
-    <div aria-label="Thread actions">
+    <div
+      aria-label="Thread actions"
+      onTouchStart={props.onPresent}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") props.onSettle?.();
+      }}
+    >
       <div aria-label={props.accessibilityLabel} ref={props.triggerRef}>
         {props.children}
       </div>
@@ -1669,6 +1679,7 @@ async function mount(
   threadId: string,
   options: {
     readonly files?: MemoryPrivateFilesystem;
+    readonly tabDock?: boolean;
     readonly messageId?: string;
     readonly requestId?: string;
     /** Draws the screen's native bar over the pane, as the Thread screen does. */
@@ -1706,6 +1717,7 @@ async function mount(
       onHeader={onHeader}
       onOpenThread={options.onOpenThread ?? (() => undefined)}
       withPage={options.withPage}
+      tabDock={options.tabDock === true}
       requestId={options.requestId ?? null}
       threadId={threadId}
     />
@@ -6234,6 +6246,114 @@ it("offers voice on Home's composer but not on a new task's", async () => {
   expect(hasButton(container, "Talk to Opensteer")).toBe(false);
   await act(async () => voice.move("listening"));
   expect(container.querySelector('[aria-label="Voice: Listening"]')).not.toBeNull();
+});
+
+it("blurs the Android reply when Back hides the software keyboard", async () => {
+  const { Keyboard, Platform } = await import("react-native");
+  const platform = Platform.OS;
+  const hide = new Set<() => void>();
+  const events = vi.spyOn(Keyboard, "addListener").mockImplementation((name, listener) => {
+    const handle = listener as () => void;
+    if (name === "keyboardDidHide") hide.add(handle);
+    return { remove: () => hide.delete(handle) };
+  });
+  try {
+    Object.assign(Platform, { OS: "android" });
+    const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+    const { container } = await mount(host, workId, { tabDock: true });
+    const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+    harness.blur.mockImplementation(() => editor.blur());
+    await focus(container);
+    expect(document.activeElement).toBe(editor);
+    await act(async () => {
+      for (const handler of hide) handler();
+    });
+    expect(harness.blur).toHaveBeenCalledOnce();
+    expect(document.activeElement).not.toBe(editor);
+    expect(hide.size).toBe(0);
+  } finally {
+    events.mockRestore();
+    Object.assign(Platform, { OS: platform });
+  }
+});
+
+async function mountDockedReply() {
+  const { TabDockRoomContext, TabDockYieldContext } = await import("../shell/tab-dock-room.js");
+  const host = fakeHost(snapshotFor({ entries: [], run: null, threadId: workId }));
+  const { container, root, pane } = await mount(host, workId, { tabDock: true });
+  const release = vi.fn();
+  const yieldRow = vi.fn(() => release);
+  await act(async () =>
+    root.render(
+      <TabDockRoomContext value={{ reserve: 100, reserved: { value: 1 } } as never}>
+        <TabDockYieldContext value={yieldRow}>{pane(() => undefined)}</TabDockYieldContext>
+      </TabDockRoomContext>,
+    ),
+  );
+  const shape = () =>
+    container.querySelector('[aria-label="Composer"]')?.getAttribute("data-shape");
+  const editor = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')!;
+  return { container, editor, release, shape, yieldRow };
+}
+
+it("holds the reply at its current width while Thread actions takes focus", async () => {
+  const { container, editor, release, shape, yieldRow } = await mountDockedReply();
+  const actions = () => container.querySelector('[aria-label="Thread actions"]')!;
+  const touch = async (element: Element) => {
+    await act(async () => {
+      element.dispatchEvent(new Event("touchstart", { bubbles: true }));
+    });
+  };
+  const close = async () => {
+    await act(async () => {
+      actions().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+  };
+  await touch(actions());
+  expect(shape()).toBe("capsule");
+  expect(yieldRow).not.toHaveBeenCalled();
+  await close();
+
+  await focus(container);
+  await touch(actions());
+  await act(async () => editor.blur());
+  expect(shape()).toBe("rounded");
+  expect(release).not.toHaveBeenCalled();
+  await close();
+  expect(shape()).toBe("capsule");
+  expect(release).toHaveBeenCalledOnce();
+
+  // SwiftUI can dismiss without a close event. The next transcript touch releases the row.
+  await focus(container);
+  await touch(actions());
+  await act(async () => editor.blur());
+  expect(shape()).toBe("rounded");
+  await touch(container.querySelector('[data-testid="transcript-list"]')!);
+  expect(shape()).toBe("capsule");
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('textarea[aria-label="Message"]')).toBe(editor);
+});
+
+it("gives a focused reply the whole row, then restores the switch beside the same draft", async () => {
+  const { container, editor, release, shape, yieldRow } = await mountDockedReply();
+  expect(shape()).toBe("capsule");
+  expect(yieldRow).not.toHaveBeenCalled();
+  await focus(container);
+  expect(yieldRow).toHaveBeenCalledOnce();
+  expect(shape()).toBe("rounded");
+  const draft = "Try the other cover\nwith a smaller title";
+  await type(container, "Message", draft);
+  expect(release).not.toHaveBeenCalled();
+  await act(async () => editor.blur());
+  expect(release).toHaveBeenCalledOnce();
+  expect(shape()).toBe("capsule");
+  expect(container.querySelector('[data-testid="composer-rest-line"]')?.textContent).toBe(
+    "Try the other cover",
+  );
+  await focus(container);
+  expect(container.querySelector('textarea[aria-label="Message"]')).toBe(editor);
+  expect(editor.value).toBe(draft);
+  expect(shape()).toBe("rounded");
 });
 
 it("opens a resting first-message bar while what it carries has something to say, steps the dock aside, and counts a quote under +", async () => {

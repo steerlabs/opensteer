@@ -1,6 +1,9 @@
+import { useDockFocus } from "../shell/use-dock-focus.js";
 import { questionTakesTyping, type HostClient, type SurfaceModel } from "@opensteer/client/host";
 import { attachmentMaxBytes } from "@opensteer/core";
-import type { ReactNode } from "react";
+import type { ComposerEditorHandle } from "@opensteer/client/references";
+import { useRef, type ReactNode } from "react";
+import { useTabDockYield } from "../shell/tab-dock-room.js";
 import { StyleSheet, TextInput, View, useWindowDimensions } from "react-native";
 import { color, controlFontScaleLimit, space, type } from "../theme.js";
 import { ComposerAction } from "../ui/composer-action.js";
@@ -32,7 +35,9 @@ export function AnswerBar(props: {
   readonly stopBusy: boolean;
   readonly stopLabel: string;
   readonly surface: SurfaceModel;
+  readonly tabDock?: boolean;
 }): ReactNode {
+  const input = useRef<ComposerEditorHandle>(null);
   const question = useQuestionAnswering({
     canRespond: props.canRespond,
     canStartResponse: props.canStartResponse,
@@ -42,6 +47,8 @@ export function AnswerBar(props: {
   });
   const { actionLabel, draft, field, fieldFiles, files, finishes, hasAnswer, responder, step } =
     question;
+  const focus = useDockFocus(props.tabDock === true, question.takesFiles ? input : undefined);
+  useTabDockYield(props.tabDock === true && focus.focused);
   const { session } = responder;
   const typing = questionTakesTyping(field);
   const sending = session.pendingId !== null;
@@ -84,10 +91,13 @@ export function AnswerBar(props: {
         <View style={styles.lane}>
           {question.takesFiles ? (
             <ComposerEditor
+              ref={input}
               accessibilityLabel={label}
               editable={!sending}
               maxHeight={type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit)}
               maxImageBytes={attachmentMaxBytes}
+              onFocus={focus.onFocus}
+              onBlur={focus.onBlur}
               onChangeText={write}
               onPasteImages={(pasted) => void files.paste(field.id, pasted)}
               paddingVertical={space[8]}
@@ -103,6 +113,8 @@ export function AnswerBar(props: {
               maxFontSizeMultiplier={controlFontScaleLimit}
               maxLength={requestAnswerMaxLength}
               multiline
+              onFocus={focus.onFocus}
+              onBlur={focus.onBlur}
               onChangeText={write}
               placeholder={placeholder}
               placeholderTextColor={color.muted}
