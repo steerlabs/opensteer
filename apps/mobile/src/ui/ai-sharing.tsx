@@ -7,6 +7,7 @@ import {
   type AiSharingPrompt,
 } from "@opensteer/client/ai-sharing";
 import type { HostClient } from "@opensteer/client/host";
+import type { VoiceAccount } from "@opensteer/client/voice";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Linking, View } from "react-native";
 import { AppText, PrimaryButton, SecondaryButton } from "./primitives.js";
@@ -19,27 +20,26 @@ export function useAiSharing(): AiSharing {
   if (!sharing) throw new Error("AI sharing requires the mobile app root.");
   return sharing;
 }
-export function authorizeAiSharing(
-  sharing: AiSharing,
-  host: HostClient,
-  scope: "content" | "audio" = "content",
-) {
+export function authorizeAiSharing(sharing: AiSharing, host: HostClient, call?: VoiceAccount) {
   const initial = host.getSnapshot();
+  const samePerson = () => {
+    const current = host.getSnapshot();
+    return current.deploymentId === initial.deploymentId && current.user?.id === initial.user?.id;
+  };
   const content = sharing.ensure("content", () => aiCompanies(host.getSnapshot()));
-  // A call's audio goes to one company, but what it asks for can reach the computer's agents.
-  const decided =
-    scope === "audio"
-      ? content.then((allowed) => allowed && sharing.ensure("audio", () => liveAudioCompanies))
-      : content;
+  // Delegated work can involve other accounts. Only the call's account receives the microphone.
+  const decided = call
+    ? content.then(
+        (allowed) =>
+          allowed &&
+          samePerson() &&
+          sharing.ensure("audio", () =>
+            liveAudioCompanies(host.getSnapshot(), call.harnessInstanceId),
+          ),
+      )
+    : content;
   return decided
-    .then((allowed) => {
-      const current = host.getSnapshot();
-      return (
-        allowed &&
-        current.deploymentId === initial.deploymentId &&
-        current.user?.id === initial.user?.id
-      );
-    })
+    .then((allowed) => allowed && samePerson())
     .catch(() => {
       Alert.alert("Could not save your choice", "Nothing was sent. Please try again.");
       return false;

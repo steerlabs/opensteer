@@ -49,21 +49,18 @@ function connect(
     },
     close() {},
   });
-  const unregister = hub.registerConnection({
-    userId,
-    sessionId,
-    sync,
-    sink: {
-      id: crypto.randomUUID(),
-      close,
-      send:
-        send ??
-        (async (message) => {
-          messages.push(message);
-        }),
-    },
-  });
+  const sink = {
+    id: crypto.randomUUID(),
+    close,
+    send:
+      send ??
+      (async (message: HostToClientMessage) => {
+        messages.push(message);
+      }),
+  };
+  const unregister = hub.registerConnection({ userId, sessionId, sync, sink });
   return {
+    sink,
     close,
     frames,
     messages,
@@ -402,4 +399,80 @@ it("delivers a connected agent's live work to its owner's attached sockets alone
   expect(unattached.messages).not.toContainEqual(frame);
   expect(notifications).toEqual([]);
   unregister();
+});
+
+it("binds workspace reads to one foreground socket, including when a second client has the same sign-in", async () => {
+  const hub = new RealtimeHub();
+  const owner = createId("user");
+  const auth = createId("authSession");
+  const session = crypto.randomUUID();
+  const first = connect(hub, owner, auth);
+  const second = connect(hub, owner, auth);
+  const other = connect(hub, createId("user"));
+  await Promise.all([first.attach(), second.attach(), other.attach()]);
+  hub.bindWorkspace(first.sink, session);
+  hub.bindWorkspace(other.sink, session);
+  const input = { threadId: first.threadId, runId: createId("run") };
+  const request = hub.workspace(owner, session, input);
+  const frame = first.messages[0];
+  if (frame?.type !== "host.workspace") throw new Error("missing read");
+  expect(second.messages).toEqual([]);
+  expect(other.messages).toEqual([]);
+  expect(JSON.stringify(frame)).not.toContain(session);
+  hub.workspaceResult(second.sink, frame.id, { status: "changed" });
+  hub.workspaceResult(other.sink, frame.id, { status: "stale" });
+  hub.workspaceResult(first.sink, frame.id, { status: "observed" });
+  expect(await request).toEqual({ status: "observed" });
+  const pending = hub.workspace(owner, session, input);
+  hub.bindWorkspace(second.sink, session);
+  expect(await pending).toEqual({ status: "sent-unconfirmed" });
+  expect(second.messages).toHaveLength(0);
+  first.unregister();
+  const next = hub.workspace(owner, session, input);
+  expect(second.messages).toHaveLength(1);
+  hub.closeSession(auth);
+  expect(await next).toEqual({ status: "sent-unconfirmed" });
+  expect(await hub.workspace(owner, session, input)).toBeUndefined();
+});
+
+it("bounds unacknowledged requests and never broadcasts to an unbound call", async () => {
+  const hub = new RealtimeHub();
+  const owner = createId("user");
+  const auth = createId("authSession");
+  const session = crypto.randomUUID();
+  const first = connect(hub, owner, auth);
+  const second = connect(hub, owner);
+  await Promise.all([first.attach(), second.attach()]);
+  const input = {
+    threadId: first.threadId,
+    runId: createId("run"),
+    target: { taskId: createId("thread") },
+  };
+  expect(await hub.workspace(owner, session, input)).toBeUndefined();
+  expect(first.messages).toEqual([]);
+  expect(second.messages).toEqual([]);
+  hub.legacyVoice(owner, auth, input.runId);
+  expect(await hub.workspace(owner, session, input)).toEqual({ status: "sent-unconfirmed" });
+  expect(first.messages).toEqual([{ type: "host.show", ...input }]);
+  expect(second.messages).toEqual([]);
+  expect(await hub.workspace(owner, session, { ...input, runId: createId("run") })).toBeUndefined();
+  hub.bindWorkspace(first.sink, session);
+  vi.useFakeTimers();
+  try {
+    const timed = hub.workspace(owner, session, input);
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(await timed).toEqual({ status: "sent-unconfirmed" });
+    const abort = new AbortController();
+    const cancelled = hub.workspace(owner, session, input, abort.signal);
+    abort.abort();
+    expect(await cancelled).toEqual({ status: "sent-unconfirmed" });
+    expect(await hub.workspace(owner, session, input, abort.signal)).toEqual({
+      status: "unavailable",
+    });
+    expect(first.messages).toHaveLength(3);
+    expect(second.messages).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

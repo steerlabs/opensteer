@@ -62,7 +62,8 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated from "react-native-reanimated";
 import { ToolbarLeave } from "../browser/place-bar.js";
 import { tabRoute } from "../browser/surface-route.js";
-import { Toolbar, ToolbarCapsule } from "../browser/toolbar.js";
+import { Toolbar, ToolbarButton, ToolbarCapsule } from "../browser/toolbar.js";
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import { MacAppIcon } from "../computers/app-mark.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
@@ -151,6 +152,7 @@ function OpenApp(props: {
   readonly hostClient: HostClient;
 }) {
   const { deploymentId, hostClient } = props;
+  const voice = useVoiceAction();
   const navigation = useNavigation();
   const insets = useContentInsets();
   const keyboardVisible = useKeyboardVisible();
@@ -739,6 +741,9 @@ function OpenApp(props: {
                 value={query}
               />
             </ToolbarCapsule>
+            {voice ? (
+              <ToolbarButton label={voice.label} onPress={voice.onPress} symbol={voice.icon} />
+            ) : null}
           </Toolbar>
         </View>
       </View>

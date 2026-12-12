@@ -61,6 +61,7 @@ export type NativeMenuIcon =
   | "square.grid.2x2"
   | "stop.circle"
   | "stop.fill"
+  | "waveform"
   | "xmark.circle";
 
 export interface NativeMenuOption {

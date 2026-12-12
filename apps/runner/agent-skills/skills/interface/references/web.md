@@ -18,3 +18,28 @@ is `completed` with the tool's `value`, or `refused`, `failed`, `unknown` (it ma
 effect: read before trying again) or `pending`, with a `reason` (a refusal's `code` too).
 
 For recovery the person can choose Standard for the Home in Settings. A browser can use `/?safe-mode=1` for this session and `/?safe-mode=0` to return. On Mac, **View → Standard for this session** is local.
+
+## Let Voice understand a custom page
+
+Keep the shared shell and its call controls. A mounted page can describe itself with
+`useWorkspaceView` from `apps/web/src/components/workspace/workspace-view.tsx`.
+Pass `null` while the page is hidden. For example, a list can offer a details panel.
+
+```tsx
+useWorkspaceView({
+  screen: details ? "custom/details" : "custom/inbox",
+  focusedId,
+  visibleIds,
+  viewKey: selectedId,
+  actions: details
+    ? {}
+    : {
+        "custom/details": { label: "Open details", open: () => setDetails(true) },
+      },
+});
+```
+
+Use Opensteer object IDs in visible order. Change `viewKey` whenever an action changes
+destination. It stays local. Use short labels safe to share with the agent. Offer only local
+navigation. Keep edits in product commands and leave form submission, plugin calls as the
+person and approvals to the person's own actions.

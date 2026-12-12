@@ -20,6 +20,7 @@ import {
   OpensteerStore,
   readHarnessCatalogModelPage,
   readMachineResourceKeys,
+  voiceHistories,
 } from "@opensteer/database";
 import type { PersonalMutationTransaction } from "@opensteer/database/personal-mutation";
 import { authorizedSyncState, withPersonalSyncRead } from "@opensteer/database/personal-sync-store";
@@ -483,21 +484,25 @@ export class PersonalResources {
     return rows.map(({ agentsOn, temporary: _temporary, ...environment }) => {
       const runner = this.#dependencies.runners.identityForEnvironment(environment.id);
       const toolFailure = runner && runnerAgentToolsFailure([...runner.capabilities]);
+      const canRelayVoice = runner?.capabilities.includes("voice-run-v1");
       return {
         ...environment,
         capabilities: [...environment.capabilities],
         connected: !!runner,
         harnessAuthenticationAllowed: true,
         harnessCatalogs: [],
-        harnessDrivers: (runner?.modules.agents?.harnessDrivers ?? []).map((driver) =>
-          toolFailure
-            ? {
-                driverKind: driver.driverKind,
-                readiness: "unavailable" as const,
-                reason: toolFailure,
-              }
-            : driver,
-        ),
+        harnessDrivers: (runner?.modules.agents?.harnessDrivers ?? []).map((driver) => {
+          if (toolFailure)
+            return {
+              driverKind: driver.driverKind,
+              readiness: "unavailable" as const,
+              reason: toolFailure,
+            };
+          // Older Codex drivers omit the flag. Only infer audio on a Runner that can relay it.
+          if (!canRelayVoice && driver.readiness !== "unavailable")
+            return { ...driver, voiceCalls: false };
+          return driver;
+        }),
         status: runner ? "connected" : "disconnected",
         can: {
           // Every computer of the person's that runs tasks (the rows are admitted already),
@@ -530,7 +535,18 @@ export class PersonalResources {
         ]);
         return {
           kind,
-          settings,
+          settings: settings?.voiceThreadId
+            ? {
+                ...settings,
+                voiceHistories: (await voiceHistories(tx, ownerId)).map(
+                  ({ id, createdAt, removed }) => ({
+                    id,
+                    createdAt: createdAt.toISOString(),
+                    removed,
+                  }),
+                ),
+              }
+            : settings,
           executionPreferences,
           quietTaskDays,
         };

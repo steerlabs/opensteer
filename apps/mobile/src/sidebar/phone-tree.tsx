@@ -1,3 +1,5 @@
+import { textOf } from "../layout/layout-navigation.js";
+import { useSidebarTaskRow } from "../voice/workspace-sidebar.js";
 import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
 import { formatRelativeTime } from "@opensteer/client/host";
 import {
@@ -184,6 +186,7 @@ function TreePressable(props: {
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const title = node.accessibilityLabel ?? textOf(node.children);
+  const taskRow = useSidebarTaskRow(press && "task" in press ? press.task : undefined);
   const pick = (item: PhoneMenuItem) => run(item.onPress, item.title);
   // Held in a menu, the control's place among its siblings is the menu's box's to take.
   const { inner, outer } = splitStyle(node.style, items !== undefined);
@@ -192,6 +195,7 @@ function TreePressable(props: {
       <WithMenu items={items} menu={menu} onItem={pick} style={outer}>
         {(width) => (
           <Pressable
+            ref={taskRow}
             {...(node.accessibilityLabel === undefined
               ? {}
               : { accessibilityLabel: node.accessibilityLabel })}
@@ -272,6 +276,7 @@ function TreeRow(props: { readonly controlId: string; readonly node: PhoneRow })
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const time = node.time === undefined ? null : formatRelativeTime(node.time, new Date());
+  const taskRow = useSidebarTaskRow(press && "task" in press ? press.task : undefined);
   const label = [node.title, node.status?.replace("-", " "), node.subtitle, node.badge, time]
     .filter(Boolean)
     .join(", ");
@@ -281,6 +286,7 @@ function TreeRow(props: { readonly controlId: string; readonly node: PhoneRow })
       <WithMenu items={items} menu={menu} onItem={pick}>
         {(width) => (
           <Pressable
+            ref={taskRow}
             accessibilityLabel={label}
             accessibilityRole={press === undefined ? "text" : "button"}
             accessibilityState={{ busy }}
@@ -496,20 +502,6 @@ function Outcome(props: {
       <ActionLine line={props.line} onDismiss={props.dismiss} />
     </View>
   );
-}
-
-/** The words a control holds, for a page it opens to be titled by. */
-function textOf(nodes: readonly PhoneNode[]): string {
-  return nodes
-    .map((node) =>
-      node.type === "Text"
-        ? node.children
-        : "children" in node && typeof node.children !== "string"
-          ? textOf(node.children)
-          : "",
-    )
-    .filter(Boolean)
-    .join(" ");
 }
 
 function stableJson(value: unknown): string {

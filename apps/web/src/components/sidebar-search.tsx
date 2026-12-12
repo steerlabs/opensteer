@@ -24,6 +24,7 @@ import {
 } from "@opensteer/client/react";
 import type { TabGroup, TabLayout } from "@opensteer/core";
 import { LoadingRows } from "./loading-rows.js";
+import { voiceRowKey } from "./voice-cursor.js";
 import {
   useEffect,
   useMemo,
@@ -94,7 +95,7 @@ export function SidebarSearch({
   listsRef,
   listsStyle,
   deviceLabels,
-  onClose,
+  onClose: close,
   openerRef,
   onLoadMore,
   onOpenPlace,
@@ -184,11 +185,11 @@ export function SidebarSearch({
     }
   });
 
-  const close = () => {
+  // A destination can also be chosen from outside the field, e.g. by Voice.
+  if (!open && (query || selection.key !== null)) {
     setQuery("");
     setSelection({ key: null, index: 0 });
-    onClose();
-  };
+  }
   const choose = (result: Result, keyboard: boolean) => {
     close();
     if (result.kind === "task") onOpenTask(result.row.threadId);
@@ -500,7 +501,12 @@ function TaskResult({
     row.selected ? "is-selected" : "",
   ];
   return (
-    <div aria-label={label} className={classes.filter(Boolean).join(" ")} {...optionProps(row)}>
+    <div
+      aria-label={label}
+      className={classes.filter(Boolean).join(" ")}
+      data-voice-row={task.threadId}
+      {...optionProps(row)}
+    >
       <span className="side-task__main">
         <TaskMark size={20} mark={taskMark(task)} quiet={quiet} />
         <span className="side-task__text">
@@ -553,6 +559,7 @@ function TabResult({
   return (
     <div
       className={classes.filter(Boolean).join(" ")}
+      data-voice-row={voiceRowKey({ kind: "place", destination: place.destination })}
       style={group ? tabGroupStyle(group.color) : undefined}
       {...optionProps(row)}
     >

@@ -1129,8 +1129,8 @@ export class ReconnectingHostConnection {
               attemptStopStateCapability,
             ] as const)
           : []),
-        ...(harnessDrivers.some((driver) => driver.driverKind === "codex")
-          ? ["voice-run-v1" as const]
+        ...(harnessDrivers.some((driver) => driver.readiness !== "unavailable" && driver.voiceCalls)
+          ? ["voice-run-v1" as const, "voice-view-v1" as const]
           : []),
         ...(agents?.earlierBootsContained ? ["earlier-boots-contained-v1" as const] : []),
       ],

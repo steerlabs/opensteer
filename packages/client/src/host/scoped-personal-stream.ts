@@ -300,6 +300,12 @@ export class ScopedPersonalStream {
     return this.#shellReady;
   }
 
+  sendWorkspace(
+    message: Extract<ScopedClientMessage, { type: "client.workspace" | "client.workspace.result" }>,
+  ) {
+    this.#send?.(message);
+  }
+
   attach(send: (message: ScopedClientMessage) => void) {
     this.disconnect();
     this.#send = send;

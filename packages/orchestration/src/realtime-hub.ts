@@ -1,5 +1,5 @@
 import type { AuthSessionId, ThreadId, UserId } from "@opensteer/core";
-import type { HostToClientMessage } from "@opensteer/protocol";
+import type { HostToClientMessage, WorkspaceRequest, WorkspaceResult } from "@opensteer/protocol";
 import type { PersonalScope } from "@opensteer/protocol/personal-sync";
 import type { PersonalResourceKind } from "@opensteer/protocol/resources";
 import type {
@@ -19,6 +19,11 @@ interface Connection {
   readonly sessionId: AuthSessionId;
   readonly sink: RealtimeSink;
   readonly sync: PersonalSyncSocket;
+  legacyVoiceRun?: string;
+  workspace?: {
+    sessionId: string;
+    pending: Map<string, (result: WorkspaceResult) => void>;
+  };
 }
 
 export class RealtimeHub {
@@ -67,7 +72,10 @@ export class RealtimeHub {
     for (const [scope, pending] of this.#suspended)
       pending.push(connection.sync.suspendAuthority(scope));
     connection.sync.wake(this.#head);
-    return () => this.#connections.delete(connection);
+    return () => {
+      this.#releaseWorkspace(connection);
+      this.#connections.delete(connection);
+    };
   }
 
   /** Every detail scope some socket subscribes to, once each. */
@@ -156,13 +164,17 @@ export class RealtimeHub {
   }
 
   #closeConnection(connection: Connection, reason: string) {
+    this.#releaseWorkspace(connection);
     this.#connections.delete(connection);
     connection.sink.close(4003, reason);
     connection.sync.close(reason);
   }
 
   closeAll(reason = "Personal Host closed"): void {
-    for (const { sync } of this.#connections) sync.close(reason);
+    for (const connection of this.#connections) {
+      this.#releaseWorkspace(connection);
+      connection.sync.close(reason);
+    }
   }
 
   connectedUserIds(): readonly UserId[] {
@@ -185,6 +197,86 @@ export class RealtimeHub {
       if (sync.notificationsOnly && message.type !== "host.notification") continue;
       void sink.send(message).catch(() => sink.close(1011, "Personal notice delivery failed"));
     }
+  }
+
+  /** Old apps understand only host.show. Keep delivery within the call's sign-in. */
+  legacyVoice(userId: UserId, sessionId: AuthSessionId, runId: string) {
+    for (const connection of this.#connections)
+      if (connection.userId === userId && connection.sessionId === sessionId)
+        connection.legacyVoiceRun = runId;
+  }
+
+  #releaseWorkspace(connection: Connection) {
+    const workspace = connection.workspace;
+    delete connection.workspace;
+    if (workspace)
+      for (const finish of workspace.pending.values()) finish({ status: "sent-unconfirmed" });
+  }
+
+  /** A reconnect takes over only its own session. No request is replayed. */
+  bindWorkspace(sink: RealtimeSink, sessionId: string | null) {
+    const connection = [...this.#connections].find((item) => item.sink === sink);
+    if (!connection || connection.sync.notificationsOnly) return;
+    this.#releaseWorkspace(connection);
+    if (!sessionId) return;
+    for (const other of this.#connections)
+      if (other.userId === connection.userId && other.workspace?.sessionId === sessionId)
+        this.#releaseWorkspace(other);
+    connection.workspace = { sessionId, pending: new Map() };
+  }
+
+  workspaceResult(sink: RealtimeSink, id: string, result: WorkspaceResult) {
+    for (const connection of this.#connections)
+      if (connection.sink === sink) connection.workspace?.pending.get(id)?.(result);
+  }
+
+  /** Only the socket bound to this Run's private session can receive or answer. */
+  async workspace(
+    userId: UserId,
+    sessionId: string,
+    input: Omit<WorkspaceRequest, "id" | "type">,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceResult | undefined> {
+    const connection = [...this.#connections].find(
+      (item) =>
+        item.userId === userId &&
+        item.workspace?.sessionId === sessionId &&
+        item.sync.attached &&
+        !item.sync.notificationsOnly,
+    );
+    if (!connection?.workspace) {
+      const { target, runId, threadId } = input;
+      if (!target || !("tabId" in target || "taskId" in target)) return undefined;
+      const clients = [...this.#connections].filter(
+        (entry) =>
+          entry.userId === userId &&
+          entry.legacyVoiceRun === runId &&
+          entry.sync.attached &&
+          !entry.sync.notificationsOnly,
+      );
+      if (!clients.length) return undefined;
+      await Promise.allSettled(
+        clients.map(({ sink }) => sink.send({ type: "host.show", runId, threadId, target })),
+      );
+      return { status: "sent-unconfirmed" };
+    }
+    const { pending } = connection.workspace;
+    if (pending.size >= 8) return { status: "busy" };
+    if (signal?.aborted) return { status: "unavailable" };
+    const id = globalThis.crypto.randomUUID();
+    return new Promise((resolve) => {
+      const unknown = () => finish({ status: "sent-unconfirmed" });
+      const timer = setTimeout(unknown, 4_000);
+      const finish = (result: WorkspaceResult) => {
+        if (!pending.delete(id)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", unknown);
+        resolve(result);
+      };
+      pending.set(id, finish);
+      signal?.addEventListener("abort", unknown, { once: true });
+      void connection.sink.send({ type: "host.workspace", id, ...input }).catch(unknown);
+    });
   }
 
   async showToPerson(

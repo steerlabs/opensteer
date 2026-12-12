@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { doneTime, doneTaskList, taskList, type HostClient } from "@opensteer/client/host";
 import { MockHostClient, mockElsewherePluginId, mockPhoneLayout } from "@opensteer/client/mock";
 import { phoneScreensAppId, type PluginCallResult } from "@opensteer/protocol";
+import {
+  useSidebarTaskRow,
+  WorkspaceSidebarContext,
+  type WorkspaceSidebar,
+} from "../voice/workspace-sidebar.js";
 
 /*
  * The sidebar drawn from a phone interface's tree. What can go wrong:
@@ -58,6 +63,7 @@ vi.mock("react-native", () => ({
     select: () => ({}),
   },
   Pressable: (props: {
+    ref?: Ref<HTMLButtonElement>;
     accessible?: boolean;
     accessibilityActions?: readonly { name: string; label: string }[];
     accessibilityLabel?: string;
@@ -84,6 +90,7 @@ vi.mock("react-native", () => ({
     ) : (
       <>
         <button
+          ref={props.ref}
           aria-busy={props.accessibilityState?.busy}
           aria-label={props.accessibilityLabel}
           data-role={props.accessibilityRole}
@@ -112,8 +119,12 @@ vi.mock("react-native", () => ({
   RefreshControl: (props: { onRefresh: () => void }) => (
     <button aria-label="Pull to refresh" onClick={props.onRefresh} />
   ),
-  ScrollView: (props: { children?: ReactNode; refreshControl?: ReactNode }) => (
-    <div>
+  ScrollView: (props: {
+    children?: ReactNode;
+    refreshControl?: ReactNode;
+    ref?: Ref<HTMLDivElement>;
+  }) => (
+    <div data-scroll ref={props.ref}>
       {props.refreshControl}
       {props.children}
     </div>
@@ -244,7 +255,6 @@ vi.mock("../ui/placeholder.js", () => ({ PlaceholderRows: () => null }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
-vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));
 vi.mock("../threads/use-task-origins.js", () => ({ useTaskOrigins: () => new Map() }));
 vi.mock("../account/person-avatar.js", () => ({ PersonAvatar: () => null }));
@@ -263,6 +273,7 @@ vi.mock("../threads/task-row.js", () => ({
     time: string | null;
   }) => (
     <div
+      ref={useSidebarTaskRow(props.row.threadId)}
       data-row-width={props.rowWidth === undefined ? "" : String(props.rowWidth)}
       data-shelf={props.shelf}
       data-task={props.row.threadId}
@@ -404,28 +415,37 @@ async function panel(host: HostClient, visible = true) {
   roots.push(root);
   const scroll = { offset: 0 };
   const shelves = { list: null };
+  const sidebar = { current: null as WorkspaceSidebar | null };
+  const register = (next: WorkspaceSidebar) => {
+    sidebar.current = next;
+    return () => {
+      sidebar.current = null;
+    };
+  };
   // A new width draws the panel again, past its memo, as the shell would.
   const draw = (shown: boolean, width = 340) =>
     act(async () =>
       root.render(
-        <SidebarPanel
-          actions={actions}
-          clearanceBottom={0}
-          clearanceTop={0}
-          deploymentId="dep_1"
-          destination={null}
-          docked={false}
-          scroll={scroll}
-          selectedThreadId={null}
-          shelves={shelves}
-          viewedThreadId={null}
-          visible={shown}
-          width={width}
-        />,
+        <WorkspaceSidebarContext value={register}>
+          <SidebarPanel
+            actions={actions}
+            clearanceBottom={0}
+            clearanceTop={0}
+            deploymentId="dep_1"
+            destination={null}
+            docked={false}
+            scroll={scroll}
+            selectedThreadId={null}
+            shelves={shelves}
+            viewedThreadId={null}
+            visible={shown}
+            width={width}
+          />
+        </WorkspaceSidebarContext>,
       ),
     );
   await draw(visible);
-  return { actions, container, draw, root };
+  return { actions, container, draw, root, sidebar };
 }
 
 function control(container: HTMLElement, label: string | RegExp): HTMLButtonElement {
@@ -467,6 +487,77 @@ const [firstOpen, secondOpen] = (() => {
 })();
 
 describe("the sidebar drawn from a phone interface's tree", () => {
+  it("reads only the tasks visible between the drawer controls, in visual order after scrolling", async () => {
+    const host = await home(false);
+    const { container, draw, sidebar, actions } = await panel(host);
+    await standardDrawn(container, host);
+    const scroll = container.querySelector("[data-scroll]")!;
+    const [first, second, third] = container.querySelectorAll("[data-task]");
+    let offset = 0;
+    const measure = vi
+      .spyOn(scroll, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 20, 320, 180));
+    for (const [index, element] of [first!, second!, third!].entries())
+      vi.spyOn(element, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 26 + index * 52 - offset, 320, 52),
+      );
+    expect(measure).not.toHaveBeenCalled();
+    const ids = taskIds(container);
+    expect(sidebar.current!.visibleTasks()).toEqual(ids.slice(0, 2));
+    offset = 52;
+    expect(sidebar.current!.visibleTasks()).toEqual(ids.slice(1, 3));
+    sidebar.current!.openTask(sidebar.current!.visibleTasks()[1]!);
+    expect(actions.onOpenTask).toHaveBeenCalledWith("dep_1", ids[2], undefined);
+    await draw(false);
+    expect(sidebar.current).toBeNull();
+  });
+
+  it("keeps a custom tree's actual rows, including links, and retires them on refresh", async () => {
+    const host = await home();
+    const unknown = "thr_00000000-0000-4000-8000-00000000abcd";
+    let replaced = false;
+    serve(host, {
+      sidebar: () =>
+        tree(
+          replaced
+            ? [{ type: "Text", children: "Replaced" }]
+            : [
+                { type: "Task", thread: secondOpen.threadId },
+                { type: "Row", title: "Pinned", onPress: { task: firstOpen.threadId } },
+                {
+                  type: "Pressable",
+                  accessibilityLabel: "Shortcut",
+                  onPress: { task: unknown },
+                  children: [{ type: "Text", children: "Shortcut" }],
+                },
+                { type: "Row", title: "Run", onPress: { tool: "change" } },
+              ],
+        ),
+    });
+    const { container, sidebar } = await panel(host);
+    await vi.waitFor(() => control(container, "Pinned"));
+    vi.spyOn(container.querySelector("[data-scroll]")!, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 320, 450),
+    );
+    const rows = [
+      control(container, "Pinned"),
+      control(container, "Shortcut"),
+      container.querySelector("[data-task]")!,
+      control(container, "Run"),
+    ];
+    for (const [index, row] of rows.entries())
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, index * 60, 320, 52));
+    expect(sidebar.current!.visibleTasks()).toEqual([
+      firstOpen.threadId,
+      unknown,
+      secondOpen.threadId,
+    ]);
+    replaced = true;
+    await act(async () => control(container, "Pull to refresh").click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Replaced"));
+    expect(sidebar.current!.visibleTasks()).toEqual([]);
+  });
+
   it("draws the sample interface: its section above the phone's own places, Recent and Done", async () => {
     const host = await home();
     const { container } = await panel(host);

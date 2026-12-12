@@ -186,6 +186,7 @@ function AutomationRow({
   return (
     <AreaLink
       className={`automation-row${problem ? " automation-row--attention" : ""}${paused ? " automation-row--paused" : ""}`}
+      data-automation-id={summary.id}
       to={automationPath(summary.id)}
     >
       <span className={`automation-row__glyph${glyph}`}>

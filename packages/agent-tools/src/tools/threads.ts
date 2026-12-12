@@ -38,6 +38,10 @@ import {
 export const threadWaitMaxMs = 100_000;
 const ThreadWaitTimeoutSchema = z.number().int().min(1).max(threadWaitMaxMs).default(50_000);
 
+const TargetTaskIdSchema = ThreadIdSchema.optional().describe(
+  "Defaults to the caller's task when it has one. Required otherwise.",
+);
+
 function validateReadWindow(
   input: {
     textOffset?: number | undefined;
@@ -58,7 +62,9 @@ function validateReadWindow(
 }
 const readInput = z
   .strictObject({
-    taskId: ThreadIdSchema.optional(),
+    taskId: ThreadIdSchema.optional().describe(
+      "Defaults to the caller's task or background job history. Required in Voice and for connected agents.",
+    ),
     view: z.enum(["messages", "activity"]).default("messages"),
     limit: z.number().int().min(1).max(100).default(20),
     runLimit: z.number().int().min(1).max(50).default(10),
@@ -82,7 +88,7 @@ export const opensteer_task_read = defineAgentTool({
   targetFields: ["taskId"],
   title: "Read a task",
   description:
-    "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
   input: readInput,
   output: ThreadReadOutputSchema,
   access: "read",
@@ -121,16 +127,18 @@ export const opensteer_task_delegate = defineAgentTool({
   targetFields: ["taskId"],
   title: "Delegate work",
   description:
-    "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. When delegating a check, ask for a brief result, including when nothing changed. Change a task's active work with opensteer_task_send instead. Mention returned items by their `link`, verbatim.",
+    "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their `link`, verbatim.",
   input: z
     .strictObject({
       mode: z.enum(["async", "wait"]).default("async"),
       timeoutMs: ThreadWaitTimeoutSchema,
       computerId: DeviceIdSchema.optional().describe(
-        "From computer_list; defaults to this task's computer.",
+        "From computer_list. Defaults to your computer.",
       ),
       aiAccountId: HarnessInstanceIdSchema.optional().describe("From opensteer_ai_account_list."),
-      model: DelegationModelChoiceSchema.optional().describe("From opensteer_ai_account_list."),
+      model: DelegationModelChoiceSchema.optional().describe(
+        "From opensteer_ai_account_list. New delegations inherit your model and options by default.",
+      ),
       places: z
         .array(DelegatedPlaceInputSchema)
         .max(63)
@@ -155,13 +163,13 @@ export const opensteer_task_delegate = defineAgentTool({
         "Finished task to continue; omit new-task selectors.",
       ),
       accessMode: ThreadAccessModeSchema.optional().describe(
-        "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+        "New tasks inherit your access mode. You can narrow it.",
       ),
       topLevel: z
         .boolean()
         .optional()
         .describe(
-          "Show the task as its own row in the person's sidebar. Otherwise it appears inside this task. Either way its result returns here.",
+          "Show the task in the sidebar instead of nesting it. Voice always delegates to the top level. Either way the result returns here.",
         ),
     })
     .superRefine((input, context) => {
@@ -213,7 +221,7 @@ export const opensteer_task_send = defineAgentTool({
   targetFields: ["taskId"],
   title: "Send to a task",
   description:
-    "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
+    "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one, preserving any Stop hold; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
   input: z
     .strictObject({
       delivery: z.enum(["report", "queue", "steer"]),
@@ -245,8 +253,8 @@ export const opensteer_task_interrupt = defineAgentTool({
   targetFields: ["taskId"],
   title: "Interrupt a task",
   description:
-    "Stop a task's current Run and delegated work and hold its queue until the person writes. Voice stops only its current Run. Omit taskId for this task. opensteer_task_resume releases it.",
-  input: z.strictObject({ taskId: ThreadIdSchema.optional() }),
+    "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
+  input: z.strictObject({ taskId: TargetTaskIdSchema }),
   output: ThreadInterruptOutputSchema,
   access: "write",
   destructive: true,
@@ -258,10 +266,10 @@ export const opensteer_task_update = defineAgentTool({
   targetFields: ["taskId"],
   title: "Update a task",
   description:
-    "Rename a task or set done (true marks Done and stops work; false reopens). Omit taskId for this task (done applies at turn end).",
+    "Rename a task or set done (true marks Done and stops work; false reopens). Marking your own task Done takes effect at turn end.",
   input: z
     .strictObject({
-      taskId: ThreadIdSchema.optional(),
+      taskId: TargetTaskIdSchema,
       title: ThreadTitleSchema.optional(),
       done: z.boolean().optional(),
     })
@@ -293,10 +301,10 @@ export const opensteer_task_configure = defineAgentTool({
   targetFields: ["taskId"],
   title: "Configure a task",
   description:
-    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Omit taskId for this task. Its access mode stays. continuation confirms a known native-session switch.",
+    "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. continuation confirms a known native-session switch.",
   input: z
     .strictObject({
-      taskId: ThreadIdSchema.optional(),
+      taskId: TargetTaskIdSchema,
       aiAccountId: HarnessInstanceIdSchema.optional(),
       modelSelection: ModelSelectionSchema.optional(),
       continuation: z
@@ -317,11 +325,11 @@ export const opensteer_task_queue = defineAgentTool({
   targetFields: ["taskId"],
   title: "Manage a task queue",
   description:
-    "List, cancel, move or steer a task's waiting inputs (omit taskId for this task). list shows what you may do to each; move puts one before beforeMessageId, or last with null; steer sends one to the active expectedRunId.",
+    "List, cancel, move or steer a task's waiting inputs. list shows what you may do to each; move puts one before beforeMessageId, or last with null; steer sends one to the active expectedRunId.",
   input: z
     .strictObject({
       action: z.enum(["list", "cancel", "move", "steer"]),
-      taskId: ThreadIdSchema.optional(),
+      taskId: TargetTaskIdSchema,
       messageId: MessageIdSchema.optional(),
       beforeMessageId: MessageIdSchema.nullable().optional(),
       expectedRunId: RunIdSchema.optional(),
@@ -394,8 +402,8 @@ export const opensteer_task_resume = defineAgentTool({
   name: "opensteer_task_resume",
   title: "Resume a task",
   description:
-    "Release a task's held queue (omit taskId for this task). A person's Stop holds until they write or ask.",
-  input: z.strictObject({ taskId: ThreadIdSchema.optional() }),
+    "Release a task's held queue. A person's Stop holds until they write or ask to resume.",
+  input: z.strictObject({ taskId: TargetTaskIdSchema }),
   targetFields: ["taskId"],
   output: ThreadQueueOutputSchema,
   access: "write",

@@ -33,7 +33,6 @@ import {
 import { resolveSkillPlan } from "../../apps/runner/src/skills/skill-plan.js";
 import { discoverAgentHomeSkills } from "../../apps/runner/src/skills/agent-home-skills.js";
 import { syncMemoryPassPrompts } from "../../apps/runner/src/settings/memory-pass-prompts.js";
-import { voiceGuide } from "../../apps/host/src/agents/voice-tools.js";
 import { inputForCaseTurn, type EvalCase } from "./cases.js";
 import type { startFakeHost } from "./host.js";
 import { isolate } from "./isolation.js";
@@ -146,8 +145,9 @@ export async function runEngine(input: {
       ? [
           platformGuideForRun({
             purpose: c.purpose,
+            voiceCall: c.voice === true,
             capabilities,
-          }) + (c.voice ? `\n\n${voiceGuide}` : ""),
+          }),
           appHostingGuide({ platform: c.hostingPlatform, tools }),
         ]
           .filter(Boolean)

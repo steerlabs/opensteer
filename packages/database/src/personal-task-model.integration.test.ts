@@ -248,9 +248,21 @@ it("keeps Voice in personal settings and uses real task anchors for Triggers", a
       capturedAt: new Date(),
     })
     .execute();
+  const settingsRevision = async () =>
+    (
+      await f.database
+        .selectFrom("clientSyncState")
+        .select("resourceRevisions")
+        .executeTakeFirstOrThrow()
+    ).resourceRevisions.settings;
+  const before = await settingsRevision();
   const opened = await openVoiceThread(f.database, { ownerId: f.userId, ...f.execution });
+  // Connected apps learn about Voice history through settings, outside their task lists.
+  const openedRevision = await settingsRevision();
+  expect(openedRevision).not.toBe(before);
   const again = await openVoiceThread(f.database, { ownerId: f.userId, ...f.execution });
   expect(again.threadId).toBe(opened.threadId);
+  expect(await settingsRevision()).toBe(openedRevision);
   expect(
     await f.database
       .selectFrom("threads")

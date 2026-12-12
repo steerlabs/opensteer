@@ -657,10 +657,13 @@ describe("RunnerRuntime", () => {
 
   it("pairs a voice relay with normal Run preparation and ends it on interrupt", async () => {
     const driver = new FakeHarnessDriver("test-driver", () => new HeldHarnessSession());
+    Object.defineProperty(driver, "capabilities", {
+      value: { ...fakeHarnessCapabilities, voiceCalls: true },
+    });
     const create = driver.create.bind(driver);
     vi.spyOn(driver, "create").mockImplementation(async (input) => ({
       ...(await create(input)),
-      capabilities: { ...fakeHarnessCapabilities, voiceCalls: true },
+      capabilities: driver.capabilities,
     }));
     const registry = new HarnessRegistry();
     registry.registerDriver(driver);
@@ -680,6 +683,12 @@ describe("RunnerRuntime", () => {
     };
     try {
       await reconcile(registry, execute);
+      const drivers = RunnerAgentsModuleSchema.shape.harnessDrivers.parse(
+        await runtime.harnessDrivers(),
+      );
+      expect(drivers).toContainEqual(
+        expect.objectContaining({ driverKind: "test-driver", voiceCalls: true }),
+      );
       const relay = runtime.voice(execute.context.requestedBy, command);
       await runtime.handleCommand(execute, { send: async () => undefined });
       await vi.waitFor(() => expect(driver.context?.voiceCall).toBeDefined(), { timeout: 2000 });

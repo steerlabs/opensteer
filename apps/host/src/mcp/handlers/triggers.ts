@@ -38,7 +38,7 @@ import {
   type CommandProposer,
   type CommandRequestService,
 } from "../../commands/requests.js";
-import { callerLineage, callerThread, type AgentCaller } from "../agent-caller.js";
+import { callerLineage, callerThread, taskTargetId, type AgentCaller } from "../agent-caller.js";
 import { idempotencyKey, operationId } from "../operations.js";
 import type { ToolCall } from "./types.js";
 
@@ -456,10 +456,7 @@ export class TriggerToolHandlers implements AgentAutomationExecutor {
     let command: HostApiCommand;
     let ownTask: true | undefined;
     if (!("automationId" in input)) {
-      const anchor =
-        input.taskId ?? (caller.kind === "connection" ? undefined : callerThread(caller).id);
-      if (!anchor)
-        throw new OpensteerError({ code: "bad_request", message: "Connections must name taskId" });
+      const anchor = taskTargetId(caller, input.taskId);
       ownTask = input.ownTask ? true : undefined;
       command = {
         type: "trigger.create",

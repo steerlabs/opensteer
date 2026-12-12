@@ -43,7 +43,7 @@ export const opensteer_automation_create = defineAgentTool({
   name: "opensteer_automation_create",
   title: "Create an automation",
   description:
-    'Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access; connections must name taskId. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.',
+    'Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access and a task. Callers outside a task must name taskId, including with ownTask. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.',
   targetFields: ["taskId"],
   input: z.strictObject({
     taskId: ThreadIdSchema.optional(),

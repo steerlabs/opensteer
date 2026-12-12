@@ -63,6 +63,16 @@ it("flies to a row the person can see, after the show has already happened", asy
   expect(document.querySelector(".voice-island")?.hasAttribute("data-away")).toBe(true);
 });
 
+it("finds a search result even while the same task stays mounted beneath it", async () => {
+  const lists = document.createElement("div");
+  lists.setAttribute("inert", "");
+  lists.append(row.cloneNode(true));
+  row.before(lists);
+  cursor.show(thread, true, vi.fn());
+  await runFrames();
+  expect(flying()).not.toBeNull();
+});
+
 it.each<[string, () => void]>([
   ["the window is not in front", () => vi.mocked(document.hasFocus).mockReturnValue(false)],
   ["the row is not in the sidebar", () => row.remove()],

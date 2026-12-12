@@ -242,6 +242,7 @@ function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
     <li className="devices-list__item">
       <Link
         className={`card__row devices-row devices-row--machine${row.tone === "offline" ? " devices-row--away" : ""}${row.thisDevice ? " devices-row--here" : ""}`}
+        data-device-id={row.machine.id}
         to={deviceRoute(row.machine.id)}
       >
         <DeviceRowContents row={row} />

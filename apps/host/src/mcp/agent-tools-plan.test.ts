@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { RunAgentToolsPlanSchema } from "@opensteer/protocol";
 import { agentToolsPlanForRun } from "../agents/agent-tools-plan.js";
+import { runToolCapabilitiesFor } from "../agents/browser-capability.js";
 it("keeps the plan stable across tasks and invalidates a warm plan when instructions or inventory change", () => {
   const input = {
     capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
@@ -29,6 +30,47 @@ it("keeps the plan stable across tasks and invalidates a warm plan when instruct
     "/home/settings.json line 3, column 5: Unexpected token ','",
   );
   expect(broken.toolsRevision).not.toBe(ordinary.toolsRevision);
+});
+
+it("keeps Voice navigation available in approval mode without granting browser or computer control", () => {
+  const accessMode = "approval-required";
+  const capabilities = runToolCapabilitiesFor({
+    accessMode,
+    driverKind: "codex",
+    personalContext: true,
+    computerTool: false,
+  });
+  const plan = agentToolsPlanForRun({
+    accessMode,
+    capabilities,
+    purpose: "voice",
+    voiceCall: true,
+  });
+  expect(plan.tools).toContain("opensteer_state");
+  expect(plan.tools).toContain("show_to_person");
+  expect(plan.instructions).toContain("on the calling device");
+  expect(plan.tools).not.toContain("browser_use");
+  expect(plan.tools).not.toContain("computer_use");
+});
+
+it("keeps Voice's task tools while separating live speech from written follow-ups", () => {
+  const input = {
+    capabilities: { tabs: true, pages: true, computerUse: true, apps: true },
+    purpose: "voice" as const,
+    accessMode: "full-access" as const,
+  };
+  const live = agentToolsPlanForRun({ ...input, voiceCall: true });
+  const followUp = agentToolsPlanForRun(input);
+  const task = agentToolsPlanForRun({ ...input, purpose: "task" });
+  expect(live.tools).toEqual(task.tools);
+  expect(live.skills).toEqual(task.skills);
+  expect(live.instructions).toContain("There is no current task");
+  expect(followUp.instructions).toContain("There is no current task");
+  expect(live.instructions).toContain('opensteer_state({area:"view"})');
+  expect(live.instructions).not.toContain("Replies render Markdown");
+  expect(followUp.instructions).toContain("Replies render Markdown");
+  expect(followUp.instructions).not.toContain("on a live voice call");
+  expect(followUp.toolsRevision).not.toBe(live.toolsRevision);
 });
 
 vi.mock("@opensteer/shared/advertisedJsonSchema", async (importOriginal) => {

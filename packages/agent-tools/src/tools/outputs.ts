@@ -1,7 +1,11 @@
 import { AgentOperationIdSchema, CommandAgentStatusSchema } from "@opensteer/core";
 import { TabIdSchema } from "@opensteer/core";
 import { AppSchema, AppListItemSchema } from "@opensteer/core";
-import { AgentBrowserSessionSummarySchema } from "@opensteer/protocol";
+import {
+  WorkspaceSnapshotSchema,
+  WorkspaceStatusSchema,
+  AgentBrowserSessionSummarySchema,
+} from "@opensteer/protocol";
 import { z } from "zod";
 import {
   AppIdSchema,
@@ -255,7 +259,8 @@ export const PersonMessageOutputSchema = z.object({
   link: AgentLinkSchema.optional(),
 });
 export const PersonShowOutputSchema = z.object({
-  status: z.enum(["sent-unconfirmed", "no-device-connected", "already-requested"]),
+  status: z.enum([...WorkspaceStatusSchema.options, "no-device-connected", "already-requested"]),
+  view: WorkspaceSnapshotSchema.optional(),
   connectedDevices: z.number().int().nonnegative(),
 });
 const [humanAuthor, agentAuthor, triggerAuthor, watchAuthor, platformAuthor, connectionAuthor] =

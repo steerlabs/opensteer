@@ -5,15 +5,13 @@ import {
   tabReferenceState,
   type FileOpenInput,
   type PersonalReferenceNavigationPorts,
-  type ReferenceDestination,
 } from "@opensteer/client/references";
 import { classifyHref, type ThreadId } from "@opensteer/core";
-import { tabRoute } from "../browser/surface-route.js";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { openReferenceDestination } from "./open-reference.js";
+import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Alert } from "react-native";
-import { isRecord } from "@opensteer/shared/isRecord";
 import type { MobileClient } from "../client/mobile-client.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { ReferenceNavigationContext, type ReferenceNavigation } from "./reference-context.js";
@@ -78,83 +76,9 @@ export function PersonalReferenceProvider(props: {
   const current = useRef<AbortController | null>(null);
   useEffect(() => () => current.current?.abort(), []);
   const value = useMemo((): ReferenceNavigation => {
-    /** Opens a Thread, going back to it when it is the screen just under this one. */
-    const openThread = (params: { deploymentId: string; threadId: string }) => {
-      const state = navigation.getState();
-      const sameThread = (route: { name: string; params?: object | undefined } | undefined) =>
-        route?.name === "Thread" &&
-        isRecord(route.params) &&
-        route.params["threadId"] === params.threadId &&
-        route.params["deploymentId"] === params.deploymentId;
-      if (state === undefined || sameThread(state.routes[state.index])) return;
-      if (sameThread(state.routes[state.index - 1])) navigation.goBack();
-      else navigation.dispatch(StackActions.push("Thread", params));
-    };
     const ports: PersonalReferenceNavigationPorts = {
-      openReference: async (destination: ReferenceDestination) => {
-        switch (destination.kind) {
-          case "task":
-            openThread({ deploymentId, threadId: destination.threadId });
-            return;
-          case "message":
-            if (destination.location === "input-queue")
-              openThread({ deploymentId, threadId: destination.threadId });
-            else
-              navigation.dispatch(
-                StackActions.push("Thread", {
-                  deploymentId,
-                  messageId: destination.messageId,
-                  threadId: destination.threadId,
-                }),
-              );
-            return;
-          case "request":
-            navigation.navigate("RequestSheet", {
-              deploymentId,
-              opened: "reference",
-              requestId: destination.requestId,
-              ...(destination.threadId ? { threadId: destination.threadId } : {}),
-            });
-            return;
-          case "run":
-            navigation.navigate("ConversationActivity", {
-              anchorMessageId: destination.anchorMessageId,
-              deploymentId,
-              runId: destination.runId,
-              threadId: destination.threadId,
-            });
-            return;
-          case "automation":
-            navigation.dispatch(
-              StackActions.push("Schedule", { deploymentId, triggerId: destination.triggerId }),
-            );
-            return;
-          case "computer":
-            navigation.dispatch(
-              StackActions.push("SettingsDeviceDetail", {
-                deploymentId,
-                machineId: destination.runnerId,
-              }),
-            );
-            return;
-          case "tab":
-            navigation.dispatch(
-              StackActions.push(
-                "WorkspaceBrowser",
-                tabRoute(deploymentId, destination.tabId, threadId ?? undefined),
-              ),
-            );
-            return;
-          case "attachment":
-            // A stored attachment is the person's own, wherever it was sent: its preview and
-            // Download are the file viewer's, read without a conversation.
-            navigation.navigate("FileViewer", {
-              deploymentId,
-              source: { attachmentId: destination.attachmentId, kind: "attachment" },
-              threadId: null,
-            });
-            return;
-        }
+      openReference: async (destination) => {
+        openReferenceDestination(navigation, deploymentId, threadId, destination);
       },
       openFile: async (input: FileOpenInput) => {
         navigation.navigate("FileViewer", { deploymentId, threadId, ...input });

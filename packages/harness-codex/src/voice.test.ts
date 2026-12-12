@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { Deferred, type HarnessVoiceCall } from "@opensteer/harness";
 import type { CodexStdioClient } from "./process.js";
 import { startRealtime } from "./voice.js";
-it("waits for an offer and selects V3 without overriding the vendor prompt", async () => {
+it("sets the V3 speech peer's role without sending private startup context", async () => {
   const offer = new Deferred<string>();
   const request = vi.fn(async () => ({}));
   const call = { offer: offer.promise, signal: new AbortController().signal } as HarnessVoiceCall;
@@ -17,6 +17,7 @@ it("waits for an offer and selects V3 without overriding the vendor prompt", asy
       transport: { type: "webrtc", sdp: "offer" },
       version: "v3",
       clientManagedHandoffs: true,
+      prompt: expect.stringContaining("delegation"),
       delegationAckFiller: false,
       includeStartupContext: false,
       outputModality: "audio",

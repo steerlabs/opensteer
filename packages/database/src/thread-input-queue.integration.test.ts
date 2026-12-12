@@ -18,6 +18,8 @@ import {
   type EnvironmentId,
   type MessageId,
   type RunnerId,
+  type RunId,
+  type ThreadId,
   type UserId,
 } from "@opensteer/core";
 import {
@@ -439,10 +441,11 @@ integration.sequential("thread input queue promotion", () => {
 
   /** A call that has reached its Runner, so it can take input. */
   async function startedCall(
-    { fixture, store, database }: StoreFixture,
+    storeFixture: StoreFixture,
     name: string,
     capabilities: readonly string[] = ["steer-answer-v1"],
   ) {
+    const { fixture, store, database } = storeFixture;
     const f = await fixture(name);
     await database
       .updateTable("runners")
@@ -459,6 +462,15 @@ integration.sequential("thread input queue promotion", () => {
     };
     const call = await store.startVoiceCall(input);
     if (call.busy) throw new Error("Expected an idle Voice Thread");
+    const emit = await startVoiceRun(storeFixture, f, call, name);
+    return { call, emit, f, input };
+  }
+  async function startVoiceRun(
+    { database, store }: StoreFixture,
+    f: Awaited<ReturnType<StoreFixture["fixture"]>>,
+    call: { runId: RunId; threadId: ThreadId },
+    name: string,
+  ) {
     const command = await database
       .selectFrom("commands")
       .select("id")
@@ -466,11 +478,21 @@ integration.sequential("thread input queue promotion", () => {
       .where("type", "=", "run.execute")
       .executeTakeFirstOrThrow();
     await store.claimCommand(command.id, `${name}-dispatcher`);
-    const { bindingGeneration } = await store.acquireExecutionBinding({
+    const { bindingGeneration, providerSessionId } = await store.acquireExecutionBinding({
       bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
       continuationIdentity,
       harnessInstanceId: f.harness.id,
       leaseTokenHash: `${name}-lease`,
+      runnerBootId: f.runnerBootId,
+      runnerId: f.runnerId,
+      runId: call.runId,
+      threadId: call.threadId,
+    });
+    await store.bindProviderSession({
+      bindingGeneration,
+      harnessInstanceId: f.harness.id,
+      providerSessionId,
+      providerSessionReference: `fixture:${call.threadId}`,
       runnerBootId: f.runnerBootId,
       runnerId: f.runnerId,
       runId: call.runId,
@@ -502,12 +524,7 @@ integration.sequential("thread input queue promotion", () => {
         status: "running",
       },
     });
-    return {
-      call,
-      emit,
-      f,
-      input,
-    };
+    return emit;
   }
   it("keeps one permanent Voice Thread: a new call waits for the last to end, then reuses it", async ({
     storeFixture,
@@ -643,6 +660,49 @@ integration.sequential("thread input queue promotion", () => {
       });
     },
   );
+  it("checks the new and saved access mode and model before replacing any call", async ({
+    storeFixture,
+  }) => {
+    const { store, fixture } = storeFixture;
+    const f = await fixture("voice-engine");
+    const account = {
+      ownerId: f.ownerId,
+      environmentId: f.environmentId,
+      harnessInstanceId: f.harness.id,
+    };
+    const catalog = await store.getHarnessCatalog(f.environmentId, f.harness.id);
+    const execution = { accessModes: ["approval-required"] as const, models: catalog!.models };
+    const unavailable = { reason: "voice-configuration-unavailable" };
+    await expect(
+      store.openVoiceThread({ ...account, accessMode: "auto", execution }),
+    ).rejects.toMatchObject(unavailable);
+    const { threadId } = await store.openVoiceThread({
+      ...account,
+      accessMode: "approval-required",
+      execution,
+    });
+    const sessionId = randomUUID();
+    const call = await store.startVoiceCall({ ...account, sessionId, execution });
+    expect(call).toMatchObject({ busy: false, threadId });
+    await expect(
+      store.startVoiceCall({
+        ...account,
+        sessionId: randomUUID(),
+        execution: { ...execution, accessModes: ["full-access"] },
+      }),
+    ).rejects.toMatchObject(unavailable);
+    await expect(
+      store.startVoiceCall({
+        ...account,
+        sessionId: randomUUID(),
+        execution: { ...execution, models: [] },
+      }),
+    ).rejects.toMatchObject(unavailable);
+    expect(await store.resolveVoiceCall(f.ownerId, sessionId)).toMatchObject({
+      threadId,
+      status: "queued",
+    });
+  });
   it("takes its next call on the account the Voice Thread moved to", async ({ storeFixture }) => {
     const { store, database } = storeFixture;
     const { call, f, input } = await startedCall(storeFixture, "voice-move");
@@ -773,11 +833,11 @@ integration.sequential("thread input queue promotion", () => {
         .execute(),
     ).toEqual([]);
   });
-  it("keeps what arrives as a call ends for the next Run, and wakes it", async ({
+  it("keeps a result arriving at hang-up through redial, both queued and running", async ({
     storeFixture,
   }) => {
     const { store, database } = storeFixture;
-    const { call, emit, f } = await startedCall(storeFixture, "voice-hang-up");
+    const { call, emit, f, input: first } = await startedCall(storeFixture, "voice-hang-up");
     await store.stopVoiceCall(f.ownerId, call.sessionId!);
     const late = await store.enqueueThreadInput({
       threadId: call.threadId,
@@ -808,17 +868,39 @@ integration.sequential("thread input queue promotion", () => {
       .where("messageId", "=", late.message.id)
       .executeTakeFirstOrThrow();
     expect(input.state).not.toBe("cancelled");
-    expect(
-      await database
-        .selectFrom("runs")
-        .select(["seedInputId", "voiceSessionId"])
-        .where("threadId", "=", call.threadId)
-        .where("status", "=", "queued")
-        .executeTakeFirstOrThrow(),
-    ).toEqual({
+    const reply = await database
+      .selectFrom("runs")
+      .select(["id as runId", "threadId", "seedInputId", "voiceSessionId"])
+      .where("threadId", "=", call.threadId)
+      .where("status", "=", "queued")
+      .executeTakeFirstOrThrow();
+    expect(reply).toMatchObject({
       seedInputId: late.message.id,
       voiceSessionId: null,
     });
+    const redial = { ...first, sessionId: randomUUID() };
+    expect(await store.startVoiceCall(redial)).toMatchObject({ busy: true });
+    const finish = await startVoiceRun(storeFixture, f, reply, "late-result");
+    expect(await store.startVoiceCall(redial)).toMatchObject({ busy: true });
+    expect(
+      await database
+        .selectFrom("commands")
+        .select("id")
+        .where("runId", "=", reply.runId)
+        .where("type", "=", "run.interrupt")
+        .execute(),
+    ).toEqual([]);
+    await finish(1, { type: "run.completed", data: { status: "completed" } });
+    const next = await store.startVoiceCall(redial);
+    expect(next).toMatchObject({ busy: false, threadId: call.threadId });
+    expect(await store.startVoiceCall(redial)).toEqual(next);
+    expect(
+      await database
+        .selectFrom("runs")
+        .select(["status", "voiceSessionId"])
+        .where("seedInputId", "=", late.message.id)
+        .execute(),
+    ).toEqual([{ status: "completed", voiceSessionId: null }]);
   });
   it("opens Requests from a call, and releases their answers while it runs", async ({
     storeFixture,

@@ -2,7 +2,7 @@ import { attentionCount, type HostSnapshot } from "@opensteer/client/host";
 import { useNavigation, useNavigationState, useRoute } from "@react-navigation/native";
 import type { NativeStackNavigationOptions } from "@react-navigation/native-stack";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, type HostInstance } from "react-native";
+import { Platform, Pressable, StyleSheet, View, type HostInstance } from "react-native";
 import { isTopLevel, topLevelScreenOptions, type StackView } from "./top-level.js";
 import {
   sidebarDockedRef,
@@ -15,6 +15,7 @@ import { useHostValue, useSelectedHostClient } from "./ui/mobile-client-context.
 import { AppText } from "./ui/primitives.js";
 import { Symbol } from "./ui/symbol.js";
 import { attentionPhrase } from "./ui/attention-phrase.js";
+import { useVoiceAction } from "./voice/use-voice-action.js";
 import { nativeHeaderItem, type HeaderActionSpec } from "./ui/header-item.js";
 
 /**
@@ -90,10 +91,8 @@ export function menuHeaderOptions(options: {
   readonly attention: number;
   readonly docked: boolean;
   readonly onOpen: (trigger?: HostInstance | null) => void;
+  readonly voice?: HeaderActionSpec | null;
 }): NativeStackNavigationOptions {
-  if (options.docked) {
-    return { headerLeft: () => null, unstable_headerLeftItems: () => [] };
-  }
   const menu: HeaderActionSpec = {
     accessibilityHint: menuHint,
     accessibilityLabel: menuLabel(options.attention),
@@ -101,18 +100,31 @@ export function menuHeaderOptions(options: {
     label: "Menu",
     onPress: () => options.onOpen(),
   };
+  const voice = options.voice;
+  const leading = options.docked ? null : <MenuHeaderButton {...menu} onOpen={options.onOpen} />;
   return {
-    headerLeft: () => <MenuHeaderButton {...menu} onOpen={options.onOpen} />,
-    unstable_headerLeftItems: () => [nativeHeaderItem(menu)],
+    headerBackVisible: false,
+    headerLeft: () =>
+      voice ? (
+        <View style={styles.leading}>
+          {leading}
+          <TalkButton onPress={voice.onPress} />
+        </View>
+      ) : (
+        leading
+      ),
+    unstable_headerLeftItems: () => [
+      ...(options.docked ? [] : [nativeHeaderItem(menu)]),
+      ...(voice ? [nativeHeaderItem(voice)] : []),
+    ],
   };
 }
 
 /**
  * Recomputed as the stack changes, so a root's transition and Menu are in force
- * on its first frame rather than waiting on a post-mount effect. A bar has one
- * leading control: the Menu on a root — anything the sidebar opens — which
- * has nothing to go back to, and the native Back alone on every screen drilled
- * into from one, the sidebar one Back away. A presented flow and screens
+ * on its first frame rather than waiting on a post-mount effect. Menu leads a
+ * root's bar and native Back leads a drill-in. The voice button sits beside
+ * either when this Home supports calls. A presented flow and screens
  * outside a Home (such as Your Opensteers) keep their own leading action.
  */
 export function rootScreenOptions({
@@ -135,9 +147,44 @@ export function rootScreenOptions({
     : stackScreenOptions;
 }
 
-/** Keeps a top-level screen's Menu and its count current; every other screen keeps its own leading control. */
+/** Keep the native Menu or Back while offering a call wherever the current Home has a bar. */
 export function TopLevelMenu(): ReactNode {
-  return useIsTopLevel() ? <InstallMenu /> : null;
+  const onHome = useNavigationState((state) => state.routes[0]?.name === "Home");
+  const root = useIsTopLevel();
+  if (!onHome) return null;
+  return root ? <InstallMenu /> : <DrillVoice />;
+}
+
+function TalkButton({ onPress }: { readonly onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityLabel="Talk to Opensteer"
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ pressed }) => [styles.talk, pressed && { opacity: 0.6 }]}
+    >
+      <Symbol name="waveform" size={20} tint={color.text} />
+    </Pressable>
+  );
+}
+
+function DrillVoice(): null {
+  const navigation = useNavigation();
+  const voice = useVoiceAction();
+  useLayoutEffect(() => {
+    if (!voice) return undefined;
+    navigation.setOptions({
+      headerBackVisible: true,
+      headerLeft: () => <TalkButton onPress={voice.onPress} />,
+      unstable_headerLeftItems: () => [nativeHeaderItem(voice)],
+    });
+    return () =>
+      navigation.setOptions({
+        headerLeft: () => null,
+        unstable_headerLeftItems: () => [],
+      });
+  }, [navigation, voice]);
+  return null;
 }
 
 function InstallMenu(): null {
@@ -145,12 +192,13 @@ function InstallMenu(): null {
   const sidebar = useSidebarControl();
   const docked = useSidebarDocked();
   const attention = useMenuAttention();
+  const voice = useVoiceAction();
   useLayoutEffect(() => {
     if (sidebar === null) return;
     // Docked, the sidebar is in view with its marks on its rows: there is
     // nothing to open, and a top-level screen has no Back.
-    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open }));
-  }, [attention, docked, navigation, sidebar]);
+    navigation.setOptions(menuHeaderOptions({ attention, docked, onOpen: sidebar.open, voice }));
+  }, [attention, docked, navigation, sidebar, voice]);
   return null;
 }
 
@@ -246,6 +294,8 @@ function HeaderAction(props: HeaderActionSpec): ReactNode {
 }
 
 const styles = StyleSheet.create({
+  leading: { flexDirection: "row", alignItems: "center" },
+  talk: { alignItems: "center", height: 48, justifyContent: "center", width: 48 },
   headerAction: { justifyContent: "center", minHeight: touchTarget },
   // Material's own icon button: a 48-point target around a 24-point glyph.
   menu: {

@@ -1,3 +1,6 @@
+import { SidebarTaskRows, useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
+import { earlierCallsLabel } from "@opensteer/client/voice";
+import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
 import { useShowsLive } from "../ui/connection-live.js";
 import type { MobileClientState } from "../client/mobile-client.js";
@@ -36,7 +39,7 @@ import {
   type TaskList,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useAgentSignIns, useConnectedAgentsNow } from "@opensteer/client/react";
+import { useAgentSignIns, useConnectedAgentsNow, useHostSelector } from "@opensteer/client/react";
 import {
   memo,
   useCallback,
@@ -540,6 +543,16 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     : sidebarBottom(insets.bottom, props.clearanceBottom, Platform.OS === "ios");
   const rowHeight = compact ? placeHeight.compact : placeHeight.regular;
   const footRoom = rail ? space[16] : footHeight + space[24];
+  const taskRows = useWorkspaceSidebar({
+    hostClient: visible ? hostClient : null,
+    docked,
+    tree,
+    scope,
+    openTask,
+    scroll: retained.ref,
+    top,
+    bottom: bottom + footRoom,
+  });
   const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
   const fadeTint = docked ? color.background : drawerFadeTint;
 
@@ -843,18 +856,29 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             Opensteer
           </Text>
           <SidebarBlocksContext value={blocks}>
-            {tree === null || scope === null ? (
-              <PhoneTreeView nodes={standardSidebar} />
-            ) : (
-              // Another Home or plugin draws a tree of its own, from nothing of this one's.
-              <TreeActionsHost
-                key={`${clientKey(scope.hostClient)}:${scope.pluginId}`}
-                scope={scope}
-              >
-                <PhoneTreeView nodes={tree} />
-              </TreeActionsHost>
-            )}
+            <SidebarTaskRows value={taskRows}>
+              {tree === null || scope === null ? (
+                <PhoneTreeView nodes={standardSidebar} />
+              ) : (
+                // Another Home or plugin draws a tree of its own, from nothing of this one's.
+                <TreeActionsHost
+                  key={`${clientKey(scope.hostClient)}:${scope.pluginId}`}
+                  scope={scope}
+                >
+                  <PhoneTreeView nodes={tree} />
+                </TreeActionsHost>
+              )}
+            </SidebarTaskRows>
           </SidebarBlocksContext>
+          {hostClient ? (
+            <VoiceRows
+              hostClient={hostClient}
+              compact={compact}
+              docked={docked}
+              onOpen={openTask}
+              selected={selectedThreadId}
+            />
+          ) : null}
           {treeLine === null ? null : (
             <AppText role="caption" style={styles.line} tone="muted">
               {treeLine}
@@ -1154,6 +1178,59 @@ const TabsRow = memo(function TabsRow(props: {
     />
   );
 });
+
+/** A drawer covers the native Talk button. Keep the call here until the person asks to move. */
+function VoiceRows(props: {
+  readonly hostClient: HostClient;
+  readonly compact: boolean;
+  readonly docked: boolean;
+  readonly onOpen: (threadId: string) => void;
+  readonly selected: string | null;
+}) {
+  const threadId = useHostSelector(props.hostClient, (snapshot) => snapshot.voiceThreadId);
+  const histories = useHostSelector(
+    props.hostClient,
+    (snapshot) => snapshot.personalSettings?.voiceHistories,
+  );
+  const voice = useVoiceAction();
+  return (
+    <>
+      {voice && !props.docked ? (
+        <DestinationRow
+          accessibilityHint="Starts a call here"
+          compact={props.compact}
+          current={false}
+          icon={voice.icon}
+          label={voice.label}
+          onPress={voice.onPress}
+        />
+      ) : null}
+      {threadId ? (
+        <DestinationRow
+          accessibilityHint="Opens your previous calls"
+          compact={props.compact}
+          current={props.selected === threadId}
+          icon="clock"
+          label="Voice history"
+          onPress={() => props.onOpen(threadId)}
+        />
+      ) : null}
+      {histories?.map(({ id, createdAt }) =>
+        id === threadId ? null : (
+          <DestinationRow
+            key={id}
+            accessibilityHint="Opens an earlier Voice conversation"
+            compact={props.compact}
+            current={props.selected === id}
+            icon="clock"
+            label={earlierCallsLabel(createdAt)}
+            onPress={() => props.onOpen(id)}
+          />
+        ),
+      )}
+    </>
+  );
+}
 
 const agentsSymbol: SymbolName = "agents";
 const agentsName = "External agents";

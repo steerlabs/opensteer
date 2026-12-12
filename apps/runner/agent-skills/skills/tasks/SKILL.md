@@ -5,7 +5,7 @@ description: Find, read, create, delegate, continue, configure, queue, interrupt
 
 # Tasks and delegation
 
-A task is private durable work with its own history; a Run is one turn. A delegation is work one task or program gives another, whose result returns. Use native workers for Run-local work, `opensteer_task_delegate` for independent work or durable continuation.
+A task is durable work with its own private history. A delegation gives a task work and returns its result. Native workers end with the Run. `opensteer_task_delegate` starts independent work that can continue after a call ends. Voice has no default task. For operations on existing work, name its `taskId`.
 
 - Reminders, schedules, monitors and watches: opensteer:automations.
 - New work: `opensteer_task_delegate`, naming any skill it should use, with `model` and `aiAccountId` when it needs a particular model. Finished task: `opensteer_task_delegate` with `taskId`. Active task: `opensteer_task_send`. A top-level task nothing returns from: `opensteer_task_create`.

@@ -1,3 +1,4 @@
+import { useWorkspaceItems } from "../voice/workspace-items.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
 import Animated from "react-native-reanimated";
 import { move } from "../ui/motion.js";
@@ -80,6 +81,15 @@ export function TasksPane(props: {
   /** What the screen's search bar holds; the pane shows matches while it is not empty. */
   readonly query: string;
 }): ReactNode {
+  const publish = useWorkspaceItems();
+  const reportTasks = useCallback(
+    ({ viewableItems }: { viewableItems: readonly { item: TasksRow }[] }) => {
+      publish(
+        viewableItems.flatMap(({ item }) => (item.kind === "task" ? [item.row.threadId] : [])),
+      );
+    },
+    [publish],
+  );
   const { hostClient, query } = props;
   const doneOnly = props.done === true;
   const insets = useListContentInsets(space[32]);
@@ -293,6 +303,7 @@ export function TasksPane(props: {
   return (
     <Animated.FlatList
       itemLayoutAnimation={move}
+      onViewableItemsChanged={reportTasks}
       // Rows carry their own inset, so the list's gutter is where their mark
       // column begins rather than where their words do.
       contentContainerStyle={[

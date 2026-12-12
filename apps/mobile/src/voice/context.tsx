@@ -1,11 +1,14 @@
+import { WorkspaceSidebarContext, type WorkspaceSidebar } from "./workspace-sidebar.js";
 import { authorizeAiSharing, useAiSharing } from "../ui/ai-sharing.js";
 import { conversationRoute, show, type ShowTarget } from "./navigation.js";
 import { VoiceController, type VoiceTarget } from "@opensteer/client/voice";
 import { handlePersonShow } from "@opensteer/client/host";
-import { VoiceContext } from "@opensteer/client/react";
+import { VoiceContext, useVoiceOn } from "@opensteer/client/react";
 import { AppState } from "react-native";
 import { randomUUID } from "expo-crypto";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { navigateWorkspace, workspaceView, type MobileWorkspace } from "./workspace.js";
+import { WorkspaceItems, type WorkspaceList } from "./workspace-items.js";
 import { useDictation } from "../dictation/context.js";
 import { navigationRef } from "../navigation-ref.js";
 import { useVoiceBackgroundStop } from "../platform/use-voice-background-stop.js";
@@ -27,21 +30,72 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
   const hostClient = useSelectedHostClient();
   const dictation = useDictation();
   const [controller, setController] = useState<VoiceController | null>(null);
+  const [items] = useState(() => new Map<string, WorkspaceList>());
+  const current = useRef<VoiceController | null>(null);
+  const sidebar = useRef<WorkspaceSidebar | null>(null);
+  const registerSidebar = useCallback((panel: WorkspaceSidebar) => {
+    sidebar.current = panel;
+    current.current?.refreshContext();
+    return () => {
+      if (sidebar.current !== panel) return;
+      sidebar.current = null;
+      current.current?.refreshContext();
+    };
+  }, []);
+  const publish = useCallback(
+    (key: string, list: WorkspaceList | null) => {
+      const previous = items.get(key);
+      if (!list || (!list.ids.length && !list.threadId)) {
+        if (!items.delete(key)) return;
+      } else {
+        if (
+          previous &&
+          previous.threadId === list.threadId &&
+          previous.ids.length === list.ids.length &&
+          previous.ids.every((id, index) => id === list.ids[index])
+        )
+          return;
+        items.set(key, list);
+      }
+      current.current?.refreshContext();
+    },
+    [items],
+  );
   useEffect(() => {
     if (!hostClient) return;
+    const workspace = (): MobileWorkspace | null => {
+      const { deploymentId, user, voiceThreadId, personalSettings } = hostClient.getSnapshot();
+      const { selection } = client.getSnapshot();
+      if (
+        !deploymentId ||
+        !user ||
+        selection.hostClient !== hostClient ||
+        selection.deploymentId !== deploymentId ||
+        AppState.currentState !== "active" ||
+        !navigationRef.isReady()
+      )
+        return null;
+      const state = navigationRef.getRootState();
+      return state
+        ? {
+            deploymentId,
+            userId: user.id,
+            drafts: client.drafts,
+            items,
+            state,
+            voiceThreadId,
+            personalSettings,
+            sidebar: sidebar.current?.hostClient === hostClient ? sidebar.current : null,
+          }
+        : null;
+    };
     const created = new VoiceController({
       hostClient,
-      authorize: () => authorizeAiSharing(aiSharing, hostClient, "audio"),
+      authorize: (account) => authorizeAiSharing(aiSharing, hostClient, account),
       media: voiceMediaPort,
       createId: randomUUID,
-      currentView: () => {
-        const route = navigationRef.getCurrentRoute();
-        const params = route?.params as RouteParams;
-        return {
-          threadId: route?.name === "Thread" ? (params?.threadId ?? null) : null,
-          tabId: route?.name === "WorkspaceBrowser" ? (params?.tabId ?? null) : null,
-        };
-      },
+      currentView: () => workspaceView(workspace()),
+      navigate: (target) => navigateWorkspace(workspace(), target),
       onStart: async () => {
         const owner = dictation.getSnapshot().owner;
         if (owner) await dictation.stop(owner);
@@ -70,24 +124,33 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
     const unsubscribeNavigation = navigationRef.addListener("state", () =>
       created.refreshContext(),
     );
+    current.current = created;
     setController(created);
     return () => {
+      current.current = null;
       unsubscribeShow();
       unsubscribeNavigation();
       created.dispose();
       setController(null);
     };
-  }, [aiSharing, client, dictation, hostClient]);
+  }, [aiSharing, client, dictation, hostClient, items]);
   return (
     <VoiceContext value={controller}>
-      {controller ? <BackgroundStop controller={controller} /> : null}
-      {children}
+      {controller ? <CallLifecycle controller={controller} /> : null}
+      <WorkspaceSidebarContext value={registerSidebar}>
+        <WorkspaceItems value={publish}>{children}</WorkspaceItems>
+      </WorkspaceSidebarContext>
     </VoiceContext>
   );
 }
 
-function BackgroundStop({ controller }: { readonly controller: VoiceController }): null {
+function CallLifecycle({ controller }: { readonly controller: VoiceController }): null {
+  const client = useMobileClient();
+  const active = useVoiceOn();
   useVoiceBackgroundStop(controller);
+  useEffect(() => {
+    return active ? client.drafts.subscribe(() => controller.refreshContext()) : undefined;
+  }, [active, client, controller]);
   return null;
 }
 

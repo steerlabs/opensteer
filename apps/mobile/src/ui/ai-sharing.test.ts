@@ -25,6 +25,13 @@ const host = {
         id: "a",
         sourceId: "anthropic",
       },
+      {
+        enabled: true,
+        driverKind: "codex",
+        environmentId: "computer",
+        id: "b",
+        sourceId: "openai",
+      },
     ],
   }),
 } as never;
@@ -44,18 +51,45 @@ function gate(answers: boolean[]) {
 }
 
 describe("live voice permission", () => {
-  it("asks for the computer's AI companies, then for audio going to OpenAI alone", async () => {
-    const { asked, sharing } = gate([true, true]);
-    expect(await authorizeAiSharing(sharing, host, "audio")).toBe(true);
+  it("asks for content once and asks about audio for each call's own provider", async () => {
+    const { asked, sharing } = gate([true, true, true]);
+    for (const harnessInstanceId of ["a", "b", "a"]) {
+      expect(
+        await authorizeAiSharing(sharing, host, { environmentId: "computer", harnessInstanceId }),
+      ).toBe(true);
+    }
     expect(asked).toEqual([
-      { companies: ["Anthropic"], scope: "content" },
+      { companies: ["Anthropic", "OpenAI"], scope: "content" },
+      { companies: ["Anthropic"], scope: "audio" },
       { companies: ["OpenAI"], scope: "audio" },
     ]);
   });
 
   it("never asks about audio once content is declined", async () => {
     const { asked, sharing } = gate([false]);
-    expect(await authorizeAiSharing(sharing, host, "audio")).toBe(false);
+    expect(
+      await authorizeAiSharing(sharing, host, {
+        environmentId: "computer",
+        harnessInstanceId: "a",
+      }),
+    ).toBe(false);
     expect(asked.map((prompt) => prompt.scope)).toEqual(["content"]);
+  });
+
+  it("won't grant another provider the first one's microphone permission", async () => {
+    const { asked, sharing } = gate([true, true, false]);
+    expect(
+      await authorizeAiSharing(sharing, host, {
+        environmentId: "computer",
+        harnessInstanceId: "b",
+      }),
+    ).toBe(true);
+    expect(
+      await authorizeAiSharing(sharing, host, {
+        environmentId: "computer",
+        harnessInstanceId: "a",
+      }),
+    ).toBe(false);
+    expect(asked.at(-1)).toEqual({ companies: ["Anthropic"], scope: "audio" });
   });
 });

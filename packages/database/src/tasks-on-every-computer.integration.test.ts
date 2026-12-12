@@ -38,6 +38,7 @@ import {
   type StoreFixture,
 } from "./store.integration.test-support.js";
 import { TASKS_ON_EVERY_COMPUTER_SQL } from "./tasks-on-every-computer-migration.js";
+import { voiceHistories } from "./voice-store.js";
 
 describeStore("a task runs on its own environment's computer", (it) => {
   /** The Home's fixture, and one more computer of the person's that runs tasks. */
@@ -169,6 +170,120 @@ describeStore("a task runs on its own environment's computer", (it) => {
     await expect(
       store.assertActiveGrant({ ...grant, runnerId: computer.home.runnerId }),
     ).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("starts fresh Voice history only when the owner replaces a permanently removed computer", async ({
+    storeFixture,
+  }) => {
+    const { database, store } = storeFixture;
+    const computer = await laptop(storeFixture);
+    const { home } = computer;
+    const ownerId = home.userId;
+    const previous = {
+      ownerId,
+      environmentId: computer.environmentId,
+      harnessInstanceId: computer.harness.id,
+      accessMode: "full-access" as const,
+    };
+    const first = await store.openVoiceThread(previous);
+    await computer.queue(first.threadId);
+    const target = {
+      ownerId,
+      environmentId: home.environmentId,
+      harnessInstanceId: home.harnessInstance.id,
+      execution: {
+        accessModes: ["approval-required"] as const,
+        models: testReadyHarnessCatalog(home.harnessInstance.id).models,
+      },
+    };
+    const replace = { ...target, replaceThreadId: first.threadId };
+    const refused = { code: "conflict", reason: "voice-configuration-unavailable" };
+    const settingsRevision = async () =>
+      (
+        await database
+          .selectFrom("clientSyncState")
+          .select("resourceRevisions")
+          .executeTakeFirstOrThrow()
+      ).resourceRevisions.settings;
+    const history = { id: first.threadId, removed: false, createdAt: expect.any(Date) };
+    expect(await voiceHistories(database, ownerId)).toEqual([history]);
+    expect(await voiceHistories(database, createId("user"))).toEqual([]);
+    await expect(store.openVoiceThread(replace)).rejects.toMatchObject(refused);
+    const beforeRemoval = await settingsRevision();
+    await store.removeDevice(computer.deviceId, ownerId);
+    const removedRevision = await settingsRevision();
+    expect(removedRevision).not.toBe(beforeRemoval);
+    expect(await voiceHistories(database, ownerId)).toEqual([{ ...history, removed: true }]);
+    const readMessages = (threadId: typeof first.threadId) =>
+      database
+        .selectFrom("messages")
+        .select(["id", "content"])
+        .where("threadId", "=", threadId)
+        .orderBy("sequence")
+        .execute();
+    const saved = await readMessages(first.threadId);
+    expect(saved.length).toBeGreaterThan(0);
+
+    // A regular open or a redial cannot move the conversation, even with a stale client.
+    await expect(store.openVoiceThread(target)).resolves.toEqual(first);
+    await expect(
+      store.startVoiceCall({ ...replace, sessionId: randomUUID() }),
+    ).rejects.toMatchObject({
+      reason: "voice-account-unavailable",
+    });
+    await expect(
+      store.openVoiceThread({ ...replace, ownerId: createId("user") }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      store.openVoiceThread({ ...replace, replaceThreadId: home.threadId }),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      store.openVoiceThread({ ...replace, accessMode: "full-access" }),
+    ).rejects.toMatchObject(refused);
+    await expect(
+      store.openVoiceThread({
+        ...replace,
+        execution: { ...target.execution, accessModes: ["full-access"] },
+      }),
+    ).rejects.toMatchObject(refused);
+    expect(await settingsRevision()).toBe(removedRevision);
+
+    const attempts = await Promise.allSettled([
+      store.openVoiceThread(replace),
+      store.openVoiceThread(replace),
+    ]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+    const fresh = await store.openVoiceThread(target);
+    expect(fresh.threadId).not.toBe(first.threadId);
+    expect(await settingsRevision()).not.toBe(removedRevision);
+    await expect(store.openVoiceThread(replace)).rejects.toMatchObject(refused);
+    expect(await voiceHistories(database, ownerId)).toEqual([
+      { id: fresh.threadId, removed: false, createdAt: expect.any(Date) },
+      { ...history, removed: true },
+    ]);
+    const selected = await store.getThreadForOwner(fresh.threadId, ownerId);
+    expect(selected).toMatchObject({
+      accessMode: "approval-required",
+      purpose: "voice",
+      environmentId: target.environmentId,
+      harnessInstanceId: target.harnessInstanceId,
+      lineageRootThreadId: fresh.threadId,
+      parentThreadId: null,
+    });
+    const original = await store.getThreadForOwner(first.threadId, ownerId);
+    expect(original).toMatchObject({
+      accessMode: "full-access",
+      environmentId: previous.environmentId,
+    });
+    expect(selected?.providerSessionId).not.toBe(original?.providerSessionId);
+    expect(await readMessages(fresh.threadId)).toEqual([]);
+    expect(await readMessages(first.threadId)).toEqual(saved);
+    await expect(
+      store.startVoiceCall({ ...target, sessionId: randomUUID() }),
+    ).resolves.toMatchObject({
+      busy: false,
+      threadId: fresh.threadId,
+    });
   });
 
   it("refuses a binding from any runner but the task's own computer", async ({ storeFixture }) => {

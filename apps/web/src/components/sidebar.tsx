@@ -11,6 +11,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -61,12 +62,10 @@ import {
   useTabsSyncing,
   useTabDeviceChoice,
   useTabFilterMatches,
-  useVoiceValue,
 } from "@opensteer/client/react";
 import { LoadingRows } from "./loading-rows.js";
 import { useWindowedRows } from "./workspace/windowed-rows.js";
-import type { VoiceSnapshot } from "@opensteer/client/voice";
-import { VoiceClock } from "./voice.js";
+import { VoiceButton } from "./voice.js";
 import { voiceRowKey } from "./voice-cursor.js";
 import { Icon } from "./icon.js";
 import { Popover } from "./popover.js";
@@ -328,6 +327,21 @@ export function Sidebar({
     if (next === "done") markQuietSeen(moved);
     setView(next);
   };
+  const { sidebar } = workspace;
+  const presentation =
+    collapsed || (mobile && !mobileOpen) ? "hidden" : mobile ? "drawer" : "docked";
+  useLayoutEffect(
+    () =>
+      sidebar.register({
+        presentation,
+        view: searching ? "search" : view,
+        openSearch: onOpenSearch,
+        closeSearch: onCloseSearch,
+        closeDrawer: onCloseMobile,
+        select: setView,
+      }),
+    [sidebar, presentation, searching, view, onOpenSearch, onCloseSearch, onCloseMobile, setView],
+  );
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const openInDone = doneRows.some((row) => row.threadId === openRowThreadId);
   const doneActive = view === "active" && openInDone;
@@ -444,10 +458,6 @@ export function Sidebar({
   const newTask = () => {
     onCloseMobile();
     nav.openConversation("/");
-  };
-  const openVoice = () => {
-    onCloseMobile();
-    nav.openConversation("/voice");
   };
   const discardDraft = useCallback(
     (target: ComposerDraftTarget) => {
@@ -666,7 +676,7 @@ export function Sidebar({
       <div className="sidebar__header">
         <h1 className="sidebar__title">Opensteer</h1>
         <AgentsMenu client={hostClient} onNavigate={onCloseMobile} />
-        <VoiceButton onOpen={openVoice} />
+        <VoiceButton compact onToggle={onCloseMobile} />
         <button
           aria-expanded={searching}
           aria-label="Search"
@@ -1033,25 +1043,6 @@ function SideList({
     >
       {children}
     </ul>
-  );
-}
-
-const selectSince = ({ since }: VoiceSnapshot) => since;
-
-/** Voice, in the header: its clock while a call is live. */
-function VoiceButton({ onOpen }: { readonly onOpen: () => void }) {
-  const since = useVoiceValue(selectSince);
-  return (
-    <button
-      aria-label={since !== null ? "Voice, call live" : "Voice"}
-      className={since !== null ? "icon-btn sidebar__voice is-live" : "icon-btn sidebar__voice"}
-      onClick={onOpen}
-      title="Voice"
-      type="button"
-    >
-      <Icon name="waveform" />
-      {since !== null ? <VoiceClock /> : null}
-    </button>
   );
 }
 
@@ -1693,6 +1684,8 @@ function SidebarFooter({
   const shell = useOptionalShell();
   const desktopBridge = places?.bridge ?? shell?.desktopBridge ?? null;
   const user = useHostSelector(hostClient, selectUser);
+  const hasCalls = useHostSelector(hostClient, selectHasCalls);
+  const { nav } = useWorkspace();
   const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
   const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
   const account = (places?.snapshot ?? deploymentAccess)?.account ?? null;
@@ -1760,6 +1753,20 @@ function SidebarFooter({
             <span className="sidebar__me-name">{name}</span>
           </button>
         )}
+        {hasCalls ? (
+          <button
+            aria-label="Voice history"
+            className="icon-btn"
+            onClick={() => {
+              onCloseMobile();
+              nav.openConversation("/voice");
+            }}
+            title="Voice history"
+            type="button"
+          >
+            <Icon name="history" />
+          </button>
+        ) : null}
         <DesktopUpdateButton />
         <button
           aria-haspopup="dialog"
@@ -1776,6 +1783,7 @@ function SidebarFooter({
   );
 }
 
+const selectHasCalls = (snapshot: HostSnapshot) => !!snapshot.voiceThreadId;
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
 const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;

@@ -4179,7 +4179,7 @@ describe("Runner voice relay", () => {
     runId,
     offer: "private-offer",
   };
-  async function fixture(voice = true) {
+  async function fixture(voice = true, view = false) {
     const registry = new RunnerRegistry({
       hooks: {
         authorize: vi.fn(async () => undefined),
@@ -4193,7 +4193,7 @@ describe("Runner voice relay", () => {
       registry,
       {
         ...identity,
-        capabilities: voice ? ["voice-run-v1"] : [],
+        capabilities: !voice ? [] : view ? ["voice-run-v1", "voice-view-v1"] : ["voice-run-v1"],
       },
       peer,
     );
@@ -4203,6 +4203,31 @@ describe("Runner voice relay", () => {
       peer,
     };
   }
+  it.each([false, true])(
+    "sends richer orientation only to a capable Runner (%s)",
+    async (supports) => {
+      const f = await fixture(true, supports);
+      const basic = { threadId: null, tabId: null };
+      const view = { ...basic, screen: "automation", focusedId: createId("trigger") };
+      const request = f.registry.voice(
+        f.environmentId,
+        userId,
+        { action: "context", sessionId, runId, view },
+        new AbortController().signal,
+      );
+      const sent = f.peer.messages.at(-1);
+      if (sent?.type !== "host.voice" || sent.command.action !== "context")
+        throw new Error("Missing context");
+      expect(sent.command.view).toEqual(supports ? view : basic);
+      await f.registry.handle(f.peer, {
+        ...fenceOf(f.peer),
+        type: "runner.voice",
+        requestId: sent.requestId,
+        result: { ok: true },
+      });
+      await expect(request).resolves.toEqual({ ok: true });
+    },
+  );
   it("correlates fenced answers and refusals, ignoring late replies", async () => {
     const f = await fixture();
     try {

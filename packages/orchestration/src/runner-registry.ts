@@ -1909,6 +1909,14 @@ export class RunnerRegistry {
         reason: "voice-runner-unsupported",
         message: "Update Opensteer on this computer to use voice.",
       });
+    // Older Runners parse their control frames strictly.
+    if (
+      command.action === "context" &&
+      !connection.identity.capabilities.includes("voice-view-v1")
+    ) {
+      const { threadId, tabId } = command.view;
+      command = { ...command, view: { threadId, tabId } };
+    }
     const requestId = CorrelationIdSchema.parse(`voice:${randomUUID()}`);
     const pending = deferred<RunnerVoiceResult>();
     connection.pendingVoice.set(requestId, pending);

@@ -11,6 +11,7 @@ import {
   HarnessInstanceStateKindSchema,
   HarnessRuntimeRevisionSchema,
   IdentityConfigSchema,
+  ThreadIdSchema,
 } from "@opensteer/core";
 import { z } from "zod";
 import { ThreadPlaceReferenceSchema } from "./places.js";
@@ -89,6 +90,10 @@ export const PersonalSettingsViewSchema = z
     ...PersonalSettingsSchema.shape,
     agentHome: z.object(PersonalSettingsSchema.shape.agentHome.shape),
     idleCompactionPolicy: IdleCompactionPolicyViewSchema.optional(),
+    /** Conversation history survives permanent removal of its computer. */
+    voiceHistories: z
+      .array(z.object({ id: ThreadIdSchema, createdAt: z.iso.datetime(), removed: z.boolean() }))
+      .optional(),
   })
   .nullable();
 export const PersonalCapabilitiesViewSchema = z.object({

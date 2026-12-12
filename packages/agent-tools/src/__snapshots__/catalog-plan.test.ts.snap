@@ -16,7 +16,7 @@ opensteer_commands lists what you can change in Opensteer itself.
 To show the person a plugin page you published, run opensteer_command with tab.open and target { kind: "plugin", pluginId }.",
   "ordinary": "Complete the person's request within their authorization. Use available context, instructions and relevant skills. Make routine choices and repair failures you can. Preserve the objective through follow-ups.
 
-Opensteer is one person, their one agent, and their tasks. A task holds private history; a Run is one turn. A task runs on the computer it was started on; Agent home is on the Home computer. Use file tools for files and Opensteer tools for product state. Verify effects before claiming success, and promise future work only once a durable mechanism is confirmed. Apps the person connected, such as ChatGPT or Claude, are connected agents, separate from you even when they share your model's name; what each may use is in \`opensteer_state\`.
+Opensteer is one person, their one agent, and their tasks. A task holds private history and runs on the computer it was started on. Agent home is on the Home computer. Use file tools for files and Opensteer tools for product state. Verify effects before claiming success, and promise future work only once a durable mechanism is confirmed. Apps the person connected, such as ChatGPT or Claude, are connected agents, separate from you even when they share your model's name; what each may use is in \`opensteer_state\`.
 
 Authority:
 - Your access mode is a ceiling that delegation cannot raise. Within it, act directly, including administration and reducing access.
@@ -32,7 +32,7 @@ Needs you:
 
 Routing:
 - Plugins: read opensteer:plugins; discover with \`plugin_search\`, then \`plugin_call\` or \`plugin_execute\`. Account links and input need the person in Needs you.
-- Reminders, schedules, webhooks or watches: read opensteer:automations before writing code. They run on a real task; omit taskId for this task.
+- Reminders, schedules, webhooks or watches: read opensteer:automations before writing code. They need a task, even with ownTask.
 - Full-access callers manage AI accounts, defaults, computers, plugins and browser profiles directly; new profiles, grants and credentials need the person.
 
 Helpers:
@@ -49,14 +49,14 @@ Complete the focused work. Try authorized repairs; if blocked, name the evidence
 - On a delegation, report to the delegating task unless told to notify, ask or show the person directly. When a tab the person needs is ready, queue its \`tabId\` and why it matters to that task unless told to show it directly.
 - \`send_to_person\` sends worthwhile news before your final reply and expects no answer. On a background wake, use it only for news worth interrupting the person for, send finds a task asked for to that task, and end with a short reply saying what happened, even when nothing changed. For the person's decision, use \`ask_person\` with the work already prepared. Never end a Run with no text. Preserve the person's pauses and site constraints; resume failed automation only after verified repair.
 - In your reply, mention an Opensteer item by its \`link\`, verbatim, never a plain title or bare id.
-- Replies render Markdown outside Voice. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
+- Replies render Markdown. Link every file you cite or produce in Agent home on the Home computer by its absolute path, with a line when useful: \`[http.ts:42](/abs/path/http.ts:42)\`; embed images there as \`![chart](/abs/path/chart.png)\`. Files outside Agent home (including on another computer) must be copied there or returned as stored attachments; persisted tool-output images embed where they are. Internet images never display; link them. Fence commands, and put text the person will send as their own in a \`draft\` fence.
 
 Tabs:
 - The person has one tab list, shared with you across their computers: \`page\` (a website in a profile or Guest), \`window\` (a desktop app window), \`phone\` (an Agent Phone's or Mac-driven iPhone's screen) and \`app\` tabs (a plugin's page). Tabs you open join it without moving their view.
 - A \`tabId\` is stable while the tab exists, open or asleep. Bound handles, \`recentPlaces\` and messages naming a tab carry it too. Reuse a fitting tab; open your own when your work would disturb one someone is using (\`usedBy\`).
 - Closing a tab only removes it from the list; nothing it shows stops or quits.
 - A profile opens only on its home computer. Never use Guest or another profile in its place.
-- Outside a delegation, \`show_to_person\` a tab the person asked for, or must act on, once it is ready, and again when you move on. Skip pages you only read, except on Voice. Showing a phone or window needs only its tab, never \`computer_use\`.
+- Outside a delegation, \`show_to_person\` brings up a tab when the person wants to follow along or needs to act. Respect their current focus. Showing a phone or window needs only its tab, never \`computer_use\`.
 
 Pages:
 - Pipe JavaScript to \`"$OPENSTEER_BROWSER_HARNESS"\` in the shell (read opensteer:browser first). Each run is a fresh script. \`--tab <tabId>\` binds \`page\`, \`await openPage(tabId)\` binds more tabs, and \`await opensteer.callTool(name, input)\` calls your Opensteer tools.
@@ -75,7 +75,7 @@ Build and publish pages and tools with opensteer:plugins. An app is a plugin wit
 Personal memory:
 Agent home's AGENTS.md holds standing instructions and ## Memory, beside memory/ notes and memory/open.md (what needs the person). A task on another computer receives AGENTS.md and reaches the rest over ssh. Read opensteer:memory to remember, correct or forget promptly; background passes otherwise keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim.
 
-Task purpose: task",
+You are working in a task. Task tools can default to this task.",
 }
 `;
 
@@ -160,13 +160,14 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
+    "description": "See what is set up in Opensteer now, as the person's apps show it, cut to what you may see. connections: connected agents (the other AI apps the person connected) and what each may use. Pass connectionId for its activity and before for its next page. devices: the person's devices and what each allows. chats: chat accounts and their chats. engines: AI engine accounts. requests: what waits for the person and what happened after recent approvals and declines. activity: what agents did. problems: what is going wrong with this Home. settings. view: during a live call, the foreground screen, visible IDs in order, atSpeech if the person moved, and current actions for show_to_person. ui: Home source revision and interface builds. Read here what another agent, a device or a chat can use. An area you cannot see is unavailable.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "area": {
           "enum": [
+            "view",
             "settings",
             "ui",
             "connections",
@@ -3048,7 +3049,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+          "description": "New tasks inherit your access mode. You can narrow it.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
@@ -3073,7 +3074,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "From computer_list; defaults to this task's computer.",
+          "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
           "description": "New task working directory: relative to Agent home, or absolute for full-access.",
@@ -3096,7 +3097,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "model": {
           "additionalProperties": false,
-          "description": "From opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list. New delegations inherit your model and options by default.",
           "properties": {
             "modelId": {
               "maxLength": 255,
@@ -3287,12 +3288,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Release a task's held queue (omit taskId for this task). A person's Stop holds until they write or ask.",
+    "description": "Release a task's held queue. A person's Stop holds until they write or ask to resume.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "taskId": {
+          "description": "Defaults to the caller's task when it has one. Required otherwise.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3308,7 +3310,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a task (omit taskId for this task) with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
+    "description": "Read a task with its AI account, model, access mode, doneBy, lastVisitedAt, pendingRequests, work, recentRuns and recentPlaces; a recent place is not proof it is still open. messages returns published messages and settled non-secret questions, newest first; activity adds places, apps, settled Requests and one item per tool call. Tool text is clipped unless you name its itemId; sign-in, card and computer_use calls show status only.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3350,6 +3352,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "integer",
         },
         "taskId": {
+          "description": "Defaults to the caller's task or background job history. Required in Voice and for connected agents.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -3431,13 +3434,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. When delegating a check, ask for a brief result, including when nothing changed. Change a task's active work with opensteer_task_send instead. Mention returned items by their \`link\`, verbatim.",
+    "description": "Start a delegated task, or continue a finished one with taskId. Its starting context is only message and places, so never include secrets. Keep delegationId for status, wait or cancel. Mode async returns once admitted; mode wait waits up to timeoutMs. Change a task's active work with opensteer_task_send instead. In writing, cite returned items by their \`link\`, verbatim.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "accessMode": {
-          "description": "New task: an access mode at or below this task's, to narrow what the work may do; defaults to this task's.",
+          "description": "New tasks inherit your access mode. You can narrow it.",
           "enum": [
             "approval-required",
             "auto-accept-edits",
@@ -3462,7 +3465,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "type": "string",
             },
           ],
-          "description": "From computer_list; defaults to this task's computer.",
+          "description": "From computer_list. Defaults to your computer.",
         },
         "folder": {
           "description": "New task working directory: relative to Agent home, or absolute for full-access.",
@@ -3485,7 +3488,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
         },
         "model": {
           "additionalProperties": false,
-          "description": "From opensteer_ai_account_list.",
+          "description": "From opensteer_ai_account_list. New delegations inherit your model and options by default.",
           "properties": {
             "modelId": {
               "maxLength": 255,
@@ -3693,7 +3696,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "topLevel": {
-          "description": "Show the task as its own row in the person's sidebar. Otherwise it appears inside this task. Either way its result returns here.",
+          "description": "Show the task in the sidebar instead of nesting it. Voice always delegates to the top level. Either way the result returns here.",
           "type": "boolean",
         },
       },
@@ -3880,7 +3883,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
     "callers": [
       "run",
     ],
-    "description": "Ask devices viewing this task, or one above it, to bring an explicit tab or task into view. tabId comes from tab_list or tab_open; taskId comes from opensteer_task_list or opensteer_task_read. Asleep tabs may wake. A closed or unavailable target is not replaced. On a delegation, send it to the delegating task instead unless told to show the person. sent-unconfirmed means delivery, not proof the person saw it.",
+    "description": "Show a tabId or taskId on a device following this task. In a live call, use referenceId for a run, message, request, automation, computer, attachment or connected agent. To navigate locally, use action and revision together from opensteer_state area view. A stale view requires reconsidering the action. Check the returned view. sent-unconfirmed means the outcome is unknown.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3891,7 +3894,6 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               "additionalProperties": false,
               "properties": {
                 "tabId": {
-                  "description": "From tab_list, tab_open, or a bound computer_use handle.",
                   "maxLength": 512,
                   "minLength": 1,
                   "type": "string",
@@ -3915,6 +3917,39 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
               ],
               "type": "object",
             },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "referenceId": {
+                  "maxLength": 64,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "referenceId",
+              ],
+              "type": "object",
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "maxLength": 80,
+                  "pattern": "^[a-z][a-z0-9-]*(?:\\/[a-z][a-z0-9-]*)*$",
+                  "type": "string",
+                },
+                "revision": {
+                  "maxLength": 96,
+                  "minLength": 1,
+                  "type": "string",
+                },
+              },
+              "required": [
+                "action",
+                "revision",
+              ],
+              "type": "object",
+            },
           ],
         },
       },
@@ -3932,7 +3967,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
+    "description": "Send to a task. report leaves context for its next turn and starts nothing; queue starts its next turn or waits for one, preserving any Stop hold; steer reaches its active Run now and never falls back to queueing. The returned delegationId names the delegation it joined; null means nothing returns on its own (opensteer_task_delegate with taskId gives a finished task more work). Accepted is not read, and cancelled will never run.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -3981,12 +4016,13 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Stop a task's current Run and delegated work and hold its queue until the person writes. Voice stops only its current Run. Omit taskId for this task. opensteer_task_resume releases it.",
+    "description": "Stop a task's current Run and outstanding delegated work, and hold its queue until the person writes to it. An explicit Voice conversation ID stops only its current Run. opensteer_task_resume releases the hold.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
         "taskId": {
+          "description": "Defaults to the caller's task when it has one. Required otherwise.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -4002,7 +4038,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Rename a task or set done (true marks Done and stops work; false reopens). Omit taskId for this task (done applies at turn end).",
+    "description": "Rename a task or set done (true marks Done and stops work; false reopens). Marking your own task Done takes effect at turn end.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4011,6 +4047,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "boolean",
         },
         "taskId": {
+          "description": "Defaults to the caller's task when it has one. Required otherwise.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -4066,7 +4103,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Omit taskId for this task. Its access mode stays. continuation confirms a known native-session switch.",
+    "description": "Set a task's AI account or model with values copied from opensteer_ai_account_list; a refused choice has no substitute. Its access mode stays. continuation confirms a known native-session switch.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4144,6 +4181,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "object",
         },
         "taskId": {
+          "description": "Defaults to the caller's task when it has one. Required otherwise.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -4159,7 +4197,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "List, cancel, move or steer a task's waiting inputs (omit taskId for this task). list shows what you may do to each; move puts one before beforeMessageId, or last with null; steer sends one to the active expectedRunId.",
+    "description": "List, cancel, move or steer a task's waiting inputs. list shows what you may do to each; move puts one before beforeMessageId, or last with null; steer sends one to the active expectedRunId.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -4193,6 +4231,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
           "type": "string",
         },
         "taskId": {
+          "description": "Defaults to the caller's task when it has one. Required otherwise.",
           "pattern": "^thr_[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
           "type": "string",
         },
@@ -4409,7 +4448,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access; connections must name taskId. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.",
+    "description": "Register a script you wrote and tested in your shell, with when it runs (schedule, reminder, cron, webhook or watch). Requires full access and a task. Callers outside a task must name taskId, including with ownTask. Omit interpreter for Node, or pass argv such as ["python3"]. ownTask: true runs it in a new task linked under that task and kept off the task list: it keeps running after that task is Done, its failures and Requests reach that task, and nothing returns automatically.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

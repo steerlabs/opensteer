@@ -113,21 +113,23 @@ function LinkedRequest({
   const receipt = requestReceipt(request);
   return (
     <Dialog onClose={onClose} title="Request">
-      {receipt.question ? (
-        <AnsweredQuestionDialogBody
-          answeredAt={receipt.createdAt}
-          question={receipt.question}
-          title={receipt.title}
-        />
-      ) : (
-        <div className="ref-request">
-          <p className="ref-request__status">
-            <Icon name={request.status === "fulfilled" ? "check-circle" : "stop"} />
-            {pluginReceiptOutcome(receipt)}
-          </p>
-          <p className="ref-request__title">{receipt.title}</p>
-        </div>
-      )}
+      <div data-focused-request-id={request.id}>
+        {receipt.question ? (
+          <AnsweredQuestionDialogBody
+            answeredAt={receipt.createdAt}
+            question={receipt.question}
+            title={receipt.title}
+          />
+        ) : (
+          <div className="ref-request">
+            <p className="ref-request__status">
+              <Icon name={request.status === "fulfilled" ? "check-circle" : "stop"} />
+              {pluginReceiptOutcome(receipt)}
+            </p>
+            <p className="ref-request__title">{receipt.title}</p>
+          </div>
+        )}
+      </div>
     </Dialog>
   );
 }

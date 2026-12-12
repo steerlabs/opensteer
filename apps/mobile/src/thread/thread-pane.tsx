@@ -154,7 +154,9 @@ import {
   type TranscriptComputers,
 } from "./computer-use-line.js";
 import { VoiceDock } from "../voice/controls.js";
+import { transcriptReferences, useWorkspaceItems } from "../voice/workspace-items.js";
 import { VoiceStartBar } from "../voice/start-bar.js";
+import { earlierCallsLabel, voiceHistoryMode } from "@opensteer/client/voice";
 import { useVoiceAskedRequest, useVoiceOn } from "../voice/use-voice-value.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { settingsDisabledReason } from "./settings/settings-controller.js";
@@ -328,6 +330,7 @@ export interface PageCompanion {
 
 /** The pane's complete read set; maps and run entries are scoped to this Thread. */
 function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
+  const voiceHistory = voiceHistoryMode(snapshot, threadId);
   return {
     assignments: snapshot.assignments,
     browserSessions: snapshot.browserSessions,
@@ -337,7 +340,12 @@ function selectThreadPane(snapshot: HostSnapshot, threadId: string) {
     network: snapshot.network,
     session: snapshot.session,
     user: snapshot.user,
-    voiceThreadId: snapshot.voiceThreadId,
+    voiceHistory,
+    currentCalls: voiceHistory === "previous" ? snapshot.voiceThreadId : null,
+    earlierCalls:
+      voiceHistory === "previous"
+        ? snapshot.personalSettings?.voiceHistories?.find(({ id }) => id === threadId)?.createdAt
+        : undefined,
     environments: snapshot.environments,
     harnesses: snapshot.harnesses,
     machines: snapshot.machines,
@@ -643,8 +651,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // A voice conversation reads as messages, each reply's steps in its
   // Activity; a task keeps its whole trace in view.
   const conversational = thread?.purpose === "voice";
-  // A manager the person talks to: no composer, and its calls open with a divider.
-  const voiceThread = snapshot.voiceThreadId === threadId;
+  const voiceThread = snapshot.voiceHistory !== null;
+  const previousVoice = snapshot.voiceHistory === "previous";
+  const currentCalls = snapshot.currentCalls;
   const onCall = useVoiceOn();
   // On a call the bar carries what needs the person, so the pane docks it nowhere else.
   const askedRequestId = useVoiceAskedRequest();
@@ -876,15 +885,21 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     shownHead.current = { key: head.key, runId: head.turn.runId };
   }
 
+  const publishRows = useWorkspaceItems(threadId, inView && !voiceThread);
   const onVisibleItems = useCallback(
     ({ viewableItems }: { viewableItems: readonly { item: TranscriptItem }[] }) => {
+      publishRows(
+        viewableItems.flatMap(({ item }) =>
+          item.kind === "group" ? transcriptReferences(item.group) : [],
+        ),
+      );
       const first = viewableItems[0]?.item.key;
       const position = above.current;
       if (position.first === first) return;
       position.first = first;
       position.count = rowsAbove(position.rows, first);
     },
-    [],
+    [publishRows],
   );
   const loadEarlier = useCallback(async () => {
     if (paging.current || !canLoadEarlier) return;
@@ -933,7 +948,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // The navigation bar carries the task's name, where it works and its state,
   // and it is fed primitives rather than the Thread: a title that has not
   // changed must not rebuild a header while the transcript streams under it.
-  const headerTitle = thread?.title ?? null;
+  const headerTitle = snapshot.earlierCalls
+    ? earlierCallsLabel(snapshot.earlierCalls)
+    : (thread?.title ?? null);
   const icon = thread?.icon ?? null;
   const markColor = thread?.color ?? null;
   // The split heading's own width, which the title's menu is sized to.
@@ -1827,7 +1844,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       )}
       {snapshot.user === null ? null : (
         <>
-          {(voiceThread && onCall) || editingInPlace || composerAsks ? null : (
+          {previousVoice || (voiceThread && onCall) || editingInPlace || composerAsks ? null : (
             <WaitingQuestions
               canRespond={canRespond}
               deploymentId={props.deploymentId}
@@ -1843,7 +1860,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           {voiceThread ? (
             <>
               <VoiceDock slot />
-              {onCall ? null : (
+              {onCall ? null : previousVoice ? (
+                currentCalls ? (
+                  <AnswerPill
+                    label="Open current Voice history"
+                    tone="secondary"
+                    onPress={() => props.onOpenThread(currentCalls)}
+                  />
+                ) : null
+              ) : (
                 <VoiceStartBar
                   hostClient={hostClient}
                   modelHold={settingsDisabledReason({
@@ -1857,7 +1882,9 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
                   onChooseModel={openSettings}
                 />
               )}
-              <UsageNotice notice={usageNotice} onOpen={openSettings} />
+              {snapshot.voiceHistory === "current" ? (
+                <UsageNotice notice={usageNotice} onOpen={openSettings} />
+              ) : null}
             </>
           ) : endedMessage !== null ? (
             <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}>

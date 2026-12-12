@@ -31,6 +31,17 @@ export interface VoiceBarView {
 export function voiceBar(snapshot: VoiceSnapshot): VoiceBarView {
   const { heard, muted, phase, spoken } = snapshot;
   const status = muted ? "Microphone muted" : statusWords[phase];
+  if (phase === "listening" && snapshot.notice?.kind === "unconfirmed") {
+    const words = snapshot.notice.message;
+    return {
+      compact: false,
+      live: false,
+      speaker: null,
+      status: muted ? `${status}. ${words}` : words,
+      tone: "default",
+      words,
+    };
+  }
   const speaker =
     phase === "speaking" ? "opensteer" : phase === "hearing" && !muted ? "person" : null;
   const caption =

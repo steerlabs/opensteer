@@ -1,3 +1,4 @@
+import { useWorkspaceView } from "../workspace/workspace-view.js";
 import { act, failureWords } from "../use-action.js";
 import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useParams } from "react-router";
@@ -47,6 +48,7 @@ export function AutomationEditorPage() {
   );
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot);
   const editing = state.data?.definition ?? null;
+  useWorkspaceView(editing && { screen: "automation-editor", focusedId: editing.trigger.id });
   const loadError = editing ? null : state.error;
 
   const back = (

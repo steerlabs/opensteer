@@ -40,7 +40,8 @@ const updateVariable = "OPENSTEER_UPDATE_PERSONAL_WIRE";
  * so a reader from before them never receives one. Every other new frame type
  * would reach an app that cannot read it.
  */
-const optInFrames = new Set<string>([]);
+// Sent only after a client.workspace binding on an attached workspace-v1 socket.
+const optInFrames = new Set<string>(["host.workspace"]);
 
 const retiredHostFrames = new Set([
   "host.events",

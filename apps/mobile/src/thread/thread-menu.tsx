@@ -1,5 +1,6 @@
 import { heldThread, taskCanBeDone, type HostClient } from "@opensteer/client/host";
 import { useHostSelector } from "@opensteer/client/react";
+import { isVoiceThread } from "@opensteer/client/voice";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useRef, useState, type ReactNode } from "react";
 import {
@@ -78,11 +79,11 @@ function Menu(
     const handle = findNodeHandle(trigger.current);
     if (typeof handle === "number") AccessibilityInfo.setAccessibilityFocus(handle);
   };
-  const ownName = useHostSelector(hostClient, (snapshot) => snapshot.voiceThreadId !== threadId);
+  const voice = useHostSelector(hostClient, (snapshot) => isVoiceThread(snapshot, threadId));
   const canRename =
-    useHostSelector(hostClient, (snapshot) => snapshot.threadRenameAvailable) && ownName;
+    useHostSelector(hostClient, (snapshot) => snapshot.threadRenameAvailable) && !voice;
   const canChangeIcon =
-    useHostSelector(hostClient, (snapshot) => snapshot.taskMarksAvailable) && ownName;
+    useHostSelector(hostClient, (snapshot) => snapshot.taskMarksAvailable) && !voice;
   const doneThread = useHostSelector(hostClient, (snapshot) => {
     const thread = heldThread(snapshot, threadId);
     return thread !== null && taskCanBeDone(snapshot, thread) ? thread : null;
@@ -191,10 +192,10 @@ function Menu(
                   onPress: props.onRetryConnection,
                 },
               ],
-          taskActions,
+          voice ? [] : taskActions,
           [
             ...conversationActions({ deploymentId, onFind: props.onFind, threadId }),
-            ...(hasAutomations
+            ...(hasAutomations && !voice
               ? [
                   {
                     icon: "clock" as const,
@@ -208,7 +209,7 @@ function Menu(
                 ]
               : []),
           ],
-          stopAction,
+          voice ? [] : stopAction,
           props.extraActions ?? [],
         ]}
         title={menuHeading(props)}

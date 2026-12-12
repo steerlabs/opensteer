@@ -1,4 +1,4 @@
-import type { PluginChange } from "@opensteer/protocol";
+import type { WorkspaceRequest, WorkspaceResult, PluginChange } from "@opensteer/protocol";
 import type { ClientScope } from "../connections/connection-controller.js";
 import { failureProvenance } from "../connections/operation-error.js";
 import type { ClientCommandInput } from "./device-commands.js";
@@ -160,6 +160,7 @@ export type HarnessDriverSummary =
   | {
       /** The Thread access modes this engine can enforce; the Host refuses the rest. */
       accessModes: ThreadAccessMode[];
+      voiceCalls?: boolean | undefined;
       driverKind: string;
       install?: import("@opensteer/protocol").HarnessInstallState | undefined;
       installation?: import("@opensteer/protocol").HarnessInstallation | undefined;
@@ -946,7 +947,7 @@ export interface HostSnapshot {
   network: ClientNetworkState;
 
   deploymentShape: DeploymentShape | null;
-  personalSettings: import("@opensteer/core").PersonalSettings | null;
+  personalSettings: import("@opensteer/protocol").HostBootstrap["personalSettings"];
   can: {
     readonly createTasks: boolean;
     readonly useVoice: boolean;
@@ -1356,6 +1357,12 @@ export interface HostClient extends TabsClient {
   /** Told when this person approves or revokes a connected agent on any device. */
   subscribeConnectionsChanged(listener: () => void): () => void;
   subscribePersonShow(listener: (message: PersonShowMessage) => void): () => void;
+  /** Only the client that holds the session can serve its live workspace. */
+  readonly workspaceAvailable?: boolean;
+  bindWorkspace?(
+    sessionId: string,
+    handler: (request: WorkspaceRequest, signal: AbortSignal) => Promise<WorkspaceResult>,
+  ): () => void;
   visitThread(threadId: string, visitedAt: string): Promise<void>;
   /** Sets shared Done or reopens the task. */
   setTaskDone(threadId: string, done: boolean): Promise<void>;

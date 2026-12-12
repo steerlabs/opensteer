@@ -1,10 +1,13 @@
 import { createId } from "@opensteer/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostApiClient } from "@opensteer/protocol";
-import { voiceRenewIntervalMs } from "@opensteer/protocol/voice";
+import { voiceLeaseMs, voiceRenewIntervalMs } from "@opensteer/protocol/voice";
+import type { HostClient } from "../host/client.js";
 import { VoiceStartError, type VoiceCallEvent, type VoiceMediaPort } from "./contract.js";
 import { createCodexVoiceProvider } from "./codex-provider.js";
-import { settle, voiceTestId } from "./voice.test-support.js";
+import { VoiceController, voiceAccount } from "./controller.js";
+import { voiceBar } from "./bar.js";
+import { settle, voiceHost, voiceTestId } from "./voice.test-support.js";
 
 class FakePeer extends EventTarget {
   iceGatheringState = "complete";
@@ -13,6 +16,10 @@ class FakePeer extends EventTarget {
   ontrack: ((event: { streams: MediaStream[] }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   channel = {
+    readyState: "open",
+    onopen: null as (() => void) | null,
+    onclose: null as (() => void) | null,
+    onerror: null as (() => void) | null,
     onmessage: null as ((event: { data: string }) => void) | null,
     send: vi.fn(),
     close: vi.fn(),
@@ -57,9 +64,14 @@ const started = {
   runId: createId("run"),
 };
 
-function setup() {
+function setup(driverKind = "codex") {
   const peer = new FakePeer();
-  const track = { enabled: true, stop: vi.fn() };
+  const track = {
+    enabled: true,
+    stop: vi.fn(),
+    readyState: "live",
+    onended: null as (() => void) | null,
+  };
   const stream = {
     getTracks: () => [track],
     getAudioTracks: () => [track],
@@ -88,6 +100,7 @@ function setup() {
   const abort = new AbortController();
   const provider = createCodexVoiceProvider({
     media,
+    driverKind,
     rpc,
     environmentId: "environment",
     harnessInstanceId: "account",
@@ -114,6 +127,217 @@ function refusal(reason: string) {
 }
 
 describe("Codex voice provider", () => {
+  it("keeps an unconfirmed answer out of audio and captions without submitting another request", async () => {
+    const f = setup();
+    const { host } = voiceHost();
+    const account = voiceAccount(host.getSnapshot())!;
+    Object.defineProperty(host, "rpc", {
+      value: {
+        ...f.rpc,
+        "voice.open": async () => ({ ok: true, data: { threadId: started.threadId, ...account } }),
+      },
+    });
+    const controller = new VoiceController({
+      hostClient: host,
+      media: f.media,
+      createId: () => voiceTestId,
+    });
+    await controller.start();
+    const speaker = { enabled: true };
+    f.peer.ontrack?.({ streams: [{ getAudioTracks: () => [speaker] } as unknown as MediaStream] });
+    f.peer.receive({
+      type: "turn.created",
+      turn: { role: "user", id: "u1", transcript: "Open the second task" },
+    });
+    expect(speaker.enabled).toBe(false);
+    expect(f.track.enabled).toBe(true);
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "user", id: "u1", transcript: "Open the second task" },
+    });
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "other" },
+    });
+    f.peer.receive({ type: "output_transcript.added", item: { text: "I opened it" } });
+    f.peer.receive({
+      type: "turn.created",
+      turn: { role: "assistant", id: "a1", transcript: "I opened it" },
+    });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "assistant", id: "a1", transcript: "I opened it" },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(speaker.enabled).toBe(false);
+    expect(controller.getSnapshot()).toMatchObject({
+      phase: "listening",
+      spoken: null,
+      heard: "Open the second task",
+    });
+    expect(voiceBar(controller.getSnapshot())).toMatchObject({
+      words: "Request unconfirmed",
+      status: "Request unconfirmed",
+      speaker: null,
+    });
+    expect(f.peer.channel.send).not.toHaveBeenCalled();
+    expect(f.rpc["voice.say"]).toHaveBeenCalledExactlyOnceWith({
+      sessionId: voiceTestId,
+      id: "delivery:turn:1",
+      text: "I couldn't confirm delivery of that request.",
+    });
+    expect(f.rpc["voice.start"]).toHaveBeenCalledOnce();
+
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "u1" },
+    });
+    expect(controller.getSnapshot().notice).toBeNull();
+    expect(speaker.enabled).toBe(false);
+    f.peer.receive({ type: "output_transcript.added", item: { text: "I opened it" } });
+    expect(controller.getSnapshot().spoken).toBeNull();
+    f.peer.receive({ type: "session.context.appended" });
+    expect(speaker.enabled).toBe(true);
+    f.peer.receive({ type: "output_transcript.added", item: { text: "Taking a look" } });
+    expect(controller.getSnapshot().spoken).toBe("Taking a look");
+    await controller.stop();
+    controller.dispose();
+    host.dispose();
+  });
+
+  it("keeps delivery separate from an earlier task's news, even with a late audio track", async () => {
+    const f = setup();
+    const call = await f.open();
+    const speaker = { enabled: true };
+    f.peer.receive({ type: "turn.created", turn: { role: "user", id: "first" } });
+    f.peer.ontrack?.({ streams: [{ getAudioTracks: () => [speaker] } as unknown as MediaStream] });
+    expect(speaker.enabled).toBe(false);
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "first" },
+    });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "user", id: "first", transcript: "Look up my task" },
+    });
+    expect(f.events.some((e) => e.type === "delivery" && !e.confirmed)).toBe(false);
+    expect(speaker.enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.events.at(-1)).toEqual({ type: "level", input: 0.4, output: 0 });
+    f.peer.receive({ type: "session.context.appended" });
+    expect(speaker.enabled).toBe(true);
+    f.peer.receive({ type: "turn.created", turn: { role: "user", id: "next" } });
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "first" },
+    });
+    expect(speaker.enabled).toBe(false);
+    f.peer.receive({ type: "session.context.appended", start_ms: 5, end_ms: 10 });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "user", id: "next", transcript: "What is on my calendar?" },
+    });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "assistant", id: "a", transcript: "Your task finished" },
+    });
+    expect(speaker.enabled).toBe(true);
+    expect(f.events).toContainEqual({ type: "speaking", text: "Your task finished" });
+    expect(f.events.filter((e) => e.type === "delivery")).toEqual([
+      { type: "delivery", confirmed: true },
+      { type: "delivery", confirmed: false, turnId: "turn:2" },
+    ]);
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "next" },
+    });
+    expect(f.events.at(-1)).toEqual({ type: "delivery", confirmed: true });
+    await call.close();
+  });
+
+  it("rejects an already ended microphone before offering audio", async () => {
+    const f = setup();
+    f.track.readyState = "ended";
+    await expect(f.open()).rejects.toMatchObject({ failure: "microphone-unavailable" });
+    expect(f.rpc["voice.start"]).not.toHaveBeenCalled();
+    expect(f.track.stop).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["connecting", "open"])(
+    "ends the %s call when the microphone disappears",
+    async (state) => {
+      const f = setup();
+      f.peer.channel.readyState = state;
+      const opening = f.open();
+      await settle();
+      if (state === "open") await opening;
+      expect(f.rpc["voice.start"]).toHaveBeenCalledOnce();
+      f.track.onended!();
+      if (state === "connecting") {
+        await expect(opening).rejects.toMatchObject({ failure: "connection-failed" });
+        expect(f.events).not.toContainEqual(expect.objectContaining({ type: "closed" }));
+      } else {
+        expect(f.events.at(-1)).toEqual({ type: "closed", reason: "connection-lost" });
+      }
+      expect(f.track.onended).toBeNull();
+      expect(f.rpc["voice.stop"]).toHaveBeenCalledOnce();
+      expect(f.peer.close).toHaveBeenCalledOnce();
+      expect(f.track.stop).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("leaves replies from an engine that handles its own audio alone", async () => {
+    const f = setup("direct-audio");
+    const call = await f.open();
+    f.peer.receive({ type: "turn.created", turn: { role: "user", id: "one" } });
+    f.peer.receive({ type: "turn.done", turn: { role: "user", id: "one", transcript: "Hello" } });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { role: "assistant", id: "two", transcript: "Hello there" },
+    });
+    expect(f.events).toContainEqual({ type: "speaking", text: "Hello there" });
+    expect(f.events.some((e) => e.type === "delivery" && !e.confirmed)).toBe(false);
+    await call.close();
+  });
+
+  it("holds the peer from the first words and accepts a receipt before the turn ID arrives", async () => {
+    const f = setup();
+    const call = await f.open();
+    const speaker = { enabled: true };
+    f.peer.ontrack?.({ streams: [{ getAudioTracks: () => [speaker] } as unknown as MediaStream] });
+    f.peer.receive({ type: "input_transcript.added", item: { text: "Show" } });
+    expect(speaker.enabled).toBe(false);
+    f.peer.receive({ type: "output_transcript.added", item: { text: "I opened it" } });
+    expect(f.events.some((e) => e.type === "speaking")).toBe(false);
+    f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "one" },
+    });
+    expect(speaker.enabled).toBe(false);
+    f.peer.receive({ type: "session.context.appended" });
+    f.peer.receive({ type: "turn.created", turn: { role: "user", id: "one" } });
+    f.peer.receive({ type: "input_transcript.added", item: { text: " my list" } });
+    f.peer.receive({ type: "turn.done", turn: { role: "user", id: "one" } });
+    expect(speaker.enabled).toBe(true);
+    expect(f.events.some((e) => e.type === "delivery" && !e.confirmed)).toBe(false);
+    await call.close();
+  });
+
+  it("treats a request without an opening frame or a receipt ID as unconfirmed", async () => {
+    const f = setup();
+    const call = await f.open();
+    const speaker = { enabled: true };
+    f.peer.ontrack?.({ streams: [{ getAudioTracks: () => [speaker] } as unknown as MediaStream] });
+    f.peer.receive({ type: "turn.done", turn: { role: "user", transcript: "Read my note" } });
+    f.peer.receive({ type: "turn.done", turn: { role: "assistant", transcript: "A guess" } });
+    expect(speaker.enabled).toBe(false);
+    expect(f.events).toContainEqual({ type: "delivery", confirmed: false, turnId: "turn:1" });
+    expect(f.events.some((e) => e.type === "speaking")).toBe(false);
+    await call.close();
+  });
+
   it("negotiates sendrecv audio, plays remote audio, receives V3, meters, mutes, renews and closes without any channel writes", async () => {
     const f = setup();
     const call = await f.open();
@@ -144,6 +368,11 @@ describe("Codex voice provider", () => {
     f.peer.receive({ type: "input_transcript.added", item: { text: "Show", future: true } });
     f.peer.receive({ type: "input_transcript.added", item: { text: " Gmail" } });
     f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "u1" },
+    });
+    f.peer.receive({ type: "session.context.appended" });
+    f.peer.receive({
       type: "turn.done",
       turn: { id: "u1", role: "user", transcript: "Show Gmail" },
     });
@@ -158,6 +387,7 @@ describe("Codex voice provider", () => {
     f.peer.receive({ type: "input_transcript.added", item: { text: "Next" } });
     f.peer.receive({ type: "turn.done", turn: { role: "user" } });
     expect(f.events).toEqual([
+      { type: "speech-started" },
       { type: "hearing", text: "Show" },
       { type: "hearing", text: "Show Gmail" },
       { type: "heard", text: "Show Gmail", turnId: "turn:1" },
@@ -166,7 +396,9 @@ describe("Codex voice provider", () => {
       { type: "spoke" },
       { type: "hearing", text: "Next" },
       { type: "heard", text: "Next", turnId: "turn:2" },
+      { type: "delivery", confirmed: false, turnId: "turn:2" },
     ]);
+    f.peer.receive({ type: "session.context.appended" });
     await vi.advanceTimersByTimeAsync(100);
     expect(f.events.at(-1)).toEqual({ type: "level", input: 0.4, output: 1 });
     call.setMuted(true);
@@ -198,6 +430,80 @@ describe("Codex voice provider", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps mute during setup and binds the caller's view before a handoff can beat the first caption", async () => {
+    const f = setup();
+    const { host } = voiceHost();
+    const bind = vi.fn<NonNullable<HostClient["bindWorkspace"]>>(() => () => {});
+    const { threadId, runId } = started;
+    const account = voiceAccount(host.getSnapshot())!;
+    Object.defineProperties(host, {
+      workspaceAvailable: { value: true },
+      bindWorkspace: { value: bind },
+      rpc: {
+        value: {
+          ...f.rpc,
+          "voice.open": async () => ({ ok: true, data: { threadId, ...account } }),
+        },
+      },
+    });
+    const first = createId("thread");
+    const second = createId("thread");
+    let visibleIds = [first, second];
+    const controller = new VoiceController({
+      hostClient: host,
+      media: f.media,
+      createId: () => voiceTestId,
+      currentView: () => ({ threadId: null, tabId: null, visibleIds }),
+    });
+    const attached = vi.fn(() => f.track.enabled);
+    f.peer.addTransceiver.mockImplementation(attached);
+    const opening = controller.start();
+    controller.setMuted(true);
+    await opening;
+    expect(attached).toHaveReturnedWith(false);
+    expect(f.track.enabled).toBe(false);
+    controller.setMuted(false);
+    expect(f.track.enabled).toBe(true);
+    const read = async () =>
+      (
+        await bind.mock.calls[0]![1](
+          { type: "host.workspace", threadId, runId, id: crypto.randomUUID() },
+          f.abort.signal,
+        )
+      ).view;
+
+    f.peer.receive({ type: "turn.created", turn: { id: "u1", role: "user" } });
+    visibleIds = [second, first];
+    f.peer.receive({ type: "turn.created", turn: { id: "u1", role: "user" } });
+    f.peer.receive({ type: "delegation.created" });
+    expect(controller.getSnapshot()).toMatchObject({ phase: "listening", heard: null });
+    expect(await read()).toMatchObject({
+      visibleIds,
+      atSpeech: { visibleIds: [first, second] },
+    });
+    f.peer.receive({ type: "input_transcript.added", item: { text: "Open" } });
+    f.peer.receive({
+      type: "turn.done",
+      turn: { id: "u1", role: "user", transcript: "Open the second task" },
+    });
+    expect((await read())?.atSpeech?.visibleIds).toEqual([first, second]);
+    expect(controller.getSnapshot().phase).toBe("thinking");
+
+    // V3 can also deliver words before it announces the turn.
+    f.peer.receive({ type: "input_transcript.added", item: { text: "Show" } });
+    visibleIds = [first, second];
+    f.peer.receive({ type: "turn.created", turn: { id: "u2", role: "user", transcript: null } });
+    f.peer.receive({ type: "input_transcript.added", item: { text: " me" } });
+    expect(controller.getSnapshot()).toMatchObject({ phase: "hearing", heard: "Show me" });
+    f.peer.receive({ type: "turn.done", turn: { id: "u2", role: "user" } });
+    expect((await read())?.atSpeech?.visibleIds).toEqual([second, first]);
+    // A late announcement for an already completed turn cannot recapture the screen.
+    f.peer.receive({ type: "turn.created", turn: { id: "u1", role: "user" } });
+    expect((await read())?.atSpeech?.visibleIds).toEqual([second, first]);
+    controller.dispose();
+    host.dispose();
+  });
+
   it("sends the gathered offer only after ICE completes or its three-second cap", async () => {
     const f = setup();
     f.peer.iceGatheringState = "gathering";
@@ -224,7 +530,9 @@ describe("Codex voice provider", () => {
 
   it.each([
     ["voice-runner-unsupported", "update-computer"],
-    ["voice-engine-unsupported", "update-codex"],
+    ["voice-engine-unsupported", "update-engine"],
+    ["voice-configuration-unavailable", "configuration"],
+    ["voice-busy", "busy"],
     ["voice-account-unavailable", "no-account"],
     ["voice-refused", "refused"],
     ["other", "connection-failed"],
@@ -304,6 +612,11 @@ describe("Codex voice provider", () => {
     // The order the live backend uses: words, then the turn that holds them.
     f.peer.receive({ type: "turn.created", turn: { role: "user", transcript: "What is" } });
     f.peer.receive({
+      type: "delegation.created",
+      item: { target: "client", user_bidi_turn_id: "u1" },
+    });
+    f.peer.receive({ type: "session.context.appended" });
+    f.peer.receive({
       type: "turn.done",
       turn: { id: "u1", role: "user", transcript: "What is two plus two?" },
     });
@@ -362,16 +675,117 @@ describe("Codex voice provider", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("reports expiry when renewal finds the call ended after a full missed lease", async () => {
+  it("stays connected to the Host but doesn't announce listening until media negotiation completes", async () => {
     const f = setup();
-    f.rpc["voice.renew"]
-      .mockRejectedValueOnce(new TypeError("offline"))
-      .mockRejectedValueOnce(new TypeError("offline"))
-      .mockResolvedValueOnce(refusal("voice-ended"));
-    await f.open();
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(f.events.at(-1)).toEqual({ type: "closed", reason: "expired" });
-    expect(f.track.stop).toHaveBeenCalledTimes(1);
+    f.peer.channel.readyState = "connecting";
+    const ready = vi.fn();
+    const opening = f.open().then((call) => {
+      ready();
+      return call;
+    });
+    await vi.advanceTimersByTimeAsync(voiceRenewIntervalMs);
+    expect(f.peer.setRemoteDescription).toHaveBeenCalledOnce();
+    expect(f.rpc["voice.renew"]).not.toHaveBeenCalled();
+    expect(ready).not.toHaveBeenCalled();
+    f.peer.channel.readyState = "open";
+    f.peer.channel.onopen?.();
+    const call = await opening;
+    expect(ready).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.rpc["voice.renew"]).toHaveBeenCalledOnce();
+    await call.close();
+    expect(f.peer.channel.onopen).toBeNull();
+    expect(f.peer.channel.onclose).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["onclose", "onerror"] as const)(
+    "stops once when the event channel emits %s",
+    async (event) => {
+      const f = setup();
+      const call = await f.open();
+      f.peer.channel[event]?.();
+      await call.close();
+      expect(f.events).toEqual([{ type: "closed", reason: "connection-lost" }]);
+      expect(f.track.stop).toHaveBeenCalledTimes(1);
+      expect(f.rpc["voice.stop"]).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(["offer", "start", "answer", "peer connection"])(
+    "releases the microphone if setup stalls at %s",
+    async (stage) => {
+      const f = setup();
+      const stalled = new Promise<never>(() => {});
+      if (stage === "offer") f.peer.createOffer.mockReturnValue(stalled);
+      if (stage === "start") f.rpc["voice.start"].mockReturnValue(stalled);
+      if (stage === "answer") f.peer.setRemoteDescription.mockReturnValue(stalled);
+      if (stage === "peer connection") f.peer.channel.readyState = "connecting";
+      const failure = expect(f.open()).rejects.toMatchObject({ failure: "connection-failed" });
+      await vi.advanceTimersByTimeAsync(voiceLeaseMs);
+      await failure;
+      expect(f.track.stop).toHaveBeenCalledTimes(1);
+      expect(f.rpc["voice.stop"]).toHaveBeenCalledTimes(stage === "offer" ? 0 : 1);
+      expect(f.rpc["voice.renew"]).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("counts time applying the answer toward the first renewal", async () => {
+    const f = setup();
+    const answer = Promise.withResolvers<void>();
+    f.peer.setRemoteDescription.mockReturnValue(answer.promise);
+    const opening = f.open();
+    await vi.advanceTimersByTimeAsync(voiceLeaseMs - 1_000);
+    expect(f.rpc["voice.renew"]).not.toHaveBeenCalled();
+    answer.resolve();
+    const call = await opening;
+    await settle();
+    expect(f.rpc["voice.renew"]).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.track.stop).not.toHaveBeenCalled();
+    await call.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["offline", "retryable", "pending"])(
+    "expires locally when renewals stay %s",
+    async (kind) => {
+      const f = setup();
+      const pending = Promise.withResolvers<Awaited<ReturnType<HostApiClient["voice.renew"]>>>();
+      if (kind === "pending") f.rpc["voice.renew"].mockReturnValue(pending.promise);
+      else if (kind === "offline") f.rpc["voice.renew"].mockRejectedValue(new TypeError("offline"));
+      else
+        f.rpc["voice.renew"].mockResolvedValue({
+          ok: false,
+          error: { ...refusal("restarting").error, retryable: true },
+        });
+      await f.open();
+      await vi.advanceTimersByTimeAsync(voiceLeaseMs - 1);
+      expect(f.track.stop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      pending.resolve({ ok: true, data: {} });
+      await settle();
+      expect(f.events.at(-1)).toEqual({ type: "closed", reason: "expired" });
+      expect(f.track.stop).toHaveBeenCalledTimes(1);
+      expect(f.rpc["voice.stop"]).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it("recovers from a slow renewal failure before expiry and starts a fresh lease", async () => {
+    const f = setup();
+    const slow = Promise.withResolvers<Awaited<ReturnType<HostApiClient["voice.renew"]>>>();
+    f.rpc["voice.renew"].mockReturnValueOnce(slow.promise);
+    const call = await f.open();
+    await vi.advanceTimersByTimeAsync(voiceLeaseMs - 5_000);
+    expect(f.rpc["voice.renew"]).toHaveBeenCalledTimes(1);
+    slow.reject(new TypeError("offline"));
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(f.rpc["voice.renew"]).toHaveBeenCalledTimes(2);
+    expect(f.track.stop).not.toHaveBeenCalled();
+    await call.close();
     expect(vi.getTimerCount()).toBe(0);
   });
 

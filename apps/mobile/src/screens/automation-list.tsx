@@ -1,3 +1,4 @@
+import { useWorkspaceItems } from "../voice/workspace-items.js";
 import { memo, useCallback, useState, type ReactNode } from "react";
 import {
   Pressable,
@@ -30,6 +31,21 @@ type ListSection = AutomationListProps["sections"][number] & {
  * its own SwiftUI list (`automation-list.ios.tsx`).
  */
 export function AutomationList(props: AutomationListProps): ReactNode {
+  const publish = useWorkspaceItems();
+  const reportAutomations = useCallback(
+    ({
+      viewableItems,
+    }: {
+      viewableItems: readonly { item: AutomationRowModel; index: number | null | undefined }[];
+    }) => {
+      publish(
+        viewableItems.flatMap(({ item, index }) =>
+          index === null || index === undefined ? [] : [item.id],
+        ),
+      );
+    },
+    [publish],
+  );
   const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
@@ -106,6 +122,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
           />
         )}
         sections={sections}
+        onViewableItemsChanged={reportAutomations}
         stickySectionHeadersEnabled={false}
       />
     </Screen>

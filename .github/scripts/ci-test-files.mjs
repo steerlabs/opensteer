@@ -43,6 +43,7 @@ export const realBrowserTests = [
   "tests/home-samesite.chromium.test.ts",
   "tests/passkey-relay-provider.test.ts",
   "tests/passkey-routing.test.ts",
+  "tests/voice-media.chromium.test.ts",
 ];
 export const defaultTestInclude = [
   "apps/**/*.test.ts",

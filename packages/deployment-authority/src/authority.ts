@@ -236,6 +236,8 @@ export const HostCapabilitySchema = z.enum([
   "tool-output-detail-v1",
   "place-events-v1",
   "person-show-v1",
+  /** The foreground client can lend an agent its workspace over its attached socket. */
+  "workspace-v1",
   /**
    * The Host moves quiet tasks to Done (`Thread.doneReason`), lists Done
    * tasks newest Done first (`tasks.list` `done`), keeps each person's

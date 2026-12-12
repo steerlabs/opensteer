@@ -628,6 +628,8 @@ export const HarnessInstallStateSchema = z.object({
 export type HarnessInstallState = z.infer<typeof HarnessInstallStateSchema>;
 
 const runnableHarnessDriver = z.object({
+  /** Can run a live WebRTC conversation under the same authority as other Runs. */
+  voiceCalls: z.boolean().optional(),
   /**
    * The Thread access modes this engine can enforce for a Run. The Host refuses
    * a Thread any mode absent from this list. Distinct from the machine-access

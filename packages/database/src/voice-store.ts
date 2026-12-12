@@ -1,6 +1,8 @@
 import { personalSettings } from "./personal-settings-store.js";
 import { commitPersonalMutation } from "./personal-mutation.js";
 import {
+  DEFAULT_THREAD_ACCESS_MODE,
+  matchModelSelection,
   nonTerminalRunStatuses,
   OpensteerError,
   voiceCallSeed,
@@ -8,6 +10,7 @@ import {
   type EnvironmentId,
   type HarnessInstanceId,
   type RunId,
+  type SelectionCatalog,
   type ThreadAccessMode,
   type ThreadId,
   type MessageOrigin,
@@ -17,11 +20,38 @@ import { sql, type Kysely, type Transaction } from "kysely";
 import type { DatabaseSchema } from "./schema.js";
 import "./connection.js";
 import { createThreadInTransaction } from "./thread-store.js";
+import { environmentAgentsOff, agentsOffMessage } from "./device-store.js";
 import { enqueueThreadInputInTransaction } from "./thread-inbox.js";
 import { enqueueRunnerControlInTransaction } from "./command-store.js";
 import { lockCommandIdempotency, type ChannelLinks } from "./store-primitives.js";
 import type { RevokedRunGrant } from "./run-grants.js";
 const liveRunStatuses: readonly string[] = nonTerminalRunStatuses;
+
+function ownerVoiceThreads(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return database
+    .selectFrom("threads")
+    .innerJoin("personalSettings", "personalSettings.ownerId", "threads.createdBy")
+    .innerJoin("executionEnvironments", "executionEnvironments.id", "threads.environmentId")
+    .innerJoin("runners", "runners.id", "executionEnvironments.runnerId")
+    .where("personalSettings.voiceThreadId", "is not", null)
+    .where("threads.createdBy", "=", ownerId)
+    .where("threads.purpose", "=", "voice")
+    .where("threads.removedAt", "is", null);
+}
+
+/** A removed computer keeps its conversation. Only the person's current one takes calls. */
+export function voiceHistories(database: Kysely<DatabaseSchema>, ownerId: UserId) {
+  return ownerVoiceThreads(database, ownerId)
+    .select([
+      "threads.id",
+      "threads.createdAt",
+      sql<boolean>`runners.revoked_at is not null`.as("removed"),
+    ])
+    .orderBy("threads.createdAt", "desc")
+    .orderBy("threads.id", "desc")
+    .execute();
+}
+
 export function resolveVoiceCall(
   database: Kysely<DatabaseSchema>,
   ownerId: UserId,
@@ -44,7 +74,7 @@ export function resolveVoiceCall(
     .executeTakeFirst();
 }
 
-/** The person's one Voice Thread, created the first time it is needed. */
+/** Only an explicit open may replace the current conversation. Starting a call never does. */
 async function ensureVoiceThread(
   tx: Transaction<DatabaseSchema>,
   input: {
@@ -52,7 +82,13 @@ async function ensureVoiceThread(
     readonly environmentId: EnvironmentId;
     readonly harnessInstanceId: HarnessInstanceId;
     readonly accessMode?: ThreadAccessMode;
+    /** Live driver and account facts from admission. Never supplied by a client. */
+    readonly execution?: {
+      readonly accessModes: readonly ThreadAccessMode[];
+      readonly models: SelectionCatalog["models"];
+    };
   },
+  replaceThreadId?: ThreadId,
 ): Promise<{
   readonly threadId: ThreadId;
   readonly environmentId: EnvironmentId;
@@ -64,14 +100,68 @@ async function ensureVoiceThread(
       code: "forbidden",
       message: "Voice belongs to the personal owner.",
     });
-  if (settings.voiceThreadId) {
+  const { execution } = input;
+  if (
+    execution &&
+    (
+      await tx
+        .selectNoFrom(environmentAgentsOff(input.environmentId).as("off"))
+        .executeTakeFirstOrThrow()
+    ).off
+  )
+    throw new OpensteerError({
+      code: "forbidden",
+      reason: "voice-account-unavailable",
+      message: agentsOffMessage,
+    });
+  const checkMode = (mode: ThreadAccessMode) => {
+    if (execution && !execution.accessModes.includes(mode))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "voice-configuration-unavailable",
+        message: "The engine cannot enforce the selected access mode.",
+      });
+  };
+  if (replaceThreadId !== undefined) {
+    const removed =
+      settings.voiceThreadId === replaceThreadId &&
+      (await ownerVoiceThreads(tx, input.ownerId)
+        .select("threads.id")
+        .where("threads.id", "=", replaceThreadId)
+        .where("threads.environmentId", "!=", input.environmentId)
+        .where("runners.revokedAt", "is not", null)
+        .executeTakeFirst());
+    if (!removed || !execution || (input.accessMode && input.accessMode !== "approval-required"))
+      throw new OpensteerError({
+        code: "conflict",
+        reason: "voice-configuration-unavailable",
+        message: "Open Voice history again to start a new conversation on another computer.",
+      });
+  } else if (settings.voiceThreadId) {
     const thread = await tx
       .selectFrom("threads")
-      .select(["environmentId", "harnessInstanceId"])
+      .select(["environmentId", "harnessInstanceId", "accessMode", "modelSelection"])
       .where("id", "=", settings.voiceThreadId)
       .executeTakeFirstOrThrow();
-    return { threadId: settings.voiceThreadId, ...thread };
+    if (execution && thread.harnessInstanceId === input.harnessInstanceId) {
+      checkMode(thread.accessMode);
+      if (matchModelSelection(execution.models, thread.modelSelection, "carry").kind !== "offered")
+        throw new OpensteerError({
+          code: "conflict",
+          reason: "voice-configuration-unavailable",
+          message: "Choose an available model in Voice history.",
+        });
+    }
+    return {
+      threadId: settings.voiceThreadId,
+      environmentId: thread.environmentId,
+      harnessInstanceId: thread.harnessInstanceId,
+    };
   }
+  const accessMode = replaceThreadId
+    ? "approval-required"
+    : (input.accessMode ?? DEFAULT_THREAD_ACCESS_MODE);
+  checkMode(accessMode);
   const catalog = await tx
     .selectFrom("harnessCatalogs")
     .select("catalog")
@@ -85,20 +175,20 @@ async function ensureVoiceThread(
       reason: "voice-account-unavailable",
       message: "Voice model unavailable.",
     });
-  const created = await createThreadInTransaction(tx, {
-    createdBy: input.ownerId,
-    environmentId: input.environmentId,
-    harnessInstanceId: input.harnessInstanceId,
-    ...(input.accessMode
-      ? {
-          accessMode: input.accessMode,
-        }
-      : {}),
-    idempotencyKey: `voice-thread:${input.ownerId}`,
-    modelSelection,
-    title: "Voice",
-    purpose: "voice",
-  });
+  const created = await createThreadInTransaction(
+    tx,
+    {
+      createdBy: input.ownerId,
+      environmentId: input.environmentId,
+      harnessInstanceId: input.harnessInstanceId,
+      accessMode,
+      idempotencyKey: `voice-thread:${replaceThreadId ?? input.ownerId}`,
+      modelSelection,
+      title: "Voice",
+      purpose: "voice",
+    },
+    replaceThreadId,
+  );
   return {
     threadId: created.thread.id,
     environmentId: input.environmentId,
@@ -109,30 +199,25 @@ async function ensureVoiceThread(
 /** Opens the person's Voice Thread without starting a call. */
 export async function openVoiceThread(
   database: Kysely<DatabaseSchema>,
-  input: Parameters<typeof ensureVoiceThread>[1],
+  input: Parameters<typeof ensureVoiceThread>[1] & { readonly replaceThreadId?: ThreadId },
 ) {
   return commitPersonalMutation(database, async (tx) => {
     await sql`select pg_advisory_xact_lock(hashtextextended(${`voice:${input.ownerId}`}, 0))`.execute(
       tx,
     );
-    return ensureVoiceThread(tx, input);
+    return ensureVoiceThread(tx, input, input.replaceThreadId);
   });
 }
 
 /**
- * Admits a call as one Run on the Voice Thread. Whatever else is running there,
- * another call or a reply to a finished task, is asked to stop and the answer
- * is `busy`; once that Run has ended, the next attempt takes the Thread.
+ * Each call owns one Run. It can replace another call, but a result or answer
+ * that arrived between calls keeps its turn. Retry after that writer finishes.
  */
 export async function startVoiceCall(
   database: Kysely<DatabaseSchema>,
   links: ChannelLinks,
-  input: {
-    ownerId: UserId;
+  input: Parameters<typeof ensureVoiceThread>[1] & {
     sessionId: string;
-    environmentId: EnvironmentId;
-    harnessInstanceId: HarnessInstanceId;
-    accessMode?: ThreadAccessMode;
     origin?: MessageOrigin;
   },
 ) {
@@ -165,14 +250,15 @@ export async function startVoiceCall(
       });
     const running = await tx
       .selectFrom("runs")
-      .select("id")
+      .select(["id", "voiceSessionId"])
       .where("threadId", "=", thread.id)
       .where("status", "in", nonTerminalRunStatuses)
       .orderBy("id")
       .execute();
     if (running.length) {
       const revokedGrants: RevokedRunGrant[] = [];
-      for (const { id } of running) {
+      for (const { id, voiceSessionId } of running) {
+        if (voiceSessionId === null) continue;
         const stopped = await stopLiveRun(tx, links, input.ownerId, thread.id, id);
         revokedGrants.push(...stopped.revokedGrants);
       }
@@ -197,13 +283,8 @@ export async function startVoiceCall(
       policy: "queue",
       idempotencyKey: `voice-seed:${input.sessionId}`,
     });
-    const queued = await tx
-      .selectFrom("runs")
-      .select("id")
-      .where("threadId", "=", thread.id)
-      .where("status", "=", "queued")
-      .executeTakeFirst();
-    if (!queued)
+    // Only the Run admitted for this human input may carry the microphone.
+    if (seed.disposition !== "run-queued" || !seed.run)
       throw new OpensteerError({
         code: "conflict",
         reason: "voice-refused",
@@ -214,7 +295,7 @@ export async function startVoiceCall(
       .set({
         voiceSessionId: input.sessionId,
       })
-      .where("id", "=", queued.id)
+      .where("id", "=", seed.run.id)
       .execute();
     return {
       busy: false as const,

@@ -18,6 +18,7 @@ import {
 } from "@opensteer/client/host";
 import { useHostSnapshot } from "@opensteer/client/react";
 import { MockHostClient } from "@opensteer/client/mock";
+import { voiceAccount } from "@opensteer/client/voice";
 import { scopedTranscriptFixture } from "@opensteer/client/test-support";
 import { HarnessModelDescriptorSchema } from "@opensteer/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +31,8 @@ vi.mock("../voice/controls.js", () => ({
 
 import {
   EnvironmentIdSchema,
+  ThreadIdSchema,
+  createId,
   ExecutionSelectionSchema,
   HarnessInstanceIdSchema,
   type ThreadAccessMode,
@@ -415,7 +418,7 @@ describe("Expo engine/account/model journeys", () => {
     expect(navigation.goBack).toHaveBeenCalledOnce();
   });
 
-  it("lets the Voice Thread change Codex account, with no engine to switch to", async () => {
+  it("offers only accounts that can carry a call when one engine supports voice", async () => {
     await mount();
     await act(async () => move({ ...snapshot, voiceThreadId: original.id }));
     expect(document.querySelector('[aria-label^="Engine:"]')).toBeNull();
@@ -435,6 +438,73 @@ describe("Expo engine/account/model journeys", () => {
     }).find((row) => row.placement.harnessInstanceId === second.harnessInstanceId)!;
     expect(button(others.title)).toBeDefined();
   });
+
+  it.each(["removed", "previous"])("closes editing when the call is %s", async (status) => {
+    await mount();
+    const id = ThreadIdSchema.parse(original.id);
+    await act(async () => move({ ...snapshot, voiceThreadId: id }));
+    expect(document.querySelector('[aria-label="This conversation"]')).not.toBeNull();
+    const current = status === "removed" ? id : createId("thread");
+    await act(async () =>
+      move({
+        ...snapshot,
+        voiceThreadId: current,
+        personalSettings: {
+          ...snapshot.personalSettings!,
+          voiceThreadId: current,
+          voiceHistories: [{ id, createdAt: "2026-10-08T10:00:00Z", removed: true }],
+        },
+      }),
+    );
+    expect(document.body.textContent).toContain("Their settings can’t be changed.");
+    expect(document.querySelector('[aria-label="This conversation"]')).toBeNull();
+    expect(execution).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "rechecks another engine's call support (%s) before applying a switch",
+    async (stillReady) => {
+      await mount();
+      const setCalls = (voiceCalls: boolean) =>
+        move({
+          ...snapshot,
+          voiceThreadId: original.id,
+          environments: snapshot.environments.map((environment) => ({
+            ...environment,
+            harnessDrivers: environment.harnessDrivers.map((driver) =>
+              driver.driverKind === cursor.driverKind ? { ...driver, voiceCalls } : driver,
+            ),
+          })),
+        });
+      await act(async () => setCalls(true));
+      await press("Cursor");
+      await press(cursor.models[0]!.displayName);
+      expect(button("Use Cursor")).toBeDefined();
+      await act(async () => setCalls(stillReady));
+      await press("Use Cursor");
+      if (!stillReady) {
+        expect(execution).not.toHaveBeenCalled();
+        return;
+      }
+      expect(execution.mock.calls[0]?.[1]).toMatchObject({
+        harnessInstanceId: cursor.harnessInstanceId,
+        modelSelection: { modelId: cursor.models[0]!.modelId },
+      });
+      const selected = voiceAccount({
+        ...snapshot,
+        threads: snapshot.threads.map((thread) => ({
+          ...thread,
+          harnessInstanceId: HarnessInstanceIdSchema.parse(cursor.harnessInstanceId),
+          modelSelection: cursor.modelSelection,
+        })),
+      });
+      expect(selected).toEqual({
+        environmentId: cursor.environmentId,
+        harnessInstanceId: cursor.harnessInstanceId,
+      });
+    },
+  );
 
   it("restores options for the account and model rather than reusing same-model current values", async () => {
     const remembered = {

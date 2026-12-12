@@ -1,7 +1,7 @@
 import { agentWords, type ConnectedAgentRosterLine, type HostClient } from "@opensteer/client/host";
 import { useConnectedAgentRoster } from "@opensteer/client/react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, controlFontScaleLimit, radius, space, touchTarget } from "../theme.js";
 import { useMobileState } from "../ui/mobile-client-context.js";
@@ -18,6 +18,7 @@ import {
   type AgentRowModel,
 } from "./agent-row.js";
 import { useConnectAgentFlow } from "./connect-agent-flow.js";
+import { useWorkspaceItems } from "../voice/workspace-items.js";
 
 export type AgentsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -76,15 +77,21 @@ function AgentsList(props: {
   };
   const now = new Date();
   const signIns = (flow.signIns ?? []).map((signIn) => ({
+    id: signIn.requestId,
     row: signInAgentRow(signIn, now),
     onPress: () => flow.openSignIn(signIn.requestId),
   }));
   const agents = (roster ?? []).map((line) => ({
+    id: line.connectionId,
     row: rosterAgentRow(line, { now, opens: "work" }),
     onPress: () => open(line),
   }));
   const active = [...signIns, ...agents.filter(({ row }) => row.active)];
   const quiet = agents.filter(({ row }) => !row.active);
+  const publish = useWorkspaceItems();
+  useLayoutEffect(() => {
+    publish(roster === null ? [] : [...active, ...quiet].map(({ id }) => id));
+  }, [active, publish, quiet, roster]);
   const unreadable = roster === null && flow.agents.error !== null;
   const empty = roster !== null && active.length === 0 && quiet.length === 0;
   return (

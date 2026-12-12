@@ -1,3 +1,4 @@
+import type { PhoneNode, PhoneAction } from "@opensteer/protocol";
 import type { AppUiNavigateTarget } from "@opensteer/shared/appSdk";
 
 /**
@@ -21,4 +22,28 @@ export function layoutPageTarget(
     return { pluginId: target.appId, path: target.path };
   }
   return "standard";
+}
+
+/** The words a control holds, for a page it opens to be titled by. */
+export function textOf(nodes: readonly PhoneNode[]): string {
+  return nodes
+    .map((node) =>
+      node.type === "Text"
+        ? node.children
+        : "children" in node && typeof node.children !== "string"
+          ? textOf(node.children)
+          : "",
+    )
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** Only a native navigation destination. Tool calls, forms and URLs require another path. */
+export function phonePage(
+  action: PhoneAction,
+  scope: { readonly pluginId: string; readonly screens: string | null },
+) {
+  if ("screen" in action && scope.screens) return { pluginId: scope.screens, path: action.screen };
+  if ("page" in action) return { pluginId: scope.pluginId, path: action.page.path };
+  return null;
 }

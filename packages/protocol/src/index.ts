@@ -43,6 +43,7 @@ export * from "./mac-window-video.js";
 
 export * from "./iphone-apps.js";
 export * from "./voice.js";
+export * from "./workspace.js";
 
 export * from "./apps.js";
 export * from "./run-files.js";

@@ -119,7 +119,7 @@ it("notes view changes once, rejects mismatched controls and bounds a missing of
   expect(await f.calls.handle(f.owner, command)).toEqual({ ok: true });
   expect(await f.calls.handle(f.owner, command)).toEqual({ ok: true });
   expect(notes).toHaveLength(1);
-  expect(notes[0]).toContain(`thread ${view.threadId} / tab none`);
+  expect(notes[0]).toContain(JSON.stringify({ taskId: view.threadId, tabId: null }));
   expect(await f.calls.handle(createId("user"), command)).toMatchObject({
     ok: false,
     reason: "voice-ended",
@@ -135,4 +135,24 @@ it("notes view changes once, rejects mismatched controls and bounds a missing of
   await vi.advanceTimersByTimeAsync(100);
   await timed;
   expect(missing.signal.aborted).toBe(true);
+});
+
+it("coalesces queued screen changes and sends request facts only as context", async () => {
+  const f = await fixture();
+  const call = f.admit();
+  const note = vi.fn(async (_text: string) => {});
+  const speak = vi.fn(async (_text: string) => {});
+  call.connect({ note, speak });
+  const base = { threadId: null, tabId: null };
+  const waitingRequestIds = [createId("request")];
+  const send = (screen: string) =>
+    f.calls.handle(f.owner, {
+      ...f.command,
+      action: "context",
+      view: { ...base, screen, waitingRequestIds },
+    });
+  await Promise.all([send("tasks"), send("automations"), send("settings/devices")]);
+  expect(speak).not.toHaveBeenCalled();
+  expect(note).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("settings/devices"));
+  expect(note.mock.calls[0]?.[0]).toContain(waitingRequestIds[0]);
 });

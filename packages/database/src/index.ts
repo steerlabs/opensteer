@@ -121,6 +121,7 @@ export {
 } from "./agent-home-instructions-store.js";
 
 export * from "./personal-settings-store.js";
+export { voiceHistories } from "./voice-store.js";
 export * from "./personal-transaction.js";
 export * from "./needs-you-store.js";
 export { readPersonalDetailSnapshot, readPersonalShellSnapshot } from "./snapshot-store.js";

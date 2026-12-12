@@ -22,7 +22,7 @@ import type { WorkspaceNavigation } from "./navigation.js";
 /** What the Tasks list shows: work under way, work scheduled to happen on its own, or work done. */
 export type TaskView = "active" | "scheduled" | "done";
 
-const views: readonly { readonly value: TaskView; readonly label: string }[] = [
+export const taskViews: readonly { readonly value: TaskView; readonly label: string }[] = [
   { value: "active", label: "Active" },
   { value: "scheduled", label: "Scheduled" },
   { value: "done", label: "Done" },
@@ -41,7 +41,7 @@ export function rememberTaskView(hostClient: HostClient, view: TaskView): void {
 
 /** A view's name, as its choice and its list say it. */
 export function taskViewLabel(view: TaskView): string {
-  return views.find(({ value }) => value === view)!.label;
+  return taskViews.find(({ value }) => value === view)!.label;
 }
 
 /** Like the Tabs filter, show the choice beside the icon only away from the default. */
@@ -93,7 +93,7 @@ export function TaskViewSwitch({
           onClose={() => setOpen(false)}
         >
           <div className="picker__section">
-            {views.map(({ label: name, value }) => (
+            {taskViews.map(({ label: name, value }) => (
               <button
                 aria-checked={value === view}
                 className="picker__row"
@@ -227,6 +227,7 @@ export function ScheduledRows({
                 .filter(Boolean)
                 .join(" ")}
               data-motion-key={`automation:${item.id}`}
+              data-voice-row={item.id}
               key={item.id}
             >
               <Link

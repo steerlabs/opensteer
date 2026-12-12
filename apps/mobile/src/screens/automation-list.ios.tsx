@@ -25,10 +25,13 @@ import {
   listStyle,
   monospacedDigit,
   opacity,
+  onAppear,
+  onDisappear,
   refreshable,
   shapes,
 } from "@expo/ui/swift-ui/modifiers";
-import type { ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useWorkspaceItems } from "../voice/workspace-items.js";
 import { View } from "react-native";
 import { color } from "../theme.js";
 import {
@@ -66,6 +69,24 @@ const tileTint: Record<AutomationRowLook, string> = {
  * empty-state view. Android draws `automation-list.tsx`.
  */
 export function AutomationList(props: AutomationListProps): ReactNode {
+  const publish = useWorkspaceItems();
+  const visible = useRef(new Set<string>());
+  const sync = useCallback(() => {
+    publish(
+      props.sections.flatMap((section) =>
+        section.rows.flatMap((row) => (visible.current.has(row.id) ? [row.id] : [])),
+      ),
+    );
+  }, [props.sections, publish]);
+  useLayoutEffect(sync, [sync]);
+  const report = useCallback(
+    (id: string, shown: boolean) => {
+      if (shown) visible.current.add(id);
+      else visible.current.delete(id);
+      sync();
+    },
+    [sync],
+  );
   const last = props.sections.length - 1;
   return (
     <View style={{ flex: 1 }}>
@@ -106,7 +127,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
                 key={section.id}
               >
                 {section.rows.map((row) => (
-                  <AutomationRow key={row.id} onOpen={props.onOpen} row={row} />
+                  <AutomationRow key={row.id} onOpen={props.onOpen} row={row} report={report} />
                 ))}
               </Section>
             );
@@ -120,6 +141,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
 function AutomationRow(props: {
   readonly onOpen: (triggerId: string) => void;
   readonly row: AutomationRowModel;
+  readonly report: (id: string, shown: boolean) => void;
 }): ReactNode {
   const { row } = props;
   const faded = row.look === "paused" ? [opacity(0.55)] : [];
@@ -130,6 +152,8 @@ function AutomationRow(props: {
     <Button
       modifiers={[
         accessibilityLabel(row.accessibilityLabel),
+        onAppear(() => props.report(row.id, true)),
+        onDisappear(() => props.report(row.id, false)),
         accessibilityHint("Opens this automation"),
       ]}
       onPress={() => props.onOpen(row.id)}
