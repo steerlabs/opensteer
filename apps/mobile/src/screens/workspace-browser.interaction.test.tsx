@@ -34,6 +34,7 @@ import {
   type ThreadDraftStore,
 } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
+import { stackScreenOptions } from "../navigation-header.js";
 import { WorkspaceBrowserScreen } from "./workspace-browser.js";
 import { tabViewerWaitsMs } from "../tabs/use-tab-viewer.js";
 import { addressWords } from "../ui/address-words.js";
@@ -4089,6 +4090,34 @@ describe("a page this phone draws itself", () => {
   });
 
   describe("runs edge to edge, with its bar clear of what the screen reserves", () => {
+    it("keeps native Back on the Duo without painting a strip across the web page", async () => {
+      state.safeArea = { bottom: 20, left: 0, right: 84, top: 0 };
+      const { container, render } = await openLocal();
+      // Native stack merges the screen's options over the stack defaults, including its paint.
+      const options = () =>
+        Object.assign(
+          { ...stackScreenOptions },
+          ...state.setOptions.mock.calls.map(([value]) => value as object),
+        );
+
+      expect(headerShown()).toBe(true);
+      expect(element(container, "Back")).toBeNull();
+      expect(options()).toMatchObject({
+        headerTransparent: true,
+        headerStyle: { backgroundColor: "transparent" },
+      });
+      expect(options()).not.toHaveProperty("headerLargeStyle");
+
+      state.safeArea = { bottom: 20, left: 0, right: 0, top: 24 };
+      await render();
+      expect(headerShown()).toBe(false);
+      expect(options()).toMatchObject({
+        headerTransparent: false,
+        headerStyle: stackScreenOptions.headerStyle,
+      });
+      expect(state.localMounts).toBe(1);
+    });
+
     it("a phone held upright: under the status bar and home indicator, its bar floating over the foot", async () => {
       state.safeArea = { bottom: 34, left: 0, right: 0, top: 59 };
       state.layout = { height: 844, width: 390 };
