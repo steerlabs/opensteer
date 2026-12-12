@@ -1,3 +1,4 @@
+import { productIconPaths } from "@opensteer/shared/productIcons";
 import lobeLicense from "../icons/LICENSE-lobe.txt?raw";
 import lucideLicense from "../icons/LICENSE-lucide.txt?raw";
 import { BRAND_SVG } from "../icons/brands.js";
@@ -29,6 +30,7 @@ Android is a trademark of Google LLC.`;
 export const SPRITE = `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
 <metadata>${notices.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</metadata>
 ${LUCIDE_SYMBOLS}
+<symbol id="os-ui-agents" viewBox="0 0 24 24"><path d="${productIconPaths.agents}"/></symbol>
 ${brands.join("")}
 ${agents.join("")}
 </svg>`;

@@ -1028,6 +1028,9 @@ importers:
       '@opensteer/control-plane-protocol':
         specifier: workspace:*
         version: link:../../packages/control-plane-protocol
+      '@opensteer/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       cannon-es:
         specifier: ^0.20.0
         version: 0.20.0

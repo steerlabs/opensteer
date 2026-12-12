@@ -105,7 +105,7 @@ export function settingsHubSections(input: {
         page("ai", "AI", "sparkles", { name: "SettingsAI" }),
         page("plugins", "Plugins", "puzzlepiece.extension", { name: "SettingsPlugins" }),
         page("sign-ins", "Sign-ins", "key", { name: "SettingsSignIns" }),
-        page("connected-agents", connectedAgentsCopy["agents.settings.label"], "link", {
+        page("connected-agents", connectedAgentsCopy["agents.settings.label"], "agents", {
           name: "SettingsExternalAgents",
         }),
         page("messaging", "Messaging", "bubble.left.and.bubble.right", {

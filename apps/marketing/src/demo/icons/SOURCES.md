@@ -61,6 +61,8 @@ Android attribution required by Google:
 
 ## Controls, task icons, and illustrated apps
 
+The External agents button (`ui-agents`) uses the same Opensteer artwork as the desktop and mobile apps from `@opensteer/shared/productIcons`.
+
 The controls, fictional site favicons, and system app glyphs use [Lucide Static 1.89.0](https://www.npmjs.com/package/lucide-static/v/1.89.0). See [LICENSE-lucide.txt](LICENSE-lucide.txt) for the ISC notice and the upstream MIT notice covering Feather-derived glyphs. The CSS tiles for Apple's built-in apps and the Preview icon are illustrations using Lucide. The Calendar date tile and wallpaper are CSS. Agents' pointers draw Opensteer's own arrow, the same path the product uses (`apps/web` cursor motion). The demo bundles no Apple app icon files, Apple Design Resources, SF Symbols, or Apple fonts.
 
 | Demo symbol        | Lucide SVG                                                                                        |
@@ -70,7 +72,6 @@ The controls, fictional site favicons, and system app glyphs use [Lucide Static 
 | `task-inbox`       | [inbox](https://unpkg.com/lucide-static@1.89.0/icons/inbox.svg)                                   |
 | `task-receipt`     | [receipt-text](https://unpkg.com/lucide-static@1.89.0/icons/receipt-text.svg)                     |
 | `task-rocket`      | [rocket](https://unpkg.com/lucide-static@1.89.0/icons/rocket.svg)                                 |
-| `ui-agents`        | [orbit](https://unpkg.com/lucide-static@1.89.0/icons/orbit.svg)                                   |
 | `ui-app`           | [app-window](https://unpkg.com/lucide-static@1.89.0/icons/app-window.svg)                         |
 | `ui-arrow-left`    | [arrow-left](https://unpkg.com/lucide-static@1.89.0/icons/arrow-left.svg)                         |
 | `ui-arrow-right`   | [arrow-right](https://unpkg.com/lucide-static@1.89.0/icons/arrow-right.svg)                       |

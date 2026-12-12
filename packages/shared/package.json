@@ -48,6 +48,7 @@
     "./nodeError": "./src/nodeError.ts",
     "./privateFiles": "./src/privateFiles.ts",
     "./processSecrets": "./src/processSecrets.ts",
+    "./productIcons": "./src/productIcons.ts",
     "./proof": "./src/proof.ts",
     "./resizeObserver": "./src/resizeObserver.ts",
     "./tailFollow": "./src/tailFollow.ts",

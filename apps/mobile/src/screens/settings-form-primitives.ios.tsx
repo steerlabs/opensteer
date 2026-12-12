@@ -1,4 +1,13 @@
-import { Button, Capsule, HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import {
+  Button,
+  Capsule,
+  HStack,
+  Image,
+  RNHostView,
+  Spacer,
+  Text,
+  VStack,
+} from "@expo/ui/swift-ui";
 import {
   accessibilityAddTraits,
   accessibilityHidden,
@@ -12,12 +21,13 @@ import {
   frame,
   shapes,
 } from "@expo/ui/swift-ui/modifiers";
+import { isProductIcon } from "@opensteer/shared/productIcons";
 import type { ReactNode } from "react";
 import { color, deploymentPaint } from "../theme.js";
 import { addressWords, isAddress } from "../ui/address-words.js";
 import { plainSentence, type SentencePart } from "../ui/sentence-parts.js";
 import type { DeploymentMark } from "../threads/deployment-identity.js";
-import type { SFSymbolName } from "../ui/symbol.js";
+import { Symbol, type SymbolName } from "../ui/symbol.js";
 import type { NativeSettingsFooter } from "./native-settings-page.types.js";
 import { type SettingsActionModel } from "./settings-model.js";
 
@@ -95,18 +105,20 @@ export function linesAddress(addressIn: "label" | "detail" | undefined): {
 }
 
 /** A row's glyph on a quiet tile, so the list is scanned by shape before it is read. */
-export function Tile(props: { readonly symbol: SFSymbolName }): ReactNode {
-  return (
-    <Image
-      color={color.textSoft}
-      modifiers={[
-        accessibilityHidden(true),
-        frame({ height: markSize, width: markSize }),
-        background(color.surfaceRaised, tileShape),
-      ]}
-      size={15}
-      systemName={props.symbol}
-    />
+export function Tile(props: { readonly symbol: SymbolName }): ReactNode {
+  const modifiers = [
+    accessibilityHidden(true),
+    frame({ height: markSize, width: markSize }),
+    background(color.surfaceRaised, tileShape),
+  ];
+  return isProductIcon(props.symbol) ? (
+    <HStack modifiers={modifiers}>
+      <RNHostView matchContents>
+        <Symbol name={props.symbol} size={18} tint={color.textSoft} />
+      </RNHostView>
+    </HStack>
+  ) : (
+    <Image color={color.textSoft} modifiers={modifiers} size={15} systemName={props.symbol} />
   );
 }
 
@@ -148,7 +160,7 @@ export function IdentityMark(props: {
 export function LinkRow(props: {
   readonly detail: string;
   readonly onPress: () => void;
-  readonly symbol: SFSymbolName;
+  readonly symbol: SymbolName;
   readonly title: string;
 }): ReactNode {
   return (

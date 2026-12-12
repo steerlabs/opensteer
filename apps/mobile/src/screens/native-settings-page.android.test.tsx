@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { productIconPaths } from "@opensteer/shared/productIcons";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { addressWords } from "../ui/address-words.js";
 import { NativeSettingsPage } from "./native-settings-page.android.js";
@@ -14,16 +16,36 @@ vi.mock(
   async () => (await import("../../test-support/jetpack-compose-mock.js")).composeModifiers,
 );
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
+vi.mock("react-native-svg", () => ({
+  default: ({ children }: { children: ReactNode }) => <svg>{children}</svg>,
+  Path: "path",
+}));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("../theme.js", () => ({ color: new Proxy({}, { get: () => "#000000" }) }));
 vi.mock("react-native", () => ({
+  StyleSheet: { create: <T,>(styles: T) => styles },
   useWindowDimensions: () => ({ fontScale: 1, height: 640, scale: 2, width: 320 }),
 }));
 const stacked = vi.hoisted(() => ({ value: false }));
 vi.mock("../ui/stacked-layout.js", () => ({ useStackedLayout: () => stacked.value }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("draws the shared External agents path on Android without a Material symbol", () => {
+  const row = {
+    key: "agents",
+    kind: "button",
+    label: "External agents",
+    opens: true,
+    symbol: "agents",
+    onPress: vi.fn(),
+  } as const;
+  const html = renderToStaticMarkup(
+    <NativeSettingsPage sections={[{ key: "settings", title: "", rows: [row] }]} />,
+  );
+  expect(html).toContain(productIconPaths.agents);
+});
 
 it("keeps the form action outside the scrolling Android settings rows", async () => {
   const save = vi.fn();

@@ -106,7 +106,7 @@ import { tabsGlanceLabel, useTabsGlance } from "../tabs/use-tabs-at-work.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useRetainedScroll, type ScrollMemory } from "../ui/retained-scroll.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
-import { Symbol, type SFSymbolName } from "../ui/symbol.js";
+import { Symbol, type SymbolName } from "../ui/symbol.js";
 
 const clientKeys = new WeakMap<HostClient, number>();
 let clients = 0;
@@ -1155,8 +1155,7 @@ const TabsRow = memo(function TabsRow(props: {
   );
 });
 
-/** The external agents: a mark for what they are, not a key or a link. */
-const agentsSymbol: SFSymbolName = "point.3.connected.trianglepath.dotted";
+const agentsSymbol: SymbolName = "agents";
 const agentsName = "External agents";
 const agentsHint = "Opens External agents";
 
@@ -1208,7 +1207,7 @@ function DestinationRow(props: {
   readonly accessibilityLabel?: string;
   readonly compact: boolean;
   readonly current: boolean;
-  readonly icon: SFSymbolName;
+  readonly icon: SymbolName;
   readonly label: string;
   readonly onPress: () => void;
   /** Live facts after the label, quietly. */
@@ -1251,7 +1250,7 @@ function DestinationRow(props: {
 function RoundButton(props: {
   readonly accent?: boolean;
   readonly hint?: string;
-  readonly icon: SFSymbolName;
+  readonly icon: SymbolName;
   readonly label: string;
   readonly onPress: () => void;
 }): ReactNode {

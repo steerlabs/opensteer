@@ -445,6 +445,7 @@ describe("the External agents row", () => {
     const row = control(container, /^External agents\b/u);
     expect(row.getAttribute("aria-label")).toBe("External agents");
     expect(row.dataset["hint"]).toBe("Opens External agents");
+    expect(row.querySelector('[data-symbol="agents"]')).not.toBeNull();
   });
 
   it("says one works while any does", async () => {

@@ -102,6 +102,7 @@ vi.mock("../ui/integration-icon.js", () => ({
     <i data-mark={mark.definitionId} />
   ),
 }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 const copied = vi.hoisted(() => [] as string[]);
 vi.mock("expo-clipboard", () => ({
   setStringAsync: async (text: string) => {
