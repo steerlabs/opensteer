@@ -156,21 +156,9 @@
   height: 15px;
 }
 
-.voice-mark {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  padding: 1px 2px;
-  color: var(--ember);
-  fill: currentcolor;
-  stroke: currentcolor;
-  stroke-width: 1.2;
-  stroke-linejoin: round;
-  overflow: visible;
-}
-/* The Voice Thread's own mark, on its row and its header. The cursor is the
-   call's, so it stays on the pill. */
-svg.voice-thread-mark {
+/* Voice's mark, the waveform on the button that starts a call: on the Voice
+   Thread's row and header, and on the pill, where its color says who is talking. */
+svg.voice-mark {
   flex: none;
   width: 20px;
   height: 20px;
@@ -267,38 +255,38 @@ svg.voice-thread-mark {
 }
 
 /* Who is talking, by which of the three stacked marks is showing. */
-.voice-cursor {
+.voice-face {
   --level: 0;
   display: grid;
   transform: scale(calc(1 + var(--level) * 0.2));
-  transform-origin: 2px 2px;
+  transform-origin: center;
   transition: transform 110ms linear;
 }
-.voice-cursor > .voice-mark {
+.voice-face > .voice-mark {
   grid-area: 1 / 1;
   transition: opacity var(--duration-med) var(--ease-out);
 }
-.voice-cursor__quiet {
+.voice-face > .voice-face__quiet {
   color: var(--muted);
 }
-.voice-cursor__person {
+.voice-face > .voice-face__person {
   color: var(--text);
   opacity: 0;
 }
-.voice-cursor__opensteer {
+.voice-face > .voice-face__opensteer {
   color: var(--ember);
   opacity: 0;
 }
-.voice-island[data-speaker="person"] .voice-cursor__person,
-.voice-island[data-speaker="opensteer"] .voice-cursor__opensteer {
+.voice-island[data-speaker="person"] .voice-face__person,
+.voice-island[data-speaker="opensteer"] .voice-face__opensteer {
   opacity: 1;
 }
-.voice-island[data-speaker="person"] .voice-cursor__quiet,
-.voice-island[data-speaker="opensteer"] .voice-cursor__quiet {
+.voice-island[data-speaker="person"] .voice-face__quiet,
+.voice-island[data-speaker="opensteer"] .voice-face__quiet {
   opacity: 0;
 }
-.voice-island[data-phase="connecting"] .voice-cursor,
-.voice-island[data-phase="thinking"] .voice-cursor {
+.voice-island[data-phase="connecting"] .voice-face,
+.voice-island[data-phase="thinking"] .voice-face {
   animation: voice-work 1.5s ease-in-out infinite;
 }
 @keyframes voice-work {
@@ -515,10 +503,10 @@ svg.voice-thread-mark {
   .voice-notice,
   .voice-island__caption,
   .voice-island__activity,
-  .voice-island[data-phase] .voice-cursor {
+  .voice-island[data-phase] .voice-face {
     animation: none;
   }
-  .voice-cursor {
+  .voice-face {
     transform: none;
     transition: none;
   }

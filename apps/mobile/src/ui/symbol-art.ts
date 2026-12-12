@@ -32,5 +32,6 @@ export const symbolArt: Partial<Record<SFSymbolName, string>> = {
   "square.fill.on.square.fill":
     "M9 3.5h9A2.5 2.5 0 0 1 20.5 6v9a2.5 2.5 0 0 1-2.5 2.5H9A2.5 2.5 0 0 1 6.5 15V6A2.5 2.5 0 0 1 9 3.5ZM17.5 17.5V18a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 18V9A2.5 2.5 0 0 1 6 6.5h.5",
   "text.quote": "M17 6H3M21 12H8M21 18H8M3 12v6",
+  waveform: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4",
   "waveform.path.ecg": "M22 12h-4l-3 8L9 4l-3 8H2",
 };

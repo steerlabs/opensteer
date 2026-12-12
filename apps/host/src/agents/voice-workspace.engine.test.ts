@@ -204,7 +204,7 @@ describe.skipIf(!qualify)("the Voice button in the shipped web app", () => {
           { timeout: 65_000 },
         );
         expect(await page.evaluate("window.peer.connectionState")).toBe("connected");
-        await page.getByRole("button", { name: "Voice history" }).waitFor({ timeout: 10_000 });
+        await page.getByRole("button", { name: "End voice" }).first().waitFor({ timeout: 10_000 });
         expect(page.url()).toBe(personal.hostOrigin.href);
         const wav = join(scratch, "question.wav");
         await speak(

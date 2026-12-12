@@ -21,7 +21,7 @@ const harness = vi.hoisted(() => ({
   setOptions: vi.fn(),
 }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
-vi.mock("../voice/cursor-mark.js", () => ({ PillMic: () => null, VoiceCursor: () => null }));
+vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("react-native", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
   type Children = { readonly children?: ReactNode };

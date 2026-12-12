@@ -74,9 +74,6 @@ export function heldWords(measured: number, held: number, newTurn: boolean): num
   return newTurn || measured === 0 ? measured : Math.max(held, measured);
 }
 
-/** The cursor's arrow on a 16 x 18 box: the one shape Voice wears, in the pill and on the move. */
-export const voiceCursorPath = "M2 2 2 15.2 5.6 11.9 8.1 17.3 10.4 16.3 8 11 13 10.7Z";
-
 /** A call's length the way a phone shows it: 0:07, 12:40, 1:02:09. */
 export function callClock(milliseconds: number): string {
   const total = Math.max(0, Math.floor(milliseconds / 1000));

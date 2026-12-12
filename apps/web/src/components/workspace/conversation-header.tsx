@@ -139,7 +139,7 @@ export function ConversationHeader({
         )}
         <span className="conv-header__mark" data-yield={barRanks.mark}>
           {voice ? (
-            <Icon className="voice-thread-mark" name="waveform" />
+            <Icon className="voice-mark" name="waveform" />
           ) : (
             <TaskMark size={20} mark={taskMark} />
           )}

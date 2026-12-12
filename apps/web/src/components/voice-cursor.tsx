@@ -123,7 +123,7 @@ export function useVoiceCursor(): VoiceCursor {
       clearTimeout(timer.current);
       // The show may have moved the pill: it starts from where the pill is now.
       frame.current = requestAnimationFrame(() => {
-        const box = document.querySelector(".voice-island .voice-cursor")?.getBoundingClientRect();
+        const box = document.querySelector(".voice-island .voice-face")?.getBoundingClientRect();
         const from = box && { x: box.left + box.width / 2, y: box.top + box.height / 2 };
         if (!aim || !from || crossesNativePage(from, aim)) {
           land();

@@ -33,7 +33,7 @@ beforeEach(async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   document.body.innerHTML = `
     <li data-voice-row="thr_1"><a>Task</a></li>
-    <section class="voice-island"><span class="voice-cursor"></span></section>`;
+    <section class="voice-island"><span class="voice-face"></span></section>`;
   row = document.querySelector("li")!;
   vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 100, 200, 30));
   document.elementFromPoint = () => row.querySelector("a");

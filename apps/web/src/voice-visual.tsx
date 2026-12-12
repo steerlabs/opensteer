@@ -166,7 +166,7 @@ function Rows() {
     <aside className="voice-visual__sidebar">
       <div data-voice-row="chat">Chat</div>
       <div>
-        <Icon className="voice-thread-mark" name="waveform" /> Voice <VoiceClock />
+        <Icon className="voice-mark" name="waveform" /> Voice <VoiceClock />
       </div>
       <h2>Tasks</h2>
       <div data-voice-row="nopa">Nopa reservation</div>
