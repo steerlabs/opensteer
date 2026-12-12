@@ -20,6 +20,7 @@ import {
   type UserId,
 } from "@opensteer/core";
 import {
+  pluginHostRunRetentionDays,
   PluginAgentStore,
   PluginStore,
   type PluginRecord,
@@ -500,10 +501,15 @@ export class PluginExecutions {
 
   startWorkspacePayloadRetention(days = 30, startupOwner?: UserId | null): Promise<void> {
     const run = (owner?: UserId) =>
-      (this.#retention ??= this.#retainWorkspacePayloads(days, owner)
-        .catch(() =>
+      (this.#retention ??= Promise.all([
+        this.#retainWorkspacePayloads(days, owner).catch(() =>
           this.options.onError(new Error("Workspace plugin payload retention sweep failed")),
-        )
+        ),
+        this.options.host?.tools.options.store
+          .deleteEndedRuns(new Date(Date.now() - pluginHostRunRetentionDays * dayMs))
+          .catch(this.options.onError),
+      ])
+        .then(() => undefined)
         .finally(() => {
           this.#retention = undefined;
         }));
