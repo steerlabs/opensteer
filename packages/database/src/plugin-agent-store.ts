@@ -462,12 +462,18 @@ export class PluginAgentStore {
       >
     >,
     runId?: import("@opensteer/core").RunId | null,
+    expiringInteraction?: string,
   ) {
     return this.database
       .updateTable("pluginExecutions")
       .set({ ...input, updatedAt: new Date() })
       .where("id", "=", id)
       .where("state", "in", ["running", "waiting", "answered"])
+      .$if(expiringInteraction !== undefined, (query) =>
+        query
+          .where("interactionId", "=", expiringInteraction!)
+          .where("state", "in", ["waiting", "answered"]),
+      )
       .$if(runId !== undefined, (query) =>
         query.where("runId", runId === null ? "is" : "=", runId ?? null),
       )

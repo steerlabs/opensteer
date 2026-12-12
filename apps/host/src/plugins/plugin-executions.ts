@@ -592,20 +592,14 @@ export class PluginExecutions {
     return this.options.host;
   }
   async #expireHost(previous: PluginExecutionRecord) {
-    const row = await this.options.records.execution(previous.id);
-    if (
-      row?.runner !== "host" ||
-      row.interactionId !== previous.interactionId ||
-      (row.state !== "waiting" && row.state !== "answered")
-    )
-      return;
-    await this.#record({
-      ...interrupted(row),
-      state: "expired",
-      reason: "The plugin question expired.",
-    });
+    if (!previous.interactionId) return;
+    await this.#record(
+      { ...interrupted(previous), state: "expired", reason: "The plugin question expired." },
+      false,
+      previous.interactionId,
+    );
   }
-  async #record(execution: PluginExecution, contactLost = false) {
+  async #record(execution: PluginExecution, contactLost = false, expiringInteraction?: string) {
     const row = await this.options.records.execution(execution.id);
     if (!row || row.caller !== execution.caller) return;
     const answer = execution.result?.execution;
@@ -640,13 +634,21 @@ export class PluginExecutions {
     if (receipt && "sealed" in receipt) delete receipt.sealed;
     const updated = terminal.has(row.state)
       ? undefined
-      : await this.options.records.updateLive(execution.id, {
-          state,
-          result,
-          reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
-          ...(hostEnded && receipt ? { hostCall: receipt } : {}),
-          ...evidence,
-        });
+      : await this.options.records.updateLive(
+          execution.id,
+          {
+            state,
+            result,
+            reason: unconfirmed && ownerCall ? pluginInterruptedReason : (execution.reason ?? null),
+            ...(hostEnded && receipt ? { hostCall: receipt } : {}),
+            ...evidence,
+          },
+          undefined,
+          expiringInteraction,
+        );
+    // An answer may already have resumed, or reached a new question, while its
+    // previous expiry callback was queued. Leave that round and its evidence alone.
+    if (!updated && expiringInteraction) return;
     if (!updated && evidence)
       await this.options.store.database
         .updateTable("pluginExecutions")
@@ -909,10 +911,13 @@ export class PluginExecutions {
       this.#submissions.delete(id);
     }
   }
-  async #invoke(caller: AgentCaller, id: string, work: () => Promise<PluginExecution>) {
-    let execution: PluginExecution;
+  async #invoke(caller: AgentCaller, id: string, work: () => Promise<HostReply>) {
+    let execution: HostReply;
     try {
       execution = await work();
+      // A parked worker belongs to the execution only if its Request commits.
+      // A failed attach must run the same terminal cleanup as a failed send.
+      if (execution.wait) return await this.#consume(caller, execution);
     } catch (error) {
       const stop = this.#submissions.get(id)?.signal.reason;
       if (

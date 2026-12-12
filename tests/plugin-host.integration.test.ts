@@ -186,6 +186,85 @@ test("an autonomous write and mixed outcomes in a batch keep their original inde
   expect(await saved()).toBe(before + 2);
 });
 
+test("each write in a batch needs its own decision and a decline stays at its index", async () => {
+  const caller = await f.run();
+  const before = await saved();
+  const first = pending.parse(
+    await f.call(caller, "plugin_call", {
+      calls: [add, { ...add, input: { text: "second" } }],
+    }),
+  );
+  await f.answer(first.requestId, false);
+  const resume = () => f.call(caller, "plugin_resume", { executionId: first.executionId });
+  const second = pending.parse(await resume());
+  expect(second.executionId).toBe(first.executionId);
+  expect(second.requestId).not.toBe(first.requestId);
+  expect(await f.home.store.requests.get(second.requestId)).toMatchObject({
+    presentation: { plugin: { decision: { arguments: { text: "second" } } } },
+  });
+  expect(await saved()).toBe(before);
+  await f.answer(second.requestId);
+  expect(await resume()).toMatchObject({
+    status: "completed",
+    result: {
+      execution: {
+        value: [
+          { ok: false, error: { code: "declined_by_person" } },
+          { ok: true, value: { notes: before + 1 } },
+        ],
+      },
+    },
+  });
+  expect(await saved()).toBe(before + 1);
+});
+
+test("a settings change refreshes the listing and invalidates an earlier approval", async () => {
+  const caller = await f.run();
+  const before = await saved();
+  const { executionId, requestId } = pending.parse(
+    await f.call(caller, "plugin_call", { calls: add }),
+  );
+  await f.answer(requestId);
+  const listed = (await f.storage.tool(f.owner, notes, "count"))!.listedAt;
+  await f.storage.generateSettings(notes, [{ name: "KEY", encryptedValue: "sealed" }]);
+  await f.call(caller, "plugin_search", { namespace: "tools.notes" });
+  const refreshed = (await f.storage.tool(f.owner, notes, "count"))!.listedAt;
+  expect(refreshed.getTime()).toBeGreaterThan(listed.getTime());
+  expect(await f.call(caller, "plugin_resume", { executionId })).toMatchObject({
+    status: "failed",
+    reason: expect.stringContaining("context-changed"),
+  });
+  expect(await saved()).toBe(before);
+});
+
+test("startup marks a claimed write without a receipt unknown and never sends it again", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  const { executionId } = receipt.parse(await f.call(caller, "plugin_call", { calls: add }));
+  const sent = (await f.home.records.execution(executionId))!.hostCall!;
+  expect(sent.sentAt).toBeTruthy();
+  expect(await f.home.records.claimHostSend(executionId, sent.round)).toBeUndefined();
+  // Reconstruct the durable state just before the reply transaction committed.
+  await f.database
+    .updateTable("pluginExecutions")
+    .set({
+      state: "running",
+      terminalEvidenceAt: null,
+      result: null,
+    })
+    .where("id", "=", executionId)
+    .execute();
+  expect(await f.home.records.claimHostSend(executionId, sent.round)).toBeUndefined();
+  await f.restart();
+  const resume = () => f.call(caller, "plugin_resume", { executionId });
+  for (let i = 0; i < 2; i++)
+    expect(await resume()).toMatchObject({
+      status: "interrupted",
+      reason: expect.stringContaining("outcome-unknown"),
+    });
+  expect(await saved()).toBe(before + 1);
+});
+
 test("a different argument digest cannot inherit an approval", async () => {
   const caller = await f.run();
   const before = await saved();
