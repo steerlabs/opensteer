@@ -384,8 +384,15 @@ export class PluginHostClient {
       cancelled.signal,
       ...(exchange.signal ? [exchange.signal] : []),
     ]);
+    const beforeSend = (error: unknown): never => {
+      if (timeout.aborted && error === timeout.reason)
+        throw new PluginHostError("not-started", "The plugin host was not ready in time.", {
+          cause: error,
+        });
+      throw error;
+    };
     for (let attempt = 1; ; attempt += 1) {
-      const lease = await this.#host.lease(signal);
+      const lease = await this.#host.lease(signal).catch(beforeSend);
       const settle = (error: unknown): unknown => {
         if (exchange.signal?.aborted) return exchange.signal.reason;
         if (lease.lost.aborted) return lease.lost.reason;
@@ -421,12 +428,12 @@ export class PluginHostClient {
       } catch (error) {
         try {
           if (!(error instanceof HostConnectionError)) throw settle(error);
-          signal.throwIfAborted();
+          if (signal.aborted) beforeSend(signal.reason);
           if (attempt === 1 && !(exchange.body instanceof ReadableStream)) {
             // Keep this lease until the supervisor can distinguish a failed
             // connection from an exited host. Released leases never signal loss.
-            if (!lease.lost.aborted) await lease.check(signal);
-            signal.throwIfAborted();
+            if (!lease.lost.aborted) await lease.check(signal).catch(beforeSend);
+            if (signal.aborted) beforeSend(signal.reason);
             if (lease.lost.aborted) continue;
           }
           throw new PluginHostError("not-started", error.message, { cause: error.cause });

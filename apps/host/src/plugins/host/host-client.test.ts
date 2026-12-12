@@ -149,6 +149,23 @@ describe("the plugin host client", () => {
     expect(fake.events).toEqual(["lease 1", "release 1"]);
   });
 
+  it("knows a deadline during the check after refusal left the request unsent", async () => {
+    const deadline = new AbortController();
+    const reason = new DOMException("deadline", "TimeoutError");
+    const fake = host(`http://127.0.0.1:${await freePort()}`);
+    vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    fake.check.mockImplementation(async (signal) => {
+      deadline.abort(reason);
+      signal!.throwIfAborted();
+    });
+    await expect(new PluginHostClient(fake).health()).rejects.toMatchObject({
+      kind: "not-started",
+      cause: reason,
+    });
+    expect(fake.check).toHaveBeenCalledOnce();
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
+
   it("does not replay a request that reached the server before a reset", async () => {
     const seen = Promise.withResolvers<string>();
     const fake = host(
