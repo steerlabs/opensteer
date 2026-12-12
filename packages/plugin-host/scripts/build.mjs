@@ -16,7 +16,7 @@ const conditions = ["workerd","worker","browser"];
 // identity (in particular Effect services) even when two imports use different subpaths.
 async function vendor() {
   const paths = new Map();
-  for(const key of [".","./runtime","./contract","./entry","./source","./graphql","./skills","./openapi"])
+  for(const key of [".","./runtime","./contract","./entry","./source","./graphql","./skills","./openapi","./desktop","./page","./preview"])
     paths.set("apps"+key.slice(1),join(framework,manifest.exports[key].slice("./src/".length)));
   for(const file of (await readdir(join(framework,"providers"))).sort())
     if(file.endsWith(".ts"))paths.set("apps/providers/"+file.slice(0,-3), join(framework,"providers",file));
@@ -25,18 +25,31 @@ async function vendor() {
     const specifier="effect"+key.slice(1);
     paths.set(specifier,fromFramework.resolve(specifier));
   }
-  for (const specifier of ["effect/crypto/Digest","effect/reactivity/Reactivity"]) paths.set(specifier,fromFramework.resolve(specifier));
+  // Resolve the wildcard through package exports too, which excludes private subpaths.
+  const dist = dirname(fromFramework.resolve("effect"));
+  for (const file of (await readdir(dist,{recursive:true})).sort()) {
+    if (!file.endsWith(".js")) continue;
+    const id="effect/"+file.slice(0,-3).split(sep).join("/");
+    try {
+      paths.set(id,fromFramework.resolve(id));
+    } catch (error) {
+      if (error.code!=="ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
+    }
+  }
   const entries = Object.fromEntries([...paths.keys()].map((id,i)=>[id,`v${i}.js`]));
   const result = await build({
     absWorkingDir:root,entryPoints:Object.fromEntries([...paths.values()].map((file,i)=>[`v${i}`,file])),
     bundle:true,splitting:true,format:"esm",target:"es2023",platform:"browser",conditions,
-    minify:true,external:["cloudflare:workers","node:assert"],write:false,outdir:"vendor",
+    minify:true,external:["cloudflare:workers","node:assert"],write:false,outdir:"vendor",metafile:true,
     plugins:[{name:"plugin-source",setup(b){
-      b.onResolve({filter:/\/internal\/source-files\.ts$/},()=>({path:"opensteer:source",external:true}));
+      b.onResolve({filter:/\/internal\/source-files\.ts$/},()=>({path:"./inventory.js",external:true}));
     }}]
   });
   const files = Object.fromEntries(result.outputFiles.map(file=>[basename(file.path),file.text]));
-  return {appsVersion:manifest.version,effectVersion:effect.version,entries,files};
+  const imports=Object.fromEntries(Object.entries(result.metafile.outputs).map(([path,output])=>[
+    basename(path),output.imports.filter(item=>!item.external).map(item=>basename(item.path))
+  ]));
+  return {appsVersion:manifest.version,effectVersion:effect.version,entries,files,imports};
 }
 
 export async function buildHost(directory=join(root,"dist/worker")) {

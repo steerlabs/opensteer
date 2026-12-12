@@ -11,24 +11,21 @@ import {compile,description,type Compile,type Compiled} from "../protocol.ts";
 import {compatibilityDate,type Env} from "./env.ts";
 import vendorText from "./vendor.json";
 
-const vendor: {appsVersion:string;effectVersion:string;entries:Record<string,string>;files:Record<string,string>} = JSON.parse(vendorText);
+const vendor: {appsVersion:string;effectVersion:string;entries:Record<string,string>;files:Record<string,string>;imports:Record<string,string[]>} = JSON.parse(vendorText);
 const entry = "__plugin_entry.ts";
 const encoder = new TextEncoder();
 const sourceLimit = 20 * 1024 * 1024;
 const codeLimit = 64 * 1024 * 1024;
 const buildMs = 180_000;
-const prefix = "// migrations ";
 const manifest = z.array(z.object({id:z.int().positive(),file:z.string(),digest:z.string().length(64)}));
 export type Migration = z.infer<typeof manifest>[number];
+// Store the exact modules linked at publish time. A later framework update must
+// not change an installed build or require the old vendor file to remain on disk.
+export const archive = z.object({modules:z.record(z.string(),z.string()),migrations:manifest});
 
 export async function digest(text:string){
   const buffer=await crypto.subtle.digest("SHA-256",encoder.encode(text));
   return Array.from(new Uint8Array(buffer),n=>n.toString(16).padStart(2,"0")).join("");
-}
-
-export function migrations(bundle:string) {
-  if(!bundle.startsWith(prefix))throw new Error("Missing migration manifest");
-  return manifest.parse(JSON.parse(bundle.slice(prefix.length,bundle.indexOf("\n"))));
 }
 
 function sources(input:Compile) {
@@ -95,18 +92,15 @@ function dependencies(pkg:Compile["packageJson"]){
   return {install,warnings};
 }
 
-function pluginFiles(fs:InMemoryFileSystem, files:Record<string,string>, binary:Map<string,Uint8Array>):Plugin {
+function pluginFiles(fs:InMemoryFileSystem, imports:Set<string>, binary:Map<string,Uint8Array>):Plugin {
   return {name:"plugin-files",setup(b){
     b.initialOptions.logLevel="silent";
     b.onResolve({filter:/^(apps|effect)(\/.*)?$/},args=>{
       const file=vendor.entries[args.path];
-      return file ? {path:"node_modules/.vendor/"+file,namespace:"virtual"} : {errors:[{text:"Unknown framework import "+args.path}]};
+      if(!file)return {errors:[{text:"Unknown framework import "+args.path}]};
+      imports.add(file);
+      return {path:"./"+file,external:true};
     });
-    b.onResolve({filter:/^opensteer:source$/},()=>({path:"source",namespace:"inventory"}));
-    b.onLoad({filter:/.*/,namespace:"inventory"},()=>({
-      contents:"export const sourceFiles="+JSON.stringify(Object.fromEntries(Object.entries(files).filter(([path])=>!binary.has(path)&&servedSourceFile(path))))+";",
-      loader:"js"
-    }));
     b.onLoad({filter:/.*/,namespace:"virtual"},args=>{
       if(args.path.startsWith("node_modules/"))return;
       const data=binary.get(args.path);
@@ -119,8 +113,8 @@ function pluginFiles(fs:InMemoryFileSystem, files:Record<string,string>, binary:
 
 // A fresh worker has neither a database bridge nor capability bindings. Explicitly
 // null outbound also denies fetch during module evaluation and Layer construction.
-export async function describe(loader:WorkerLoader,bundle:string) {
-  const code=loader.load({compatibilityDate,mainModule:"app.js",modules:{"app.js":bundle},globalOutbound:null});
+export async function describe(loader:WorkerLoader,modules:Record<string,string>) {
+  const code=loader.load({compatibilityDate,mainModule:"app.js",modules,globalOutbound:null});
   const raw = await (code.getEntrypoint() as unknown as AppEntrypoint).describe();
   if(encoder.encode(JSON.stringify(raw)).length>1024*1024)throw new Error("Plugin description exceeds 1 MiB.");
   const parsed=description.safeParse(raw);
@@ -155,20 +149,29 @@ async function build(env:Env,input:Compile):Promise<Compiled> {
     });
     if(installed.warnings.length)throw new Error(installed.warnings.join("\n"));
   }
-  for(const [file,text] of Object.entries(vendor.files))fs.write("node_modules/.vendor/"+file,text);
+  const imports=new Set<string>();
   for(const [path,text] of Object.entries(files))fs.write(path,text);
   fs.write(entry,entrySource({appsVersion:vendor.appsVersion,effectVersion:vendor.effectVersion,migrations:migrations.map(m=>m.file)}));
   const built=await createApp({
     files:fs,installDependencies:false,server:entry,conditions:["workerd","worker","browser"],
     loader:{".md":"text",".sql":"text"},target:"es2023",minify:true,
-    __dangerouslyUseEsBuildPluginsDoNotUseOrYouWillBeFired:[pluginFiles(fs,files,binary)]
+    __dangerouslyUseEsBuildPluginsDoNotUseOrYouWillBeFired:[pluginFiles(fs,imports,binary)]
   });
   const module=built.modules[built.mainModule];
   if(typeof module!=="string"||Object.keys(built.modules).length!==1)throw new Error("Expected a single plugin module.");
-  const bundle=prefix+JSON.stringify(migrations)+"\n"+module;
+  // Keep the framework out of the in-worker TypeScript compile. The build
+  // script has already bundled its public entry points and their shared chunks.
+  const modules:Record<string,string>={"app.js":module};
+  for(const file of imports)for(const dependency of vendor.imports[file]!)imports.add(dependency);
+  for (const file of [...imports].sort()) modules[file]=vendor.files[file]!;
+  if(imports.has(vendor.entries["apps/source"]!)){
+    const served=Object.fromEntries(Object.entries(files).filter(([path])=>!binary.has(path)&&servedSourceFile(path)));
+    modules["inventory.js"]="export const sourceFiles="+JSON.stringify(served)+";";
+  }
+  const bundle=JSON.stringify({modules,migrations});
   const bytes=encoder.encode(bundle).length;
   if(bytes>codeLimit)throw new Error("Plugin bundle exceeds 64 MiB.");
-  await describe(env.LOADER,bundle);
+  await describe(env.LOADER,modules);
   return {ok:true,bundle,bytes,digest:await digest(bundle),warnings:[...warnings,...built.warnings??[]]};
 }
 

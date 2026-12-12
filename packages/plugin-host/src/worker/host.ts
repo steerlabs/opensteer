@@ -3,7 +3,7 @@ import {CALL_HEADER,IDENTITY_HEADER,CONTRACT_VERSION,type AppEntrypoint,type App
 import {build,context,headers,routes, type Stamp,type CallbackInput,type CallContext} from "../protocol.ts";
 import {APP_DATABASE_FACET,openInvocation,type Invocation} from "./app-database.ts";
 import {Accounts,Pages,Settings,Telemetry,home,type Binding,type Call} from "./capabilities.ts";
-import {compilePlugin,describe,digest,migrations,type Migration} from "./compiler.ts";
+import {compilePlugin,describe,digest,archive,type Migration} from "./compiler.ts";
 import {compatibilityDate,type Env} from "./env.ts";
 import {Files} from "./files.ts";
 import {checkedReport} from "./report.ts";
@@ -25,7 +25,7 @@ async function readBuild(env:Env,id:string){
   if(!response.ok)throw new Error("Plugin build is unavailable.");
   const text=await response.text();
   if(await digest(text)!==id)throw new Error("Plugin build failed its digest check.");
-  return text;
+  return archive.parse(JSON.parse(text));
 }
 
 function callContext(request:Request):CallContext{
@@ -66,7 +66,7 @@ export class PluginHost extends DurableObject<Env>{
     const worker=this.env.LOADER.get(plugin+":"+build,async()=>({
       compatibilityDate,mainModule:"entry.js",
       modules:{
-        "app.js":await readBuild(this.env,build),
+        ...(await readBuild(this.env,build)).modules,
         "entry.js":`import App from "./app.js";
           export default class extends App {
             constructor(ctx,env) {
@@ -186,8 +186,8 @@ export class PluginHost extends DurableObject<Env>{
     this.#preparing=true;
     try{
       const code=await readBuild(this.env,stamp.build);
-      const description=await describe(this.env.LOADER,code);
-      const next=migrations(code);
+      const description=await describe(this.env.LOADER,code.modules);
+      const next=code.migrations;
       const known=this.ctx.storage.kv.get<Migration[]>("applied")??[];
       const latest=Math.max(0,...known.map(m=>m.id));
       for(const m of next){
