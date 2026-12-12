@@ -410,8 +410,15 @@ export class UiBuildService {
             .selectFrom("uiBuilds")
             .select(["publisherConnectionId", "activatorConnectionId", "carriedConnectionIds"])
             .where("platform", "=", platform)
-            .where("buildId", "=", update.buildId)
             .where("active", "=", true)
+            // The Home stamps drafts with their root task, including delegated work. Once
+            // applied, that task can adjust its own replacement, even after the original ages out.
+            .where((eb) =>
+              eb.or([
+                eb("buildId", "=", update.buildId),
+                sql<boolean>`review->>'taskId' = ${update.threadId}`,
+              ]),
+            )
             .executeTakeFirst();
           const ids = replaced
             ? unique([

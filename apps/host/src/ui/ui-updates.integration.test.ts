@@ -392,9 +392,22 @@ it("carries the publisher through a reviewed update and reverts on disconnect", 
     const draft = (await uiState(host)).web.builds[0]!;
     expect(draft.draft).toBe(true);
     await activate(host, draft.buildId);
+
+    // The owner can ask for another adjustment in the same conversation after applying.
+    await writeWeb(home, "adjusted", "Adjusted");
+    const result = await publishFromTask(host, r.taskId, "adjusted");
+    expect(result.assistantText).not.toContain("failed");
+    const web = (await uiState(host)).web;
+    expect(web.active?.buildId).toBe(draft.buildId);
+    const next = web.builds[0]!;
+    expect(next).toMatchObject({
+      draft: true,
+      review: { taskId: r.taskId, replaces: draft.buildId },
+    });
+    await activate(host, next.buildId);
     await disconnect(host, agent.id);
     expect((await uiState(host)).web.active).toBeNull();
-    await expect(activate(host, draft.buildId)).rejects.toThrow(/connected/u);
+    await expect(activate(host, next.buildId)).rejects.toThrow(/connected/u);
   });
 });
 it("rejects a late update after the person has chosen another interface", async () => {

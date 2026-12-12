@@ -118,7 +118,23 @@ it("keeps the replaced build's connection when a task the update task delegated 
         "No update task started",
       );
 
-      // The update task hands the build and its publication to a task of its own.
+      // The owner applies a first preview, then asks for a delegated adjustment in the same task.
+      await write("first", "First preview");
+      const first = await say(
+        host,
+        taskId,
+        toolCall("opensteer_command", {
+          command: { type: "ui.publish", platform: "web", path: "first" },
+        }),
+      );
+      expect(first.assistantText).not.toContain("failed");
+      const preview = await database()
+        .selectFrom("uiBuilds")
+        .select("buildId")
+        .where("active", "=", false)
+        .executeTakeFirstOrThrow();
+      await activate(host, preview.buildId);
+
       await write("updated", "Theirs, updated");
       const delegated = await say(
         host,
@@ -145,7 +161,7 @@ it("keeps the replaced build's connection when a task the update task delegated 
       );
       // It is still that agent's interface: its Disconnect must still revert it.
       expect(updated.carriedConnectionIds).toEqual([agent.id]);
-      expect(updated.review?.taskId).toBe(taskId);
+      expect(updated.review).toMatchObject({ taskId, replaces: preview.buildId });
     },
     { uiRelease: release, engineArguments: engine },
   );
