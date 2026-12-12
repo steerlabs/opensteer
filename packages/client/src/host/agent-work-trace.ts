@@ -54,7 +54,7 @@ export interface WorkTraceStep {
   /** The compact row under the place heading, shared by both clients. */
   readonly head: ActivityStepHead;
   readonly startedAt: string;
-  /** When its last operation ended or was refused; its start while it still runs. */
+  /** Latest recorded time among the operations represented by this step. */
   readonly at: string;
 }
 
@@ -83,6 +83,8 @@ export interface WorkTraceStretch {
   /** Its first step's id: stable as steps are appended. */
   readonly key: string;
   readonly place: WorkTracePlace;
+  /** Overlapping calls can end in a different order than they started. */
+  readonly lastAt: string;
   readonly time: string;
   readonly runs: readonly WorkTraceRun[];
   readonly steps: readonly WorkTraceStep[];
@@ -310,6 +312,10 @@ function placeOf(key: string, target: AgentOperationTarget, sharedDeviceName?: s
   };
 }
 
+function laterTime(left: string, right: string): string {
+  return Date.parse(right) > Date.parse(left) ? right : left;
+}
+
 /**
  * An agent's operations, oldest first, as its trace: consecutive steps in one place form a
  * stretch under that place, and consecutive identical steps that ended become one step with a
@@ -324,23 +330,26 @@ export function workTrace(
     key: string;
     place: Omit<WorkTracePlace, "tabId">;
     tabId: string | null;
+    lastAt: string;
     steps: StepDraft[];
   }[] = [];
   for (const operation of operations) {
+    const step = stepFrom(operation);
     const key = agentPlaceKey(operation.target);
     let stretch = stretches.at(-1);
     if (stretch?.place.key !== key) {
       const place = placeOf(key, operation.target, options.sharedDeviceName);
-      stretch = { key: operation.id, place, tabId: null, steps: [] };
+      stretch = { key: operation.id, place, tabId: null, lastAt: step.at, steps: [] };
       stretches.push(stretch);
+    } else {
+      stretch.lastAt = laterTime(stretch.lastAt, step.at);
     }
     if (operation.tabId) stretch.tabId = operation.tabId;
-    const step = stepFrom(operation);
     const previous = stretch.steps.at(-1);
     if (previous && joins(previous, step)) {
       previous.operationIds.push(operation.id);
       previous.count += 1;
-      previous.at = step.at;
+      previous.at = laterTime(previous.at, step.at);
     } else stretch.steps.push(step);
   }
   let running: WorkTraceStep | undefined;
@@ -349,11 +358,12 @@ export function workTrace(
     running =
       steps.findLast((step) => step.state === "active" || step.state === "asking") ?? running;
     const start = formatClockTime(steps[0]!.startedAt);
-    const end = formatClockTime(steps.at(-1)!.at);
+    const end = formatClockTime(stretch.lastAt);
     return {
       key: stretch.key,
       place: { ...stretch.place, tabId: stretch.tabId },
       steps,
+      lastAt: stretch.lastAt,
       runs: workTraceRuns(steps),
       time: start && end && start !== end ? `${start}–${end}` : start || end,
     };

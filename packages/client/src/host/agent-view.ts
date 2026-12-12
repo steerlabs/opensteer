@@ -151,7 +151,7 @@ export function agentHistory(input: {
 export function agentHistoryLastAt(history: AgentHistory): string | null {
   const item = history.days.at(-1)?.items.at(-1);
   if (!item) return null;
-  return item.kind === "command" ? item.row.at : (item.stretch.steps.at(-1)?.at ?? null);
+  return item.kind === "command" ? item.row.at : item.stretch.lastAt;
 }
 
 /* ------------------------------------------------------------------------- *

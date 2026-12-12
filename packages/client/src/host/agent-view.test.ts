@@ -106,6 +106,25 @@ describe("an agent's history", () => {
     expect(agentHistoryLastAt(history)).toBe(third.completedAt);
   });
 
+  it("keeps the latest finish when overlapping calls fold or appear on different rows", () => {
+    const first = operation(personal, at(0, 0), { completedAt: at(0, 10) });
+    const repeated = operation(personal, at(0, 1), { completedAt: at(0, 2) });
+    const other = operation(personal, at(0, 3), { tool: "tab_open", completedAt: at(0, 4) });
+    const history = agentHistory({
+      page: page([first, repeated, other]),
+      loadingMore: false,
+      failed: false,
+    });
+    const item = history.days[0]!.items[0]!;
+    if (item.kind !== "stretch") throw new Error("Expected a stretch of work");
+    expect(item.stretch.time).toBe("10:00–10:10");
+    expect(item.stretch.steps.map(({ count, at }) => [count, at])).toEqual([
+      [2, first.completedAt],
+      [1, other.completedAt],
+    ]);
+    expect(agentHistoryLastAt(history)).toBe(first.completedAt);
+  });
+
   it("dates an older day plainly, and orders pages read out of order by when each step began", () => {
     const old = operation(work, at(5, 0));
     const recent = operation(personal, at(0, 0));
