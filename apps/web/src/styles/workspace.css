@@ -22,7 +22,7 @@
   /* A dock slid away sits past the right edge, out of sight and out of reach. */
   overflow: clip;
   padding-bottom: var(--keyboard-inset, 0px);
-  --dock-width: 380px;
+  --dock-width: 400px;
   --keyboard-inset: 0px;
 }
 
@@ -2996,6 +2996,29 @@
 .workspace--work:not(.workspace--phone-stage)
   :is(.transcript, .composer-dock, .request-stack, .tasks-home__scroll) {
   padding-inline: var(--pane-inset);
+}
+
+/* Keep short blocks aligned with prose. Only content wider than the reading column
+   grows into the space beside it. The query container is the transcript scrollport. */
+.workspace--work:not(.workspace--phone-stage) .transcript-scroll > .transcript {
+  --wide-block-width: calc(100cqi - 2 * var(--pane-inset));
+
+  &
+    :is(.turn, .turn__content)
+    > .msg--assistant__body
+    > .md-prose
+    > :is(table, .md-block:not(.md-block--draft)),
+  & .reply__line:has(> :is(.reply__bubble--code, .reply__bubble--wide)) {
+    align-self: center;
+    width: max-content;
+    min-width: 100%;
+    max-width: var(--wide-block-width);
+  }
+
+  & .transcript__row > .app-card:not(.app-card--tab) {
+    align-self: center;
+    width: var(--wide-block-width);
+  }
 }
 
 /* Under a place on a phone it is a sheet as wide as the screen. */

@@ -32,7 +32,13 @@ import { ToastToolbarContext, useToastPlacement } from "../toast.js";
 export const BesideSlot = createContext<HTMLElement | null>(null);
 
 const dockWidthKey = "opensteer.dock-width";
-const dockWidthRange: PaneSizeRange = { defaultValue: 400, max: 560, min: 340, step: 20 };
+// The saved preference has no fixed ceiling. Only the space beside the open tab limits it.
+const dockWidthRange: PaneSizeRange = {
+  defaultValue: 400,
+  max: Number.POSITIVE_INFINITY,
+  min: 340,
+  step: 20,
+};
 /**
  * The sheet in the middle keeps at least this much beside the dock: a wide remembered dock gives
  * way, and the dock's seam pulled far past it puts the sheet away.
@@ -71,33 +77,9 @@ export function WorkspaceLayout({
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const [beside, setBeside] = useState<HTMLElement | null>(null);
   const setToastPlacement = useToastPlacement();
-  // The widest the dock can be beside the middle's floor. Only this is kept, not the width it
-  // comes from, so a sidebar dragged beside the workspace renders it only where the limit moves.
-  const [dockMax, setDockMax] = useState(dockWidthRange.max);
+  const [dockMax, setDockMax] = useState(dockWidthRange.defaultValue);
   const [dockPreference, commitDockPreference] = usePersistedPaneSize(dockWidthKey, dockWidthRange);
   const keyboardInset = useVisualViewportKeyboardInset();
-
-  /** The dock's width that leaves the middle at its floor, as the layout stands. */
-  const roomBeside = useCallback(() => {
-    const element = layoutRef.current;
-    if (!element) return Number.POSITIVE_INFINITY;
-    const width = Math.round(element.getBoundingClientRect().width);
-    // The sheet's gutters are the middle's own (workspace.css), read rather than repeated here.
-    const middle = middleRef.current ? getComputedStyle(middleRef.current) : null;
-    const gutters =
-      (parseFloat(middle?.paddingLeft ?? "") || 0) + (parseFloat(middle?.paddingRight ?? "") || 0);
-    return width - sheetFloor - gutters;
-  }, []);
-
-  useLayoutEffect(() => {
-    const element = layoutRef.current;
-    if (!element) return;
-    const measure = () =>
-      setDockMax(Math.max(dockWidthRange.min, Math.min(dockWidthRange.max, roomBeside())));
-    const stopResize = observeResize([element], measure);
-    measure();
-    return stopResize;
-  }, [roomBeside]);
 
   const docked = work && !phone;
   const dockWidth = Math.min(dockPreference, dockMax);
@@ -107,6 +89,44 @@ export function WorkspaceLayout({
     shownDock.current = width;
     layoutRef.current?.style.setProperty("--dock-width", `${width}px`);
   }, []);
+  const movingDock = useRef(false);
+  const holdDock = useCallback(
+    (moving: boolean) => {
+      movingDock.current = moving;
+      layout.hold(moving);
+    },
+    [layout],
+  );
+
+  useLayoutEffect(() => {
+    const element = layoutRef.current;
+    const middle = middleRef.current;
+    if (!docked || !element || !middle) return;
+    let followingSidebar = false;
+    const measure = () => {
+      const style = getComputedStyle(middle);
+      const gutters = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const max = Math.max(dockWidthRange.min, element.clientWidth - sheetFloor - gutters);
+      // While the navigation sidebar moves, follow it without rendering the workspace per
+      // frame. Publish the final limit to the separator when the sidebar settles.
+      if (followingSidebar || (layout.get() === "dragging" && !movingDock.current)) {
+        followingSidebar = layout.get() === "dragging";
+        const width = Math.min(dockPreference, max);
+        if (dock.open && width !== shownDock.current) showDock(width);
+        if (followingSidebar) return;
+      }
+      setDockMax(max);
+    };
+    measure();
+    const stopResize = observeResize([element], measure);
+    const stopPhase = layout.subscribe(() => {
+      if (followingSidebar && layout.get() !== "dragging") measure();
+    });
+    return () => {
+      stopResize();
+      stopPhase();
+    };
+  }, [dock.open, dockPreference, docked, layout, showDock]);
 
   // Letting the seam go now would put the place away. Held until the layout no longer docks, so
   // the place stays veiled, and the page above it, until it is gone.
@@ -117,11 +137,10 @@ export function WorkspaceLayout({
   const placeSeam = useMemo<SeamBeside>(
     () => ({
       hint: "Release to hide computer",
-      most: roomBeside,
       onHide: nav.hideComputer,
       onReach: setYielding,
     }),
-    [nav.hideComputer, roomBeside],
+    [nav.hideComputer],
   );
   const conversationHidden = docked && !dock.open;
   const [slotOpen, setSlotOpen] = useState(dock.open);
@@ -276,9 +295,12 @@ export function WorkspaceLayout({
           beside={placeSeam}
           max={dockMax}
           min={dockWidthRange.min}
-          onCommit={commitDockPreference}
+          onCommit={(width) => {
+            // A click or an outward key at a temporary limit must keep the wider preference.
+            if (width !== dockWidth) commitDockPreference(width);
+          }}
           onHide={dock.close}
-          onMovingChange={layout.hold}
+          onMovingChange={holdDock}
           range={dockWidthRange}
           show={showDock}
           side="right"

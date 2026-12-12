@@ -60,22 +60,19 @@ export function rubberBand(overshoot: number, reach = 40): number {
 
 /** The size a held seam shows for the size the pointer asks for, and where that stands. */
 export function paneDrag({
-  besideMost = null,
   detent,
   hides,
+  hidesBeside = false,
   max,
   min,
   requested,
 }: {
-  /**
-   * The pane's size that leaves the sheet beside at its floor, when pulling the pane far past it
-   * offers to hide that sheet; null when it cannot hide.
-   */
-  besideMost?: number | null;
   /** The default, which catches a pane passing near it. */
   detent: number;
   /** Whether pulling far under the least offers to hide the pane. */
   hides: boolean;
+  /** Whether pulling far past the maximum offers to hide the sheet beside the pane. */
+  hidesBeside?: boolean;
   max: number;
   min: number;
   requested: number;
@@ -88,10 +85,7 @@ export function paneDrag({
   }
   if (requested > max)
     return {
-      edge:
-        besideMost !== null && requested > Math.max(max, besideMost) + paneHideReach
-          ? "hide-beside"
-          : "strain",
+      edge: hidesBeside && requested > max + paneHideReach ? "hide-beside" : "strain",
       size: Math.round(max + rubberBand(requested - max)),
     };
   if (Math.abs(requested - detent) < detentReach) return { edge: "detent", size: detent };
@@ -268,8 +262,6 @@ let seamsMoving = 0;
 export interface SeamBeside {
   /** What letting go there does, said over the sheet. */
   readonly hint: string;
-  /** The pane's size that leaves the sheet at its floor, read as a gesture begins. */
-  readonly most: () => number;
   /**
    * Letting go now would hide the sheet, or no longer would. Once it has hidden the sheet, the
    * seam says nothing more: the owner, whose layout changes, clears it.
@@ -280,8 +272,6 @@ export interface SeamBeside {
 
 interface Gesture {
   readonly pointerId: number;
-  /** The sheet beside's `most` as the gesture began, or null when it cannot hide. */
-  readonly besideMost: number | null;
   readonly startSize: number;
   readonly startX: number;
   edge: PaneEdge;
@@ -450,7 +440,6 @@ export function PaneResizeHandle({
     settling.current = null;
     const detent = clampPaneSize(range.defaultValue, min, max);
     gesture.current = {
-      besideMost: beside ? beside.most() : null,
       // Held at the default, it is already caught there: no pulse for the first move.
       edge: paneDrag({ detent, hides: false, max, min, requested: shown.current }).edge,
       frame: null,
@@ -471,9 +460,9 @@ export function PaneResizeHandle({
     const current = gesture.current;
     if (!current || current.pointerId !== event.pointerId) return;
     const next = paneDrag({
-      besideMost: current.besideMost,
       detent: clampPaneSize(range.defaultValue, min, max),
       hides: onHide !== undefined,
+      hidesBeside: beside !== undefined,
       max,
       min,
       requested: paneSizeFromPointer({

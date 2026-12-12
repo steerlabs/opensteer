@@ -35,16 +35,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Where the sheet beside a pane left at 260 would stand at its floor. */
-const besideMost = 600;
-
 function mount(props: { value?: number; hides?: boolean; beside?: boolean } = {}) {
   const shown: number[] = [];
   const onCommit = vi.fn();
   const onHide = vi.fn();
   const beside = {
     hint: "Release to hide sheet",
-    most: vi.fn(() => besideMost),
     onHide: vi.fn(),
     onReach: vi.fn(),
   } satisfies SeamBeside;
@@ -139,10 +135,9 @@ describe("PaneResizeHandle gestures", () => {
   it("hides the sheet beside when let go far past its floor, and only then", async () => {
     const { beside, handle, onCommit } = mount({ beside: true });
     expect(handle.querySelector(".seam__hint--beside")?.textContent).toBe("Release to hide sheet");
-    const far = 500 + (besideMost - 260) + paneHideReach + 10;
+    const far = 500 + (range.max - 260) + paneHideReach + 10;
     act(() => pointer(handle, "pointerdown", 500));
-    expect(beside.most).toHaveBeenCalledTimes(1);
-    act(() => pointer(handle, "pointermove", 700));
+    act(() => pointer(handle, "pointermove", far - 10));
     await act(frame);
     expect(handle.getAttribute("data-edge")).toBe("strain");
     act(() => pointer(handle, "pointermove", far));
@@ -158,11 +153,11 @@ describe("PaneResizeHandle gestures", () => {
 
   it("brought back from hiding the sheet beside, keeps it and settles at the most", async () => {
     const { beside, handle, onCommit } = mount({ beside: true });
-    const far = 500 + (besideMost - 260) + paneHideReach + 10;
+    const far = 500 + (range.max - 260) + paneHideReach + 10;
     act(() => pointer(handle, "pointerdown", 500));
     act(() => pointer(handle, "pointermove", far));
     await act(frame);
-    act(() => pointer(handle, "pointermove", 700));
+    act(() => pointer(handle, "pointermove", far - 10));
     await act(frame);
     expect(beside.onReach.mock.calls).toEqual([[true], [false]]);
     act(() => pointer(handle, "pointermove", far));

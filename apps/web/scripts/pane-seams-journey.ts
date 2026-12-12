@@ -33,9 +33,9 @@ const dock = {
   name: "Resize conversation",
   pane: ".workspace__conversation",
   min: 340,
-  max: 560,
   home: 400,
 };
+const sheetFloor = 240;
 
 /**
  * Counts, while a pane's seam is held, React commits and renders of the two components that own
@@ -404,17 +404,36 @@ try {
     "held, the conversation follows the pointer without rendering the workspace",
     async () => {
       const start = await widthOf(page, dock.pane);
-      const held = await hold(page, dock.name, dock.pane, -60, 20);
+      const held = await hold(page, dock.name, dock.pane, -320, 20);
       const { commits, ownerRenders, frames } = await held.release();
       await settle(page);
       const end = await widthOf(page, dock.pane);
       const observed = { start, end, widths: held.widths, commits, ownerRenders, frames };
-      expectThat(observed, held.widths.at(-1) === start + 60, "the conversation did not follow");
-      expectThat(observed, end === start + 60, "the width is not kept");
+      expectThat(observed, held.widths.at(-1) === start + 320, "the conversation did not follow");
+      expectThat(observed, end === start + 320, "the width is not kept");
       expectThat(observed, ownerRenders === 0, "the shell or the workspace rendered while held");
       return observed;
     },
   );
+
+  await check("a narrow window limits the dock without replacing its saved width", async () => {
+    const kept = await widthOf(page, dock.pane);
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 900, height: viewport.height });
+    await settle(page);
+    const limited = await widthOf(page, dock.pane);
+    const middle = await widthOf(page, ".place");
+    const seam = page.getByRole("separator", { name: dock.name });
+    await seam.press("ArrowLeft");
+    const stored = await page.evaluate(() => localStorage.getItem("opensteer.dock-width"));
+    await page.setViewportSize(viewport);
+    await settle(page);
+    const restored = await widthOf(page, dock.pane);
+    const observed = { kept, limited, middle, stored, restored };
+    expectThat(observed, limited < kept && middle === sheetFloor, "the tab lost its minimum width");
+    expectThat(observed, stored === String(kept) && restored === kept, "the dock lost its width");
+    return observed;
+  });
 
   await check("past its most the sidebar gives, then springs back to it", async () => {
     const held = await hold(page, sidebar.name, sidebar.pane, 200);
@@ -450,11 +469,17 @@ try {
     await seam.focus();
     await page.keyboard.press("End");
     const keyed = await widthOf(page, dock.pane);
+    const middle = await widthOf(page, ".place");
+    const max = Number(await seam.getAttribute("aria-valuemax"));
     await seam.dblclick();
     const spring = await sampleWidths(page, dock.pane, 500);
     await settle(page);
-    const observed = { keyed, spring };
-    expectThat(observed, keyed === dock.max, "End did not take the dock to its most at once");
+    const observed = { keyed, max, middle, spring };
+    expectThat(
+      observed,
+      keyed === max && middle === sheetFloor,
+      "End did not reach the tab's floor",
+    );
     expectThat(
       observed,
       spring.at(-1) === dock.home,
@@ -557,7 +582,77 @@ try {
     expectThat(result, observed.rim !== rimBefore, "the rim does not brighten");
     return result;
   });
+
+  await check("only wide tables and code grow beyond the reading column", async () => {
+    // The mock expense report has a short table and a short code block in the same reply.
+    await page.goto(`${web.origin}/tasks/thr_00000000-0000-4000-8000-000000000004?panel=browser`);
+    const reply = page.locator(".transcript .msg--assistant__body .md-prose:has(table)").first();
+    await reply.waitFor();
+    await page.getByRole("separator", { name: dock.name }).press("End");
+    await settle(page);
+    const observed = await reply.evaluate((body) => {
+      const scroll = body.closest(".transcript-scroll")!;
+      const table = body.querySelector("table")!;
+      const code = body.querySelector(".md-block")!;
+      const measure = () => ({
+        prose: body.querySelector("p")!.clientWidth,
+        table: table.clientWidth,
+        code: code.clientWidth,
+        overflow: scroll.scrollWidth - scroll.clientWidth,
+      });
+      const short = measure();
+      // Give both blocks a long unbreakable value without changing the surrounding prose.
+      const long = "transaction_".repeat(20);
+      table.querySelector("td")!.textContent = long;
+      code.querySelector("code")!.textContent = long;
+      return { short, wide: measure() };
+    });
+    const { short, wide } = observed;
+    expectThat(
+      observed,
+      short.table === short.prose && short.code === short.prose,
+      "short blocks left the reading column",
+    );
+    expectThat(
+      observed,
+      wide.prose === short.prose &&
+        wide.table > wide.prose &&
+        wide.code > wide.prose &&
+        !wide.overflow,
+      "wide blocks did not use the space beside the prose or scrolled the entire transcript",
+    );
+    return observed;
+  });
   await context.close();
+
+  await check("a wide dock survives a reload and dragging past the tab to hide it", async () => {
+    const fresh = await web.browser.newContext({
+      viewport: { width: 1600, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await openWork(fresh);
+    const seam = page.getByRole("separator", { name: dock.name });
+    await seam.press("End");
+    const kept = await widthOf(page, dock.pane);
+    await page.reload();
+    await seam.waitFor();
+    await settle(page);
+    const reloaded = await widthOf(page, dock.pane);
+    const held = await hold(page, dock.name, dock.pane, -90);
+    const edge = (await pill(page, dock.name)).edge;
+    await held.release();
+    await settle(page);
+    const hidden = await page.locator(".workspace--talk").isVisible();
+    await page.locator('.side-tab[data-kind="page"] .side-tab__main').first().click();
+    await settle(page);
+    const restored = await widthOf(page, dock.pane);
+    await fresh.close();
+    const observed = { kept, reloaded, edge, hidden, restored };
+    expectThat(observed, kept > 900 && kept === reloaded, "the wide dock did not survive reload");
+    expectThat(observed, edge === "hide-beside" && hidden, "the tab did not hide on release");
+    expectThat(observed, restored === kept, "reopening the tab changed the dock width");
+    return observed;
+  });
 
   await check(
     "every gap between surfaces is one gutter, whatever stands beside the sheet",
