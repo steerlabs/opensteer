@@ -302,13 +302,29 @@ export class HostTools {
     }
   }
 
-  async #full(app: HostPlugin, summary: PluginHostToolListing, signal?: AbortSignal) {
+  async #full(
+    app: HostPlugin,
+    summary: PluginHostToolListing,
+    context: PluginCaller,
+    signal?: AbortSignal,
+  ) {
     if (summary.meta["com.opensteer/describe"] !== "per-tool") return summary;
     const cache = this.#details.get(app.id) ?? new Map<string, PluginHostToolListing>();
     this.#details.set(app.id, cache);
     const known = cache.get(summary.name);
     if (known) return known;
-    const raw = await this.mcp(app, "opensteer/describe", { name: summary.name }, { signal });
+    const authorize = async () => {
+      await this.options.authority.assert(context, "describe", app.id);
+      await this.check(app, context.caller === pluginOwnerId);
+    };
+    const raw = await this.mcp(
+      app,
+      "opensteer/describe",
+      { name: summary.name },
+      { signal },
+      authorize,
+    );
+    await authorize();
     const tool = listing(listedTool.parse(raw.tool));
     if (
       tool.name !== summary.name ||
@@ -433,7 +449,7 @@ export class HostTools {
         let reason = blocked ?? (entry.blocked ? unavailable(entry.blocked.message) : undefined);
         if (!reason && wanted?.has(canonical(path))) {
           try {
-            tool = await this.#full(app, entry, signal);
+            tool = await this.#full(app, entry, context, signal);
           } catch (error) {
             signal?.throwIfAborted();
             reason = unavailable(reasonOf(error));

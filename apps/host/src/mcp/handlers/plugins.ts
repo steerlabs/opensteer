@@ -172,7 +172,10 @@ export class PluginToolHandlers {
           max: 25,
         });
     const pagePlugins = page.items.filter(({ kind }) => kind === "plugin").map(({ id }) => id);
-    const sandboxes = pagePlugins.filter((id) => rows.get(id)?.sandbox);
+    const hostPage = hosted.filter((app) => pagePlugins.includes(app.id));
+    const sandboxes = pagePlugins.filter(
+      (id) => rows.get(id)?.sandbox || hostPage.some((app) => app.id === id && app.slots.length),
+    );
     const [installed, summaries] = await Promise.all([
       sandboxes.length
         ? this.options.service.installedIfReady({ plugins: sandboxes }, owner, c.signal)
@@ -185,7 +188,6 @@ export class PluginToolHandlers {
           )
         : [],
     ]);
-    const hostPage = hosted.filter((app) => pagePlugins.includes(app.id));
     const catalog = hostPage.length
       ? await host?.catalog(caller.userId, context, hostPage, undefined, c.signal)
       : undefined;
