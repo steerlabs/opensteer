@@ -221,7 +221,7 @@ const Routes = Layer.mergeAll(
         Stream.fromIterable([1, 2, 3]).pipe(
           Stream.mapEffect((n) =>
             Effect.gen(function* () {
-              if (n > 1) yield* url.searchParams.has("hold") ? Effect.never : Effect.sleep(200);
+              if (n === 2) yield* url.searchParams.has("hold") ? Effect.never : Changes.notify;
               yield* sql`INSERT INTO items (label) VALUES (${`streamed-${n}`})`;
               const [row] = yield* sql<{
                 n: number;

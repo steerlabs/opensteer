@@ -168,22 +168,42 @@ it("runs more statements in one call than a Worker may make subrequests", async 
 
 it("streams a response that uses the database after its headers went out, and reports after", async () => {
   const before = home.reports.length;
-  const response = await home.request("/stream", {}, init);
-  expect(response.status).toBe(200);
-  const reader = response.body!.getReader();
-  const first = await reader.read();
-  expect(home.reports).toHaveLength(before);
-  const decoder = new TextDecoder();
-  let text = decoder.decode(first.value);
-  for (;;) {
-    const item = await reader.read();
-    if (item.done) break;
-    text += decoder.decode(item.value);
+  const resume = Promise.withResolvers<void>();
+  const reporting = Promise.withResolvers<void>();
+  const accept = Promise.withResolvers<void>();
+  home.beforeCallback = async (path) => {
+    if (path === "/capabilities/pages/changed") await resume.promise;
+    if (path === "/report") {
+      reporting.resolve();
+      await accept.promise;
+    }
+  };
+  try {
+    const response = await home.request("/stream", {}, init);
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = decoder.decode((await reader.read()).value);
+    expect(home.reports).toHaveLength(before);
+    resume.resolve();
+    while (!text.endsWith("chunk 3 sees 3\n")) {
+      const item = await reader.read();
+      expect(item.done).toBe(false);
+      text += decoder.decode(item.value);
+    }
+    expect(text).toBe("chunk 1 sees 1\nchunk 2 sees 2\nchunk 3 sees 3\n");
+    await reporting.promise;
+    expect(home.reports).toHaveLength(before);
+    accept.resolve();
+    expect((await reader.read()).done).toBe(true);
+    expect(home.reports.slice(before)).toMatchObject([
+      { source: "call", report: { pagesChanged: true } },
+    ]);
+  } finally {
+    resume.resolve();
+    accept.resolve();
+    delete home.beforeCallback;
   }
-  expect(text).toBe("chunk 1 sees 1\nchunk 2 sees 2\nchunk 3 sees 3\n");
-  expect(home.reports.slice(before)).toMatchObject([
-    { source: "call", report: { pagesChanged: true } },
-  ]);
 });
 it("runs a workflow across a durable sleep from the host alarm", async () => {
   const index = home.reports.length;
