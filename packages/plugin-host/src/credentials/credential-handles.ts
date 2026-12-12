@@ -1033,4 +1033,5 @@ export async function rejectedCredential(key: CryptoKey, app: string, handle: st
   const { account, generation, app: owner, expires } = result.value;
   if (generation !== undefined && owner === app && expires > Date.now())
     return { accountId: account, generation };
+  return undefined;
 }

@@ -6,6 +6,7 @@
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
     "types": ["@cloudflare/workers-types", "node"],
     "strict": true,
+    "noImplicitReturns": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true,
