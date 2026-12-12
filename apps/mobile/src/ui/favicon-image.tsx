@@ -11,14 +11,17 @@ import { color } from "../theme.js";
  */
 export function FaviconImage(props: {
   readonly favicon: string;
+  /** A launcher tile supplies the contrast backing across its full surface. */
+  readonly backedByParent?: boolean;
   readonly style: StyleProp<ImageStyle>;
   readonly onError?: () => void;
   readonly onLoad?: () => void;
 }): ReactNode {
-  const backed = faviconInk(props.favicon) === "dark";
+  const backed = !props.backedByParent && faviconInk(props.favicon) === "dark";
   const image = (
     <Image
       accessibilityIgnoresInvertColors
+      resizeMode="contain"
       source={{ uri: props.favicon }}
       style={backed ? styles.inset : props.style}
       {...(props.onError ? { onError: props.onError } : {})}

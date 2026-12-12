@@ -9,12 +9,17 @@ import {
   type HostClient,
   type PluginsList,
 } from "@opensteer/client/host";
-import { useDebouncedValue, useHostSelector, usePluginsList } from "@opensteer/client/react";
+import {
+  useAppCover,
+  useDebouncedValue,
+  useHostSelector,
+  usePluginsList,
+} from "@opensteer/client/react";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { useMinuteClock } from "../../ui-utils.js";
 import { useShell } from "../app-shell.js";
 import { Icon } from "../icon.js";
-import { IconGlyph } from "../icon-glyph.js";
+import { AppCoverMark } from "./app-cover.js";
 import { LoadingRows } from "../loading-rows.js";
 import { PageTopbar } from "../page-header.js";
 import { pluginPath } from "../plugins/plugins-area.js";
@@ -24,7 +29,7 @@ import { AreaLink } from "../workspace/area-link.js";
 import { taskPath } from "../workspace/navigation.js";
 import { TaskMark } from "../workspace/task-mark.js";
 import { useOptionalWorkspace, type WorkspaceState } from "../workspace/workspace-context.js";
-import { openAppTab, ownAppsFilter, useAppCover } from "./own-apps.js";
+import { openAppTab, ownAppsFilter } from "./own-apps.js";
 
 export function AppsPage() {
   const { hostClient, openMobileNavigation } = useShell();
@@ -162,12 +167,10 @@ const AppTile = memo(function AppTile({
           if (!workspace || opening) return;
           openAppTab(hostClient, list, workspace.nav, plugin.id);
         }}
-        style={cover.style}
+        style={{ backgroundColor: cover.paint.surface }}
         type="button"
       >
-        <span aria-hidden className="app-tile__glyph">
-          <IconGlyph icon={cover.icon} />
-        </span>
+        <AppCoverMark app={cover} className="app-tile__glyph" />
       </button>
       <div className="app-tile__meta">
         <div className="app-tile__words">

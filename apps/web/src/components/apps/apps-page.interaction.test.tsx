@@ -107,8 +107,13 @@ it("launches page plugins, links to plugin settings, and omits the origin when t
   expect(
     inventory.querySelector('a[aria-label="Settings for Inventory sync"]')?.getAttribute("href"),
   ).toBe(`/settings/plugins/installed/${inventoryId}`);
-  for (const cover of node.querySelectorAll<HTMLElement>(".app-tile__cover"))
-    expect(cover.style.getPropertyValue("--app-cover-from")).toMatch(/^#[0-9a-f]{6}$/u);
+  await vi.waitFor(() =>
+    expect(node.querySelectorAll(".app-cover img")).toHaveLength(tiles.length),
+  );
+  const logo = reading.querySelector<HTMLImageElement>(".app-cover img")!;
+  expect(logo.src).toMatch(/^data:image\/webp;base64,/u);
+  await act(async () => logo.dispatchEvent(new Event("error")));
+  expect(reading.querySelector(".app-cover")?.textContent).toBe("RL");
 });
 
 it("opens the existing tab and opens the plugin again after it closes", async () => {

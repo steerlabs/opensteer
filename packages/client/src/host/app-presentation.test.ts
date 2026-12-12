@@ -169,14 +169,22 @@ describe("app presentation", () => {
     expect(appsSummary(plugins)).toEqual({ total: 3, running: 1 });
   });
 
+  it("distinguishes unmarked apps by name even when they share a prefix", () => {
+    const cover = (name: string) => appCover(plugin({ name }), null);
+    expect(cover("Studio Notes")).toMatchObject({ initials: "SN" });
+    expect(cover("Studio – Team Calendar")).toMatchObject({ initials: "SC" });
+    expect(cover("  Équipe  ")).toMatchObject({ initials: "É" });
+    expect(cover("🎧")).toMatchObject({ icon: "sparkles" });
+  });
+
   it("takes its chat's mark for a face, else a colour its id fixes for good", () => {
     expect(appCover(plugin(), { icon: "plane", color: "sky" })).toEqual({
       icon: "plane",
       color: "sky",
     });
-    expect(appCover(server("running", "running"), null).icon).toBe("server");
+    expect(appCover(server("running", "running"), null)).toEqual(appCover(plugin(), null));
     const first = appCover(plugin(), { icon: null, color: null });
-    expect(first.icon).toBe("document");
+    expect(first).toMatchObject({ initials: "TB" });
     expect(markColors).toContain(first.color);
     expect(appCover(plugin(), null)).toEqual(first);
     const colors = new Set(
@@ -203,7 +211,7 @@ describe("appOrigin", () => {
       activeTasks: [],
     }) as unknown as Parameters<typeof appOrigin>[0];
 
-  it("keeps an unnamed chat's icon empty, so a server's cover still shows a server", () => {
+  it("keeps the chat colour when the app falls back to its own initials", () => {
     const origin = appOrigin(thread(null, "sky"), "thr_1");
     expect(origin).toEqual({
       threadId: "thr_1",
@@ -211,10 +219,12 @@ describe("appOrigin", () => {
       mark: { icon: null, color: "sky" },
     });
     expect(appCover(server("running", "running"), origin!.mark)).toEqual({
-      icon: "server",
+      initials: "TB",
       color: "sky",
     });
-    expect(appCover(plugin(), appOrigin(thread("plane", null), "thr_1")!.mark).icon).toBe("plane");
+    expect(appCover(plugin(), appOrigin(thread("plane", null), "thr_1")!.mark)).toMatchObject({
+      icon: "plane",
+    });
   });
 
   it("says nothing of a deleted chat, and an empty title for one not yet known", () => {

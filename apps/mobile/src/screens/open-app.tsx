@@ -5,6 +5,7 @@ import {
   normalizeNavigationInput,
   pageOpenTarget,
   sameIdentity,
+  siteItemName,
   startPageChoice,
   startPageIndex,
   startPageLibrary,
@@ -30,7 +31,7 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
-import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import {
   CommonActions,
   StackActions,
@@ -80,13 +81,14 @@ import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import {
   LibraryTile,
   ShelfHeading,
+  SiteArt,
   TileGrid,
   libraryInset,
   tileMetrics,
   type TileMenuEntry,
 } from "./new-tab-library.js";
 import { NewTabPlaces } from "./new-tab-places.js";
-import { AppCoverMark, ownAppsFilter, useOwnApp } from "./own-apps.js";
+import { OwnAppMark, ownAppsFilter } from "./own-apps.js";
 
 export type OpenAppScreenProps = StaticScreenProps<{
   readonly deploymentId: string;
@@ -728,7 +730,7 @@ function OpenApp(props: {
                 maxFontSizeMultiplier={controlFontScaleLimit}
                 onChangeText={setQuery}
                 onSubmitEditing={submit}
-                placeholder={prompt}
+                placeholder={width < 343 * window.fontScale ? "Search" : prompt}
                 placeholderTextColor={color.muted}
                 returnKeyType="go"
                 selectionColor={color.ember}
@@ -780,17 +782,19 @@ function BrowseWith(props: {
         >
           Browse with
         </AppText>
-        <ProfileDisc profile={props.selected} />
-        <AppText
-          maxFontSizeMultiplier={controlFontScaleLimit}
-          numberOfLines={1}
-          role="caption"
-          style={styles.withName}
-          tone="soft"
-        >
-          {presentation.name}
-        </AppText>
-        <Symbol name="chevron.down" size={10} tint={color.muted} weight="semibold" />
+        <View style={styles.profile}>
+          <ProfileDisc profile={props.selected} />
+          <AppText
+            maxFontSizeMultiplier={controlFontScaleLimit}
+            numberOfLines={1}
+            role="caption"
+            style={styles.withName}
+            tone="soft"
+          >
+            {presentation.name}
+          </AppText>
+          <Symbol name="chevron.down" size={10} tint={color.muted} weight="semibold" />
+        </View>
       </View>
     </NativeMenu>
   );
@@ -859,19 +863,28 @@ function MatchRow(props: {
   readonly result: StartPageResult;
 }): ReactNode {
   const { hostClient, result } = props;
+  const history = hostClient.browserHistory;
   const disabled = !result.available || result.notReady !== undefined;
   const app = result.app;
   const mark =
     result.place !== undefined ? (
       <PlaceMark hostClient={hostClient} icon={result.place.icon} size={20} />
     ) : result.plugin !== undefined ? (
-      <MatchCover hostClient={hostClient} plugin={result.plugin} />
+      <OwnAppMark hostClient={hostClient} plugin={result.plugin} size={32} />
     ) : app !== undefined && app.target.kind === "app" ? (
       <MacAppIcon
         app={app.target.app}
         hostClient={hostClient}
+        iconPng={app.iconPng}
         machineId={app.machineId}
-        size={26}
+        size={32}
+        fitArtwork
+      />
+    ) : result.historyUrl ? (
+      <SiteArt
+        compact
+        favicon={history.icon(history.iconRef(result.historyProfileId ?? null, result.historyUrl))}
+        name={siteItemName(result.historyUrl)}
       />
     ) : (
       <Symbol name={matchGlyph[result.kind]} size={16} tint={color.textSoft} />
@@ -919,15 +932,6 @@ function MatchRow(props: {
   );
 }
 
-/** The person's own app in a match row: its face, small. */
-function MatchCover(props: {
-  readonly hostClient: HostClient;
-  readonly plugin: PluginSummaryView;
-}): ReactNode {
-  const { cover } = useOwnApp(props.hostClient, props.plugin);
-  return <AppCoverMark cover={cover} glyph={16} radius={radius.sm} size={32} />;
-}
-
 const styles = StyleSheet.create({
   centred: { textAlign: "center" },
   dimmed: { opacity: 0.45 },
@@ -966,16 +970,13 @@ const styles = StyleSheet.create({
   },
   matchMark: {
     alignItems: "center",
-    backgroundColor: color.surfaceRaised,
-    borderRadius: radius.sm,
     height: 32,
     justifyContent: "center",
-    overflow: "hidden",
     width: 32,
   },
   matchPressed: { backgroundColor: color.surfacePressed },
   matchSeparated: { borderColor: color.line, borderTopWidth: StyleSheet.hairlineWidth },
-  matchTag: { flexShrink: 0, maxWidth: "40%" },
+  matchTag: { flexShrink: 0, maxWidth: "35%" },
   matches: {
     backgroundColor: color.surface,
     borderColor: color.line,
@@ -988,9 +989,20 @@ const styles = StyleSheet.create({
   // Shelves stand 28 apart; the first starts a little under the status bar, as a browser's own
   // start page does.
   page: { gap: space[28], paddingHorizontal: pageEdge, paddingTop: space[16] },
+  profile: {
+    ...material.quiet,
+    alignItems: "center",
+    borderRadius: radius.full,
+    flexDirection: "row",
+    flexShrink: 1,
+    gap: space[6],
+    minHeight: 32,
+    paddingLeft: space[6],
+    paddingRight: space[10],
+  },
   screen: { backgroundColor: color.background, flex: 1 },
   with: { alignItems: "center", flexDirection: "row", gap: space[6], minHeight: touchTarget },
-  withMenu: { alignSelf: "flex-start" },
+  withMenu: { alignSelf: "flex-start", maxWidth: "100%" },
   withName: { flexShrink: 1, fontWeight: "600" },
   words: { flex: 1, gap: space[2], minWidth: 0 },
 });

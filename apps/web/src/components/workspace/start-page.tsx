@@ -49,7 +49,7 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import { computerGlyph, orderDevices } from "@opensteer/client/computers";
-import type { ApprovedComputerApp, OwnerWindowInfo, PluginSummaryView } from "@opensteer/protocol";
+import type { ApprovedComputerApp, OwnerWindowInfo } from "@opensteer/protocol";
 import { classifyClientFailure } from "@opensteer/client/connections";
 import {
   browserPoolRefusalWords,
@@ -58,9 +58,9 @@ import {
 } from "@opensteer/client/feedback";
 import { act, failureWords } from "../use-action.js";
 import { AppMark } from "../computer-apps/app-icons.js";
-import { ownAppsFilter, useAppCover } from "../apps/own-apps.js";
+import { ownAppsFilter } from "../apps/own-apps.js";
 import { deviceRoute, devicesRoute } from "../devices/device-routes.js";
-import { IconGlyph } from "../icon-glyph.js";
+import { OwnAppMark } from "../apps/app-cover.js";
 import { computerIcon } from "../computers/device-art.js";
 import { DeviceLabel } from "../computers/device-label.js";
 import { useHereId } from "../computers/here.js";
@@ -645,67 +645,69 @@ export const StartPage = memo(function StartPage({
       </div>
       <div className="start-page" onKeyDown={onPageKey} ref={stageRef}>
         <div className="start-page__column">
-          <form
-            className="start-page__field"
-            onSubmit={(event) => event.preventDefault()}
-            role="search"
-          >
-            {pending !== null ? (
-              <span aria-hidden className="spinner start-page__spinner" />
-            ) : (
-              <Icon className="start-page__glass" name="search" />
-            )}
-            <input
-              {...omnibox.inputProps}
-              aria-label="Search websites, apps and devices"
-              className="start-page__input"
-              enterKeyHint="go"
-              placeholder="Search websites, apps and devices"
-              ref={inputRef}
-            />
-            {query ? (
+          <div className="start-page__search">
+            <form
+              className="start-page__field"
+              onSubmit={(event) => event.preventDefault()}
+              role="search"
+            >
+              {pending !== null ? (
+                <span aria-hidden className="spinner start-page__spinner" />
+              ) : (
+                <Icon className="start-page__glass" name="search" />
+              )}
+              <input
+                {...omnibox.inputProps}
+                aria-label="Search websites, apps and devices"
+                className="start-page__input"
+                enterKeyHint="go"
+                placeholder="Search websites, apps and devices"
+                ref={inputRef}
+              />
+              {query ? (
+                <button
+                  aria-label="Clear"
+                  className="start-page__clear"
+                  onClick={() => {
+                    setQuery("");
+                    setRefusal(null);
+                    inputRef.current?.focus();
+                  }}
+                  type="button"
+                >
+                  <Icon name="close" />
+                </button>
+              ) : null}
+            </form>
+
+            {/* Keep the profile next to the query, or just below it in a narrow pane. */}
+            <div className="start-page__with">
+              <span className="start-page__with-label">Browse with</span>
               <button
-                aria-label="Clear"
-                className="start-page__clear"
-                onClick={() => {
-                  setQuery("");
-                  setRefusal(null);
-                  inputRef.current?.focus();
-                }}
+                aria-expanded={pickerOpen}
+                aria-haspopup="menu"
+                aria-label={`Browse with ${selected.presentation.name}. Change`}
+                className={pickerOpen ? "start-page__pill is-open" : "start-page__pill"}
+                onClick={() => setPickerOpen((open) => !open)}
+                ref={pickerRef}
+                title={selected.presentation.name}
                 type="button"
               >
-                <Icon name="close" />
+                <ProfileAvatar identity={selected.presentation} size={18} />
+                <span className="start-page__pill-name">{selected.presentation.name}</span>
+                <Icon className="start-page__chevron" name="chevron-down" />
               </button>
-            ) : null}
-          </form>
-
-          {/* Who a page opens as, quietly under the field it applies to. */}
-          <div className="start-page__with">
-            <span className="start-page__with-label">Browse with</span>
+            </div>
+          </div>
+          {firstRun ? (
             <button
-              aria-expanded={pickerOpen}
-              aria-haspopup="menu"
-              aria-label={`Browse with ${selected.presentation.name}. Change`}
-              className={pickerOpen ? "start-page__pill is-open" : "start-page__pill"}
-              onClick={() => setPickerOpen((open) => !open)}
-              ref={pickerRef}
-              title={selected.presentation.name}
+              className="start-page__link start-page__sign-ins"
+              onClick={() => void navigate("/settings/sign-ins/chrome")}
               type="button"
             >
-              <ProfileAvatar identity={selected.presentation} size={18} />
-              <span className="start-page__pill-name">{selected.presentation.name}</span>
-              <Icon className="start-page__chevron" name="chevron-down" />
+              Use Chrome sign-ins
             </button>
-            {firstRun ? (
-              <button
-                className="start-page__link"
-                onClick={() => void navigate("/settings/sign-ins/chrome")}
-                type="button"
-              >
-                Use Chrome sign-ins
-              </button>
-            ) : null}
-          </div>
+          ) : null}
 
           {refusal ? (
             <div className="start-page__refusal" role="alert">
@@ -1005,6 +1007,7 @@ function StartTile({
         aria-label={[where, ...live].join(", ")}
         className={available ? "start-tile" : "start-tile is-unavailable"}
         data-item-key={item.key}
+        data-kind={item.kind}
         data-start-tile=""
         onClick={() => {
           if (!pending) onOpen();
@@ -1024,13 +1027,12 @@ function StartTile({
         type="button"
       >
         <span aria-hidden className="start-tile__icon">
+          <TileArt hostClient={hostClient} item={item} />
           {pending ? (
-            <span className="start-tile__plate">
+            <span className="start-tile__busy">
               <span className="spinner" />
             </span>
-          ) : (
-            <TileArt hostClient={hostClient} item={item} />
-          )}
+          ) : null}
           {occupant?.owner.kind === "agent" ? (
             <span className="start-tile__task">
               <AgentOccupantGlyph connectionId={occupant.owner.connectionId} />
@@ -1078,6 +1080,7 @@ function TileArt({
       return (
         <span className="start-tile__plate start-tile__site">
           <SiteMark
+            name={item.name}
             favicon={hostClient.browserHistory.icon(
               hostClient.browserHistory.iconRef(art.profileId, art.origin),
             )}
@@ -1085,7 +1088,9 @@ function TileArt({
         </span>
       );
     case "opensteer-app":
-      return <OwnAppArt hostClient={hostClient} plugin={art.plugin} />;
+      return (
+        <OwnAppMark className="start-tile__own-app" hostClient={hostClient} plugin={art.plugin} />
+      );
     case "app":
       return art.app.target.kind === "app" ? (
         <span className="start-tile__app">
@@ -1098,27 +1103,11 @@ function TileArt({
       ) : null;
     case "phone":
       return (
-        <span className="start-tile__app">
-          <PhoneDrawing />
+        <span className="start-tile__plate start-tile__phone">
+          <Icon name="phone" />
         </span>
       );
   }
-}
-
-/** One of the person's own apps: its cover's colours and glyph, as the Apps page draws it. */
-function OwnAppArt({
-  hostClient,
-  plugin,
-}: {
-  readonly hostClient: HostClient;
-  readonly plugin: PluginSummaryView;
-}) {
-  const cover = useAppCover(hostClient, plugin);
-  return (
-    <span className="start-tile__app start-tile__own-app" style={cover.style}>
-      <IconGlyph icon={cover.icon} />
-    </span>
-  );
 }
 
 /**
@@ -1253,26 +1242,6 @@ function TileMenuPopover({
         </div>
       ) : null}
     </Popover>
-  );
-}
-
-/** A phone, drawn: a device, not an app and not a profile. */
-function PhoneDrawing() {
-  return (
-    <svg aria-hidden className="start-tile__phone" viewBox="0 0 28 44">
-      <rect
-        x="2"
-        y="1"
-        width="24"
-        height="42"
-        rx="5"
-        fill="#2b3a55"
-        stroke="#8ea6cf"
-        strokeWidth="1.4"
-      />
-      <rect x="4.5" y="4.5" width="19" height="35" rx="2.5" fill="#6f93d6" />
-      <rect x="11" y="2.6" width="6" height="1.2" rx="0.6" fill="#8ea6cf" />
-    </svg>
   );
 }
 

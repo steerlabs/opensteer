@@ -9,7 +9,12 @@ import {
   type PluginsList,
 } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useHostSelector, useMinuteClock, usePluginsList } from "@opensteer/client/react";
+import {
+  useAppCover,
+  useHostSelector,
+  useMinuteClock,
+  usePluginsList,
+} from "@opensteer/client/react";
 import type { PluginSummaryView } from "@opensteer/protocol";
 import {
   StackActions,
@@ -27,7 +32,7 @@ import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
 import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
-import { AppCoverMark, openFailedLine, openOwnApp, ownAppsFilter, useOwnApp } from "./own-apps.js";
+import { AppCoverMark, openFailedLine, openOwnApp, ownAppsFilter } from "./own-apps.js";
 
 export type AppsScreenProps = StaticScreenProps<{ readonly deploymentId: string }>;
 
@@ -229,7 +234,8 @@ const AppCard = memo(function AppCard(props: {
   const computer = useHostSelector(hostClient, selectComputer);
   const taskId = app.taskId;
   // The chat that published it, by its title; it lends the app its mark.
-  const { cover, origin } = useOwnApp(hostClient, app);
+  const cover = useAppCover(hostClient, app);
+  const { origin } = cover;
   const status = appStatus(app, opening ? "open" : null);
   const line = appFacts(app, { computer, now: new Date(props.now) });
   const open = () => openOwnApp(hostClient, list, app.id, props.onOpenTab);
@@ -244,7 +250,7 @@ const AppCard = memo(function AppCard(props: {
           onPress={open}
           style={({ pressed }) => [styles.opener, pressed ? styles.pressed : null]}
         >
-          <AppCoverMark cover={cover} glyph={20} radius={radius.sm} size={coverSize} />
+          <AppCoverMark app={cover} size={coverSize} />
           <View style={styles.words}>
             <AppText numberOfLines={1} role="bodyMedium">
               {app.name}

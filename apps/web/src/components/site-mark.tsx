@@ -7,14 +7,24 @@ import { Icon } from "./icon.js";
  * are nearly all dark would vanish into these dark surfaces, so it says so (`data-ink`) and
  * stands on a light backing once shown; every other icon stands on its own.
  */
-export function SiteMark({ favicon }: { readonly favicon: BrowserFavicon }) {
+export function SiteMark({
+  favicon,
+  name,
+}: {
+  readonly favicon: BrowserFavicon;
+  readonly name?: string;
+}) {
   return (
     <span
       aria-hidden
       className="site-mark"
       data-ink={favicon && faviconInk(favicon) === "dark" ? "dark" : undefined}
     >
-      <Icon name="globe" />
+      {name ? (
+        <span className="site-mark__initial">{name.charAt(0).toUpperCase()}</span>
+      ) : (
+        <Icon name="globe" />
+      )}
       {favicon ? <SiteImage key={favicon} src={favicon} /> : null}
     </span>
   );

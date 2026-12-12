@@ -39,6 +39,11 @@ vi.mock(
   async () => (await import("../../test-support/tab-screen-mocks.js")).composerMenu,
 );
 vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
+vi.mock("expo-image", () => ({
+  Image: ({ source, onError }: { source: { uri: string }; onError: () => void }) => (
+    <img alt="" src={source.uri} onError={onError} />
+  ),
+}));
 vi.mock("../ui/icon-glyph.js", () => ({ IconGlyph: () => null }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));
 vi.mock("./confirm.js", () => ({
@@ -139,6 +144,17 @@ async function waitFor(condition: () => boolean, what: string): Promise<void> {
   );
 }
 describe("the Apps page", () => {
+  it("shows the Host's logo and falls back to initials if it fails to decode", async () => {
+    const { container } = await mount();
+    const reading = button(container, "Open Reading list");
+    await waitFor(() => reading.querySelector("img") !== null, "the logo appeared");
+    const image = reading.querySelector("img")!;
+    expect(image.src).toMatch(/^data:image\/webp;base64,/u);
+    await act(async () => image.dispatchEvent(new Event("error")));
+    expect(reading.querySelector("img")).toBeNull();
+    expect(reading.textContent).toContain("RL");
+  });
+
   it("asks only for plugins with a page, when opened and on a change only while in view", async () => {
     const { changed, container, list, render } = await mount();
     const reads = () => list.mock.calls.length;

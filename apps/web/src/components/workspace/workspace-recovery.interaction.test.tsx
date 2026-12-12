@@ -1029,8 +1029,7 @@ describe("the v7 web review's findings", () => {
       element(`.start-tile[data-item-key="site:${profileId}:https://example.com"] .site-mark`),
     );
     vi.spyOn(HTMLImageElement.prototype, "naturalWidth", "get").mockReturnValue(32);
-    expect(mark.querySelector("svg")).not.toBeNull();
-    expect(mark.textContent).toBe("");
+    expect(mark.querySelector(".site-mark__initial")?.textContent).toBe("E");
     expect(mark.querySelector("img")).toBeNull();
     const ref = client.browserHistory.iconRef(profileId, "https://example.com")!;
     await act(async () => raster.resolve(await readIcons(profileId, [ref])));

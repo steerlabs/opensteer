@@ -274,10 +274,7 @@
   overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
-  background:
-    radial-gradient(120% 90% at 18% 8%, rgb(255 255 255 / 14%), transparent 60%),
-    linear-gradient(150deg, var(--app-cover-from), var(--app-cover-to));
-  color: var(--text-on-color);
+  background-image: var(--sheen);
   cursor: pointer;
   transition:
     border-color var(--duration-fast) var(--ease-out),
@@ -305,21 +302,38 @@
   opacity: 0.7;
 }
 
-.app-tile__glyph {
+/* The launcher, search and Apps all use the same artwork and fallback. */
+.app-cover {
   display: grid;
   place-items: center;
+  overflow: hidden;
+  background-image: var(--sheen);
+  box-shadow:
+    inset 0 0 0 1px var(--rim-plate),
+    var(--edge-plate);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.app-cover > svg {
+  width: 52%;
+  height: 52%;
+  stroke-width: 1.75;
+}
+
+.app-cover > img {
+  width: 64%;
+  height: 64%;
+  object-fit: contain;
+}
+
+.app-tile__glyph {
   width: 30%;
   max-width: 4.5rem;
   aspect-ratio: 1;
   border-radius: var(--radius-lg);
-  background: rgb(255 255 255 / 12%);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
-}
-
-.app-tile__glyph > svg {
-  width: 50%;
-  height: 50%;
-  stroke-width: 1.75;
+  font-size: var(--display-md);
 }
 
 .app-tile__meta {

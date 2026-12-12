@@ -1,22 +1,15 @@
-import {
-  appCover,
-  appOrigin,
-  markColorPaint,
-  sameAppOrigin,
-  type AppOrigin,
-  type HostClient,
-  type HostSnapshot,
-  type PluginsList,
-} from "@opensteer/client/host";
+import type { HostClient, PluginsList } from "@opensteer/client/host";
 import { presentClientIssue } from "@opensteer/client/feedback";
-import { useHostSelector } from "@opensteer/client/react";
+import { useAppCover } from "@opensteer/client/react";
 import type { TabId } from "@opensteer/core";
 import type { PluginSummaryView } from "@opensteer/protocol";
-import { useCallback, type ReactNode } from "react";
+import { Image } from "expo-image";
+import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import { color } from "../theme.js";
+import { color, material } from "../theme.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { IconGlyph } from "../ui/icon-glyph.js";
+import { AppText } from "../ui/primitives.js";
 
 /** The person's own Opensteer apps: the plugins that have a page to open. */
 export const ownAppsFilter = { hasPage: true } as const;
@@ -51,49 +44,69 @@ export function openFailedLine(name: string, check: () => void): ActionLineValue
   };
 }
 
-/**
- * The chat that published an app, while it exists, and the face it lends the app: its symbol on
- * its colour, so the two read as one thing wherever the app is shown.
- */
-export function useOwnApp(
-  hostClient: HostClient,
-  app: PluginSummaryView,
-): { readonly cover: ReturnType<typeof appCover>; readonly origin: AppOrigin | null } {
-  const taskId = app.taskId;
-  const selectOrigin = useCallback(
-    (snapshot: HostSnapshot) => appOrigin(snapshot, taskId),
-    [taskId],
-  );
-  const origin = useHostSelector(hostClient, selectOrigin, sameAppOrigin);
-  return { cover: appCover(app, origin?.mark ?? null), origin };
-}
-
-/** An app's face: its symbol on its colour, rimmed in the colour's lighter end. */
-export function AppCoverMark(props: {
-  readonly cover: ReturnType<typeof appCover>;
-  readonly glyph: number;
-  readonly radius: number;
+export function OwnAppMark(props: {
+  readonly hostClient: HostClient;
+  readonly plugin: PluginSummaryView;
   readonly size: number;
 }): ReactNode {
-  const paint = markColorPaint[props.cover.color];
+  const app = useAppCover(props.hostClient, props.plugin);
+  return <AppCoverMark app={app} size={props.size} />;
+}
+
+/** A declared logo, then the chat symbol or an app monogram, in the same footprint. */
+export function AppCoverMark(props: {
+  readonly app: ReturnType<typeof useAppCover>;
+  readonly size: number;
+}): ReactNode {
+  const { cover, image, onError, paint } = props.app;
+  const { size } = props;
   return (
     <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       style={[
         styles.cover,
         {
-          backgroundColor: paint.tile[1],
-          borderColor: paint.tile[0],
-          borderRadius: props.radius,
-          height: props.size,
-          width: props.size,
+          backgroundColor: image ? color.faviconBacking : paint.surface,
+          borderRadius: Math.round(size * 0.29),
+          height: size,
+          width: size,
         },
       ]}
     >
-      <IconGlyph color={color.text} icon={props.cover.icon} size={props.glyph} strokeWidth={1.8} />
+      {image ? (
+        <Image contentFit="contain" onError={onError} source={{ uri: image }} style={styles.logo} />
+      ) : "icon" in cover ? (
+        <IconGlyph
+          color={paint.ink}
+          icon={cover.icon}
+          size={Math.round(size * 0.52)}
+          strokeWidth={1.75}
+        />
+      ) : (
+        <AppText
+          maxFontSizeMultiplier={1}
+          role="title"
+          style={{
+            color: paint.ink,
+            fontSize: Math.round(size * 0.38),
+            lineHeight: Math.round(size * 0.5),
+            letterSpacing: -0.5,
+          }}
+        >
+          {cover.initials}
+        </AppText>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  cover: { alignItems: "center", borderWidth: 1, justifyContent: "center" },
+  cover: {
+    ...material.plate,
+    alignItems: "center",
+    borderCurve: "continuous",
+    justifyContent: "center",
+  },
+  logo: { height: "64%", width: "64%" },
 });

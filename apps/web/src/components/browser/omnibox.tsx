@@ -19,7 +19,6 @@ import {
   type StartPageIndex,
   type StartPageResult,
 } from "@opensteer/client/host";
-import type { PluginSummaryView } from "@opensteer/protocol";
 import { useHostSelector } from "@opensteer/client/react";
 import { computerNotReadyStatus } from "@opensteer/client/integrations";
 import { NativeBrowserOverlay } from "../native-browser-overlays.js";
@@ -30,8 +29,7 @@ import { useToast } from "../toast.js";
 import { act, toastFailure } from "../use-action.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { AppMark } from "../computer-apps/app-icons.js";
-import { useAppCover } from "../apps/own-apps.js";
-import { IconGlyph } from "../icon-glyph.js";
+import { OwnAppMark } from "../apps/app-cover.js";
 
 const requestClocks = new WeakMap<HostClient, { at: number }>();
 
@@ -508,10 +506,14 @@ export function OmniboxResults({
               <span className="spinner" />
             ) : row.kind === "search" ? (
               <Icon name="search" />
-            ) : row.kind === "address" ? (
+            ) : row.kind === "address" && !row.historyUrl ? (
               <Icon name="globe" />
             ) : row.plugin ? (
-              <OwnAppMark hostClient={hostClient} plugin={row.plugin} />
+              <OwnAppMark
+                className="start-result__own-app"
+                hostClient={hostClient}
+                plugin={row.plugin}
+              />
             ) : row.kind === "phone" ? (
               <Icon name="phone" />
             ) : row.kind === "app" && row.app?.target.kind === "app" ? (
@@ -546,21 +548,5 @@ export function OmniboxResults({
     </WindowLayer>
   ) : (
     list
-  );
-}
-
-/** One of the person's own apps, in its cover's colours, at a row mark's size. */
-function OwnAppMark({
-  hostClient,
-  plugin,
-}: {
-  readonly hostClient: HostClient;
-  readonly plugin: PluginSummaryView;
-}) {
-  const cover = useAppCover(hostClient, plugin);
-  return (
-    <span className="start-result__own-app" style={cover.style}>
-      <IconGlyph icon={cover.icon} />
-    </span>
   );
 }

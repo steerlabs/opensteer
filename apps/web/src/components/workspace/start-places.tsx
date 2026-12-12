@@ -166,7 +166,7 @@ function PlaceTab({
 }
 
 /**
- * What the chosen place holds, under its name and how many, with the one way on from it: All
+ * What the selected tab holds, with the one way on from it: All
  * apps for the person's own, Add app for a computer. A computer that can't show its apps shows
  * its notice first, and the apps it last lent stay drawn, dimmed, so the person still sees what
  * is there.
@@ -214,7 +214,6 @@ function PlacePanel({
       role="tabpanel"
     >
       <div className="start-places__head">
-        <span className="start-places__title">{place.name}</span>
         {notice ? null : <span className="start-places__meta">{startPagePlaceCount(place)}</span>}
         {action ? (
           <PanelButton

@@ -3032,55 +3032,149 @@
   overscroll-behavior: contain;
 }
 
-/* One column: the field at its full measure, the profile it browses with
-   under it, then every section of the library one under the next. A row of
-   tiles spans the field exactly, and the field's glass, the profile line, each
-   section's name and the first column of pictures all start on one edge. */
+/* One set of tracks for the library. The first icon, section names and
+   search glass share an edge even while the pane is being resized. */
 .start-page__column {
-  /* A tile is a fixed box; a row holds up to eight, fewer as the pane narrows. */
-  --start-tile: 86px;
+  --start-width: min(872px, calc(100cqi - 32px));
+  --start-columns: 8;
   --start-tile-gap: var(--space-6);
-  --start-icon: 44px;
-  --start-icon-radius: 11px;
+  --start-icon: 48px;
+  --start-icon-radius: 14px;
+  --start-tile: calc(
+    (var(--start-width) + var(--start-tile-gap)) / var(--start-columns) - var(--start-tile-gap)
+  );
   --start-edge: calc((var(--start-tile) - var(--start-icon)) / 2);
+  --start-tracks: repeat(var(--start-columns), minmax(0, 1fr));
 
-  width: min(calc(8 * var(--start-tile) + 7 * var(--start-tile-gap)), calc(100cqi - 32px));
+  width: var(--start-width);
   margin: 0 auto;
-  padding: clamp(28px, 12vh, 112px) 0 72px;
+  padding: clamp(32px, 8vh, 88px) 0 var(--space-56);
 }
 
-/* One field for websites, apps and devices; it accepts addresses too. */
+@container (width < 800px) {
+  .start-page__column {
+    --start-columns: 7;
+  }
+}
+
+@container (width < 700px) {
+  .start-page__column {
+    --start-columns: 6;
+  }
+}
+
+@container (width < 600px) {
+  .start-page__column {
+    --start-columns: 5;
+  }
+}
+
+@container (width < 480px) {
+  .start-page__column {
+    --start-width: calc(100cqi - 24px);
+    --start-tile-gap: var(--space-4);
+    --start-columns: 4;
+  }
+}
+
+@container (width < 360px) {
+  .start-page__column {
+    --start-columns: 3;
+  }
+}
+
+@container (width < 270px) {
+  .start-page__column {
+    --start-columns: 2;
+  }
+}
+
+.start-page__search,
 .start-page__field {
   display: flex;
   align-items: center;
-  gap: var(--space-10);
-  height: 48px;
-  padding: 0 var(--space-6) 0 var(--start-edge);
-  border: 1px solid var(--rim-control);
-  border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-plate);
+}
+
+.start-page__field {
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-12);
+  height: 52px;
+  padding: 0 var(--space-10) 0 var(--start-edge);
   color: var(--muted);
+}
+
+.start-page__search {
+  position: relative;
+  padding-right: var(--space-10);
+}
+
+.start-page__search::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 1px solid var(--rim-control);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--edge-plate);
   transition:
     border-color var(--duration-fast) var(--ease-out),
     box-shadow var(--duration-fast) var(--ease-out);
-  box-shadow: var(--edge-plate);
 }
 
-.start-page__field:focus-within {
-  border-color: var(--ember);
+.start-page__search:has(.start-page__input:focus)::before {
+  border-color: var(--ember-dim);
   box-shadow: var(--ring-ember);
 }
 
-.start-page__glass {
-  flex: none;
-  width: 16px;
-  height: 16px;
+.start-page__search,
+.start-page__field {
+  border-radius: var(--radius-lg);
 }
 
+@container (width >= 600px) {
+  .start-page__search {
+    background: var(--sheen) var(--fill-plate);
+  }
+
+  .start-page__with {
+    max-width: 32%;
+    border-left: 1px solid var(--line-strong);
+    padding-left: var(--space-10);
+  }
+
+  .start-page__with-label {
+    display: none;
+  }
+}
+
+@container (width < 600px) {
+  .start-page__search {
+    display: block;
+    padding-right: 0;
+  }
+
+  .start-page__search::before,
+  .start-page__field {
+    height: 48px;
+  }
+
+  .start-page__field {
+    gap: var(--space-8);
+    background: var(--sheen) var(--fill-plate);
+  }
+
+  .start-page__with {
+    margin-top: var(--space-8);
+    padding-left: var(--start-edge);
+  }
+}
+
+.start-page__glass,
 .start-page__spinner {
   flex: none;
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
 }
 
 .start-page__input {
@@ -3095,6 +3189,7 @@
 }
 
 .start-page__input::placeholder {
+  font-size: clamp(var(--text-sm), 4.1cqi, var(--text-root));
   color: var(--muted);
 }
 
@@ -3118,33 +3213,37 @@
   height: 13px;
 }
 
-/* Who a page opens as: one quiet line under the field, its words on the
-   field's own edge. */
 .start-page__with {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4) var(--space-6);
-  margin-top: var(--space-10);
-  padding-left: var(--start-edge);
-  color: var(--muted-dim);
+  gap: var(--space-6);
+  min-width: 0;
+  color: var(--muted);
   font-size: var(--text-md);
+}
+
+.start-page__with-label {
+  flex: none;
 }
 
 .start-page__pill {
   display: inline-flex;
   min-width: 0;
   align-items: center;
-  gap: var(--space-6);
-  max-width: min(240px, 100%);
-  height: 28px;
-  padding: 0 var(--space-8) 0 var(--space-6);
+  gap: var(--space-8);
+  max-width: 100%;
+  height: 32px;
+  padding: 0 var(--space-10) 0 var(--space-8);
   border-radius: var(--radius-sm);
   color: var(--text-soft);
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: var(--weight-strong);
   outline: none;
   transition: background-color var(--duration-fast) var(--ease-out);
+}
+
+.start-page__sign-ins {
+  margin: var(--space-10) 0 0 var(--start-edge);
 }
 
 .start-page__pill:focus-visible {
@@ -3219,31 +3318,27 @@
 
 /* ---- New tab's tiles: a site, an app, a Mac app or a phone, one grammar ---- */
 
-/* Pinned, Recent, Apps, each computer, Phones: one under the next, each
-   under its quiet name on the shared edge. */
 .start-shelf {
-  margin-top: var(--space-28);
+  margin-top: var(--space-32);
 }
 
 .start-shelf__heading {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
   margin: 0;
   padding-left: var(--start-edge);
-  color: var(--muted);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  line-height: 20px;
+  color: var(--text);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
 }
 
-/* Columns of equal tiles across the field's whole measure: a full row spans
-   it exactly, and a shorter row fills from the left in the same columns. A
-   narrower pane holds fewer columns, spread to the same two edges, rather
-   than squeezing any. */
 .start-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, var(--start-tile));
-  justify-content: space-between;
-  gap: var(--space-2) var(--start-tile-gap);
-  margin: var(--space-2) 0 0;
+  grid-template-columns: var(--start-tracks);
+  gap: var(--space-8) var(--start-tile-gap);
+  margin: var(--space-6) 0 0;
   padding: 0;
   list-style: none;
 }
@@ -3253,10 +3348,8 @@
   min-width: 0;
 }
 
-/* The whole tile is the button: its picture, its name on one line, and —
-   where kinds mix — where it lives. It fills its row and starts at the top,
-   so every name in a row shares a baseline. A name too long for the tile ends
-   in an ellipsis; the tooltip and the button's label say it whole. */
+/* All names start on the same baseline. Apps can wrap onto a second line. */
+
 .start-tile {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3276,14 +3369,23 @@
     color var(--duration-fast) var(--ease-out);
 }
 
-.start-tile:hover {
-  color: var(--text);
-  background-color: var(--fill-quiet);
+@media (hover: hover) {
+  .start-tile:hover {
+    color: var(--text);
+    background-color: var(--fill-quiet);
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .start-tile:hover:not(.is-unavailable, :active) .start-tile__icon {
+    transform: translateY(-2px);
+  }
 }
 
 .start-tile:focus-visible {
   color: var(--text);
-  box-shadow: inset 0 0 0 2px var(--ember-line);
+  background-color: var(--fill-quiet);
+  box-shadow: inset 0 0 0 2px var(--ember-dim);
 }
 
 .start-tile__icon {
@@ -3316,7 +3418,7 @@
 }
 
 .start-tile.is-unavailable .start-tile__icon > :first-child {
-  opacity: 0.45;
+  opacity: 0.58;
 }
 
 .start-tile__name,
@@ -3328,109 +3430,136 @@
 }
 
 .start-tile__name {
-  margin-top: var(--space-6);
+  margin-top: var(--space-8);
   font-size: var(--text-md);
+  font-weight: var(--weight-medium);
   line-height: 16px;
 }
 
+.start-tile[data-kind="site"] {
+  padding-inline: var(--space-2);
+}
+
+.start-tile[data-kind="site"] .start-tile__name {
+  font-size: var(--text-sm);
+  letter-spacing: -0.012em;
+}
+
+@container (width < 480px) {
+  .start-tile[data-kind="site"] .start-tile__name {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-normal);
+  }
+}
+
+.start-tile:not([data-kind="site"]):not(:has(.start-tile__where)) .start-tile__name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  text-wrap: balance;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .start-tile__where {
-  color: var(--muted-dim);
+  margin-top: var(--space-2);
+  color: var(--muted);
   font-size: var(--text-xs);
   line-height: 15px;
 }
 
-/* A plate under a site's icon and the quiet tiles: the picture's own size. */
-.start-tile__plate {
+.start-tile__plate,
+.start-tile__own-app,
+.start-tile__app {
   display: grid;
   place-items: center;
   width: var(--start-icon);
   height: var(--start-icon);
-  border: 1px solid var(--rim-plate);
   border-radius: var(--start-icon-radius);
-  background: var(--sheen) var(--fill-plate);
-  box-shadow: var(--edge-plate);
-  color: var(--muted);
+  font-size: var(--display-sm);
 }
 
-.start-tile__plate .spinner {
-  width: 18px;
-  height: 18px;
+.start-tile__plate,
+.start-tile__app .computer-use__app-mark.intg-icon--monogram {
+  background-color: var(--surface-raised);
+  background-image: linear-gradient(155deg, #ffffff10, #ffffff00 62%);
+  box-shadow: inset 0 0 0 1px var(--rim-plate);
+  color: var(--text-soft);
 }
 
 .start-tile__site .site-mark {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   background: none;
   box-shadow: none;
+  color: inherit;
 }
 
-.start-tile__site .site-mark svg {
-  width: 16px;
-  height: 16px;
+.site-mark__initial {
+  font-size: var(--display-sm);
+  font-weight: var(--weight-bold);
 }
 
+.site-mark:has(.site-mark__image.is-ready) .site-mark__initial {
+  opacity: 0;
+}
+
+/* A dark favicon uses the entire tile as its backing, with no inner frame. */
+.start-tile__site:has([data-ink="dark"] .is-ready) {
+  background-color: var(--favicon-backing);
+}
+
+.start-tile__site .site-mark[data-ink="dark"] .site-mark__image {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.start-tile__site .site-mark__image {
+  border-radius: 5px;
+}
+
+.start-tile__phone svg {
+  width: 24px;
+  height: 24px;
+  color: var(--blue);
+}
+
+/* A Mac icon already includes its own clear margin and shadow. */
 .start-tile__app {
   position: relative;
-  display: grid;
-  place-items: center;
-  width: var(--start-icon);
-  height: var(--start-icon);
 }
 
-/* A Mac app's icon carries its own margin (its body is about five sixths of
-   its canvas), so the canvas is drawn that much larger than the picture's box
-   and centred on it: its body then stands the size of every other picture,
-   on the same centre. */
 .start-tile__app .computer-use__app-mark {
-  --intg-icon-size: calc(var(--start-icon) / 0.84);
+  --intg-icon-size: var(--start-icon);
   position: absolute;
-  top: 50%;
-  left: 50%;
-  max-width: none;
+  padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--start-icon-radius);
   background: none;
   box-shadow: none;
-  font-size: 17px;
-  translate: -50% -50%;
+  font-size: var(--display-sm);
 }
 
-/* The canvas itself, with none of a mark's usual room inside its plate. */
-.start-tile__app .computer-use__app-mark img {
-  padding: 0;
+.start-tile__app img.computer-use__app-mark {
+  --intg-icon-size: calc(var(--start-icon) / 0.82);
+  max-width: none;
+  border-radius: 0;
 }
 
-/* One with no icon is a plate of the picture's own size, as a site's is. */
-.start-tile__app .computer-use__app-mark:has(.intg-icon--monogram),
-.start-tile__app .computer-use__app-mark.intg-icon--monogram {
-  --intg-icon-size: var(--start-icon);
-}
-
-.start-tile__app .intg-icon--monogram {
+.start-tile__busy {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
   border-radius: var(--start-icon-radius);
-  background: var(--surface-raised);
+  background: var(--scrim);
 }
 
-.start-tile__phone {
-  width: 28px;
-  height: 44px;
-}
-
-/* One of the person's own apps: its cover's colours and glyph, as the Apps
-   page draws it, at an app icon's size. */
-.start-tile__own-app {
-  border-radius: var(--start-icon-radius);
-  background:
-    radial-gradient(120% 90% at 18% 8%, rgb(255 255 255 / 14%), transparent 60%),
-    linear-gradient(150deg, var(--app-cover-from), var(--app-cover-to));
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
-  color: var(--text-on-color);
-}
-
-.start-tile__own-app > svg {
-  width: 20px;
-  height: 20px;
+.start-tile__busy .spinner {
+  width: 18px;
+  height: 18px;
 }
 
 /* What is happening there now sits on the picture's corners: the task
@@ -3448,21 +3577,20 @@
 .start-tile__count {
   position: absolute;
   right: -6px;
-  bottom: -5px;
+  bottom: -4px;
   display: grid;
   place-items: center;
-  min-width: 16px;
-  height: 15px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 var(--space-4);
   border-radius: var(--radius-full);
-  background: var(--surface-raised);
-  box-shadow:
-    0 0 0 2px var(--ground),
-    inset 0 0 0 1px var(--line-strong);
-  color: var(--text-soft);
-  font-size: 10px;
-  font-weight: 600;
+  background: var(--surface-hover);
+  box-shadow: 0 0 0 2px var(--ground);
+  color: var(--text);
+  font-size: var(--text-3xs);
+  font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 /* Pin, in the tile's leading corner while it is pointed at or focused; what
@@ -3480,6 +3608,7 @@
   box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--text-soft);
   opacity: 0;
+  pointer-events: none;
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 
@@ -3491,6 +3620,7 @@
 .start-grid__cell:hover .start-tile__pin,
 .start-grid__cell:focus-within .start-tile__pin {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .start-tile__pin:hover {
@@ -3513,26 +3643,35 @@
   opacity: 0.55;
 }
 
-/* Apps and devices: the places the rest live, listed beside what the chosen
-   one holds. The section is laid on Recent's own columns: the list takes the
-   first two, the chosen place the rest, so its apps stand exactly under
-   Recent's at any width. Each place's glyph starts on the section's edge. */
-.start-places {
+/* The heading and the panel action share the top row. The places occupy
+   two tracks below the heading, with their apps on the remaining tracks. */
+.start-shelf:has(> .start-places) {
   display: grid;
-  grid-template-columns: repeat(auto-fill, var(--start-tile));
-  justify-content: space-between;
-  align-items: start;
+  grid-template-columns: var(--start-tracks);
+  grid-template-rows: 28px auto;
   column-gap: var(--start-tile-gap);
-  margin-top: var(--space-8);
+  align-items: start;
+  padding-top: var(--space-20);
+  border-top: 1px solid var(--line);
+}
+
+.start-shelf:has(> .start-places) .start-shelf__heading {
+  grid-column: 1 / span 2;
+}
+
+.start-places {
+  display: contents;
 }
 
 .start-places__list {
   position: relative;
   display: flex;
   grid-column: 1 / span 2;
+  grid-row: 2;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--space-2);
   min-width: 0;
+  padding-top: var(--space-16);
 }
 
 .start-place {
@@ -3540,8 +3679,8 @@
   align-items: center;
   gap: var(--space-10);
   min-width: 0;
-  height: 32px;
-  padding: 0 var(--space-10) 0 var(--start-edge);
+  min-height: 36px;
+  padding: 0 var(--space-12) 0 var(--start-edge);
   border-radius: var(--radius-sm);
   color: var(--text-soft);
   font-size: var(--text-lg);
@@ -3586,9 +3725,12 @@
   font-weight: var(--weight-medium);
 }
 
-.start-place:hover .start-place__glyph,
-.start-place[aria-selected="true"] .start-place__glyph {
+.start-place:hover .start-place__glyph {
   color: var(--text-soft);
+}
+
+.start-place[aria-selected="true"] .start-place__glyph {
+  color: var(--ember);
 }
 
 .start-place:focus-visible {
@@ -3619,12 +3761,15 @@
   box-shadow: var(--ring-amber);
 }
 
-/* The chosen place: its name and size on the first row's line, the one way
-   on from it at the far end, then its apps in the same tiles as Recent. */
 .start-places__panel {
   grid-column: 3 / -1;
+  grid-row: 1 / span 2;
   min-width: 0;
   animation: start-places-in var(--duration-med) var(--ease-out);
+}
+
+.start-places__panel .start-grid {
+  grid-template-columns: repeat(calc(var(--start-columns) - 2), minmax(0, 1fr));
 }
 
 @keyframes start-places-in {
@@ -3638,28 +3783,20 @@
   align-items: center;
   gap: var(--space-8);
   min-width: 0;
-  height: 32px;
-  padding-left: var(--start-edge);
-}
-
-.start-places__title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-soft);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  height: 28px;
+  padding-inline: var(--start-edge) calc(var(--start-edge) - var(--space-8));
 }
 
 .start-places__meta {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-6);
-  color: var(--muted-dim);
+  color: var(--muted);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
+}
+
+@container (width >= 600px) {
+  .start-places__panel:has(.start-grid) .start-places__meta {
+    display: none;
+  }
 }
 
 .start-places__action {
@@ -3667,7 +3804,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-6);
-  height: 26px;
+  height: 28px;
   margin-left: auto;
   padding: 0 var(--space-8);
   border-radius: var(--radius-sm);
@@ -3704,7 +3841,7 @@
   gap: var(--space-12);
   width: 100%;
   min-width: 0;
-  margin: var(--space-4) 0 var(--space-12);
+  margin: var(--space-16) 0 var(--space-12);
   /* Its sign over the tiles' icons below, inside its own border. */
   padding: var(--space-10) var(--space-14) var(--space-10) calc(var(--start-edge) - 1px);
   border: 1px solid var(--rim-plate);
@@ -3797,8 +3934,13 @@
 /* Too narrow for the list beside the apps (fewer than four tiles would be
    left): the places lie along one line over them, as chips, the line
    scrolling sideways and fading at its far end. */
-@container (width < 580px) {
+@container (width < 600px) {
+  .start-shelf:has(> .start-places) {
+    display: block;
+  }
+
   .start-places {
+    margin-top: var(--space-10);
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -3823,10 +3965,10 @@
   .start-place {
     flex: none;
     gap: var(--space-8);
-    height: 30px;
+    min-height: 34px;
     padding: 0 var(--space-12) 0 var(--space-10);
     border-radius: var(--radius-full);
-    box-shadow: inset 0 0 0 1px var(--rim-plate);
+    background: var(--fill-quiet);
   }
 
   .start-place__name {
@@ -3843,9 +3985,12 @@
     box-shadow: inset 0 0 0 2px var(--ember-line);
   }
 
-  /* The chosen chip just above names the place: the panel says how many and the way on. */
-  .start-places__title {
-    display: none;
+  .start-places__panel .start-grid {
+    grid-template-columns: var(--start-tracks);
+  }
+
+  .start-places__panel .start-notice {
+    margin-top: 0;
   }
 
   .start-places__head:not(:has(.start-places__meta, .start-places__action)) {
@@ -3939,25 +4084,30 @@
 
 .start-result__mark .computer-use__app-mark {
   --intg-icon-size: 20px;
+  padding: 0;
   border: 0;
   border-radius: 5px;
+  box-shadow: none;
   font-size: var(--text-2xs);
 }
 
+.start-result__mark img.computer-use__app-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 0;
+}
+
 .start-result__own-app {
-  display: grid;
-  place-items: center;
   width: 20px;
   height: 20px;
   border-radius: 5px;
-  background: linear-gradient(150deg, var(--app-cover-from), var(--app-cover-to));
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
-  color: var(--text-on-color);
+  font-size: var(--text-3xs);
 }
 
 .start-result__own-app > svg {
-  width: 11px;
-  height: 11px;
+  width: 13px;
+  height: 13px;
+  stroke-width: 2;
 }
 
 .start-result__mark .spinner {
@@ -4022,7 +4172,6 @@
    words over two lines so what Enter does is never cut off. */
 @container (max-width: 520px) {
   .start-page__column {
-    width: calc(100% - 32px);
     padding-top: var(--space-24);
   }
 
