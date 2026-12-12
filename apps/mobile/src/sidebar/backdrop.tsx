@@ -3,15 +3,14 @@ import { AccessibilityInfo, Platform, StyleSheet, View, type ViewStyle } from "r
 import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reanimated";
 import { color } from "../theme.js";
 import { BackdropMaterial, backdropMaterialAvailable } from "./backdrop-material.js";
-import { frost, stretch } from "./sidebar-motion.js";
+import { blend, frost } from "./sidebar-motion.js";
 
 /**
  * What the drawer arrives over: the screen beneath frosts and dims away as the drawer comes in,
  * following its progress on the UI thread, so a drag shows exactly as much as the finger has
  * pulled and Reduce Motion's jump to the end shows the end. The dim deepens in step with the
  * list sliding in, and the glass frosts a little ahead of it, fully by most of the way
- * (`sidebar-motion`): the first points of a swipe already soften the screen, and nothing is
- * finished before the finger is.
+ * (`sidebar-motion`). Both clear as the floating controls disappear, even mid-drag.
  *
  * How the screen is blurred is the one thing that differs by platform, without a native change:
  * - iOS: React Native's own `filter: blur` needs the SwiftUI filter feature flag, which this app
@@ -75,9 +74,11 @@ export function SidebarBackdrop(props: {
   const material = backdropMaterialAvailable && !reduceTransparency;
   const depth = material ? dimOverMaterial : dimAlone;
   const dim = useAnimatedStyle(() => ({
-    opacity: depth * Math.min(1, Math.max(0, progress.value)),
+    opacity: depth * blend(progress.value, frost.start, 1),
   }));
-  const glass = useAnimatedStyle(() => ({ opacity: stretch(progress.value, 0, frost.end) }));
+  const glass = useAnimatedStyle(() => ({
+    opacity: blend(progress.value, frost.start, frost.end),
+  }));
   return (
     <View
       accessibilityElementsHidden
@@ -104,7 +105,7 @@ export function SidebarBackdrop(props: {
 export function useSidebarStageStyle(progress: SharedValue<number>) {
   return useAnimatedStyle((): ViewStyle | Record<string, never> => {
     if (!androidBlur) return {};
-    const amount = stretch(progress.value, 0, frost.end);
+    const amount = blend(progress.value, frost.start, frost.end);
     return { filter: amount > 0.02 ? [{ blur: amount * stageBlur }] : [] };
   });
 }

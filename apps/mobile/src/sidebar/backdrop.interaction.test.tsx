@@ -67,14 +67,6 @@ vi.mock("react-native-reanimated", () => {
         );
       },
     },
-    Extrapolation: { CLAMP: "clamp" },
-    // The worklet run at the progress it is handed, as the UI thread would on that frame.
-    interpolate: (value: number, input: number[], output: number[]) => {
-      const [from, to] = input as [number, number];
-      const [low, high] = output as [number, number];
-      const share = Math.min(1, Math.max(0, (value - from) / (to - from)));
-      return low + (high - low) * share;
-    },
     useAnimatedStyle: (worklet: () => object) => worklet(),
   };
 });
@@ -123,17 +115,33 @@ describe("the drawer's backdrop", () => {
     expect(open.glass).toBeCloseTo(1);
   });
 
-  it("keeps pace with the finger: there from its first points, finished only near the end", async () => {
-    // The first tenth of the way already softens the screen.
-    expect((await draw(0.1, true)).glass).toBeGreaterThan(0.15);
-    // A quarter of the way, the dim is a quarter deep and the glass is still frosting.
+  it("clears with the floating controls, without a blur or shadow over the composer", async () => {
+    const { lift } = await import("./sidebar-motion.js");
+    for (const p of [lift.delay, lift.delay / 2, 0]) {
+      const { glass, dim } = await draw(p, true);
+      expect(glass).toBe(0);
+      expect(dim).toBe(0);
+    }
+    const edge = await draw(0.1, true);
+    expect(edge.glass).toBeGreaterThan(0);
+    expect(edge.glass).toBeLessThan(0.02);
+    expect(edge.dim).toBeLessThan(0.01);
+  });
+
+  it("frosts gradually ahead of the dim and stays steady during overpull", async () => {
     const early = await draw(0.25, true);
-    expect(early.dim).toBeCloseTo(0.72 / 4);
-    expect(early.glass).toBeLessThan(0.7);
-    // It deepens all the way, the glass frosted well before the end.
+    const half = await draw(0.5, true);
     const most = await draw(0.7, true);
-    expect(most.dim).toBeGreaterThan(early.dim);
-    expect(most.glass).toBeCloseTo(1);
+    expect(early.dim).toBeGreaterThan(0);
+    expect(early.glass).toBeGreaterThan(early.dim);
+    expect(early.glass).toBeLessThan(0.4);
+    expect(half.glass).toBeGreaterThan(0.7);
+    expect(half.glass).toBeLessThan(1);
+    expect(most.dim).toBeGreaterThan(half.dim);
+    expect(most.glass).toBe(1);
+    const past = await draw(1.2, true);
+    expect(past.dim).toBeCloseTo(0.72);
+    expect(past.glass).toBe(1);
   });
 
   it("holds the material while the drawer can come, clear until it does, and drops it elsewhere", async () => {
@@ -188,6 +196,8 @@ describe("the screen's own pane under the drawer", () => {
     roots.push(root);
     act(() => root.render(<Probe progress={1} />));
     expect(style).toEqual({ filter: [{ blur: 12 }] });
+    act(() => root.render(<Probe progress={0.06} />));
+    expect(style).toEqual({ filter: [] });
     act(() => root.render(<Probe progress={0} />));
     expect(style).toEqual({ filter: [] });
   });

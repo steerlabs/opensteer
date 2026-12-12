@@ -12,13 +12,11 @@ import { Pressable, StyleSheet, View } from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   cancelAnimation,
-  Easing,
   ReduceMotion,
   useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withSpring,
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
@@ -27,12 +25,12 @@ import { SidebarBackdrop, useSidebarStageStyle } from "./backdrop.js";
 import {
   blend,
   drawerTravel,
+  frost,
+  opensOnRelease,
   overpull,
-  overpullFrom,
-  release,
-  reveal,
+  panelFade,
+  settleTiming,
   sink,
-  stretch,
 } from "./sidebar-motion.js";
 
 export interface SidebarDrawerMethods {
@@ -41,37 +39,15 @@ export interface SidebarDrawerMethods {
 }
 
 /**
- * The sidebar's drawer around the stack. It is not a panel beside the screen: it comes in over
- * the whole window, and the screen beneath sinks back, frosts and dims away under it
- * (`SidebarBackdrop`) while the list slides in on that glass. One pan on the UI thread drives all
- * of it: the list moves exactly as far as the finger does, so it is pulled rather than set off,
- * a release keeps the finger's speed, and a spring settles it without a bounce; opened from
- * Menu, with no finger to follow, it glides in and slows into place instead (`reveal`). It
- * replaces Gesture Handler's drawer, which only listens at a thin strip of the edge and drops a
- * fling's speed before its spring.
- *
- * Closed, a swipe toward the far side anywhere on the screen opens it, when `swipeOpen` allows:
- * the swipe asks for clear sideways intent, so a vertical scroll wins at once and a sideways
- * scroller in the screen (the suggestions under the composer, the composer's pieces) takes the
- * swipe before the drawer would. The list follows the finger across most of the window
- * (`drawerTravel`), and gives a little past open as a scroll view does at its end (`overpull`).
- * Let go, the release's speed carries it on, and it goes the way that lands past half way
- * (`release`); a throw goes the way it was thrown. Open, a swipe back anywhere closes it, as does
- * a tap on any of its empty ground. A swipe may also catch the drawer while it is still moving.
- *
- * Where the drawer is has one account, the UI thread's: how far across it is, where it rests or
- * is heading, and whether a finger has it. Whether it covers the screen — and so takes the
- * screen's touches, hides it from a screen reader and is told to the shell — is read from those
- * same values, never reported by the end of an animation or a gesture. An end can be cut short,
- * cancelled or never delivered; the drawer's own position cannot disagree with itself, so a
- * clear drawer can never keep the screen's touches, nor a drawn one let them through.
- *
- * The system's Reduce Motion setting makes every settle a jump to where it rests.
+ * The UI thread owns the entire gesture and settle. The shell only hears when
+ * coverage changes, so interruptions need no completion callback and dragging
+ * does not rerender the stack. Menu, scrim, keyboard and navigation all use
+ * the same interruptible movement as a release.
  */
 export function SidebarDrawer(props: {
   /** The screen, given the drawer's progress from 0 (closed) to 1 (open). */
   readonly children: (progress: SharedValue<number>) => ReactNode;
-  /** Told whenever the drawer starts or stops covering the screen: anything but closed at rest. */
+  /** Told when a gesture or visible drawer takes or releases the screen. */
   readonly onShownChanged: (shown: boolean) => void;
   /**
    * Whether the screen sinks back under the glass. Beside iPhone Duo's vertical bar, where UIKit
@@ -89,12 +65,12 @@ export function SidebarDrawer(props: {
   /** How wide the list stands: the window, or up to a fold nearer than its far side. */
   readonly width: number;
 }): ReactNode {
-  const { recede, swipeOpen, width } = props;
+  const { recede, swipeOpen } = props;
+  const width = Number.isFinite(props.width) ? Math.max(0, props.width) : 0;
   const sign = props.side === "left" ? 1 : -1;
   const travel = drawerTravel(width);
-  // The drawer as the UI thread has it, the only account there is. Outside a drag, `offset` is
-  // always at `target`'s end or on its way there.
-  /** How far across it is, in points of `travel` (a little more while pulled past open). */
+  // Keep the unresisted position even beyond fully open. Grabbing it mid-settle
+  // needs no inverse of the rubber-band curve.
   const offset = useSharedValue(0);
   /** Where it rests or is heading: 1 open, 0 closed. */
   const target = useSharedValue(0);
@@ -107,12 +83,11 @@ export function SidebarDrawer(props: {
   // dependency list (which native ignores, with a warning).
   const progress = useDerivedValue(() => Math.min(1, Math.max(0, offset.value / travel)));
 
-  // Anything but closed and at rest covers the screen: held, open or on its way open, or not yet
-  // all the way back. Read from the drawer itself whenever those change, so it holds however a
-  // drag or a settle ended. This thread keeps the answer for what only it can draw.
+  // A closing drawer gives touches and accessibility back on the frame the list
+  // disappears. A finger or a pending open keeps ownership across that boundary.
   const [shown, setShown] = useState(false);
   useAnimatedReaction(
-    () => held.value || target.value === 1 || offset.value > 0,
+    () => held.value || target.value === 1 || progress.value > panelFade.start,
     (covering, previous) => {
       if (covering !== previous) scheduleOnRN(setShown, covering);
     },
@@ -124,7 +99,17 @@ export function SidebarDrawer(props: {
     (show: boolean, velocity: number) => {
       "worklet";
       target.value = show ? 1 : 0;
-      offset.value = withSpring(show ? travel : 0, { ...spring, velocity });
+      const end = show ? travel : 0;
+      const remaining = end - offset.value;
+      if (remaining === 0) {
+        // A press may reverse a settle before its first frame.
+        cancelAnimation(offset);
+        return;
+      }
+      offset.value = withTiming(end, {
+        ...settleTiming(remaining, travel, velocity),
+        reduceMotion: ReduceMotion.System,
+      });
     },
     [offset, target, travel],
   );
@@ -140,40 +125,34 @@ export function SidebarDrawer(props: {
     });
   }, [held, offset, target, travel]);
 
-  // Opened from Menu: no throw to keep, so the parts unfold one after another over the reveal's
-  // curve rather than springing in together in the first frames.
-  const unfold = useCallback(() => {
-    "worklet";
-    offset.value = withTiming(travel, revealTiming);
-  }, [offset, travel]);
-  // Glass is held wherever a swipe could open the drawer, and while it covers the screen;
-  // anywhere else it is made as the drawer is asked for. Asked there, the drawer first covers the
-  // screen without moving, and unfolds the frame after the glass is made, so it never frosts from
-  // nothing. A close in that frame leaves nothing to unfold.
+  // On screens without swipe-to-open, mount the glass before the first movement.
+  // A close or a gesture can take over while that frame is pending.
   const ready = shown || swipeOpen;
   const open = useCallback(() => {
     scheduleOnUI(() => {
       "worklet";
       if (held.value || target.value === 1) return;
+      if (ready) {
+        settle(true, 0);
+        return;
+      }
+      // The glass can unmount before a close reaches zero. End that invisible
+      // motion now so the first frame with glass can start the new reveal.
+      offset.value = 0;
       target.value = 1;
-      if (ready) unfold();
     });
-  }, [held, ready, target, unfold]);
+  }, [held, offset, ready, settle, target]);
   useEffect(() => {
     if (!ready) return;
     const frame = requestAnimationFrame(() =>
       scheduleOnUI(() => {
         "worklet";
-        if (!held.value && target.value === 1 && offset.value === 0) unfold();
+        if (!held.value && target.value === 1 && offset.value === 0) settle(true, 0);
       }),
     );
     return () => cancelAnimationFrame(frame);
-  }, [held, offset, ready, target, unfold]);
-  // Closing a drawer already closed or on its way closed changes nothing: starting its spring
-  // again from rest would stall the slide. A close takes the drawer even from a finger holding
-  // it: the shell closes it only when what lies under it has changed — a choice, another screen,
-  // the sidebar docking beside it — so it must not open again where the finger lets go. That
-  // release, coming later, finds nothing held.
+  }, [held, offset, ready, settle, target]);
+  // Navigation can close the drawer mid-drag. A later release must leave it closed.
   const close = useCallback(() => {
     scheduleOnUI(() => {
       "worklet";
@@ -195,10 +174,7 @@ export function SidebarDrawer(props: {
       "worklet";
       if (!held.value) return;
       held.value = false;
-      // Where the throw would carry it, as a flick is read anywhere else on the system.
-      const projected = offset.value + velocity * release.projection;
-      const show =
-        Math.abs(velocity) > release.flick ? velocity > 0 : projected > release.line * travel;
+      const show = opensOnRelease(offset.value, travel, velocity);
       if (show && target.value === 0) scheduleOnRN(opened);
       settle(show, velocity);
     },
@@ -212,24 +188,21 @@ export function SidebarDrawer(props: {
     failOffsetY: [-verticalTolerance, verticalTolerance],
     onActivate: (event) => {
       "worklet";
+      if (!Number.isFinite(event.translationX)) return;
       cancelAnimation(offset);
       held.value = true;
-      // Caught past open, the finger takes hold of the pull that put it there, so it stays put.
-      origin.value =
-        offset.value > travel ? travel + overpullFrom(offset.value - travel) : offset.value;
-      // The drawer starts from where it is, not from where the finger was before it moved.
+      origin.value = offset.value;
       lead.value = event.translationX;
     },
     onUpdate: (event) => {
       "worklet";
       if (!held.value) return;
-      const moved = (event.translationX - lead.value) * sign;
-      const pulled = origin.value + moved;
-      offset.value = pulled > travel ? travel + overpull(pulled - travel) : Math.max(0, pulled);
+      const pulled = origin.value + (event.translationX - lead.value) * sign;
+      if (Number.isFinite(pulled)) offset.value = Math.max(0, pulled);
     },
     onDeactivate: (event) => {
       "worklet";
-      letGo(event.canceled ? 0 : event.velocityX * sign);
+      letGo(event.canceled || !Number.isFinite(event.velocityX) ? 0 : event.velocityX * sign);
     },
     onFinalize: () => {
       "worklet";
@@ -242,9 +215,9 @@ export function SidebarDrawer(props: {
   const stageStyle = useAnimatedStyle(() => {
     if (!recede) return { borderRadius: 0, transform: [{ translateX: 0 }, { scale: 1 }] };
     const p = progress.value;
-    const sunk = blend(p, 0, 1);
+    const sunk = blend(p, frost.start, 1);
     return {
-      borderRadius: sink.corner * stretch(p, 0, sink.cornerEnd),
+      borderRadius: sink.corner * blend(p, frost.start, sink.cornerEnd),
       transform: [
         { translateX: sign * width * sink.shift * sunk },
         { scale: 1 - sink.scale * sunk },
@@ -254,10 +227,14 @@ export function SidebarDrawer(props: {
   const stageBlur = useSidebarStageStyle(progress);
   // The list where the finger has it: as far in as the drawer is open, and a little past open
   // while it is pulled there. Closed, it is not drawn at all, so the screen costs nothing more.
-  const panelStyle = useAnimatedStyle(() => ({
-    opacity: offset.value > 0 ? 1 : 0,
-    transform: [{ translateX: sign * (offset.value - travel) }],
-  }));
+  const panelStyle = useAnimatedStyle(() => {
+    const distance = offset.value - travel;
+    const slide = distance > 0 ? overpull(distance) : distance;
+    return {
+      opacity: blend(progress.value, panelFade.start, panelFade.end),
+      transform: [{ translateX: sign * slide }],
+    };
+  });
 
   return (
     <GestureDetector gesture={pan}>
@@ -306,23 +283,6 @@ export function SidebarDrawer(props: {
 const activation = 16;
 /** How far a finger may stray up or down first: past it the swipe is a scroll. */
 const verticalTolerance = 14;
-const revealTiming = {
-  duration: reveal.duration,
-  easing: Easing.bezier(...reveal.easing),
-  reduceMotion: ReduceMotion.System,
-} as const;
-
-/**
- * Critically damped, so it settles without a bounce, and quick without snapping: a release at
- * rest lands in about a third of a second, and a thrown one keeps the speed it was thrown with.
- */
-const spring = {
-  damping: 38,
-  mass: 1,
-  overshootClamping: true,
-  reduceMotion: ReduceMotion.System,
-  stiffness: 360,
-} as const;
 
 const styles = StyleSheet.create({
   fill: { ...StyleSheet.absoluteFill },
