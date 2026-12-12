@@ -57,21 +57,13 @@ describe("PaneResizeHandle", () => {
     expect(paneDrag({ ...limits, hides: false, requested: deep }).edge).toBe("strain");
   });
 
-  it("offers to hide the sheet beside only pulled far past where that sheet meets its floor", () => {
-    const besideMost = range.max + 300;
-    const past = besideMost + paneHideReach;
-    expect(paneDrag({ ...limits, besideMost, requested: range.max + 40 }).edge).toBe("strain");
-    expect(paneDrag({ ...limits, besideMost, requested: past }).edge).toBe("strain");
-    const hiding = paneDrag({ ...limits, besideMost, requested: past + 1 });
+  it("offers to hide the sheet beside only past the maximum plus the hide distance", () => {
+    const past = range.max + paneHideReach;
+    expect(paneDrag({ ...limits, hidesBeside: true, requested: past }).edge).toBe("strain");
+    const hiding = paneDrag({ ...limits, hidesBeside: true, requested: past + 1 });
     expect(hiding.edge).toBe("hide-beside");
     expect(hiding.size).toBeLessThan(range.max + 40);
     expect(paneDrag({ ...limits, requested: past + 1 }).edge).toBe("strain");
-    // A sheet already at its floor inside the pane's most hides only pulled past that most.
-    const cramped = { ...limits, besideMost: range.min };
-    expect(paneDrag({ ...cramped, requested: range.max + paneHideReach }).edge).toBe("strain");
-    expect(paneDrag({ ...cramped, requested: range.max + paneHideReach + 1 }).edge).toBe(
-      "hide-beside",
-    );
   });
 
   it("clamps keyboard resizing to the active range", () => {
