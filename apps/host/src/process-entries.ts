@@ -10,6 +10,7 @@ export const hostProcessEntries = {
     "deployment-transfer": "src/transfer/deployment-transfer-main.ts",
   },
   workers: {
+    "host-program-worker": "src/plugins/host/host-program-worker.ts",
     "computer-repl-worker": "src/computer-use/computer-repl/computer-repl-worker.ts",
   },
 } as const;
