@@ -151,7 +151,9 @@ export function workspaceView(input: MobileWorkspace | null): WorkspaceView {
   // A drawer covers the route. A docked list sits alongside it, behind any native sheet.
   // Keep Search and Done's own ordered tasks separate from Recent.
   const primary =
-    drawer || (screen === "home" && modal < 0) ? [] : (input.items.get(top.key)?.ids ?? []);
+    drawer || (screen === "home" && modal < 0)
+      ? []
+      : (input.items.get(top.key)?.visibleIds() ?? []);
   const ordered =
     sidebar && (drawer || (screen !== "search" && screen !== "done"))
       ? [...primary, ...sidebar.visibleTasks()].slice(0, workspaceItemLimit)

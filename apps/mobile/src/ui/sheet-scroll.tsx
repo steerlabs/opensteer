@@ -1,5 +1,12 @@
-import { createContext, useContext, type ReactNode } from "react";
-import { ScrollView, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { createContext, useContext, type ReactNode, type Ref } from "react";
+import {
+  ScrollView,
+  StyleSheet,
+  View,
+  type ScrollViewInstance,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
 import { useContentInsets } from "./pane.js";
 import { useSheetChrome } from "./sheet-chrome-context.js";
@@ -42,6 +49,7 @@ export function useSheetGutters(bottomRest: number = space[24]): SheetGutters {
  * (`useSheetGutters`), which is the only place a sheet's side and bottom insets are applied.
  */
 export function SheetScroll(props: {
+  readonly ref?: Ref<ScrollViewInstance>;
   readonly bar: ReactNode;
   readonly children: ReactNode;
   /** Space between the column's direct children. */
@@ -60,6 +68,7 @@ export function SheetScroll(props: {
       automaticallyAdjustKeyboardInsets
       keyboardDismissMode="interactive"
       keyboardShouldPersistTaps="handled"
+      ref={props.ref}
       {...(chrome === null
         ? { stickyHeaderIndices: [0] }
         : { scrollIndicatorInsets: { bottom: 0, left: 0, right: 0, top } })}

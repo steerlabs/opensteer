@@ -1,5 +1,5 @@
 import { textOf } from "../layout/layout-navigation.js";
-import { useSidebarTaskRow } from "../voice/workspace-sidebar.js";
+import { useWorkspaceRow } from "../voice/workspace-items.js";
 import { MenuView, type MenuComponentRef } from "@expo/ui/community/menu";
 import { formatRelativeTime } from "@opensteer/client/host";
 import {
@@ -186,7 +186,7 @@ function TreePressable(props: {
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const title = node.accessibilityLabel ?? textOf(node.children);
-  const taskRow = useSidebarTaskRow(press && "task" in press ? press.task : undefined);
+  const taskRow = useWorkspaceRow(press && "task" in press ? press.task : undefined);
   const pick = (item: PhoneMenuItem) => run(item.onPress, item.title);
   // Held in a menu, the control's place among its siblings is the menu's box's to take.
   const { inner, outer } = splitStyle(node.style, items !== undefined);
@@ -276,7 +276,7 @@ function TreeRow(props: { readonly controlId: string; readonly node: PhoneRow })
   const menu = useRef<MenuComponentRef>(null);
   const press = performs(node.onPress) ? node.onPress : undefined;
   const time = node.time === undefined ? null : formatRelativeTime(node.time, new Date());
-  const taskRow = useSidebarTaskRow(press && "task" in press ? press.task : undefined);
+  const taskRow = useWorkspaceRow(press && "task" in press ? press.task : undefined);
   const label = [node.title, node.status?.replace("-", " "), node.subtitle, node.badge, time]
     .filter(Boolean)
     .join(", ");

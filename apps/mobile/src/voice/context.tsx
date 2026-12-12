@@ -44,19 +44,8 @@ export function VoiceProvider({ children }: { readonly children: ReactNode }): R
   }, []);
   const publish = useCallback(
     (key: string, list: WorkspaceList | null) => {
-      const previous = items.get(key);
-      if (!list || (!list.ids.length && !list.threadId)) {
-        if (!items.delete(key)) return;
-      } else {
-        if (
-          previous &&
-          previous.threadId === list.threadId &&
-          previous.ids.length === list.ids.length &&
-          previous.ids.every((id, index) => id === list.ids[index])
-        )
-          return;
-        items.set(key, list);
-      }
+      if (list) items.set(key, list);
+      else if (!items.delete(key)) return;
       current.current?.refreshContext();
     },
     [items],

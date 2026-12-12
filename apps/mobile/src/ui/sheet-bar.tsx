@@ -1,5 +1,5 @@
-import { useContext, useLayoutEffect, useRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { useContext, useLayoutEffect, useRef, type ReactNode, type Ref } from "react";
+import { Pressable, StyleSheet, View, type ViewInstance } from "react-native";
 import { nativeHeaderItem } from "./header-item.js";
 import { SheetChromeContext } from "./sheet-chrome-context.js";
 import { color, controlFontScaleLimit, material, radius, space, touchTarget } from "../theme.js";
@@ -30,6 +30,7 @@ export function SheetBar(props: SheetBarProps): ReactNode {
 }
 
 interface SheetBarProps {
+  readonly ref?: Ref<ViewInstance>;
   readonly back?: { readonly hint: string; readonly onPress: () => void };
   readonly detail?: string | null;
   readonly onClose: () => void;
@@ -105,6 +106,7 @@ function DrawnBar(props: SheetBarProps): ReactNode {
   const insets = useContentInsets();
   return (
     <View
+      ref={props.ref}
       style={[
         styles.bar,
         {

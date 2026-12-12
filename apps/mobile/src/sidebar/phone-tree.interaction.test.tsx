@@ -5,11 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { doneTime, doneTaskList, taskList, type HostClient } from "@opensteer/client/host";
 import { MockHostClient, mockElsewherePluginId, mockPhoneLayout } from "@opensteer/client/mock";
 import { phoneScreensAppId, type PluginCallResult } from "@opensteer/protocol";
-import {
-  useSidebarTaskRow,
-  WorkspaceSidebarContext,
-  type WorkspaceSidebar,
-} from "../voice/workspace-sidebar.js";
+import { useWorkspaceRow } from "../voice/workspace-items.js";
+import { WorkspaceSidebarContext, type WorkspaceSidebar } from "../voice/workspace-sidebar.js";
 
 /*
  * The sidebar drawn from a phone interface's tree. What can go wrong:
@@ -273,7 +270,7 @@ vi.mock("../threads/task-row.js", () => ({
     time: string | null;
   }) => (
     <div
-      ref={useSidebarTaskRow(props.row.threadId)}
+      ref={useWorkspaceRow(props.row.threadId)}
       data-row-width={props.rowWidth === undefined ? "" : String(props.rowWidth)}
       data-shelf={props.shelf}
       data-task={props.row.threadId}

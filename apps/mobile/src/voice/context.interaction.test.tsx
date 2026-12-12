@@ -4,10 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MockHostClient } from "@opensteer/client/mock";
 import { placeList } from "@opensteer/client/host";
-import { PersonShowMessageSchema } from "@opensteer/protocol";
+import { PersonShowMessageSchema, workspaceItemLimit } from "@opensteer/protocol";
 import { createId } from "@opensteer/core";
 import { VoiceController, type VoiceControllerInput } from "@opensteer/client/voice";
 import { VoiceProvider } from "./context.js";
+import { useWorkspaceItems, WorkspaceRoute } from "./workspace-items.js";
 
 const state = vi.hoisted(() => ({
   input: null as VoiceControllerInput | null,
@@ -134,6 +135,48 @@ it("uses the foreground stack, rechecking the host and visibility at dispatch", 
   expect(navigate!(settings)).toBe(false);
   state.host = host;
   expect(state.dispatch).toHaveBeenCalledOnce();
+});
+
+it("keeps a native list's last visible rows across pane changes and retires it on unmount", async () => {
+  const { snapshot } = await mount();
+  state.routes = [
+    { name: "Home", key: "home", params: { deploymentId: snapshot.deploymentId } },
+    state.route!,
+  ];
+  const read = () => state.input!.currentView!().visibleIds;
+  let report!: ReturnType<typeof useWorkspaceItems>;
+  function List({ visible }: { visible: boolean }) {
+    report = useWorkspaceItems(undefined, visible);
+    return null;
+  }
+  const draw = (visible: boolean | null) =>
+    act(() =>
+      root!.render(
+        <VoiceProvider>
+          <WorkspaceRoute value="task">
+            {visible === null ? null : <List visible={visible} />}
+          </WorkspaceRoute>
+        </VoiceProvider>,
+      ),
+    );
+  await draw(true);
+  const first = report;
+  const ids = Array.from({ length: workspaceItemLimit + 1 }, () => createId("message"));
+  const refresh = vi.spyOn(VoiceController.prototype, "refreshContext");
+  first(ids);
+  first(ids.slice(0, workspaceItemLimit));
+  expect(read()).toEqual(ids.slice(0, workspaceItemLimit));
+  expect(refresh).toHaveBeenCalledOnce();
+  await draw(false);
+  first(ids.slice(1));
+  expect(read()).toBeUndefined();
+  await draw(true);
+  expect(report).toBe(first);
+  expect(read()).toEqual(ids.slice(1));
+  await draw(null);
+  first(ids);
+  expect(read()).toBeUndefined();
+  refresh.mockRestore();
 });
 
 it("routes an authorized unloaded Thread through the existing Thread screen", async () => {

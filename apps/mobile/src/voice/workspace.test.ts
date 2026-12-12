@@ -5,6 +5,7 @@ import { newTaskDraftKey } from "../client/thread-drafts.js";
 import { homeDraftId } from "../home/home-draft.js";
 import { sidebarDockedRef, sidebarRef } from "../sidebar/sidebar-context.js";
 import { sidebarDestinations } from "./workspace-sidebar.js";
+import type { WorkspaceList } from "./workspace-items.js";
 import { navigateWorkspace, workspaceView, type MobileWorkspace } from "./workspace.js";
 
 const navigation = vi.hoisted(() => ({
@@ -112,9 +113,9 @@ describe("the phone workspace", () => {
   it("keeps order and isolates the rendered list from underlying routes and nested Home", () => {
     const input = workspace();
     const home = input.state.routes[0]!;
-    const items = new Map<string, { ids: readonly string[] }>([
-      [home.key, { ids: [tabId] }],
-      [task.key, { ids: [threadId] }],
+    const items = new Map<string, WorkspaceList>([
+      [home.key, { visibleIds: () => [tabId] }],
+      [task.key, { visibleIds: () => [threadId] }],
     ]);
     const tabs = { ...home, state: { index: 1, routes: [{ name: "NewTask" }, { name: "Tabs" }] } };
     expect(workspaceView({ ...input, items }).visibleIds).toBeUndefined();
@@ -124,7 +125,7 @@ describe("the phone workspace", () => {
     });
     const list = route("Schedules");
     const ordered = [createId("trigger"), createId("trigger")];
-    items.set(list.key, { ids: ordered });
+    items.set(list.key, { visibleIds: () => ordered });
     expect(workspaceView({ ...workspace(task, list), items })).toMatchObject({
       screen: "automations",
       visibleIds: ordered,
@@ -141,7 +142,7 @@ describe("the phone workspace", () => {
     const ids = [createId("message"), createId("run")];
     const shown = workspaceView({
       ...input,
-      items: new Map([[tab.key, { ids, threadId: beside }]]),
+      items: new Map([[tab.key, { visibleIds: () => ids, threadId: beside }]]),
     });
     expect(shown).toMatchObject({ tabId, threadId: beside, visibleIds: ids });
     expect(readDraft).toHaveBeenLastCalledWith(deploymentId, "person", beside);
@@ -156,7 +157,7 @@ describe("the phone workspace", () => {
     const linked = route("Thread", { threadId, messageId });
     const input = workspace(linked);
     expect(workspaceView(input).focusedId).toBe(threadId);
-    const rows = new Map([[linked.key, { ids: [messageId] }]]);
+    const rows = new Map([[linked.key, { visibleIds: () => [messageId] }]]);
     expect(workspaceView({ ...input, items: rows })).toMatchObject({
       focusedId: threadId,
       visibleIds: [messageId],
@@ -474,7 +475,7 @@ describe("custom phone navigation", () => {
       openPage: undefined,
     };
     const transcript = [createId("message")];
-    const items = new Map<string, { ids: readonly string[] }>([[task.key, { ids: transcript }]]);
+    const items = new Map<string, WorkspaceList>([[task.key, { visibleIds: () => transcript }]]);
     const input = { ...workspace(task), items, sidebar };
     expect(workspaceView(input).visibleIds).toEqual(order);
     expect(
@@ -488,10 +489,11 @@ describe("custom phone navigation", () => {
       ...order,
     ]);
     const search = route("TaskSearch");
-    items.set(search.key, { ids: [createId("thread")] });
+    const results = [createId("thread")];
+    items.set(search.key, { visibleIds: () => results });
     visibleTasks.mockClear();
     expect(workspaceView({ ...workspace(search), sidebar: column, items }).visibleIds).toEqual(
-      items.get(search.key)!.ids,
+      results,
     );
     expect(
       workspaceView({ ...workspace(task, route("RequestSheet")), sidebar, items }).visibleIds,

@@ -1,4 +1,5 @@
-import { SidebarTaskRows, useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
+import { WorkspaceRows } from "../voice/workspace-items.js";
+import { useWorkspaceSidebar } from "../voice/workspace-sidebar.js";
 import { earlierCallsLabel } from "@opensteer/client/voice";
 import { useVoiceAction } from "../voice/use-voice-action.js";
 import { useListScrolling } from "../lib/use-list-scrolling.js";
@@ -856,7 +857,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             Opensteer
           </Text>
           <SidebarBlocksContext value={blocks}>
-            <SidebarTaskRows value={taskRows}>
+            <WorkspaceRows value={taskRows}>
               {tree === null || scope === null ? (
                 <PhoneTreeView nodes={standardSidebar} />
               ) : (
@@ -868,7 +869,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   <PhoneTreeView nodes={tree} />
                 </TreeActionsHost>
               )}
-            </SidebarTaskRows>
+            </WorkspaceRows>
           </SidebarBlocksContext>
           {hostClient ? (
             <VoiceRows
