@@ -352,7 +352,9 @@ export class PluginHost extends DurableObject<Env> {
         this.ctx.waitUntil(
           Promise.all([body, report])
             .then(
-              () => writable.close(),
+              // The pipe may already have drained when shutdown interrupts
+              // the report. It must not turn that interruption into EOF.
+              () => (signal.aborted ? writable.abort(signal.reason) : writable.close()),
               async (error) => {
                 stop();
                 pipe.abort(error);

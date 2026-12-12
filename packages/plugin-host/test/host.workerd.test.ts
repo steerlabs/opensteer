@@ -336,11 +336,19 @@ const heldBuild = `
       await this.report(db);
     }
     async serve(request, db) {
-      if (new URL(request.url).pathname === "/stream") {
+      const path = new URL(request.url).pathname;
+      if (path === "/stream" || path === "/reporting") {
         const held = db.dup();
         this.ctx.waitUntil(held.stopped().then(() => this.report(held)).finally(() => held[Symbol.dispose]()));
         return new Response(new ReadableStream({
-          start(controller) { controller.enqueue(new Uint8Array([1])); }
+          async start(controller) {
+            controller.enqueue(new Uint8Array([1]));
+            if (path === "/reporting") {
+              await notify("flush");
+              controller.enqueue(new Uint8Array([2]));
+              controller.close();
+            }
+          }
         }), { headers: { "Content-Length": "2" } });
       }
       await this.env.OPENSTEER.files.write("/data", new Uint8Array([1]));
@@ -360,8 +368,10 @@ test.each(["PluginRemoved", "BuildReplaced"])(
     const waking = Promise.withResolvers<void>();
     const serving = Promise.withResolvers<void>();
     const paths: string[] = [];
+    const flush = Promise.withResolvers<() => void>();
     home.registry = (url, res) => {
       paths.push(url.pathname);
+      if (url.pathname === "/flush") return flush.resolve(() => res.end());
       if (url.pathname === "/waking") waking.resolve();
       if (url.pathname === "/serving") serving.resolve();
       res.end();
@@ -375,6 +385,9 @@ test.each(["PluginRemoved", "BuildReplaced"])(
       await waking.promise;
       const call = home.request("/call", {}, { plugin });
       await serving.promise;
+      const reporting = (await home.request("/reporting", {}, { plugin })).body!.getReader();
+      expect((await reporting.read()).value).toEqual(new Uint8Array([1]));
+      (await flush.promise)();
       const stream = await home.request("/stream", {}, { plugin });
       const reader = stream.body!.getReader();
       expect((await reader.read()).value).toEqual(new Uint8Array([1]));
@@ -397,12 +410,13 @@ test.each(["PluginRemoved", "BuildReplaced"])(
         );
         await home.control("/__host/activate", { build: replacement }, { plugin });
       }
-      expect(paths).toEqual(["/waking", "/serving", "/finished"]);
+      expect(paths).toEqual(["/waking", "/serving", "/flush", "/finished"]);
       for (const response of await Promise.all([wake, call])) {
         expect(response.status).toBe(410);
         expect(invocationEnded.parse(await response.json()).error.reason).toBe(reason);
       }
       await expect(reader.read()).rejects.toThrow();
+      await expect(reporting.read()).rejects.toThrow();
       expect(
         home.calls.filter((c) => c.input.plugin === plugin && c.input.build === build),
       ).toEqual([]);
@@ -453,7 +467,7 @@ test("immediately reinstalls the same build while its scheduled runner is starti
   );
 });
 
-test("removal drains a firing alarm before reinstalling", async () => {
+test("removal drains a firing alarm without rearming it", async () => {
   const plugin = "alarm";
   const build = await home.stageModule(
     plugin,
