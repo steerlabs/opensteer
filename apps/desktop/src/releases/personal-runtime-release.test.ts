@@ -101,6 +101,9 @@ describe("Personal runtime release", () => {
     "services/plugin-engine.mjs",
     "services/plugin-engine-bridge.json",
     "services/plugin-engine-bridge.json.modules/compiler/build.wasm",
+    "services/plugin-host/host.js",
+    "services/plugin-host/esbuild.wasm",
+    "services/plugin-host/vendor.json",
     "services/node_modules/@cloudflare/workerd-linux-arm64/bin/workerd",
   ])("pins plugin runtime bytes for %s", async (file) => {
     const directory = await releaseDirectory();
@@ -335,6 +338,9 @@ async function releaseDirectory(
     ["services/plugin-engine.mjs", "code", Buffer.from("export {};\n")],
     ["services/plugin-engine-bridge.json", "data", Buffer.from("[]\n")],
     ["services/plugin-engine-bridge.json.modules/compiler/build.wasm", "data", Buffer.from("wasm")],
+    ["services/plugin-host/host.js", "data", Buffer.from("export default {};\n")],
+    ["services/plugin-host/esbuild.wasm", "data", Buffer.from("wasm")],
+    ["services/plugin-host/vendor.json", "data", Buffer.from("{}\n")],
     [
       "services/node_modules/@cloudflare/workerd-linux-arm64/bin/workerd",
       "executable",

@@ -162,6 +162,12 @@ export interface IntegrationTestOptions {
 export const integrationPrerequisites = [
   { filter: "apps", script: "build", output: "packages/plugin-engine/apps/dist/runtime.json" },
   { filter: "@opensteer/host", script: "build", output: "apps/host/dist/plugin-engine.js" },
+  // Tests that run the Home from source find the plugin host's files in the package's own build.
+  {
+    filter: "@opensteer/plugin-host",
+    script: "build",
+    output: "packages/plugin-host/dist/worker/host.js",
+  },
   {
     filter: "@opensteer/host",
     script: "build:plugin-bridge",

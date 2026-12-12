@@ -155,6 +155,8 @@ COPY packages/runner-client/package.json ./packages/runner-client/package.json
 COPY packages/shared/package.json ./packages/shared/package.json
 COPY packages/triggers/package.json ./packages/triggers/package.json
 COPY packages/plugin-source/package.json ./packages/plugin-source/package.json
+COPY packages/plugin-framework/package.json ./packages/plugin-framework/package.json
+COPY packages/plugin-host/package.json ./packages/plugin-host/package.json
 COPY packages/plugin-engine/app-cache/package.json ./packages/plugin-engine/app-cache/package.json
 COPY packages/plugin-engine/app-data/package.json ./packages/plugin-engine/app-data/package.json
 COPY packages/plugin-engine/app-source/package.json ./packages/plugin-engine/app-source/package.json
@@ -321,6 +323,8 @@ COPY packages/runner-client/package.json ./packages/runner-client/package.json
 COPY packages/shared/package.json ./packages/shared/package.json
 COPY packages/triggers/package.json ./packages/triggers/package.json
 COPY packages/plugin-source/package.json ./packages/plugin-source/package.json
+COPY packages/plugin-framework/package.json ./packages/plugin-framework/package.json
+COPY packages/plugin-host/package.json ./packages/plugin-host/package.json
 COPY packages/plugin-engine/app-cache/package.json ./packages/plugin-engine/app-cache/package.json
 COPY packages/plugin-engine/app-data/package.json ./packages/plugin-engine/app-data/package.json
 COPY packages/plugin-engine/app-source/package.json ./packages/plugin-engine/app-source/package.json

@@ -21,7 +21,8 @@ export function memoryCapabilities() {
       const grant = grants.get(id);
       return grant ? [grant] : [];
     });
-  const handlers: HostCapabilityHandlers = {
+  // Tests replace single handlers to make one misbehave.
+  const handlers: { -readonly [P in keyof HostCapabilityHandlers]: HostCapabilityHandlers[P] } = {
     "/capabilities/accounts/token": async ({ invocation, input }) => {
       record("/capabilities/accounts/token", invocation, input);
       const grant = input.account.accountId

@@ -21,6 +21,8 @@ export const personalRuntimeLayout = {
   hostScript: "services/host.mjs",
   pluginEngineScript: "services/plugin-engine.mjs",
   pluginBridge: "services/plugin-engine-bridge.json",
+  /** The plugin host's worker files; the Host finds them beside its own script. */
+  pluginHost: "services/plugin-host",
   interpreter: "node/bin/node",
   nativeFsHelper: "bin/opensteer-native-fs",
   postgres: "postgres",

@@ -390,4 +390,13 @@ it("builds and stages the plugin child and native runtime for the container's ow
   expect(build).toContain("pnpm --filter @opensteer/host build");
   expect(build).toContain("scripts/plugin-engine/stage-container-host.ts /output/host");
   expect(recipe).toContain("COPY --from=host-build /output/host ./");
+  // The Host's build writes the plugin host's files beside its module, and staging requires them.
+  const host = JSON.parse(await readFile(resolve("apps/host/package.json"), "utf8")) as {
+    scripts: Record<string, string>;
+  };
+  expect(host.scripts.build).toContain(
+    "node ../../packages/plugin-host/scripts/build.mjs dist/plugin-host",
+  );
+  const stage = await readFile(resolve("scripts/plugin-engine/stage-container-host.ts"), "utf8");
+  expect(stage).toContain('await access(join(output, "dist/plugin-host/host.js"));');
 });
