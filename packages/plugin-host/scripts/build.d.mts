@@ -1,1 +1,1 @@
-export function buildHost(directory?:string): Promise<void>;
+export function buildHost(directory?: string): Promise<void>;

@@ -21,7 +21,9 @@ const Tools = Toolkit.make(Mine, Who);
 
 const Live = Tools.toLayer({
   my_accounts: () =>
-    Effect.map(accounts.user.bank.mine, (all) => all.map((a) => ({ id: a.id, label: a.label }))).pipe(Effect.orDie),
+    Effect.map(accounts.user.bank.mine, (all) =>
+      all.map((a) => ({ id: a.id, label: a.label })),
+    ).pipe(Effect.orDie),
   whoami: ({ accountId }) =>
     Effect.gen(function* () {
       const account = yield* accounts.user.bank.pick(accountId);
@@ -33,5 +35,12 @@ const Live = Tools.toLayer({
 
 export const app = McpServer.toolkit(Tools).pipe(
   Layer.provide(Live),
-  Layer.provide(McpServer.layerHttpRequestScoped({ name: "multi", version: "1.0.0", path: "/mcp", protocols: [McpProtocol.v2026_07_28] })),
+  Layer.provide(
+    McpServer.layerHttpRequestScoped({
+      name: "multi",
+      version: "1.0.0",
+      path: "/mcp",
+      protocols: [McpProtocol.v2026_07_28],
+    }),
+  ),
 );

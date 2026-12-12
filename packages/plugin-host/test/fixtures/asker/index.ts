@@ -32,7 +32,9 @@ const Live = Tools.toLayer(
             message: "Delete all notes?",
             schema: Schema.Struct({ confirm: Schema.Boolean }),
           });
-          const runs = yield* sql<{ n: number }>`SELECT count(*) AS n FROM attempts`.pipe(Effect.orDie);
+          const runs = yield* sql<{ n: number }>`SELECT count(*) AS n FROM attempts`.pipe(
+            Effect.orDie,
+          );
           if (!confirm) return { outcome: "kept", handlerRuns: runs[0]?.n ?? 0 };
           const gone = yield* sql`DELETE FROM notes RETURNING id`.pipe(Effect.orDie);
           return { outcome: `deleted ${gone.length}`, handlerRuns: runs[0]?.n ?? 0 };
@@ -45,8 +47,16 @@ const Live = Tools.toLayer(
   }),
 );
 
-export const app = Layer.mergeAll(McpServer.toolkit(Tools).pipe(Layer.provide(Live)), Ask.layer).pipe(
+export const app = Layer.mergeAll(
+  McpServer.toolkit(Tools).pipe(Layer.provide(Live)),
+  Ask.layer,
+).pipe(
   Layer.provide(
-    McpServer.layerHttpRequestScoped({ name: "asker", version: "1.0.0", path: "/mcp", protocols: [McpProtocol.v2026_07_28] }),
+    McpServer.layerHttpRequestScoped({
+      name: "asker",
+      version: "1.0.0",
+      path: "/mcp",
+      protocols: [McpProtocol.v2026_07_28],
+    }),
   ),
 );

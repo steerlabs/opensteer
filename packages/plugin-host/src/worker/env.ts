@@ -1,4 +1,4 @@
-import type {PluginHost} from "./host.ts";
+import type { PluginHost } from "./host.ts";
 export interface Env {
   LOADER: WorkerLoader;
   PLUGINS: DurableObjectNamespace<PluginHost>;

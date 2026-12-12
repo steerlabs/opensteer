@@ -1,14 +1,14 @@
-import {afterAll,beforeAll,expect,test,vi} from "vitest";
-import {CALL_HEADER,IDENTITY_HEADER} from "@opensteer/plugin-framework/contract";
-import {headers} from "../src/protocol.ts";
-import {Home} from "./home.ts";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { CALL_HEADER, IDENTITY_HEADER } from "@opensteer/plugin-framework/contract";
+import { headers } from "../src/protocol.ts";
+import { Home } from "./home.ts";
 
-const home=new Home();
-const plugin="caller";
-const alice=home.link(plugin,"alice","personal");
-const bob=home.link(plugin,"bob","business");
-const other=home.link("other","alice","separate");
-const moduleSource=`
+const home = new Home();
+const plugin = "caller";
+const alice = home.link(plugin, "alice", "personal");
+const bob = home.link(plugin, "bob", "business");
+const other = home.link("other", "alice", "separate");
+const moduleSource = `
   import {WorkerEntrypoint} from "cloudflare:workers";
   let calls=0;
   export default class extends WorkerEntrypoint {
@@ -64,95 +64,156 @@ const moduleSource=`
       return Response.json(output);
     }
   }`;
-beforeAll(async()=>{
+beforeAll(async () => {
   await home.worker.start();
-  await home.stageModule(plugin,moduleSource);
+  await home.stageModule(plugin, moduleSource);
 });
-afterAll(()=>home.worker.stop());
+afterAll(() => home.worker.stop());
 
-test("only the current invocation authorizes a capability, even on parallel calls of cached code",async()=>{
-  const request=async(user:string,owner:string,accountId:string,invocation:string)=>
-    home.decode(await home.request("/accounts",{method:"POST",body:JSON.stringify({name:"bank",owner:{kind:"user",userId:owner},accountId})},{plugin,user,invocation}));
-  const [one,two,anotherUser,anotherPlugin]=await Promise.all([
-    request("alice","alice",alice.accountId,"a"),
-    request("bob","bob",bob.accountId,"b"),
-    request("alice","bob",bob.accountId,"c"),
-    request("alice","alice",other.accountId,"d"),
+test("only the current invocation authorizes a capability, even on parallel calls of cached code", async () => {
+  const request = async (user: string, owner: string, accountId: string, invocation: string) =>
+    home.decode(
+      await home.request(
+        "/accounts",
+        {
+          method: "POST",
+          body: JSON.stringify({ name: "bank", owner: { kind: "user", userId: owner }, accountId }),
+        },
+        { plugin, user, invocation },
+      ),
+    );
+  const [one, two, anotherUser, anotherPlugin] = await Promise.all([
+    request("alice", "alice", alice.accountId, "a"),
+    request("bob", "bob", bob.accountId, "b"),
+    request("alice", "bob", bob.accountId, "c"),
+    request("alice", "alice", other.accountId, "d"),
   ]);
-  for(const [result,grant] of [[one,alice],[two,bob]] as const){
-    expect(result.result).toMatchObject({ok:true,value:{label:grant.label,token:expect.stringMatching(/^oscred_/u)}});
-    expect(result.rejected).toEqual({ok:true,value:{renewed:true}});
+  for (const [result, grant] of [
+    [one, alice],
+    [two, bob],
+  ] as const) {
+    expect(result.result).toMatchObject({
+      ok: true,
+      value: { label: grant.label, token: expect.stringMatching(/^oscred_/u) },
+    });
+    expect(result.rejected).toEqual({ ok: true, value: { renewed: true } });
     expect(result.invalid.ok).toBe(false);
     expect(result.owners.value).toHaveLength(1);
     expect(result.owners.value[0].accountId).toBe(grant.accountId);
     expect(JSON.stringify(result)).not.toContain(grant.fields.api_key);
   }
-  for(const denied of [anotherUser,anotherPlugin])
-    expect(denied.result).toMatchObject({ok:false,error:{reason:"NotLinked"}});
+  for (const denied of [anotherUser, anotherPlugin])
+    expect(denied.result).toMatchObject({ ok: false, error: { reason: "NotLinked" } });
   expect(anotherUser.list.value.accounts).toEqual([]);
-  const tokens=home.calls.filter(c=>c.path==="/capabilities/accounts/token");
+  const tokens = home.calls.filter((c) => c.path === "/capabilities/accounts/token");
   expect(tokens).toHaveLength(4);
-  for(const {input} of tokens){
-    const {invocation}=input;
-    expect(["a","b","c","d"]).toContain(invocation);
-    expect(input).toMatchObject({plugin,build:home.builds.get(plugin),use:{caller:invocation==="b"?"bob":"alice",invocation}});
+  for (const { input } of tokens) {
+    const { invocation } = input;
+    expect(["a", "b", "c", "d"]).toContain(invocation);
+    expect(input).toMatchObject({
+      plugin,
+      build: home.builds.get(plugin),
+      use: { caller: invocation === "b" ? "bob" : "alice", invocation },
+    });
     expect(JSON.stringify(input)).not.toContain("forged");
   }
-  expect(home.calls.filter(c=>c.path==="/capabilities/accounts/rejected")).toHaveLength(2);
+  expect(home.calls.filter((c) => c.path === "/capabilities/accounts/rejected")).toHaveLength(2);
 });
 
-test("replaces identity headers and hides launch secrets before invoking plugin code",async()=>{
-  const start=home.calls.length;
-  const response=await home.request("/headers",{headers:{[IDENTITY_HEADER]:"bad",[CALL_HEADER]:"bad"}},{plugin,user:"alice",invocation:"headers"});
-  const result=await home.decode(response);
+test("replaces identity headers and hides launch secrets before invoking plugin code", async () => {
+  const start = home.calls.length;
+  const response = await home.request(
+    "/headers",
+    { headers: { [IDENTITY_HEADER]: "bad", [CALL_HEADER]: "bad" } },
+    { plugin, user: "alice", invocation: "headers" },
+  );
+  const result = await home.decode(response);
   expect(result.setting.value.version).toBe("1");
-  expect(JSON.parse(result.headers[IDENTITY_HEADER])).toEqual({user:{id:"alice"},organization:{id:"local"}});
-  expect(JSON.parse(result.headers[CALL_HEADER])).toMatchObject({name:"/headers",invocation:"headers"});
-  for(const key of ["authorization",...Object.values(headers)])expect(result.headers[key]).toBeUndefined();
-  for(const name of ["HOME","PUBLIC_FETCH","CREDENTIAL_SECRET","HOME_TOKEN","HOST_TOKEN","LOADER","PLUGINS"])expect(result.bindings).not.toContain(name);
-  expect(home.calls.slice(start).map(c=>c.path)).toEqual(["/capabilities/settings/read","/capabilities/pages/changed","/capabilities/telemetry/export","/report"]);
-  for(const {input} of home.calls.slice(start))expect(input).toMatchObject({plugin,build:home.builds.get(plugin),invocation:"headers"});
+  expect(JSON.parse(result.headers[IDENTITY_HEADER])).toEqual({
+    user: { id: "alice" },
+    organization: { id: "local" },
+  });
+  expect(JSON.parse(result.headers[CALL_HEADER])).toMatchObject({
+    name: "/headers",
+    invocation: "headers",
+  });
+  for (const key of ["authorization", ...Object.values(headers)])
+    expect(result.headers[key]).toBeUndefined();
+  for (const name of [
+    "HOME",
+    "PUBLIC_FETCH",
+    "CREDENTIAL_SECRET",
+    "HOME_TOKEN",
+    "HOST_TOKEN",
+    "LOADER",
+    "PLUGINS",
+  ])
+    expect(result.bindings).not.toContain(name);
+  expect(home.calls.slice(start).map((c) => c.path)).toEqual([
+    "/capabilities/settings/read",
+    "/capabilities/pages/changed",
+    "/capabilities/telemetry/export",
+    "/report",
+  ]);
+  for (const { input } of home.calls.slice(start))
+    expect(input).toMatchObject({ plugin, build: home.builds.get(plugin), invocation: "headers" });
 });
 
-const get=async(path:string,id=plugin)=>home.decode(await home.request(path,{},{plugin:id}));
+const get = async (path: string, id = plugin) =>
+  home.decode(await home.request(path, {}, { plugin: id }));
 
-test("rejects local and Home destinations before the public service",async()=>{
-  expect(await get("/refuse")).toEqual([403,403,403]);
+test("rejects local and Home destinations before the public service", async () => {
+  expect(await get("/refuse")).toEqual([403, 403, 403]);
   expect(home.provider).toEqual([]);
 });
 
-test("a rejected RPC still forwards the next wake",async()=>{
-  const start=Date.now();
-  const response=await home.request("/throw",{},{plugin,invocation:"throw"});
+test("a rejected RPC still forwards the next wake", async () => {
+  const start = Date.now();
+  const response = await home.request("/throw", {}, { plugin, invocation: "throw" });
   expect(response.status).toBe(500);
-  await vi.waitFor(()=>expect(home.reports.find(r=>r.invocation==="throw")?.report.nextWakeAt).toBeGreaterThanOrEqual(start+60_000));
+  await vi.waitFor(() =>
+    expect(
+      home.reports.find((r) => r.invocation === "throw")?.report.nextWakeAt,
+    ).toBeGreaterThanOrEqual(start + 60_000),
+  );
 });
 
-test("streamed files stay outside plugin SQL, survive restarts and disappear on removal",async()=>{
-  const write=await get("/write");
-  for(const key of ["dir","write","append","copy","rename"])expect(write[key]).toEqual({ok:true,value:null});
+test("streamed files stay outside plugin SQL, survive restarts and disappear on removal", async () => {
+  const write = await get("/write");
+  for (const key of ["dir", "write", "append", "copy", "rename"])
+    expect(write[key]).toEqual({ ok: true, value: null });
   expect(write.exclusive.error.reason).toBe("AlreadyExists");
   expect(write.invalid.ok).toBe(false);
   expect(write.list.value).toEqual(["b"]);
-  expect(await home.rows(plugin,"SELECT name FROM sqlite_master WHERE name IN ('files','chunks')")).toEqual([]);
-  await home.stageModule("other",moduleSource);
-  expect((await get("/read","other")).stat.error.reason).toBe("NotFound");
+  expect(
+    await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name IN ('files','chunks')"),
+  ).toEqual([]);
+  await home.stageModule("other", moduleSource);
+  expect((await get("/read", "other")).stat.error.reason).toBe("NotFound");
   await home.worker.restart();
-  expect(await get("/read")).toMatchObject({stat:{value:{type:"File",size:1024*1024+2}},text:"ABCD",bytes:[65,66,67,68]});
-  expect(await get("/delete")).toMatchObject({nonempty:{ok:false},tree:{ok:true},list:{value:["moved"]}});
-  await home.control("/__host/remove",undefined,{plugin});
+  expect(await get("/read")).toMatchObject({
+    stat: { value: { type: "File", size: 1024 * 1024 + 2 } },
+    text: "ABCD",
+    bytes: [65, 66, 67, 68],
+  });
+  expect(await get("/delete")).toMatchObject({
+    nonempty: { ok: false },
+    tree: { ok: true },
+    list: { value: ["moved"] },
+  });
+  await home.control("/__host/remove", undefined, { plugin });
   expect((await get("/read")).stat.error.reason).toBe("NotFound");
 });
 
-test("retiring idle code preserves recent workers, and removal discards module state",async()=>{
-  const request=async(i:number)=>{
-    const id="cached-"+i;
-    home.builds.set(id,home.builds.get(plugin)!);
-    return get("/count",id);
+test("retiring idle code preserves recent workers, and removal discards module state", async () => {
+  const request = async (i: number) => {
+    const id = "cached-" + i;
+    home.builds.set(id, home.builds.get(plugin)!);
+    return get("/count", id);
   };
-  for(let i=0;i<33;i++)expect(await request(i)).toBe(1);
+  for (let i = 0; i < 33; i++) expect(await request(i)).toBe(1);
   expect(await request(32)).toBe(2);
   expect(await request(0)).toBe(1);
-  await home.control("/__host/remove",undefined,{plugin:"cached-32"});
+  await home.control("/__host/remove", undefined, { plugin: "cached-32" });
   expect(await request(32)).toBe(1);
 });

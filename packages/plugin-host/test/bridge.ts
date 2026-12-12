@@ -1,6 +1,11 @@
-import {WorkerEntrypoint} from "cloudflare:workers";
-import type {AppEnv, AppInvocation, SqlTxnCommand, SqlTxnOutcome} from "@opensteer/plugin-framework/contract";
-import {openInvocation} from "../src/worker/app-database.ts";
+import { WorkerEntrypoint } from "cloudflare:workers";
+import type {
+  AppEnv,
+  AppInvocation,
+  SqlTxnCommand,
+  SqlTxnOutcome,
+} from "@opensteer/plugin-framework/contract";
+import { openInvocation } from "../src/worker/app-database.ts";
 
 class ScriptedFeeder {
   readonly outcomes: Array<SqlTxnOutcome | null> = [];
@@ -19,8 +24,8 @@ const errorText = (cause: unknown) =>
 
 // Exercise the bridge against the live facet without adding a test-only host route.
 // Local feeders can terminate their own invocation, including in mid-transaction.
-export default class BridgeChecks extends WorkerEntrypoint<AppEnv>{
-  async serve(_request:Request,db:AppInvocation){
+export default class BridgeChecks extends WorkerEntrypoint<AppEnv> {
+  async serve(_request: Request, db: AppInvocation) {
     const seen: Record<string, unknown> = {};
     await db.exec({ sql: "DROP TABLE IF EXISTS bridge_check" });
     await db.exec({ sql: "CREATE TABLE bridge_check (n INTEGER, v ANY)" });
@@ -91,7 +96,7 @@ export default class BridgeChecks extends WorkerEntrypoint<AppEnv>{
       (cause: unknown) => errorText(cause),
     );
 
-    const idle = openInvocation(db,{idleTimeoutMs:300});
+    const idle = openInvocation(db, { idleTimeoutMs: 300 });
     const idleStarted = Date.now();
     seen["idle"] = await idle.bridge.transact(new ScriptedFeeder([insert(9)])).then(
       (value) => value,
@@ -119,7 +124,12 @@ export default class BridgeChecks extends WorkerEntrypoint<AppEnv>{
       await values.bridge.exec({ sql: "UPDATE bridge_check SET v = v WHERE n >= 100" })
     ).rowsWritten;
     values.end("done");
-    await db.report({nextWakeAt:null,pagesChanged:true,status:{build:this.env.OPENSTEER_APP_BUILD!,failure:null,parked:[]},batch:null});
+    await db.report({
+      nextWakeAt: null,
+      pagesChanged: true,
+      status: { build: this.env.OPENSTEER_APP_BUILD!, failure: null, parked: [] },
+      batch: null,
+    });
     return Response.json(seen);
   }
 }

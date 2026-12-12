@@ -1,154 +1,312 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { Home, fixture } from "./home.ts";
 
-const home=new Home();
-const alice="alice", bob="bob";
-const ledger="ledger";
-const handle=/^oscred_[a-f0-9]+_$/u;
-const bank=home.link(ledger,alice,"personal");
-const tool=(name:string,args:Record<string,unknown>={},user=alice)=>home.tool(ledger,user,name,args);
-const content=async (name:string,args:Record<string,unknown>={},user=alice)=>{
-  const {result}=await tool(name,args,user);
+const home = new Home();
+const alice = "alice",
+  bob = "bob";
+const ledger = "ledger";
+const handle = /^oscred_[a-f0-9]+_$/u;
+const bank = home.link(ledger, alice, "personal");
+const tool = (name: string, args: Record<string, unknown> = {}, user = alice) =>
+  home.tool(ledger, user, name, args);
+const content = async (name: string, args: Record<string, unknown> = {}, user = alice) => {
+  const { result } = await tool(name, args, user);
   expect(result.isError).not.toBe(true);
   return result.structuredContent;
 };
-beforeAll(async()=>{
+beforeAll(async () => {
   await home.worker.start();
-  await home.stage(ledger,await fixture(ledger));
+  await home.stage(ledger, await fixture(ledger));
 });
-afterAll(()=>home.worker.stop());
+afterAll(() => home.worker.stop());
 
-test("validates the launch bearer before routing",async()=>{
-  const url=home.worker.url+"/__host/health";
+test("validates the launch bearer before routing", async () => {
+  const url = home.worker.url + "/__host/health";
   expect((await fetch(url)).status).toBe(401);
-  expect((await fetch(url,{headers:{authorization:"Bearer wrong"}})).status).toBe(401);
-  expect(await home.control("/__host/health",undefined)).toEqual({ok:true,workerdVersion:"1.20260918.1"});
+  expect((await fetch(url, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+  expect(await home.control("/__host/health", undefined)).toEqual({
+    ok: true,
+    workerdVersion: "1.20260918.1",
+  });
   expect((await home.worker.request("/mcp")).status).toBe(400);
   expect((await home.worker.request("/__host/compile")).status).toBe(405);
 });
 
-test("installs the build from disk, describes its accounts and discovers MCP tools",async()=>{
-  const {description,migrated}=await home.install(ledger);
-  expect(description.accounts).toMatchObject([{name:"bank",owner:"user",provider:{hosts:["api.bank.example"]}}]);
-  expect(description.scheduledJobs).toMatchObject([{name:"tick"}]);
-  expect(migrated.applied).toEqual([[1,"init"]]);
-  const {result}=await home.mcp(ledger,alice,"tools/list");
-  expect(result.tools).toEqual(expect.arrayContaining([
-    expect.objectContaining({name:"count",annotations:expect.objectContaining({readOnlyHint:true})}),
-    expect.objectContaining({name:"transfer"}),
-  ]));
-  expect(result.tools.find((t:{name:string})=>t.name==="transfer").annotations?.readOnlyHint).not.toBe(true);
+test("installs the build from disk, describes its accounts and discovers MCP tools", async () => {
+  const { description, migrated } = await home.install(ledger);
+  expect(description.accounts).toMatchObject([
+    { name: "bank", owner: "user", provider: { hosts: ["api.bank.example"] } },
+  ]);
+  expect(description.scheduledJobs).toMatchObject([{ name: "tick" }]);
+  expect(migrated.applied).toEqual([[1, "init"]]);
+  const { result } = await home.mcp(ledger, alice, "tools/list");
+  expect(result.tools).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: "count",
+        annotations: expect.objectContaining({ readOnlyHint: true }),
+      }),
+      expect.objectContaining({ name: "transfer" }),
+    ]),
+  );
+  expect(
+    result.tools.find((t: { name: string }) => t.name === "transfer").annotations?.readOnlyHint,
+  ).not.toBe(true);
 });
 
-test("shares one SQL bridge per plugin while the app partitions notes by caller",async()=>{
-  expect(await content("remember",{ref:"r1"})).toEqual({notes:1});
-  expect(await content("remember",{ref:"r1"})).toEqual({notes:1});
-  expect(await content("remember",{ref:"r2"})).toEqual({notes:2});
-  expect(await content("count")).toEqual({notes:2});
-  expect(await content("count",{},bob)).toEqual({notes:0});
+test("forwards account checks and both link transitions with their Home invocation", async () => {
+  const build = home.builds.get(ledger)!;
+  const account = {
+    name: "bank",
+    owner: { kind: "user" as const, userId: alice },
+    accountId: bank.accountId,
+  };
+  const invoke = (invocation: string) => ({ plugin: ledger, user: alice, invocation });
+  const profile = { status: "unchecked" };
+  expect(
+    await home.control(
+      "/__host/check-account",
+      { build, account, invocation: "check" },
+      invoke("check"),
+    ),
+  ).toEqual({ ok: true, value: profile });
+  for (const kind of ["linked", "unlinking"] as const) {
+    const event = {
+      kind,
+      id: kind,
+      invocation: kind,
+      cause: kind === "linked" ? ("link" as const) : ("unlink" as const),
+      account: { ...account, label: bank.label, externalId: null },
+    };
+    expect(await home.control("/__host/account-event", { build, event }, invoke(kind))).toEqual(
+      kind === "linked" ? { ok: true, profile } : { ok: true },
+    );
+  }
+  for (const invocation of ["check", "linked", "unlinking"])
+    expect(home.reports.find((r) => r.invocation === invocation)?.source).toBe(
+      invocation === "check" ? "check" : "hook",
+    );
 });
 
-test("substitutes the credential only at the declared destination and seals the echo",async()=>{
-  const balance=await content("balance");
-  const sent=home.provider.at(-1)!;
+test("cancel and rerun reach the selected build's run controller", async () => {
+  const build = home.builds.get(ledger)!;
+  const run = { kind: "scheduled" as const, job: "missing", slot: "2026-12-11T00:00:00.000Z" };
+  for (const action of ["cancel", "rerun"] as const)
+    expect(
+      await home.control("/__host/run", { build, action, run }, { plugin: ledger }),
+    ).toMatchObject({ ok: false, error: { reason: "UnknownJob" } });
+});
+
+test("shares one SQL bridge per plugin while the app partitions notes by caller", async () => {
+  expect(await content("remember", { ref: "r1" })).toEqual({ notes: 1 });
+  expect(await content("remember", { ref: "r1" })).toEqual({ notes: 1 });
+  expect(await content("remember", { ref: "r2" })).toEqual({ notes: 2 });
+  expect(await content("count")).toEqual({ notes: 2 });
+  expect(await content("count", {}, bob)).toEqual({ notes: 0 });
+});
+
+test("substitutes the credential only at the declared destination and seals the echo", async () => {
+  const balance = await content("balance");
+  const sent = home.provider.at(-1)!;
   expect(sent.url.href).toBe("https://api.bank.example/balance");
-  expect(sent.headers.authorization).toBe("Bearer "+bank.fields.api_key);
-  expect(balance).toMatchObject({balance:42,echoed:expect.stringMatching(handle)});
-  const held=await content("leak");
-  expect(held).toEqual({held:expect.stringMatching(handle),region:"east"});
-  const before=home.provider.length;
-  const refused=await content("exfiltrate");
-  expect(refused).toMatchObject({status:403});
-  expect((await tool("balance",{},bob)).result.isError).toBe(true);
+  expect(sent.headers.authorization).toBe("Bearer " + bank.fields.api_key);
+  expect(balance).toMatchObject({ balance: 42, echoed: expect.stringMatching(handle) });
+  const held = await content("leak");
+  expect(held).toEqual({ held: expect.stringMatching(handle), region: "east" });
+  const before = home.provider.length;
+  const refused = await content("exfiltrate");
+  expect(refused).toMatchObject({ status: 403 });
+  expect((await tool("balance", {}, bob)).result.isError).toBe(true);
   expect(home.provider).toHaveLength(before);
-  expect(await content("key_in_body",{note:"x"})).toEqual({accepted:true});
-  expect(JSON.parse(home.provider.at(-1)!.body)).toEqual({note:"x",apiKey:bank.fields.api_key});
-  expect(JSON.stringify([held,balance,refused,home.calls])).not.toContain(bank.fields.api_key);
+  expect(await content("key_in_body", { note: "x" })).toEqual({ accepted: true });
+  expect(JSON.parse(home.provider.at(-1)!.body)).toEqual({
+    note: "x",
+    apiKey: bank.fields.api_key,
+  });
+  expect(JSON.stringify([held, balance, refused, home.calls])).not.toContain(bank.fields.api_key);
 });
 
-test("a Home approval binds the exact call and survives a worker restart without a second write",async()=>{
-  const sent=()=>home.provider.filter(p=>p.url.pathname==="/transfer");
-  const args={to:"carol",amount:50};
-  const pending={plugin:ledger,build:home.builds.get(ledger),caller:alice,tool:"transfer",args};
-  let approved=false;
-  let receipt:unknown;
-  const resume=async (call:typeof pending)=>{
-    if(!approved)return "pending";
-    if(JSON.stringify(call)!==JSON.stringify(pending))return "context-changed";
-    receipt??=await content(call.tool,call.args,call.caller);
+test("a Home approval binds the exact call and survives a worker restart without a second write", async () => {
+  const sent = () => home.provider.filter((p) => p.url.pathname === "/transfer");
+  const args = { to: "carol", amount: 50 };
+  const pending = {
+    plugin: ledger,
+    build: home.builds.get(ledger),
+    caller: alice,
+    tool: "transfer",
+    args,
+  };
+  let approved = false;
+  let receipt: unknown;
+  const resume = async (call: typeof pending) => {
+    if (!approved) return "pending";
+    if (JSON.stringify(call) !== JSON.stringify(pending)) return "context-changed";
+    receipt ??= await content(call.tool, call.args, call.caller);
     return receipt;
   };
   expect(await resume(pending)).toBe("pending");
-  approved=true;
-  expect(await resume({...pending,args:{...args,amount:50_000}})).toBe("context-changed");
-  expect(await resume({...pending,caller:bob})).toBe("context-changed");
+  approved = true;
+  expect(await resume({ ...pending, args: { ...args, amount: 50_000 } })).toBe("context-changed");
+  expect(await resume({ ...pending, caller: bob })).toBe("context-changed");
   expect(sent()).toHaveLength(0);
-  const previous=home.worker.token;
+  const previous = home.worker.token;
   await home.worker.restart();
-  expect((await fetch(home.worker.url+"/__host/health",{headers:{authorization:"Bearer "+previous}})).status).toBe(401);
-  expect(await resume(pending)).toMatchObject({transferId:"t-1"});
+  expect(
+    (
+      await fetch(home.worker.url + "/__host/health", {
+        headers: { authorization: "Bearer " + previous },
+      })
+    ).status,
+  ).toBe(401);
+  expect(await resume(pending)).toMatchObject({ transferId: "t-1" });
   expect(await resume(pending)).toEqual(receipt);
   expect(sent()).toHaveLength(1);
-  expect(sent()[0]!.headers.authorization).toBe("Bearer "+bank.fields.api_key);
-  expect(JSON.stringify([pending,receipt,home.reports])).not.toContain(bank.fields.api_key);
-  expect(await content("count")).toEqual({notes:2});
+  expect(sent()[0]!.headers.authorization).toBe("Bearer " + bank.fields.api_key);
+  expect(JSON.stringify([pending, receipt, home.reports])).not.toContain(bank.fields.api_key);
+  expect(await content("count")).toEqual({ notes: 2 });
 });
 
-test("wakes on the stored alarm without a caller and reports the next slot on failure",async()=>{
-  const count=home.reports.length;
-  await vi.waitFor(()=>expect(home.reports.slice(count).some(r=>r.source==="alarm"&&r.plugin===ledger&&r.report.batch?.runs?.some(run=>run.status==="completed"))).toBe(true),{timeout:4000});
-  expect((await home.rows(ledger,"SELECT count(*) FROM runs"))[0]![0]).toBeGreaterThan(0);
-  expect((await tool("balance",{},bob)).result.isError).toBe(true);
-  expect(home.reports.findLast(r=>r.source==="call")?.report.nextWakeAt).toEqual(expect.any(Number));
-  const build=home.builds.get(ledger)!;
-  expect(await home.control("/__host/run",{build,action:"runJob",run:{name:"tick"}},{plugin:ledger})).toMatchObject({ok:true,value:{action:"started"}});
+test("wakes on the stored alarm without a caller and reports the next slot on failure", async () => {
+  const count = home.reports.length;
+  await vi.waitFor(
+    () =>
+      expect(
+        home.reports
+          .slice(count)
+          .some(
+            (r) =>
+              r.source === "alarm" &&
+              r.plugin === ledger &&
+              r.report.batch?.runs?.some((run) => run.status === "completed"),
+          ),
+      ).toBe(true),
+    { timeout: 4000 },
+  );
+  expect((await home.rows(ledger, "SELECT count(*) FROM runs"))[0]![0]).toBeGreaterThan(0);
+  expect((await tool("balance", {}, bob)).result.isError).toBe(true);
+  expect(home.reports.findLast((r) => r.source === "call")?.report.nextWakeAt).toEqual(
+    expect.any(Number),
+  );
+  const build = home.builds.get(ledger)!;
+  expect(
+    await home.control(
+      "/__host/run",
+      { build, action: "runJob", run: { name: "tick" } },
+      { plugin: ledger },
+    ),
+  ).toMatchObject({ ok: true, value: { action: "started" } });
 });
 
-test("removing a plugin deletes the facet and disarms its alarm, even when repeated",async()=>{
-  for(let i=0;i<2;i++)expect(await home.control("/__host/remove",undefined,{plugin:ledger})).toEqual({ok:true});
-  expect(await home.rows(ledger,"SELECT name FROM sqlite_master WHERE name='notes'")).toEqual([]);
-  await expect(home.control("/__host/wake",undefined,{plugin:ledger})).rejects.toThrow("No active build");
-  expect((await home.install(ledger)).migrated.applied).toEqual([[1,"init"]]);
-  expect(await content("count")).toEqual({notes:0});
-  await home.control("/__host/remove",undefined,{plugin:ledger});
+test("removing a plugin deletes the facet and disarms its alarm, even when repeated", async () => {
+  for (let i = 0; i < 2; i++)
+    expect(await home.control("/__host/remove", undefined, { plugin: ledger })).toEqual({
+      ok: true,
+    });
+  expect(await home.rows(ledger, "SELECT name FROM sqlite_master WHERE name='notes'")).toEqual([]);
+  await expect(home.control("/__host/wake", undefined, { plugin: ledger })).rejects.toThrow(
+    "No active build",
+  );
+  expect((await home.install(ledger)).migrated.applied).toEqual([[1, "init"]]);
+  expect(await content("count")).toEqual({ notes: 0 });
+  await home.control("/__host/remove", undefined, { plugin: ledger });
 });
 
-test("several linked accounts in one slot keep their owner and credentials",async()=>{
-  const plugin="multi";
-  await home.stage(plugin,await fixture(plugin));
+test("several linked accounts in one slot keep their owner and credentials", async () => {
+  const plugin = "multi";
+  await home.stage(plugin, await fixture(plugin));
   expect((await home.install(plugin)).description.accounts[0]?.many).toBe(true);
-  const accounts=["work","home"].map(label=>home.link(plugin,alice,label));
-  const list=async (user:string)=>(await home.tool(plugin,user,"my_accounts")).result.structuredContent;
-  expect(await list(alice)).toEqual(accounts.map(({accountId:id,label})=>({id,label})));
-  for(const grant of accounts){
-    const {result}=await home.tool(plugin,alice,"whoami",{accountId:grant.accountId});
+  const accounts = ["work", "home"].map((label) => home.link(plugin, alice, label));
+  const list = async (user: string) =>
+    (await home.tool(plugin, user, "my_accounts")).result.structuredContent;
+  expect(await list(alice)).toEqual(accounts.map(({ accountId: id, label }) => ({ id, label })));
+  for (const grant of accounts) {
+    const { result } = await home.tool(plugin, alice, "whoami", { accountId: grant.accountId });
     expect(result.structuredContent.account).toBe(grant.label);
-    expect(home.provider.at(-1)?.headers.authorization).toBe("Bearer "+grant.fields.api_key);
+    expect(home.provider.at(-1)?.headers.authorization).toBe("Bearer " + grant.fields.api_key);
   }
-  const before=home.provider.length;
+  const before = home.provider.length;
   expect(await list(bob)).toEqual([]);
-  expect((await home.tool(plugin,bob,"whoami",{accountId:accounts[0]!.accountId})).result.isError).toBe(true);
+  expect(
+    (await home.tool(plugin, bob, "whoami", { accountId: accounts[0]!.accountId })).result.isError,
+  ).toBe(true);
   expect(home.provider).toHaveLength(before);
 });
 
-test("signed input_required state survives a restart and refuses a tampered answer",async()=>{
-  const plugin="asker";
-  await home.stage(plugin,await fixture(plugin));
+test("signed input_required state survives a restart and refuses a tampered answer", async () => {
+  const plugin = "asker";
+  await home.stage(plugin, await fixture(plugin));
   await home.install(plugin);
-  const clear=(extra={})=>home.tool(plugin,alice,"clear_notes",{},extra);
-  for(const text of ["a","b"])await home.tool(plugin,alice,"add_note",{text});
-  const {result}=await clear();
+  const clear = (extra = {}) => home.tool(plugin, alice, "clear_notes", {}, extra);
+  for (const text of ["a", "b"]) await home.tool(plugin, alice, "add_note", { text });
+  const { result } = await clear();
   expect(result.resultType).toBe("input_required");
-  const key=Object.keys(result.inputRequests)[0]!;
+  const key = Object.keys(result.inputRequests)[0]!;
   expect(result.inputRequests[key].params.message).toBe("Delete all notes?");
   expect(result.requestState).toEqual(expect.any(String));
-  const inputResponses={[key]:{action:"accept",content:{confirm:true}}};
+  const inputResponses = { [key]: { action: "accept", content: { confirm: true } } };
   await home.worker.restart();
-  const tampered=result.requestState.slice(0,-6)+"AAAAAA";
-  const forged=await clear({requestState:tampered,inputResponses});
+  const tampered = result.requestState.slice(0, -6) + "AAAAAA";
+  const forged = await clear({ requestState: tampered, inputResponses });
   expect(forged.result?.resultType).not.toBe("complete");
-  expect(await home.rows(plugin,"SELECT count(*) FROM notes")).toEqual([[2]]);
-  const answered=await clear({requestState:result.requestState,inputResponses});
-  expect(answered.result.structuredContent).toMatchObject({outcome:"deleted 2"});
-  expect(await home.rows(plugin,"SELECT count(*) FROM notes")).toEqual([[0]]);
+  expect(forged.error?.message).toContain("requestState failed verification");
+  expect(await home.rows(plugin, "SELECT count(*) FROM notes")).toEqual([[2]]);
+  const answered = await clear({ requestState: result.requestState, inputResponses });
+  expect(answered.result.structuredContent).toMatchObject({ outcome: "deleted 2" });
+  expect(await home.rows(plugin, "SELECT count(*) FROM notes")).toEqual([[0]]);
+});
+
+test("lists a per-call approval rule and answers it without making the provider call", async () => {
+  const plugin = "approval";
+  const sent = home.provider.length;
+  await home.stage(plugin, {
+    "index.ts": `
+    import {McpServer} from "apps";
+    import {OpenApi} from "apps/openapi";
+    import {Layer} from "effect";
+    import {McpProtocol} from "effect/ai";
+    const origin="https://api.pets.example";
+    const document={
+      openapi:"3.1.0",info:{title:"Pets",version:"1.0.0"},servers:[{url:origin}],
+      paths:{"/pets":{post:{operationId:"createPet",responses:{"200":{description:"Created"}}}}}
+    };
+    export const app=OpenApi.tools({prefix:"pets",description:"Pets",source:{document},allowedOrigin:origin,approval:()=>"ask"})
+      .pipe(Layer.provide(McpServer.layerHttpRequestScoped({name:"pets",version:"1.0.0",path:"/mcp",protocols:[McpProtocol.v2026_07_28]}))); `,
+  });
+  await home.install(plugin);
+  const listed = await home.mcp(plugin, alice, "tools/list");
+  expect(listed.result.tools).toContainEqual(
+    expect.objectContaining({
+      name: "pets.createPet",
+      _meta: expect.objectContaining({ "com.opensteer/approval": "per-call" }),
+    }),
+  );
+  const answer = await home.mcp(plugin, alice, "opensteer/approval", {
+    name: "pets.createPet",
+    arguments: {},
+  });
+  expect(answer.result).toMatchObject({ approval: "ask" });
+  expect(home.provider).toHaveLength(sent);
+});
+
+test("acknowledges accepted events so later calls do not repeat them", async () => {
+  const plugin = "events";
+  await home.stage(plugin, {
+    "index.ts": `
+    import {McpServer} from "apps";
+    import {Layer,Effect,Schema} from "effect";
+    import {McpProtocol} from "effect/ai";
+    import {HttpRouter,HttpServerResponse} from "effect/http";
+    const changed=McpServer.event("record.changed",{description:"Record changed",payload:Schema.Struct({id:Schema.String})});
+    const events=McpServer.events(changed).pipe(Layer.provide(McpServer.layerHttpRequestScoped({name:"events",version:"1.0.0",path:"/mcp",protocols:[McpProtocol.v2026_07_28]})));
+    export const app=Layer.mergeAll(events,HttpRouter.add("POST","/emit",
+      changed.emit({id:"123"}).pipe(Effect.as(HttpServerResponse.jsonUnsafe({ok:true})),Effect.orDie))); `,
+  });
+  await home.install(plugin);
+  expect(
+    await home.decode(await home.request("/emit", { method: "POST" }, { plugin, user: alice })),
+  ).toEqual({ ok: true });
+  expect(
+    home.reports.findLast((r) => r.plugin === plugin && r.source === "call")?.report.events,
+  ).toMatchObject([{ name: "record.changed", data: { id: "123" } }]);
+  expect(await home.rows(plugin, "SELECT count(*) FROM apps_event_outbox")).toEqual([[0]]);
 });
