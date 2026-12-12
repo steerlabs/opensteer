@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  interfaceChangeScope,
   interfaceDraft,
   selectInterface,
   unwrapRpcResult,
@@ -102,7 +103,7 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
         source +
         screens +
         (candidate ? "Custom interfaces · Beta. Only use plugins you trust. " : "") +
-        "This changes the sidebar on all phones using this Home. Desktop and web stay the same.",
+        interfaceChangeScope.mobile,
       actions: [
         action(
           !candidate
@@ -129,7 +130,7 @@ export function useInterfaceSetting(hostClient: HostClient | null): InterfaceSet
       : "";
   return {
     title: model.title,
-    detail: model.detail + " This setting applies to all phones on this Home." + other,
+    detail: model.detail + " This setting applies to all your connected phones." + other,
     actions: [
       ...(draft ? [choose("Review phone sidebar", draft.buildId)] : []),
       ...(previous ? [choose("Restore previous sidebar", previous.buildId)] : []),

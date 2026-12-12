@@ -5,7 +5,7 @@ and use a separate connection for other Opensteer features. Where sharing is
 available, a link opens a [hosted copy](../deploy/hosted-apps/README.md) with
 its own data. Changes at home appear there after you publish an update.
 
-A custom interface changes how you use your Home. The browser and desktop share
+A custom interface changes how you use Opensteer. The browser and desktop share
 a web build that runs as you. On a phone, a custom interface can supply a sidebar
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
@@ -15,8 +15,8 @@ and need a separate web origin. Navigation and the composer stay in the phone ap
 Ask an agent in a regular task to change Opensteer. The first time, the agent should
 ask whether you want a preview. You can keep using your current interface while it
 works. Review the proposal in the task or in **Settings → General → Interface**.
-Applying a web build changes desktop and web for this Home. A phone change applies
-to all phones on this Home independently.
+Applying a web build changes desktop and web together. Changing the phone sidebar
+affects all your connected phones and leaves desktop and web unchanged.
 
 A web preview is a sample screenshot supplied by the author. The preview window
 does not run the proposed code. Only apply code you trust. It can read your
@@ -29,7 +29,7 @@ so that content can change later.
 A compatible build stays active. If the [compatibility check](../apps/host/src/ui/ui-updates.ts)
 fails, Standard opens and the selection is saved. No agent starts automatically.
 
-Choose **Start update task** to immediately open a task on your Home computer with
+Choose **Start update task** to immediately open a task on your main computer with
 your default AI account. **Edit request** lets you change the instructions first.
 Your current composer draft is separate. You can reply or stop work in the task.
 If the agent needs a design decision, answer there or in Needs you.
@@ -42,16 +42,18 @@ recent saved versions.
 
 ## Returning to Standard
 
-- For this Home, choose **Use Standard** in Interface settings for desktop and web
-  or choose **Use standard interface** on your phone. Confirm the devices affected.
-- For this browser session, visit `/?safe-mode=1` on your Home. Use `/?safe-mode=0`
-  to leave safe mode.
+- To switch desktop and web together, choose **Use Standard** under **Desktop & web**
+  in Interface settings.
+- To reset the sidebar on all your connected phones, choose **Use standard interface**
+  on your phone and confirm **Use Standard on all phones**.
+- For this browser session, open `/?safe-mode=1` at your Opensteer address.
+  Use `/?safe-mode=0` to leave safe mode.
 - On Mac, toggle **View → Standard for this session**. This leaves other devices
   alone. An older saved override is honored until you turn it off.
 - If a custom version lacks the new review controls, open Standard temporarily
   and review the build in Settings there.
 
 Keep the editable repository in `<Agent home>/ui/opensteer`, including the commits
-used for saved versions. A Home stores the compiled build and a [source reference](../scripts/interface-stamp.mjs).
+used for saved versions. Opensteer stores the compiled build and a [source reference](../scripts/interface-stamp.mjs).
 Back up the checkout separately when moving computers. See the [build instructions](../apps/runner/agent-skills/skills/interface/references/web.md)
 and [command table](../packages/protocol/src/command-table.md).

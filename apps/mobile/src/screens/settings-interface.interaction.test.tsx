@@ -118,7 +118,8 @@ describe("Settings → Interface", () => {
     expect(text()).toContain("One of your plugins draws the sidebar.");
     await act(async () => button("Use standard interface")?.click());
     expect(dispatch).not.toHaveBeenCalled();
-    expect(text()).toContain("all phones using this Home");
+    expect(text()).toContain("all your connected phones");
+    expect(text()).toContain("Desktop and web stay the same.");
     await act(async () => button("Use Standard on all phones")?.click());
     await vi.waitFor(() => expect(text()).toContain("Opensteer’s own interface."));
     expect(dispatch).toHaveBeenCalledWith(

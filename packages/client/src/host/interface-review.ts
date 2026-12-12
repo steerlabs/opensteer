@@ -2,6 +2,11 @@ import type { UiBuild, UiPlatform, UiPlatformState } from "@opensteer/protocol";
 import type { HostClient } from "./client.js";
 import { mutationIdempotencyKey } from "./host-session-client.js";
 
+export const interfaceChangeScope = {
+  web: "This changes Opensteer on desktop and web. Your phone sidebar stays the same.",
+  mobile: "This changes the sidebar on all your connected phones. Desktop and web stay the same.",
+} as const;
+
 /** A draft belongs to a specific selection. A saved, previously used build can be restored. */
 export function reviewableBuild(build: UiBuild, state: UiPlatformState): boolean {
   return (

@@ -99,8 +99,10 @@ describe("Settings → Interface on the web", () => {
     const old = { ...build, compatible: false };
     await render({ active: old, builds: [old] }, undefined, true);
     expect(update()).toBeNull();
-    expect(document.body.textContent).toContain("Update this Home");
+    expect(document.body.textContent).toContain("Update Opensteer on your main computer");
     await act(async () => button("Use Standard")!.click());
+    expect(document.body.textContent).toContain("Use Standard on desktop and web?");
+    expect(document.body.textContent).toContain("Your phone sidebar stays the same.");
     const confirm = [...document.querySelectorAll("button")].find(
       (item) => item.closest('[role="dialog"]') && item.textContent === "Use Standard",
     );
@@ -129,7 +131,7 @@ describe("Settings → Interface on the web", () => {
     // Not served, though made from the Home's own source (a build from a later Opensteer, say).
     const unserved = { ...build, compatible: false, behind: false };
     const container = await render({ active: unserved, builds: [unserved] });
-    expect(container.textContent).toContain("The selected build needs to be rebuilt");
+    expect(container.textContent).toContain("Your custom interface needs an update");
     expect(update()).not.toBeNull();
     for (const root of roots.splice(0)) act(() => root.unmount());
     document.body.replaceChildren();

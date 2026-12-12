@@ -3,6 +3,7 @@ import { Link, useLocation } from "react-router";
 import { useHostSelector } from "@opensteer/client/react";
 import {
   heldThread,
+  interfaceChangeScope,
   interfaceDraft,
   reviewableBuild,
   selectInterface,
@@ -41,12 +42,16 @@ function interfaceDetail(platform: UiPlatform, active: UiBuild | null): string {
   if (!active) return "Standard";
   if (!active.compatible)
     return platform === "mobile"
-      ? "Standard is active. This Home can’t use the selected sidebar. Ask an agent for a new preview."
-      : "Standard is active. The selected build needs to be rebuilt for this Opensteer.";
+      ? "Standard is active. The selected sidebar is incompatible with this version of Opensteer. Ask an agent for a new preview."
+      : "Standard is active. Your custom interface needs an update to work with this version of Opensteer.";
   return active.behind
     ? "Custom. You can update this interface for the current version of Opensteer."
     : "Custom";
 }
+
+const reviewUpgradeHint =
+  "Update Opensteer on your main computer to review custom interfaces before switching.";
+const sessionDetail = "Your saved interface and other devices are unchanged.";
 
 const settingsPath = "/settings/general#settings-general-interface";
 
@@ -295,7 +300,9 @@ function ReviewInterface({
     <Dialog
       title={
         !build
-          ? "Use Standard for this Home?"
+          ? phone
+            ? "Use Standard on all phones?"
+            : "Use Standard on desktop and web?"
           : phone
             ? "Review phone sidebar"
             : "Interface preview"
@@ -352,11 +359,7 @@ function ReviewInterface({
             {build.author.label ? " · " + build.author.label : null}
           </p>
         ) : null}
-        <p>
-          {phone
-            ? "This changes the sidebar on all phones using this Home. Desktop and web stay the same."
-            : "This changes desktop and web for this Home. Your phone sidebar stays the same."}
-        </p>
+        <p>{interfaceChangeScope[platform]}</p>
         {build ? (
           <p>
             <strong>Custom interfaces · Beta</strong>{" "}
@@ -428,17 +431,17 @@ export function StandardInterfaceNotice() {
       drafts.length === 1 && drafts[0]?.platform === "mobile"
         ? "Your phone sidebar is ready to review"
         : "Your preview is ready";
-    detail = "Review the changes before using them on this Home.";
+    detail = "Review the changes before you apply them.";
   } else if (safeMode) {
     title = "Standard for this browser session";
-    detail = "This Home’s interface selection is unchanged.";
+    detail = sessionDetail;
   } else if (local) {
     title = "This window is showing Standard";
     detail =
-      "A custom interface is selected for this Home. Turn off View → Standard for this session to return, or reload if it failed to open.";
+      "To return to your custom interface, turn off View → Standard for this session. If it’s already off, reload this window.";
   } else if (!web?.supportsReview) {
     title = "You’re using Standard";
-    detail = "Update this Home to prepare and review a custom interface before switching.";
+    detail = reviewUpgradeHint;
   } else {
     title = "Your custom interface needs an update";
     detail =
@@ -520,7 +523,7 @@ export function InterfaceGroup() {
       {safe ? (
         <SettingsRow
           title="Standard for this browser session"
-          detail="This Home’s selection is unchanged."
+          detail={sessionDetail}
           action={
             <a className="btn" href="/?safe-mode=0">
               Leave safe mode
@@ -551,8 +554,8 @@ export function InterfaceGroup() {
                 <>
                   {interfaceDetail(platform, active)}{" "}
                   {platform === "web"
-                    ? "Shared by desktop and web for this Home."
-                    : "Independent of desktop and web."}
+                    ? "Shared across desktop and web."
+                    : "Shared across your connected phones."}
                   {showUpdate ? " Uses your default AI account to prepare a preview." : null}
                 </>
               }
@@ -622,9 +625,7 @@ export function InterfaceGroup() {
         );
       })}
       {!web.supportsReview ? (
-        <p className="interface-hint">
-          Update this Home to review custom interfaces before switching.
-        </p>
+        <p className="interface-hint">{reviewUpgradeHint}</p>
       ) : !web.active && !mobile.active && !pending ? (
         <p className="interface-hint">
           Custom interfaces · Beta. Ask an agent in a task to customize Opensteer. You choose
