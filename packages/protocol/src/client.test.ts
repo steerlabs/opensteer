@@ -7,11 +7,50 @@ import {
   HostToClientMessageSchema,
   ThreadEventPageSchema,
 } from "./client.js";
+import { WorkspaceTargetSchema } from "./workspace.js";
 
 const timestamps = {
   createdAt: "2026-08-12T12:00:00.000Z",
   updatedAt: "2026-08-12T12:01:00.000Z",
 } as const;
+
+describe("workspace navigation", () => {
+  const frame = {
+    type: "host.workspace",
+    id: crypto.randomUUID(),
+    threadId: createId("thread"),
+    runId: createId("run"),
+  };
+  const targets = [
+    { tabId: "tab_search" },
+    { taskId: createId("thread") },
+    { referenceId: createId("agentConnection") },
+    { action: "settings/devices", revision: "1" },
+  ];
+
+  it("ignores additive Host fields while keeping the agent's command strict", () => {
+    expect(HostToClientMessageSchema.parse(frame)).toEqual(frame);
+    for (const target of targets) {
+      const extended = { ...target, future: true };
+      expect(HostToClientMessageSchema.parse({ ...frame, target: extended })).toEqual({
+        ...frame,
+        target,
+      });
+      expect(WorkspaceTargetSchema.safeParse(extended).success).toBe(false);
+    }
+  });
+
+  it("rejects ambiguous or unknown targets instead of choosing the first match", () => {
+    for (const [index, first] of targets.entries())
+      for (const second of targets.slice(index + 1)) {
+        const target = { ...first, ...second };
+        expect(HostToClientMessageSchema.safeParse({ ...frame, target }).success).toBe(false);
+        expect(WorkspaceTargetSchema.safeParse(target).success).toBe(false);
+      }
+    for (const target of [{ future: true }, { action: "back" }])
+      expect(HostToClientMessageSchema.safeParse({ ...frame, target }).success).toBe(false);
+  });
+});
 
 it("skips future history event types but still rejects malformed known events", () => {
   const reader = ThreadEventPageSchema.shape.events;

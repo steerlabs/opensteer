@@ -48,6 +48,12 @@ export const WorkspaceTargetSchema = z.union([
 ]);
 export type WorkspaceTarget = z.infer<typeof WorkspaceTargetSchema>;
 
+// A newer Host can add fields. Stripping them must never make a frame with two
+// destinations choose whichever option happens to be listed first.
+const WorkspaceTargetViewSchema = z.xor(
+  WorkspaceTargetSchema.options.map((target) => target.strip()),
+);
+
 const position = z.strictObject({
   revision,
   screen: WorkspaceNameSchema.optional(),
@@ -73,7 +79,7 @@ export const WorkspaceRequestSchema = z.object({
   threadId: ThreadIdSchema,
   runId: RunIdSchema,
   /** An omitted target is a fresh observation. */
-  target: WorkspaceTargetSchema.optional(),
+  target: WorkspaceTargetViewSchema.optional(),
 });
 export type WorkspaceRequest = z.infer<typeof WorkspaceRequestSchema>;
 export const WorkspaceStatusSchema = z.enum([
