@@ -1,11 +1,12 @@
 import { Box, ModalBottomSheet, RNHostView, Row, Text, TextButton } from "@expo/ui/jetpack-compose";
 import { fillMaxWidth, padding, weight } from "@expo/ui/jetpack-compose/modifiers";
+import { isProductIcon } from "@opensteer/shared/productIcons";
 import { SymbolView, type AndroidSymbol } from "expo-symbols";
 import { useState, type ReactNode } from "react";
 import { color } from "../theme.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { RowMarkIcon } from "../ui/integration-icon.js";
-import type { SFSymbolName } from "../ui/symbol.js";
+import { Symbol, type SFSymbolName, type SymbolName } from "../ui/symbol.js";
 import type { NativeSettingsPageProps, NativeSettingsRow } from "./native-settings-page.types.js";
 import {
   ActionRow,
@@ -199,22 +200,14 @@ function Row_({ row }: { readonly row: NativeSettingsRow }): ReactNode {
         <InputRow label={row.label} onChange={row.onChange} secure={row.secure} value={row.value} />
       );
     case "button": {
-      const material = row.symbol === undefined ? undefined : materialSymbols[row.symbol];
-      const lead = row.mark ? (
+      const icon = row.mark ? (
+        <RowMarkIcon mark={row.mark} size={28} />
+      ) : (
+        (row.lead ?? settingsSymbol(row.symbol))
+      );
+      const lead = icon ? (
         <Box modifiers={[]}>
-          <RNHostView matchContents>
-            <RowMarkIcon mark={row.mark} size={28} />
-          </RNHostView>
-        </Box>
-      ) : row.lead ? (
-        <Box modifiers={[]}>
-          <RNHostView matchContents>{row.lead}</RNHostView>
-        </Box>
-      ) : material !== undefined ? (
-        <Box modifiers={[]}>
-          <RNHostView matchContents>
-            <SymbolView name={{ android: material }} size={24} tintColor={color.muted} />
-          </RNHostView>
+          <RNHostView matchContents>{icon}</RNHostView>
         </Box>
       ) : null;
       if (row.actions?.length)
@@ -261,6 +254,15 @@ function rowAddress(addressIn: "label" | "detail" | undefined): {
   readonly addressIn?: "title" | "detail";
 } {
   return addressIn === undefined ? {} : { addressIn: addressIn === "label" ? "title" : "detail" };
+}
+
+function settingsSymbol(name: SymbolName | undefined) {
+  if (name === undefined) return null;
+  if (isProductIcon(name)) return <Symbol name={name} size={24} tint={color.muted} />;
+  const material = materialSymbols[name];
+  return material === undefined ? null : (
+    <SymbolView name={{ android: material }} size={24} tintColor={color.muted} />
+  );
 }
 
 const materialSymbols: Partial<Record<SFSymbolName, AndroidSymbol>> = {

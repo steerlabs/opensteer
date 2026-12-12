@@ -21,6 +21,7 @@ vi.mock(
   async () => (await import("../../test-support/compose-frames.js")).composeLayoutModifiers,
 );
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
+vi.mock("../ui/symbol.js", () => ({ Symbol: () => null }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 24 }) }));
 vi.mock("../ui/integration-icon.js", () => ({ RowMarkIcon: () => null }));
 vi.mock("../theme.js", async (original) => ({

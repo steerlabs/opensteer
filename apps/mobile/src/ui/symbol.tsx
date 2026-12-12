@@ -1,3 +1,8 @@
+import {
+  isProductIcon,
+  productIconPaths,
+  type ProductIconName,
+} from "@opensteer/shared/productIcons";
 import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -100,7 +105,6 @@ export type SFSymbolName =
   | "person.crop.circle.badge.exclamationmark"
   | "photo"
   | "pin"
-  | "point.3.connected.trianglepath.dotted"
   | "play"
   | "plus"
   | "powerplug"
@@ -135,6 +139,8 @@ export type SFSymbolName =
   | "wifi.slash"
   | "xmark";
 
+/** Only system names may be passed on to the native symbol lookup. */
+export type SymbolName = SFSymbolName | ProductIconName;
 export type SymbolWeightName = "regular" | "medium" | "semibold" | "bold";
 
 export function Symbol(props: {
@@ -144,7 +150,7 @@ export function Symbol(props: {
    * rather than read out as its symbol name.
    */
   readonly accessibilityLabel?: string;
-  readonly name: SFSymbolName;
+  readonly name: SymbolName;
   readonly size?: number;
   readonly tint?: string;
   readonly weight?: SymbolWeightName;
@@ -153,6 +159,8 @@ export function Symbol(props: {
   const tint = props.tint ?? color.text;
   const weight = props.weight ?? "regular";
   const label = props.accessibilityLabel;
+  const appearance = { label, size, tint, weight };
+  if (isProductIcon(props.name)) return <Art art={productIconPaths[props.name]} {...appearance} />;
   const art = symbolArt[props.name];
 
   return (
@@ -163,9 +171,9 @@ export function Symbol(props: {
       // and accessibility rather than inheriting them.
       fallback={
         art === undefined ? (
-          <Glyph label={label} name={props.name} size={size} tint={tint} weight={weight} />
+          <Glyph name={props.name} {...appearance} />
         ) : (
-          <Art art={art} label={label} size={size} tint={tint} weight={weight} />
+          <Art art={art} {...appearance} />
         )
       }
       name={props.name}
@@ -330,7 +338,6 @@ const glyph: Record<SFSymbolName, string> = {
   "person.crop.circle.badge.exclamationmark": "☻",
   photo: "▨",
   pin: "⚲",
-  "point.3.connected.trianglepath.dotted": "∴",
   play: "▶\uFE0E",
   plus: "+",
   powerplug: "⌁",

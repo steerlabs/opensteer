@@ -284,6 +284,9 @@ describe("Settings screen", () => {
       "AI sharing": { name: "SettingsAiSharing", params: undefined },
     };
     const { screenPresentations } = await import("../navigation-presentations.js");
+    expect(rowsOf("agents").find((row) => row.label === "External agents")).toMatchObject({
+      symbol: "agents",
+    });
     for (const [label, destination] of Object.entries(destinations)) {
       state.pushed = [];
       press(label);

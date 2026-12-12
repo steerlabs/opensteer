@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { productIconPaths } from "@opensteer/shared/productIcons";
 import {
   mockAgentOperationRequestId,
   mockAgentWorkAgents,
@@ -183,12 +184,17 @@ describe("the External agents popover", () => {
     expect(document.querySelector(".sidebar__header")).not.toBeNull();
   });
 
-  it("goes to Manage agents in Settings and closes itself", async () => {
+  it("goes to Manage agents in Settings with the same icon and closes itself", async () => {
     await mount("/", seeded);
+    const icon = agentsButton().querySelector('svg[aria-hidden="true"] path');
+    expect(icon?.getAttribute("d")).toBe(productIconPaths.agents);
     await openPanel();
     await click(element<HTMLAnchorElement>('.popover--agents [aria-label="Manage agents"]'));
     expect(history.at(-1)?.path).toBe("/settings/external-agents");
     expect(panel()).toBeNull();
+    expect(element('a[href="/settings/external-agents"] svg path').getAttribute("d")).toBe(
+      productIconPaths.agents,
+    );
   });
 
   it("moves between rows with the arrow keys, each a native button or link, and closes on Escape", async () => {

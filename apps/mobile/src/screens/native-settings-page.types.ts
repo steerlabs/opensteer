@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import type { RowMark } from "../ui/integration-icon.js";
 import type { SentencePart } from "../ui/sentence-parts.js";
-import type { SFSymbolName } from "../ui/symbol.js";
+import type { SymbolName } from "../ui/symbol.js";
 
 /** Meaning colours only: green working, red broken, amber asking, grey off. */
 export type NativeSettingsTone = "neutral" | "good" | "attention" | "bad";
@@ -104,8 +104,8 @@ export type NativeSettingsRow =
       readonly opens?: boolean;
       /** The integration or plugin whose mark leads the row. */
       readonly mark?: RowMark;
-      /** The system symbol on a quiet tile that leads the row, where the platform draws one. */
-      readonly symbol?: SFSymbolName;
+      /** A system or product icon leading the row. */
+      readonly symbol?: SymbolName;
       /** A React Native view that leads the row, such as an agent's mark. */
       readonly lead?: ReactElement;
       readonly disabled?: boolean;

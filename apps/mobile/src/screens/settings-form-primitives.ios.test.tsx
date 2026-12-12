@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 
+vi.mock("../ui/symbol.js", () => ({
+  Symbol: ({ name }: { name: string }) => <i data-symbol={name} />,
+}));
 vi.mock("@expo/ui/swift-ui", () => {
   const view =
     (name: string) =>
@@ -15,10 +19,9 @@ vi.mock("@expo/ui/swift-ui", () => {
         <div data-native={name}>{children}</div>
       );
   return Object.fromEntries(
-    ["Button", "Capsule", "HStack", "Image", "Spacer", "Text", "VStack"].map((name) => [
-      name,
-      view(name),
-    ]),
+    ["Button", "Capsule", "HStack", "Image", "RNHostView", "Spacer", "Text", "VStack"].map(
+      (name) => [name, view(name)],
+    ),
   );
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({
@@ -43,8 +46,15 @@ vi.mock("../theme.js", () => ({
   deploymentPaint: () => ({}),
 }));
 
-const { LineFooter } = await import("./settings-form-primitives.ios.js");
+const { LineFooter, Tile } = await import("./settings-form-primitives.ios.js");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+it("hosts the External agents artwork and keeps native images for SF Symbols", () => {
+  const agents = renderToStaticMarkup(<Tile symbol="agents" />);
+  expect(agents).toContain('data-native="RNHostView"');
+  expect(agents).toContain('data-symbol="agents"');
+  expect(renderToStaticMarkup(<Tile symbol="key" />)).toContain('data-native="Image"');
+});
 
 it("puts a footer's sentence above its link, so neither is squeezed at the largest text size", async () => {
   const element = document.createElement("div");
