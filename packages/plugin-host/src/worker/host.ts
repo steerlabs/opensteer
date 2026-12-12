@@ -343,8 +343,8 @@ export class PluginHost extends DurableObject<Env> {
     try {
       const result = await invoke(entry, bridge.bridge as unknown as AppInvocation).catch(
         async (error) => {
-          // Even a rejected method can have queued a job. A missing entrypoint
-          // cannot report, so do not hold its caller open for the full report limit.
+          // A rejected method can still have queued a job. Keep its invocation
+          // live until the Home has accepted the report.
           await this.#take(stamp, source, bridge, entry);
           throw error;
         },
@@ -432,7 +432,7 @@ export class PluginHost extends DurableObject<Env> {
           }
           if (stop.signal.aborted) return;
         } catch (error) {
-          if (this.#lifetime.signal.aborted) return;
+          if (stop.signal.aborted || this.#lifetime.signal.aborted) return;
           await this.#arm(Date.now() + 1000);
           throw error;
         }

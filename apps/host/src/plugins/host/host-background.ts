@@ -139,7 +139,13 @@ export class HostBackground {
     }
     const tools = this.#tools;
     const { authority } = tools.options;
-    if (!this.#timer.available(plugin) || !(await this.#allowed(plugin))) return refused;
+    const process = this.#process.state();
+    if (
+      process.status !== "ready" ||
+      !this.#timer.available(plugin) ||
+      !(await this.#allowed(plugin))
+    )
+      return refused;
     const owner = await authority.options.owner();
     const app = (await tools.plugins(owner)).find((a) => a.id === plugin && a.host.build === build);
     if (!app) return refused;
@@ -149,7 +155,13 @@ export class HostBackground {
     };
     const issued = await issueBackground(tools, app, authorize);
     // Stop can arrive while authorization or account selection is waiting.
-    if (!this.#timer.available(plugin) || authority.options.computerStopped?.()) {
+    const current = this.#process.state();
+    if (
+      current.status !== "ready" ||
+      current.generation !== process.generation ||
+      !this.#timer.available(plugin) ||
+      authority.options.computerStopped?.()
+    ) {
       issued.release();
       return refused;
     }
