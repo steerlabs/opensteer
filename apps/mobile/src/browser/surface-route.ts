@@ -34,10 +34,11 @@ export type TabRoute = {
    */
   readonly chosen?: PlaceChoice | undefined;
   /**
-   * Chosen in New tab, so it fades in where New tab stood rather than being pushed over it; let go
-   * once it has arrived, so it leaves as any tab does.
+   * How it arrives when that is not a push: chosen in New tab, it fades in where New tab stood;
+   * opened from its card in the grid, it is put under that card once the card has grown to fill
+   * the screen (`tab-zoom.tsx`). Let go once it has arrived, so it leaves as any tab does.
    */
-  readonly arrival?: "new-tab" | undefined;
+  readonly arrival?: "new-tab" | "card" | undefined;
 };
 
 /** A choice made in a sheet over a tab: ask about it, or open one agent's task. */

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useImperativeHandle, type ReactNode, type Ref } from "react";
 
 /*
  * DOM stand-ins for the native pieces the tab and app screens draw, for
@@ -90,6 +90,7 @@ export const theme = {
   color: anything,
   controlFontScaleLimit: 1.6,
   material: new Proxy({}, { get: () => ({}) }),
+  plateFill: "#000",
   type: new Proxy({}, { get: () => ({}) }),
   radius: new Proxy({}, { get: () => 4 }),
   space: new Proxy({}, { get: () => 8 }),
@@ -164,6 +165,53 @@ export const composerMenu = {
   ),
 };
 
+interface HeldAction {
+  readonly attributes?: { readonly disabled?: boolean };
+  readonly id?: string;
+  readonly subactions?: readonly HeldAction[];
+  readonly title: string;
+}
+const heldChoices = (actions: readonly HeldAction[]): readonly HeldAction[] =>
+  actions.flatMap((action) =>
+    action.subactions === undefined ? [action] : heldChoices(action.subactions),
+  );
+/**
+ * The menu holding a card opens, as its choices beside the card: named `<title> actions`, each
+ * choice a button by its words, those inside a named set included.
+ */
+export const communityMenu = {
+  /** The menus opened without a touch, as Android's are from a card's own hold, by title. */
+  shown: [] as string[],
+  MenuView: (
+    props: Children & {
+      readonly actions: readonly HeldAction[];
+      readonly onPressAction: (event: { nativeEvent: { event: string } }) => void;
+      readonly ref?: Ref<{ show: () => void }>;
+      readonly title?: string;
+    },
+  ) => {
+    useImperativeHandle(props.ref, () => ({
+      show: () => void communityMenu.shown.push(props.title ?? ""),
+    }));
+    return (
+      <div aria-label={`${props.title ?? ""} actions`} data-menu>
+        {props.children}
+        {heldChoices(props.actions).map((action) => (
+          <button
+            disabled={action.attributes?.disabled === true}
+            key={action.id ?? action.title}
+            onClick={() =>
+              props.onPressAction({ nativeEvent: { event: action.id ?? action.title } })
+            }
+          >
+            {action.title}
+          </button>
+        ))}
+      </div>
+    );
+  },
+};
+
 type Line = { readonly text: string } | null;
 /** An action's line as words a journey reads, in place of the subtitle it stands in for. */
 export const actionLine = {
@@ -197,9 +245,21 @@ export const reanimated = {
       <div data-testid={testID}>{children}</div>
     ),
   },
+  Easing: { bezier: () => undefined },
+  useAnimatedStyle: () => ({}),
   useReducedMotion: () => false,
+  useSharedValue: <T,>(value: T) => ({ value }),
+  withDelay: <T,>(_delay: number, value: T) => value,
+  withSpring: <T,>(value: T) => value,
+  withTiming: <T,>(value: T) => value,
 };
-export const motion = { appear: {}, enter: {}, exit: {}, move: undefined };
+export const motion = {
+  appear: {},
+  duration: { enter: 0, exit: 0 },
+  enter: {},
+  exit: {},
+  move: undefined,
+};
 /** Glass as the plain view it floats in. */
 export const glass = {
   GlassSurface: ({ children }: Children) => <div>{children}</div>,

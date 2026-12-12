@@ -54,6 +54,7 @@ import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-contex
 import { appear, exit } from "../ui/motion.js";
 import { Pane } from "../ui/pane.js";
 import { TabDockLayer } from "../shell/tab-dock.js";
+import { TabZoomLayer } from "../shell/tab-zoom.js";
 import { SidebarDrawer, type SidebarDrawerMethods } from "./sidebar-drawer.js";
 import type { ScrollMemory } from "../ui/retained-scroll.js";
 import {
@@ -231,6 +232,12 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     : styles.fill;
   const geometry = `${shell.sidebar.mode}:${shell.content.x},${shell.content.y},${shell.content.width},${shell.content.height}`;
   const docked = column !== null;
+  // A tab opens out of its card only where its page takes the very room the grid has: the whole
+  // surface, as a page always does. Beside a docked column or a fold the stack has less.
+  const wholeSurface =
+    !docked &&
+    shell.content.width === props.bounds.width &&
+    shell.content.height === props.bounds.height;
   const dockedRef = useRef(docked);
   dockedRef.current = docked;
   useLayoutEffect(() => {
@@ -522,16 +529,18 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
                   style={contentPlace}
                   testID="stack-column"
                 >
-                  <TabDockLayer
-                    covered={covered}
-                    current={root}
-                    onSelect={switchPlace}
-                    placement={
-                      deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"
-                    }
-                  >
-                    {props.children}
-                  </TabDockLayer>
+                  <TabZoomLayer enabled={wholeSurface}>
+                    <TabDockLayer
+                      covered={covered}
+                      current={root}
+                      onSelect={switchPlace}
+                      placement={
+                        deploymentId === null || docked ? null : verticalBar ? "rail" : "bar"
+                      }
+                    >
+                      {props.children}
+                    </TabDockLayer>
+                  </TabZoomLayer>
                 </Pane>
               </View>
             )}

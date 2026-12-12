@@ -104,6 +104,10 @@ const harness = vi.hoisted(() => ({
 vi.mock("../ui/composer-editor.js", () => ({ dismissKeyboard: harness.dismiss }));
 vi.mock("../ui/vertical-bar.js", () => ({ useVerticalBar: () => harness.verticalBar }));
 // The dock itself is drawn and measured in its own tests; here, what the shell hands it.
+// The zoom a tab opens out of its card with is its own business (tab-zoom.interaction.test.tsx).
+vi.mock("../shell/tab-zoom.js", () => ({
+  TabZoomLayer: ({ children }: { readonly children?: ReactNode }) => children,
+}));
 vi.mock("../shell/tab-dock.js", () => ({
   TabDockLayer: (props: {
     children?: ReactNode;

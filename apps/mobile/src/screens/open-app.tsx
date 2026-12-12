@@ -732,7 +732,15 @@ function OpenApp(props: {
                 maxFontSizeMultiplier={controlFontScaleLimit}
                 onChangeText={setQuery}
                 onSubmitEditing={submit}
-                placeholder={width < 343 * window.fontScale ? "Search" : prompt}
+                // What is drawn is as short as a browser's own, so it is never cut off beside
+                // Back and Voice; a screen reader hears everything the field finds.
+                placeholder={
+                  width < 343 * window.fontScale
+                    ? "Search"
+                    : browsing
+                      ? "Search or enter website"
+                      : prompt
+                }
                 placeholderTextColor={color.muted}
                 returnKeyType="go"
                 selectionColor={color.ember}
