@@ -88,7 +88,7 @@ const files = async () => {
 export async function hostFixture(
   options: { files?: Record<string, string>; keepForMs?: number } = {},
 ) {
-  const events = new EventEmitter<{ report: [CallbackInput<"/report">]; settled: [string] }>();
+  const events = new EventEmitter<{ report: [CallbackInput<"/report">]; admitted: [string] }>();
   const clone = await cloneTestDatabase("host");
   const database = createDatabase({ connectionString: clone.url });
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-host-tools-")));
@@ -131,7 +131,7 @@ export async function hostFixture(
     let background: HostBackground;
     const invocations = new HostInvocations(async (request) => {
       const result = await background.wake(request);
-      if (request.phase === "end") events.emit("settled", request.plugin);
+      if (request.phase === "begin" && result.invocation) events.emit("admitted", request.plugin);
       return result;
     });
     const scoped = new HostToolInvocations(
