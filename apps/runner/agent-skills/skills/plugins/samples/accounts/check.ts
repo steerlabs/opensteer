@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { app } from "./index.ts";
 
-test("mail selects a linked inbox and the status service takes a custom header", () =>
+await test("mail selects a linked inbox and the status service takes a custom header", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {

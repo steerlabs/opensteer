@@ -3,7 +3,7 @@ import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import manifest from "../packages/plugin-framework/package.json" with { type: "json" };
 import { loadAgentSkillBundle } from "../apps/runner/src/skills/agent-skills.js";
 
@@ -48,7 +48,7 @@ test("every sandbox authoring code block quotes its tested sample exactly", asyn
     expect(instructions).toContain(command);
 });
 
-describe("the Runner's offline kit in a clean folder", () => {
+describe("the Runner's offline kit typechecks and runs the samples in a clean folder", () => {
   let cwd: string;
   beforeAll(async () => {
     // Unit lanes can run without a preceding Runner build.
@@ -56,8 +56,12 @@ describe("the Runner's offline kit in a clean folder", () => {
     cwd = await mkdtemp(join(tmpdir(), "opensteer-author-"));
     await cp(samples, cwd, { recursive: true });
     await run("tar", ["-xzf", join(skill, "framework", archive)], { cwd });
-    return () => rm(cwd, { recursive: true, force: true });
+    // Compile the complete project once before running any example.
+    await node("node_modules/typescript/lib/tsc.js", "--noEmit");
   }, 120_000);
+  afterAll(async () => {
+    if (cwd) await rm(cwd, { recursive: true, force: true });
+  });
   const node = async (...args: string[]) => {
     const { stdout } = await run(process.execPath, args, {
       cwd,
@@ -66,7 +70,7 @@ describe("the Runner's offline kit in a clean folder", () => {
     return stdout;
   };
 
-  test("the sample manifests match the bundled dependencies and the examples typecheck", async () => {
+  test("the sample manifests match the bundled dependencies", async () => {
     const pkg = async (file: string) =>
       JSON.parse(await readFile(join(cwd, file, "package.json"), "utf8"));
     for (const example of examples)
@@ -81,14 +85,9 @@ describe("the Runner's offline kit in a clean folder", () => {
     expect(await pkg("node_modules/effect")).toMatchObject({
       version: manifest.dependencies.effect,
     });
-    await node("node_modules/typescript/lib/tsc.js", "--noEmit");
-  }, 60_000);
+  });
 
-  test.each(examples)(
-    "%s runs its apps/testing test",
-    async (name) => {
-      expect(await node("--test", name + "/check.ts")).toMatch(/pass 1\b/u);
-    },
-    60_000,
-  );
+  test.each(examples)("%s runs its apps/testing test", async (name) => {
+    expect(await node("--test", name + "/check.ts")).toMatch(/pass 1\b/u);
+  });
 });

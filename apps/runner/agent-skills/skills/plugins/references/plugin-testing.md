@@ -27,7 +27,7 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { app } from "./index.ts";
 
-test("a caller lists contacts and tries a duplicate", () =>
+await test("a caller lists contacts and tries a duplicate", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -57,4 +57,4 @@ test("a caller lists contacts and tries a duplicate", () =>
   ));
 ```
 
-`Testing.make` runs the real Layer in process. `http` supplies responses. `tokens` and `settings` supply fake values. `approval(name, input, caller)` reads a per-call decision. A null decision uses the normal rule. For a question, pass back `requestState` and an answer keyed by the returned question ID. [The notes test](../samples/notes/check.ts) also provides migrations, queries SQLite and uses `advance` to move the fake clock.
+`Testing.make` runs the real Layer in process. The default HTTP client uses real fetch. Pass `http` to simulate responses as above. `tokens` and `settings` supply fake values. `approval(name, input, caller)` reads a per-call decision. A null decision uses the normal rule. For a question, pass back `requestState` and an answer keyed by the returned question ID. [The notes test](../samples/notes/check.ts) also provides migrations, queries SQLite and uses `advance` to move the fake clock.

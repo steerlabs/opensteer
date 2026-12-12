@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { app } from "./index.ts";
 
-test("notes ask before writing, archive at nine and run a report", () =>
+await test("notes ask before writing, archive at nine and run a report", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {

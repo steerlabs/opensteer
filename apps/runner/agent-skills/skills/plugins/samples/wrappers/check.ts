@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { app } from "./index.ts";
 
-test("the shop lists an open operation beside parts that need an account", () =>
+await test("the shop lists an open operation beside parts that need an account", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {

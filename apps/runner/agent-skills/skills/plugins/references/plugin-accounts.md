@@ -25,7 +25,7 @@ const settings = Settings.declare({ REGION: Settings.text("Region", { default: "
 
 ## Send the key in another header
 
-`Provider.apiKey` defaults to one secret field named `api_key`. Both this field and OAuth’s `access_token` work through `account.http` as bearer tokens. A service expecting `X-Api-Key` can use the host's HTTP client directly. This avoids adding an Authorization header.
+`Provider.apiKey` defaults to one secret field named `api_key`. Both this field and the OAuth field `response.access_token` work through `account.http` as bearer tokens. A service expecting `X-Api-Key` can use the host's HTTP client directly. This avoids adding an Authorization header.
 
 <!-- sample: accounts/index.ts -->
 

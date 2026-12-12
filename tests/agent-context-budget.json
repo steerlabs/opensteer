@@ -44,7 +44,7 @@
   "runPlan.no-personal-context.advertisedSchemaBytes": 44625,
   "runPlan.deferredProxy.injectedTextBytes": 12316,
   "bundledSkills.catalogBytes": 2841,
-  "bundledSkills.bodyBytes": 34481,
-  "bundledSkills.referenceBytes": 144440,
+  "bundledSkills.bodyBytes": 34894,
+  "bundledSkills.referenceBytes": 144519,
   "bundledSkills.openaiMetadataBytes": 3183
 }

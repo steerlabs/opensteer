@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { app } from "./index.ts";
 
-test("a caller lists contacts and tries a duplicate", () =>
+await test("a caller lists contacts and tries a duplicate", () =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
