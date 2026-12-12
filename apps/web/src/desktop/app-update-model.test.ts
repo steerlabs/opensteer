@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   desktopAppUpdateRemedy,
   desktopUpdateMessage,
+  desktopUpdateSummary,
   type DesktopUpdateActivity,
 } from "./app-update-model.js";
 
@@ -37,6 +38,20 @@ function makeState(change: Partial<DesktopUpdateState> = {}): DesktopUpdateState
     ...change,
   };
 }
+
+describe("desktopUpdateSummary", () => {
+  const summary = (change: Partial<DesktopUpdateState>) =>
+    desktopUpdateSummary({ state: makeState(change), error: null, pending: null });
+  it("reports the version until a check actually confirms it is current", () => {
+    expect(summary({})).toEqual({ label: "0.1.800", attention: false });
+    expect(summary({ status: "up-to-date" })).toEqual({ label: "Up to date", attention: false });
+  });
+  it("keeps missed, available, in-progress and failed updates visible", () => {
+    expect(summary({ notAppliedVersion: "0.1.801" })?.attention).toBe(true);
+    for (const status of ["available", "downloading", "downloaded", "error"] as const)
+      expect(summary({ status })?.attention).toBe(true);
+  });
+});
 
 describe("desktopAppUpdateRemedy invariant", () => {
   it("never returns a dead end (null primary or inert button) across every state", () => {

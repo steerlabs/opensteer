@@ -75,6 +75,100 @@ describe("Settings opens over the workspace and closes onto it exactly as it was
     });
   }
 
+  async function searchSettings(query: string) {
+    const input = element<HTMLInputElement>('.settings-navigation input[type="search"]');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return input;
+  }
+
+  it("filters navigation in place, clears before closing and reveals the requested setting", async () => {
+    await mount("/settings/account");
+    const dialog = element(".dialog--large");
+    await press(dialog, { key: "/" });
+    const input = await searchSettings("nothing like this");
+    expect(document.activeElement).toBe(input);
+    expect(element(".settings-navigation__empty").textContent).toBe("No settings found");
+    expect(element("#settings-title").textContent).toBe("Account");
+    await press(input, { key: "Escape" });
+    expect(input.value).toBe("");
+    expect(settingsDialog()).toBe(dialog);
+    await searchSettings("diagnostics");
+    expect(element(".settings-navigation__links a").getAttribute("href")).toBe(
+      "/settings/general#settings-general-problems",
+    );
+    await press(input, { key: "Enter" });
+    await until("The search result was never revealed", () => {
+      const toggle = element("#settings-general-problems button[aria-expanded]");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
+    });
+    expect(input.value).toBe("");
+    expect(settingsDialog()).toBe(dialog);
+
+    const toggle = element("#settings-general-problems button[aria-expanded]");
+    const panel = element<HTMLElement>(`#${toggle.getAttribute("aria-controls")}`);
+    expect(panel.hidden).toBe(false);
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(panel.hidden).toBe(true);
+
+    await press(toggle, { key: "/" });
+    expect(document.activeElement).toBe(input);
+    await searchSettings("diagnostics");
+    await press(input, { key: "Enter" });
+    expect(panel.hidden).toBe(false);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("keeps keyboard focus in Settings when a section search result disappears", async () => {
+    await mount("/settings/general");
+    const dialog = element(".dialog--large");
+    await press(dialog, { key: "/" });
+    const input = await searchSettings("work location");
+    await press(input, { key: "ArrowDown" });
+    const result = element('.settings-navigation__links a[href="/settings/ai"]');
+    expect(document.activeElement).toBe(result);
+
+    // The browser activates the focused link on Enter.
+    await click(result);
+    expect(input.value).toBe("");
+    expect(result.isConnected).toBe(false);
+    expect(element("#settings-title").textContent).toBe("AI");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    await press(document.activeElement!, { key: "Escape" });
+    await until("Escape never closed Settings", () => expect(settingsDialog()).toBeNull());
+  });
+
+  it("keeps narrow navigation out of the tab order and lets Escape dismiss just the list", async () => {
+    await mount("/settings/devices");
+    await resize(390);
+    const rail = element("#settings-navigation");
+    expect(rail.hasAttribute("inert")).toBe(true);
+    await click(element(".settings__list"));
+    expect(rail.hasAttribute("inert")).toBe(false);
+    const active = element(".settings-navigation__link.is-active");
+    expect(document.activeElement).toBe(active);
+    expect(active.textContent).toBe("Devices");
+    await press(active, { key: "Escape" });
+    expect(rail.hasAttribute("inert")).toBe(true);
+    expect(settingsDialog()).not.toBeNull();
+    await press(element(".settings__list"), { key: "/" });
+    const input = await searchSettings("interface");
+    expect(document.activeElement).toBe(input);
+    await press(input, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(element(".settings-navigation__links a"));
+    await click(element(".settings-navigation__links a"));
+    expect(rail.hasAttribute("inert")).toBe(true);
+    await until("Interface was not revealed", () => {
+      const toggle = element("#settings-general-interface button[aria-expanded]");
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement).toBe(toggle);
+    });
+  });
+
   it("keeps the tab and the conversation mounted beneath it, and Esc returns focus to them", async () => {
     let threadId = "";
     await mount((source) => {

@@ -6,7 +6,7 @@ import { fromLivePage } from "../ui-utils.js";
 import { useReadFailed } from "./read-gate.js";
 
 const focusableSelector =
-  'iframe, a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
+  'iframe, summary, a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
 interface DialogProps {
   /** Controls beside the close button, such as a ⋯ menu of the dialog's rarer actions. */
@@ -179,7 +179,9 @@ export function handleModalKeyDown(
   }
   if (event.key !== "Tab" || !container) return;
   const focusable = [...container.querySelectorAll<HTMLElement>(focusableSelector)].filter(
-    (element) => element.offsetParent !== null || element === document.activeElement,
+    (element) =>
+      !element.closest("[inert]") &&
+      (element.offsetParent !== null || element === document.activeElement),
   );
   if (focusable.length === 0) return;
   const first = focusable[0];

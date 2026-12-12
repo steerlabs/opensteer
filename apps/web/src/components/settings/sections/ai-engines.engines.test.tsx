@@ -63,12 +63,26 @@ function engineCard(container: HTMLElement, driverKind: string): HTMLElement {
 }
 
 describe("the engines a work location reports", () => {
-  it("shows model servers, then all five engines in catalog order", async () => {
+  it("puts accounts in catalog order before model servers", async () => {
     const { container } = await mount();
 
     expect(
       [...container.querySelectorAll(".settings-engine__title")].map((node) => node.textContent),
-    ).toEqual(["Model servers", "Codex", "Claude Code", "OpenCode", "Pi", "Cursor"]);
+    ).toEqual(["Codex", "Claude Code", "OpenCode", "Pi", "Cursor", "Model servers"]);
+  });
+
+  it("switches the account list and available actions with the work location", async () => {
+    const { container } = await mount();
+    const location = container.querySelector<HTMLSelectElement>(
+      'select[aria-label="Work location"]',
+    )!;
+    expect(engineCard(container, "cursor").textContent).not.toContain("not installed");
+    await act(async () => {
+      location.value = "env_00000000-0000-4000-8000-000000000002";
+      location.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(engineCard(container, "cursor").textContent).toContain("Cursor's CLI is not installed");
+    expect(engineCard(container, "cursor").querySelector(".settings-engine__add")).toBeNull();
   });
 
   it("offers a capability-gated update for an installed engine", async () => {

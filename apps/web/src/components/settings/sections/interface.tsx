@@ -7,7 +7,7 @@ import { useShell } from "../../app-shell.js";
 import { Icon } from "../../icon.js";
 import { failureWords } from "../../use-action.js";
 import { taskPath } from "../../workspace/navigation.js";
-import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
+import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
 
 const platforms = [
@@ -190,9 +190,28 @@ export function InterfaceGroup() {
     }
   }
 
-  if (!read.data) return read.error ? <SettingsError message={read.error} /> : null;
+  const data = read.data;
+  if (!data) return read.error ? <SettingsError message={read.error} /> : null;
+  const activeBuilds = platforms.map(([platform]) => data.platforms[platform].active);
+  const outdated = activeBuilds.some((build) => build && (!build.compatible || build.behind));
+  const updating = platforms.some(([platform]) => data.platforms[platform].updateTaskId);
+  const status = safeMode
+    ? "Safe mode"
+    : outdated
+      ? "Needs attention"
+      : updating
+        ? "Updating…"
+        : activeBuilds.some(Boolean)
+          ? "Custom"
+          : "Standard";
   return (
-    <SettingsGroup heading="Interface" headingId="settings-general-interface">
+    <SettingsDisclosure
+      id="settings-general-interface"
+      title="Interface"
+      icon="devices"
+      status={status}
+      attention={safeMode || outdated || updating || !!read.error || !!error}
+    >
       {safeMode ? (
         <SettingsRow
           title="Safe mode is on"
@@ -205,7 +224,7 @@ export function InterfaceGroup() {
         />
       ) : null}
       {platforms.map(([platform, title]) => {
-        const { active, builds, updateTaskId } = read.data!.platforms[platform];
+        const { active, builds, updateTaskId } = data.platforms[platform];
         return (
           <div key={platform}>
             <SettingsRow
@@ -282,6 +301,6 @@ export function InterfaceGroup() {
         );
       })}
       {error || read.error ? <SettingsError message={(error ?? read.error)!} /> : null}
-    </SettingsGroup>
+    </SettingsDisclosure>
   );
 }

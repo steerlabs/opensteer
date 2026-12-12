@@ -10,7 +10,6 @@ import {
   mainComputerWords,
   type DeviceScreenRow,
   type HomeKindFact,
-  type HomeSymbol,
   type MainComputerChoice,
   type MainComputerHoldView,
   type MainComputerView,
@@ -21,26 +20,13 @@ import { useEffect, useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useShell } from "../app-shell.js";
 import { computerIcon } from "../computers/device-art.js";
+import { DeviceRowContents } from "./device-row-contents.js";
 import { Dialog } from "../dialog.js";
-import { Icon, type IconName } from "../icon.js";
+import { Icon } from "../icon.js";
 import { OptionRow } from "../option-row.js";
 import { cloudComputerPath, useCloudComputerAccount } from "../settings/sections/cloud-computer.js";
 import { act, failureWords } from "../use-action.js";
 import { deviceRoute } from "./device-routes.js";
-
-const homeIcons: Readonly<Record<HomeSymbol, IconName>> = {
-  laptop: "laptop",
-  server: "server",
-  cloud: "cloud",
-};
-
-const toneDots = {
-  online: "ok",
-  asleep: "warn",
-  attention: "warn",
-  waiting: "busy",
-  offline: "muted",
-} as const;
 
 /** The main computer's own name, as its row under Computers says it. */
 export function useMainComputerName(): string {
@@ -58,58 +44,25 @@ export function useMainComputerHold(): MainComputerHoldView | null {
   return mainComputerHold(snapshot.mainComputer);
 }
 
-/**
- * The top of Devices: which computer Opensteer lives on, and Change….
- * While Opensteer moves or is paused, that status stands here instead.
- */
+/** One main computer row, even when the host has no corresponding device yet. */
 export function MainComputerCard({
-  glyph,
+  row,
   home,
   main,
 }: {
-  /** Its machine, when listed: the card then draws the same picture as its row. */
-  readonly glyph: DeviceScreenRow["machine"] | null;
+  readonly row: DeviceScreenRow | undefined;
   readonly home: HomeKindFact;
   readonly main: MainComputerView;
 }) {
   const { snapshot } = useShell();
   const [changing, setChanging] = useState(false);
-  const hold = useMainComputerHold();
-  if (hold)
-    return (
-      <section aria-label={mainComputerWords("label")} className="devices-main">
-        <MainComputerHoldStatus hold={hold} />
-      </section>
-    );
   // Only a main computer the Opensteer account manages can be changed: the Home says so by
   // publishing its status.
   const changeable = snapshot.mainComputer !== undefined;
-  const body = (
-    <>
-      <span aria-hidden className="devices-main__glyph">
-        <Icon
-          name={
-            glyph && main.symbol === "laptop"
-              ? computerIcon(computerGlyph(glyph))
-              : homeIcons[main.symbol]
-          }
-        />
-      </span>
-      <span className="devices-main__text">
-        <span className="devices-main__heading" id="devices-main-title">
-          <span className="devices-main__label">{mainComputerWords("label")} ·</span>{" "}
-          <span className="devices-main__name">{main.name}</span>
-        </span>
-        <span className="devices-main__status">
-          <span aria-hidden className={`status-dot status-dot--${toneDots[main.tone]}`} />
-          {main.summary}
-        </span>
-      </span>
-    </>
-  );
+  const body = <DeviceRowContents row={row} main={main} />;
   return (
     <section aria-labelledby="devices-main-title" className="devices-main">
-      <div className="devices-main__inner">
+      <div className="devices-main__inner card__row devices-row">
         {main.machineId ? (
           <Link className="devices-main__open" to={deviceRoute(main.machineId)}>
             {body}
@@ -119,7 +72,7 @@ export function MainComputerCard({
         )}
         {changeable ? (
           <button
-            className="btn devices-main__change"
+            className="btn btn--small devices-main__change"
             onClick={() => setChanging(true)}
             type="button"
           >

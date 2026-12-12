@@ -54,6 +54,7 @@ import {
   SettingsError,
   SettingsGroup,
   SettingsRow,
+  SettingsSelect,
   SettingsUnreadable,
 } from "../primitives.js";
 import { useSettingsRead } from "../use-settings-read.js";
@@ -80,13 +81,13 @@ export function AiEnginesSection() {
   if (accountsRead.unreadable && !accountsRead.held)
     return (
       <>
-        <SectionHeader lead="Connect the accounts that power your agents." title="AI" />
+        <SectionHeader title="AI" />
         <SettingsUnreadable label="your AI accounts" onRetry={accountsRead.retry} />
       </>
     );
   return (
     <>
-      <SectionHeader lead="Connect the accounts that power your agents." title="AI" />
+      <SectionHeader title="AI" />
       {accountsRead.unreadable ? (
         <SettingsUnreadable held label="your AI accounts" onRetry={accountsRead.retry} />
       ) : null}
@@ -815,30 +816,25 @@ export function AiEngineSettings({
         />
       ) : null}
       {environments.length > 1 ? (
-        <fieldset className="settings-choice-group settings-ai-engines__locations">
-          <legend className="visually-hidden">Work location</legend>
-          {environments.map((candidate) => (
-            <label
-              className={`settings-choice${candidate.id === environment.id ? " is-selected" : ""}`}
-              key={candidate.id}
-            >
-              <input
-                checked={candidate.id === environment.id}
-                name="ai-engine-environment"
-                onChange={() => {
-                  setRequestedEnvironmentId(candidate.id);
-                  setRowState(null);
-                }}
-                type="radio"
-                value={candidate.id}
-              />
-              <span className="settings-choice__copy">
-                <span className="settings-choice__title">{candidate.name}</span>
-                <span className="settings-choice__detail">{environmentStatusLabel(candidate)}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
+        <SettingsRow
+          className="settings-location"
+          title="Work location"
+          detail={environmentStatusLabel(environment)}
+          action={
+            <SettingsSelect
+              label="Work location"
+              value={environment.id}
+              options={environments.map((candidate) => ({
+                value: candidate.id,
+                label: candidate.name,
+              }))}
+              onChange={(id) => {
+                setRequestedEnvironmentId(id);
+                setRowState(null);
+              }}
+            />
+          }
+        />
       ) : null}
       {signInAfterCreate ? (
         <div className="notice" role="status">
@@ -852,22 +848,14 @@ export function AiEngineSettings({
           </button>
         </div>
       ) : null}
-      <div className="settings-engines">
-        <ModelServersCard
-          accounts={serverAccounts}
-          client={client}
-          connecting={pending?.startsWith("connect:") ? pending.slice("connect:".length) : null}
-          disabled={pending !== null || signInAfterCreate !== null}
-          environment={environment}
-          onConnect={connectModelServer}
-        />
+      <SettingsGroup heading="AI accounts" headingId="settings-ai-accounts">
         {engines.map((engine) => {
           const providerId = engineProviderId(engine.driverKind);
           const headingId = `settings-engine-${engine.driverKind}`;
           return (
             <section
               aria-labelledby={headingId}
-              className="card settings-engine"
+              className="settings-engine settings-provider"
               key={engine.driverKind}
             >
               <header className="settings-engine__head">
@@ -878,9 +866,9 @@ export function AiEngineSettings({
                     <Icon name="terminal" />
                   )}
                 </span>
-                <h2 className="settings-engine__title" id={headingId}>
+                <h3 className="settings-engine__title" id={headingId}>
                   {engine.engineName}
-                </h2>
+                </h3>
                 {engine.profiles.length === 0 && engine.addable ? (
                   <span className="settings-engine__count">No account</span>
                 ) : null}
@@ -967,15 +955,21 @@ export function AiEngineSettings({
           );
         })}
         {engines.length === 0 ? (
-          <div className="card">
-            <p className="card__empty">
-              {environment.connected
-                ? "This work location has no agents installed."
-                : "Reconnect this work location to see its agents."}
-            </p>
-          </div>
+          <p className="card__empty">
+            {environment.connected
+              ? "This work location has no agents installed."
+              : "Reconnect this work location to see its agents."}
+          </p>
         ) : null}
-      </div>
+      </SettingsGroup>
+      <ModelServersCard
+        accounts={serverAccounts}
+        client={client}
+        connecting={pending?.startsWith("connect:") ? pending.slice("connect:".length) : null}
+        disabled={pending !== null || signInAfterCreate !== null}
+        environment={environment}
+        onConnect={connectModelServer}
+      />
     </>
   );
 }

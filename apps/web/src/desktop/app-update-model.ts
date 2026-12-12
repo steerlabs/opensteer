@@ -213,6 +213,40 @@ export function notAppliedUpdate(state: DesktopUpdateState): string | null {
   }
 }
 
+/** A concise status that remains visible even if the update controls are folded away. */
+export function desktopUpdateSummary({ state, error, pending }: DesktopUpdateActivity) {
+  if (!state) return null;
+  if (state.reservedBy === "remote") return { label: "Updating remotely", attention: true };
+  if (error || state.status === "error" || notAppliedUpdate(state))
+    return { label: "Needs attention", attention: true };
+  switch (state.status) {
+    case "available":
+      return { label: "Update available", attention: true };
+    case "downloading":
+      return {
+        label:
+          state.downloadPercent == null ? "Downloading…" : `Downloading ${state.downloadPercent}%`,
+        attention: true,
+      };
+    case "downloaded":
+      return { label: "Restart to update", attention: true };
+    case "unavailable":
+      return { label: "Updates unavailable", attention: false };
+    case "checking":
+      return { label: "Checking…", attention: false };
+    default:
+      return {
+        label:
+          pending === "check"
+            ? "Checking…"
+            : state.status === "up-to-date"
+              ? "Up to date"
+              : state.currentVersion,
+        attention: false,
+      };
+  }
+}
+
 export function desktopUpdateMessage(state: DesktopUpdateState): string {
   const channel = state.channel === "stable" ? "Stable" : "Beta";
   if (state.reservedBy === "remote") {

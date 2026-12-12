@@ -70,6 +70,7 @@ export function CloudComputerEntryRow() {
   const kind = useHomeKind().kind;
   return (
     <SettingsRow
+      id="settings-account-cloud"
       title={cloudWords("cloud.entry.title")}
       detail={cloudComputerEntryDetail(kind)}
       action={

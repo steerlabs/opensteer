@@ -6,7 +6,7 @@ import {
 } from "../../../desktop/telemetry-store.js";
 import { SetupList } from "../../first-run/setup-list.js";
 import { SwitchRow } from "../../devices/set-up-this-mac.js";
-import { SettingsGroup, SettingsRow } from "../primitives.js";
+import { SettingsGroup, SettingsRow, SettingsSwitch } from "../primitives.js";
 
 const telemetryDocsUrl = "https://github.com/steerlabs/opensteer/blob/main/docs/telemetry.md";
 
@@ -36,7 +36,7 @@ export function DesktopTelemetryGroup({
   };
 
   return (
-    <SettingsGroup heading="Privacy" headingId="settings-general-privacy">
+    <SettingsGroup plain heading="Privacy" headingId="settings-general-privacy">
       <SettingsRow
         title="Share anonymous usage and crash counts"
         detail={
@@ -57,14 +57,11 @@ export function DesktopTelemetryGroup({
           )
         }
         action={
-          <input
-            aria-label="Share anonymous usage and crash counts"
+          <SettingsSwitch
+            label="Share anonymous usage and crash counts"
             checked={telemetry.enabled}
-            className="switch"
             disabled={pending || lockedByEnv || pausedForSession}
-            onChange={(event) => toggle(event.currentTarget.checked)}
-            role="switch"
-            type="checkbox"
+            onChange={toggle}
           />
         }
       />

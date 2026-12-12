@@ -126,6 +126,8 @@ export interface DeviceScreenRow {
   readonly title: string;
   /** Status first, then what is switched on. */
   readonly detail: string;
+  /** Surfaces with room for a separate status can show what is available under the name. */
+  readonly online?: { readonly label: string; readonly uses: string };
   readonly temporary: boolean;
   readonly tone: DeviceRowTone;
   readonly thisDevice: boolean;
@@ -184,14 +186,21 @@ export function deviceScreenRow(
   if (stopped) return { ...base, detail: stopped, tone: "waiting" };
   const mac = phoneScreenMac(machine);
   const screen = phoneScreenStatus(machine);
-  if (mac && screen)
-    return screen.tone === "online"
-      ? {
-          ...base,
-          detail: deviceWords("devices.status.screenThrough", { device: mac.name }),
-          tone: "online",
-        }
-      : { ...base, detail: screen.label, tone: screen.tone === "offline" ? "offline" : "waiting" };
+  if (mac && screen) {
+    if (screen.tone !== "online")
+      return {
+        ...base,
+        detail: screen.label,
+        tone: screen.tone === "offline" ? "offline" : "waiting",
+      };
+    const detail = deviceWords("devices.status.screenThrough", { device: mac.name });
+    return {
+      ...base,
+      detail,
+      tone: "online",
+      online: { label: deviceWords("devices.status.online"), uses: detail },
+    };
+  }
   // A phone with its own screen controller says what that controller is doing.
   if (machine.phoneDisplay) {
     const status = computerStatus(machine, options.now);
@@ -212,11 +221,12 @@ export function deviceScreenRow(
     };
   }
   if (machine.status === "online") {
+    const label = deviceWords("devices.status.online");
+    const uses = machine.capabilities ? deviceCapabilitiesView(machine).summary : null;
     return {
       ...base,
-      detail: machine.capabilities
-        ? `${deviceWords("devices.status.online")} · ${deviceCapabilitiesView(machine).summary}`
-        : deviceWords("devices.status.online"),
+      detail: uses ? `${label} · ${uses}` : label,
+      ...(uses ? { online: { label, uses } } : {}),
       tone: "online",
     };
   }

@@ -4,28 +4,26 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { Link, NavLink, Outlet, Route, Routes, useLocation, useOutletContext } from "react-router";
+import { Link, Outlet, Route, Routes, useLocation, useOutletContext } from "react-router";
 import { selectedDeploymentFrom } from "../../desktop/desktop-deployment-selection.js";
 import { useConnectionPillSlot } from "../connection-shell.js";
 import { useMediaQuery } from "../../ui-utils.js";
 import { ShellContext, useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
-import { Icon, type IconName } from "../icon.js";
+import { Icon } from "../icon.js";
 import {
   settingsDeploymentName,
-  settingsItem,
   settingsItems,
-  settingsPlaceDetail,
-  settingsRail,
   settingsSectionForPath,
-  type SettingsRailItem,
-  type SettingsSectionId,
+  type SettingsSection,
 } from "./copy.js";
-import { SectionHeader, type SettingsView } from "./primitives.js";
+import { SettingsNavigation } from "./settings-navigation.js";
+import { SectionHeader, SettingsDestination, type SettingsView } from "./primitives.js";
 import { MessagingPage } from "../messaging-page.js";
 import { AccountSection } from "./sections/account.js";
 import { AiEnginesSection } from "./sections/ai-engines.js";
@@ -52,8 +50,8 @@ interface SettingsContext extends ShellContext {
   settingsView: SettingsView;
 }
 
-/** A section Settings routes to; Apps and Computers survive only as older addresses. */
-export type SettingsRouteSection = Exclude<SettingsSectionId, "apps" | "computers">;
+type SettingsRouteSection =
+  SettingsSection | "ai-engines" | "chrome" | "browser-profiles" | "passwords";
 
 const titleId = "settings-title";
 
@@ -67,11 +65,10 @@ export function SettingsShell() {
   const shell = useShell();
   const location = useLocation();
   const mobile = useMediaQuery("(max-width: 900px)");
-  const [listOpen, setListOpen] = useState(false);
-  const navigationRef = useRef<HTMLElement>(null);
+  const [listAt, setListAt] = useState<string | null>(null);
   const [main, setMain] = useState<HTMLDivElement | null>(null);
   useConnectionPillSlot(main);
-  const openList = useCallback(() => setListOpen(true), []);
+  const openList = useCallback(() => setListAt(location.key), [location.key]);
   const deployment = selectedDeploymentFrom(shell.deploymentAccess, shell.desktopDeployment);
   const identity = shell.snapshot.identityConfig;
   const kind = deployment?.kind ?? identity?.deployment.kind;
@@ -108,69 +105,22 @@ export function SettingsShell() {
     [shell, openList, view],
   );
 
-  useEffect(() => setListOpen(false), [location.pathname]);
-  const listShown = mobile && listOpen;
-  useEffect(() => {
-    if (!listShown) return;
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    navigationRef.current
-      ?.querySelector<HTMLElement>(".settings-navigation__link.is-active, a[href]")
-      ?.focus();
-    return () => {
-      if (opener?.isConnected) opener.focus();
-    };
-  }, [listShown]);
-
+  const listShown = mobile && listAt === location.key;
+  useEffect(() => setListAt(null), [location.key, mobile]);
   const section = settingsSectionForPath(location.pathname);
   const title = section ? settingsItems[section].label : "Settings";
-
-  function trapList(event: React.KeyboardEvent<HTMLElement>) {
-    if (!listShown || event.key !== "Tab") return;
-    const links = navigationRef.current?.querySelectorAll<HTMLElement>(
-      "a[href],button:not([disabled])",
-    );
-    const first = links?.[0];
-    const last = links?.[links.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last?.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first?.focus();
-    }
-  }
 
   return (
     <Dialog large labelledBy={titleId} onClose={shell.leaveSettings} title={title}>
       {view && context ? (
         <div className="settings-layout">
-          <aside
-            aria-label="Settings sections"
-            className={`settings-navigation${listShown ? " settings-navigation--open" : ""}`}
-            id="settings-navigation"
-            onKeyDown={trapList}
-            ref={navigationRef}
-          >
-            <p className="settings-navigation__title">Settings</p>
-            <SettingsRail view={view} />
-            <div className="settings-navigation__account">
-              <Link
-                to="/settings/general"
-                className="settings-navigation__connection"
-                aria-label={`About ${view.name}`}
-                title={view.name}
-              >
-                <span className="settings-navigation__connection-name">{view.name}</span>
-                <span className="settings-navigation__connection-detail">
-                  {settingsPlaceDetail({
-                    facts: view.facts,
-                    kind: view.kind,
-                    publicOrigin: identity?.publicOrigin,
-                  })}
-                </span>
-              </Link>
-            </div>
-          </aside>
+          <SettingsNavigation
+            view={view}
+            mobile={mobile}
+            open={listShown}
+            onOpen={openList}
+            onDismiss={() => setListAt(null)}
+          />
           <div
             className="settings-layout__main"
             ref={setMain}
@@ -188,51 +138,6 @@ export function SettingsShell() {
         </p>
       )}
     </Dialog>
-  );
-}
-
-/**
- * The sections, in two groups: what this Opensteer connects to, then how it thinks, signs in and
- * runs. Set up Opensteer leads while it has something to show.
- */
-function SettingsRail({ view }: { readonly view: SettingsView }) {
-  return (
-    <nav className="settings-navigation__links" aria-label="Settings sections">
-      <SettingsNavigationLink item={settingsItem("setup", view.kind)} />
-      {settingsRail(view.kind).map((group) => (
-        <div className="settings-navigation__group" key={group[0]?.id}>
-          {group.map((item) => (
-            <SettingsNavigationLink item={item} key={item.id} />
-          ))}
-        </div>
-      ))}
-    </nav>
-  );
-}
-
-/** Each section's glyph in the list, so a section is found by shape before its name is read. */
-const sectionIcons: Readonly<Partial<Record<SettingsSectionId, IconName>>> = {
-  account: "user",
-  ai: "sparkles",
-  devices: "devices",
-  "external-agents": "agents",
-  general: "sliders",
-  messaging: "message",
-  plugins: "puzzle",
-  setup: "check-circle",
-  "sign-ins": "key",
-};
-
-function SettingsNavigationLink({ item }: { readonly item: SettingsRailItem }) {
-  const icon = sectionIcons[item.id];
-  return (
-    <NavLink
-      to={`/settings/${item.id}`}
-      className={({ isActive }) => `settings-navigation__link${isActive ? " is-active" : ""}`}
-    >
-      {icon ? <Icon name={icon} /> : null}
-      {item.label}
-    </NavLink>
   );
 }
 
@@ -265,7 +170,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
     case "chrome":
       content = (
         <>
-          <SectionHeader title={settingsItem(section, view.kind).label} />
+          <SectionHeader title={settingsItems[section].label} />
           <ChromeSection />
         </>
       );
@@ -273,7 +178,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
     case "browser-profiles":
       content = (
         <>
-          <SectionHeader title={settingsItem(section, view.kind).label} />
+          <SectionHeader title={settingsItems[section].label} />
           <BrowserProfilesSection />
         </>
       );
@@ -281,7 +186,7 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
     case "passwords":
       content = (
         <>
-          <SectionHeader title={settingsItem(section, view.kind).label} />
+          <SectionHeader title={settingsItems[section].label} />
           <PasswordsSection />
         </>
       );
@@ -325,6 +230,13 @@ export function SettingsSectionRoute({ section }: { readonly section: SettingsRo
  */
 export function SettingsPage({ children }: { readonly children: ReactNode }) {
   const { openMobileNavigation } = useShell();
+  const location = useLocation();
+  const content = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (content.current && !location.hash) content.current.scrollTop = 0;
+  }, [location]);
+
   return (
     <div className="page settings">
       <div className="settings__bar">
@@ -338,8 +250,10 @@ export function SettingsPage({ children }: { readonly children: ReactNode }) {
           Settings
         </button>
       </div>
-      <div className="settings-content">
-        <div className="settings-content__inner">{children}</div>
+      <div className="settings-content" ref={content}>
+        <SettingsDestination value={location}>
+          <div className="settings-content__inner">{children}</div>
+        </SettingsDestination>
       </div>
     </div>
   );

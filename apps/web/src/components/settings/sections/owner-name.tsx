@@ -127,6 +127,7 @@ function NameEditor(props: {
         </div>
       ) : (
         <SettingsRow
+          id="settings-account-name"
           action={
             <button className="btn btn--small" onClick={open} type="button">
               {props.name ? "Change" : "Add your name"}
