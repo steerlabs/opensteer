@@ -3,6 +3,7 @@
  * savepoints, thousands of statements in one call), a streamed response that uses the database
  * after its headers went out, and a workflow that sleeps on the durable clock.
  */
+import { Changes } from "apps";
 import { Duration, Effect, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -176,7 +177,8 @@ const Routes = Layer.mergeAll(
   HttpRouter.add(
     "POST",
     "/hang",
-    Effect.never.pipe(
+    Changes.notify.pipe(
+      Effect.andThen(Effect.never),
       Effect.onInterrupt(() => Effect.orDie(insert("hang-interrupted"))),
       Effect.as(HttpServerResponse.empty()),
     ),
@@ -214,11 +216,12 @@ const Routes = Layer.mergeAll(
     "/stream",
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const url = new URL((yield* HttpServerRequest.HttpServerRequest).url, "http://app");
       return HttpServerResponse.stream(
         Stream.fromIterable([1, 2, 3]).pipe(
           Stream.mapEffect((n) =>
             Effect.gen(function* () {
-              yield* Effect.sleep(n === 1 ? 0 : 200);
+              if (n > 1) yield* url.searchParams.has("hold") ? Effect.never : Effect.sleep(200);
               yield* sql`INSERT INTO items (label) VALUES (${`streamed-${n}`})`;
               const [row] = yield* sql<{
                 n: number;

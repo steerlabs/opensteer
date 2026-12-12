@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { CallContext, Compile } from "@opensteer/plugin-host/protocol";
 import { buildHost } from "../../../../../packages/plugin-host/scripts/build.mjs";
 import { HostBuildFiles } from "./host-builds.js";
@@ -237,16 +237,6 @@ describe("the plugin host under the Home's supervisor", () => {
   });
 
   it("carries a caller's cancellation to the plugin's own request", async () => {
-    const interrupted = async () =>
-      (
-        await client.query("stateless", {
-          sql: "SELECT count(*) FROM items WHERE label = 'hang-interrupted'",
-          maxRows: 1,
-          maxBytes: 1_000,
-          maxCellChars: 100,
-        })
-      ).ok;
-    expect(await interrupted()).toBe(true);
     const count = async () => {
       const result = await client.query("stateless", {
         sql: "SELECT count(*) FROM items WHERE label = 'hang-interrupted'",
@@ -258,13 +248,38 @@ describe("the plugin host under the Home's supervisor", () => {
       return Number(result.value.rows[0]![0]);
     };
     const before = await count();
-    const signal = AbortSignal.timeout(500);
-    await expect(
-      request("stateless", "u1", [], (call) =>
-        client.serve("stateless", call, { path: "/hang", method: "POST" }, { signal }),
-      ),
-    ).rejects.toMatchObject({ name: "TimeoutError" });
-    await vi.waitFor(async () => expect(await count()).toBe(before + 1), { timeout: 3_000 });
+    const started = Promise.withResolvers<void>();
+    const finished = Promise.withResolvers<void>();
+    const notify = memory.handlers["/capabilities/pages/changed"];
+    const report = memory.handlers["/report"];
+    memory.handlers["/capabilities/pages/changed"] = (...args) => {
+      started.resolve();
+      return notify(...args);
+    };
+    memory.handlers["/report"] = (...args) => {
+      finished.resolve();
+      return report(...args);
+    };
+    try {
+      await request("stateless", "u1", [], async (call) => {
+        const controller = new AbortController();
+        const answer = client.serve(
+          "stateless",
+          call,
+          { path: "/hang", method: "POST" },
+          { signal: controller.signal },
+        );
+        await started.promise;
+        const reason = new DOMException("Caller timed out", "TimeoutError");
+        controller.abort(reason);
+        await expect(answer).rejects.toBe(reason);
+        await finished.promise;
+      });
+      expect(await count()).toBe(before + 1);
+    } finally {
+      memory.handlers["/capabilities/pages/changed"] = notify;
+      memory.handlers["/report"] = report;
+    }
   });
 
   it("stops when idle and starts again on demand with the plugin's data intact", async () => {
@@ -280,7 +295,9 @@ describe("the plugin host under the Home's supervisor", () => {
     const pid = host.state().pid!;
     // The stream's first chunk proves the call is inside the plugin; the rest comes later.
     const body = await request("stateless", "u1", [], async (call) =>
-      (await client.serve("stateless", call, { path: "/stream", method: "GET" })).body!.getReader(),
+      (
+        await client.serve("stateless", call, { path: "/stream?hold", method: "GET" })
+      ).body!.getReader(),
     );
     expect(new TextDecoder().decode((await body.read()).value)).toMatch(/^chunk 1/u);
     // Not SIGTERM, on which workerd finishes the requests it holds first.
