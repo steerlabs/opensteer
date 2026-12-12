@@ -5,6 +5,7 @@ import { folderSkills } from "apps/skills";
 import { skillLoadLimits } from "apps/contracts";
 import { z } from "zod";
 import type { PluginCaller, PluginInput, PluginJson } from "../engine-protocol.js";
+import { PluginHostError } from "./host-error.js";
 import { listPages, McpFailure } from "./host-mcp.js";
 import { changed, hostVersion, type HostPlugin, type HostTools } from "./host-tools.js";
 
@@ -91,7 +92,10 @@ async function catalog(
       const parsed = page.parse(response);
       return { items: parsed.skills, nextCursor: parsed.nextCursor };
     }).catch((error: unknown) => {
+      // skills/list is optional. A plugin without it answers "method not found", which its MCP
+      // server sends as an HTTP 4xx that the host reports as the plugin refusing the request.
       if (error instanceof McpFailure && error.code === -32601) return [];
+      if (error instanceof PluginHostError && error.kind === "refused") return [];
       throw error;
     });
     for (const skill of remote) {
