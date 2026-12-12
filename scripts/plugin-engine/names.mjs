@@ -16,6 +16,7 @@ const exempt = new Set(["THIRD_PARTY_NOTICES.md", dataFile]);
 const pluginPrefixes = [
   "packages/plugin-engine/",
   "packages/plugin-framework/",
+  "packages/plugin-host/",
   "packages/plugin-source/",
   "apps/host/src/plugins/",
   "scripts/plugin-engine/",

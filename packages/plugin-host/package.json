@@ -1,0 +1,36 @@
+{
+  "name": "@opensteer/plugin-host",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./credentials": "./src/credentials/credential-handles.ts",
+    "./network": "./src/credentials/app-network.ts",
+    "./protocol": "./src/protocol.ts",
+    "./worker-artifact": "./src/worker-artifact.ts"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "measure:memory": "node test/memory.ts"
+  },
+  "dependencies": {
+    "@cloudflare/worker-bundler": "0.2.4",
+    "@opensteer/plugin-engine-app-data": "workspace:*",
+    "@opensteer/plugin-engine-utils": "workspace:*",
+    "@opensteer/plugin-framework": "workspace:*",
+    "apps": "workspace:*",
+    "effect": "4.1.4",
+    "semver": "7.8.5",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261125.1",
+    "@types/node": "catalog:",
+    "@types/semver": "7.7.1",
+    "esbuild": "0.28.2",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "workerd": "1.20260918.1"
+  }
+}

@@ -34,6 +34,7 @@ test("fails wherever an old string is added, and only there", async (context) =>
   await write("apps/runner/src/queue.ts", `const ${bare} = pool; ${bare}.shutdown();\n`);
   await write("packages/plugin-engine/sdk/src/run.ts", `// ${bare} runs it\n`);
   await write("packages/plugin-framework/src/entry.ts", `// ${bare} runs it\n`);
+  await write("packages/plugin-host/src/entry.ts", `// ${bare} runs it\n`);
   await write("apps/host/src/plugins/name.ts", `export const name = "${bare.toUpperCase()}";\n`);
   await write("tests/plugin-flow.test.ts", `test("${bare}", () => {});\n`);
   await write(`scripts/plugin-engine/${bare}.ts`, "export {};\n");
@@ -50,6 +51,7 @@ test("fails wherever an old string is added, and only there", async (context) =>
       `docs/${domain}.md`,
       "packages/plugin-engine/sdk/src/run.ts:1",
       "packages/plugin-framework/src/entry.ts:1",
+      "packages/plugin-host/src/entry.ts:1",
       `scripts/plugin-engine/${bare}.ts`,
       "tests/plugin-flow.test.ts:1",
     ].sort(),

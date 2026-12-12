@@ -47,7 +47,7 @@ import {
   networkRefusalHeader,
   networkRefusalResponse,
   networkRefusalStatus,
-  type HostAccount,
+  HostAccount,
   type HostAccounts,
   type HostAccountSlots,
   type ResolvedAccountSlots,
@@ -57,7 +57,7 @@ import {
   type ResolvedAccounts,
 } from "apps/contracts";
 import { isLoopbackHostname, isPrivateHostname } from "@opensteer/plugin-engine-utils/url-policy";
-import type { HostApiCheck } from "../contracts/host-api.ts";
+import type { HostApiCheck } from "@opensteer/plugin-engine-app-data/host-api";
 import { pluginEngineUserAgent } from "./user-agent.ts";
 import {
   hostApiChangingHeader,
@@ -82,6 +82,7 @@ const handlePattern = new RegExp(handleSource, "gu");
 const Sealed = Schema.Struct({
   app: Schema.String,
   account: Schema.String,
+  generation: Schema.optionalKey(Schema.Int),
   provider: Schema.String,
   hosts: Schema.Array(Schema.String),
   expires: Schema.Number,
@@ -203,7 +204,7 @@ const sealValue = (
 
 const sealAccount = (
   { managed, drivePickerSelection, ...account }: HostAccount,
-  context: { readonly app: string; readonly key: CryptoKey; readonly expires: number },
+  context: { readonly app: string; readonly key: CryptoKey; readonly expires: number; readonly generation?: number },
 ): Effect.Effect<ResolvedAccount> =>
   Effect.gen(function* () {
     const hosts = account.provider.hosts;
@@ -226,6 +227,7 @@ const sealAccount = (
       seal(context.key, {
         app: context.app,
         account: account.id,
+        ...(context.generation === undefined ? {} : { generation: context.generation }),
         provider: account.provider.name,
         hosts: hosts ?? [],
         expires: context.expires,
@@ -681,6 +683,8 @@ export interface AppEgress {
    * must refuse their addresses too: a public name can resolve to a private address.
    */
   readonly refusePrivateAddresses: boolean;
+  /** Require HTTPS even for handles without placement restrictions. */
+  readonly requireSecureCredentials?: boolean;
   /** The instance's own origin, which the host reaches without the network. Never refused. */
   readonly selfOrigin: string | undefined;
 }
@@ -862,7 +866,7 @@ const forward = async (request: Request, outbound: CredentialOutbound): Promise<
           refusal: { reason: "credential_host", provider, allowedHosts: hosts },
         }),
       );
-    if (sealed.value.request !== undefined && !secureTransport(url, outbound.egress))
+    if ((sealed.value.request !== undefined || outbound.egress.requireSecureCredentials) && !secureTransport(url, outbound.egress))
       return networkRefusalResponse(
         new NetworkRefused({
           host: url.host,
@@ -971,3 +975,50 @@ const redactResponse = async (response: Response, values: ReadonlyMap<string, st
     headers,
   });
 };
+
+export const pluginCredentialKey = (secret: string) => Effect.runPromise(credentialKey(secret));
+
+/** Only the Home's resolved grant supplies exposure, placements and hosts. Never use a
+ * plugin's own description as the grant or fall back to unsealed fields for a missing host. */
+export async function pluginCredential(
+  key: CryptoKey,
+  app: string,
+  grant: {
+    accountId: string;
+    generation: number;
+    fields: Record<string, string>;
+    primary: string;
+    method: string;
+    label: string;
+    provider: string;
+    hosts: string[];
+    plain?: string[] | undefined;
+    request?: readonly Placement[] | undefined;
+    managed?: boolean | undefined;
+    expiresAt?: number | null | undefined;
+    scopes?: string[] | undefined;
+  },
+) {
+  if (!grant.hosts.length || !Object.hasOwn(grant.fields, grant.primary) || grant.plain?.includes(grant.primary))
+    throw new Error("Invalid credential grant");
+  const method = { type: "secrets", label: grant.label, fields: {}, plain: grant.plain ?? [],
+    ...(grant.request === undefined ? {} : { request: grant.request }) };
+  const account = Schema.decodeUnknownSync(HostAccount)({
+    id: grant.accountId, method: grant.method, fields: grant.fields,
+    provider: {name: grant.provider, hosts: grant.hosts, auth: { [grant.method]: method }},
+    ...(grant.managed ? { managed: true } : {}),
+  });
+  const expires = Math.min(Date.now() + handleLifetime, grant.expiresAt ?? Infinity);
+  const resolved = await Effect.runPromise(sealAccount(account, {app, key, expires, generation: grant.generation}));
+  // Every field on this wire is a string and sealing preserves its type.
+  const fields = resolved.fields as Record<string, string>;
+  return {label: grant.label, method: grant.method, fields, token: fields[grant.primary]!, expiresAt: expires, scopes: grant.scopes ?? []};
+}
+
+export async function rejectedCredential(key: CryptoKey, app: string, handle: string) {
+  if (!new RegExp(`^${handleSource}$`, "u").test(handle)) return;
+  const result = await Effect.runPromise(open(key, handle));
+  if (Option.isNone(result)) return;
+  const {account, generation, app: owner, expires} = result.value;
+  if (generation !== undefined && owner === app && expires > Date.now()) return { accountId: account, generation };
+}

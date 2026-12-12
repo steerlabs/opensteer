@@ -44,7 +44,7 @@ import {
 } from "@opensteer/plugin-engine-app-data/evaluated";
 import { makeAppRunner } from "./app-runner.ts";
 import { runnerReply } from "./remote-app-runner.ts";
-import { credentialFetch, credentialKey } from "./credential-handles.ts";
+import { credentialFetch, credentialKey } from "@opensteer/plugin-host/credentials";
 import {
   defaultAppWorkerLimit,
   defaultAppWorkerIdleSeconds,

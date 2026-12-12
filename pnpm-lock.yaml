@@ -2977,6 +2977,9 @@ importers:
       '@opensteer/plugin-engine-utils':
         specifier: workspace:*
         version: link:../utils
+      '@opensteer/plugin-host':
+        specifier: workspace:*
+        version: link:../../plugin-host
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -3152,6 +3155,55 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+
+  packages/plugin-host:
+    dependencies:
+      '@cloudflare/worker-bundler':
+        specifier: 0.2.4
+        version: 0.2.4(patch_hash=1bf67aea08f50763f4c1a6540249b15f87f695618e9846bde5ec7dc4203166fc)
+      '@opensteer/plugin-engine-app-data':
+        specifier: workspace:*
+        version: link:../plugin-engine/app-data
+      '@opensteer/plugin-engine-utils':
+        specifier: workspace:*
+        version: link:../plugin-engine/utils
+      '@opensteer/plugin-framework':
+        specifier: workspace:*
+        version: link:../plugin-framework
+      apps:
+        specifier: workspace:*
+        version: link:../plugin-engine/apps
+      effect:
+        specifier: 4.1.4
+        version: 4.1.4(patch_hash=d3dd52230f18736912b3a1538980466a1fb6dad19a2248f77ada49d3a8013d64)
+      semver:
+        specifier: 7.8.5
+        version: 7.8.5
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20261125.1
+        version: 5.20261125.1
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.2.0
+      '@types/semver':
+        specifier: 7.7.1
+        version: 7.7.1
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+      workerd:
+        specifier: 1.20260918.1
+        version: 1.20260918.1
 
   packages/plugin-source:
     dependencies:
@@ -6773,6 +6825,9 @@ packages:
 
   '@types/retry@0.12.0':
     resolution: {integrity: sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA==}
+
+  '@types/semver@7.7.1':
+    resolution: {integrity: sha512-FmgJfu+MOcQ370SD0ev7EI8TlCAfKYU+B4m5T3yXc1CiRN94g/SZPtsCkk506aUDtlMnFZvasDwHHUcZUEaYuA==}
 
   '@types/stats.js@0.17.4':
     resolution: {integrity: sha512-jIBvWWShCvlBqBNIZt0KAshWpvSjhkwkEu4ZUcASoAvhmrgAUI2t1dXrjSL4xXVLB4FznPrIsX3nKXFl/Dt4vA==}
@@ -15220,6 +15275,8 @@ snapshots:
       '@types/node': 26.2.0
 
   '@types/retry@0.12.0': {}
+
+  '@types/semver@7.7.1': {}
 
   '@types/stats.js@0.17.4': {}
 

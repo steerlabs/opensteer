@@ -13,7 +13,7 @@
  */
 import { Schema } from "effect";
 import { RecordedMessage } from "@opensteer/plugin-engine-utils/recorded-message";
-import { hostApiChangingCode } from "../contracts/host-api.ts";
+import { hostApiChangingCode } from "./api-changing.ts";
 
 /**
  * PluginEngine's app network failed before the service answered an app's request. The request may have
@@ -137,3 +137,6 @@ for (let scope = globalThis; scope !== null; scope = getPrototypeOf(scope)) {
   const own = getOwnPropertyDescriptor(scope, "fetch");
   if (own !== undefined) defineProperty(scope, "fetch", { ...own, value: fetch });
 }`;
+
+export { hostApiChangingCode };
+export { pluginEngineUserAgent } from "./user-agent.ts";
