@@ -257,7 +257,8 @@ export class PluginHostClient {
       readonly onToolsChanged?: () => void;
     } = {},
   ): Promise<unknown> {
-    const params = message.params as { name?: unknown } | undefined;
+    const params = message.params as { name?: unknown; uri?: unknown } | undefined;
+    const name = message.method === "resources/read" ? params?.uri : params?.name;
     const response = await this.serve(
       plugin,
       call,
@@ -269,7 +270,7 @@ export class PluginHostClient {
           accept: "application/json, text/event-stream",
           "mcp-protocol-version": mcpRevision,
           "mcp-method": message.method,
-          ...(typeof params?.name === "string" ? { "mcp-name": params.name } : {}),
+          ...(typeof name === "string" ? { "mcp-name": name } : {}),
         },
         body: JSON.stringify({ jsonrpc: "2.0", ...message }),
       },
