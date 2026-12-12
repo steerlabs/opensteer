@@ -35,6 +35,7 @@
  * carries a handle is never sent with `TRACE`, which asks the service to echo the request, and the
  * outbound's own error messages never contain a substituted value.
  */
+import type { CredentialGrant } from "../protocol.ts";
 import { Clock, Effect, Option, Result, Schema } from "effect";
 import { Base64, Hex } from "effect/encoding";
 import {
@@ -204,7 +205,12 @@ const sealValue = (
 
 const sealAccount = (
   { managed, drivePickerSelection, ...account }: HostAccount,
-  context: { readonly app: string; readonly key: CryptoKey; readonly expires: number; readonly generation?: number },
+  context: {
+    readonly app: string;
+    readonly key: CryptoKey;
+    readonly expires: number;
+    readonly generation?: number;
+  },
 ): Effect.Effect<ResolvedAccount> =>
   Effect.gen(function* () {
     const hosts = account.provider.hosts;
@@ -866,7 +872,10 @@ const forward = async (request: Request, outbound: CredentialOutbound): Promise<
           refusal: { reason: "credential_host", provider, allowedHosts: hosts },
         }),
       );
-    if ((sealed.value.request !== undefined || outbound.egress.requireSecureCredentials) && !secureTransport(url, outbound.egress))
+    if (
+      (sealed.value.request !== undefined || outbound.egress.requireSecureCredentials) &&
+      !secureTransport(url, outbound.egress)
+    )
       return networkRefusalResponse(
         new NetworkRefused({
           host: url.host,
@@ -980,45 +989,48 @@ export const pluginCredentialKey = (secret: string) => Effect.runPromise(credent
 
 /** Only the Home's resolved grant supplies exposure, placements and hosts. Never use a
  * plugin's own description as the grant or fall back to unsealed fields for a missing host. */
-export async function pluginCredential(
-  key: CryptoKey,
-  app: string,
-  grant: {
-    accountId: string;
-    generation: number;
-    fields: Record<string, string>;
-    primary: string;
-    method: string;
-    label: string;
-    provider: string;
-    hosts: string[];
-    plain?: string[] | undefined;
-    request?: readonly Placement[] | undefined;
-    managed?: boolean | undefined;
-    expiresAt?: number | null | undefined;
-    scopes?: string[] | undefined;
-  },
-) {
-  if (!grant.hosts.length || !Object.hasOwn(grant.fields, grant.primary) || grant.plain?.includes(grant.primary))
+export async function pluginCredential(key: CryptoKey, app: string, grant: CredentialGrant) {
+  if (
+    !grant.hosts.length ||
+    !Object.hasOwn(grant.fields, grant.primary) ||
+    grant.plain?.includes(grant.primary)
+  )
     throw new Error("Invalid credential grant");
-  const method = { type: "secrets", label: grant.label, fields: {}, plain: grant.plain ?? [],
-    ...(grant.request === undefined ? {} : { request: grant.request }) };
+  const method = {
+    type: "secrets",
+    label: grant.label,
+    fields: {},
+    plain: grant.plain ?? [],
+    ...(grant.request === undefined ? {} : { request: grant.request }),
+  };
   const account = Schema.decodeUnknownSync(HostAccount)({
-    id: grant.accountId, method: grant.method, fields: grant.fields,
-    provider: {name: grant.provider, hosts: grant.hosts, auth: { [grant.method]: method }},
+    id: grant.accountId,
+    method: grant.method,
+    fields: grant.fields,
+    provider: { name: grant.provider, hosts: grant.hosts, auth: { [grant.method]: method } },
     ...(grant.managed ? { managed: true } : {}),
   });
   const expires = Math.min(Date.now() + handleLifetime, grant.expiresAt ?? Infinity);
-  const resolved = await Effect.runPromise(sealAccount(account, {app, key, expires, generation: grant.generation}));
+  const resolved = await Effect.runPromise(
+    sealAccount(account, { app, key, expires, generation: grant.generation }),
+  );
   // Every field on this wire is a string and sealing preserves its type.
   const fields = resolved.fields as Record<string, string>;
-  return {label: grant.label, method: grant.method, fields, token: fields[grant.primary]!, expiresAt: expires, scopes: grant.scopes ?? []};
+  return {
+    label: grant.label,
+    method: grant.method,
+    fields,
+    token: fields[grant.primary]!,
+    expiresAt: expires,
+    scopes: grant.scopes ?? [],
+  };
 }
 
 export async function rejectedCredential(key: CryptoKey, app: string, handle: string) {
   if (!new RegExp(`^${handleSource}$`, "u").test(handle)) return;
   const result = await Effect.runPromise(open(key, handle));
   if (Option.isNone(result)) return;
-  const {account, generation, app: owner, expires} = result.value;
-  if (generation !== undefined && owner === app && expires > Date.now()) return { accountId: account, generation };
+  const { account, generation, app: owner, expires } = result.value;
+  if (generation !== undefined && owner === app && expires > Date.now())
+    return { accountId: account, generation };
 }

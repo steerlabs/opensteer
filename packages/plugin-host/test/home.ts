@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import type {IncomingMessage, ServerResponse} from "node:http";
 import {readdir, readFile} from "node:fs/promises";
 import {join} from "node:path";
-import {callbacks,headers,routes,type Callback,type CallbackInput,type CredentialGrant,type Compile,type Input,type Output,type Route,type Stamp} from "../src/protocol.ts";
+import {account,callbacks,headers,routes,type Callback,type CallbackInput,type CredentialGrant,type Compile,type Input,type Output,type Route,type Stamp} from "../src/protocol.ts";
 import {Workerd} from "./workerd.ts";
 
 const text = async(req:IncomingMessage)=>{
@@ -38,7 +38,7 @@ export class Home {
   worker=new Workerd((req,res)=>{
     void text(req).then(data=>{
       const path=req.url as Callback;
-      const input=callbacks[path].input.parse(JSON.parse(data));
+      const input:CallbackInput<Callback>=callbacks[path].input.parse(JSON.parse(data));
       this.calls.push({path,input});
       const ticket=this.tickets.get(input.invocation);
       if(!ticket || ticket.plugin!==input.plugin || ticket.build!==input.build){
@@ -49,8 +49,8 @@ export class Home {
       if(path==="/report")this.reports.push(callbacks[path].input.parse(input));
       if(path==="/capabilities/settings/read")answer={ok:true,value:{values:{},version:"1",url:null}};
       if(path.startsWith("/capabilities/accounts/")){
-        const ref="account" in input?input.account:undefined;
-        const owner=ref?.owner??("owner" in input?input.owner:undefined);
+        const ref="account" in input?account.parse(input.account):undefined;
+        const owner=ref?.owner??("owner" in input?account.shape.owner.parse(input.owner):undefined);
         const requested=owner?.kind==="user"?owner.userId:owner?.kind;
         const slot=ref?.name??("name" in input?input.name:null);
         const visible=this.links.filter(link=>link.plugin===ticket.plugin&&link.slot===slot&&link.owner===ticket.user&&(requested===undefined||requested===link.owner));
@@ -59,14 +59,14 @@ export class Home {
         if(path.endsWith("/list"))answer={ok:true,value:{accounts,url:null}};
         else if(path.endsWith("/owners"))answer={ok:true,value:accounts.map(a=>({...a,owner:{kind:"user",userId:ticket.user}}))};
         else if(!selected)answer={ok:false,error:{reason:"NotLinked",message:"No linked account"}};
-        else if("generation" in input)answer={ok:true,value:{renewed:input.generation===selected.grant.generation && input.accountId===selected.grant.accountId}};
+        else if("generation" in input)answer={ok:true,value:{renewed:input.generation===selected.grant.generation && "accountId" in input && input.accountId===selected.grant.accountId}};
         else answer={ok:true,value:selected.grant};
       }
       res.end(JSON.stringify(callbacks[path].output.parse(answer)));
     }).catch(error=>res.writeHead(500).end(String(error)));
   },(req,res)=>{
     void text(req).then(body=>{
-      const url=new URL(req.url!);
+      const url=new URL(req.url!,req.headers["x-forwarded-proto"]+"://"+req.headers.host);
       this.provider.push({url,headers:req.headers,body});
       if(this.registry)return this.registry(url,res);
       const token=req.headers.authorization?.slice(7);

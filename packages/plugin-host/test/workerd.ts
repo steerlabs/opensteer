@@ -83,7 +83,7 @@ const config :Workerd.Config = (
   (name="store", disk=(path="objects", writable=true)),
   (name="builds", disk=(path="builds", writable=false)),
   (name="home", external=(address=${address(this.#home)}, http=())),
-  (name="provider", external=(address=${address(this.#provider)}, http=(style=proxy)))
+  (name="provider", external=(address=${address(this.#provider)}, http=(forwardedProtoHeader="x-forwarded-proto")))
  ],
  sockets = [(name="http", address="127.0.0.1:${port}", http=(), service="main")]
 );

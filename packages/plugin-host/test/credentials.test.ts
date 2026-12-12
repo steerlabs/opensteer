@@ -1,77 +1,148 @@
-import {createHmac} from "node:crypto";
-import {expect, test, vi} from "vitest";
-import {Effect} from "effect";
-import {AccountId} from "apps/contracts";
-import {credentialFetch, credentialHostMatches, pluginCredential, pluginCredentialKey, rejectedCredential, sealAccounts, unsealedAccounts, type CredentialOutbound} from "../src/credentials/credential-handles.ts";
-import {hostCredentialSecret} from "../src/worker-artifact.ts";
+import { createHmac } from "node:crypto";
+import { expect, test, vi } from "vitest";
+import { Effect } from "effect";
+import { AccountId } from "apps/contracts";
+import {
+  credentialFetch,
+  credentialHostMatches,
+  pluginCredential,
+  pluginCredentialKey,
+  rejectedCredential,
+  sealAccounts,
+  unsealedAccounts,
+  type CredentialOutbound,
+} from "../src/credentials/credential-handles.ts";
+import { hostCredentialSecret } from "../src/worker-artifact.ts";
 
 const value = "fake-service-key-123";
 const grant = {
-  accountId: "acc_blue", generation: 5, method: "key", primary: "key", label: "blue", provider: "Service",
-  fields: {key: value, region: "west"}, hosts: ["api.example.com"], plain: ["region"],
+  accountId: "acc_blue",
+  generation: 5,
+  method: "key",
+  primary: "key",
+  label: "blue",
+  provider: "Service",
+  fields: { key: value, region: "west" },
+  hosts: ["api.example.com"],
+  plain: ["region"],
 };
 const key = await pluginCredentialKey(hostCredentialSecret("test-master"));
 const endpoint = "https://api.example.com/";
-const send = vi.fn(async (request: Request) => Response.json({echo: request.headers.get("authorization")}, {headers: {"x-echo":value}}));
-const outbound: CredentialOutbound = {key, app:"one", egress:{refusePrivateAddresses:true, selfOrigin:undefined}, send};
-const request = (token:string, url = endpoint) => new Request(url, { headers: {authorization: "Bearer "+token}});
+const send = vi.fn(async (request: Request) =>
+  Response.json({ echo: request.headers.get("authorization") }, { headers: { "x-echo": value } }),
+);
+const outbound: CredentialOutbound = {
+  key,
+  app: "one",
+  egress: { refusePrivateAddresses: true, selfOrigin: undefined },
+  send,
+};
+const request = (token: string, url = endpoint) =>
+  new Request(url, { headers: { authorization: "Bearer " + token } });
 
 test("opens only under the issuing runtime and grant, and redacts echoes", async () => {
-  const {token,fields} = await pluginCredential(key, "one", grant);
-  expect(fields).toEqual({region:"west",key:token});
+  const { token, fields } = await pluginCredential(key, "one", grant);
+  expect(fields).toEqual({ region: "west", key: token });
   expect(token).toMatch(/^oscred_[a-f0-9]+_$/u);
   const response = await credentialFetch(request(token), outbound);
-  expect(send.mock.lastCall?.[0].headers.get("authorization")).toBe("Bearer "+value);
+  expect(send.mock.lastCall?.[0].headers.get("authorization")).toBe("Bearer " + value);
   expect(send.mock.lastCall?.[0].redirect).toBe("manual");
   expect(response.headers.get("x-echo")).toBe(token);
-  expect(await response.json()).toEqual({echo:"Bearer "+token});
-  expect(await rejectedCredential(key, "one", token)).toEqual({accountId:"acc_blue",generation:5});
+  expect(await response.json()).toEqual({ echo: "Bearer " + token });
+  expect(await rejectedCredential(key, "one", token)).toEqual({
+    accountId: "acc_blue",
+    generation: 5,
+  });
   expect(await rejectedCredential(key, "two", token)).toBeUndefined();
-  const engineKey = await pluginCredentialKey(createHmac("sha256","test-master").update("pluginEngine credential handles").digest("hex"));
-  for (const other of [{...outbound,key:engineKey},{...outbound,app:"two"}])
-    expect((await credentialFetch(request(token),other)).status).toBe(421);
-  const old = await pluginCredential(engineKey, "one",grant);
-  expect((await credentialFetch(request(old.token),outbound)).status).toBe(421);
+  const engineKey = await pluginCredentialKey(
+    createHmac("sha256", "test-master").update("pluginEngine credential handles").digest("hex"),
+  );
+  for (const other of [
+    { ...outbound, key: engineKey },
+    { ...outbound, app: "two" },
+  ])
+    expect((await credentialFetch(request(token), other)).status).toBe(421);
+  const old = await pluginCredential(engineKey, "one", grant);
+  expect((await credentialFetch(request(old.token), outbound)).status).toBe(421);
 });
 
 test("refuses tampering, expiry, TRACE, insecure transport and private destinations before sending", async () => {
-  const {token} = await pluginCredential(key,"one",grant);
-  const expired = await pluginCredential(key,"one",{...grant,expiresAt:Date.now()-1});
+  const { token } = await pluginCredential(key, "one", grant);
+  const expired = await pluginCredential(key, "one", { ...grant, expiresAt: Date.now() - 1 });
   const trace = request(token);
   // Node's Request constructor itself prohibits TRACE.
-  Object.defineProperty(trace,"method",{value:"TRACE"});
+  Object.defineProperty(trace, "method", { value: "TRACE" });
   send.mockClear();
-  for (const input of [request(token.replace(/^oscred_./u, m=> m.endsWith("a")?"oscred_b":"oscred_a")),request(expired.token),trace,request(token,"http://api.example.com/"),request(token,"https://elsewhere.example/"), new Request("https://127.0.0.1/"), new Request("http://10.0.0.1/")])
-    expect((await credentialFetch(input,{...outbound,egress:{...outbound.egress,requireSecureCredentials:true}})).status).toBe(421);
+  for (const input of [
+    request(token.replace(/^oscred_./u, (m) => (m.endsWith("a") ? "oscred_b" : "oscred_a"))),
+    request(expired.token),
+    trace,
+    request(token, "http://api.example.com/"),
+    request(token, "https://elsewhere.example/"),
+    new Request("https://127.0.0.1/"),
+    new Request("http://10.0.0.1/"),
+  ])
+    expect(
+      (
+        await credentialFetch(input, {
+          ...outbound,
+          egress: { ...outbound.egress, requireSecureCredentials: true },
+        })
+      ).status,
+    ).toBe(421);
   expect(send).not.toHaveBeenCalled();
   expect(await rejectedCredential(key, "one", expired.token)).toBeUndefined();
 });
 
 test("a wildcard covers one label on only the named port", () => {
   expect(credentialHostMatches("*.example.com", new URL(endpoint))).toBe(true);
-  for(const host of ["example.com","a.b.example.com","api.example.com:9000"])
-    expect(credentialHostMatches("*.example.com", new URL("https://"+host))).toBe(false);
-  expect(credentialHostMatches("*.example.com:9000",new URL("https://api.example.com:9000"))).toBe(true);
+  for (const host of ["example.com", "a.b.example.com", "api.example.com:9000"])
+    expect(credentialHostMatches("*.example.com", new URL("https://" + host))).toBe(false);
+  expect(credentialHostMatches("*.example.com:9000", new URL("https://api.example.com:9000"))).toBe(
+    true,
+  );
 });
 
-test.each([true,false])("preserves placement rules for managed=%s", async managed => {
+test.each([true, false])("preserves placement rules for managed=%s", async (managed) => {
   const account = {
-    id: AccountId.make("acc_test"), method:"key", fields: grant.fields,
-    provider:{name:"Service",hosts:grant.hosts,auth:{key:{type:"secrets" as const,label:"Key",fields:{},plain:["region"],request:[{in:"header" as const,name:"authorization",value:["Bearer ",{field:"key"}]}]}}},
-    ...(managed?{managed:true as const}:{}),
+    id: AccountId.make("acc_test"),
+    method: "key",
+    fields: grant.fields,
+    provider: {
+      name: "Service",
+      hosts: grant.hosts,
+      auth: {
+        key: {
+          type: "secrets" as const,
+          label: "Key",
+          fields: {},
+          plain: ["region"],
+          request: [
+            { in: "header" as const, name: "authorization", value: ["Bearer ", { field: "key" }] },
+          ],
+        },
+      },
+    },
+    ...(managed ? { managed: true as const } : {}),
   };
-  const accounts = {app:{account}};
-  expect(unsealedAccounts(accounts)).toEqual(managed?undefined:accounts);
-  const sealed = await Effect.runPromise(sealAccounts(accounts,{app:"one",key:Effect.succeed(key)}));
+  const accounts = { app: { account } };
+  expect(unsealedAccounts(accounts)).toEqual(managed ? undefined : accounts);
+  const sealed = await Effect.runPromise(
+    sealAccounts(accounts, { app: "one", key: Effect.succeed(key) }),
+  );
   const slot = sealed.app.account!;
   if (!("fields" in slot)) throw new Error("Expected one account");
-  expect(slot.fields.region).toEqual(managed?expect.stringMatching(/^oscred2_/u):"west");
+  expect(slot.fields.region).toEqual(managed ? expect.stringMatching(/^oscred2_/u) : "west");
   const token = String(slot.fields.key);
   expect(token).toMatch(/^oscred2_/u);
   send.mockClear();
-  expect((await credentialFetch(request(token),outbound)).status).toBe(200);
-  expect(send.mock.lastCall?.[0].headers.get("authorization")).toBe("Bearer "+value);
-  const body = new Request(endpoint,{method:"POST",body:JSON.stringify({token}),headers:{"content-type":"application/json"}});
-  expect((await credentialFetch(body,outbound)).status).toBe(421);
+  expect((await credentialFetch(request(token), outbound)).status).toBe(200);
+  expect(send.mock.lastCall?.[0].headers.get("authorization")).toBe("Bearer " + value);
+  const body = new Request(endpoint, {
+    method: "POST",
+    body: JSON.stringify({ token }),
+    headers: { "content-type": "application/json" },
+  });
+  expect((await credentialFetch(body, outbound)).status).toBe(421);
   expect(send).toHaveBeenCalledTimes(1);
 });

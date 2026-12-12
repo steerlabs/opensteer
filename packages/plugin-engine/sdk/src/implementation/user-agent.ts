@@ -1,6 +1,7 @@
 import { HttpClient, HttpClientRequest } from "effect/http";
-
 import { pluginEngineUserAgent } from "@opensteer/plugin-host/network";
+
+export { pluginEngineUserAgent };
 
 /** Name PluginEngine on requests that do not already carry a User-Agent. */
 export const withPluginEngineUserAgent = (client: HttpClient.HttpClient) =>
