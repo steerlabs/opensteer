@@ -313,6 +313,16 @@ test("acknowledges accepted events so later calls do not repeat them", async () 
     home.reports.findLast((r) => r.plugin === plugin && r.source === "call")?.report.events,
   ).toMatchObject([{ name: "record.changed", data: { id: "123" } }]);
   expect(await home.rows(plugin, "SELECT count(*) FROM apps_event_outbox")).toEqual([[0]]);
+
+  const invocation = "released";
+  const answer = home.request("/emit", { method: "POST" }, { plugin, user: alice, invocation });
+  home.tickets.delete(invocation);
+  expect(await home.decode(await answer)).toEqual({ ok: true });
+  expect(home.calls.filter((c) => c.input.invocation === invocation)).toMatchObject([
+    { path: "/report" },
+  ]);
+  expect(home.reports.some((r) => r.invocation === invocation)).toBe(false);
+  expect(await home.rows(plugin, "SELECT count(*) FROM apps_event_outbox")).toEqual([[1]]);
 });
 
 // Hold the runner through stopped() so shutdown has to leave SQL available for

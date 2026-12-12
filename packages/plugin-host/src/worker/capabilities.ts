@@ -21,6 +21,12 @@ import {
 import type { Env } from "./env.ts";
 import { checkedTelemetry } from "./report.ts";
 
+export class HomeRefusal extends Error {
+  constructor(readonly status: number) {
+    super("Home refused the plugin callback");
+  }
+}
+
 export async function home<R extends Callback>(
   env: Env,
   path: R,
@@ -35,7 +41,7 @@ export async function home<R extends Callback>(
     redirect: "manual",
     body: JSON.stringify(request.data),
   });
-  if (!response.ok) throw new Error("Home refused the plugin callback");
+  if (!response.ok) throw new HomeRefusal(response.status);
   const answer = output.safeParse(await response.json());
   // A schema error can quote a credential returned by the Home.
   if (!answer.success) throw new Error("Invalid Home response");

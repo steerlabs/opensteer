@@ -231,6 +231,9 @@ describe("the plugin host under the Home's supervisor", () => {
     expect(refused.result.isError).toBe(true);
     // The handler never heard of the released invocation's call.
     expect(memory.calls.filter((c) => c.path === "/capabilities/accounts/list")).toHaveLength(1);
+    expect(
+      memory.calls.filter((c) => c.invocation === invocation && c.path === "/report"),
+    ).toHaveLength(1);
   });
 
   it("carries a caller's cancellation to the plugin's own request", async () => {

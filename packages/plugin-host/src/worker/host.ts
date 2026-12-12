@@ -20,6 +20,7 @@ import {
 import { APP_DATABASE_FACET, openInvocation, type Invocation } from "./app-database.ts";
 import {
   Accounts,
+  HomeRefusal,
   Pages,
   Settings,
   Telemetry,
@@ -278,7 +279,14 @@ export class PluginHost extends DurableObject<Env> {
       await this.#arm(report.nextWakeAt);
     }
     if (signal.aborted) return;
-    await home(this.env, "/report", { ...stamp, source, report });
+    try {
+      await home(this.env, "/report", { ...stamp, source, report });
+    } catch (error) {
+      // The Home can release a call before its report arrives. Its 403 leaves
+      // events unacknowledged, but the plugin's HTTP answer is still valid.
+      if (source === "call" && error instanceof HomeRefusal && error.status === 403) return;
+      throw error;
+    }
     const last = report.events?.at(-1);
     if (last && !signal.aborted) {
       // No subscriptions are active. Acknowledge only the page the Home
