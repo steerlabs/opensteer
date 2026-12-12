@@ -45,7 +45,7 @@ const button = (name: string | RegExp, parent: ParentNode = document) =>
       typeof name === "string" ? said === name : name.test(said),
     ),
   );
-const earlier = () => log()?.querySelector<HTMLButtonElement>(".transcript__earlier") ?? null;
+const earlier = () => log()?.querySelector<HTMLButtonElement>(".agent-view__earlier") ?? null;
 
 function withWork(options: Parameters<MockHostClient["mockAgentWork"]>[0] = {}) {
   return (source: MockHostClient) => {
@@ -100,7 +100,9 @@ describe("a connected agent's view", () => {
     expect(yesterday!.getAttribute("aria-label")).toBe("Yesterday");
     // Each stretch under its place.
     expect(
-      [...yesterday!.querySelectorAll(".work-trace__place")].map((place) => place.textContent),
+      [...yesterday!.querySelectorAll(".work-trace__place .trace-line__label")].map(
+        (place) => place.textContent,
+      ),
     ).toEqual(["Travel · Studio Mac", "Work · Studio Mac", "Travel · Studio Mac"]);
     expect(stepsOf(today)).toEqual(["Opened a tab in Shopping"]);
     // The command sits among the day's work, with how it ended.
@@ -317,8 +319,9 @@ describe("a connected agent's view", () => {
     expect(stepsOf(log())).toContain("Couldn’t run a script on Travel");
   });
 
-  it("reads Show earlier once per click, from the cursor the last page left, at the top", async () => {
+  it("pages from the oldest day's heading once per click, keeping the current days on failure", async () => {
     const calls: { before?: string | undefined }[] = [];
+    const firstAttempt = Promise.withResolvers<void>();
     await mount(agentView(chatgpt), {
       mock: seededAgents,
       hostClient: (source) => {
@@ -330,6 +333,10 @@ describe("a connected agent's view", () => {
             const [input] = args;
             if (input.connectionId !== chatgpt) return original(...args);
             calls.push({ before: input.before });
+            if (input.before && calls.length === 2) {
+              await firstAttempt.promise;
+              throw new Error("Could not read the page");
+            }
             const all = unwrapRpcResult(await original({ connectionId: chatgpt }));
             // Newest first: the first page holds only today's work.
             return {
@@ -345,17 +352,110 @@ describe("a connected agent's view", () => {
     });
     await vi.waitFor(() => expect(dayLabels()).toEqual(["Today"]));
     expect(calls).toEqual([{ before: undefined }]);
-    // Show earlier leads the view, above its first day.
-    expect(earlier()?.textContent).toBe("Show earlier");
-    expect(log()!.firstElementChild).toBe(earlier());
+    expect(earlier()?.textContent).toBe("Earlier activity");
+    expect(days()[0]!.querySelector(".agent-view__day-head button")).toBe(earlier());
+    await act(async () => earlier()!.click());
+    expect(earlier()!.disabled).toBe(true);
+    expect(earlier()!.getAttribute("aria-busy")).toBe("true");
+    expect(earlier()!.querySelector(".spinner")).not.toBeNull();
     await act(async () => earlier()!.click());
     expect(calls).toEqual([{ before: undefined }, { before: "page-2" }]);
+    await act(async () => firstAttempt.resolve());
+    await vi.waitFor(() => expect(log()!.querySelector('[role="alert"]')).not.toBeNull());
+    expect(dayLabels()).toEqual(["Today"]);
+    expect(earlier()!.disabled).toBe(false);
+    expect(earlier()!.querySelector(".transcript__earlier-label > :last-child")?.textContent).toBe(
+      "Try again",
+    );
+    earlier()!.focus();
+    await act(async () => earlier()!.click());
+    expect(calls.at(-1)).toEqual({ before: "page-2" });
     await vi.waitFor(() => expect(dayLabels()).toEqual(["Yesterday", "Today"]));
+    expect(log()!.querySelector('[role="alert"]')).toBeNull();
     expect(stepsOf(days()[1])).toEqual(["Opened a tab in Shopping"]);
     expect(stepsOf(days()[0])).toHaveLength(4);
     // All of it read: no more to show.
     expect(earlier()).toBeNull();
-    expect(calls).toHaveLength(2);
+    expect(document.activeElement).toBe(days()[0]!.querySelector("h2"));
+    expect(calls).toHaveLength(3);
+  });
+
+  it("counts repeated actions and opens the ordered details without hiding live work or a final failure", async () => {
+    const time = (second: number) => new Date(2026, 11, 5, 10, 0, second).toISOString();
+    const error = "That element moved since it was observed.";
+    const lastError = "The Mac is locked.";
+    await mount(agentView(claude), {
+      mock: seededAgents,
+      hostClient: (source) => {
+        source.mockAgentWork();
+        const sample = source.agentActivity({ connectionId: claude }).operations[0]!;
+        const outcomes = [
+          "completed",
+          "completed",
+          "failed",
+          "failed",
+          "completed",
+          "failed",
+          "completed",
+          "pending",
+          "handed-off",
+          "unknown",
+          "refused",
+          "failed",
+        ];
+        const operations = outcomes.map((state, index) => {
+          const live = state === "pending" || state === "handed-off";
+          return {
+            ...sample,
+            id: `aop_${index}`,
+            tool: "computer_use",
+            effect: "write",
+            target: { ...sample.target, name: "Helium" },
+            state,
+            outcome: live ? null : state,
+            createdAt: time(index),
+            completedAt: live ? null : time(index + 1),
+            handedOffAt: time(index),
+            failure:
+              state === "failed"
+                ? { from: "work", words: index === outcomes.length - 1 ? lastError : error }
+                : undefined,
+          };
+        });
+        Object.defineProperty(source.rpc, "connections.activity", {
+          configurable: true,
+          value: async () => ({
+            ok: true,
+            data: { operations: operations.toReversed(), commands: [], nextBefore: null },
+          }),
+        });
+        return source;
+      },
+    });
+    const summary = () => log()!.querySelector<HTMLButtonElement>(".work-trace__summary button")!;
+    await vi.waitFor(() => expect(summary()).not.toBeNull());
+    expect(summary().getAttribute("aria-expanded")).toBe("false");
+    expect(summary().textContent).toContain("4 actions completed");
+    expect(summary().textContent).toContain("3 failed");
+    expect(log()!.querySelector("time")?.dateTime).toBe(time(0));
+    expect(log()!.textContent).not.toContain(error);
+    expect(log()!.textContent).toContain(lastError);
+    for (const state of ["asking", "active", "unknown", "refused", "failed"])
+      expect(log()!.querySelectorAll(`.work-step--${state}`)).toHaveLength(1);
+    await click(summary());
+    expect(summary().getAttribute("aria-expanded")).toBe("true");
+    expect(stepsOf(log()).slice(0, 5)).toEqual([
+      "2 actions completed",
+      "2 actions failed",
+      "Action completed",
+      "Action failed",
+      "Action completed",
+    ]);
+    expect(log()!.querySelector(".work-step__why bdi")?.textContent).toBe(error);
+    expect(log()!.querySelector(".work-step--failed .trace-line__failed")).toBeNull();
+    await click(summary());
+    expect(log()!.textContent).not.toContain(error);
+    expect(log()!.textContent).toContain(lastError);
   });
 
   it("shows a Mac app by the name the person approved", async () => {
@@ -431,7 +531,7 @@ describe("a connected agent's view", () => {
       },
     });
     const places = () =>
-      [...(log()?.querySelectorAll(".work-trace__place") ?? [])].map(
+      [...(log()?.querySelectorAll(".work-trace__place .trace-line__label") ?? [])].map(
         (row) => row.textContent ?? "",
       );
     await vi.waitFor(() => expect(places()).toContain("Safari · Managed’s Virtual Machine"));

@@ -695,7 +695,12 @@ describe("sidebar Tasks until Done", () => {
     return task;
   }
   const shelf = () => element<HTMLButtonElement>(".side-done .side-done__main");
-  const showing = () => element(".side-view-pick").textContent;
+  function expectView(name: string) {
+    const pick = element<HTMLButtonElement>(".side-view-pick");
+    expect(pick.getAttribute("aria-label")).toBe(`Show tasks: ${name}`);
+    expect(pick.querySelector("svg")).not.toBeNull();
+    expect(pick.textContent).toBe(name === "Active" ? "" : name);
+  }
   /** Chooses a view of Tasks from the choice beside its name. */
   async function choose(name: string) {
     const pick = element<HTMLButtonElement>(".side-view-pick");
@@ -706,7 +711,7 @@ describe("sidebar Tasks until Done", () => {
     );
     if (!option) throw new Error(`Missing the ${name} view`);
     await click(option);
-    expect(pick.getAttribute("aria-label")).toBe(`Show tasks: ${name}`);
+    expectView(name);
   }
   const row = (id: string) => document.querySelector(`.side-task[data-thread-id="${id}"]`);
 
@@ -721,16 +726,15 @@ describe("sidebar Tasks until Done", () => {
       `Done, ${count} ${count === 1 ? "task" : "tasks"}`,
     );
     const tabs = element(".side-section--tabs");
-    expect(showing()).toBe("Active");
+    expectView("Active");
     await click(shelf());
-    expect(showing()).toBe("Done");
+    expectView("Done");
     expect(element("#sidebar-tasks").textContent).toBe("Tasks");
     expect(element(".side-section--tasks .side-list").getAttribute("aria-label")).toBe("Done");
     expect(row(task.threadId)).not.toBeNull();
     expect(element(".side-day__title").textContent).toBe("Today");
     expect(element(".side-section--tabs")).toBe(tabs);
     await choose("Active");
-    expect(showing()).toBe("Active");
     expect(row(task.threadId)).toBeNull();
     await choose("Done");
     expect(row(task.threadId)).not.toBeNull();
@@ -739,7 +743,7 @@ describe("sidebar Tasks until Done", () => {
         new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
       ),
     );
-    expect(showing()).toBe("Active");
+    expectView("Active");
   });
 
   it("lists automations under Scheduled and opens one beside the tab, keeping the tab", async () => {
@@ -790,7 +794,7 @@ describe("sidebar Tasks until Done", () => {
         new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
       ),
     );
-    expect(showing()).toBe("Active");
+    expectView("Active");
   });
 
   it("moves on to the next task when the open one is marked Done, and stays for any other", async () => {

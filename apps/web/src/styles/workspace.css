@@ -1100,7 +1100,14 @@
 }
 
 .side-section--tasks {
+  /* Tasks sits directly under the toolbar. Only Tabs needs clearance for
+     the resize handle. Keep the list's minimum height tied to its heading. */
+  --side-head: calc(var(--control-height-sm) + var(--space-4));
   flex: 1 1 0;
+}
+
+.side-section--tasks > .side-head {
+  padding-top: 0;
 }
 
 /* Tabs rises from the footer's line with a sheet's rim, rounded and lit
@@ -1279,33 +1286,16 @@
   height: 15px;
 }
 
-/* Which of Tasks' views shows, in quiet words beside its name: muted on
-   Active, lit on a quiet fill elsewhere, as the tab filter is while it narrows. */
-.side-view-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: auto;
-  padding: 0 var(--space-4) 0 var(--space-6);
-  border-radius: var(--radius-xs);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  transition:
-    background-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
-}
-
-.side-head__action.side-view-pick svg {
-  width: 12px;
-  height: 12px;
-  opacity: 0.7;
-}
-
-.side-view-pick.is-active,
-.side-view-pick[aria-expanded="true"] {
+.side-head__action[aria-expanded="true"] {
   background-color: var(--fill-quiet);
   color: var(--text);
+}
+
+/* Three short choices and their counts fit under the filter even in the
+   narrowest sidebar, without covering the conversation beside it. */
+.popover--task-views {
+  min-width: 0;
+  width: 180px;
 }
 
 /* Another view's rows take the list's place with a quick fade, nothing moving. */
@@ -1319,6 +1309,7 @@
   }
 }
 
+.side-view-pick.is-active,
 .side-tab-filter.is-active {
   display: inline-flex;
   align-items: center;
@@ -1335,6 +1326,7 @@
   flex: none;
 }
 
+.side-view-pick > span,
 .side-tab-filter > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2986,8 +2978,7 @@
   padding-inline: var(--space-16) var(--space-14);
 }
 
-/* Docked, the conversation is a pane on the ground: its head, its words, the
-   composer and Home all keep the one inset from its edges. */
+/* Docked, the conversation and Home share the pane inset. */
 .workspace--work:not(.workspace--phone-stage) .conv-header {
   /* The buttons at its end bring the rest of their own inset. */
   padding-inline: var(--pane-inset) var(--space-2);
@@ -3019,6 +3010,13 @@
     align-self: center;
     width: var(--wide-block-width);
   }
+}
+
+/* The adjacent sheet and the window already leave one gutter on each side. */
+.workspace--work:not(.workspace--phone-stage)
+  .composer-dock:has(> .input-surface[data-standalone]) {
+  padding-inline: calc(var(--space-16) - var(--sheet-gutter));
+  padding-bottom: calc(var(--space-16) + env(safe-area-inset-bottom, 0px));
 }
 
 /* Under a place on a phone it is a sheet as wide as the screen. */
@@ -5380,12 +5378,48 @@ html[data-tab-sorting] * {
   flex: none;
 }
 
-/* The trace starts straight at the work, in the rhythm of a task's own. */
+/* Earlier activity shares the oldest day's divider, leaving the work close to the header. */
+.agent-view__log {
+  padding-top: var(--space-14);
+  gap: var(--space-22);
+}
+
+.agent-view__day-head,
+.agent-view__day-label {
+  display: flex;
+  gap: var(--space-12);
+  align-items: center;
+}
+
+.agent-view__day-label {
+  flex: 1;
+  min-height: var(--space-24);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.agent-view__day-label::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.agent-view__earlier {
+  align-self: flex-end;
+}
+
+.agent-view__earlier-issue {
+  text-align: right;
+  color: var(--amber-text);
+  font-size: var(--text-sm);
+}
+
 .work-trace {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
-  margin: var(--space-12) 0;
+  gap: var(--space-10);
 }
 
 .work-trace__empty {
@@ -5397,23 +5431,53 @@ html[data-tab-sorting] * {
 .work-trace__stretch {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2);
 }
 
-.work-trace__stretch + .work-trace__stretch {
-  margin-top: var(--space-6);
-}
-
-/* Where a stretch happened heads its steps, in the label's own ink. */
 .work-trace__place > .trace-line__head {
   color: var(--text-soft);
 }
 
-/* An agent's view: its days in order, each opened by a quiet date. */
-.agent-view__day-label {
-  margin: var(--space-6) 0 0;
-  color: var(--muted);
-  font-size: var(--text-sm);
+.work-trace__place .outside-name:first-child {
+  color: var(--text);
   font-weight: var(--weight-medium);
+}
+
+.work-trace__place .outside-name + .outside-name {
+  color: var(--muted);
+  font-weight: var(--weight-normal);
+}
+
+.work-trace__place .trace-line__duration {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
+.work-trace__steps {
+  margin-left: var(--trace-indent);
+}
+
+.work-trace__summary .trace-line__head {
+  min-height: var(--control-height-sm);
+  align-items: center;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.work-trace__summary .trace-line__chevron {
+  opacity: 1;
+}
+
+.work-trace__summary .trace-line__failed {
+  display: inline-block;
+  margin-left: var(--space-4);
+}
+
+@media (pointer: coarse) {
+  .work-trace__summary .trace-line__head {
+    min-height: var(--touch-target);
+  }
 }
 
 .agent-view .composer-dock {
@@ -5430,7 +5494,8 @@ html[data-tab-sorting] * {
   margin-bottom: var(--space-8);
 }
 
-/* Waiting on the person's Allow: the ask's own amber. */
+.work-step--failed .trace-line__icon,
+.work-step--failed .trace-line__label,
 .work-step--asking .trace-line__icon,
 .work-step--asking .trace-line__detail {
   color: var(--amber-text);
@@ -5438,22 +5503,24 @@ html[data-tab-sorting] * {
 
 /* Why a step did not go as asked, on the line under it, as a failed step's reason reads. */
 .work-step__why {
-  margin: 0 0 var(--space-4);
+  margin: 0 0 var(--space-6);
   padding-left: var(--trace-indent);
-  color: var(--amber-text);
+  color: var(--muted);
   font-size: var(--text-sm);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-.work-step--refused .work-step__why,
-.work-step--unknown .work-step__why {
-  color: var(--muted);
+.work-step__why .outside-name {
+  color: inherit;
+  font-weight: var(--weight-normal);
 }
 
 /* Where the composer would be: one thin line, its state, its clock, Watch, and Stop or Resume. */
 .agent-dock {
+  container: agent-dock / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
   padding: var(--space-8) var(--space-8) var(--space-8) var(--space-14);
   border: 1px solid var(--line);
@@ -5529,6 +5596,23 @@ html[data-tab-sorting] * {
 .agent-dock__time + .agent-dock__stop,
 .agent-dock__time + .agent-dock__resume {
   margin-left: auto;
+}
+
+/* Stack the two controls below the status when they would crowd out its words. */
+@container agent-dock (max-width: 340px) {
+  .agent-dock__row:has(.agent-dock__watch) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    row-gap: var(--space-4);
+  }
+
+  .agent-dock__row:has(.agent-dock__watch) .agent-dock__status {
+    grid-column: 2 / 4;
+  }
+
+  .agent-dock__watch {
+    grid-column: 3;
+  }
 }
 
 .operation-request {

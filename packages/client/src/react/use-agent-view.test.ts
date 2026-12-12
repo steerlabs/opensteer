@@ -136,7 +136,7 @@ describe("useAgentView", () => {
     expect(reads).toHaveBeenCalledTimes(4);
   });
 
-  it("pages earlier work on Show earlier and keeps it when the newest page is read again", async () => {
+  it("pages earlier activity and keeps it when the newest page is read again", async () => {
     const day = new Date();
     day.setHours(10, 0, 0, 0);
     const at = (daysAgo: number, minute: number) =>
@@ -171,7 +171,7 @@ describe("useAgentView", () => {
     );
     await render(host, claude);
     await vi.waitFor(() =>
-      expect(view?.history.more).toEqual({ label: "Show earlier", disabled: false }),
+      expect(view?.history.more).toMatchObject({ label: "Earlier activity", disabled: false }),
     );
     expect(view?.history.days.map((entry) => agentHistoryDayLabel(entry, new Date()))).toEqual([
       "Today",

@@ -2,7 +2,6 @@
 
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { WorkTraceStretch } from "@opensteer/client/host";
 import {
   MockHostClient,
   mockAgentOperationRequestId,
@@ -21,6 +20,8 @@ const state = vi.hoisted(() => {
     // The view on screen, as alerts are told of it.
     notifications: { enterView: vi.fn(() => leave), readingLatest: vi.fn() },
     scrollTo: vi.fn(),
+    scrollToEnd: vi.fn(),
+    resize: null as ((width: number, height: number) => void) | null,
     setOptions: vi.fn(),
     showTab: vi.fn(),
   };
@@ -34,29 +35,42 @@ vi.mock("react-native", async () => {
   const { forwardRef, useEffect, useImperativeHandle } = await import("react");
   return {
     AccessibilityInfo: { announceForAccessibility: () => undefined },
+    ActivityIndicator: () => <span role="progressbar" />,
     Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
     Pressable: (props: {
       accessibilityLabel?: string;
-      children?: ReactNode;
+      accessibilityState?: { expanded?: boolean; busy?: boolean };
+      children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       disabled?: boolean;
       onPress?: () => void;
       testID?: string;
     }) => (
       <button
+        aria-busy={props.accessibilityState?.busy}
+        aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
         data-testid={props.testID}
         disabled={props.disabled}
         onClick={props.onPress}
       >
-        {props.children}
+        {typeof props.children === "function" ? props.children({ pressed: false }) : props.children}
       </button>
     ),
     // The reader's own drag is a pointer pressed on it; `scrollTo` is what the view asks of it.
     ScrollView: forwardRef(function ScrollView(
-      props: { children?: ReactNode; onScrollBeginDrag?: () => void; testID?: string },
+      props: {
+        children?: ReactNode;
+        onScrollBeginDrag?: () => void;
+        testID?: string;
+        onContentSizeChange: (width: number, height: number) => void;
+      },
       ref,
     ) {
-      useImperativeHandle(ref, () => ({ scrollTo: state.scrollTo, scrollToEnd: () => undefined }));
+      state.resize = props.onContentSizeChange;
+      useImperativeHandle(ref, () => ({
+        scrollTo: state.scrollTo,
+        scrollToEnd: state.scrollToEnd,
+      }));
       return (
         <div data-testid={props.testID} onPointerDown={props.onScrollBeginDrag}>
           {props.children}
@@ -92,15 +106,8 @@ vi.mock("./deployment-gate.js", () => ({
   useAttachedHost: () => state.host,
 }));
 vi.mock("./external-agent-mark.js", () => ({ ExternalAgentMark: () => null }));
-// Each step's headline, in order, so the view's order is what is read.
-vi.mock("../thread/work-trace.js", () => ({
-  TraceStretchView: ({ stretch }: { stretch: WorkTraceStretch }) => (
-    <div data-testid="stretch">
-      {stretch.steps.map((step) => (
-        <p key={step.id}>{step.headline}</p>
-      ))}
-    </div>
-  ),
+vi.mock("../ui/shimmer.js", () => ({
+  Shimmer: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
 vi.mock("../thread/waiting-questions.js", () => ({
   QuestionCard: (props: { surface: { request: { id: string } }; title?: string }) => (
@@ -118,7 +125,10 @@ vi.mock("../thread/composer-dock.js", () => ({
     </>
   ),
 }));
-vi.mock("../shell/bottom-bar.js", () => ({ bottomBarHeight: 52 }));
+vi.mock("../shell/bottom-bar.js", () => ({
+  bottomBarHeight: 52,
+  useBottomBar: () => ({ width: 374 }),
+}));
 vi.mock("../sidebar/sidebar-context.js", () => ({ useSidebarVisible: () => false }));
 vi.mock("../tabs/viewer-open.js", () => ({ useShowTab: () => state.showTab }));
 vi.mock("../ui/action-line.js", () => ({
@@ -138,6 +148,7 @@ vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock("../ui/primitives.js", () => ({
+  monoFontFamily: "monospace",
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
   StatusDot: () => null,
 }));
@@ -367,6 +378,68 @@ describe("a connected agent's one view on the phone", () => {
     expect(card.textContent).toContain("Claude");
   });
 
+  it("opens repeated actions in place while leaving the latest failure visible", async () => {
+    const client = scene();
+    const sample = client.agentActivity({ connectionId: mockAgentWorkAgents.working })
+      .operations[0]!;
+    const outcomes = [
+      "completed",
+      "completed",
+      "failed",
+      "completed",
+      "failed",
+      "completed",
+      "failed",
+    ];
+    const operations = outcomes.map((outcome, index) => {
+      const time = new Date(2026, 11, 5, 10, index).toISOString();
+      return {
+        ...sample,
+        id: `aop_${index}`,
+        tool: "computer_use",
+        effect: "write",
+        target: { ...sample.target, name: "Helium" },
+        state: outcome,
+        outcome,
+        createdAt: time,
+        completedAt: time,
+        handedOffAt: time,
+        failure:
+          outcome === "failed"
+            ? { from: "work", words: index === 6 ? "The Mac is locked." : "The window moved." }
+            : undefined,
+      };
+    });
+    Object.defineProperty(client.rpc, "connections.activity", {
+      value: async () => ({
+        ok: true,
+        data: { operations: operations.toReversed(), commands: [], nextBefore: null },
+      }),
+    });
+    await open(mockAgentWorkAgents.working, client);
+    const summary = () =>
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-expanded][aria-label*="actions completed"]',
+      )!;
+    await vi.waitFor(() => expect(summary()).not.toBeNull());
+    expect(summary().getAttribute("aria-expanded")).toBe("false");
+    expect(summary().getAttribute("aria-label")).toContain("4 actions completed, 2 failed");
+    expect(text()).toContain("10:00–10:06");
+    expect(text()).toContain("The Mac is locked.");
+    expect(text()).not.toContain("The window moved.");
+    act(() => state.resize!(390, 900));
+    expect(state.scrollToEnd).toHaveBeenCalledTimes(1);
+    await act(async () => summary().click());
+    act(() => state.resize!(390, 1250));
+    expect(state.scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(summary().getAttribute("aria-expanded")).toBe("true");
+    expect(text()).toContain("2 actions completed");
+    expect(text()).toContain("The window moved.");
+    await act(async () => summary().click());
+    expect(text()).not.toContain("The window moved.");
+    expect(text()).toContain("The Mac is locked.");
+  });
+
   it("shows its history one day after another, and pages earlier", async () => {
     const client = scene({ livePanel: "one-history" });
     const original = client.rpc["connections.activity"];
@@ -380,11 +453,25 @@ describe("a connected agent's one view on the phone", () => {
     }));
     Object.defineProperty(client.rpc, "connections.activity", { value: activity });
     await open(mockAgentWorkAgents.quiet, client);
-    await vi.waitFor(() => expect(byTestId("stretch").length).toBeGreaterThan(0));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid^="work-stretch:"]')).not.toBeNull(),
+    );
     expect(text()).toContain("Today");
     expect(activity).toHaveBeenCalledTimes(1);
-    await act(async () => (byTestId("agent-view-earlier")[0] as HTMLButtonElement).click());
+    const earlier = () => byTestId("agent-view-earlier")[0] as HTMLButtonElement;
+    expect(earlier().textContent).toBe("Earlier activity");
+    expect(earlier().closest('[data-testid^="agent-view-day:"]')?.textContent).toContain("Today");
+    const page = Promise.withResolvers<never>();
+    activity.mockImplementationOnce(() => page.promise);
+    await act(async () => earlier().click());
     await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(2));
+    expect(earlier().disabled).toBe(true);
+    expect(earlier().getAttribute("aria-busy")).toBe("true");
+    await act(async () => page.reject(new Error("offline")));
+    await vi.waitFor(() => expect(text()).toContain("Couldn’t load earlier activity."));
+    expect(earlier().getAttribute("aria-label")).toBe("Retry loading earlier activity");
+    expect(earlier().textContent).toContain("Try again");
+    await act(async () => earlier().click());
     await vi.waitFor(() => expect(text()).toContain("Yesterday"));
     const days = [...document.querySelectorAll('[data-testid^="agent-view-day:"]')];
     expect(days.length).toBe(2);

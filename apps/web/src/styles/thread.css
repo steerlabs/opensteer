@@ -22,6 +22,36 @@
   overscroll-behavior: contain;
 }
 
+/* Only the transcript can slide under the composer. A running task, request
+   or notice between them keeps its own space and its full hit area. */
+.thread__body:has(> .running-now-slot:empty:last-child):has(
+    ~ .composer-dock > .input-surface[data-standalone]:first-child
+  ) {
+  --composer-overlap: var(--space-20);
+  margin-bottom: calc(-1 * var(--composer-overlap));
+  scroll-padding-bottom: calc(var(--composer-overlap) + var(--space-56));
+
+  /* Fade through the top corners, independent of the height of the draft. */
+  mask-image: linear-gradient(
+    to top,
+    transparent,
+    rgb(0 0 0 / 18%) var(--composer-overlap),
+    rgb(0 0 0 / 94%) calc(var(--composer-overlap) + var(--space-16)),
+    var(--mask-ink) calc(var(--composer-overlap) + var(--space-24))
+  );
+
+  & .transcript {
+    padding-bottom: calc(var(--composer-overlap) + var(--space-24));
+  }
+
+  & ~ .composer-dock {
+    position: relative;
+    padding-top: 0;
+    border-top: 0;
+    background: none;
+  }
+}
+
 .thread__conversation {
   position: relative;
   display: flex;
@@ -50,7 +80,7 @@
   container: transcript / inline-size;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-padding-bottom: var(--space-56);
+  scroll-padding-bottom: calc(var(--composer-overlap, 0px) + var(--space-56));
 }
 
 /* Disable browser heuristic scroll anchoring only while useVirtualTranscript owns anchoring. */
@@ -91,17 +121,67 @@
   contain: strict;
 }
 
-.transcript__load-earlier {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  gap: var(--space-6);
-  margin-bottom: var(--space-16);
+/* The history boundary belongs to the transcript column, even in a narrow task pane. */
+.thread .transcript:has(> .transcript__history) {
+  padding-top: var(--space-14);
 }
 
-.transcript__load-earlier .icon {
-  width: 14px;
-  height: 14px;
+.transcript__history {
+  display: grid;
+  gap: var(--space-6);
+  margin-bottom: var(--space-8);
+}
+
+.transcript__history-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+}
+
+.transcript__history-divider::before,
+.transcript__history-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.transcript__history-issue {
+  margin: 0;
+  color: var(--amber-text);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.earlier-button {
+  flex: none;
+  max-width: 100%;
+  min-height: var(--space-28);
+  padding-inline: var(--space-12);
+  border-radius: var(--radius-full);
+  color: var(--text-soft);
+  font-size: var(--text-sm);
+}
+
+.earlier-button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--rim-selected);
+}
+
+.earlier-button .spinner {
+  width: 13px;
+  height: 13px;
+}
+
+.earlier-button:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .earlier-button {
+    min-height: var(--touch-target);
+  }
 }
 
 .transcript__earlier-label {
@@ -109,7 +189,11 @@
 }
 
 .transcript__earlier-label > span {
+  display: flex;
   grid-area: 1 / 1;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-6);
 }
 
 .transcript__earlier-label > [aria-hidden="true"] {
@@ -1050,6 +1134,15 @@ label.action-row input {
     box-shadow var(--duration-fast) var(--ease-out);
 }
 
+:where(.composer-dock > .input-surface[data-standalone])
+  .composer:where(:not(.composer--conversation, .composer--answer)) {
+  --composer-radius: 20px;
+  box-shadow:
+    var(--edge-plate),
+    0 4px 12px -4px rgb(0 0 0 / 42%),
+    var(--lift-float);
+}
+
 .composer__input {
   width: 100%;
   border: 0;
@@ -1849,7 +1942,7 @@ fieldset.action-panel {
 /* Offered, never taken: arriving work does not move a reader who is elsewhere. */
 .transcript__jump {
   position: absolute;
-  bottom: var(--space-16);
+  bottom: calc(var(--composer-overlap, 0px) + var(--space-16));
   left: 50%;
   z-index: 2;
   display: flex;
@@ -1882,7 +1975,8 @@ fieldset.action-panel {
 }
 
 .transcript__jump--quiet {
-  width: var(--touch-target);
+  width: max(var(--space-32), var(--control-height));
+  min-height: max(var(--space-32), var(--control-height));
   padding: 0;
   justify-content: center;
 }

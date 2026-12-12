@@ -334,7 +334,9 @@ async function geometry(page: Page, newestMessageId = fixture.newestMessageId) {
     );
     const rect = newest?.getBoundingClientRect();
     const top = Math.max(0, body.top, scroller.top);
-    const bottom = Math.min(innerHeight, body.bottom, scroller.bottom);
+    // The scrollport extends behind the floating composer. Only the part
+    // above the dock is readable and available to the jump button.
+    const bottom = Math.min(innerHeight, body.bottom, scroller.bottom, composer.top);
     const center = document.elementFromPoint(
       (scroller.left + scroller.right) / 2,
       (top + bottom) / 2,
@@ -371,10 +373,11 @@ async function geometry(page: Page, newestMessageId = fixture.newestMessageId) {
         offsetParent: element.offsetParent?.className ?? null,
       })),
       newest: rect ? { top: rect.top, bottom: rect.bottom, height: rect.height } : null,
-      newestVisible: !!rect && rect.bottom > top && rect.top < bottom,
+      newestVisible: !!rect && rect.bottom > top && rect.bottom <= bottom,
       bodyOverflow: body.scrollHeight - body.clientHeight,
       tailGap: owner.scrollHeight - owner.clientHeight - owner.scrollTop,
       scrollOwner: phoneSheet ? ".thread__body" : ".transcript-scroll",
+      composerOverlap: owner.bottom - composer.top,
       composerVisible: composer.top >= 0 && composer.bottom <= innerHeight + 1,
       center: center
         ? {
@@ -400,6 +403,7 @@ async function latest(page: Page, name: string, newestMessageId?: string) {
   const observed = await geometry(page, newestMessageId);
   await capture(page, name);
   expectThat(observed, observed.newestVisible, "newest reply is outside the clipping ancestors");
+  expectThat(observed, observed.composerOverlap > 0, "the transcript stops above the composer");
   if (observed.scrollOwner === ".transcript-scroll")
     expectThat(
       observed,

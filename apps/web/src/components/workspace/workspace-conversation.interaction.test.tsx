@@ -950,6 +950,55 @@ describe("a conversation's foot", () => {
     expect(element(".transcript__jump")).not.toBeNull();
   });
 
+  it("keeps the current messages and keyboard focus through a failed page and retry", async () => {
+    let threadId = "";
+    await mount((host) => {
+      threadId = host.mockLongThread(6);
+      return `/tasks/${threadId}`;
+    });
+    await act(async () => {
+      await client.mockWindowTail(threadId, 8);
+    });
+    const earlier = () => document.querySelector<HTMLButtonElement>(".transcript__load-earlier");
+    await vi.waitFor(() => expect(earlier()).not.toBeNull());
+    const button = earlier()!;
+    const log = button.closest(".transcript")!;
+    expect(button.textContent).toBe("Earlier messages");
+    expect(log.textContent).toContain("Question 5");
+    expect(log.textContent).not.toContain("Question 0");
+    const pending = Promise.withResolvers<boolean>();
+    const read = vi
+      .spyOn(client, "loadEarlierTranscript")
+      .mockImplementationOnce(() => pending.promise);
+    button.focus();
+    await act(async () => button.click());
+    expect(earlier()).toBe(button);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe("Loading earlier messages");
+    expect(button.querySelector(".spinner")).not.toBeNull();
+    // Browsers can blur a control when the pending read disables it.
+    button.blur();
+    await act(async () => button.click());
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => pending.reject(new Error("Offline")));
+    expect(log.querySelector('[role="alert"]')?.textContent).toBe(
+      "Couldn’t load earlier messages.",
+    );
+    expect(log.textContent).toContain("Question 5");
+    expect(earlier()).toBe(button);
+    expect(button.getAttribute("aria-label")).toBe("Retry loading earlier messages");
+    expect(button.disabled).toBe(false);
+    expect(document.activeElement).toBe(button);
+    await act(async () => button.click());
+    await vi.waitFor(() => expect(earlier()).toBeNull());
+    expect(document.activeElement).toBe(log.closest(".transcript-scroll"));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(log.querySelector('[role="alert"]')).toBeNull();
+    expect(log.textContent).toContain("Question 0");
+    expect(log.textContent).toContain("Question 5");
+  });
+
   it("a link overtaken by a newer link in the same task reports nothing missing and leaves the reader at the newer one", async () => {
     const long = "thr_00000000-0000-4000-8000-000000000005";
     const messages = () =>

@@ -272,7 +272,11 @@ vi.mock("react-native", async () => {
     Pressable: (props: {
       readonly accessibilityHint?: string;
       readonly accessibilityLabel?: string;
-      readonly accessibilityState?: { readonly disabled?: boolean; readonly expanded?: boolean };
+      readonly accessibilityState?: {
+        readonly busy?: boolean;
+        readonly disabled?: boolean;
+        readonly expanded?: boolean;
+      };
       readonly children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       readonly disabled?: boolean;
       readonly onPress?: () => void;
@@ -281,6 +285,7 @@ vi.mock("react-native", async () => {
       <button
         data-testid={props.testID}
         aria-description={props.accessibilityHint}
+        aria-busy={props.accessibilityState?.busy}
         aria-expanded={props.accessibilityState?.expanded}
         aria-label={props.accessibilityLabel}
         disabled={props.disabled}
@@ -4895,6 +4900,46 @@ describe("a task", () => {
 // nor its accessible name, says the task ended; or the bar keeps a second
 // status line beside a menu that already says it.
 describe("paging back through a long task", () => {
+  it("leaves a failed page for an explicit retry and preserves the messages already shown", async () => {
+    const latest = said("Latest question", createId("run"));
+    const older = said("Previous question", createId("run"));
+    const host = fakeHost(
+      snapshotFor({ earlier: true, entries: [latest], run: null, threadId: workId }),
+    );
+    host.holdEarlier(snapshotFor({ entries: [older, latest], run: null, threadId: workId }));
+    const pending = Promise.withResolvers<boolean>();
+    host.loadEarlierTranscript.mockImplementationOnce(() => pending.promise);
+    const { container } = await mount(host, workId);
+    const earlier = button(container, "Earlier messages");
+    await act(async () => earlier.click());
+    expect(button(container, "Loading earlier messages")).toBe(earlier);
+    expect(earlier.disabled).toBe(true);
+    expect(earlier.getAttribute("aria-busy")).toBe("true");
+    await act(async () => earlier.click());
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(1);
+    await act(async () => pending.reject(new Error("offline")));
+    expect(container.textContent).toContain("Couldn’t load earlier messages.");
+    expect(rows(container).map(({ key }) => key)).toEqual([latest.id]);
+    const list = harness.list!;
+    act(() => {
+      list.onScrollBeginDrag?.();
+      list.onScroll?.({
+        nativeEvent: {
+          contentOffset: { x: 0, y: 0 },
+          contentSize: { height: 1400, width: 390 },
+          layoutMeasurement: { height: 600, width: 390 },
+        },
+      });
+      list.onScrollEndDrag?.();
+    });
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(1);
+    await press(container, "Retry loading earlier messages");
+    expect(host.loadEarlierTranscript).toHaveBeenCalledTimes(2);
+    expect(rows(container).map(({ key }) => key)).toEqual([older.id, latest.id]);
+    expect(container.textContent).not.toContain("Couldn’t load earlier messages.");
+    expect(hasButton(container, "Earlier messages")).toBe(false);
+  });
+
   it("keeps a turn the page edge cut off out of view until the page before it completes it", async () => {
     const runA = createId("run");
     const runB = createId("run");
@@ -4922,7 +4967,7 @@ describe("paging back through a long task", () => {
     const keys = () => rows(container).map(({ key }) => key);
     expect(keys()).toEqual([askB.id, `turn:run:${runB}`]);
 
-    await act(async () => button(container, "Load earlier activity").click());
+    await act(async () => button(container, "Earlier messages").click());
     await settle();
     // Whole, it arrives above what was there, which the list holds still.
     expect(keys()).toEqual([askA.id, `turn:run:${runA}`, askB.id, `turn:run:${runB}`]);

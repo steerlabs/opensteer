@@ -4,6 +4,7 @@ import {
   connectedAgentRosterName,
   agentHistoryDayLabel,
   agentHistoryLastAt,
+  formatClockTime,
   formatTimeAgo,
   requestScope,
   workClock,
@@ -20,6 +21,7 @@ import { ActionLine } from "./action-line.js";
 import { TraceStretch, agentActionLabel } from "./agent-work.js";
 import { TraceLine } from "./trace.js";
 import { useShell } from "./app-shell.js";
+import { EarlierButton } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import { RequestStack, useDockedRequests } from "./input-surface.js";
 import { Unavailable } from "./references/unavailable.js";
@@ -95,6 +97,9 @@ function AgentView({
 
   // The view keeps to the end while the reader is there, as a task's transcript does.
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const earlierRef = useRef<HTMLButtonElement | null>(null);
+  const firstDateRef = useRef<HTMLHeadingElement | null>(null);
+  const pagingWithKeyboard = useRef(false);
   const atEnd = useRef(true);
   const lastKey = history.days.at(-1)?.items.at(-1)?.key ?? null;
   const stepCount = history.days.reduce(
@@ -110,6 +115,13 @@ function AgentView({
     const node = scrollRef.current;
     if (node && atEnd.current) node.scrollTop = node.scrollHeight;
   }, [lastKey, stepCount, items.length]);
+  // Paging can move the control to a different day or remove it on the last page.
+  useLayoutEffect(() => {
+    if (!pagingWithKeyboard.current || history.more?.disabled) return;
+    pagingWithKeyboard.current = false;
+    if (document.activeElement === document.body)
+      (earlierRef.current ?? firstDateRef.current)?.focus({ preventScroll: true });
+  }, [history]);
 
   if (!connection || !dock) {
     if (agents.connections === null && !agents.readFailed && !agents.error)
@@ -137,6 +149,23 @@ function AgentView({
       : dock.state === "stopped"
         ? agentWords("agent.status.stopped")
         : null;
+  const earlier = history.more ? (
+    <EarlierButton
+      className="agent-view__earlier"
+      page={history.more}
+      onClick={(event) => {
+        atEnd.current = false;
+        pagingWithKeyboard.current = event.detail === 0;
+        view.showEarlier();
+      }}
+      ref={earlierRef}
+    />
+  ) : null;
+  const earlierIssue = history.more?.issue ? (
+    <p className="agent-view__earlier-issue" role="alert">
+      {history.more.issue}
+    </p>
+  ) : null;
 
   return (
     <div className="thread agent-view">
@@ -187,29 +216,11 @@ function AgentView({
               className="transcript agent-view__log"
               role="log"
             >
-              {history.more ? (
-                <button
-                  aria-busy={history.more.disabled}
-                  className="transcript__earlier"
-                  disabled={history.more.disabled}
-                  onClick={() => {
-                    atEnd.current = false;
-                    view.showEarlier();
-                  }}
-                  type="button"
-                >
-                  {history.more.disabled ? (
-                    <span aria-hidden="true" className="spinner" />
-                  ) : (
-                    <Icon name="arrow-up" />
-                  )}
-                  <span className="transcript__earlier-label">{history.more.label}</span>
-                </button>
-              ) : null}
-              {history.moreFailed ? (
-                <p className="work-trace__empty" role="alert">
-                  Couldn’t load earlier activity.
-                </p>
+              {history.days.length === 0 ? (
+                <>
+                  {earlier}
+                  {earlierIssue}
+                </>
               ) : null}
               {history.failed ? (
                 <Unavailable inline onRetry={view.retry} unloaded="this agent’s activity" />
@@ -220,11 +231,21 @@ function AgentView({
               ) : history.empty && items.length === 0 ? (
                 <p className="work-trace__empty">{workWords("work.activityEmpty")}</p>
               ) : null}
-              {history.days.map((day) => {
+              {history.days.map((day, index) => {
                 const label = agentHistoryDayLabel(day, today);
                 return (
                   <section aria-label={label} className="work-trace agent-view__day" key={day.day}>
-                    <h2 className="agent-view__day-label">{label}</h2>
+                    <div className="agent-view__day-head">
+                      <h2
+                        className="agent-view__day-label"
+                        ref={index === 0 ? firstDateRef : null}
+                        tabIndex={-1}
+                      >
+                        {label}
+                      </h2>
+                      {index === 0 ? earlier : null}
+                    </div>
+                    {index === 0 ? earlierIssue : null}
                     {day.items.map((item) => (
                       <HistoryItem item={item} key={item.key} />
                     ))}
@@ -277,7 +298,11 @@ function HistoryItem({ item }: { readonly item: AgentHistoryItem }) {
         }
         icon={<Icon name="list" />}
         label={row.action}
-      />
+        duration={<time dateTime={row.at}>{formatClockTime(row.at)}</time>}
+        wrap
+      >
+        {row.detail ? <p className="work-step__why">{row.detail}</p> : null}
+      </TraceLine>
     </div>
   );
 }

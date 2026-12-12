@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import { mockAgentLiveEpoch, mockAgentWorkAgents } from "../mock/mock-agent-work.js";
 import { mockConnectedAgents } from "../mock/mock-connected-agents.js";
 import { agentDock, agentHistory } from "./agent-view.js";
-import { workClock, workStepState, workTrace, type WorkTraceStep } from "./agent-work-trace.js";
+import {
+  workClock,
+  workStepState,
+  workTrace,
+  workTraceRuns,
+  type WorkTraceStep,
+} from "./agent-work-trace.js";
 import { plainSentence } from "./sentence-parts.js";
 
 const studio = { id: "rnr_00000000-0000-4000-8000-0000000000c1", name: "Studio Mac" };
@@ -101,6 +107,71 @@ describe("a connected agent's work as a trace", () => {
     expect(steps[0]!.id).toBe(trace.stretches[0]!.key);
     expect(trace.current?.state).toBe("done");
   });
+
+  it("distinguishes observations from computer actions and counts each failure once", () => {
+    const failure = {
+      state: "failed",
+      outcome: "failed",
+      failure: { from: "work", words: "Window closed" },
+    } as const;
+    const trace = workTrace([
+      operation(helium, 0, 1, { effect: "read" }),
+      operation(helium, 1, 2),
+      operation(helium, 2, 3),
+      operation(helium, 3, 4, failure),
+      operation(helium, 4, 5, failure),
+      operation(helium, 5, 6, { ...failure, effect: "read" }),
+    ]);
+    const steps = trace.stretches[0]!.steps;
+    expect(steps.map(({ head }) => [head.label, head.detail, head.errors])).toEqual([
+      ["Looked at Helium", "", 0],
+      ["2 actions completed", "", 0],
+      ["2 actions failed", "", 2],
+      ["Couldn’t look at Helium", "", 1],
+    ]);
+    expect(steps[2]).toMatchObject({ headline: "Couldn’t use Helium", detail: "Window closed" });
+  });
+
+  it("folds only long runs and counts attempts without hiding the latest problem", () => {
+    const failure = { state: "failed", outcome: "failed" } as const;
+    const steps = workTrace([
+      operation(helium, 0, 1),
+      operation(helium, 1, 2),
+      operation(helium, 2, 3, failure),
+      operation(helium, 3, 4, failure),
+      operation(helium, 4, 5),
+      operation(helium, 5, 6, failure),
+      operation(helium, 6, 7),
+      operation(helium, 7, 8, failure),
+    ]).stretches[0]!.steps;
+    expect(workTraceRuns(steps.slice(0, 3))[0]!.summary).toBeNull();
+    const runs = workTraceRuns(steps);
+    expect(runs.map(({ summary }) => summary)).toEqual([
+      { completed: "4 actions completed", failed: "3 failed" },
+      null,
+    ]);
+    expect(runs[1]!.steps).toEqual([steps.at(-1)]);
+    expect(runs.flatMap((run) => run.steps)).toEqual(steps);
+  });
+
+  it.each(["active", "asking", "refused", "unknown"] as const)(
+    "keeps %s rows between runs in view",
+    (state) => {
+      const step = workTrace([operation(helium, 0, 1)]).current!;
+      const rows = Array.from({ length: 9 }, (_, index) => ({
+        ...step,
+        id: String(index),
+        state: index === 4 ? state : step.state,
+      }));
+      const runs = workTraceRuns(rows);
+      expect(runs.map(({ summary }) => summary?.completed)).toEqual([
+        "4 actions completed",
+        undefined,
+        "4 actions completed",
+      ]);
+      expect(runs[1]!.steps).toEqual([rows[4]]);
+    },
+  );
 
   it("says why a step failed, the work's own words isolated as text from outside", () => {
     const failed = operation(helium, 0, 2, {
