@@ -62,9 +62,10 @@ export class HostBuildFiles {
 
   /** The bundle stored under `digest`, or null when it is missing or its bytes do not match. */
   async readBuild(digest: string): Promise<string | null> {
-    return (await this.#read(this.buildPath(digest), digest, limits.bundleBytes))?.toString(
-      "utf8",
-    ) ?? null;
+    return (
+      (await this.#read(this.buildPath(digest), digest, limits.bundleBytes))?.toString("utf8") ??
+      null
+    );
   }
 
   /** Stores a source snapshot and answers its digest: SHA-256 of its canonical JSON. */

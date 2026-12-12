@@ -82,7 +82,11 @@ function announcedPort(control: Readable, signal: AbortSignal): Promise<number> 
         text = text.slice(end + 1);
         try {
           const message = JSON.parse(line) as { event?: unknown; socket?: unknown; port?: unknown };
-          if (message.event === "listen" && message.socket === "http" && Number.isInteger(message.port)) {
+          if (
+            message.event === "listen" &&
+            message.socket === "http" &&
+            Number.isInteger(message.port)
+          ) {
             done();
             resolve(message.port as number);
             return;
@@ -118,13 +122,7 @@ async function healthy(url: string, token: string, signal: AbortSignal) {
 export const launchWorkerd: HostLauncher = async (input) => {
   const child = spawn(
     input.binary,
-    [
-      "serve",
-      input.config,
-      "--experimental",
-      "--control-fd=3",
-      `--import-path=${input.artifact}`,
-    ],
+    ["serve", input.config, "--experimental", "--control-fd=3", `--import-path=${input.artifact}`],
     {
       cwd: input.cwd,
       env: input.env,

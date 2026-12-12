@@ -10,9 +10,15 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostCredentialSecret, hostWorkerArtifact } from "@opensteer/plugin-host/worker-artifact";
-import { replacePrivateFileAtomically, securePrivateDirectory } from "@opensteer/shared/atomicPrivateFile";
+import {
+  replacePrivateFileAtomically,
+  securePrivateDirectory,
+} from "@opensteer/shared/atomicPrivateFile";
 import { engineProcessMachineId, engineProcessNamespace } from "../engine-process.js";
-import { pluginEngineUnavailableReason, type PluginEngineUnavailability } from "../engine-resources.js";
+import {
+  pluginEngineUnavailableReason,
+  type PluginEngineUnavailability,
+} from "../engine-resources.js";
 import { firstToGoUnderMemoryPressure, memoryKills } from "../memory-pressure.js";
 import {
   startHostCapabilityServer,
@@ -101,7 +107,8 @@ function hostEnvironment(secrets: Record<keyof typeof hostSecretVariables, strin
   for (const name of Object.keys(hostSecretVariables) as (keyof typeof hostSecretVariables)[])
     env[hostSecretVariables[name]] = secrets[name];
   if (process.platform === "win32")
-    for (const name of ["SystemRoot", "windir"]) if (process.env[name]) env[name] = process.env[name];
+    for (const name of ["SystemRoot", "windir"])
+      if (process.env[name]) env[name] = process.env[name];
   return env;
 }
 
@@ -187,7 +194,10 @@ export class PluginHostProcess {
       const running = this.#running;
       if (this.#state.status === "ready" && running) return this.#lease(running);
       if (this.#state.status === "unavailable")
-        throw new PluginHostError("not-started", this.#state.reason ?? "The plugin host is unavailable");
+        throw new PluginHostError(
+          "not-started",
+          this.#state.reason ?? "The plugin host is unavailable",
+        );
       const waiting =
         this.#state.status === "restarting" ? this.#changed.promise : this.#launchOnce();
       await new Promise<void>((resolve, reject) => {
@@ -244,7 +254,8 @@ export class PluginHostProcess {
   }
 
   #quiet(running: Running) {
-    if (running.leases.size > 0 || this.#capabilityCalls > 0 || this.#options.busy?.()) return false;
+    if (running.leases.size > 0 || this.#capabilityCalls > 0 || this.#options.busy?.())
+      return false;
     if (Date.now() - this.#lastActivity < this.#idleMs) return false;
     const wake = this.#options.nextWakeAt?.() ?? null;
     return wake === null || wake - Date.now() >= keepForMs;
@@ -369,7 +380,13 @@ export class PluginHostProcess {
           firstToGoUnderMemoryPressure(pid);
           killsBefore = memoryKills();
           this.#record = namespace
-            ? { namespace, pid, launchId: randomUUID(), config, ...(machineId ? { machineId } : {}) }
+            ? {
+                namespace,
+                pid,
+                launchId: randomUUID(),
+                config,
+                ...(machineId ? { machineId } : {}),
+              }
             : null;
           if (this.#record) await this.#ownership.record(this.#record);
         },
@@ -451,7 +468,11 @@ export class PluginHostProcess {
     }
     this.#failures = healthy ? 1 : this.#failures + 1;
     if (this.#failures >= 3) {
-      this.#set({ status: "unavailable", generation, reason: "The plugin host repeatedly stopped" });
+      this.#set({
+        status: "unavailable",
+        generation,
+        reason: "The plugin host repeatedly stopped",
+      });
       return;
     }
     this.#set({ status: "restarting", generation, reason: "The plugin host stopped" });

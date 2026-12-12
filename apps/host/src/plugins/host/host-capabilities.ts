@@ -163,7 +163,10 @@ async function answer<P extends Callback>(
     }
     case "/capabilities/accounts/rejected": {
       const rejected = input as CallbackInput<"/capabilities/accounts/rejected">;
-      if (!linked(invocation, rejected.accountId) || !linked(invocation, rejected.account.accountId))
+      if (
+        !linked(invocation, rejected.accountId) ||
+        !linked(invocation, rejected.account.accountId)
+      )
         return notLinked as CallbackOutput<P>;
       return call();
     }

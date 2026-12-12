@@ -58,9 +58,9 @@ describe("HostBuildFiles", () => {
     const digest = await files.putSource(source);
     expect(digest).toBe(sha256(canonicalJson(source)));
     // The same source in another key order is the same snapshot.
-    expect(
-      await files.putSource({ files: source.files, packageJson: source.packageJson }),
-    ).toBe(digest);
+    expect(await files.putSource({ files: source.files, packageJson: source.packageJson })).toBe(
+      digest,
+    );
     expect(await files.readSource(digest)).toEqual(source);
     await writeFile(files.sourcePath(digest), "{}");
     expect(await files.readSource(digest)).toBeNull();

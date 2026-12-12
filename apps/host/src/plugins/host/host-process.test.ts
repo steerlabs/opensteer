@@ -73,7 +73,9 @@ const last = () => launches.at(-1)!.child;
 const lastState = () => states.at(-1)!;
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+  });
   directory = await mkdtemp(join(tmpdir(), "host-process-"));
   launches = [];
   failNext = [];
@@ -114,9 +116,7 @@ describe("PluginHostProcess", () => {
     });
     const variables = Object.values(hostSecretVariables);
     expect(Object.keys(input.env).sort()).toEqual(
-      process.platform === "win32"
-        ? expect.arrayContaining(variables)
-        : [...variables].sort(),
+      process.platform === "win32" ? expect.arrayContaining(variables) : [...variables].sort(),
     );
     expect(input.env[hostSecretVariables.HOST_TOKEN]).toBe(lease.token);
     expect(input.env[hostSecretVariables.HOME_TOKEN]).toMatch(/^[0-9a-f]{64}$/u);
@@ -317,6 +317,8 @@ describe("pluginHostArtifact", () => {
       "/opt/opensteer/services/plugin-host/",
     );
     expect(pluginHostArtifact("file:///app/dist/chunk-ABC.js")).toBe("/app/dist/plugin-host/");
-    expect(pluginHostArtifact(import.meta.url)).toMatch(/packages[\\/]plugin-host[\\/]dist[\\/]worker$/u);
+    expect(pluginHostArtifact(import.meta.url)).toMatch(
+      /packages[\\/]plugin-host[\\/]dist[\\/]worker$/u,
+    );
   });
 });

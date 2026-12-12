@@ -2,8 +2,9 @@
  * The Home's typed client for the plugin host's routes. Each call holds a lease on the running
  * host for as long as it waits (so the host is not stopped under it), reads a bounded answer,
  * and fails with a `PluginHostError` whose kind says whether anything may have happened. A
- * caller's abort closes the connection, which the worker sees as its request's own abort.
+ * caller's abort resets the connection, which the worker sees as its request's own abort.
  */
+import { Agent } from "node:http";
 import {
   headers,
   limits,
@@ -17,6 +18,7 @@ import {
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { isNodeError } from "@opensteer/shared/nodeError";
 import { PluginHostError, hostInterrupted } from "./host-error.js";
+import { hostFetch, type HostBody } from "./host-transport.js";
 import type { HostLease } from "./host-process.js";
 
 /** Who a plugin request is for and which build answers it. */
@@ -32,7 +34,7 @@ export interface HostRequest {
   readonly path: string;
   readonly method: string;
   readonly headers?: HeadersInit;
-  readonly body?: BodyInit | null;
+  readonly body?: HostBody;
 }
 
 interface Exchange {
@@ -40,7 +42,7 @@ interface Exchange {
   readonly method: "GET" | "POST";
   readonly plugin?: string;
   readonly headers?: Record<string, string>;
-  readonly body?: BodyInit;
+  readonly body?: HostBody;
   readonly timeoutMs: number;
   readonly maximumBytes: number;
   readonly signal: AbortSignal | undefined;
@@ -66,13 +68,13 @@ function internal(invocation: string, name: string, build?: string): CallContext
   };
 }
 
-function refused(error: unknown): error is Error & { cause?: { code?: string } } {
-  const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
-  return isNodeError(cause) && cause.code === "ECONNREFUSED";
-}
+const refused = (error: unknown) => isNodeError(error) && error.code === "ECONNREFUSED";
 
 export class PluginHostClient {
   readonly #host: { lease(signal?: AbortSignal): Promise<HostLease> };
+  // One connection per request: workerd may close an idle one just as the Home reuses it, which
+  // would read as an interrupted call that never reached the host.
+  readonly #agent = new Agent({ keepAlive: false });
 
   constructor(host: { lease(signal?: AbortSignal): Promise<HostLease> }) {
     this.#host = host;
@@ -93,12 +95,16 @@ export class PluginHostClient {
 
   /** Describes `build` and runs its new migrations on the plugin's database. */
   prepare(plugin: string, build: string, invocation: string, signal?: AbortSignal) {
-    return this.#route("/__host/prepare", { build }, {
-      plugin,
-      context: internal(invocation, "prepare", build),
-      signal,
-      timeoutMs: 5 * minute,
-    });
+    return this.#route(
+      "/__host/prepare",
+      { build },
+      {
+        plugin,
+        context: internal(invocation, "prepare", build),
+        signal,
+        timeoutMs: 5 * minute,
+      },
+    );
   }
 
   /**
@@ -106,12 +112,16 @@ export class PluginHostClient {
    * background invocation, which its alarms use until the next activation.
    */
   activate(plugin: string, build: string, invocation: string, signal?: AbortSignal) {
-    return this.#route("/__host/activate", { build }, {
-      plugin,
-      context: internal(invocation, "activate", build),
-      signal,
-      timeoutMs: 2 * minute,
-    });
+    return this.#route(
+      "/__host/activate",
+      { build },
+      {
+        plugin,
+        context: internal(invocation, "activate", build),
+        signal,
+        timeoutMs: 2 * minute,
+      },
+    );
   }
 
   /** Wakes the plugin's active build: under `invocation`, or its background invocation. */
@@ -182,10 +192,11 @@ export class PluginHostClient {
     request: HostRequest,
     options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},
   ): Promise<Response> {
-    const own = new Headers(request.headers);
     // Only the Home names the plugin, caller and call; the worker strips identity of its own.
-    for (const name of [...own.keys()])
-      if (name === "authorization" || name.startsWith("x-opensteer-plugin")) own.delete(name);
+    const own = new Headers();
+    for (const [name, value] of new Headers(request.headers))
+      if (name !== "authorization" && !name.startsWith("x-opensteer-plugin"))
+        own.append(name, value);
     own.set(headers.build, call.build);
     own.set(headers.context, JSON.stringify({ ...call.context, build: call.build }));
     if (call.caller !== null) own.set(headers.caller, call.caller);
@@ -194,7 +205,7 @@ export class PluginHostClient {
       method: request.method as "GET" | "POST",
       plugin,
       headers: Object.fromEntries(own),
-      ...(request.body == null ? {} : { body: request.body }),
+      ...(request.body === undefined ? {} : { body: request.body }),
       timeoutMs: options.timeoutMs ?? 5 * minute,
       maximumBytes: 0,
       signal: options.signal,
@@ -239,7 +250,11 @@ export class PluginHostClient {
     plugin: string,
     call: HostCall,
     message: { readonly id: string | number; readonly method: string; readonly params?: unknown },
-    options: { readonly signal?: AbortSignal; readonly timeoutMs?: number; readonly maximumBytes?: number } = {},
+    options: {
+      readonly signal?: AbortSignal;
+      readonly timeoutMs?: number;
+      readonly maximumBytes?: number;
+    } = {},
   ): Promise<unknown> {
     const params = message.params as { name?: unknown } | undefined;
     const response = await this.serve(
@@ -304,7 +319,7 @@ export class PluginHostClient {
     },
   ): Promise<Output<R>> {
     const get = path === "/__host/health";
-    const { response, release, signal, settle } = await this.#exchange({
+    const { response, release, settle } = await this.#exchange({
       path,
       method: get ? "GET" : "POST",
       ...(options.plugin === undefined ? {} : { plugin: options.plugin }),
@@ -324,7 +339,6 @@ export class PluginHostClient {
         bytes = await readBoundedResponse(response, {
           maximumBytes: ok ? (options.maximumBytes ?? controlBytes) : errorBytes,
           sizeError: () => new PluginHostError("plugin", "The plugin host's answer is too large"),
-          signal,
         });
       } catch (error) {
         if (error instanceof PluginHostError) throw error;
@@ -356,42 +370,66 @@ export class PluginHostClient {
     }
   }
 
-  /** Sends one request on a lease. Answers once headers arrive; the body is the caller's. */
+  /**
+   * Sends one request on a lease. Answers once headers arrive; the body is the caller's. A host
+   * whose port refuses the connection has ended before the supervisor heard so; nothing was
+   * sent, so the request goes once more to the host that replaces it.
+   */
   async #exchange(exchange: Exchange) {
-    const lease = await this.#host.lease(exchange.signal);
     const timeout = AbortSignal.timeout(exchange.timeoutMs);
-    const signal = AbortSignal.any([
-      lease.lost,
-      timeout,
-      ...(exchange.signal ? [exchange.signal] : []),
-    ]);
-    /** Why the exchange failed, said from the side that ended it. */
-    const settle = (error: unknown): unknown => {
-      if (exchange.signal?.aborted) return exchange.signal.reason;
-      if (lease.lost.aborted) return lease.lost.reason;
-      if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
-      return hostInterrupted("The connection to the plugin host broke.", error);
-    };
-    try {
-      const response = await fetch(`${lease.url}${exchange.path}`, {
-        method: exchange.method,
-        headers: {
-          ...exchange.headers,
-          authorization: `Bearer ${lease.token}`,
-          ...(exchange.plugin === undefined ? {} : { [headers.plugin]: exchange.plugin }),
-        },
-        ...(exchange.body === undefined ? {} : { body: exchange.body, duplex: "half" }),
-        redirect: "manual",
-        signal,
-      });
-      return { response, release: lease.release, signal, settle };
-    } catch (error) {
-      lease.release();
-      if (refused(error) && !signal.aborted)
+    const callerSignals = exchange.signal ? [exchange.signal] : [];
+    const resendable = !(exchange.body instanceof ReadableStream);
+    for (let attempt = 1; ; attempt += 1) {
+      const lease = await this.#host.lease(AbortSignal.any([timeout, ...callerSignals]));
+      const signal = AbortSignal.any([lease.lost, timeout, ...callerSignals]);
+      /** Why the exchange failed, said from the side that ended it. */
+      const settle = (error: unknown): unknown => {
+        if (exchange.signal?.aborted) return exchange.signal.reason;
+        if (lease.lost.aborted) return lease.lost.reason;
+        if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
+        return hostInterrupted("The connection to the plugin host broke.", error);
+      };
+      try {
+        const response = await hostFetch(
+          this.#agent,
+          `${lease.url}${exchange.path}`,
+          {
+            method: exchange.method,
+            headers: {
+              ...exchange.headers,
+              authorization: `Bearer ${lease.token}`,
+              ...(exchange.plugin === undefined ? {} : { [headers.plugin]: exchange.plugin }),
+            },
+            ...(exchange.body === undefined ? {} : { body: exchange.body }),
+          },
+          signal,
+        );
+        return { response, release: lease.release, settle };
+      } catch (error) {
+        if (!refused(error) || exchange.signal?.aborted || timeout.aborted) {
+          lease.release();
+          throw settle(error);
+        }
+        const retry = attempt === 1 && resendable;
+        if (retry) {
+          // The lease stays held while waiting: the supervisor ends only the leases it still holds.
+          const ended = AbortSignal.any([
+            lease.lost,
+            timeout,
+            ...callerSignals,
+            AbortSignal.timeout(5_000),
+          ]);
+          await new Promise((resolve) => {
+            if (ended.aborted) resolve(undefined);
+            else ended.addEventListener("abort", resolve, { once: true });
+          });
+        }
+        lease.release();
+        if (retry && lease.lost.aborted && !timeout.aborted && !exchange.signal?.aborted) continue;
         throw new PluginHostError("not-started", "The plugin host was not listening", {
           cause: error,
         });
-      throw settle(error);
+      }
     }
   }
 }
