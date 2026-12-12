@@ -1222,7 +1222,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (error instanceof ComputerUseCleanupError) {
         // Keep the independent Host and database alive. An unsuccessful wait
         // never counts as a receipt or enters the normal crash/restart loop.
-        this.#reportWorkerWait(error.message);
+        this.#reportWorkerWait(safeErrorDetail(error));
         throw error;
       }
       if (error instanceof PersonalRunnerContainmentError) {
@@ -2621,14 +2621,14 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         return;
       }
       this.#completedStartupIntentEpoch = undefined;
-      // Host and PostgreSQL are independently live while the Runner is waiting
-      // for cleanup, even after the mode change has returned a timeout.
-      const backendDuringCleanup =
+      // A late cleanup receipt changes the retry advice, but the Runner stays
+      // degraded and the Host and PostgreSQL still need crash recovery.
+      const backendWhileRunnerPaused =
         spec.component !== "runner" &&
         this.#computerUseDrain !== undefined &&
-        this.#status.issue?.code === "shutdown-incomplete" &&
-        this.#status.issue.component === "runner";
-      if ((this.#status.state === "ready" && !this.#abort) || backendDuringCleanup) {
+        this.#status.state === "degraded" &&
+        this.#status.components.runner.state === "degraded";
+      if ((this.#status.state === "ready" && !this.#abort) || backendWhileRunnerPaused) {
         this.#messagingReadinessAbort?.abort(new Error("The Personal Host connection ended."));
         void this.#mutations
           .run(async () => {
@@ -2639,7 +2639,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
               result,
               recoveryIntentEpoch,
               stderr.text,
-              backendDuringCleanup,
+              backendWhileRunnerPaused,
             );
           })
           .catch(() => undefined);

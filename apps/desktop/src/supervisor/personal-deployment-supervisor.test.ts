@@ -3700,6 +3700,34 @@ describe("PersonalDeploymentSupervisor", () => {
     await fixture.supervisor.stop();
   });
 
+  it.each(["host", "postgresql"] as const)(
+    "recovers %s if it exits after late cleanup makes the Runner retryable",
+    async (component) => {
+      const settled = deferred<boolean>();
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        restartBackoffMs: 1,
+      });
+      fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+        settled: settled.promise,
+        withinGrace: Promise.resolve(false),
+      });
+      await fixture.supervisor.start();
+      await expect(fixture.supervisor.restartForAgentMode()).rejects.toThrow("Couldn't confirm");
+      settled.resolve(true);
+      await vi.waitFor(() =>
+        expect(fixture.supervisor.status.issue?.code).toBe("runner-unavailable"),
+      );
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+
+      childrenOf(fixture, component)[0]!.emit("exit", 1, null);
+      await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("ready"));
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      await fixture.supervisor.stop();
+    },
+  );
+
   it("recovers the backend once if both services exit just after the cleanup deadline", async () => {
     const settled = deferred<boolean>();
     const fixture = supervisorFixture(null, undefined, undefined, undefined, {
