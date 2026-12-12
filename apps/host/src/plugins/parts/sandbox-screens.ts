@@ -30,7 +30,9 @@ import { hostError } from "./sandbox-part.js";
 
 // What the person's screens read from a sandbox: its accounts, tools, skills, schedules, workflows
 // and webhooks, and the catalog. Each is a question to the plugin engine, asked as the personal
-// owner, with the answer cut to what the wire carries. Nothing here changes the engine.
+// owner, with the answer cut to what the wire carries. Nothing here changes the engine. A plugin
+// whose code runs on the plugin host keeps only its accounts in the engine: its tools, skills,
+// schedules and workflows come from the host's side (`HostCodeView`).
 
 /** The person's own authority over their plugins: the engine's owner, never a client's word. */
 const owner: PluginCaller = { caller: "personal", mode: "automatic" };
@@ -691,6 +693,63 @@ export async function sandboxScreen(
         sources.origin,
         detail.webhooks.map((webhook) => webhook.callbackUrl),
       ),
+    } satisfies Partial<InstalledPluginView>,
+  };
+}
+
+/** What a plugin whose code runs on the plugin host shows of that code on its screens. */
+export interface HostCodeView {
+  readonly tools: readonly PluginToolView[];
+  readonly skills: readonly { readonly name: string; readonly description: string }[];
+  readonly schedules: InstalledPluginView["schedules"];
+  readonly workflows: NonNullable<InstalledPluginView["workflows"]>;
+}
+
+/** A host plugin's code before the agent surface and background work describe it. */
+export const unlistedHostCode: HostCodeView = {
+  tools: [],
+  skills: [],
+  schedules: [],
+  workflows: [],
+};
+
+/**
+ * A host plugin's own part of its screen: its accounts from the engine when it declares any, and
+ * its code from `code`. Nothing of the engine's accounts-only record reads as code.
+ */
+export async function hostScreen(
+  sources: Parameters<typeof sandboxScreen>[0],
+  userId: UserId,
+  pluginId: string,
+  input: { readonly accounts: boolean; readonly code: HostCodeView },
+  signal?: AbortSignal,
+) {
+  const accounts = input.accounts
+    ? await sandboxScreen(sources, userId, pluginId, signal)
+    : undefined;
+  const access =
+    accounts?.access ??
+    (await pluginSettings(sources.settings, userId)).find((entry) => entry.pluginId === pluginId)
+      ?.access ??
+    "all";
+  const { tools, skills, schedules, workflows } = input.code;
+  return {
+    summary: accounts?.summary,
+    access,
+    view: {
+      requirements: accounts?.view.requirements ?? [],
+      tools: keysetPage([...tools], nameKey, { scope: "", max: pluginDetailPreview.tools }).items,
+      toolCount: tools.length,
+      skills: keysetPage([...skills], nameKey, { scope: "", max: pluginDetailPreview.skills })
+        .items,
+      skillCount: skills.length,
+      schedules: schedules.slice(0, 50),
+      workflows: workflows.slice(0, 50),
+      webhooks: [],
+      webhookUnavailable: null,
+      backgroundUnavailable:
+        accounts?.view.backgroundUnavailable ??
+        (access === "off" ? "This plugin is off. Its schedules and workflows cannot run." : null),
     } satisfies Partial<InstalledPluginView>,
   };
 }

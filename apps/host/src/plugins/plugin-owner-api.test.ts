@@ -315,6 +315,7 @@ function setup(
         version: 2,
         activationGeneration: 1,
         sandbox: true,
+        host: false,
         pages: false,
         server: false,
         transportId: null,

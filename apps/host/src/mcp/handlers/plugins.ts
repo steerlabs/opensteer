@@ -78,7 +78,7 @@ export class PluginToolHandlers {
     store: OpensteerStore;
     settings: PluginAgentStore;
     /** Every plugin's registry inventory and versions, and removal of what the engine does not run. */
-    owner: () => Pick<PluginOwnerApi, "agentInventory" | "engineVersion">;
+    owner: () => Pick<PluginOwnerApi, "agentInventory" | "engineVersion" | "hostSource">;
     exportFiles: (
       caller: AgentCaller,
       directory: string,
@@ -706,22 +706,38 @@ export class PluginToolHandlers {
   }
   async export(c: ToolCall<"opensteer_plugin_export">) {
     const context = this.options.authority.admit(c.caller);
-    const version =
-      c.input.version === undefined
-        ? undefined
-        : await this.#engineVersion(c.caller.userId, c.input.pluginId, c.input.version);
-    const files = await this.options.service.export(
-      { plugin: c.input.pluginId, ...(version ? { version } : {}) },
-      context,
-      c.signal,
-    );
+    const authorize = () => this.options.authority.assert(context, "export", c.input.pluginId);
+    // A plugin whose code runs on the plugin host exports the source its version was built from;
+    // the engine holds only that plugin's accounts. The engine authorizes its own exports.
+    const hosted = await this.options
+      .owner()
+      .hostSource(c.caller.userId, c.input.pluginId, c.input.version);
+    if (hosted) await authorize();
+    const files =
+      hosted ??
+      (await this.options.service.export(
+        {
+          plugin: c.input.pluginId,
+          ...(c.input.version === undefined
+            ? {}
+            : {
+                version: await this.#engineVersion(
+                  c.caller.userId,
+                  c.input.pluginId,
+                  c.input.version,
+                ),
+              }),
+        },
+        context,
+        c.signal,
+      ));
     await this.options.exportFiles(
       c.caller,
       c.input.directory,
       { kind: "files", files },
       async () => {
         await c.checkLive?.();
-        await this.options.authority.assert(context, "export", c.input.pluginId);
+        await authorize();
       },
       c.signal,
     );

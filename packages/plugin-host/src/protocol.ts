@@ -209,7 +209,14 @@ export const compile = z.object({
 });
 export type Compile = z.infer<typeof compile>;
 const compiled = z.discriminatedUnion("ok", [
-  ok.extend({ bundle: z.string(), digest: build, bytes: count, warnings: z.array(z.string()) }),
+  ok.extend({
+    bundle: z.string(),
+    digest: build,
+    bytes: count,
+    warnings: z.array(z.string()),
+    /** What the build declares, read with no accounts, database or network. */
+    description,
+  }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export type Compiled = z.infer<typeof compiled>;

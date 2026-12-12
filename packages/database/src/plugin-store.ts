@@ -107,7 +107,13 @@ export interface PluginInventoryItem {
   readonly description: string | null;
   readonly version: number;
   readonly activationGeneration: number;
+  /**
+   * Whether the plugin engine holds the active version: its code, or, beside host code, only its
+   * accounts.
+   */
   readonly sandbox: boolean;
+  /** Whether the active version's code runs on the plugin host. */
+  readonly host: boolean;
   readonly pages: boolean;
   readonly server: boolean;
   readonly transportId: string | null;
@@ -1085,6 +1091,7 @@ export class PluginStore {
       ])
       .select([
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
+        sql<boolean>`version.host is not null`.as("host"),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
         sql<string | null>`version.server->>'transportId'`.as("transportId"),

@@ -954,6 +954,8 @@ export function engineAccounts(options: {
                   sourceCommit: version.sourceCommit,
                   sourceRef: `deployments/${version.id}/source.json`,
                   hasPage: sandboxPage,
+                  // Beside host code the engine keeps only the version's accounts.
+                  ...(commit.host ? { accountsOnly: true as const } : {}),
                 },
                 pageSource:
                   commit.pageSource !== undefined

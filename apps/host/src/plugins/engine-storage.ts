@@ -108,7 +108,27 @@ export async function hasUnfinishedPluginWorkflows(
 }
 
 /**
- * The database, rather than a cache commit, decides which skill version a Run may pin. The
+ * The plugins whose active version runs on the plugin host. The engine may hold such a plugin's
+ * accounts, never its code, so nothing of the engine's decides its skills.
+ */
+export async function activeHostPlugins(databaseUrl: string): Promise<ReadonlySet<string>> {
+  return readEngineState(databaseUrl, async (client) => {
+    const schema = (await client.query<{ registry: boolean }>(`SELECT ${registryPresent}`)).rows[0];
+    if (!schema?.registry) return new Set();
+    const { rows } = await client.query<{ id: string }>(
+      `select plugin.id from public.plugins plugin
+       join public.plugin_versions version
+         on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
+       where version.host is not null and not plugin.deleting`,
+    );
+    return new Set(rows.map(({ id }) => id));
+  });
+}
+
+/**
+ * The database, rather than a cache commit, decides which skill version a Run may pin. A plugin
+ * whose code runs on the plugin host has no engine version here, though the engine holds its
+ * accounts. The
  * registry projects the Home's own engine owner; another owner, and an embedded engine without a
  * Host schema, read the engine's catalogue.
  */
@@ -128,7 +148,7 @@ export async function engineActiveVersions(
              from public.plugins plugin
              join public.plugin_versions version
                on (version.plugin_id, version.version) = (plugin.id, plugin.active_version)
-             where version.sandbox is not null and not plugin.deleting`,
+             where version.sandbox is not null and version.host is null and not plugin.deleting`,
           )
         : await client.query<{ id: string; active_deployment: string | null }>(
             `SELECT id, active_deployment FROM plugin_engine.plugin_engine_apps

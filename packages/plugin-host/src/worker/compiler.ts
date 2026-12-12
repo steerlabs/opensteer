@@ -209,11 +209,6 @@ export async function describe(loader: WorkerLoader, modules: Record<string, str
     if (slots.has(account.name)) throw new Error("Duplicate account slot: " + account.name);
     slots.add(account.name);
   }
-  for (const setting of value.settings)
-    if (setting.default === null)
-      throw new Error(
-        `Required setting ${setting.name} has no default. Setting values are not supported yet.`,
-      );
   if (
     value.startFailure?.reason === "start-failed" &&
     value.startFailure.message.includes("AppExportMissing")
@@ -279,12 +274,13 @@ async function build(env: Env, input: Compile): Promise<Compiled> {
   const bundle = JSON.stringify({ modules, migrations });
   const bytes = encoder.encode(bundle).length;
   if (bytes > codeLimit) throw new Error("Plugin bundle exceeds 64 MiB.");
-  await describe(env.LOADER, modules);
+  const described = await describe(env.LOADER, modules);
   return {
     ok: true,
     bundle,
     bytes,
     digest: await digest(bundle),
+    description: described,
     warnings: [...warnings, ...(built.warnings ?? [])],
   };
 }

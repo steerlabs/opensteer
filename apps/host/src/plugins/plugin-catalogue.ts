@@ -26,7 +26,14 @@ import { z } from "zod";
 import { PluginServiceError, type PluginCaller } from "./engine-protocol.js";
 import { keysetPage } from "./keyset-page.js";
 import { hostError } from "./parts/sandbox-part.js";
-import { pluginSettings, sandboxScreen, sandboxSummary } from "./parts/sandbox-screens.js";
+import {
+  hostScreen,
+  pluginSettings,
+  sandboxScreen,
+  sandboxSummary,
+  unlistedHostCode,
+  type HostCodeView,
+} from "./parts/sandbox-screens.js";
 import type { ServerPart } from "./parts/server-part.js";
 import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginService } from "./plugin-service.js";
@@ -42,7 +49,10 @@ export interface PluginCatalogueOptions {
 export interface CatalogueRow {
   readonly summary: PluginSummaryView;
   readonly namespace: string | null;
+  /** Whether the plugin engine holds the active version (its code, or a host plugin's accounts). */
   readonly sandbox: boolean;
+  /** Whether the active version's code runs on the plugin host. */
+  readonly host: boolean;
   /** What agents grant and call a server's tools under. */
   readonly provider: string | null;
   /** Where the server's own computer reaches it. */
@@ -265,6 +275,7 @@ export class PluginCatalogue {
       },
       namespace: item.namespace,
       sandbox: item.sandbox,
+      host: item.host,
       provider: item.server ? `app_server_${item.transportId ?? item.id}` : null,
       localUrl: placement?.port ? `http://127.0.0.1:${placement.port}` : null,
     };
@@ -332,6 +343,8 @@ export interface PluginScreenSources {
   readonly webhooks?: { readonly origin: () => Promise<string | undefined> };
   /** Present when this Host serves plugin pages. */
   readonly pages?: object;
+  /** What a host plugin's code shows: its tools, skills, schedules and workflows. */
+  readonly hostCode?: (owner: UserId, pluginId: string) => Promise<HostCodeView>;
 }
 
 const personal: PluginCaller = { caller: "personal", mode: "automatic" };
@@ -456,6 +469,7 @@ export async function agentInventory(
         name: plugin.name,
         namespace: row.namespace,
         sandbox: row.sandbox,
+        host: row.host,
         version: plugin.version,
         hasPage: plugin.hasPage,
         provider,
@@ -494,6 +508,24 @@ export async function pluginScreen(
                 : "Plugin pages are unavailable on this Host.",
         }
       : null;
+  if (row.host) {
+    const host = await hostScreen(
+      { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
+      userId,
+      pluginId,
+      {
+        accounts: row.sandbox,
+        code: (await sources.hostCode?.(userId, pluginId)) ?? unlistedHostCode,
+      },
+      signal,
+    );
+    return pluginReads["plugins.get"].output.parse({
+      plugin: { ...row.summary, ...host.summary },
+      ...host.view,
+      ...parts,
+      page: page(host.access),
+    } satisfies InstalledPluginView);
+  }
   if (row.sandbox) {
     const sandbox = await sandboxScreen(
       { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },

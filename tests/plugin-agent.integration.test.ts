@@ -299,6 +299,7 @@ function pluginOwner() {
   return {
     agentInventory: api.agentInventory.bind(api),
     engineVersion: api.engineVersion.bind(api),
+    hostSource: api.hostSource.bind(api),
   };
 }
 
