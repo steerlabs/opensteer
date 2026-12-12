@@ -10,6 +10,20 @@ a web build that runs as you. On a phone, a custom interface can supply a sideba
 and web screens. The sidebar calls its own plugin. Web screens use your session
 and need a separate web origin. Navigation and the composer stay in the phone app.
 
+## Building a plugin
+
+A [new sandbox plugin](../apps/runner/agent-skills/skills/plugins/references/plugin-format.md)
+uses TypeScript with `apps` 2.0.0-next.4 and Effect 4.1.6. It exports an Effect
+Layer named `app`. For a page, add a [pages part](../apps/runner/agent-skills/skills/plugins/references/writing-a-plugin.md#pages-part)
+to the same plugin. Existing plugins keep their format when you update them.
+The [classic reference](../apps/runner/agent-skills/skills/plugins/references/plugin-format-classic.md)
+covers plugins written with `defineApp`.
+
+An agent can [try a draft](../apps/runner/agent-skills/skills/plugins/references/plugin-testing.md)
+with fake accounts and temporary storage on the Home. Network access is off by
+default. In Auto or Full access, the agent can explicitly allow public network
+requests. Changes to outside services can outlive the draft.
+
 ## Try a custom interface (Beta)
 
 Ask an agent in a regular task to change Opensteer. The first time, the agent should

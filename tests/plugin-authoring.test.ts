@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import manifest from "../packages/plugin-framework/package.json" with { type: "json" };
 import { loadAgentSkillBundle } from "../apps/runner/src/skills/agent-skills.js";
 
@@ -12,23 +12,52 @@ const root = resolve(import.meta.dirname, "..");
 const bundle = await loadAgentSkillBundle(join(root, "apps/runner/agent-skills"));
 const skill = bundle.paths["opensteer:plugins"];
 const samples = join(skill, "samples");
+const references = join(skill, "references");
+const examples = (await readdir(samples, { withFileTypes: true }))
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
 const archive = `apps-${manifest.version}.tgz`;
 
-test("the Runner's kit typechecks and runs the authoring examples in a clean folder offline", async (context) => {
-  const cwd = await mkdtemp(join(tmpdir(), "opensteer-author-"));
-  context.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-  // Unit lanes can run without a preceding Runner build.
-  await run(process.execPath, ["packages/plugin-framework/scripts/authoring.mjs"], { cwd: root });
-  await cp(samples, cwd, { recursive: true });
-  await run("tar", ["-xzf", join(skill, "framework", archive)], { cwd });
-  const pkg = async (file: string) =>
-    JSON.parse(await readFile(join(cwd, file, "package.json"), "utf8"));
-  expect((await pkg("contacts")).dependencies).toEqual({
-    apps: manifest.version,
-    effect: manifest.dependencies.effect,
-  });
-  expect(await pkg("node_modules/apps")).toMatchObject({ name: "apps", version: manifest.version });
-  expect(await pkg("node_modules/effect")).toMatchObject({ version: manifest.dependencies.effect });
+test("every sandbox authoring code block quotes its tested sample exactly", async () => {
+  const guides = (await readdir(references)).filter(
+    (file) => file.startsWith("plugin-") || file === "writing-a-plugin.md",
+  );
+  const quoted = new Set<string>();
+  for (const file of guides) {
+    const guide = await readFile(join(references, file), "utf8");
+    const blocks = [
+      ...guide.matchAll(/^<!-- sample: ([\w./-]+) -->\n+^```\w+\n([\s\S]+?)^```$/gmu),
+    ];
+    expect(guide.match(/^(?:```|~~~)/gmu)?.length ?? 0, file).toBe(blocks.length * 2);
+    for (const [, source, block] of blocks) {
+      const example = source!.split("/")[0]!;
+      expect(examples, file).toContain(example);
+      const sample = await readFile(join(samples, source!), "utf8");
+      expect("\n" + sample, file + " quotes " + source).toContain("\n" + block);
+      quoted.add(example);
+    }
+  }
+  expect([...quoted].sort()).toEqual(examples.toSorted());
+  const instructions = await readFile(join(references, "plugin-testing.md"), "utf8");
+  for (const command of [
+    'cp -R "$SKILL/samples/." .',
+    `tar -xzf "$SKILL/framework/${archive}"`,
+    "node node_modules/typescript/lib/tsc.js --noEmit",
+    "node --test contacts/check.ts",
+  ])
+    expect(instructions).toContain(command);
+});
+
+describe("the Runner's offline kit in a clean folder", () => {
+  let cwd: string;
+  beforeAll(async () => {
+    // Unit lanes can run without a preceding Runner build.
+    await run(process.execPath, ["packages/plugin-framework/scripts/authoring.mjs"], { cwd: root });
+    cwd = await mkdtemp(join(tmpdir(), "opensteer-author-"));
+    await cp(samples, cwd, { recursive: true });
+    await run("tar", ["-xzf", join(skill, "framework", archive)], { cwd });
+    return () => rm(cwd, { recursive: true, force: true });
+  }, 120_000);
   const node = async (...args: string[]) => {
     const { stdout } = await run(process.execPath, args, {
       cwd,
@@ -36,6 +65,30 @@ test("the Runner's kit typechecks and runs the authoring examples in a clean fol
     });
     return stdout;
   };
-  await node("node_modules/typescript/lib/tsc.js", "--noEmit");
-  expect(await node("--test", "contacts/check.ts")).toContain("a caller lists contacts");
-}, 120_000);
+
+  test("the sample manifests match the bundled dependencies and the examples typecheck", async () => {
+    const pkg = async (file: string) =>
+      JSON.parse(await readFile(join(cwd, file, "package.json"), "utf8"));
+    for (const example of examples)
+      expect((await pkg(example)).dependencies).toEqual({
+        apps: manifest.version,
+        effect: manifest.dependencies.effect,
+      });
+    expect(await pkg("node_modules/apps")).toMatchObject({
+      name: "apps",
+      version: manifest.version,
+    });
+    expect(await pkg("node_modules/effect")).toMatchObject({
+      version: manifest.dependencies.effect,
+    });
+    await node("node_modules/typescript/lib/tsc.js", "--noEmit");
+  }, 60_000);
+
+  test.each(examples)(
+    "%s runs its apps/testing test",
+    async (name) => {
+      expect(await node("--test", name + "/check.ts")).toMatch(/pass 1\b/u);
+    },
+    60_000,
+  );
+});
