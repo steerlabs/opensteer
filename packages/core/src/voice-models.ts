@@ -5,8 +5,17 @@ import { selectionForModelEffort } from "./model-effort.js";
 /** What opens a call in its Thread; it stands for the call and carries nothing to answer. */
 export const voiceCallSeed = "Voice call";
 
-/** A ready driver advertises audio separately from its model inventory.
- * Older computers only offered Codex realtime, with a subscription. */
+type VoiceDriver = {
+  readonly driverKind: string;
+  readonly readiness: string;
+  readonly voiceCalls?: boolean | undefined;
+};
+
+/** Before drivers advertised audio explicitly, only Codex supported calls. */
+export function driverSupportsVoice(driver: VoiceDriver): boolean {
+  return driver.readiness !== "unavailable" && (driver.voiceCalls ?? driver.driverKind === "codex");
+}
+
 export function voiceAccountReady(
   catalog: {
     readonly driverKind: string;
@@ -14,14 +23,18 @@ export function voiceAccountReady(
     readonly models: readonly { unavailableReason?: string | undefined }[];
     readonly connections: readonly { status: string; authKind?: string | undefined }[];
   },
-  driver: { readonly readiness: string; readonly voiceCalls?: boolean | undefined } | undefined,
+  driver: VoiceDriver | undefined,
 ): boolean {
-  if (!driver || driver.readiness === "unavailable" || catalog.status !== "ready") return false;
-  const codex = catalog.driverKind === "codex";
-  if (!(driver.voiceCalls ?? codex) || !catalog.models.some((model) => !model.unavailableReason))
+  if (
+    !driver ||
+    driver.driverKind !== catalog.driverKind ||
+    !driverSupportsVoice(driver) ||
+    catalog.status !== "ready" ||
+    !catalog.models.some((model) => !model.unavailableReason)
+  )
     return false;
   return (
-    !codex ||
+    catalog.driverKind !== "codex" ||
     catalog.connections.some(
       (connection) => connection.status === "connected" && connection.authKind === "subscription",
     )

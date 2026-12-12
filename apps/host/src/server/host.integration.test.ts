@@ -3245,7 +3245,7 @@ describe("durable harness catalogs", () => {
   it.each([false, true])(
     "offers Voice only on a computer that can relay a call (voice-run-v1: %s)",
     async (canRelay) => {
-      const driver: TestRunnerHarnessDriver = {
+      const legacyCodex: TestRunnerHarnessDriver = {
         accessModes: [...ThreadAccessModeSchema.options],
         driverKind: "codex",
         readiness: "configured",
@@ -3260,20 +3260,25 @@ describe("durable harness catalogs", () => {
           },
         ],
       };
+      const realtime = { ...legacyCodex, driverKind: "native", voiceCalls: true };
+      const textOnly = { ...legacyCodex, driverKind: "claude" };
       const app = await harnessCatalogServer({
         connected: true,
         environmentKind: "main",
         resourcePlace: hostingPlace,
         runnerOwner: ownerId,
         runnerCapabilities: ["agent-tools-plan-v1", ...(canRelay ? ["voice-run-v1"] : [])],
-        // Older Codex drivers omitted the flag. Other engines must opt in.
-        harnessDrivers: [driver, { ...driver, driverKind: "native", voiceCalls: true }],
+        harnessDrivers: [legacyCodex, realtime, textOnly],
       }).server;
       try {
         const { environments } = await injectTestResource(app, "environment");
         const computer = environments.find(({ id }) => id === hostingPlace.environmentId)!;
         expect(computer.can.executeTasks).toBe(true);
-        expect(computer.harnessDrivers).toHaveLength(2);
+        expect(computer.harnessDrivers).toEqual([
+          canRelay ? legacyCodex : { ...legacyCodex, voiceCalls: false },
+          { ...realtime, voiceCalls: canRelay },
+          textOnly,
+        ]);
         for (const engine of computer.harnessDrivers) {
           expect(engine.readiness).toBe("configured");
           expect(
@@ -3286,7 +3291,7 @@ describe("durable harness catalogs", () => {
               },
               engine,
             ),
-          ).toBe(canRelay);
+          ).toBe(canRelay && engine.driverKind !== textOnly.driverKind);
         }
       } finally {
         await app.close();

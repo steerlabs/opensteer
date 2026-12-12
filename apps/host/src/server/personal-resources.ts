@@ -7,6 +7,7 @@ import {
   TabIdSchema,
   tabGroupsMaxPerOwner,
   tabsMaxPerOwner,
+  driverSupportsVoice,
   excludedBackgroundAccounts,
   runnerAgentToolsFailure,
   type AuthenticatedSession,
@@ -498,8 +499,8 @@ export class PersonalResources {
               readiness: "unavailable" as const,
               reason: toolFailure,
             };
-          // Older Codex drivers omit the flag. Only infer audio on a Runner that can relay it.
-          if (!canRelayVoice && driver.readiness !== "unavailable")
+          // Override only an audio capability the Runner cannot relay.
+          if (!canRelayVoice && driverSupportsVoice(driver))
             return { ...driver, voiceCalls: false };
           return driver;
         }),
