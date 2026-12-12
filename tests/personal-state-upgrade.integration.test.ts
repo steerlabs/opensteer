@@ -28,6 +28,7 @@ import { agentGrantsMigrationName } from "../packages/database/src/agent-grants-
 import { agentSessionsMigrationName } from "../packages/database/src/agent-sessions-migration.js";
 import { agentDirectoryMigrationName } from "../packages/database/src/agent-directory-migration.js";
 import { uiReviewMigrationName } from "../packages/database/src/ui-review-migration.js";
+import { hostPluginsMigrationName } from "../packages/database/src/host-plugins-migration.js";
 import { agentEntityMigrationName } from "../packages/database/src/agent-entity-migration.js";
 import {
   removeOrganizationsMigrationName,
@@ -355,6 +356,7 @@ test("carries a person's work from a database the released Home last migrated th
       "0200_answer_attachments",
       agentEntityMigrationName,
       uiReviewMigrationName,
+      hostPluginsMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

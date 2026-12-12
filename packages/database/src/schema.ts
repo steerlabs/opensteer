@@ -1990,6 +1990,79 @@ export interface PluginStaticPages {
   readonly sizeBytes: number;
 }
 
+/** The build a version runs on the plugin host, and the source it was built from. */
+export interface PluginHostCode {
+  /** SHA-256 hex of the bundle: the build's name in `plugin_host_builds` and on disk. */
+  readonly build: string;
+  /** SHA-256 hex of the source snapshot the bundle was built from. */
+  readonly sourceDigest: string;
+  readonly appsVersion: string;
+  readonly effectVersion: string;
+  readonly contractVersion: 2;
+  readonly bytes: number;
+}
+
+/**
+ * A plugin host execution's call: what was admitted, whether it was sent, and the plugin's open
+ * questions between rounds. The host keeps nothing between rounds; this is all there is.
+ */
+export interface PluginHostCall {
+  readonly plugin: string;
+  readonly version: number;
+  readonly build: string;
+  readonly calls: readonly {
+    readonly tool: string;
+    readonly inputDigest: string;
+    readonly readOnly: boolean;
+  }[];
+  /** When the Home claimed the round's send (ISO): a send that never reported has an unknown outcome. */
+  readonly sentAt: string | null;
+  /** The question round, from 0. */
+  readonly round: number;
+  /** The plugin's open questions and the state it asked to have sent back with the answers. */
+  readonly pending: {
+    readonly requestState: string;
+    readonly inputRequests: Readonly<Record<string, unknown>>;
+  } | null;
+  /** The person's answers to the open questions so far, by question key. */
+  readonly answers: Readonly<Record<string, unknown>>;
+}
+
+/** Why a host plugin could not start, as it last reported. */
+export interface PluginHostStartFailure {
+  readonly reason: "missing-setting" | "invalid-setting" | "start-failed";
+  readonly message: string;
+  readonly settings: readonly string[];
+  /** Epoch milliseconds. */
+  readonly at: number;
+}
+
+/** Stored runs of code the active build does not have: kept, and not woken for. */
+export interface PluginHostParkedRuns {
+  readonly kind: "workflow" | "scheduled-job" | "entity";
+  readonly name: string;
+  readonly runs: number;
+}
+
+export type PluginHostRunStatus =
+  | "running"
+  | "sleeping"
+  | "waiting"
+  | "suspended"
+  | "cancelling"
+  | "parked"
+  | "retrying"
+  | "skipped"
+  | "failed"
+  | "completed"
+  | "cancelled";
+
+export interface PluginHostRunError {
+  readonly tag: string | null;
+  readonly message: string;
+  readonly detail: unknown;
+}
+
 export interface PluginVersionTable {
   pluginId: string;
   version: number;
@@ -1999,7 +2072,10 @@ export interface PluginVersionTable {
     readonly sourceRef: string;
     readonly sourceCommit: string | null;
     readonly hasPage: boolean | null;
+    /** The engine keeps only this host version's accounts: the deployment runs no code. */
+    readonly accountsOnly?: true;
   } | null>;
+  host: Generated<PluginHostCode | null>;
   pages: JsonColumn<PluginStaticPages | null>;
   server: JsonColumn<import("./plugin-server-store.js").PluginServerDescriptor | null>;
   pageSource: "sandbox" | "pages" | "server" | null;
@@ -2285,6 +2361,9 @@ export interface DatabaseSchema {
     handoff: boolean;
     result: JsonColumn<Record<string, z.infer<ReturnType<typeof z.json>>> | null>;
     reason: string | null;
+    /** Which side runs it: the engine, or the plugin host (with its call in `hostCall`). */
+    runner: Generated<"engine" | "host">;
+    hostCall: Generated<PluginHostCall | null>;
     createdAt: Generated<Date>;
     updatedAt: Generated<Date>;
   };
@@ -2516,6 +2595,60 @@ export interface DatabaseSchema {
   pluginHostedCleanupQueue: Omit<AppHostedCleanupQueueTable, "appId"> & {
     pluginId: string;
     deploymentId: string | null;
+  };
+  /** A plugin host build's description, once per build: versions may share a build. */
+  pluginHostBuilds: {
+    digest: string;
+    description: JsonColumn<Readonly<Record<string, unknown>>>;
+    createdAt: Timestamp;
+  };
+  /** The tools a host plugin's active build last listed, and the build that listed them. */
+  pluginHostTools: {
+    pluginId: string;
+    build: string;
+    name: string;
+    title: string | null;
+    description: string | null;
+    annotations: JsonColumn<Readonly<Record<string, unknown>>>;
+    inputSchema: JsonColumn<Readonly<Record<string, unknown>>>;
+    outputSchema: JsonColumn<Readonly<Record<string, unknown>> | null>;
+    meta: JsonColumn<Readonly<Record<string, unknown>>>;
+    /** Why agents cannot call it, as the plugin said: listed, and not callable. */
+    blocked: JsonColumn<{ readonly message: string } | null>;
+    listedAt: Timestamp;
+  };
+  /** What a host plugin last reported: when it next wakes, and why it could not start. */
+  pluginHostState: {
+    pluginId: string;
+    nextWakeAt: NullableTimestamp;
+    failure: JsonColumn<PluginHostStartFailure | null>;
+    parked: JsonColumn<readonly PluginHostParkedRuns[]>;
+    updatedAt: Timestamp;
+  };
+  /** A host plugin's scheduled and workflow runs, as it reported them. */
+  pluginHostRuns: {
+    pluginId: string;
+    kind: "workflow" | "scheduled";
+    /** The workflow's or the scheduled job's name. */
+    name: string;
+    /** The workflow's execution ID, or the scheduled slot's time as the plugin wrote it. */
+    runKey: string;
+    status: PluginHostRunStatus;
+    startedAt: Timestamp;
+    updatedAt: Timestamp;
+    wakeAt: NullableTimestamp;
+    error: JsonColumn<PluginHostRunError | null>;
+    /** The workflow's start payload, at most 4,096 bytes of JSON as the plugin bounds it. */
+    payload: JsonColumn<unknown>;
+    forUser: string | null;
+    stateCleared: Generated<boolean>;
+  };
+  /** A host plugin's settings the Home generated, sealed. */
+  pluginHostSettings: {
+    pluginId: string;
+    name: string;
+    encryptedValue: string;
+    updatedAt: Timestamp;
   };
   attachments: AttachmentTable;
   computerUsePolicies: ComputerUsePolicyTable;

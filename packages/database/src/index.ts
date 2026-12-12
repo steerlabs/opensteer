@@ -195,6 +195,7 @@ export type {
   PluginVersion,
 } from "./plugin-store.js";
 export * from "./plugin-server-store.js";
+export * from "./plugin-host-store.js";
 export { PluginHostingStore, isShareablePage } from "./plugin-hosting-store.js";
 export type {
   PluginAccessGrant,

@@ -116,8 +116,10 @@ import {
 } from "./answer-attachments-migration.js";
 export { answerAttachmentsMigrationName } from "./answer-attachments-migration.js";
 import { uiReviewMigrationName, applyUiReview } from "./ui-review-migration.js";
+import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
+export { hostPluginsMigrationName } from "./host-plugins-migration.js";
 export { agentEntityMigrationName } from "./agent-entity-migration.js";
 export { pluginRegistryMigrationName } from "./plugin-registry-migration.js";
 export { pluginConnectionsMigrationName } from "./plugin-connections-migration.js";
@@ -1570,6 +1572,7 @@ export function migrationProvider(options?: {
               [answerAttachmentsMigrationName]: { up: applyAnswerAttachments },
               [agentEntityMigrationName]: { up: applyAgentEntity },
               [uiReviewMigrationName]: { up: applyUiReview },
+              [hostPluginsMigrationName]: { up: applyHostPlugins },
             }
           : {}),
       };

@@ -46,7 +46,12 @@ import {
   type RunnerId,
   type ThreadId,
 } from "@opensteer/core";
-import type { DatabaseSchema, DefaultPluginRecord, PluginStaticPages } from "./schema.js";
+import type {
+  DatabaseSchema,
+  DefaultPluginRecord,
+  PluginHostCode,
+  PluginStaticPages,
+} from "./schema.js";
 import { idempotencyConflict, jsonValue } from "./store-primitives.js";
 
 async function renamePluginRecord(
@@ -75,6 +80,7 @@ export type PluginPageSource = Selectable<DatabaseSchema["pluginVersions"]>["pag
 
 export interface PluginParts {
   readonly sandbox?: PluginSandbox | null;
+  readonly host?: PluginHostCode | null;
   readonly pages?: PluginStaticPages | null;
   readonly server?: PluginServerDescriptor | null;
   readonly pageSource: PluginPageSource;
@@ -252,6 +258,7 @@ function versionsQuery(db: Kysely<DatabaseSchema>) {
       "version.pluginId",
       "version.version",
       "version.sandbox",
+      "version.host",
       "version.pages",
       "version.server",
       "version.pageSource",
@@ -301,9 +308,39 @@ function pluginName(name: string) {
   return outsideName(AppNameSchema.parse(name), 160) || "Plugin";
 }
 
+const sha256Hex = /^[a-f0-9]{64}$/u;
+
 function validateParts(parts: PluginParts) {
-  if (!parts.sandbox && !parts.pages && !parts.server)
+  if (!parts.sandbox && !parts.host && !parts.pages && !parts.server)
     throw new OpensteerError({ code: "bad_request", message: "Publish at least one plugin part." });
+  // A host version's sandbox is the engine's record of its accounts and runs no code.
+  if (parts.host && parts.sandbox && !parts.sandbox.accountsOnly)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "A plugin version runs either engine code or host code, not both.",
+    });
+  if (parts.sandbox?.accountsOnly && !parts.host)
+    throw new OpensteerError({
+      code: "bad_request",
+      message: "An accounts-only sandbox belongs to a version with host code.",
+    });
+  if (parts.host) {
+    const { build, sourceDigest, appsVersion, effectVersion, contractVersion, bytes } = parts.host;
+    if (
+      !sha256Hex.test(build) ||
+      !sha256Hex.test(sourceDigest) ||
+      contractVersion !== 2 ||
+      !Number.isSafeInteger(bytes) ||
+      bytes < 1 ||
+      ![appsVersion, effectVersion].every(
+        (version) => typeof version === "string" && version.length > 0 && version.length <= 100,
+      )
+    )
+      throw new OpensteerError({
+        code: "bad_request",
+        message: "The plugin's host build is invalid.",
+      });
+  }
   if (
     (parts.pageSource === "pages" && !parts.pages) ||
     (parts.pageSource === "sandbox" && !parts.sandbox?.hasPage) ||
@@ -321,7 +358,7 @@ function validateParts(parts: PluginParts) {
       !Number.isSafeInteger(sizeBytes) ||
       sizeBytes < 1 ||
       sizeBytes > (bundle ? appBundleMaxBytes : appMaxBytes) ||
-      (sha256 && !/^[a-f0-9]{64}$/u.test(sha256)) ||
+      (sha256 && !sha256Hex.test(sha256)) ||
       (bundle &&
         (!AppBundleManifestSchema.safeParse(bundle).success ||
           !bundle["index.html"] ||
@@ -371,6 +408,7 @@ async function pruneInactivePayloads(
     .where("version.version", "<", floor)
     .where("version.prunedAt", "is", null)
     .where("version.sandbox", "is", null)
+    .where("version.host", "is", null)
     .where("version.packageDigest", "is", null)
     .where(
       sql<boolean>`
@@ -761,6 +799,18 @@ export class PluginStore {
       const replay = await this.#replay(tx, input);
       if (replay) return replay;
       validateParts(input);
+      if (
+        input.host &&
+        !(await tx
+          .selectFrom("pluginHostBuilds")
+          .select("digest")
+          .where("digest", "=", input.host.build)
+          .executeTakeFirst())
+      )
+        throw new OpensteerError({
+          code: "conflict",
+          message: "The plugin's host build is not recorded.",
+        });
       if (Boolean(input.server) !== Boolean(input.stagedServer))
         throw new OpensteerError({
           code: "conflict",
@@ -808,6 +858,7 @@ export class PluginStore {
           pluginId: plugin.id,
           version,
           sandbox: input.sandbox ? jsonValue(input.sandbox) : null,
+          host: input.host ? jsonValue(input.host) : null,
           pages: input.pages ? jsonValue(input.pages) : null,
           server: input.server ? jsonValue(input.server) : null,
           pageSource: input.pageSource,
@@ -1233,6 +1284,20 @@ export class PluginStore {
     return sandbox
       ? { ...sandbox, activationGeneration: Number(sandbox.activationGeneration) }
       : null;
+  }
+
+  /** The host build the plugin's active version runs, while agents may use the plugin. */
+  async activeHost(
+    owner: UserId,
+    pluginId: string,
+  ): Promise<{ version: number; host: PluginHostCode; activationGeneration: number } | null> {
+    const active = await activeEnabledVersions(this.database, owner)
+      .select(["version.version", "version.host", "plugin.activationGeneration"])
+      .where("plugin.id", "=", pluginId)
+      .where("version.host", "is not", null)
+      .$narrowType<{ host: NotNull }>()
+      .executeTakeFirst();
+    return active ? { ...active, activationGeneration: Number(active.activationGeneration) } : null;
   }
 
   async rename(

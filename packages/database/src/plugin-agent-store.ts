@@ -455,6 +455,7 @@ export class PluginAgentStore {
         | "reason"
         | "terminalEvidenceAt"
         | "contactLostAt"
+        | "hostCall"
       >
     >,
     runId?: import("@opensteer/core").RunId | null,
@@ -473,11 +474,32 @@ export class PluginAgentStore {
   async update(id: string, input: Parameters<PluginAgentStore["updateLive"]>[1]) {
     return (await this.updateLive(id, input)) ?? (await this.execution(id))!;
   }
-  unfinished() {
+  /** Unfinished executions, of one runner when named. */
+  unfinished(runner?: PluginExecutionRecord["runner"]) {
     return this.database
       .selectFrom("pluginExecutions")
       .selectAll()
       .where("state", "in", ["running", "waiting", "answered"])
+      .$if(runner !== undefined, (query) => query.where("runner", "=", runner!))
       .execute();
+  }
+  /**
+   * Claims a host execution's send for `round`: once, while it still runs and nothing was sent in
+   * that round. Undefined when it was claimed, ended or moved to another round: do not send.
+   */
+  claimHostSend(id: string, round: number) {
+    return this.database
+      .updateTable("pluginExecutions")
+      .set({
+        hostCall: sql`jsonb_set(host_call, '{sentAt}', to_jsonb(now()))`,
+        updatedAt: new Date(),
+      })
+      .where("id", "=", id)
+      .where("runner", "=", "host")
+      .where("state", "=", "running")
+      .where(sql<boolean>`(host_call->>'round')::integer = ${round}`)
+      .where(sql<boolean>`coalesce(host_call->'sentAt', 'null'::jsonb) = 'null'::jsonb`)
+      .returningAll()
+      .executeTakeFirst();
   }
 }
