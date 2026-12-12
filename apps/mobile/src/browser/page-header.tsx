@@ -160,9 +160,14 @@ export function usePageHeader(props: {
               type: "button",
             },
           ];
+    const appBar = isApp && Platform.OS === "ios";
     navigation.setOptions({
-      ...(isApp && Platform.OS === "ios" ? barOverContentOptions(glass) : {}),
-      headerTransparent: noRow || (isApp && Platform.OS === "ios"),
+      // headerTransparent lets the page extend under the bar. The stack's explicit background
+      // still paints a strip behind the empty row unless we clear it while Back is on the side.
+      ...(appBar
+        ? barOverContentOptions(glass)
+        : { headerStyle: { backgroundColor: noRow ? "transparent" : color.background } }),
+      headerTransparent: noRow || appBar,
       headerRight: () =>
         noRow ? null : appSections !== null && Platform.OS === "android" ? (
           <View style={styles.actions}>
