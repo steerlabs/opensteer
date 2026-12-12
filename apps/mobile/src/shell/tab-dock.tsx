@@ -1,6 +1,14 @@
 import type { HostClient } from "@opensteer/client/host";
 import * as Haptics from "expo-haptics";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { I18nManager, Pressable, StyleSheet, View } from "react-native";
 import Animated, {
   Easing,
@@ -59,9 +67,8 @@ import { useTabsGlance } from "../tabs/use-tabs-at-work.js";
  * take its taps; the field, though, rests under the sheet unchanged, and the dock fades back into
  * the room it kept when the sheet closes rather than the field shrinking to make room again.
  *
- * Where it stands is Home's own state, never a guess of its own: a press switches Home's place,
- * both places already built (`HomePlacesNavigator`), so the pill sets off on its spring in the
- * same frame as the places' fade, both on the UI thread, with nothing being built under either.
+ * Home owns the selection. Its layout effect starts the fade while this one starts the pill
+ * in the same commit. Each place stays mounted after its first visit.
  *
  * A place's dot says what is happening in the other place only: a task asking something while
  * Tabs is in front, an agent at work in Tabs while the new task is. Home's own Menu opens the
@@ -201,7 +208,7 @@ function TabDock(props: {
   }));
   const index = marked === "NewTask" ? 0 : 1;
   const offset = useSharedValue(index * item);
-  useEffect(() => {
+  useLayoutEffect(() => {
     offset.value = withSpring(index * item, pillSpring);
   }, [index, offset]);
   const direction = rail ? 1 : rtl ? -1 : 1;

@@ -12,9 +12,14 @@ import {
   type TabRouterOptions,
   type TypedNavigator,
 } from "@react-navigation/native";
-import { useEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { duration } from "../ui/motion.js";
 
 /**
@@ -77,7 +82,8 @@ function Place(props: {
 }): ReactNode {
   const { active, base } = props;
   const shown = useSharedValue(base || (active && !props.arriving) ? 1 : 0);
-  useEffect(() => {
+  // Start in the same commit as the dock pill, before passive screen work.
+  useLayoutEffect(() => {
     if (!base) shown.value = withTiming(active ? 1 : 0, fade);
   }, [active, base, shown]);
   const style = useAnimatedStyle(() => ({ opacity: shown.value }));
@@ -104,8 +110,8 @@ const placesRouter = TabRouter as RouterFactory<
   TabRouterOptions
 >;
 
-/** As long as the stack's own fade between roots (`topLevelScreenOptions`). */
-const fade = { duration: duration.enter } as const;
+/** Show the incoming place immediately and slow into the last frame. */
+const fade = { duration: duration.enter, easing: Easing.out(Easing.quad) } as const;
 
 const styles = StyleSheet.create({
   place: { ...StyleSheet.absoluteFill },

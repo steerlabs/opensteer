@@ -11,7 +11,7 @@ import type { SidebarDrawerMethods } from "./sidebar-drawer.js";
  *   its handler reconfigured), so a clear drawer still counts as shown and keeps the screen's
  *   touches, or a drawn one lets them through;
  * - a new width (a rotation, a fold) lands the drawer somewhere other than where it was heading;
- * - a close of a drawer already closing restarts its spring and stalls the slide;
+ * - a close of a drawer already closing restarts the animation and stalls the slide;
  * - opened where the glass is not yet made, it frosts from nothing, or a close in that frame is
  *   overtaken by the open;
  * - the list does not move with the finger, so the drawer looks set off rather than pulled;
@@ -129,7 +129,6 @@ vi.mock("react-native-reanimated", async () => {
       harness.running.delete(value);
       cut?.done?.(false);
     },
-    Easing: { bezier: () => (t: number) => t },
     ReduceMotion: { System: "system" },
     useAnimatedReaction: (
       prepare: () => unknown,
@@ -155,7 +154,6 @@ vi.mock("react-native-reanimated", async () => {
       },
     }),
     useSharedValue: <T,>(initial: T) => React.useState(() => shared(initial))[0],
-    withSpring: animation,
     withTiming: animation,
   };
 });
@@ -214,7 +212,8 @@ function pull(points: number, speed?: number) {
   act(() => pan.onFinalize({ canceled: false }));
 }
 
-function mount(options: { swipeOpen?: boolean } = {}) {
+function mount(options: { swipeOpen?: boolean; side?: "left" | "right" } = {}) {
+  let progress: { readonly value: number };
   const heard: boolean[] = [];
   const ref = createRef<SidebarDrawerMethods>();
   const draw = (
@@ -229,8 +228,11 @@ function mount(options: { swipeOpen?: boolean } = {}) {
           onShownChanged={onShownChanged}
           recede
           ref={ref}
-          renderPanel={() => null}
-          side="left"
+          renderPanel={(value) => {
+            progress = value;
+            return null;
+          }}
+          side={options.side ?? "left"}
           swipeOpen={options.swipeOpen ?? true}
           width={width}
         >
@@ -264,6 +266,7 @@ function mount(options: { swipeOpen?: boolean } = {}) {
       container.querySelector('[data-testid="sidebar-backdrop"]')?.getAttribute("data-ready"),
     heard,
     panel: () => touches("sidebar-drawer-panel"),
+    progress: () => progress.value,
     ref,
     scrim: () => touches("sidebar-drawer-scrim"),
     shown: () => heard.at(-1) ?? false,
@@ -396,6 +399,30 @@ describe("the sidebar drawer asked to open and close", () => {
     expect(drawer.shown()).toBe(false);
     expect(drawer.scrim()).toBe("none");
   });
+
+  it.each([true, false])(
+    "releases touches and reopens during the last invisible frames (swipeOpen=%s)",
+    (swipeOpen) => {
+      const drawer = mount({ swipeOpen });
+      act(() => drawer.ref.current!.open());
+      drawer.frame();
+      drawer.finish();
+      act(() => drawer.ref.current!.close());
+      const moving = [...harness.running.keys()][0] as { advance: (to: number) => void };
+      act(() => moving.advance(30));
+      expect(drawer.scrim()).toBe("auto");
+      act(() => moving.advance(1));
+      expect(drawer.scrim()).toBe("none");
+      expect(drawer.panel()).toBe("none");
+      expect(drawer.shown()).toBe(false);
+      // Reopening during the transparent tail takes the screen back at once.
+      act(() => drawer.ref.current!.open());
+      expect(drawer.scrim()).toBe("auto");
+      drawer.frame();
+      drawer.finish();
+      expect(drawer.progress()).toBe(1);
+    },
+  );
 
   it("leaves a close already on its way alone, so the slide does not stall", () => {
     const drawer = mount();
@@ -545,7 +572,7 @@ describe("the sidebar drawer under a finger", () => {
     expect(listAt()).toBeLessThan(48);
   });
 
-  it("stays where it is caught while springing back from past open", () => {
+  it("stays where it is caught while settling back from past open", () => {
     mount();
     pull(reach + 60, 0);
     const over = listAt();
@@ -558,6 +585,48 @@ describe("the sidebar drawer under a finger", () => {
     expect(listAt()).toBeLessThan(over);
     act(() => harness.pan!.onUpdate({ translationX: 10 + 20 }));
     expect(listAt()).toBeGreaterThan(over);
+  });
+
+  it.each(["left", "right"] as const)(
+    "stretches only the panel and reverses cleanly from the %s",
+    (side) => {
+      const sign = side === "left" ? 1 : -1;
+      const drawer = mount({ side });
+      pull(sign * (reach + 1));
+      expect(drawer.progress()).toBe(1);
+      expect(sign * listAt()).toBeGreaterThan(0);
+      act(() => harness.pan!.onUpdate({ translationX: 16 + sign * (reach + 100) }));
+      expect(drawer.progress()).toBe(1);
+      expect(sign * listAt()).toBeLessThan(48);
+      act(() => harness.pan!.onUpdate({ translationX: 16 + sign * (reach - 10) }));
+      expect(sign * listAt()).toBeCloseTo(-10);
+      act(() => harness.pan!.onDeactivate({ canceled: false, velocityX: -sign * 1400 }));
+      drawer.finish();
+      expect(drawer.progress()).toBe(0);
+      expect(drawer.scrim()).toBe("none");
+      expect(harness.running.size).toBe(0);
+    },
+  );
+
+  it("ignores malformed samples and settles from the last valid position", () => {
+    const drawer = mount();
+    act(() => harness.pan!.onActivate({ translationX: NaN }));
+    expect(drawer.shown()).toBe(false);
+    pull(80);
+    for (const translationX of [NaN, Infinity, -Infinity]) {
+      act(() => harness.pan!.onUpdate({ translationX }));
+      expect(listAt()).toBeCloseTo(80 - reach);
+    }
+    act(() => harness.pan!.onDeactivate({ canceled: false, velocityX: Infinity }));
+    drawer.finish();
+    expect(drawer.progress()).toBe(0);
+    expect(drawer.shown()).toBe(false);
+    pull(reach + 1, NaN);
+    drawer.finish();
+    expect(listAt()).toBe(0);
+    act(() => drawer.ref.current!.close());
+    drawer.finish();
+    expect(drawer.scrim()).toBe("none");
   });
 
   it("goes back when a slow pull lets go short of half way, and on when past it", () => {

@@ -66,6 +66,7 @@ vi.mock("react-native-reanimated", () => {
         );
       },
     },
+    Easing: { out: (ease: unknown) => ease, quad: "quad" },
     useAnimatedStyle: (style: () => object) => style(),
     useSharedValue: function useSharedValue<T>(initial: T) {
       const [, redraw] = useReducer((count: number) => count + 1, 0);
