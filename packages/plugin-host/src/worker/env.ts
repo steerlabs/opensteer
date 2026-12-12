@@ -11,4 +11,4 @@ export interface Env {
   SELF_ORIGIN: string;
   NPM_REGISTRY: string;
 }
-export const compatibilityDate = "2026-07-30";
+export { compatibilityDate } from "../protocol.ts";

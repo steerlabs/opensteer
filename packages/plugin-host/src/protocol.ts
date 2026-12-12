@@ -3,6 +3,9 @@
 import { z } from "zod";
 import { CONTRACT_VERSION, EVENTS_PER_ANSWER } from "@opensteer/plugin-framework/contract";
 
+/** The worker's own date, which each plugin it loads runs at too. */
+export const compatibilityDate = "2026-07-30";
+
 export const headers = {
   plugin: "x-opensteer-plugin",
   build: "x-opensteer-plugin-build",
@@ -16,6 +19,12 @@ const time = z.number().min(0).max(8.64e15);
 const stringMap = z.record(z.string(), z.string());
 const jsonObject = z.record(z.string(), z.json());
 export const build = z.string().regex(/^[a-f0-9]{64}$/u);
+/** The worker refuses past these, and the Home bounds what it reads and waits for by them. */
+export const limits = {
+  sourceBytes: 20 * 1024 * 1024,
+  bundleBytes: 64 * 1024 * 1024,
+  compileMs: 180_000,
+} as const;
 export type Build = z.infer<typeof build>;
 export const context = z.object({
   invocation: name,

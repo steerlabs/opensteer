@@ -114,5 +114,7 @@ export async function buildHost(directory = join(root, "dist/worker")) {
     }),
   ]);
 }
+// With a directory, writes the three files there: the Host's build and the desktop runtime
+// ship them beside the Home's own module.
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
-  await buildHost();
+  await buildHost(process.argv[2] === undefined ? undefined : resolve(process.argv[2]));

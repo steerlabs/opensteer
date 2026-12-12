@@ -7,7 +7,7 @@ import type { Plugin } from "esbuild";
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
 import { z } from "zod";
-import { compile, description, type Compile, type Compiled } from "../protocol.ts";
+import { compile, description, limits, type Compile, type Compiled } from "../protocol.ts";
 import { compatibilityDate, type Env } from "./env.ts";
 import { boundedJson } from "./report.ts";
 import vendorText from "./vendor.json";
@@ -21,9 +21,7 @@ const vendor: {
 } = JSON.parse(vendorText);
 const entry = "__plugin_entry.ts";
 const encoder = new TextEncoder();
-const sourceLimit = 20 * 1024 * 1024;
-const codeLimit = 64 * 1024 * 1024;
-const buildMs = 180_000;
+const { sourceBytes: sourceLimit, bundleBytes: codeLimit, compileMs: buildMs } = limits;
 const manifest = z.array(
   z.object({ id: z.int().positive(), file: z.string(), digest: z.string().length(64) }),
 );

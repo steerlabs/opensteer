@@ -58,6 +58,7 @@
     "@opensteer/plugin-framework": "workspace:*",
     "@opensteer/plugin-host": "workspace:*",
     "@opensteer/plugin-source": "workspace:*",
+    "@opensteer/plugin-host": "workspace:*",
     "@effect/platform-node": "4.1.4",
     "@effect/sql-pg": "4.1.4",
     "effect": "4.1.4",

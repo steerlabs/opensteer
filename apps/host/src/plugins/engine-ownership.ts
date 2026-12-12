@@ -23,13 +23,14 @@ const pollMs = 100;
 let held: DatabaseSync | undefined;
 
 /**
- * An exclusive lock on `engine.lock` in the directory, or nothing while another process holds it.
- * SQLite's exclusive locking mode keeps the file lock its first write transaction takes until the
- * connection closes: a POSIX record lock on Darwin and Linux, a LockFileEx lock on Windows. Each
- * belongs to this process, a child it starts does not inherit it, and the system releases it when
- * the process ends, however it ends.
+ * An exclusive lock on `file`, or nothing while another holder has it. SQLite's exclusive locking
+ * mode keeps the file lock its first write transaction takes until the connection closes: a POSIX
+ * record lock on Darwin and Linux, a LockFileEx lock on Windows. Each belongs to this process, a
+ * child it starts does not inherit it, and the system releases it when the process ends, however
+ * it ends. A second connection in the same process is refused too. Closing the returned connection
+ * releases it.
  */
-const take = (file: string) => {
+export const takeExclusiveLock = (file: string): DatabaseSync | undefined => {
   const database = new DatabaseSync(file);
   try {
     database.exec("PRAGMA locking_mode = EXCLUSIVE");
@@ -53,7 +54,7 @@ export async function holdEngineDirectory(directory: string, waiting: () => void
   mkdirSync(directory, { recursive: true });
   const file = join(directory, "engine.lock");
   for (let first = true; ; first = false) {
-    held = take(file);
+    held = takeExclusiveLock(file);
     if (held !== undefined) return;
     if (first) waiting();
     await delay(pollMs);

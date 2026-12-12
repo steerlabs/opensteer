@@ -1,0 +1,466 @@
+/**
+ * Supervises the plugin host: one plain `workerd serve` child the Home starts when a request needs
+ * it, restarts when it fails, and stops when nothing needs it. Its policies are the plugin
+ * engine's (`PluginService`), so both children behave alike: three failures in a row, or one
+ * SIGKILL that may have been the kernel's memory killer, leave it unavailable rather than put the
+ * Home back under the same pressure.
+ */
+import { randomBytes, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { hostCredentialSecret, hostWorkerArtifact } from "@opensteer/plugin-host/worker-artifact";
+import { replacePrivateFileAtomically, securePrivateDirectory } from "@opensteer/shared/atomicPrivateFile";
+import { engineProcessMachineId, engineProcessNamespace } from "../engine-process.js";
+import { pluginEngineUnavailableReason, type PluginEngineUnavailability } from "../engine-resources.js";
+import { firstToGoUnderMemoryPressure, memoryKills } from "../memory-pressure.js";
+import {
+  startHostCapabilityServer,
+  type HostCapabilityHandlers,
+  type HostCapabilityServer,
+  type HostInvocations,
+} from "./host-capabilities.js";
+import { hostConfig, hostSecretVariables } from "./host-config.js";
+import { PluginHostError, hostInterrupted } from "./host-error.js";
+import {
+  launchWorkerd,
+  stopHostTree,
+  HostLaunchError,
+  type HostChild,
+  type HostExit,
+  type HostLauncher,
+} from "./host-launch.js";
+import { HostDirectory, type HostProcessRecord } from "./host-ownership.js";
+
+export type PluginHostState = {
+  /** `idle`: not running; the next request starts it. */
+  readonly status: "idle" | "starting" | "ready" | "restarting" | "unavailable";
+  readonly generation: number;
+  readonly pid?: number;
+  readonly reason?: string;
+  readonly unavailable?: Omit<PluginEngineUnavailability, "detail">;
+};
+
+/** One request's hold on the running host. Released, it lets the host stop when idle. */
+export interface HostLease {
+  readonly url: string;
+  /** The bearer the host requires from the Home. */
+  readonly token: string;
+  /** Aborted, with an `interrupted` error, when this host process ends under the request. */
+  readonly lost: AbortSignal;
+  release(): void;
+}
+
+export interface PluginHostProcessOptions {
+  /** The Home's data directory; the host keeps everything under `plugins/host` in it. */
+  readonly dataDirectory: string;
+  /** The Home's credential key, from which the host's handle secret is derived. */
+  readonly credentialKey: Uint8Array;
+  /** The Home's own origin: plugin code may never reach it. */
+  readonly selfOrigin: string;
+  /** The npm registry builds resolve dependencies from; the public one when empty. */
+  readonly npmRegistry?: string;
+  readonly invocations: HostInvocations;
+  readonly handlers: HostCapabilityHandlers;
+  /** The directory with the worker's modules; beside the Home's own module by default. */
+  readonly artifact?: string;
+  /** Quiet time after which a host with nothing to do is stopped. Default five minutes. */
+  readonly idleMs?: number;
+  /** When any plugin's mirrored wake is next due (epoch ms), or null when none is. */
+  readonly nextWakeAt?: () => number | null;
+  /** Work in the Home that needs the host up though no request is in flight. */
+  readonly busy?: () => boolean;
+  /** How long to wait for another Home to release the directory before refusing to start. */
+  readonly directoryWaitMs?: number;
+  readonly onState?: (state: PluginHostState) => void;
+  /** A capability handler's failure, which the plugin hears of only as a refusal. */
+  readonly onCapabilityError?: (path: string, error: unknown) => void;
+  readonly launcher?: HostLauncher;
+  readonly unavailableReason?: () => Promise<PluginEngineUnavailability | undefined>;
+  readonly binary?: () => string;
+}
+
+const idleCheckMs = 60_000;
+/** A mirrored wake due sooner than this keeps the host running. */
+const keepForMs = 120_000;
+const healthyAfterMs = 60_000;
+const stopGraceMs = 10_000;
+
+/** Where the worker's modules are: the package's build output from source, else beside the Home. */
+export function pluginHostArtifact(from: string = import.meta.url): string {
+  if (/\.[cm]?ts$/u.test(new URL(from).pathname)) return dirname(hostWorkerArtifact().module);
+  return fileURLToPath(new URL("./plugin-host/", from));
+}
+
+const workerdBinary = () =>
+  (createRequire(import.meta.url)("workerd") as { default: string }).default;
+
+/** workerd's environment: its secrets, plus what Windows needs to open sockets at all. */
+function hostEnvironment(secrets: Record<keyof typeof hostSecretVariables, string>) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const name of Object.keys(hostSecretVariables) as (keyof typeof hostSecretVariables)[])
+    env[hostSecretVariables[name]] = secrets[name];
+  if (process.platform === "win32")
+    for (const name of ["SystemRoot", "windir"]) if (process.env[name]) env[name] = process.env[name];
+  return env;
+}
+
+interface Running {
+  readonly child: HostChild;
+  readonly token: string;
+  readonly server: HostCapabilityServer;
+  readonly leases: Set<AbortController>;
+  readonly healthySince: number;
+  readonly killsBefore: number | undefined;
+}
+
+export class PluginHostProcess {
+  readonly #options: PluginHostProcessOptions;
+  readonly #directory: string;
+  readonly #ownership: HostDirectory;
+  readonly #credentialSecret: string;
+  readonly #idleMs: number;
+  #state: PluginHostState = { status: "idle", generation: 0 };
+  #changed = Promise.withResolvers<void>();
+  #running: Running | undefined;
+  #record: HostProcessRecord | null = null;
+  #starting: Promise<void> | undefined;
+  #stopping: Promise<void> | undefined;
+  #idleStop: HostChild | undefined;
+  #cleaning: Promise<void> = Promise.resolve();
+  #resources: Promise<void> | undefined;
+  #restart: ReturnType<typeof setTimeout> | undefined;
+  #idleCheck: ReturnType<typeof setInterval> | undefined;
+  #failures = 0;
+  #capabilityCalls = 0;
+  #lastActivity = Date.now();
+  #closed = false;
+  #namespace: Promise<string | null> | undefined;
+  #machineId: Promise<string | null> | undefined;
+
+  constructor(options: PluginHostProcessOptions) {
+    this.#options = options;
+    this.#directory = join(options.dataDirectory, "plugins", "host");
+    this.#ownership = new HostDirectory(this.#directory);
+    this.#idleMs = options.idleMs ?? 300_000;
+    this.#credentialSecret = hostCredentialSecret(
+      Buffer.from(options.credentialKey).toString("hex"),
+    );
+  }
+
+  /** The host's own directory: `<data>/plugins/host`. */
+  get directory(): string {
+    return this.#directory;
+  }
+
+  state(): PluginHostState {
+    return { ...this.#state };
+  }
+
+  /** The workerd serving plugins now, if one runs. */
+  currentProcess(): HostProcessRecord | null {
+    return this.#record;
+  }
+
+  /** Resolves once an exited host's process tree is gone. */
+  waitForCleanup(): Promise<void> {
+    return this.#cleaning;
+  }
+
+  /** Begins supervising. Nothing starts until a request needs the host. */
+  start(): void {
+    if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
+    this.#idleCheck ??= setInterval(() => {
+      if (this.#state.status === "ready") void this.stopIfIdle().catch(() => {});
+    }, idleCheckMs).unref();
+  }
+
+  /** The running host for one request, started first when it is not running. */
+  async lease(signal?: AbortSignal): Promise<HostLease> {
+    for (;;) {
+      signal?.throwIfAborted();
+      if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
+      if (this.#stopping) {
+        await this.#stopping;
+        continue;
+      }
+      const running = this.#running;
+      if (this.#state.status === "ready" && running) return this.#lease(running);
+      if (this.#state.status === "unavailable")
+        throw new PluginHostError("not-started", this.#state.reason ?? "The plugin host is unavailable");
+      const waiting =
+        this.#state.status === "restarting" ? this.#changed.promise : this.#launchOnce();
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(signal?.reason);
+        signal?.addEventListener("abort", abort, { once: true });
+        waiting.then(resolve, reject).finally(() => signal?.removeEventListener("abort", abort));
+      });
+    }
+  }
+
+  /**
+   * Stops the host when nothing needs it: no request or capability call in flight, no busy work
+   * in the Home, `idleMs` since the last activity, and no plugin's wake due within two minutes (a
+   * stopped workerd fires no alarms). Resolves true when the host is not running afterwards.
+   */
+  async stopIfIdle(): Promise<boolean> {
+    const running = this.#running;
+    if (this.#state.status === "idle") return true;
+    if (!running || this.#state.status !== "ready" || this.#stopping || !this.#quiet(running))
+      return false;
+    this.#idleStop = running.child;
+    const stopping = this.#stop(running).finally(() => {
+      this.#stopping = undefined;
+    });
+    this.#stopping = stopping;
+    await stopping;
+    return true;
+  }
+
+  /** Stops the host for good, and lets another Home take its directory. */
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#restart) clearTimeout(this.#restart);
+    if (this.#idleCheck) clearInterval(this.#idleCheck);
+    await this.#starting?.catch(() => {});
+    await this.#stopping;
+    const running = this.#running;
+    if (running) await this.#stop(running);
+    await this.#cleaning;
+    this.#ownership.release();
+    this.#set({ status: "idle", generation: this.#state.generation });
+  }
+
+  #set(state: PluginHostState) {
+    this.#state = state;
+    this.#options.onState?.(this.state());
+    const changed = this.#changed;
+    this.#changed = Promise.withResolvers<void>();
+    changed.resolve();
+  }
+
+  #touch() {
+    this.#lastActivity = Date.now();
+  }
+
+  #quiet(running: Running) {
+    if (running.leases.size > 0 || this.#capabilityCalls > 0 || this.#options.busy?.()) return false;
+    if (Date.now() - this.#lastActivity < this.#idleMs) return false;
+    const wake = this.#options.nextWakeAt?.() ?? null;
+    return wake === null || wake - Date.now() >= keepForMs;
+  }
+
+  #lease(running: Running): HostLease {
+    const lost = new AbortController();
+    running.leases.add(lost);
+    this.#touch();
+    let released = false;
+    return {
+      url: running.child.url,
+      token: running.token,
+      lost: lost.signal,
+      release: () => {
+        if (released) return;
+        released = true;
+        running.leases.delete(lost);
+        this.#touch();
+      },
+    };
+  }
+
+  async #stop(running: Running) {
+    running.child.kill("SIGTERM");
+    const exited = await Promise.race([
+      running.child.exited.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), stopGraceMs).unref()),
+    ]);
+    if (!exited) await stopHostTree(running.child.pid);
+    await running.child.exited;
+    await this.#cleaning;
+  }
+
+  #launchOnce(): Promise<void> {
+    this.#starting ??= this.#launch().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting;
+  }
+
+  async #checkResources() {
+    this.#resources ??= (this.#options.unavailableReason ?? pluginEngineUnavailableReason)().then(
+      (reason) => {
+        if (!reason) return;
+        const { detail, ...unavailable } = reason;
+        this.#set({
+          status: "unavailable",
+          generation: this.#state.generation,
+          reason: detail,
+          unavailable,
+        });
+      },
+    );
+    await this.#resources;
+    if (this.#state.status === "unavailable")
+      throw new PluginHostError("not-started", this.#state.reason ?? "Plugins are unavailable");
+  }
+
+  async #launch(): Promise<void> {
+    await this.#cleaning;
+    await this.#checkResources();
+    if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
+    if (!(await this.#ownership.hold(this.#options.directoryWaitMs ?? 10_000)))
+      throw new PluginHostError(
+        "not-started",
+        "Another Home is running the plugin host for this data directory",
+      );
+    const [namespace, machineId] = await Promise.all([
+      (this.#namespace ??= engineProcessNamespace()),
+      (this.#machineId ??= engineProcessMachineId()),
+    ]);
+    await this.#ownership.clearOrphan(namespace, machineId);
+    const generation = this.#state.generation + 1;
+    this.#set({ status: "starting", generation });
+    const token = randomBytes(32).toString("hex");
+    const homeToken = randomBytes(32).toString("hex");
+    const server = await startHostCapabilityServer({
+      token: homeToken,
+      invocations: this.#options.invocations,
+      handlers: this.#options.handlers,
+      onCall: () => {
+        this.#capabilityCalls += 1;
+        this.#touch();
+        return () => {
+          this.#capabilityCalls -= 1;
+          this.#touch();
+        };
+      },
+      ...(this.#options.onCapabilityError ? { onError: this.#options.onCapabilityError } : {}),
+    });
+    const objects = join(this.#directory, "objects");
+    const builds = join(this.#directory, "builds");
+    const config = join(this.#directory, "config.capnp");
+    let killsBefore: number | undefined;
+    let child: HostChild;
+    try {
+      await Promise.all([objects, builds].map((path) => securePrivateDirectory(path)));
+      await replacePrivateFileAtomically(
+        config,
+        hostConfig({
+          objects,
+          builds,
+          homePort: server.port,
+          selfOrigin: this.#options.selfOrigin,
+          npmRegistry: this.#options.npmRegistry ?? "",
+        }),
+      );
+      child = await (this.#options.launcher ?? launchWorkerd)({
+        binary: (this.#options.binary ?? workerdBinary)(),
+        config,
+        artifact: this.#options.artifact ?? pluginHostArtifact(),
+        cwd: this.#directory,
+        env: hostEnvironment({
+          HOST_TOKEN: token,
+          HOME_TOKEN: homeToken,
+          CREDENTIAL_SECRET: this.#credentialSecret,
+        }),
+        token,
+        onSpawn: async (pid) => {
+          // Plugin code that outgrows the Home's memory limit ends the host, not the Home.
+          firstToGoUnderMemoryPressure(pid);
+          killsBefore = memoryKills();
+          this.#record = namespace
+            ? { namespace, pid, launchId: randomUUID(), config, ...(machineId ? { machineId } : {}) }
+            : null;
+          if (this.#record) await this.#ownership.record(this.#record);
+        },
+      });
+    } catch (error) {
+      await server.close();
+      this.#record = null;
+      await this.#ownership.forget();
+      const exit = error instanceof HostLaunchError ? error.exit : undefined;
+      this.#failed(generation, exit, killsBefore, false, false);
+      throw new PluginHostError(
+        "not-started",
+        error instanceof Error ? error.message : "The plugin host could not start",
+        { cause: error },
+      );
+    }
+    const running: Running = {
+      child,
+      token,
+      server,
+      leases: new Set(),
+      healthySince: Date.now(),
+      killsBefore,
+    };
+    this.#running = running;
+    void child.exited.then((exit) => this.#exited(running, generation, exit));
+    if (this.#closed) {
+      await this.#stop(running);
+      throw new PluginHostError("not-started", "The plugin host is closed");
+    }
+    this.#touch();
+    this.#set({ status: "ready", generation, pid: child.pid });
+  }
+
+  #exited(running: Running, generation: number, exit: HostExit) {
+    if (this.#running === running) this.#running = undefined;
+    this.#record = null;
+    const killed = exit.signal === "SIGKILL";
+    const idle = this.#idleStop === running.child;
+    if (idle) this.#idleStop = undefined;
+    const error = hostInterrupted("The plugin host stopped before it answered.");
+    for (const lease of running.leases) lease.abort(error);
+    running.leases.clear();
+    this.#cleaning = Promise.all([stopHostTree(running.child.pid), running.server.close()])
+      .then(() => this.#ownership.forget())
+      .catch(() => {});
+    if (this.#closed) return;
+    const healthy = Date.now() - running.healthySince >= healthyAfterMs;
+    if (idle || this.#stopping) {
+      if (healthy) this.#failures = 0;
+      this.#set({ status: "idle", generation });
+      return;
+    }
+    this.#failed(generation, exit, running.killsBefore, killed, healthy);
+  }
+
+  /** A launch or a running host failed: retry with backoff, or give up. */
+  #failed(
+    generation: number,
+    exit: HostExit | undefined,
+    killsBefore: number | undefined,
+    killedRunning: boolean,
+    healthy: boolean,
+  ) {
+    if (this.#closed) return;
+    // A SIGKILL may be an OOM kill: with no proof of headroom, another start can put the whole
+    // Home back under the same pressure. It is said to be memory only on the kernel's own record.
+    if (killedRunning || exit?.signal === "SIGKILL") {
+      const after = memoryKills();
+      const outOfMemory = killsBefore !== undefined && after !== undefined && after > killsBefore;
+      this.#set({
+        status: "unavailable",
+        generation,
+        reason: outOfMemory
+          ? "The plugin host ran out of memory and was killed."
+          : "The plugin host was killed.",
+      });
+      return;
+    }
+    this.#failures = healthy ? 1 : this.#failures + 1;
+    if (this.#failures >= 3) {
+      this.#set({ status: "unavailable", generation, reason: "The plugin host repeatedly stopped" });
+      return;
+    }
+    this.#set({ status: "restarting", generation, reason: "The plugin host stopped" });
+    this.#restart = setTimeout(
+      () => {
+        this.#restart = undefined;
+        void this.#launchOnce().catch(() => {});
+      },
+      250 * 2 ** (this.#failures - 1),
+    );
+  }
+}
