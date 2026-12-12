@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {randomUUID,createHash} from "node:crypto";
 import type {IncomingMessage, ServerResponse} from "node:http";
 import {readdir, readFile} from "node:fs/promises";
 import {join} from "node:path";
@@ -87,6 +87,14 @@ export class Home {
     return grant;
   }
 
+  /** A raw entrypoint can exercise RPC boundaries the authoring framework hides. */
+  async stageModule(plugin:string,code:string){
+    const bundle=JSON.stringify({modules:{"app.js":code},migrations:[]});
+    const digest=createHash("sha256").update(bundle).digest("hex");
+    await this.worker.put(digest,bundle);
+    this.builds.set(plugin,digest);
+    return digest;
+  }
   async stage(plugin:string,files:Compile["files"],packageJson:Compile["packageJson"]={}){
     const result=await this.control("/__host/compile",{files,packageJson});
     if(!result.ok)throw new Error(result.error+"\n"+this.worker.log);
