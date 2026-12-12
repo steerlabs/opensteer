@@ -17,12 +17,11 @@ import { color, plateFill, space, touchTarget } from "../theme.js";
 import { appear, duration, exit } from "../ui/motion.js";
 import { AppText } from "../ui/primitives.js";
 
-/** A refused message: the plate with a red edge, in the reading ink. */
+/** A refused message: its bubble put down to the plate's fill, its edge in red. */
 export const rejectedBubble = {
-  fill: plateFill,
-  ink: color.text,
-  style: { borderColor: color.redLine, borderWidth: 1 } satisfies ViewStyle,
-} as const;
+  backgroundColor: plateFill,
+  borderColor: color.redLine,
+} as const satisfies ViewStyle;
 
 const defaultCopy = {
   delete: "Delete",
@@ -83,8 +82,8 @@ const pendingOpacity = 0.6;
  * A person's own message that is still on this phone, drawn where the
  * delivered message will stand: delivery is a change of state in place, not a
  * second bubble. Waiting dims it at once; sending dims it only once a moment
- * has passed. The bubble itself is the caller's, given `rejectedBubble` when
- * refused.
+ * has passed. The bubble itself is the caller's, drawn as `rejectedBubble`
+ * when refused.
  */
 export const MessageDelivery = memo(function MessageDelivery(props: {
   readonly children: ReactNode;

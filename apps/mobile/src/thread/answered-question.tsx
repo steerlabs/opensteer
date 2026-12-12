@@ -49,7 +49,6 @@ export function AnsweredQuestionView(props: {
       {question.detail ? (
         <MessageFold
           lines={detailLines}
-          mine={false}
           more={props.cut === true}
           onToggle={props.onToggle}
           open={open}

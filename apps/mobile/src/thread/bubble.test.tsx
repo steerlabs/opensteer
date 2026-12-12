@@ -30,7 +30,7 @@ function flatten(style: unknown): Record<string, unknown> {
   return typeof style === "object" && style !== null ? (style as Record<string, unknown>) : {};
 }
 
-const { Bubble } = await import("./bubble.js");
+const { Bubble, bubble, bubbleEdge } = await import("./bubble.js");
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -55,7 +55,7 @@ async function bubbleWidth(longest: number): Promise<unknown> {
   roots.push(root);
   await act(async () =>
     root.render(
-      <Bubble fill="#333" fit="Same words in both places" side="theirs" tail={false}>
+      <Bubble fill="#333" fit="Same words in both places">
         <Words longest={longest} />
       </Bubble>,
     ),
@@ -69,4 +69,13 @@ it("sizes the same words again in a narrower pane, instead of overflowing it", a
   // Beside a page the column is narrower, so the same words wrap shorter.
   harness.pane = 454;
   expect(await bubbleWidth(200)).toBe(229);
+});
+
+it("draws an edge inside the bubble's outline, so no state of a message changes its size", () => {
+  for (const width of [1, 1.5]) {
+    const edge = bubbleEdge(width);
+    expect(Number(edge.paddingHorizontal) + width).toBe(bubble.padX);
+    expect(Number(edge.paddingVertical) + width).toBe(bubble.padY);
+    expect(edge.borderWidth).toBe(width);
+  }
 });

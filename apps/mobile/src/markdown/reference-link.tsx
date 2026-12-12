@@ -28,9 +28,6 @@ import {
   type ReferenceNavigation,
 } from "./reference-context.js";
 
-/** Words on the reader's own accent bubble take its ink, and a chip there its translucent plate. */
-export const ChipInk = createContext<"page" | "accent">("page");
-
 /**
  * A link someone wrote, drawn by what it names. Something in Opensteer is a
  * chip that opens it here; a web or mail address keeps the conversation's own
@@ -220,14 +217,12 @@ function Chip(props: {
   readonly title: string;
 }): ReactNode {
   const hold = useContext(LinkHoldContext);
-  const ink = useContext(ChipInk);
   const { fontScale, width } = useWindowDimensions();
   // An inline view is measured unconstrained, so the title carries the cap: never wider than
   // most of a line, which leaves room for the glyph, the position and the rim.
   const titleWidth = Math.max(96, Math.min(width - 112, 240 * fontScale));
   const gone = props.onPress === null;
   const link = { href: props.href, label: props.label };
-  const accent = ink === "accent";
   return (
     <Pressable
       accessibilityHint={gone ? "No longer available" : undefined}
@@ -242,33 +237,24 @@ function Chip(props: {
       }
       style={({ pressed }) => [
         styles.chip,
-        accent ? styles.accentChip : material.plate,
-        gone && (accent ? styles.accentGone : styles.gone),
+        gone && styles.gone,
         pressed && !gone && styles.pressed,
       ]}
     >
       <Symbol
         name={props.glyph}
         size={Math.round(13 * fontScale)}
-        tint={accent ? color.bubbleInk : gone ? color.mutedDim : color.textSoft}
+        tint={gone ? color.mutedDim : color.textSoft}
       />
       <Text
         numberOfLines={1}
-        style={[
-          styles.title,
-          { maxWidth: titleWidth },
-          accent && styles.accentText,
-          gone && !accent && styles.goneText,
-        ]}
+        style={[styles.title, { maxWidth: titleWidth }, gone && styles.goneText]}
       >
         {props.title}
       </Text>
       {/* The position stays whole; the name gives way first. */}
       {props.secondary ? (
-        <Text
-          numberOfLines={1}
-          style={[styles.title, accent ? styles.accentSecondary : styles.secondary]}
-        >
+        <Text numberOfLines={1} style={[styles.title, styles.secondary]}>
           {props.secondary}
         </Text>
       ) : null}
@@ -284,7 +270,6 @@ function WebLink(props: { readonly children: ReactNode; readonly url: string }):
   const { url } = props;
   const links = useConversationLinks();
   const hold = useContext(LinkHoldContext);
-  const ink = useContext(ChipInk);
   const link = { href: url, label: url };
   return (
     <Text
@@ -296,7 +281,7 @@ function WebLink(props: { readonly children: ReactNode; readonly url: string }):
         else void Linking.openURL(url).catch(() => Alert.alert("Link could not be opened", url));
       }}
       onPressIn={hold ? (event) => hold.press(link, event.nativeEvent.timestamp) : undefined}
-      style={ink === "accent" ? styles.accentLink : styles.link}
+      style={styles.link}
     >
       {props.children}
     </Text>
@@ -306,17 +291,11 @@ function WebLink(props: { readonly children: ReactNode; readonly url: string }):
 const chipLineHeight = 19;
 
 const styles = StyleSheet.create({
-  accentChip: {
-    backgroundColor: "rgba(27, 18, 14, 0.08)",
-    borderColor: "rgba(27, 18, 14, 0.22)",
-    borderWidth: 1,
-  },
-  accentGone: { backgroundColor: "transparent", borderStyle: "dashed", opacity: 0.7 },
-  accentLink: { color: color.bubbleInk, textDecorationLine: "underline" },
-  accentSecondary: { color: "rgba(27, 18, 14, 0.6)", flexShrink: 0, marginLeft: -space[4] },
-  accentText: { color: color.bubbleInk },
-  // Inline in a line of words, no taller than the line.
+  // Inline in a line of words, no taller than the line. Its fill is the plate's light laid over
+  // whatever carries the words, so it stands a step up from the page, a card or a bubble alike.
   chip: {
+    ...material.plate,
+    backgroundColor: material.quiet.backgroundColor,
     alignItems: "center",
     flexShrink: 1,
     borderRadius: radius.full,
@@ -336,7 +315,8 @@ const styles = StyleSheet.create({
   goneText: { color: color.muted },
   inline: { alignItems: "flex-start", flexDirection: "row", maxWidth: "100%" },
   link: { color: color.ember, textDecorationLine: "underline" },
-  pressed: { ...material.platePressed },
+  // The web's --fill-plate-hover: the same light, a step stronger.
+  pressed: { ...material.platePressed, backgroundColor: "rgba(255, 255, 255, 0.08)" },
   // Set tight against the name it qualifies, inside the glyph gap.
   secondary: { color: color.muted, flexShrink: 0, marginLeft: -space[4] },
   trailing: { ...type.body, color: color.text, flexShrink: 0 },
