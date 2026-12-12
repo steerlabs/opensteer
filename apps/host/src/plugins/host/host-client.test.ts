@@ -250,6 +250,32 @@ describe("the plugin host client", () => {
     expect(fake.events).toEqual(["lease 1", "release 1"]);
   });
 
+  it.each(["signal", "body"])("releases a paused response on %s cancellation", async (how) => {
+    const closed = Promise.withResolvers<void>();
+    const fake = host(
+      await listen((request, response) => {
+        request.resume();
+        response.once("close", closed.resolve);
+        response.write("first");
+      }),
+    );
+    const controller = new AbortController();
+    const answer = await new PluginHostClient(fake).serve(
+      "p",
+      call,
+      { path: "/stream", method: "GET" },
+      { signal: controller.signal },
+    );
+    expect(fake.events).toEqual(["lease 1"]);
+    if (how === "body") await answer.body!.cancel();
+    else controller.abort(new Error("cancelled"));
+    await closed.promise;
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+    if (how === "signal") await expect(answer.text()).rejects.toBe(controller.signal.reason);
+    expect(fake.check).not.toHaveBeenCalled();
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
+
   it("tells a refusal from a plugin failure and from an answer out of shape", async () => {
     const refusing = new PluginHostClient(host(await serve(409, { error: "Not active" })));
     await expect(refusing.health()).rejects.toEqual(new PluginHostError("refused", "Not active"));

@@ -408,7 +408,16 @@ export class PluginHostClient {
           signal,
           lease.lost,
         );
-        return { response, release: lease.release, settle, cancel: () => cancelled.abort() };
+        // A caller may abandon a backpressured body without another pull.
+        // Cancellation and the deadline must release that lease on their own.
+        if (signal.aborted) lease.release();
+        else signal.addEventListener("abort", lease.release, { once: true });
+        const release = () => {
+          if (signal.aborted) return;
+          signal.removeEventListener("abort", lease.release);
+          lease.release();
+        };
+        return { response, release, settle, cancel: () => cancelled.abort() };
       } catch (error) {
         try {
           if (!(error instanceof HostConnectionError)) throw settle(error);
