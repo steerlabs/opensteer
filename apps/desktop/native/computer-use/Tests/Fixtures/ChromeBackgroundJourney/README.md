@@ -1,6 +1,6 @@
 # Chrome background regression journeys
 
-Run only in a disposable GUI VM via [mac-gui skill](../../../../../../../.agents/skills/mac-gui/SKILL.md).
+[run-vm.sh](run-vm.sh) requires a disposable GUI VM. See `bash run-vm.sh --help`.
 Missing permissions, missing AX, setup errors, or skipped runs never count as passes.
 
 - **R0:** AppKit select, Chrome select, Chrome context menu; open/dismiss <= 0.65 s; person keys,

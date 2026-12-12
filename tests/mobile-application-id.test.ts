@@ -55,6 +55,9 @@ describe("the mobile application id", () => {
   it("is used as the scheme and the Android package, never as the iOS bundle identifier", () => {
     expect(configSource).toContain("scheme: applicationId,");
     expect(configSource).toContain("package: applicationId,");
+    expect(/^const iosBundleIdentifier = "([^"]+)";$/mu.exec(configSource)?.[1]).toBe(
+      "com.opensteer.opensteer",
+    );
     expect(configSource).toContain("bundleIdentifier: iosBundleIdentifier,");
   });
 

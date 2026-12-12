@@ -569,12 +569,6 @@ function stillRunning(directory: string): string[] {
   return [...started].sort((a, b) => a[1] - b[1]).map(([file]) => file);
 }
 
-/**
- * `--preflight` first stops at the first failure without proving anything.
- * `--config <file>` selects another database-backed suite; everything after it
- * (and after a `--` separator pnpm may leave in place) goes to Vitest. `--help` counts
- * only among these options: in `-- file -t "--help"` it is a Vitest test name.
- */
 export function integrationTestArguments(arguments_: readonly string[]): Pick<
   IntegrationLaunchOptions,
   "config" | "preflight" | "vitestArguments"
@@ -592,12 +586,14 @@ export function integrationTestArguments(arguments_: readonly string[]): Pick<
   if (rest[0] !== "--config") return { ...flags, vitestArguments: rest };
   const config = rest[1];
   if (!config) throw new Error("--config needs a Vitest configuration file.");
-  const vitestArguments = rest.slice(2);
-  return {
-    ...flags,
-    config,
-    vitestArguments: vitestArguments[0] === "--" ? vitestArguments.slice(1) : vitestArguments,
-  };
+  const vitestArguments = rest.slice(rest[2] === "--" ? 3 : 2);
+  // Package scripts prepend --config. Standalone help must exit before starting PostgreSQL.
+  if (
+    vitestArguments.length === 1 &&
+    (vitestArguments[0] === "--help" || vitestArguments[0] === "-h")
+  )
+    return { ...flags, config, help: true, vitestArguments: [] };
+  return { ...flags, config, vitestArguments };
 }
 
 export interface IntegrationLaunchOptions extends IntegrationTestOptions {
@@ -699,6 +695,8 @@ These package scripts run other suites through this launcher:
   pnpm test:agent-phone:soak   --config vitest.soak.config.ts (runs for hours)
   pnpm test:engines            --config vitest.engines.config.ts (the shipped engines, for real)
 A --config suite is bounded by its own per-test timeouts, not by recorded durations.
+Agent Phone suites uninstall the test apps and change accessibility settings. Reserve the
+device named by ANDROID_SERIAL for one suite at a time, or leave it unset to use an emulator.
 
 Options:
   --preflight     Stop at the first failure (Vitest --bail=1). Proves nothing; for a quick look.

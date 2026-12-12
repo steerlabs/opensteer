@@ -1,37 +1,27 @@
-# Alerts for Opensteer's own services
+# Service alerts
 
-Google Cloud Monitoring policies for Account (`apps/control-plane`), `home-provisioner`, and Cloud Computers. Each policy names its event (`apps/control-plane/src/server/events.ts`, `apps/home-provisioner/src/http.ts`, `scripts/synthetic-cloud-computer.mjs`) and runbook section in [docs/cloud-computer-operations.md](../../docs/cloud-computer-operations.md), pinned by `apps/control-plane/src/server/monitoring-files.test.ts`. Three `page-*.yaml` policies page immediately; `digest-*.yaml` policies send at most once per day.
+[Cloud Computer operations](../../docs/cloud-computer-operations.md) covers the
+[alert policies](policies/). Pages send immediately. Digest notifications are
+limited to once a day per policy.
 
-## Dead-man heartbeats
+Set up paging and digest notification channels in the Google Cloud project.
+Run `deploy/monitoring/apply.sh --help` for inputs. The [script](apply.sh)
+creates the uptime check, metric and policies once per project. Update existing
+policies in place.
 
-Point each URL at any external dead-man check that accepts HTTP GET:
+## Heartbeats
 
-| Environment variable                       | Sent after successful pass        | Period | Grace  |
-| ------------------------------------------ | --------------------------------- | ------ | ------ |
-| `OPENSTEER_CLOUD_COMPUTER_HEARTBEAT_URL`   | Account billing/watch pass (60 s) | 1 min  | 10 min |
-| `OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL` | Provisioner tick (10 s)           | 1 min  | 10 min |
-| `OPENSTEER_SYNTHETIC_HEARTBEAT_URL`        | Synthetic purchase CronJob (6 h)  | 6 h    | 7 h    |
+These optional URLs receive an HTTP GET after successful runs. The intervals
+below are example settings for the external monitor.
 
-## Setup and apply
+| Environment variable                       | Period | Grace  |
+| ------------------------------------------ | ------ | ------ |
+| `OPENSTEER_CLOUD_COMPUTER_HEARTBEAT_URL`   | 1 min  | 10 min |
+| `OPENSTEER_HOME_PROVISIONER_HEARTBEAT_URL` | 1 min  | 10 min |
+| `OPENSTEER_SYNTHETIC_HEARTBEAT_URL`        | 6 h    | 7 h    |
 
-Create notification channels once per project (e.g. email for digest; phone/SMS/webhook for paging):
-
-```sh
-gcloud beta monitoring channels create --project="$PROJECT" \
-  --display-name="Opensteer digest" --type=email --channel-labels=email_address=ops@example.com
-gcloud beta monitoring channels list --project="$PROJECT" --format='value(name,displayName)'
-```
-
-Apply policies once per project (see `deploy/monitoring/apply.sh --help`):
-
-```sh
-PROJECT=opensteer-production ACCOUNT_HOST=account.opensteer.com \
-PAGE_CHANNEL=projects/opensteer-production/notificationChannels/111 \
-DIGEST_CHANNEL=projects/opensteer-production/notificationChannels/222 \
-  deploy/monitoring/apply.sh
-```
-
-Validate policy files locally with gcloud's Python runtime before applying:
+To check the policy files locally, run the [validator](validate.py) with
+the Google Cloud CLI's Python runtime.
 
 ```sh
 "$(gcloud info --format='value(basic.python_location)')" deploy/monitoring/validate.py
