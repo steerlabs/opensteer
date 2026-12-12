@@ -40,6 +40,7 @@ import {
   scheduledRunPage,
   workflowRunPage,
   engineAppAddresses,
+  homeNamespaces,
 } from "./engine-storage.js";
 import { isLocalProviderId, pluginNamespace, slugify } from "./provider-names.js";
 import { holdEngineDirectory } from "./engine-ownership.js";
@@ -1363,11 +1364,16 @@ export async function startEngine(
                   app !== undefined
                     ? deployNamed(name ?? "Plugin")
                     : Effect.gen(function* () {
-                        const taken = yield* engineAppAddresses(composed.sql, owner).pipe(
-                          Effect.mapError(() => new StorageError()),
-                        );
+                        const [taken, reserved] = yield* Effect.all([
+                          engineAppAddresses(composed.sql, owner),
+                          homeNamespaces(composed.sql, id),
+                        ]).pipe(Effect.mapError(() => new StorageError()));
                         return yield* deployNamed(
-                          freeAppName(name ?? "Plugin", new Set(taken.map(({ slug }) => slug))),
+                          freeAppName(
+                            name ?? "Plugin",
+                            new Set(taken.map(({ slug }) => slug)),
+                            new Set(reserved.map(({ namespace }) => namespace)),
+                          ),
                         );
                       }).pipe(
                         Effect.retry({
@@ -1602,6 +1608,12 @@ export async function startEngine(
             yield* publishTools(AppId.make(input.plugin));
             yield* composed.wakeWebhookSources;
             return null;
+          case "accountCredential":
+            return yield* accountAdapter.credential(operations.accountCredential.input.parse(raw));
+          case "accountList":
+            return yield* accountAdapter.listLinked(operations.accountList.input.parse(raw));
+          case "accountRejected":
+            return yield* accountAdapter.rejected(operations.accountRejected.input.parse(raw));
           case "pinOAuth":
             return yield* accountAdapter.pinConnection(operations.pinOAuth.input.parse(raw));
           case "prepareOAuth":

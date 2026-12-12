@@ -20,12 +20,14 @@ import {
   OAuthBrokerFailed,
   AppId,
   BlobKey,
+  CredentialHost,
   OwnerId,
   StorageError,
   StorageHost,
   VersionBuildFailed,
   appSlug,
   linkedRequirements,
+  plainAccount,
   resolveLinkedAccounts,
   type AccountRequirement,
   type App,
@@ -104,14 +106,23 @@ const engineNamespace = (slug: string) =>
  * already has takes the next free one (`notes-2`, `notes-3`, …). A publish that names no plugin
  * therefore always makes a new plugin, and nobody learns from a refusal that another exists. The
  * name keeps its own words when its numbered address still holds the number.
+ *
+ * `reserved` holds the namespaces the owner's other plugins hold in the Home registry. A plugin
+ * the Home runs outside the engine has a namespace there and no engine app, and the registry
+ * allows one plugin per namespace, so an address whose namespace is reserved is taken too.
  */
-export function freeAppName(name: string, taken: ReadonlySet<string>): string {
+export function freeAppName(
+  name: string,
+  taken: ReadonlySet<string>,
+  reserved: ReadonlySet<string>,
+): string {
+  const free = (address: string) => !taken.has(address) && !reserved.has(engineNamespace(address));
   const base = appSlug(name);
-  if (!taken.has(base)) return name;
+  if (free(base)) return name;
   for (let n = 2; ; n += 1) {
     const suffix = `-${n}`;
     const address = `${base.slice(0, 63 - suffix.length).replace(/-+$/u, "")}${suffix}`;
-    if (taken.has(address)) continue;
+    if (!free(address)) continue;
     const numbered = `${name} ${n}`;
     return appSlug(numbered) === address ? numbered : address;
   }
@@ -575,6 +586,125 @@ export function engineAccounts(options: {
           new PluginServiceError("forbidden", "A plugin account link changed before dispatch"),
         );
     });
+  // `accountCredential`, `accountList` and `accountRejected` answer the accounts a call of the
+  // plugin's active version would use, and refuse any other.
+  const notLinked = () =>
+    new PluginServiceError(
+      "forbidden",
+      "That account is not linked to this plugin's account requirement",
+      "NotLinked",
+    );
+  const usable = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
+    Effect.gen(function* () {
+      const app = yield* get(AppId.make(input.plugin));
+      if (app.requirements.accounts[input.requirement]?.scope !== input.scope)
+        return yield* Effect.fail(
+          new PluginServiceError(
+            "invalid",
+            "The plugin declares no such account requirement",
+            "NotDeclared",
+          ),
+        );
+      const links = yield* resolved(app);
+      const slot = (input.scope === "app" ? links.appLinks : links.userLinks)[input.requirement];
+      const newest = plainAccount(slot?.accounts ?? []);
+      return {
+        app,
+        cardinality: slot?.cardinality ?? "one",
+        accounts:
+          slot?.cardinality === "many" ? slot.accounts : newest === undefined ? [] : [newest],
+      };
+    });
+  const needsReconnection = () =>
+    new PluginServiceError(
+      "forbidden",
+      "That account needs reconnecting before this plugin can use it",
+      "NeedsReconnection",
+    );
+  /** Fail as dispatch does when a link or grant changed while the credential resolved. */
+  const stillLinked = (
+    input: { plugin: string; requirement: string; scope: "app" | "user" },
+    account: ResolvedAccounts["app"][string],
+  ) =>
+    recheckLinks(
+      input.plugin,
+      input.scope === "app"
+        ? { app: { [input.requirement]: account } }
+        : { app: {}, user: { [input.requirement]: account } },
+    ).pipe(
+      Effect.catchIf(
+        (error) => error instanceof PluginServiceError,
+        () => Effect.fail(notLinked()),
+      ),
+    );
+  const credential = (input: {
+    plugin: string;
+    requirement: string;
+    scope: "app" | "user";
+    account?: string | undefined;
+    purpose: "call" | "hook" | "check";
+  }) =>
+    Effect.gen(function* () {
+      const { app, cardinality, accounts } = yield* usable(input);
+      if (input.account === undefined && cardinality === "many")
+        return yield* Effect.fail(
+          new PluginServiceError(
+            "invalid",
+            "Name the account: this requirement holds several",
+            "AccountNotNamed",
+          ),
+        );
+      const chosen =
+        input.account === undefined
+          ? accounts[0]
+          : accounts.find((account) => account.id === input.account);
+      if (chosen === undefined) return yield* Effect.fail(notLinked());
+      const sdk = yield* engine;
+      const linked = yield* sdk[CredentialHost].resolve({
+        app: app.id,
+        owner,
+        requirement: input.requirement,
+        scope: input.scope,
+        account: chosen.id,
+        use: input.purpose === "check" ? "check" : "run",
+      });
+      yield* stillLinked(input, linked.account);
+      return { ...linked, label: chosen.label };
+    }).pipe(Effect.catchTag("OAuthReconnectRequired", () => Effect.fail(needsReconnection())));
+  const listLinked = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
+    Effect.map(usable(input), ({ accounts }) => ({
+      accounts: accounts.map((account) => ({ account: account.id, label: account.label })),
+    }));
+  const rejected = (input: {
+    plugin: string;
+    requirement: string;
+    scope: "app" | "user";
+    account: string;
+    token: string;
+  }) =>
+    Effect.gen(function* () {
+      const { app, accounts } = yield* usable(input);
+      const chosen = accounts.find((account) => account.id === input.account);
+      if (chosen === undefined) return yield* Effect.fail(notLinked());
+      const sdk = yield* engine;
+      const target = {
+        app: app.id,
+        owner,
+        requirement: input.requirement,
+        scope: input.scope,
+        account: chosen.id,
+        use: "run" as const,
+      };
+      const current = yield* sdk[CredentialHost].resolve(target);
+      // A credential that no longer holds the refused value was renewed since it was issued, by
+      // another rejection or by its lifetime running out: asking again gets the new one.
+      if (!Object.values(current.account.fields).includes(input.token)) return { renewed: true };
+      const after = yield* sdk[CredentialHost].rejected({
+        ...target,
+        rejected: current.account.fields,
+      });
+      return { renewed: canonical(after.account.fields) !== canonical(current.account.fields) };
+    }).pipe(Effect.catchTag("OAuthReconnectRequired", () => Effect.fail(needsReconnection())));
   const validateBinding = (generation: string) =>
     sql`
     select link.subject from public.personal_remote_account_link link
@@ -957,6 +1087,9 @@ export function engineAccounts(options: {
     standing: (app: AppId) =>
       options.authorizeBackground(app).pipe(Effect.andThen(accounts(app)), Effect.asVoid),
     recheckLinks,
+    credential,
+    listLinked,
+    rejected,
     validateBinding,
     prepare,
     pinConnection,

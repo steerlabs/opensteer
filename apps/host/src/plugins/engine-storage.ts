@@ -151,6 +151,14 @@ export const engineOAuthAttempt = (sql: SqlClient.SqlClient, connection: string)
 export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
   sql<{ slug: string }>`select slug from plugin_engine_apps where owner = ${owner}`;
 
+/** Every namespace the Home registry holds for the person's plugins other than `plugin`. */
+export const homeNamespaces = (sql: SqlClient.SqlClient, plugin: string) =>
+  sql<{ namespace: string }>`
+    select plugins.namespace from public.plugins plugins
+    join public.personal_settings settings
+      on settings.singleton_key = 'personal' and settings.owner_id = plugins.owner_id
+    where plugins.namespace is not null and plugins.id <> ${plugin}`;
+
 export const lockEngineApp = (sql: SqlClient.SqlClient, app: string) =>
   sql`select id from plugin_engine_apps where id = ${app} for no key update`;
 

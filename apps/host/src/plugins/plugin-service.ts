@@ -1169,6 +1169,9 @@ export class PluginService {
   readonly reviewAccountLink = this.#method("reviewAccountLink");
   readonly linkAccount = this.#method("linkAccount");
   readonly unlinkAccount = this.#method("unlinkAccount");
+  readonly accountCredential = this.#method("accountCredential");
+  readonly accountList = this.#method("accountList");
+  readonly accountRejected = this.#method("accountRejected");
   readonly search = this.#method("search");
   readonly describe = this.#method("describe");
   readonly resolveTools = this.#method("resolveTools");

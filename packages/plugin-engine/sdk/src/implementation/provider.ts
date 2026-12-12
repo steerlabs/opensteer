@@ -134,6 +134,10 @@ export interface AccountCredential {
   /** The operator's OAuth client that issued it, when it is managed. */
   readonly firstParty: FirstPartyOAuthClientId | undefined;
   readonly generation: number;
+  /** When the service said its access token expires, in epoch milliseconds. */
+  readonly expiresAt?: number | undefined;
+  /** The scopes its grant records, where it records them. */
+  readonly scopes?: ReadonlyArray<string> | undefined;
 }
 
 /**
