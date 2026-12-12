@@ -71,7 +71,7 @@ vi.mock("../theme.js", () => ({ color: {}, radius: { lg: 16 } }));
 vi.mock("../ui/motion.js", () => ({ duration: { enter: 220 } }));
 vi.mock("../ui/pane.js", () => ({ useContentInsets: () => ({ top: 47 }) }));
 
-const { TabZoomLayer, useTabZoom } = await import("./tab-zoom.js");
+const { TabZoomLayer, cardFrame, useTabZoom } = await import("./tab-zoom.js");
 type TabZoom = NonNullable<ReturnType<typeof useTabZoom>>;
 
 const roots: Root[] = [];
@@ -185,5 +185,37 @@ describe("a tab opening out of its card", () => {
     await act(async () => zoom.open(card, second));
     await finish();
     expect(second.mock.calls).toEqual([["card"]]);
+  });
+});
+
+describe("where the growing card stands", () => {
+  const page = { height: 797, top: 47, width: 390 };
+  /** The rectangle on screen, in the pane: what the scale makes of what is laid out. */
+  const onScreen = (t: number) => {
+    const frame = cardFrame(t, card, page);
+    return {
+      height: frame.height * frame.scale,
+      width: page.width * frame.scale,
+      x: frame.translateX,
+      y: page.top + frame.translateY,
+    };
+  };
+  const near = (rect: ReturnType<typeof onScreen>) =>
+    Object.fromEntries(Object.entries(rect).map(([key, value]) => [key, Math.round(value)]));
+
+  // A portrait page scaled down to the card's width is far taller than the card: it covered the
+  // caption and the cards under it as it began to grow.
+  it("starts as the card's own rectangle and ends as the page's, never taller than its way between", () => {
+    expect(near(onScreen(0))).toEqual({ height: 214, width: 171, x: 16, y: 200 });
+    expect(near(onScreen(1))).toEqual({ height: 797, width: 390, x: 0, y: 47 });
+    const middle = onScreen(0.5);
+    expect(middle.height).toBeCloseTo((214 + 797) / 2);
+    expect(middle.width).toBeCloseTo((171 + 390) / 2);
+  });
+
+  it("goes from the card's corner on screen to none", () => {
+    const start = cardFrame(0, card, page);
+    expect(start.radius * start.scale).toBeCloseTo(16);
+    expect(cardFrame(1, card, page).radius).toBe(0);
   });
 });

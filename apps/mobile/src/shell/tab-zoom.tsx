@@ -31,8 +31,8 @@ import { useContentInsets } from "../ui/pane.js";
  * over the grid and the bar under it as the page will.
  *
  * It only carries the eye from the card to the page, in three steps that never share a frame.
- * The card grows first, alone, while nothing else is being built, so every frame of it is drawn:
- * it moves and scales rather than resizing, on the UI thread. Only when it fills the pane is the
+ * The card grows first, alone, while nothing else is being built, so every frame of it is drawn
+ * on the UI thread. Only when it fills the pane is the
  * page pushed, with no transition of its own, under the card's still picture: building a page
  * holds the screen for a moment, and a still picture is the one thing that can be held. The page
  * then says it is there (`arrived`) and the card dissolves into it. The page leaves by the
@@ -79,6 +79,39 @@ const growMs = 320;
 const settle = Easing.bezier(0.4, 0, 0.2, 1);
 /** A page that never says it arrived is not waited for: the card lets go anyway. */
 const giveUpMs = 1_500;
+
+/**
+ * Where the growing card stands `t` of the way (0 to 1) from its card to the page, for a page
+ * laid out `pageWidth` × `pageHeight` at the pane's left and `pageTop` from its top. It is drawn
+ * as that page, moved and scaled uniformly, so the picture in it is never stretched; only its
+ * height is cut, so on screen it is the card's own rectangle at the start and the page's at the
+ * end, and in between the rectangle that takes it from one to the other.
+ */
+export function cardFrame(
+  t: number,
+  card: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+  page: { readonly width: number; readonly height: number; readonly top: number },
+): {
+  readonly scale: number;
+  readonly translateX: number;
+  readonly translateY: number;
+  /** The height laid out, before the scale. */
+  readonly height: number;
+  /** The corner laid out, before the scale, so the card's corner on screen goes to none. */
+  readonly radius: number;
+} {
+  "worklet";
+  const small = card.width / page.width;
+  const scale = small + (1 - small) * t;
+  const shown = card.height + (page.height - card.height) * t;
+  return {
+    height: shown / scale,
+    radius: (radius.lg * (1 - t)) / scale,
+    scale,
+    translateX: card.x * (1 - t),
+    translateY: (card.y - page.top) * (1 - t),
+  };
+}
 
 interface Pane {
   readonly x: number;
@@ -215,20 +248,25 @@ function Zoom(props: {
   // and a phone's own from the very top, as each is then shown.
   const shape = picture === null || picture.height <= 0 ? 0 : picture.width / picture.height;
   const pageTop = shape > 1 ? props.top : 0;
-  // Everything is laid out once, as the page it ends as, and only scaled, moved and faded from
-  // there, so nothing is laid out again while building the page keeps the JS thread busy. The
-  // whole starts at the card's width; the picture inside it starts as much larger as the card's
-  // crop shows it, and the ground under the picture fades in around it.
+  // Everything is laid out once, as the page it ends as, and scaled, moved and cut from there
+  // (`cardFrame`). The picture inside starts as much larger as the card's crop shows it, from
+  // the same top-left corner, and the ground under the picture fades in around it.
   const small = origin.width / width;
   const crop = shape === 0 ? 1 : Math.max(1, (origin.height * shape) / origin.width);
-  const fromY = y - pageTop;
+  const card = { height: origin.height, width: origin.width, x, y };
+  const page = { height: height - pageTop, top: pageTop, width };
+  // Its height is the one laid-out value that moves, of one view with nothing laid out in it.
   const grow = useAnimatedStyle(() => {
-    const t = progress.value;
-    const scale = small + (1 - small) * t;
+    const frame = cardFrame(progress.value, card, page);
     return {
-      borderRadius: (radius.lg * (1 - t)) / scale,
+      borderRadius: frame.radius,
+      height: frame.height,
       opacity: 1 - letGo.value,
-      transform: [{ translateX: x * (1 - t) }, { translateY: fromY * (1 - t) }, { scale }],
+      transform: [
+        { translateX: frame.translateX },
+        { translateY: frame.translateY },
+        { scale: frame.scale },
+      ],
     };
   });
   const ground = useAnimatedStyle(() => ({ opacity: Math.min(1, progress.value / 0.4) }));
@@ -241,10 +279,7 @@ function Zoom(props: {
     };
   });
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[styles.page, { height: height - pageTop, top: pageTop, width }, grow]}
-    >
+    <Animated.View pointerEvents="none" style={[styles.page, { top: pageTop, width }, grow]}>
       <Animated.View style={[styles.ground, ground]} />
       {picture === null || shape === 0 ? null : (
         <Animated.View style={[styles.picture, { height: width / shape, width }, place]}>
