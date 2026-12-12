@@ -228,7 +228,10 @@ export function openAgentWork(
     await assertHomeTakesChanges(tx);
     await requirePersonalOwner(tx, input.userId);
     await lockLiveConnection(tx, input.userId, input.connectionId, input.grantTarget);
-    const work = await tx
+    // The first work makes the row and opens it. A concurrent first waits on that insert and
+    // then finds the row. (PostgreSQL 17 has no "returning old.", so the row is read, locked,
+    // before it changes.)
+    const inserted = await tx
       .insertInto("agentWork")
       .values({
         connectionId: input.connectionId,
@@ -236,24 +239,32 @@ export function openAgentWork(
         generation: 1,
         activeAt: sql<Date>`now()`,
       })
-      .onConflict((conflict) =>
-        conflict.column("connectionId").doUpdateSet({
-          generation: sql<number>`case when agent_work.active_at is null
-            then agent_work.generation + 1 else agent_work.generation end`,
-          activeAt: sql<Date>`now()`,
-        }),
-      )
-      .returning([
-        "generation",
-        // Inserted, or found closed: this statement opened it (`old` is the row before it).
-        sql<boolean>`old.connection_id is null or old.active_at is null`.as("opened"),
-      ])
-      .executeTakeFirstOrThrow();
+      .onConflict((conflict) => conflict.column("connectionId").doNothing())
+      .returning("generation")
+      .executeTakeFirst();
+    let generation = inserted?.generation;
+    let opened = inserted !== undefined;
+    if (generation === undefined) {
+      const before = await tx
+        .selectFrom("agentWork")
+        .select(["activeAt", "generation"])
+        .where("connectionId", "=", input.connectionId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      // Found closed: this call opens the next generation. Open: it continues it.
+      opened = before.activeAt === null;
+      generation = opened ? before.generation + 1 : before.generation;
+      await tx
+        .updateTable("agentWork")
+        .set({ generation, activeAt: sql<Date>`now()` })
+        .where("connectionId", "=", input.connectionId)
+        .execute();
+    }
     return {
       connectionId: input.connectionId,
-      generation: work.generation,
-      bindingId: agentWorkBinding(input.connectionId, work.generation),
-      opened: work.opened,
+      generation,
+      bindingId: agentWorkBinding(input.connectionId, generation),
+      opened,
     };
   });
 }

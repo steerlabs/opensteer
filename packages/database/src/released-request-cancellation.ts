@@ -45,15 +45,21 @@ export async function cancelReleasedRequests(
       order by id for no key update
     `.execute(transaction);
   const ended = await sql<{ id: RequestId; session: boolean }>`
-    with ended as (
-      update requests set status = 'cancelled', cancellation_reason = 'resource-deleted',
-        resolved_at = ${resolvedAt}, resolved_by = null, response_command_id = null
+    with pending as (
+      -- Locked and read before the update clears response_command_id (PostgreSQL 17 has no
+      -- "returning old.").
+      select id, response_command_id from requests
       where id = any(${ids}::text[]) and status = 'pending'
-      returning id, old.response_command_id, originating_agent_session_id is not null as session
+      for update
+    ), ended as (
+      update requests r set status = 'cancelled', cancellation_reason = 'resource-deleted',
+        resolved_at = ${resolvedAt}, resolved_by = null, response_command_id = null
+      from pending p where r.id = p.id
+      returning r.id, r.originating_agent_session_id is not null as session
     ), failed as (
       update commands set status = 'failed', updated_at = ${resolvedAt},
         last_error = '{"message":"The Request was cancelled before its response completed"}'
-      where id in (select response_command_id from ended) and type = 'request.respond'
+      where id in (select response_command_id from pending) and type = 'request.respond'
         and status in ('pending', 'dispatched', 'unknown')
     )
     select id, session from ended

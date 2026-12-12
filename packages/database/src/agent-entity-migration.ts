@@ -120,11 +120,14 @@ export async function applyAgentEntity(database: Kysely<unknown>): Promise<void>
       where r.originating_thread_id = f.thread_id and r.originating_home_key is not null;
     alter table requests enable trigger request_task_immutable;
 
-    -- An answer still on its way to an agent's ask ends with the session it was sent in.
+    -- An answer still on its way to an agent's ask ends with the session it was sent in. Every
+    -- part of one statement reads the same snapshot, so unlinked holds the ids being cleared
+    -- (no "returning old.": PostgreSQL 17, which Homes may still run, lacks it).
     with unlinked as (
-      update requests set response_command_id = null
+      select id, response_command_id as command_id from requests
       where originating_connection_id is not null and response_command_id is not null
-      returning old.response_command_id as command_id
+    ), cleared as (
+      update requests r set response_command_id = null from unlinked u where r.id = u.id
     )
     update commands set status = 'failed', updated_at = now(),
         last_error = '{"message":"Opensteer was updated before this response completed"}'
