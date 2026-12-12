@@ -3,7 +3,6 @@ import {
   useNativeBrowserLayer,
   useNativeBrowserOverlay,
 } from "../native-browser-overlays.js";
-import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   createContext,
   useCallback,
@@ -14,14 +13,17 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import {
-  PaneResizeHandle,
-  usePersistedPaneSize,
-  type PaneSizeRange,
-  type SeamBeside,
-} from "../pane-resize-handle.js";
+import { PaneResizeHandle, type SeamBeside } from "../pane-resize-handle.js";
 import { useVisualViewportKeyboardInset } from "../visual-viewport-keyboard.js";
 import { useWorkspace } from "./workspace-context.js";
+import {
+  dockRoom,
+  dockWidthIn,
+  dockWidthRange,
+  sameDockRoom,
+  useDockWidth,
+  type DockRoom,
+} from "./dock-width.js";
 import { useConnectionPillSlot } from "../connection-shell.js";
 import { ToastToolbarContext, useToastPlacement } from "../toast.js";
 
@@ -31,19 +33,11 @@ import { ToastToolbarContext, useToastPlacement } from "../toast.js";
  */
 export const BesideSlot = createContext<HTMLElement | null>(null);
 
-const dockWidthKey = "opensteer.dock-width";
-// The saved preference has no fixed ceiling. Only the space beside the open tab limits it.
-const dockWidthRange: PaneSizeRange = {
-  defaultValue: 400,
-  max: Number.POSITIVE_INFINITY,
-  min: 340,
-  step: 20,
+/** Before the room is measured: the default, as if the room allowed nothing more. */
+const unmeasuredRoom: DockRoom = {
+  max: dockWidthRange.defaultValue,
+  half: dockWidthRange.defaultValue,
 };
-/**
- * The sheet in the middle keeps at least this much beside the dock: a wide remembered dock gives
- * way, and the dock's seam pulled far past it puts the sheet away.
- */
-const sheetFloor = 240;
 /** The conversation opening out across the room a put-away place leaves. */
 const openOut = { duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" } as const;
 
@@ -54,9 +48,11 @@ const openOut = { duration: 360, easing: "cubic-bezier(0.16, 1, 0.3, 1)" } as co
  * or out and the middle grows or shrinks to the room left, as a browser's
  * side panel does. The conversation is always the same element in the same
  * slot, so its draft, chip, scroll and focus survive every change of layout,
- * and only the person's choices change what shows. Its seam puts either side
- * away: the conversation pulled far under its least, the place pulled far under
- * its floor, when the conversation opens out across the room it leaves.
+ * and only the person's choices change what shows. Its seam sizes it, catching
+ * at the default and at an even split with the place, which it then keeps as
+ * the room changes; and it puts either side away: the conversation pulled far
+ * under its least, the place pulled far under its floor, when the conversation
+ * opens out across the room it leaves.
  */
 export function WorkspaceLayout({
   children,
@@ -77,18 +73,19 @@ export function WorkspaceLayout({
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const [beside, setBeside] = useState<HTMLElement | null>(null);
   const setToastPlacement = useToastPlacement();
-  const [dockMax, setDockMax] = useState(dockWidthRange.defaultValue);
-  const [dockPreference, commitDockPreference] = usePersistedPaneSize(dockWidthKey, dockWidthRange);
+  const [room, setRoom] = useState(unmeasuredRoom);
+  const [keptDock, keepDock] = useDockWidth();
   const keyboardInset = useVisualViewportKeyboardInset();
 
   const docked = work && !phone;
-  const dockWidth = Math.min(dockPreference, dockMax);
+  const dockWidth = dockWidthIn(keptDock, room);
   // The dock's width as it shows now, which leads `dockWidth` while its seam is held.
   const shownDock = useRef(dockWidth);
   const showDock = useCallback((width: number) => {
     shownDock.current = width;
     layoutRef.current?.style.setProperty("--dock-width", `${width}px`);
   }, []);
+  const readShownDock = useCallback(() => shownDock.current, []);
   const movingDock = useRef(false);
   const holdDock = useCallback(
     (moving: boolean) => {
@@ -98,35 +95,48 @@ export function WorkspaceLayout({
     [layout],
   );
 
+  // The room follows the workspace's width: the window's, less the sidebar's.
   useLayoutEffect(() => {
     const element = layoutRef.current;
     const middle = middleRef.current;
     if (!docked || !element || !middle) return;
-    let followingSidebar = false;
     const measure = () => {
       const style = getComputedStyle(middle);
-      const gutters = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-      const max = Math.max(dockWidthRange.min, element.clientWidth - sheetFloor - gutters);
-      // While the navigation sidebar moves, follow it without rendering the workspace per
-      // frame. Publish the final limit to the separator when the sidebar settles.
-      if (followingSidebar || (layout.get() === "dragging" && !movingDock.current)) {
-        followingSidebar = layout.get() === "dragging";
-        const width = Math.min(dockPreference, max);
-        if (dock.open && width !== shownDock.current) showDock(width);
-        if (followingSidebar) return;
-      }
-      setDockMax(max);
+      return dockRoom(element.clientWidth, {
+        left: parseFloat(style.paddingLeft) || 0,
+        right: parseFloat(style.paddingRight) || 0,
+      });
     };
-    measure();
-    const stopResize = observeResize([element], measure);
+    const publish = (next: DockRoom) => setRoom((room) => (sameDockRoom(room, next) ? room : next));
+    let followingSidebar = false;
+    const follow = () => {
+      const next = measure();
+      // The dock takes its width in the new room before the frame paints, so the seam keeps its
+      // place as the room moves: an even split stays even. Held, the dock's own seam shows it.
+      const width = dockWidthIn(keptDock, next);
+      if (dock.open && !movingDock.current && width !== shownDock.current) showDock(width);
+      // While the sidebar's seam moves the room, the workspace renders no frame of it.
+      followingSidebar = layout.get() === "dragging" && !movingDock.current;
+      if (!followingSidebar) publish(next);
+    };
+    follow();
+    // Followed as the room is delivered, not a frame later: the write only resizes what the
+    // workspace holds, never the workspace or what holds it.
+    const resize = new ResizeObserver(follow);
+    resize.observe(element);
+    // Once the sidebar settles, the dock's seam takes the room it left. The dock stands in it
+    // already, and a width its own seam kept meanwhile may not have rendered yet: only the room
+    // is published.
     const stopPhase = layout.subscribe(() => {
-      if (followingSidebar && layout.get() !== "dragging") measure();
+      if (!followingSidebar || layout.get() === "dragging") return;
+      followingSidebar = false;
+      publish(measure());
     });
     return () => {
-      stopResize();
+      resize.disconnect();
       stopPhase();
     };
-  }, [dock.open, dockPreference, docked, layout, showDock]);
+  }, [dock.open, keptDock, docked, layout, showDock]);
 
   // Letting the seam go now would put the place away. Held until the layout no longer docks, so
   // the place stays veiled, and the page above it, until it is gone.
@@ -293,16 +303,21 @@ export function WorkspaceLayout({
           ariaControls="workspace-conversation"
           ariaLabel="Resize conversation"
           beside={placeSeam}
-          max={dockMax}
+          detents={{ half: room.half }}
+          max={room.max}
           min={dockWidthRange.min}
-          onCommit={(width) => {
-            // A click or an outward key at a temporary limit must keep the wider preference.
-            if (width !== dockWidth) commitDockPreference(width);
+          onCommit={(width, detent) => {
+            // The even split, or the default (a reset), is kept as chosen. Any other width is kept
+            // only when it changes: a click, or an outward key at a temporary limit, must keep the
+            // wider width.
+            if (detent === "half") keepDock("half");
+            else if (detent === "default" || width !== dockWidth) keepDock(width);
           }}
           onHide={dock.close}
           onMovingChange={holdDock}
           range={dockWidthRange}
           show={showDock}
+          shownSize={readShownDock}
           side="right"
           value={dockWidth}
         />

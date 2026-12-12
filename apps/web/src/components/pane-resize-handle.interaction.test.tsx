@@ -35,7 +35,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount(props: { value?: number; hides?: boolean; beside?: boolean } = {}) {
+function mount(
+  props: {
+    value?: number;
+    hides?: boolean;
+    beside?: boolean;
+    detents?: Record<string, number>;
+    shownSize?: () => number;
+  } = {},
+) {
   const shown: number[] = [];
   const onCommit = vi.fn();
   const onHide = vi.fn();
@@ -54,6 +62,7 @@ function mount(props: { value?: number; hides?: boolean; beside?: boolean } = {}
           ariaControls="pane"
           ariaLabel="Resize pane"
           beside={props.beside ? beside : undefined}
+          detents={props.detents}
           max={max}
           min={range.min}
           onCommit={onCommit}
@@ -61,6 +70,7 @@ function mount(props: { value?: number; hides?: boolean; beside?: boolean } = {}
           onMovingChange={onMovingChange}
           range={range}
           show={show}
+          shownSize={props.shownSize}
           side="left"
           value={props.value ?? 260}
         />,
@@ -95,7 +105,7 @@ describe("PaneResizeHandle gestures", () => {
     await drag(handle, 520, 560);
     expect(shown).toContain(280);
     expect(shown.at(-1)).toBe(320);
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(320);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(320, null);
     expect(onMovingChange.mock.calls).toEqual([[true], [false]]);
     expect(handle.hasAttribute("data-resizing")).toBe(false);
     expect(document.documentElement.classList.contains("is-resizing-pane")).toBe(false);
@@ -110,14 +120,57 @@ describe("PaneResizeHandle gestures", () => {
     expect(shown.at(-1)).toBeGreaterThan(range.max);
     act(() => pointer(handle, "pointerup", 700));
     expect(shown.at(-1)).toBe(range.max);
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.max);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.max, null);
     expect(handle.hasAttribute("data-edge")).toBe(false);
   });
 
   it("catches at the default as it passes", async () => {
     const { handle, onCommit } = mount({ value: 300 });
     await drag(handle, 450);
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue, "default");
+  });
+
+  it("catches at a detent its owner adds, and stops a key's step there", async () => {
+    const { handle, onCommit } = mount({ detents: { snap: 323 }, value: 260 });
+    await drag(handle, 557);
+    expect(onCommit).toHaveBeenLastCalledWith(323, "snap");
+    // Each drag is pressed at 500, from where the pane stands.
+    await drag(handle, 527);
+    expect(onCommit).toHaveBeenLastCalledWith(350, null);
+    const narrow = () =>
+      act(
+        () =>
+          void handle.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, key: "ArrowLeft" }),
+          ),
+      );
+    narrow();
+    narrow();
+    narrow();
+    expect(onCommit).toHaveBeenLastCalledWith(326, null);
+    narrow();
+    expect(onCommit).toHaveBeenLastCalledWith(323, "snap");
+    narrow();
+    expect(onCommit).toHaveBeenLastCalledWith(315, null);
+  });
+
+  it("chooses no detent for a press let go without moving the pane", () => {
+    const { handle, onCommit } = mount({ detents: { snap: 260 }, value: 260 });
+    act(() => pointer(handle, "pointerdown", 500));
+    act(() => pointer(handle, "pointerup", 500));
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(260, null);
+  });
+
+  it("where a named detent stands at the default, chooses the default", async () => {
+    const { handle, onCommit } = mount({ detents: { snap: range.defaultValue }, value: 300 });
+    await drag(handle, 450);
+    expect(onCommit).toHaveBeenLastCalledWith(range.defaultValue, "default");
+  });
+
+  it("starts from where its owner shows the pane, which it may have moved", async () => {
+    const { handle, onCommit } = mount({ shownSize: () => 300, value: 260 });
+    await drag(handle, 520);
+    expect(onCommit).toHaveBeenLastCalledWith(320, null);
   });
 
   it("hides a pane that can when let go far under its least, without keeping a width", async () => {
@@ -165,7 +218,7 @@ describe("PaneResizeHandle gestures", () => {
     act(() => pointer(handle, "pointercancel", far));
     expect(beside.onReach.mock.calls).toEqual([[true], [false], [true], [false]]);
     expect(beside.onHide).not.toHaveBeenCalled();
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.max);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.max, null);
   });
 
   it("only resists for a pane that cannot hide", async () => {
@@ -173,17 +226,17 @@ describe("PaneResizeHandle gestures", () => {
     expect(handle.querySelector(".seam__hint")).toBeNull();
     await drag(handle, 100);
     expect(handle.hasAttribute("data-edge")).toBe(false);
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min, null);
   });
 
   it("returns to the default on a double-click and steps by key", () => {
     const { handle, onCommit } = mount({ value: 320 });
     act(() => void handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
-    expect(onCommit).toHaveBeenLastCalledWith(range.defaultValue);
+    expect(onCommit).toHaveBeenLastCalledWith(range.defaultValue, "default");
     act(
       () => void handle.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "End" })),
     );
-    expect(onCommit).toHaveBeenLastCalledWith(range.max);
+    expect(onCommit).toHaveBeenLastCalledWith(range.max, null);
   });
 
   it("keeps a pane whose gesture the pointer did not end, even past the hide point", async () => {
@@ -194,7 +247,7 @@ describe("PaneResizeHandle gestures", () => {
     expect(handle.getAttribute("data-edge")).toBe("hide");
     act(() => pointer(handle, "pointercancel", 100));
     expect(onHide).not.toHaveBeenCalled();
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min, null);
   });
 
   it("taken away mid-gesture, keeps the width held and never hides", async () => {
@@ -204,7 +257,7 @@ describe("PaneResizeHandle gestures", () => {
     await act(frame);
     act(() => root.render(<></>));
     expect(onHide).not.toHaveBeenCalled();
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.min, null);
     expect(onMovingChange.mock.calls).toEqual([[true], [false]]);
     expect(document.documentElement.classList.contains("is-resizing-pane")).toBe(false);
   });
@@ -224,7 +277,7 @@ describe("PaneResizeHandle gestures", () => {
             new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }),
           ),
       );
-      expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue + range.step);
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue + range.step, null);
       expect(shown.at(-1)).toBe(range.defaultValue + range.step);
       await act(frame);
       expect(shown.at(-1)).toBe(range.defaultValue + range.step);
@@ -253,7 +306,8 @@ describe("PaneResizeHandle gestures", () => {
       tick();
       render(240);
       for (let i = 0; i < 200 && !onCommit.mock.calls.length; i++) tick();
-      expect(onCommit).toHaveBeenCalledExactlyOnceWith(240);
+      // The default it was springing to, within the narrower limits.
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(240, "default");
       expect(shown.at(-1)).toBe(240);
     });
 
@@ -263,7 +317,7 @@ describe("PaneResizeHandle gestures", () => {
       await act(frame);
       await act(frame);
       act(() => root.render(<></>));
-      expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue);
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(range.defaultValue, "default");
     });
 
     it("one seam coming to rest leaves the page resizing while another moves", async () => {
