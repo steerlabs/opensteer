@@ -680,6 +680,26 @@ describe.skipIf(!onMac)("the helper connection's lifetime", () => {
     await harness.close();
     await vi.waitFor(() => expect(harness.helper.connections()).toBe(0), { timeout: 2_000 });
   });
+
+  it("retains a removed listener's cleanup until its session closes", async () => {
+    const harness = await lifetimeHarness({});
+    await harness.observe();
+    const closing = gate();
+    harness.helper.state.closeGate = closing.waiting;
+    const receipt = harness.computerUse.workerDisconnected(harness.deploymentId);
+    await harness.computerUse.stopForSlot(harness.deploymentId);
+    await vi.waitFor(() => expect(harness.helper.methods).toContain("session.close"));
+    expect(harness.computerUse.workerDisconnected(harness.deploymentId)).toBe(receipt);
+    const started = vi.fn();
+    const replacement = harness.computerUse.startForSlot(harness.deploymentId).then(started);
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+    expect(started).not.toHaveBeenCalled();
+
+    closing.release();
+    await expect(receipt.settled).resolves.toBe(true);
+    await replacement;
+    expect(started).toHaveBeenCalledWith(expect.objectContaining({ url: expect.any(URL) }));
+  });
 });
 
 describe.skipIf(!onMac)("quitting this app", () => {
@@ -887,7 +907,8 @@ async function lifetimeHarness(options: {
     teamId: null,
   });
   cleanups.push(async () => computerUse.stop());
-  const bridge = await computerUse.startForSlot("dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071");
+  const deploymentId = "dep_2f1a2b4c-5d6e-4f80-9a1b-2c3d4e5f6071";
+  const bridge = await computerUse.startForSlot(deploymentId);
   if (!bridge) throw new Error("The bridge did not start");
   const socket = new WebSocket(bridge.url, {
     headers: { authorization: `Bearer ${bridge.token}` },
@@ -927,6 +948,7 @@ async function lifetimeHarness(options: {
     call,
     clock,
     computerUse,
+    deploymentId,
     events,
     close: async () => await call("session.close", { sessionId }),
     helper,
@@ -1029,6 +1051,7 @@ async function fakeHelper(
   const state = {
     /** While set, a `session.open` is answered only once it settles. */
     openGate: null as Promise<void> | null,
+    closeGate: null as Promise<void> | null,
     /** The helper refuses `session.close`. */
     closeFails: false,
     /**
@@ -1179,8 +1202,13 @@ async function fakeHelper(
           writeToClient(socket, { error: { code: "failed", message: "stuck" }, id });
           continue;
         }
-        if (method === "session.open" && state.openGate) {
-          const held = state.openGate;
+        const held =
+          method === "session.open"
+            ? state.openGate
+            : method === "session.close"
+              ? state.closeGate
+              : null;
+        if (held) {
           void held.then(() => writeToClient(socket, { id, result: answer(method, params) }));
           continue;
         }

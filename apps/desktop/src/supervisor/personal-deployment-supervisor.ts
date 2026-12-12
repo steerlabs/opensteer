@@ -1,3 +1,5 @@
+import { ComputerUseCleanupError, workerCleanupProblem } from "../computer-use/worker-drain.js";
+import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-use-worker.js";
 import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
 import { replacePrivateFileAtomically } from "@opensteer/shared/atomicPrivateFile";
 import { networkCredentialSecrets, redactNetworkCredentials } from "@opensteer/shared/safeMessage";
@@ -82,6 +84,7 @@ import {
   PersonalRuntimeTransitionError,
   type PersonalDeploymentFilesystemPort,
   type PersonalDeploymentManifest,
+  type PersonalDeploymentManifestRead,
   type PersonalDeploymentPreparedPaths,
   type PersonalRuntimeIdentity,
 } from "../secrets/personal-deployment-store.js";
@@ -138,6 +141,7 @@ import {
 } from "./personal-data-reset.js";
 
 const defaultStartupTimeoutMs = 60_000;
+const defaultRunnerBootTimeoutMs = 10_000;
 const maximumHostStartupMs = 30 * 60_000;
 const defaultShutdownTimeoutMs = processStopTimeoutMs;
 const defaultRestartBackoffMs = 1_000;
@@ -153,6 +157,9 @@ interface PersonalDeploymentSupervisorOptions {
   readonly agentsStoppedSince?: () => string | null;
   readonly onContainedBoot?: (mode: string) => void;
   readonly onUncontainedBoot?: (mode: string) => void;
+  /** Receipt I/O seam for deterministic lifetime tests; production uses `readFile`. */
+  readonly readRunnerBootReceipt?: (file: string) => Promise<string>;
+  readonly runnerBootTimeoutMs?: number;
   readonly stopProofPollMs?: number;
   readonly stopProofMaxPollMs?: number;
   readonly userDataDirectory?: string;
@@ -178,14 +185,7 @@ interface PersonalDeploymentSupervisorOptions {
    * computer use does not exist. The hosting Runner is this Mac's own Runner, so
    * it reaches the helper the same way a lent slot's Runner does.
    */
-  readonly computerUse?: {
-    startForSlot(
-      deploymentId: string,
-      owner: { deploymentId: string; hostInstanceId: string; runnerId: string },
-    ): Promise<{ readonly token: string; readonly url: URL } | null>;
-    stopForSlot(deploymentId: string): Promise<void>;
-    workerDisconnected?(deploymentId: string): Promise<boolean>;
-  };
+  readonly computerUse?: ComputerUseSlotPort;
   readonly credentials: PersonalDeploymentCredentialPort;
   readonly files: PersonalDeploymentFilesystemPort;
   readonly host: PersonalHostControlPort;
@@ -240,7 +240,11 @@ interface RunningChild {
   readonly logs: BoundedPersonalLog;
   readonly stderr: BoundedPersonalLog;
   readonly runnerReceipt?: { readonly file: string; readonly directory: string };
+  /** Exact saved-Stop mode used to construct this Runner's environment. */
+  readonly runnerStoppedMode?: string | null;
   expectedExit: boolean;
+  /** A saved Stop requires this boot to prove every earlier execution was contained. */
+  runnerBootContained: boolean;
   runnerReady: boolean;
 }
 
@@ -312,6 +316,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #agentsStoppedSince: (() => string | null) | undefined;
   readonly #onContainedBoot: PersonalDeploymentSupervisorOptions["onContainedBoot"];
   readonly #onUncontainedBoot: PersonalDeploymentSupervisorOptions["onUncontainedBoot"];
+  #agentModeRestartPromise: Promise<void> | undefined;
   #runnerSpec: PersonalProcessSpec | null = null;
   #runnerShutdownUnconfirmed = false;
   readonly #catalog: Pick<DeploymentCatalogStore, "upsertAndSelect">;
@@ -329,6 +334,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #log: ShutdownLog;
   readonly #onStatus: (status: DesktopPersonalDeploymentStatus) => void;
   readonly #processes: PersonalProcessPort;
+  readonly #readRunnerBootReceipt: PersonalDeploymentSupervisorOptions["readRunnerBootReceipt"];
+  readonly #runnerBootTimeoutMs: number;
   readonly #portalOrigin: string | null;
   readonly #release: () => Promise<VerifiedPersonalRuntimeRelease>;
   readonly #restartPolicy: RestartPolicy;
@@ -343,9 +350,20 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   #browser: PersonalLocalBrowserHandle | null = null;
   /** The Deployment whose computer-use bridge this stack holds, while it does. */
   #computerUseSlotId: string | null = null;
+  /** Exact cleanup proof for the current Runner lifetime, retained after its slot is removed. */
+  #computerUseDrain: ComputerUseWorkerCleanup | undefined;
+  /** Prevents a late cleanup result from changing the state of a replacement Runner. */
+  #computerUseWorkerEpoch = 0;
   #children = new Map<PersonalRuntimeComponent, RunningChild>();
+  /** The startup intent that last completed every required readiness gate. */
+  #completedStartupIntentEpoch: number | undefined;
   #diagnosticLogs = new Map<PersonalRuntimeComponent, string>();
   #desiredRunning = false;
+  /**
+   * Identifies the newest explicit start-or-stop intent. Crash recovery may
+   * update `#desiredRunning`, but it must never cancel a newer manual start.
+   */
+  #startupIntentEpoch = 0;
   #restartWait: AbortController | undefined;
   readonly #dataReset: PersonalDataReset | undefined;
   /** The conversion stage the Host last reported, to name if it stops. */
@@ -372,6 +390,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   readonly #mutations = new MutationQueue();
   #shutdownRequested = false;
   #startPromise: Promise<DesktopPersonalDeploymentStatus> | undefined;
+  #startPromiseIntentEpoch: number | undefined;
   #status = initialStatus();
   #stopPromise: Promise<void> | undefined;
   #runtime: PersonalHostRuntimeRecord | null = null;
@@ -411,6 +430,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#localRuntimes = options.localRuntimes;
     this.#inspectRunnerIdentity = options.inspectRunnerIdentity ?? inspectRunnerIdentity;
     this.#processes = options.processes;
+    this.#readRunnerBootReceipt = options.readRunnerBootReceipt;
+    this.#runnerBootTimeoutMs = boundedDuration(
+      options.runnerBootTimeoutMs ?? defaultRunnerBootTimeoutMs,
+      "Runner boot receipt timeout",
+    );
     this.#portalOrigin = options.portalOrigin ? new URL(String(options.portalOrigin)).origin : null;
     this.#release = options.release ?? (() => readPersonalRuntimeRelease(options.releaseDirectory));
     this.#now = options.now ?? (() => new Date());
@@ -612,40 +636,76 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   start(
     input: { readonly name?: string | undefined } = {},
   ): Promise<DesktopPersonalDeploymentStatus> {
-    if (this.#startPromise) return this.#startPromise;
-    if (this.#status.state === "ready") return Promise.resolve(this.#status);
+    if (this.#startPromise && this.#startPromiseIntentEpoch === this.#startupIntentEpoch)
+      return this.#startPromise;
+    if (
+      this.#status.state === "ready" &&
+      this.#desiredRunning &&
+      this.#completedStartupIntentEpoch === this.#startupIntentEpoch
+    )
+      return Promise.resolve(this.#status);
     if (this.#shutdownRequested || this.#stopPromise) {
       return Promise.reject(new Error("Personal deployment is stopping."));
     }
+    const startupIntentEpoch = ++this.#startupIntentEpoch;
+    this.#completedStartupIntentEpoch = undefined;
     this.#desiredRunning = true;
+    this.#abort?.abort(new Error("A newer Personal deployment start replaced this attempt."));
     this.#restartWait?.abort();
     this.#restartPolicy.reset();
     const operation = (async () => {
-      await this.#lookupConfiguredManifest();
+      try {
+        await this.#lookupConfiguredManifest();
+      } catch (error) {
+        await this.#publishManifestLookupFailure(error, startupIntentEpoch);
+        throw error;
+      }
       return this.#mutations.run(async () => {
-        if (this.#shutdownRequested) throw new Error("Personal deployment is stopping.");
+        if (this.#shutdownRequested || this.#startupIntentEpoch !== startupIntentEpoch)
+          throw new Error("Personal deployment is stopping.");
+        // An older automatic recovery may have given up while this newer
+        // manual start waited for the queue. Reassert only this exact intent.
+        this.#desiredRunning = true;
         // A manual Retry may have queued behind automatic crash recovery. If
         // recovery completed, it must not tear down the newly healthy stack
         // and launch a duplicate graph; if recovery gave up, this Retry is the
         // newer wish to keep the stack running.
-        if (this.#status.state === "ready") return this.#status;
+        if (
+          this.#status.state === "ready" &&
+          this.#completedStartupIntentEpoch === startupIntentEpoch
+        )
+          return this.#status;
         // A move onto this Mac is adopting (or setting aside a Home it made): only it opens one.
         // Read inside the queue adoption runs in, so no start opens what adoption begins after.
-        if (await this.#moveHoldsHome?.()) {
+        const moveHoldsHome = await this.#moveHoldsHome?.();
+        if (this.#shutdownRequested || this.#startupIntentEpoch !== startupIntentEpoch)
+          throw new Error("Personal deployment is stopping.");
+        if (moveHoldsHome) {
           this.#desiredRunning = false;
           return this.#status;
         }
-        this.#desiredRunning = true;
-        return this.#startOperation(false, input.name);
+        return this.#startOperation(
+          false,
+          startupIntentEpoch,
+          input.name,
+          this.#agentsStoppedSince?.() != null,
+        );
       });
     })();
     this.#startPromise = operation;
+    this.#startPromiseIntentEpoch = startupIntentEpoch;
     void operation.then(
       () => {
-        if (this.#startPromise === operation) this.#startPromise = undefined;
+        if (this.#startPromise === operation) {
+          this.#startPromise = undefined;
+          this.#startPromiseIntentEpoch = undefined;
+        }
       },
       () => {
-        if (this.#startPromise === operation) this.#startPromise = undefined;
+        if (this.#startPromise === operation) {
+          this.#startPromise = undefined;
+          this.#startPromiseIntentEpoch = undefined;
+        }
       },
     );
     return operation;
@@ -653,8 +713,19 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
 
   /** Restart only a deployment the user already chose on an earlier launch. */
   async resumeIfConfigured(): Promise<DesktopPersonalDeploymentStatus> {
-    const existing = await this.#lookupConfiguredManifest();
-    if ((existing === null && !this.#resetRecovered) || this.#shutdownRequested)
+    const observedStartupIntentEpoch = this.#startupIntentEpoch;
+    let existing: PersonalDeploymentManifest | null;
+    try {
+      existing = await this.#lookupConfiguredManifest();
+    } catch (error) {
+      await this.#publishManifestLookupFailure(error, observedStartupIntentEpoch);
+      throw error;
+    }
+    if (
+      this.#startupIntentEpoch !== observedStartupIntentEpoch ||
+      (existing === null && !this.#resetRecovered) ||
+      this.#shutdownRequested
+    )
       return this.#status;
     return this.start();
   }
@@ -663,6 +734,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     this.#supersededWatch?.();
     this.#supersededWatch = null;
     this.#shutdownRequested = true;
+    this.#startupIntentEpoch += 1;
     this.#desiredRunning = false;
     this.#restartWait?.abort();
     this.#abort?.abort(new Error("Personal deployment is stopping."));
@@ -692,23 +764,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     };
     signal?.addEventListener("abort", force, { once: true });
     if (signal?.aborted) force();
-    const operation = this.#mutations.run(async () => {
-      this.#setStatus({ issue: null, state: "stopping", step: null });
-      try {
-        await this.#stopChildren(signal);
-        this.#setStatus({
-          components: stoppedComponents(this.#status.components),
-          issue: null,
-          state: "stopped",
-          step: null,
-        });
-      } catch (error) {
-        this.#setFailure(
-          issue("shutdown-incomplete", "desktop", safeErrorDetail(error), "open-diagnostics"),
-        );
-        throw error;
-      }
-    });
+    const operation = this.#mutations.run(() => this.#stopDeployment(signal));
     void operation
       .finally(() => signal?.removeEventListener("abort", force))
       .catch(() => undefined);
@@ -731,28 +787,35 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    */
   park(signal?: AbortSignal): Promise<void> {
     if (this.#shutdownRequested) return this.stop(signal);
+    this.#startupIntentEpoch += 1;
     this.#desiredRunning = false;
     this.#restartWait?.abort();
     this.#abort?.abort(new Error("Personal deployment is stopping."));
     this.#messagingReadinessAbort?.abort(new Error("Personal deployment is stopping."));
     return this.#mutations.run(async () => {
       if (this.#children.size === 0 && !this.#browser && this.#status.state === "stopped") return;
-      this.#setStatus({ issue: null, state: "stopping", step: null });
-      try {
-        await this.#stopChildren(signal);
-        this.#setStatus({
-          components: stoppedComponents(this.#status.components),
-          issue: null,
-          state: "stopped",
-          step: null,
-        });
-      } catch (error) {
-        this.#setFailure(
-          issue("shutdown-incomplete", "desktop", safeErrorDetail(error), "open-diagnostics"),
-        );
-        throw error;
-      }
+      await this.#stopDeployment(signal);
     });
+  }
+
+  async #stopDeployment(signal?: AbortSignal): Promise<void> {
+    this.#setStatus({ issue: null, state: "stopping", step: null });
+    try {
+      await this.#stopChildren(signal);
+      this.#setStatus({
+        components: stoppedComponents(this.#status.components),
+        issue: null,
+        state: "stopped",
+        step: null,
+      });
+    } catch (error) {
+      this.#setFailure(
+        issue("shutdown-incomplete", "desktop", safeErrorDetail(error), "open-diagnostics"),
+      );
+      throw error;
+    } finally {
+      if (this.#computerUseDrain) this.#reconcileComputerUseDrain(this.#computerUseDrain);
+    }
   }
 
   /**
@@ -788,6 +851,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   adopt(input: PersonalAdoption): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer to this Mac isn't available."));
+    this.#startupIntentEpoch += 1;
     this.#desiredRunning = false;
     this.#restartWait?.abort();
     this.#abort?.abort(new Error("Personal deployment is stopping."));
@@ -904,6 +968,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
     this.#supersededWatch?.();
     this.#supersededWatch = null;
+    this.#startupIntentEpoch += 1;
     this.#desiredRunning = false;
     this.#restartWait?.abort();
     this.#abort?.abort(new Error("Personal deployment is stopping."));
@@ -931,12 +996,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   parkAdopted(hostInstanceId: string): Promise<void> {
     const shelf = this.#shelf;
     if (!shelf) return Promise.reject(new Error("Moving Opensteer isn't available."));
+    const observedStartupIntentEpoch = this.#startupIntentEpoch;
     return this.#mutations.run(async () => {
       const current = await shelf.current();
       const adopted = current?.hostInstanceId === hostInstanceId;
       if (adopted) {
         this.#supersededWatch?.();
         this.#supersededWatch = null;
+        // Cancel a start that predates this request without invalidating a
+        // newer start which was explicitly requested while this waited.
+        if (this.#startupIntentEpoch === observedStartupIntentEpoch) this.#startupIntentEpoch += 1;
         this.#desiredRunning = false;
         await this.#stopChildren();
       }
@@ -1045,18 +1114,36 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
 
   async #startOperation(
     recovery: boolean,
+    startupIntentEpoch: number,
     name?: string | undefined,
+    requireContainedRunnerBoot = false,
   ): Promise<DesktopPersonalDeploymentStatus> {
+    const intentIsCurrent = () =>
+      !this.#shutdownRequested &&
+      this.#desiredRunning &&
+      this.#startupIntentEpoch === startupIntentEpoch;
+    if (!intentIsCurrent()) return this.#status;
+    this.#completedStartupIntentEpoch = undefined;
     this.#abort?.abort(new Error("A newer Personal deployment start replaced this attempt."));
     const abort = new AbortController();
     this.#abort = abort;
-    this.#setStatus({
-      issue: recovery ? this.#status.issue : null,
-      state: recovery ? "degraded" : "starting",
-      step: "checking-computer",
-    });
+    const previous = this.#computerUseDrain;
     try {
-      if (this.#children.size || this.#browser) await this.#stopChildren();
+      // Never dismantle a running Home while its Runner is changing mode.
+      // A cleanly parked Home can prepare its independent services immediately.
+      if (
+        previous &&
+        (previous.nonBridgeConfirmed !== true || this.#children.size || this.#browser)
+      ) {
+        await previous.waitForConfirmation(abort.signal, this.#startupTimeoutMs);
+        if (!intentIsCurrent()) throw new Error("Personal deployment is stopping.");
+      }
+      this.#setStatus({
+        issue: recovery ? this.#status.issue : null,
+        state: recovery ? "degraded" : "starting",
+        step: "checking-computer",
+      });
+      if (this.#children.size || this.#browser) await this.#stopChildren(undefined, "restart");
       const release = await this.#release();
       // Read every start: an earlier attempt may have advanced the manifest.
       let manifest = await this.#loadOrCreateManifest(release, name);
@@ -1105,22 +1192,54 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           "Personal Host signing key changed after its authority was recorded.",
         );
       }
-      await this.#startStack(release, manifest, paths, secrets, abort.signal);
+      await this.#startStack(
+        release,
+        manifest,
+        paths,
+        secrets,
+        abort.signal,
+        intentIsCurrent,
+        requireContainedRunnerBoot,
+      );
       throwIfAborted(abort.signal, "Personal setup was cancelled.");
       this.#assertCompleteStack();
       if (recovery) this.#restartPolicy.markStarted();
       else this.#restartPolicy.reset();
       await this.#markPersonalStateConverted(manifest);
+      throwIfAborted(abort.signal, "Personal setup was cancelled.");
+      if (!intentIsCurrent()) return this.#status;
+      this.#assertCompleteStack();
+      this.#completedStartupIntentEpoch = startupIntentEpoch;
       this.#setStatus({ issue: this.#messagingIssue, state: "ready", step: "ready" });
       this.#watchSuperseded(manifest);
       return this.#status;
     } catch (error) {
-      if (abort.signal.aborted && !this.#desiredRunning) {
-        await this.#stopChildren().catch(() => undefined);
+      if (!intentIsCurrent()) {
+        if (previous && !recovery)
+          throw new Error("Personal deployment is stopping.", { cause: error });
         return this.#status;
+      }
+      if (error instanceof ComputerUseCleanupError) {
+        // Keep the independent Host and database alive. An unsuccessful wait
+        // never counts as a receipt or enters the normal crash/restart loop.
+        this.#reportWorkerWait(error.message);
+        throw error;
+      }
+      if (error instanceof PersonalRunnerContainmentError) {
+        this.#completedStartupIntentEpoch = undefined;
+        await this.#stopChildren().catch(() => undefined);
+        if (!intentIsCurrent()) return this.#status;
+        this.#setStatus({
+          components: componentState(this.#status.components, "runner", "failed"),
+          issue: issue("runner-unavailable", "runner", safeErrorDetail(error), "restart-opensteer"),
+          state: "degraded",
+          step: null,
+        });
+        throw error;
       }
       if (this.#status.state === "ready" && !permanentStartFailure(error)) {
         // An unfinished startup tail needs a full restart, including agent home and placement.
+        this.#completedStartupIntentEpoch = undefined;
         this.#hostLaunch = null;
         if (recovery) throw error;
         const failure = classifyFailure(error, this.#status.step);
@@ -1137,6 +1256,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             this.#recoverAfterCrash(
               component,
               { code: null, signal: null },
+              startupIntentEpoch,
               safeErrorDetail(error),
             ),
           )
@@ -1144,7 +1264,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         throw error;
       }
       await this.#stopChildren().catch(() => undefined);
-      await this.#planOldData(error);
+      if (!intentIsCurrent()) return this.#status;
+      await this.#planOldData(error, intentIsCurrent);
+      if (!intentIsCurrent()) return this.#status;
       const permanent = permanentStartFailure(error);
       if (permanent) this.#desiredRunning = false;
       // Crash recovery reports a failure that can pass with its next restart.
@@ -1165,6 +1287,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    */
   #lookupConfiguredManifest(): Promise<PersonalDeploymentManifest | null> {
     if (this.#configuredManifestLookup) return this.#configuredManifestLookup;
+    const observedStartupIntentEpoch = this.#startupIntentEpoch;
     const lookup = (async () => {
       const pending = await this.#dataReset?.pending();
       if (pending) {
@@ -1177,7 +1300,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       async (manifest) => {
         // Read before the status settles, so the offer to set up names this Mac.
         const name = manifest?.name ?? (await this.#computerName());
-        if (this.#shutdownRequested) return manifest;
+        if (this.#shutdownRequested || this.#startupIntentEpoch !== observedStartupIntentEpoch)
+          return manifest;
         if (manifest) {
           this.#setStatus({
             deploymentId: manifest.deploymentId,
@@ -1199,20 +1323,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         }
         return manifest;
       },
-      async (error: unknown) => {
+      (error: unknown) => {
         if (this.#configuredManifestLookup === lookup) this.#configuredManifestLookup = undefined;
-        if (!this.#shutdownRequested) {
-          if (error instanceof PersonalOldDatabaseError) {
-            this.#desiredRunning = false;
-            await this.#planOldData(error);
-            const failure = classifyFailure(error, this.#status.step);
-            this.#setFailure(failure.issue, failure.state);
-          } else {
-            this.#setFailure(
-              issue("directory-invalid", "desktop", safeErrorDetail(error), "restore-permissions"),
-            );
-          }
-        }
         throw error;
       },
     );
@@ -1220,7 +1332,24 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     return lookup;
   }
 
-  async #planOldData(error: unknown): Promise<void> {
+  async #publishManifestLookupFailure(error: unknown, startupIntentEpoch: number): Promise<void> {
+    const intentIsCurrent = () =>
+      !this.#shutdownRequested && this.#startupIntentEpoch === startupIntentEpoch;
+    if (!intentIsCurrent()) return;
+    if (error instanceof PersonalOldDatabaseError) {
+      this.#desiredRunning = false;
+      await this.#planOldData(error, intentIsCurrent);
+      if (!intentIsCurrent()) return;
+      const failure = classifyFailure(error, this.#status.step);
+      this.#setFailure(failure.issue, failure.state);
+      return;
+    }
+    this.#setFailure(
+      issue("directory-invalid", "desktop", safeErrorDetail(error), "restore-permissions"),
+    );
+  }
+
+  async #planOldData(error: unknown, publish = () => true): Promise<void> {
     if (
       !(error instanceof PersonalOldDatabaseError || error instanceof PersonalConversionError) ||
       !this.#dataReset
@@ -1230,7 +1359,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       (error instanceof PersonalOldDatabaseError ? error.deploymentId : undefined) ??
       this.#status.deploymentId;
     if (!deploymentId) return;
-    this.#oldData = await this.#dataReset.plan(deploymentId);
+    const oldData = await this.#dataReset.plan(deploymentId);
+    if (!publish()) return;
+    this.#oldData = oldData;
     this.#setStatus({ deploymentId });
   }
 
@@ -1240,7 +1371,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     paths: PersonalDeploymentPreparedPaths,
     secrets: PersonalDeploymentSecrets,
     signal: AbortSignal,
+    intentIsCurrent: () => boolean,
+    requireContainedRunnerBoot: boolean,
   ): Promise<void> {
+    const assertStartupCurrent = () => {
+      throwIfAborted(signal, "Personal setup was cancelled.");
+      if (!intentIsCurrent()) throw new Error("Personal startup was superseded.");
+    };
     const started = performance.now();
     const browserStart = this.#startupStep("browser-runtime", async () => {
       try {
@@ -1258,18 +1395,26 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     const environmentStart = this.#startupStep("user-environment", () =>
       this.#userEnvironment.resolve(),
     );
-    const computerUseStart = this.#startupStep("computer-use", async () => {
-      this.#computerUseSlotId = manifestInput.deploymentId;
-      return (
-        (await this.#computerUse
-          ?.startForSlot(manifestInput.deploymentId, {
-            deploymentId: manifestInput.deploymentId,
-            hostInstanceId: manifestInput.hostInstanceId,
-            runnerId: manifestInput.runnerId,
-          })
-          .catch(() => null)) ?? null
-      );
-    });
+    const startComputerUse = () =>
+      this.#startupStep("computer-use", async () => {
+        this.#computerUseSlotId = manifestInput.deploymentId;
+        return (
+          (await this.#computerUse
+            ?.startForSlot(manifestInput.deploymentId, {
+              deploymentId: manifestInput.deploymentId,
+              hostInstanceId: manifestInput.hostInstanceId,
+              runnerId: manifestInput.runnerId,
+            })
+            .catch((error: unknown) => {
+              if (error instanceof ComputerUseCleanupError) throw error;
+              return null;
+            })) ?? null
+        );
+      });
+    // Keep ordinary startup parallel. Only a replacement bridge depends on
+    // the previous worker. Do not put that wait in the allSettled teardown.
+    const cleanup = this.#computerUseDrain;
+    const computerUseStart = cleanup ? undefined : startComputerUse();
     // Observe failures immediately, and retain ownership until every acquired handle can be stopped.
     const independentStarts = Promise.allSettled([
       browserStart,
@@ -1291,6 +1436,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       manifest = await this.#startupStep("database", () =>
         this.#ensureDatabaseInitialized(release, manifest, paths, secrets, signal),
       );
+      // Database inspection and initialization suspend. A Park or newer Start
+      // must be able to cancel this lifetime before it creates any process.
+      assertStartupCurrent();
       const postgres = this.#spawn(postgresSpec(release, manifest, paths));
       await this.#startupStep("postgresql", () =>
         this.#raceChild(
@@ -1322,6 +1470,8 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       );
       throwIfAborted(signal, "Personal setup was cancelled.");
       const publishReady = (step: DesktopPersonalDeploymentStep) => {
+        throwIfAborted(signal, "Personal setup was cancelled.");
+        if (!intentIsCurrent()) throw new Error("Personal startup was superseded.");
         this.#setStatus({ issue: null, state: "ready", step });
         this.#log("desktop.startup.step.finished", {
           step: "ready",
@@ -1333,7 +1483,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       const enrolled =
         (await this.#inspectRunnerIdentity(paths.runnerDataDirectory))?.enrolled === true;
       this.#assertExpectedStack("host");
-      if (enrolled) publishReady("connecting-computer");
+      // Ordinary startup keeps its long-standing early-ready behavior. A
+      // containment-gated recovery cannot publish ready until its replacement
+      // Runner has supplied a positive boot proof below.
+      if (
+        !cleanup &&
+        enrolled &&
+        !requireContainedRunnerBoot &&
+        this.#agentsStoppedSince?.() == null
+      )
+        publishReady("connecting-computer");
 
       const browser = await browserStart;
       this.#setStatus({
@@ -1341,8 +1500,25 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         step: "starting-local-agents",
       });
       const userEnvironment = await environmentStart;
-      const computerUse = await computerUseStart;
-      throwIfAborted(signal, "Personal setup was cancelled.");
+      if (cleanup) {
+        assertStartupCurrent();
+        if (cleanup.confirmed === undefined)
+          this.#reportWorkerWait(
+            "Waiting for the previous computer-use session to close before starting local agents.",
+          );
+        await cleanup.waitForConfirmation(signal, this.#startupTimeoutMs);
+        assertStartupCurrent();
+        this.#assertExpectedStack("host");
+        if (this.#computerUseDrain === cleanup) this.#computerUseDrain = undefined;
+        this.#setStatus({
+          components: componentState(this.#status.components, "runner", "starting"),
+          issue: null,
+          state: "starting",
+          step: "starting-local-agents",
+        });
+      }
+      const computerUse = await (computerUseStart ?? startComputerUse());
+      assertStartupCurrent();
       this.#runnerSpec = runnerSpec(
         release,
         manifest,
@@ -1359,19 +1535,37 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         computerUse,
       );
       const runner = this.#spawn(this.#runnerSpec);
-      const stoppedMode = this.#agentsStoppedSince?.();
-      if (
-        stoppedMode &&
-        runner.runnerReceipt &&
-        (this.#onContainedBoot || this.#onUncontainedBoot)
-      ) {
-        void waitForRunnerBoot(runner.runnerReceipt.file).then(
+      const stoppedMode = runner.runnerStoppedMode;
+      const runnerRequiresContainment = requireContainedRunnerBoot || stoppedMode != null;
+      const runnerBoot = runner.runnerReceipt
+        ? waitForRunnerBootForChild(runner, this.#runnerBootTimeoutMs, this.#readRunnerBootReceipt)
+        : undefined;
+      if (runnerBoot) {
+        void runnerBoot.then(
           (contained) => {
-            if (contained) this.#onContainedBoot?.(stoppedMode);
-            else this.#onUncontainedBoot?.(stoppedMode);
+            runner.runnerBootContained = contained;
+            if (contained) {
+              if (this.#children.get("runner") !== runner) return;
+            }
+            if (
+              stoppedMode !== null &&
+              stoppedMode !== undefined &&
+              (contained || !runner.expectedExit)
+            ) {
+              if (contained) this.#onContainedBoot?.(stoppedMode);
+              else this.#onUncontainedBoot?.(stoppedMode);
+            }
           },
-          () => this.#onUncontainedBoot?.(stoppedMode),
+          () => {
+            if (stoppedMode !== null && stoppedMode !== undefined && !runner.expectedExit)
+              this.#onUncontainedBoot?.(stoppedMode);
+          },
         );
+      }
+      if (runnerRequiresContainment && runnerBoot) {
+        const contained = await runnerBoot;
+        runner.runnerBootContained = contained;
+        if (!contained) throw new PersonalRunnerContainmentError();
       }
       // A Runner that never reports Agent home leaves a fresh Home not ready; the
       // start-up deadline still ends the wait, and the failure says what was missing.
@@ -1398,8 +1592,13 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
               : undefined,
         ),
       );
+      // Ordinary mode may publish UI readiness before this receipt, but the
+      // lifecycle operation itself must not finish until Host-only recovery
+      // knows whether this Runner actually contained earlier boots.
+      if (runnerBoot && !runnerRequiresContainment) runner.runnerBootContained = await runnerBoot;
       runner.runnerReady = true;
-      if (enrolled) this.#setStatus({ step: "preparing-agent-home" });
+      if (!cleanup && enrolled && !runnerRequiresContainment)
+        this.#setStatus({ step: "preparing-agent-home" });
       else publishReady("preparing-agent-home");
       await this.#startupStep("agent-home", () =>
         withTimeout(
@@ -1518,6 +1717,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     let renewDeadline: (() => void) | undefined;
     this.#upgradeStage = null;
     const messagingDemand = await this.#ensureMessagingDemandEndpoint();
+    const personFullName = await this.#personFullName();
+    // Extension synchronization, messaging endpoint setup, and person lookup
+    // all suspend. Never let a superseded startup cross those awaits and spawn
+    // a Host belonging to an old intent.
+    throwIfAborted(signal, "Personal setup was cancelled.");
     const host = this.#spawn(
       hostSpec(
         release,
@@ -1529,7 +1733,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         this.#portalOrigin,
         this.#passkeys,
         extensionDirectory,
-        await this.#personFullName(),
+        personFullName,
         this.#extraCertificateAuthorities,
         this.#agentHome,
         messagingDemand,
@@ -1620,7 +1824,14 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   async #restartHostAlone(): Promise<boolean> {
     const launch = this.#hostLaunch;
     const runner = this.#children.get("runner");
-    if (!launch || !runner || !this.#children.has("postgresql") || this.#children.has("host")) {
+    if (
+      !launch ||
+      !runner ||
+      !runner.runnerReady ||
+      !runner.runnerBootContained ||
+      !this.#children.has("postgresql") ||
+      this.#children.has("host")
+    ) {
       return false;
     }
     const abort = new AbortController();
@@ -1668,9 +1879,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     } finally {
       if (this.#abort === abort) this.#abort = undefined;
     }
-    this.#restartPolicy.markStarted();
-    this.#setStatus({ issue: this.#messagingIssue, state: "ready", step: "ready" });
-    void this.#reconfirmMessaging().catch(() => undefined);
+    throwIfAborted(abort.signal, "Personal Host recovery was cancelled.");
     return true;
   }
 
@@ -1902,8 +2111,16 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
    * The backoff is awaited outside the mutation queue so a messaging crash
    * cannot hold up a stop or a stack recovery.
    */
-  async #recoverMessagingAfterCrash(result: ChildExit, diagnostic: string): Promise<void> {
-    if (!this.#desiredRunning || !this.#messagingLaunch) return;
+  async #recoverMessagingAfterCrash(
+    result: ChildExit,
+    diagnostic: string,
+    startupIntentEpoch: number,
+  ): Promise<void> {
+    const intentIsCurrent = () =>
+      !this.#shutdownRequested &&
+      this.#desiredRunning &&
+      this.#startupIntentEpoch === startupIntentEpoch;
+    if (!intentIsCurrent() || !this.#messagingLaunch) return;
     const detail = childExitDetail("messaging", result, diagnostic);
     const delayMs = this.#messagingRestartPolicy.nextDelayMs()!;
     this.#reportMessagingUnavailable(
@@ -1911,8 +2128,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       "degraded",
     );
     await delay(delayMs);
-    if (!this.#desiredRunning) return;
-    await this.#mutations.run(() => this.#launchMessaging(true));
+    if (!intentIsCurrent()) return;
+    await this.#mutations.run(async () => {
+      if (!intentIsCurrent()) return;
+      await this.#launchMessaging(true);
+    });
   }
 
   #reportMessagingUnavailable(
@@ -2035,8 +2255,9 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   }
 
   async holdIdleForUpdate() {
-    if (this.#runnerShutdownUnconfirmed) return null;
-    const vacant = () => !this.#desiredRunning && this.#children.size === 0;
+    if (this.#runnerShutdownUnconfirmed || this.#computerUseDrain) return null;
+    const vacant = () =>
+      !this.#desiredRunning && this.#children.size === 0 && !this.#computerUseDrain;
     if (vacant()) return { current: vacant, release: async () => {} };
     const runner = this.#children.get("runner");
     const receipt = runner?.runnerReceipt;
@@ -2052,19 +2273,44 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           this.#children.get("runner") === runner &&
           !runner.expectedExit &&
           !this.#runnerShutdownUnconfirmed &&
+          !this.#computerUseDrain &&
           hold.current(),
       }
     );
   }
 
   restartForAgentMode(): Promise<void> {
-    return this.#mutations.run(async () => {
+    if (this.#agentModeRestartPromise) return this.#agentModeRestartPromise;
+    const operation = this.#restartForAgentMode();
+    this.#agentModeRestartPromise = operation;
+    void operation.then(
+      () => {
+        if (this.#agentModeRestartPromise === operation) this.#agentModeRestartPromise = undefined;
+      },
+      () => {
+        if (this.#agentModeRestartPromise === operation) this.#agentModeRestartPromise = undefined;
+      },
+    );
+    return operation;
+  }
+
+  async #restartForAgentMode(): Promise<void> {
+    const plan = await this.#mutations.run(async () => {
       const spec = this.#runnerSpec;
-      if (!spec || this.#shutdownRequested) return;
+      if (!spec || this.#shutdownRequested) return null;
+      const startupIntentEpoch = this.#startupIntentEpoch;
+      this.#completedStartupIntentEpoch = undefined;
+      this.#setStatus({
+        components: componentState(this.#status.components, "runner", "starting"),
+        issue: null,
+        state: "degraded",
+        step: "starting-local-agents",
+      });
       const errors: unknown[] = [];
-      const bridgeDrained = this.#computerUseSlotId
-        ? this.#computerUse?.workerDisconnected?.(this.#computerUseSlotId)
-        : undefined;
+      const deploymentId = this.#computerUseSlotId;
+      const workerEpoch = this.#computerUseWorkerEpoch;
+      const bridgeDrain = this.#beginComputerUseDrain();
+      const hostLaunch = this.#hostLaunch;
       const receipt = this.#children.get("runner")?.runnerReceipt;
       if (receipt)
         await replacePrivateFileAtomically(receipt.file, "restarting").catch((error: unknown) =>
@@ -2072,26 +2318,148 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         );
       this.#browser?.prepareRunnerRestart?.();
       await this.#stopProcesses(["runner"], errors);
-      if (bridgeDrained && !(await bridgeDrained)) errors.push(new Error(hostedStopProblem));
       if (this.#children.has("runner")) throw new AggregateError(errors, hostedStopProblem);
-      if (this.#browser?.drainRunnerAttachments && !(await this.#browser.drainRunnerAttachments()))
-        errors.push(new Error(hostedStopProblem));
-      const child = this.#spawn(spec);
-      if (child.runnerReceipt) {
-        const { file } = child.runnerReceipt;
-        const earlierBootsContained = await this.#raceChild(
-          child,
-          waitForRunnerBoot(file),
-          AbortSignal.timeout(10_000),
-          "Runner",
-        );
-        if (!earlierBootsContained) errors.push(new Error(hostedStopProblem));
+      return {
+        bridgeDrain,
+        deploymentId,
+        errors,
+        hostLaunch,
+        spec,
+        startupIntentEpoch,
+        workerEpoch,
+      };
+    });
+    if (!plan) return;
+
+    const intentIsCurrent = () =>
+      !this.#shutdownRequested &&
+      this.#desiredRunning &&
+      this.#startupIntentEpoch === plan.startupIntentEpoch;
+    const ownsWorker = () =>
+      this.#runnerSpec === plan.spec &&
+      this.#computerUseSlotId === plan.deploymentId &&
+      this.#computerUseWorkerEpoch === plan.workerEpoch &&
+      this.#hostLaunch === plan.hostLaunch &&
+      !this.#children.has("runner");
+
+    // Release the mutation queue while the bridge closes. A newer intent can
+    // cancel this wait without cancelling the cleanup itself.
+    let bridgeFailure: unknown;
+    if (plan.bridgeDrain && intentIsCurrent()) {
+      const wait = new AbortController();
+      this.#restartWait = wait;
+      try {
+        await plan.bridgeDrain.waitForConfirmation(wait.signal, this.#startupTimeoutMs);
+      } catch (error) {
+        bridgeFailure = error;
+      } finally {
+        if (this.#restartWait === wait) this.#restartWait = undefined;
       }
-      child.runnerReady = true;
+    }
+
+    await this.#mutations.run(async () => {
+      const continueCurrentIntent = (): boolean => {
+        if (intentIsCurrent()) return true;
+        if (
+          !this.#shutdownRequested &&
+          this.#desiredRunning &&
+          this.#startupIntentEpoch !== plan.startupIntentEpoch
+        )
+          throw new PersonalAgentModeRestartSupersededError();
+        return false;
+      };
+      const recoverMissingRequiredChild = async (includeRunner = false): Promise<boolean> => {
+        const component = requiredComponents.find(
+          (candidate) =>
+            (includeRunner || candidate !== "runner") && !this.#children.has(candidate),
+        );
+        if (!component) return false;
+        await this.#recoverAfterCrash(
+          component,
+          { code: null, signal: null },
+          plan.startupIntentEpoch,
+          this.#diagnosticLogs.get(component) ?? "",
+          true,
+        );
+        continueCurrentIntent();
+        return true;
+      };
+      if (!continueCurrentIntent()) return;
+      if (!ownsWorker()) return;
+      // Host and PostgreSQL normally stay alive while Runner changes mode. If
+      // either one exited while the secure-cleanup proof was pending, this
+      // continuation owns the recovery: do not launch a partial Runner and do
+      // not depend on the ordinary ready-state crash hook, which is
+      // intentionally suspended while this restart is degraded.
+      if (await recoverMissingRequiredChild()) return;
+      if (bridgeFailure) {
+        this.#reportWorkerWait(safeErrorDetail(bridgeFailure));
+        plan.errors.push(bridgeFailure);
+        throw new AggregateError(plan.errors, hostedStopProblem);
+      }
+      if (this.#browser?.drainRunnerAttachments && !(await this.#browser.drainRunnerAttachments()))
+        plan.errors.push(new Error(hostedStopProblem));
+      if (!continueCurrentIntent()) return;
+      if (await recoverMissingRequiredChild()) return;
+      const manifest = plan.hostLaunch?.manifest;
+      if (plan.deploymentId && manifest) {
+        await this.#computerUse?.startForSlot(plan.deploymentId, {
+          deploymentId: manifest.deploymentId,
+          hostInstanceId: manifest.hostInstanceId,
+          runnerId: manifest.runnerId,
+        });
+      }
+      if (!continueCurrentIntent()) return;
+      if (await recoverMissingRequiredChild()) return;
+      if (!ownsWorker()) return;
+      if (plan.bridgeDrain && this.#computerUseDrain === plan.bridgeDrain)
+        this.#computerUseDrain = undefined;
+      const child = this.#spawn(plan.spec);
+      if (child.runnerReceipt) {
+        let earlierBootsContained: boolean;
+        try {
+          earlierBootsContained = await this.#raceChild(
+            child,
+            waitForRunnerBootForChild(
+              child,
+              this.#runnerBootTimeoutMs,
+              this.#readRunnerBootReceipt,
+            ),
+            AbortSignal.timeout(this.#runnerBootTimeoutMs),
+            "Runner",
+          );
+        } catch (error) {
+          const stoppedMode = child.runnerStoppedMode;
+          if (
+            stoppedMode !== null &&
+            stoppedMode !== undefined &&
+            !child.expectedExit &&
+            this.#children.get("runner") !== child
+          )
+            this.#onUncontainedBoot?.(stoppedMode);
+          if (intentIsCurrent() && (await recoverMissingRequiredChild(true))) return;
+          throw error;
+        }
+        child.runnerBootContained = earlierBootsContained;
+        if (!earlierBootsContained) {
+          const stoppedMode = this.#agentsStoppedSince?.();
+          if (stoppedMode !== null && stoppedMode !== undefined)
+            this.#onUncontainedBoot?.(stoppedMode);
+          throw new PersonalRunnerContainmentError();
+        }
+      }
+      if (!continueCurrentIntent()) return;
+      if (await recoverMissingRequiredChild(true)) return;
+      child.runnerReady = child.runnerBootContained;
+      if (plan.errors.length) throw new AggregateError(plan.errors, hostedStopProblem);
+      this.#assertCompleteStack();
+      this.#completedStartupIntentEpoch = plan.startupIntentEpoch;
       this.#setStatus({
         components: componentState(this.#status.components, "runner", "ready"),
+        issue: this.#messagingIssue,
+        state: "ready",
+        step: "ready",
       });
-      if (errors.length) throw new AggregateError(errors, hostedStopProblem);
     });
   }
 
@@ -2106,15 +2474,31 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   async waitForStopProof(stoppedSince: string, signal: AbortSignal): Promise<boolean> {
     if (signal.aborted || this.#shutdownRequested) return false;
     const check = this.#host.checkPluginAgentWorkStopped;
-    if (!check) return true;
     let waitMs = this.#stopProofPollMs;
+    const waitBeforeRetry = async (): Promise<void> => {
+      await delay(waitMs, signal).catch(() => undefined);
+      waitMs = Math.min(this.#stopProofMaxPollMs, waitMs * 2);
+    };
     for (;;) {
       if (signal.aborted || this.#shutdownRequested) return false;
-      const manifest = await this.#files.load().catch(() => null);
+      let observed: PersonalDeploymentManifestRead;
+      try {
+        observed = await this.#files.inspectManifest();
+      } catch {
+        if (signal.aborted || this.#shutdownRequested) return false;
+        await waitBeforeRetry();
+        continue;
+      }
       if (signal.aborted || this.#shutdownRequested) return false;
-      if (!manifest) return true;
+      if (observed.kind === "absent") return true;
+      if (observed.kind === "invalid") {
+        await waitBeforeRetry();
+        continue;
+      }
+      const manifest = observed.manifest;
+      if (!check) throw new Error(hostedStopProblem);
       const runtime = this.#runtime;
-      if (runtime) {
+      if (runtime && runtimeMatchesStopProofTarget(runtime, manifest)) {
         try {
           const confirmed = await check.call(
             this.#host,
@@ -2125,14 +2509,39 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
             stoppedSince,
             signal,
           );
-          if (confirmed) return true;
+          if (confirmed) {
+            if (signal.aborted || this.#shutdownRequested) return false;
+            if (this.#runtime !== runtime) {
+              await waitBeforeRetry();
+              continue;
+            }
+            let current: PersonalDeploymentManifestRead;
+            try {
+              current = await this.#files.inspectManifest();
+            } catch {
+              if (signal.aborted || this.#shutdownRequested) return false;
+              await waitBeforeRetry();
+              continue;
+            }
+            if (signal.aborted || this.#shutdownRequested) return false;
+            if (current.kind === "absent") return true;
+            if (
+              current.kind === "invalid" ||
+              this.#runtime !== runtime ||
+              !runtimeMatchesStopProofTarget(runtime, current.manifest) ||
+              !sameStopProofTarget(manifest, current.manifest)
+            ) {
+              await waitBeforeRetry();
+              continue;
+            }
+            return true;
+          }
         } catch (error: unknown) {
           if (signal.aborted || this.#shutdownRequested) return false;
           if (error instanceof PersonalHostBootstrapRefusedError) throw error;
         }
       }
-      await delay(waitMs, signal).catch(() => undefined);
-      waitMs = Math.min(this.#stopProofMaxPollMs, waitMs * 2);
+      await waitBeforeRetry();
     }
   }
 
@@ -2161,6 +2570,7 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
           }
         : spec,
     );
+    if (spec.component === "runner") this.#computerUseWorkerEpoch += 1;
     this.#diagnosticLogs.delete(spec.component);
     const logs = new BoundedPersonalLog(undefined, processSensitiveValues(spec), onLine);
     const stderr = new BoundedPersonalLog(16 * 1_024, processSensitiveValues(spec));
@@ -2184,9 +2594,11 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       exit,
       expectedExit: false,
       logs,
+      runnerBootContained: runnerReceipt === undefined,
       runnerReady: false,
       stderr,
       ...(runnerReceipt ? { runnerReceipt } : {}),
+      ...(mode !== undefined ? { runnerStoppedMode: mode } : {}),
     };
     this.#children.set(spec.component, running);
     void exit.then((result) => {
@@ -2199,16 +2611,37 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       if (!running.expectedExit && runnerReceipt)
         void rm(runnerReceipt.file, { force: true }).catch(() => undefined);
       if (running.expectedExit || !this.#desiredRunning) return;
+      const recoveryIntentEpoch = this.#startupIntentEpoch;
       if (spec.component === "messaging") {
         // Restarting the stack for messaging would trade a Deployment that
         // works for one that does not, so only this process comes back.
-        void this.#recoverMessagingAfterCrash(result, logs.text).catch(() => undefined);
+        void this.#recoverMessagingAfterCrash(result, logs.text, recoveryIntentEpoch).catch(
+          () => undefined,
+        );
         return;
       }
-      if (this.#status.state === "ready" && !this.#abort) {
+      this.#completedStartupIntentEpoch = undefined;
+      // Host and PostgreSQL are independently live while the Runner is waiting
+      // for cleanup, even after the mode change has returned a timeout.
+      const backendDuringCleanup =
+        spec.component !== "runner" &&
+        this.#computerUseDrain !== undefined &&
+        this.#status.issue?.code === "shutdown-incomplete" &&
+        this.#status.issue.component === "runner";
+      if ((this.#status.state === "ready" && !this.#abort) || backendDuringCleanup) {
         this.#messagingReadinessAbort?.abort(new Error("The Personal Host connection ended."));
         void this.#mutations
-          .run(() => this.#recoverAfterCrash(spec.component, result, stderr.text))
+          .run(async () => {
+            // Another queued exit may already have replaced both services.
+            if (this.#children.has(spec.component)) return;
+            await this.#recoverAfterCrash(
+              spec.component,
+              result,
+              recoveryIntentEpoch,
+              stderr.text,
+              backendDuringCleanup,
+            );
+          })
           .catch(() => undefined);
       }
     });
@@ -2331,10 +2764,17 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
   async #recoverAfterCrash(
     component: PersonalStatusComponent,
     result: ChildExit,
+    startupIntentEpoch: number,
     diagnostic = "",
+    requireContainedRunnerBoot = false,
   ): Promise<void> {
+    const intentIsCurrent = () =>
+      !this.#shutdownRequested &&
+      this.#desiredRunning &&
+      this.#startupIntentEpoch === startupIntentEpoch;
+    if (intentIsCurrent()) this.#completedStartupIntentEpoch = undefined;
     let detail = childExitDetail(component, result, diagnostic);
-    while (this.#desiredRunning) {
+    while (intentIsCurrent()) {
       const delayMs = this.#restartPolicy.nextDelayMs()!;
       this.#ownerClaim = null;
       this.#runtime = null;
@@ -2355,27 +2795,57 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
         if (!wait.signal.aborted) throw error;
       });
       if (this.#restartWait === wait) this.#restartWait = undefined;
-      if (!this.#desiredRunning) return;
+      if (!intentIsCurrent()) return;
       try {
-        if (component === "host" && this.#hostLaunch && (await this.#restartHostAlone())) return;
-        await this.#stopChildren();
-        await this.#startOperation(true);
+        if (component === "host" && this.#hostLaunch) {
+          const restarted = await this.#restartHostAlone();
+          if (!intentIsCurrent()) return;
+          if (restarted) {
+            this.#assertCompleteStack();
+            this.#restartPolicy.markStarted();
+            this.#completedStartupIntentEpoch = startupIntentEpoch;
+            this.#setStatus({ issue: this.#messagingIssue, state: "ready", step: "ready" });
+            void this.#reconfirmMessaging().catch(() => undefined);
+            return;
+          }
+        }
+        await this.#stopChildren(undefined, "restart");
+        if (!intentIsCurrent()) return;
+        await this.#startOperation(
+          true,
+          startupIntentEpoch,
+          undefined,
+          requireContainedRunnerBoot || this.#agentsStoppedSince?.() != null,
+        );
         return;
       } catch (error) {
-        if (!this.#desiredRunning) return;
+        if (
+          error instanceof PersonalRunnerContainmentError ||
+          error instanceof ComputerUseCleanupError
+        )
+          throw error;
         if (permanentStartFailure(error)) {
-          this.#desiredRunning = false;
-          const failure = classifyFailure(error, this.#status.step);
-          await this.#stopChildren().catch(() => undefined);
-          this.#setFailure(failure.issue, failure.state);
-          return;
+          if (this.#shutdownRequested || this.#startupIntentEpoch !== startupIntentEpoch) return;
+          if (this.#desiredRunning) {
+            const failure = classifyFailure(error, this.#status.step);
+            await this.#stopChildren().catch(() => undefined);
+            if (this.#shutdownRequested || this.#startupIntentEpoch !== startupIntentEpoch) return;
+            this.#desiredRunning = false;
+            this.#setFailure(failure.issue, failure.state);
+          }
+          // Automatic recovery callers intentionally swallow this after the
+          // durable failure status is published. Agent-mode restart awaits it
+          // and must reject so Local Stop cannot mistake a permanent startup
+          // failure for confirmed containment.
+          throw error;
         }
+        if (!intentIsCurrent()) return;
         detail = safeErrorDetail(error);
       }
     }
   }
 
-  async #stopChildren(signal?: AbortSignal): Promise<void> {
+  async #stopChildren(signal?: AbortSignal, purpose: "stop" | "restart" = "stop"): Promise<void> {
     this.#runnerSpec = null;
     this.#ownerClaim = null;
     this.#hostLaunch = null;
@@ -2419,11 +2889,12 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
     }
     // Keep the relay and Host alive until the browser's final profile commit.
     const computerUseSlotId = this.#computerUseSlotId;
-    const bridgeDrained = computerUseSlotId
-      ? this.#computerUse?.workerDisconnected?.(computerUseSlotId)
-      : undefined;
+    const computerUseDrain = this.#beginComputerUseDrain();
     await this.#stopProcesses(["runner"], errors);
-    if (bridgeDrained && !(await bridgeDrained)) errors.push(new Error(hostedStopProblem));
+    // A real Stop gives the bridge its normal grace period. Recovery can
+    // prepare the Host and check exact settlement at the Runner boundary.
+    const withinGrace =
+      purpose === "stop" && computerUseDrain ? await computerUseDrain.withinGrace : false;
     this.#computerUseSlotId = null;
     if (computerUseSlotId) {
       try {
@@ -2435,8 +2906,76 @@ export class PersonalDeploymentSupervisor implements PersonalHostRuntimeSource {
       }
     }
     await this.#stopProcesses(["host", "postgresql"], errors);
+    if (computerUseDrain) {
+      const stopped = computerUseDrain.recordStop(errors.length === 0, withinGrace);
+      this.#reconcileComputerUseDrain(computerUseDrain);
+      if (!stopped && (purpose === "stop" || computerUseDrain.nonBridgeConfirmed !== true))
+        errors.push(new Error(hostedStopProblem));
+    }
     if (errors.length > 0) {
       throw new AggregateError(errors, "Personal deployment did not stop cleanly.");
+    }
+  }
+
+  #reportWorkerWait(detail: string): void {
+    this.#setStatus({
+      components: componentState(this.#status.components, "runner", "degraded"),
+      issue: issue("shutdown-incomplete", "runner", detail, "open-diagnostics"),
+      state: "degraded",
+      step: null,
+    });
+  }
+
+  #beginComputerUseDrain(): ComputerUseWorkerCleanup | undefined {
+    if (this.#computerUseDrain) return this.#computerUseDrain;
+    const id = this.#computerUseSlotId;
+    const drain = id ? this.#computerUse?.workerDisconnected?.(id) : undefined;
+    if (!id || !drain) return undefined;
+    const record = new ComputerUseWorkerCleanup(id, drain, (cleanup) =>
+      this.#reconcileComputerUseDrain(cleanup),
+    );
+    this.#computerUseDrain = record;
+    return record;
+  }
+
+  #reconcileComputerUseDrain(record: ComputerUseWorkerCleanup): void {
+    if (this.#computerUseDrain !== record) return;
+    // After the startup deadline, the original caller has already received a
+    // failure. Update the retry advice without reviving an abandoned start.
+    if (
+      this.#desiredRunning &&
+      !this.#abort &&
+      this.#status.issue?.code === "shutdown-incomplete" &&
+      this.#status.issue.component === "runner" &&
+      record.confirmed !== undefined
+    ) {
+      this.#setStatus({
+        issue: record.confirmed
+          ? issue(
+              "runner-unavailable",
+              "runner",
+              "Computer use has closed. Retry to start local agents.",
+              "restart-opensteer",
+            )
+          : issue("shutdown-incomplete", "runner", workerCleanupProblem, "open-diagnostics"),
+      });
+    }
+    if (
+      !record.stopped ||
+      this.#computerUseSlotId !== null ||
+      this.#children.size > 0 ||
+      this.#browser !== null ||
+      this.#status.state === "stopping"
+    )
+      return;
+    this.#computerUseDrain = undefined;
+    if (this.#status.issue?.code === "shutdown-incomplete") {
+      this.#setStatus({
+        components: stoppedComponents(this.#status.components),
+        issue: null,
+        state: "stopped",
+        step: null,
+      });
     }
   }
 
@@ -2897,6 +3436,22 @@ class PersonalChildExitedError extends Error {
     super(childExitDetail(component, result, diagnostic));
     this.name = "PersonalChildExitedError";
     this.component = component;
+  }
+}
+
+/** A saved Stop is not confirmed when this Runner found an uncontained earlier boot. */
+class PersonalRunnerContainmentError extends Error {
+  constructor() {
+    super(hostedStopProblem);
+    this.name = "PersonalRunnerContainmentError";
+  }
+}
+
+/** A newer running intent owns the next Runner and must prove its own containment. */
+class PersonalAgentModeRestartSupersededError extends Error {
+  constructor() {
+    super("The agent-mode restart was superseded by a newer Personal start.");
+    this.name = "PersonalAgentModeRestartSupersededError";
   }
 }
 
@@ -3505,16 +4060,113 @@ function permanentStartFailure(error: unknown): boolean {
 
 const hostedStopProblem = "Couldn't confirm that one task on this Mac stopped.";
 
-async function waitForRunnerBoot(file: string): Promise<boolean> {
-  const deadline = AbortSignal.timeout(10_000);
+function runtimeMatchesStopProofTarget(
+  runtime: PersonalHostRuntimeRecord,
+  manifest: PersonalDeploymentManifest,
+): boolean {
+  const expectedOrigin = `http://127.0.0.1:${manifest.hostPort}`;
+  return (
+    runtime.localOrigin === expectedOrigin &&
+    runtime.discovery.canonicalOrigin === expectedOrigin &&
+    runtime.discovery.deploymentId === manifest.deploymentId &&
+    runtime.discovery.hostInstanceId === manifest.hostInstanceId
+  );
+}
+
+function sameStopProofTarget(
+  before: PersonalDeploymentManifest,
+  after: PersonalDeploymentManifest,
+): boolean {
+  return (
+    before.deploymentId === after.deploymentId &&
+    before.environmentId === after.environmentId &&
+    before.hostInstanceId === after.hostInstanceId &&
+    before.hostPort === after.hostPort &&
+    before.revision === after.revision &&
+    before.runnerId === after.runnerId &&
+    before.setupIntentId === after.setupIntentId &&
+    before.updatedAt === after.updatedAt
+  );
+}
+
+/** Settles on cancellation even when the underlying filesystem operation stalls. */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const abort = () => {
+      void work.catch(() => undefined);
+      rejectPromise(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolvePromise(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        rejectPromise(error);
+      },
+    );
+  });
+}
+
+export async function waitForRunnerBoot(
+  file: string,
+  deadline: AbortSignal = AbortSignal.timeout(10_000),
+  readReceipt: (file: string) => Promise<string> = (target) => readFile(target, "utf8"),
+): Promise<boolean> {
   while (!deadline.aborted) {
-    const value = await readFile(file, "utf8")
-      .then((raw) => DesktopRunnerReadySchema.parse(JSON.parse(raw)))
-      .catch(() => null);
+    let value: ReturnType<typeof DesktopRunnerReadySchema.parse> | null;
+    try {
+      value = await untilAborted(
+        readReceipt(file)
+          .then((raw) => DesktopRunnerReadySchema.parse(JSON.parse(raw)))
+          .catch(() => null),
+        deadline,
+      );
+    } catch (error) {
+      if (deadline.aborted) return false;
+      throw error;
+    }
+    // I/O can finish after the Runner exits or the receipt deadline expires.
+    // A late positive receipt no longer belongs to a live admissible boot.
+    if (deadline.aborted) return false;
     if (value) return value.earlierBootsContained;
-    await delay(50, deadline);
+    try {
+      await delay(50, deadline);
+    } catch (error) {
+      if (deadline.aborted) return false;
+      throw error;
+    }
   }
   return false;
+}
+
+/** Ends receipt polling with the exact Runner lifetime instead of a later replacement's. */
+function waitForRunnerBootForChild(
+  runner: RunningChild,
+  timeoutMs: number,
+  readReceipt?: (file: string) => Promise<string>,
+): Promise<boolean> {
+  const receipt = runner.runnerReceipt;
+  if (!receipt) return Promise.resolve(true);
+  const ended = new AbortController();
+  const childEnded = runner.exit.then(() => {
+    ended.abort(new Error("Runner exited before its boot receipt."));
+    return false;
+  });
+  return Promise.race([
+    waitForRunnerBoot(
+      receipt.file,
+      AbortSignal.any([AbortSignal.timeout(timeoutMs), ended.signal]),
+      readReceipt,
+    ),
+    childEnded,
+  ]);
 }
 
 /** What adopting an archive onto this Mac needs, from the move that claimed it. */

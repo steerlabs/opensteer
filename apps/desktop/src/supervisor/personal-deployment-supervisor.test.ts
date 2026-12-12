@@ -1,11 +1,12 @@
 import { parseHostConfig } from "@opensteer/config";
 import { PersonalDataReset, PersonalOldDatabaseError } from "./personal-data-reset.js";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DeploymentConnection } from "@opensteer/client/connections";
 import { testDiscoveryEnvelope } from "@opensteer/client/test-support";
-import { createId, type RunnerId } from "@opensteer/core";
+import { createId, type EnvironmentId, type RunnerId } from "@opensteer/core";
 import {
   personalUpgradeHeartbeatLine,
   personalUpgradeProgressLine,
@@ -23,6 +24,7 @@ import type { PersonalDeploymentSecrets } from "../secrets/personal-deployment-c
 import type {
   PersonalDeploymentFilesystemPort,
   PersonalDeploymentManifest,
+  PersonalDeploymentManifestRead,
   PersonalDeploymentPreparedPaths,
   PersonalRuntimeIdentity,
 } from "../secrets/personal-deployment-store.js";
@@ -40,6 +42,7 @@ import {
   PersonalAdoptionNeedsUpdateError,
   PersonalDeploymentSupervisor,
   PersonalPrivatePortUnavailableError,
+  waitForRunnerBoot,
   type PersonalLoopbackPortPort,
 } from "./personal-deployment-supervisor.js";
 import {
@@ -59,6 +62,51 @@ import type {
 } from "./personal-process-port.js";
 
 describe("PersonalDeploymentSupervisor", () => {
+  it("normalizes receipt deadline expiry during a polling delay to false", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "opensteer-runner-boot-timeout-"));
+    const deadline = new AbortController();
+    try {
+      const waiting = waitForRunnerBoot(path.join(directory, "missing.json"), deadline.signal);
+      await new Promise((resolvePromise) => setImmediate(resolvePromise));
+      deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      await expect(waiting).resolves.toBe(false);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a positive receipt read that finishes after its deadline", async () => {
+    const deadline = new AbortController();
+    const receipt = deferred<string>();
+    const waiting = waitForRunnerBoot(
+      "/deferred/runner-receipt.json",
+      deadline.signal,
+      () => receipt.promise,
+    );
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+    deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    receipt.resolve(
+      JSON.stringify({
+        port: 43210,
+        token: crypto.randomUUID(),
+        earlierBootsContained: true,
+      }),
+    );
+    await expect(waiting).resolves.toBe(false);
+  });
+
+  it("settles a stalled receipt read as soon as its deadline aborts", async () => {
+    const deadline = new AbortController();
+    const readStarted = deferred<void>();
+    const waiting = waitForRunnerBoot("/stalled/runner-receipt.json", deadline.signal, () => {
+      readStarted.resolve();
+      return new Promise<string>(() => undefined);
+    });
+    await readStarted.promise;
+    deadline.abort(new DOMException("The operation timed out.", "TimeoutError"));
+    await expect(waiting).resolves.toBe(false);
+  });
+
   it.each(["/test/Browser Extension", null, "throws"])(
     "passes only a usable extension folder to the Host: %s",
     async (result) => {
@@ -205,6 +253,139 @@ describe("PersonalDeploymentSupervisor", () => {
     });
     expect(fixture.release).not.toHaveBeenCalled();
     expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("does not let automatic resume overtake a newer Park during manifest lookup", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const fixture = supervisorFixture(configured);
+    const manifest = deferred<PersonalDeploymentManifest | null>();
+    const load = vi.spyOn(fixture.files, "load").mockImplementationOnce(() => manifest.promise);
+
+    const resuming = fixture.supervisor.resumeIfConfigured();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    await fixture.supervisor.park();
+    expect(fixture.supervisor.status.state).toBe("stopped");
+
+    manifest.resolve(configured);
+    await expect(resuming).resolves.toMatchObject({ state: "stopped" });
+    expect(fixture.release).not.toHaveBeenCalled();
+    expect(fixture.processes.specs).toHaveLength(0);
+    expect(fixture.computerUse.startForSlot).not.toHaveBeenCalled();
+  });
+
+  it("does not let a failed manifest lookup overwrite a newer Park", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const fixture = supervisorFixture(configured);
+    const manifest = deferred<PersonalDeploymentManifest | null>();
+    const load = vi.spyOn(fixture.files, "load").mockImplementationOnce(() => manifest.promise);
+
+    const resuming = fixture.supervisor.resumeIfConfigured();
+    const rejected = expect(resuming).rejects.toThrow("manifest unavailable");
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    await fixture.supervisor.park();
+    manifest.reject(new Error("manifest unavailable"));
+
+    await rejected;
+    expect(fixture.supervisor.status).toMatchObject({ issue: null, state: "stopped" });
+    expect(fixture.release).not.toHaveBeenCalled();
+    expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("does not let delayed old-data planning overwrite a newer Park", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
+    vi.spyOn(dataReset, "pending").mockResolvedValue(null);
+    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
+    const oldData = deferred<Awaited<ReturnType<PersonalDataReset["plan"]>>>();
+    const plan = vi.spyOn(dataReset, "plan").mockImplementation(() => oldData.promise);
+    const fixture = supervisorFixture(configured, undefined, undefined, undefined, { dataReset });
+    const manifest = deferred<PersonalDeploymentManifest | null>();
+    const load = vi.spyOn(fixture.files, "load").mockImplementationOnce(() => manifest.promise);
+
+    const resuming = fixture.supervisor.resumeIfConfigured();
+    const rejected = expect(resuming).rejects.toThrow("earlier Opensteer lineage");
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    manifest.reject(new PersonalOldDatabaseError(configured.deploymentId));
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+    await fixture.supervisor.park();
+    oldData.resolve({ kind: "old-data", deploymentId: configured.deploymentId, entries: [] });
+
+    await rejected;
+    expect(fixture.supervisor.oldData).toBeNull();
+    expect(fixture.supervisor.status).toMatchObject({ issue: null, state: "stopped" });
+    expect(fixture.release).not.toHaveBeenCalled();
+    expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("lets the current explicit start publish a shared manifest rejection", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const fixture = supervisorFixture(configured);
+    const manifest = deferred<PersonalDeploymentManifest | null>();
+    const load = vi.spyOn(fixture.files, "load").mockImplementationOnce(() => manifest.promise);
+
+    const resuming = fixture.supervisor.resumeIfConfigured();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    const starting = fixture.supervisor.start();
+    const resumeRejected = expect(resuming).rejects.toThrow("manifest unavailable");
+    const startRejected = expect(starting).rejects.toThrow("manifest unavailable");
+    manifest.reject(new Error("manifest unavailable"));
+
+    await Promise.all([resumeRejected, startRejected]);
+    expect(load).toHaveBeenCalledOnce();
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { code: "directory-invalid" },
+      state: "repair-required",
+    });
+    expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("lets the current explicit start plan old data from a shared manifest rejection", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
+    vi.spyOn(dataReset, "pending").mockResolvedValue(null);
+    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
+    const planned = {
+      kind: "old-data" as const,
+      deploymentId: configured.deploymentId,
+      entries: [],
+    };
+    const plan = vi.spyOn(dataReset, "plan").mockResolvedValue(planned);
+    const fixture = supervisorFixture(configured, undefined, undefined, undefined, { dataReset });
+    const manifest = deferred<PersonalDeploymentManifest | null>();
+    const load = vi.spyOn(fixture.files, "load").mockImplementationOnce(() => manifest.promise);
+
+    const resuming = fixture.supervisor.resumeIfConfigured();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledOnce());
+    const starting = fixture.supervisor.start();
+    const resumeRejected = expect(resuming).rejects.toThrow("earlier Opensteer lineage");
+    const startRejected = expect(starting).rejects.toThrow("earlier Opensteer lineage");
+    manifest.reject(new PersonalOldDatabaseError(configured.deploymentId));
+
+    await Promise.all([resumeRejected, startRejected]);
+    expect(load).toHaveBeenCalledOnce();
+    expect(plan).toHaveBeenCalledOnce();
+    expect(fixture.supervisor.oldData).toEqual(planned);
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { component: "desktop" },
+      state: "repair-required",
+    });
+    expect(fixture.supervisor.status.issue?.detail).toContain("earlier Opensteer lineage");
+    expect(fixture.processes.specs).toHaveLength(0);
+  });
+
+  it("honors an explicit start immediately following Park from ready", async () => {
+    const fixture = supervisorFixture(null);
+    await fixture.supervisor.start();
+
+    const parked = fixture.supervisor.park();
+    const restarting = fixture.supervisor.start();
+
+    await parked;
+    await expect(restarting).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+
+    await fixture.supervisor.stop();
   });
 
   it("waits past the normal Host deadline while upgrade batches commit", async () => {
@@ -474,6 +655,73 @@ describe("PersonalDeploymentSupervisor", () => {
     await fixture.supervisor.stop();
   });
 
+  it("does not publish a failed start after Park and Start overtake its cleanup", async () => {
+    const withinGrace = deferred<boolean>();
+    const settled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      undefined,
+      {
+        computerUse: {
+          workerDisconnected: () =>
+            drains++ === 0
+              ? { settled: settled.promise, withinGrace: withinGrace.promise }
+              : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+        },
+      },
+    );
+    const observed = observeStatus(fixture.supervisor);
+    fixture.host.waitForHost.mockRejectedValueOnce(new Error("host start failed"));
+    const starting = fixture.supervisor.start();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+
+    const parked = fixture.supervisor.park();
+    const replacement = fixture.supervisor.start();
+    withinGrace.resolve(true);
+    settled.resolve(true);
+
+    await expect(starting).resolves.toBeDefined();
+    await expect(parked).resolves.toBeUndefined();
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(observed.some(({ issue }) => issue?.detail.includes("host start failed") === true)).toBe(
+      false,
+    );
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+
+    await fixture.supervisor.stop();
+  });
+
+  it("does not publish old-data failure after Park and Start overtake planning", async () => {
+    const configured = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+    const dataReset = Object.create(PersonalDataReset.prototype) as PersonalDataReset;
+    vi.spyOn(dataReset, "pending").mockResolvedValue(null);
+    vi.spyOn(dataReset, "needsFreshStart").mockResolvedValue(false);
+    const oldData = deferred<Awaited<ReturnType<PersonalDataReset["plan"]>>>();
+    const plan = vi.spyOn(dataReset, "plan").mockImplementation(() => oldData.promise);
+    const fixture = supervisorFixture(configured, undefined, undefined, undefined, { dataReset });
+    fixture.host.waitForHost.mockRejectedValueOnce(
+      new PersonalOldDatabaseError(configured.deploymentId),
+    );
+    const starting = fixture.supervisor.start();
+    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
+
+    const parked = fixture.supervisor.park();
+    const replacement = fixture.supervisor.start();
+    oldData.resolve({ kind: "old-data", deploymentId: configured.deploymentId, entries: [] });
+
+    await expect(starting).resolves.toBeDefined();
+    await expect(parked).resolves.toBeUndefined();
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.supervisor.oldData).toBeNull();
+    expect(fixture.supervisor.status.issue).toBeNull();
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+
+    await fixture.supervisor.stop();
+  });
+
   it("recovers a Runner crash during the ready startup tail through degraded backoff", async () => {
     const fixture = supervisorFixture(
       deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
@@ -488,6 +736,58 @@ describe("PersonalDeploymentSupervisor", () => {
     await rejected;
     await waitForRecovery(fixture, observed);
     expect(childrenOf(fixture, "runner")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
+  it("does not recover a ready-tail start superseded by synchronous Park and Start", async () => {
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      undefined,
+      { restartBackoffMs: 60_000 },
+    );
+    const observed = observeStatus(fixture.supervisor);
+    fixture.host.waitForRunner.mockReturnValueOnce(new Promise(() => undefined));
+    const starting = fixture.supervisor.start();
+    await vi.waitFor(() => expect(fixture.host.waitForRunner).toHaveBeenCalledOnce());
+    expect(fixture.supervisor.status.state).toBe("ready");
+
+    const parked = fixture.supervisor.park();
+    const replacement = fixture.supervisor.start();
+
+    await expect(starting).resolves.toBeDefined();
+    await expect(parked).resolves.toBeUndefined();
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(observed.some(({ state }) => state === "degraded")).toBe(false);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+
+    await fixture.supervisor.stop();
+  });
+
+  it("does not publish ready when a required child exits during converted-state marking", async () => {
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      undefined,
+      { restartBackoffMs: 60_000 },
+    );
+    const marking = deferred<void>();
+    fixture.files.markPersonalStateConverted.mockImplementationOnce(() => marking.promise);
+    const starting = fixture.supervisor.start();
+    const rejected = expect(starting).rejects.toThrow(/Runner/u);
+    await vi.waitFor(() => expect(fixture.files.markPersonalStateConverted).toHaveBeenCalledOnce());
+
+    childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+    marking.resolve();
+
+    await rejected;
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { code: "runner-unavailable" },
+      state: "degraded",
+    });
     await fixture.supervisor.stop();
   });
 
@@ -1611,16 +1911,40 @@ describe("PersonalDeploymentSupervisor", () => {
      */
     it("spawns the hosting Runner in the saved mode and requires a shutdown receipt", async () => {
       const stoppedSince = "2026-11-20T09:00:00.000Z";
+      const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-saved-stop-runner-"));
       const fixture = supervisorFixture(null, undefined, undefined, undefined, {
         agentsStoppedSince: () => stoppedSince,
       });
-      await fixture.supervisor.start();
-      expect(specsOf(fixture, "runner")[0]!.environment.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE).toBe(
-        stoppedSince,
-      );
-      await expect(fixture.supervisor.stop()).rejects.toThrow(
-        "Personal deployment did not stop cleanly",
-      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const child = originalSpawn(spec);
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+        if (spec.component === "runner" && receipt) {
+          mkdirSync(path.dirname(receipt), { recursive: true });
+          writeFileSync(
+            receipt,
+            JSON.stringify({
+              port: 43210,
+              token: crypto.randomUUID(),
+              earlierBootsContained: true,
+            }),
+            "utf8",
+          );
+        }
+        return child;
+      });
+      try {
+        await fixture.supervisor.start();
+        expect(
+          specsOf(fixture, "runner")[0]!.environment.OPENSTEER_RUNNER_AGENTS_STOPPED_SINCE,
+        ).toBe(stoppedSince);
+        await expect(fixture.supervisor.stop()).rejects.toThrow(
+          "Personal deployment did not stop cleanly",
+        );
+      } finally {
+        await rm(runnerDirectory, { recursive: true, force: true });
+      }
     });
 
     it("stops cleanly when quit arrives before a newly spawned Runner writes its startup receipt", async () => {
@@ -1696,6 +2020,148 @@ describe("PersonalDeploymentSupervisor", () => {
         await rm(dir, { recursive: true, force: true });
       }
     });
+
+    it("retires crash recovery when Park and a newer Start overtake its backoff", async () => {
+      const withinGrace = deferred<boolean>();
+      const settled = deferred<boolean>();
+      let drains = 0;
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        computerUse: {
+          workerDisconnected: () =>
+            drains++ === 0
+              ? { settled: settled.promise, withinGrace: withinGrace.promise }
+              : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+        },
+        restartBackoffMs: 60_000,
+      });
+      await fixture.supervisor.start();
+
+      childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+      await vi.waitFor(() =>
+        expect(fixture.supervisor.status).toMatchObject({
+          issue: { code: "runner-unavailable" },
+          state: "degraded",
+        }),
+      );
+
+      const parked = fixture.supervisor.park();
+      const parkRejected = expect(parked).rejects.toThrow(
+        "Personal deployment did not stop cleanly",
+      );
+      const replacement = fixture.supervisor.start();
+      await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+      withinGrace.resolve(false);
+
+      // Park is bounded by its grace result, not the unbounded secure-cleanup
+      // settlement retained for the replacement Start.
+      await parkRejected;
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+      expect(specsOf(fixture, "runner")).toHaveLength(1);
+
+      settled.resolve(true);
+      await expect(replacement).resolves.toMatchObject({ state: "ready" });
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+      expect(specsOf(fixture, "runner")).toHaveLength(2);
+
+      await fixture.supervisor.stop();
+    });
+
+    it("does not let Retry accept early ready from an incomplete full recovery", async () => {
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      );
+      await fixture.supervisor.start();
+      fixture.host.waitForRunner.mockReturnValueOnce(new Promise(() => undefined));
+
+      childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+      await vi.waitFor(() => {
+        expect(fixture.host.waitForRunner).toHaveBeenCalledTimes(2);
+        expect(fixture.supervisor.status.state).toBe("ready");
+      });
+
+      const retry = fixture.supervisor.start();
+      await expect(retry).resolves.toMatchObject({ state: "ready" });
+      expect(fixture.host.waitForRunner).toHaveBeenCalledTimes(3);
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(3);
+      expect(specsOf(fixture, "runner")).toHaveLength(3);
+      expect(fixture.supervisor.status.components.runner.state).toBe("ready");
+
+      await fixture.supervisor.stop();
+    });
+
+    it.each([true, false])(
+      "observes an ordinary Runner receipt without replacing a healthy stack: %s",
+      async (contained) => {
+        const onContainedBoot = vi.fn();
+        const onUncontainedBoot = vi.fn();
+        const runnerDirectory = await mkdtemp(
+          path.join(tmpdir(), "opensteer-ordinary-host-crash-"),
+        );
+        const fixture = supervisorFixture(
+          deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+          undefined,
+          undefined,
+          undefined,
+          {
+            agentsStoppedSince: () => null,
+            onContainedBoot,
+            onUncontainedBoot,
+          },
+        );
+        Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+        const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+        vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+          const child = originalSpawn(spec);
+          const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT;
+          if (spec.component !== "runner" || !receipt) return child;
+          mkdirSync(path.dirname(receipt), { recursive: true });
+          writeFileSync(
+            receipt,
+            JSON.stringify({
+              port: 43210,
+              token: crypto.randomUUID(),
+              earlierBootsContained: contained,
+            }),
+            "utf8",
+          );
+          const terminate = child.terminate.bind(child);
+          vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+            await writeFile(
+              receipt,
+              JSON.stringify({
+                bootId: "rbt_ordinary_host_crash",
+                processIdentities: [],
+                termination: "proven",
+                unconfirmedScopes: [],
+              }),
+              "utf8",
+            );
+            await terminate(mode);
+          });
+          return child;
+        });
+
+        try {
+          await fixture.supervisor.start();
+          expect(childrenOf(fixture, "postgresql")).toHaveLength(1);
+          expect(childrenOf(fixture, "runner")).toHaveLength(1);
+          if (contained) {
+            const observed = observeStatus(fixture.supervisor);
+            childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+            await waitForRecovery(fixture, observed);
+            expect(childrenOf(fixture, "host")).toHaveLength(2);
+          } else {
+            expect(childrenOf(fixture, "host")).toHaveLength(1);
+          }
+          expect(fixture.processes.kills).not.toContain("runner:SIGTERM");
+          expect(onContainedBoot).not.toHaveBeenCalled();
+          expect(onUncontainedBoot).not.toHaveBeenCalled();
+          await fixture.supervisor.stop();
+        } finally {
+          await rm(runnerDirectory, { recursive: true, force: true });
+        }
+      },
+    );
 
     it("restarts only a crashed Host, on its pinned origin and credentials, while the Runner keeps running", async () => {
       const fixture = supervisorFixture(null);
@@ -2074,6 +2540,1221 @@ describe("PersonalDeploymentSupervisor", () => {
     });
   });
 
+  it("retains an unconfirmed computer-use drain across repeated shutdown attempts", async () => {
+    const withinGrace = deferred<boolean>();
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () => ({
+          settled: settled.promise,
+          withinGrace: withinGrace.promise,
+        }),
+      },
+    });
+    await fixture.supervisor.start();
+
+    const firstStop = fixture.supervisor.stop();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    withinGrace.resolve(false);
+    await expect(firstStop).rejects.toThrow("Personal deployment did not stop cleanly");
+    expect(fixture.supervisor.status).toMatchObject({
+      issue: { code: "shutdown-incomplete" },
+      state: "repair-required",
+    });
+
+    await expect(fixture.supervisor.stop()).rejects.toThrow(
+      "Personal deployment did not stop cleanly",
+    );
+    expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce();
+    expect(await fixture.supervisor.holdIdleForUpdate()).toBeNull();
+
+    settled.resolve(true);
+    await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("stopped"));
+    const idle = await fixture.supervisor.holdIdleForUpdate();
+    expect(idle?.current()).toBe(true);
+    await idle?.release();
+    await expect(fixture.supervisor.stop()).resolves.toBeUndefined();
+  });
+
+  it("brings Host back while keeping the replacement Runner behind the old cleanup", async () => {
+    const oldWithinGrace = deferred<boolean>();
+    const oldSettled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: oldSettled.promise, withinGrace: oldWithinGrace.promise }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+    });
+    await fixture.supervisor.start();
+
+    const parked = fixture.supervisor.park();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    oldWithinGrace.resolve(false);
+    await expect(parked).rejects.toThrow("Personal deployment did not stop cleanly");
+
+    const restarting = fixture.supervisor.start();
+    await vi.waitFor(() =>
+      expect(fixture.supervisor.status).toMatchObject({
+        state: "degraded",
+        issue: { code: "shutdown-incomplete", component: "runner" },
+        components: {
+          postgresql: { state: "ready" },
+          host: { state: "ready" },
+          runner: { state: "degraded" },
+        },
+      }),
+    );
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+    expect(specsOf(fixture, "host")).toHaveLength(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+
+    oldSettled.resolve(true);
+    await expect(restarting).resolves.toMatchObject({ state: "ready", issue: null });
+    expect(specsOf(fixture, "host")).toHaveLength(2);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    expect(fixture.supervisor.status.state).toBe("ready");
+
+    await fixture.supervisor.stop();
+  });
+
+  it("recovers the Host on a Runner crash without waiting for the bridge grace period", async () => {
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      restartBackoffMs: 1,
+    });
+    fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+      settled: settled.promise,
+      withinGrace: settled.promise,
+    });
+    await fixture.supervisor.start();
+    childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+
+    await vi.waitFor(() =>
+      expect(fixture.supervisor.status.issue?.code).toBe("shutdown-incomplete"),
+    );
+    expect(specsOf(fixture, "host")).toHaveLength(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    settled.resolve(true);
+    await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("ready"));
+    expect(specsOf(fixture, "host")).toHaveLength(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
+  it("bounds a stalled restart and never treats the timeout as proof of cleanup", async () => {
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null);
+    fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+      settled: settled.promise,
+      withinGrace: Promise.resolve(false),
+    });
+    await fixture.supervisor.start();
+    await expect(fixture.supervisor.park()).rejects.toThrow("did not stop cleanly");
+    await expect(fixture.supervisor.start()).rejects.toThrow("Computer use is still closing");
+    expect(fixture.supervisor.status).toMatchObject({
+      state: "degraded",
+      canStart: true,
+      components: { host: { state: "ready" }, postgresql: { state: "ready" } },
+    });
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    settled.resolve(true);
+    await vi.waitFor(() =>
+      expect(fixture.supervisor.status.issue?.code).toBe("runner-unavailable"),
+    );
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
+  it("lets Stop overtake a restart waiting for retained computer-use cleanup", async () => {
+    const withinGrace = deferred<boolean>();
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () => ({
+          settled: settled.promise,
+          withinGrace: withinGrace.promise,
+        }),
+      },
+    });
+    await fixture.supervisor.start();
+
+    const parked = fixture.supervisor.park();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    withinGrace.resolve(false);
+    await expect(parked).rejects.toThrow("Personal deployment did not stop cleanly");
+
+    const restarting = fixture.supervisor.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(fixture.supervisor.status.issue?.component).toBe("runner"));
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    let stopFinished = false;
+    const stopping = fixture.supervisor.stop().then(
+      () => {
+        stopFinished = true;
+        return null;
+      },
+      (error: unknown) => {
+        stopFinished = true;
+        return error;
+      },
+    );
+    await vi.waitFor(() => expect(stopFinished).toBe(true));
+    expect(await stopping).toBeInstanceOf(Error);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    expect(await restarting).toBeInstanceOf(Error);
+    settled.resolve(true);
+    await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("stopped"));
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+  });
+
+  it("lets a newer start replace a cleanup-blocked restart cancelled by Park", async () => {
+    const withinGrace = deferred<boolean>();
+    const settled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: settled.promise, withinGrace: withinGrace.promise }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+    });
+    await fixture.supervisor.start();
+
+    const firstPark = fixture.supervisor.park();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    withinGrace.resolve(false);
+    await expect(firstPark).rejects.toThrow("Personal deployment did not stop cleanly");
+
+    const cancelledRestart = fixture.supervisor.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    const cancellingPark = fixture.supervisor.park().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const replacement = fixture.supervisor.start();
+    expect(await cancellingPark).toBeInstanceOf(Error);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    settled.resolve(true);
+    expect(await cancelledRestart).toBeInstanceOf(Error);
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+
+    await fixture.supervisor.stop();
+  });
+
+  it("awaits exact computer-use settlement outside the mutation queue before agent-mode restart", async () => {
+    const settled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: settled.promise, withinGrace: Promise.resolve(false) }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+    });
+    await fixture.supervisor.start();
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    settled.resolve(true);
+    await expect(restarting).resolves.toBeUndefined();
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+    await fixture.supervisor.stop();
+  });
+
+  it.each(["host", "postgresql"] as const)(
+    "restores the backend when %s exits while agent-mode cleanup times out",
+    async (component) => {
+      const settled = deferred<boolean>();
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        restartBackoffMs: 1,
+      });
+      fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+        settled: settled.promise,
+        withinGrace: Promise.resolve(false),
+      });
+      await fixture.supervisor.start();
+      const restarting = fixture.supervisor.restartForAgentMode();
+      const failed = expect(restarting).rejects.toThrow("Computer use is still closing");
+      await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+      childrenOf(fixture, component)[0]!.emit("exit", 1, null);
+      await failed;
+      expect(fixture.supervisor.status).toMatchObject({
+        state: "degraded",
+        issue: { code: "shutdown-incomplete", component: "runner" },
+        components: {
+          host: { state: "ready" },
+          postgresql: { state: "ready" },
+          runner: { state: "degraded" },
+        },
+      });
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+      settled.resolve(true);
+      await vi.waitFor(() =>
+        expect(fixture.supervisor.status.issue?.code).toBe("runner-unavailable"),
+      );
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      await expect(fixture.supervisor.start()).resolves.toMatchObject({ state: "ready" });
+      expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      await fixture.supervisor.stop();
+    },
+  );
+
+  it.each(["host", "postgresql"] as const)(
+    "recovers one complete stack when %s exits during agent-mode cleanup",
+    async (component) => {
+      const settled = deferred<boolean>();
+      let drains = 0;
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        computerUse: {
+          workerDisconnected: () =>
+            drains++ === 0
+              ? { settled: settled.promise, withinGrace: Promise.resolve(false) }
+              : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+        },
+        restartBackoffMs: 1,
+      });
+      await fixture.supervisor.start();
+
+      const restarting = fixture.supervisor.restartForAgentMode();
+      await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+      childrenOf(fixture, component)[0]!.emit("exit", 1, null);
+      await new Promise((resolvePromise) => setImmediate(resolvePromise));
+      settled.resolve(true);
+
+      await expect(restarting).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("ready"));
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+
+      await fixture.supervisor.stop();
+    },
+  );
+
+  it("does not spawn PostgreSQL after Park supersedes recovery database inspection", async () => {
+    const settled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: settled.promise, withinGrace: Promise.resolve(false) }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+      restartBackoffMs: 1,
+    });
+    await fixture.supervisor.start();
+    const inspection = deferred<"initialized">();
+    const inspectDatabase = vi
+      .spyOn(fixture.files, "inspectDatabase")
+      .mockReturnValueOnce(inspection.promise);
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+    settled.resolve(true);
+    await vi.waitFor(() => expect(inspectDatabase).toHaveBeenCalledOnce());
+
+    const parked = fixture.supervisor.park();
+    inspection.resolve("initialized");
+    await expect(restarting).resolves.toBeUndefined();
+    await expect(parked).resolves.toBeUndefined();
+    expect(childrenOf(fixture, "postgresql")).toHaveLength(1);
+    expect(fixture.supervisor.status.state).toBe("stopped");
+  });
+
+  it("does not spawn a Host after a newer Start supersedes deferred extension setup", async () => {
+    const settled = deferred<boolean>();
+    const staleExtension = deferred<string | null>();
+    const replacementExtension = deferred<string | null>();
+    let drains = 0;
+    let extensionCalls = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: settled.promise, withinGrace: Promise.resolve(false) }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+      restartBackoffMs: 1,
+      syncExtensionDirectory: async () => {
+        extensionCalls += 1;
+        if (extensionCalls === 1) return null;
+        if (extensionCalls === 2) return staleExtension.promise;
+        return replacementExtension.promise;
+      },
+    });
+    await fixture.supervisor.start();
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+    settled.resolve(true);
+    await vi.waitFor(() => expect(extensionCalls).toBe(2));
+
+    const replacement = fixture.supervisor.start();
+    staleExtension.resolve(null);
+    await expect(restarting).rejects.toThrow("superseded by a newer Personal start");
+    await vi.waitFor(() => expect(extensionCalls).toBe(3));
+    expect(childrenOf(fixture, "host")).toHaveLength(1);
+
+    replacementExtension.resolve(null);
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(childrenOf(fixture, "host")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
+  it.each([true, false])(
+    "requires a verified replacement Runner after Host loss during agent-mode boot: %s",
+    async (replacementContained) => {
+      const stoppedSince = "2026-12-12T01:45:00.000Z";
+      const onContainedBoot = vi.fn();
+      const onUncontainedBoot = vi.fn();
+      const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-agent-mode-boot-"));
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+        undefined,
+        undefined,
+        undefined,
+        {
+          agentsStoppedSince: () => stoppedSince,
+          onContainedBoot,
+          onUncontainedBoot,
+          restartBackoffMs: 1,
+        },
+      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+      const secondRunner = deferred<string>();
+      const thirdRunner = deferred<string>();
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      let runnerIndex = 0;
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const child = originalSpawn(spec);
+        if (spec.component !== "runner") return child;
+        runnerIndex += 1;
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+        const terminate = child.terminate.bind(child);
+        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+          await mkdir(path.dirname(receipt), { recursive: true });
+          await writeFile(
+            receipt,
+            JSON.stringify({
+              bootId: `rbt_agent_mode_${runnerIndex}`,
+              processIdentities: [],
+              termination: "proven",
+              unconfirmedScopes: [],
+            }),
+            "utf8",
+          );
+          await terminate(mode);
+        });
+        if (runnerIndex === 1) {
+          void mkdir(path.dirname(receipt), { recursive: true }).then(() =>
+            writeFile(
+              receipt,
+              JSON.stringify({
+                port: 43210,
+                token: crypto.randomUUID(),
+                earlierBootsContained: true,
+              }),
+              "utf8",
+            ),
+          );
+        } else if (runnerIndex === 2) {
+          secondRunner.resolve(receipt);
+        } else if (runnerIndex === 3) {
+          thirdRunner.resolve(receipt);
+        }
+        return child;
+      });
+
+      try {
+        await fixture.supervisor.start();
+        await vi.waitFor(() =>
+          expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
+        );
+        onContainedBoot.mockClear();
+        const observed = observeStatus(fixture.supervisor);
+
+        let restartFinished = false;
+        const restarting = fixture.supervisor.restartForAgentMode().finally(() => {
+          restartFinished = true;
+        });
+        const secondReceipt = await secondRunner.promise;
+        childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+        await writeFile(
+          secondReceipt,
+          JSON.stringify({
+            port: 43211,
+            token: crypto.randomUUID(),
+            earlierBootsContained: false,
+          }),
+          "utf8",
+        );
+
+        const thirdReceipt = await thirdRunner.promise;
+        await new Promise((resolvePromise) => setImmediate(resolvePromise));
+        expect(restartFinished).toBe(false);
+        expect(onContainedBoot).not.toHaveBeenCalled();
+        expect(onUncontainedBoot).not.toHaveBeenCalled();
+        expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+        expect(childrenOf(fixture, "host")).toHaveLength(2);
+        expect(childrenOf(fixture, "runner")).toHaveLength(3);
+        expect(observed.some(({ state }) => state === "ready")).toBe(false);
+
+        await writeFile(
+          thirdReceipt,
+          JSON.stringify({
+            port: 43212,
+            token: crypto.randomUUID(),
+            earlierBootsContained: replacementContained,
+          }),
+          "utf8",
+        );
+        if (replacementContained) {
+          await expect(restarting).resolves.toBeUndefined();
+          await vi.waitFor(() =>
+            expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
+          );
+          expect(onUncontainedBoot).not.toHaveBeenCalled();
+          expect(fixture.supervisor.status.state).toBe("ready");
+          expect(observed.some(({ state }) => state === "ready")).toBe(true);
+        } else {
+          await expect(restarting).rejects.toThrow(
+            "Couldn't confirm that one task on this Mac stopped.",
+          );
+          await vi.waitFor(() =>
+            expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
+          );
+          expect(onContainedBoot).not.toHaveBeenCalled();
+          expect(fixture.supervisor.status.state).toBe("degraded");
+          expect(observed.some(({ state }) => state === "ready")).toBe(false);
+        }
+        await fixture.supervisor.stop();
+      } finally {
+        await rm(runnerDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("rejects agent-mode restart when Host-loss recovery has a permanent port failure", async () => {
+    const stoppedSince = "2026-12-12T01:55:00.000Z";
+    const onContainedBoot = vi.fn();
+    const onUncontainedBoot = vi.fn();
+    const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-agent-port-failure-"));
+    let portChecks = 0;
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      {
+        assertAvailable: async (_port, component) => {
+          portChecks += 1;
+          if (portChecks > 2) throw new PersonalPrivatePortUnavailableError(component);
+        },
+      },
+      {
+        agentsStoppedSince: () => stoppedSince,
+        onContainedBoot,
+        onUncontainedBoot,
+        restartBackoffMs: 1,
+      },
+    );
+    Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+    const secondRunner = deferred<string>();
+    const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+    let runnerIndex = 0;
+    vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+      const child = originalSpawn(spec);
+      if (spec.component !== "runner") return child;
+      runnerIndex += 1;
+      const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+      const terminate = child.terminate.bind(child);
+      vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+        await mkdir(path.dirname(receipt), { recursive: true });
+        await writeFile(
+          receipt,
+          JSON.stringify({
+            bootId: `rbt_port_failure_${runnerIndex}`,
+            processIdentities: [],
+            termination: "proven",
+            unconfirmedScopes: [],
+          }),
+          "utf8",
+        );
+        await terminate(mode);
+      });
+      if (runnerIndex === 1) {
+        mkdirSync(path.dirname(receipt), { recursive: true });
+        writeFileSync(
+          receipt,
+          JSON.stringify({
+            port: 43215,
+            token: crypto.randomUUID(),
+            earlierBootsContained: true,
+          }),
+          "utf8",
+        );
+      } else if (runnerIndex === 2) {
+        secondRunner.resolve(receipt);
+      }
+      return child;
+    });
+
+    try {
+      await fixture.supervisor.start();
+      await vi.waitFor(() => expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince));
+      onContainedBoot.mockClear();
+      const observed = observeStatus(fixture.supervisor);
+
+      const restarting = fixture.supervisor.restartForAgentMode();
+      const secondReceipt = await secondRunner.promise;
+      childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+      await writeFile(
+        secondReceipt,
+        JSON.stringify({
+          port: 43216,
+          token: crypto.randomUUID(),
+          earlierBootsContained: true,
+        }),
+        "utf8",
+      );
+
+      await expect(restarting).rejects.toThrow("loopback port is already in use");
+      expect(fixture.supervisor.status.state).toBe("repair-required");
+      expect(observed.some(({ state }) => state === "ready")).toBe(false);
+      expect(onContainedBoot).not.toHaveBeenCalled();
+      expect(onUncontainedBoot).not.toHaveBeenCalled();
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(1);
+      expect(childrenOf(fixture, "host")).toHaveLength(1);
+      expect(childrenOf(fixture, "runner")).toHaveLength(2);
+      await fixture.supervisor.stop();
+    } finally {
+      await rm(runnerDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a superseded agent restart until the newer stopped-mode Start proves containment", async () => {
+    const stoppedSince = "2026-12-12T02:00:00.000Z";
+    const onContainedBoot = vi.fn();
+    const onUncontainedBoot = vi.fn();
+    const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-superseded-boot-"));
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      undefined,
+      {
+        agentsStoppedSince: () => stoppedSince,
+        onContainedBoot,
+        onUncontainedBoot,
+      },
+    );
+    Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+    const secondRunner = deferred<string>();
+    const thirdRunner = deferred<string>();
+    const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+    let runnerIndex = 0;
+    vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+      const child = originalSpawn(spec);
+      if (spec.component !== "runner") return child;
+      runnerIndex += 1;
+      const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+      const terminate = child.terminate.bind(child);
+      vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+        await mkdir(path.dirname(receipt), { recursive: true });
+        await writeFile(
+          receipt,
+          JSON.stringify({
+            bootId: `rbt_superseded_${runnerIndex}`,
+            processIdentities: [],
+            termination: "proven",
+            unconfirmedScopes: [],
+          }),
+          "utf8",
+        );
+        await terminate(mode);
+      });
+      if (runnerIndex === 1) {
+        void mkdir(path.dirname(receipt), { recursive: true }).then(() =>
+          writeFile(
+            receipt,
+            JSON.stringify({
+              port: 43220,
+              token: crypto.randomUUID(),
+              earlierBootsContained: true,
+            }),
+            "utf8",
+          ),
+        );
+      } else if (runnerIndex === 2) {
+        secondRunner.resolve(receipt);
+      } else if (runnerIndex === 3) {
+        thirdRunner.resolve(receipt);
+      }
+      return child;
+    });
+
+    try {
+      await fixture.supervisor.start();
+      await vi.waitFor(() => expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince));
+      onContainedBoot.mockClear();
+
+      const restarting = fixture.supervisor.restartForAgentMode();
+      const secondReceipt = await secondRunner.promise;
+      let replacementFinished = false;
+      const replacement = fixture.supervisor.start().finally(() => {
+        replacementFinished = true;
+      });
+      await writeFile(
+        secondReceipt,
+        JSON.stringify({
+          port: 43221,
+          token: crypto.randomUUID(),
+          earlierBootsContained: false,
+        }),
+        "utf8",
+      );
+
+      await expect(restarting).rejects.toThrow(
+        "Couldn't confirm that one task on this Mac stopped.",
+      );
+      await vi.waitFor(() =>
+        expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
+      );
+      const thirdReceipt = await thirdRunner.promise;
+      await new Promise((resolvePromise) => setImmediate(resolvePromise));
+      expect(replacementFinished).toBe(false);
+      expect(onContainedBoot).not.toHaveBeenCalled();
+
+      await writeFile(
+        thirdReceipt,
+        JSON.stringify({
+          port: 43222,
+          token: crypto.randomUUID(),
+          earlierBootsContained: true,
+        }),
+        "utf8",
+      );
+      await expect(replacement).resolves.toMatchObject({ state: "ready" });
+      await vi.waitFor(() => expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince));
+      await fixture.supervisor.stop();
+    } finally {
+      await rm(runnerDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])(
+    "gates automatic Runner-crash recovery on the saved-Stop receipt: %s",
+    async (replacementContained) => {
+      const stoppedSince = "2026-12-12T02:15:00.000Z";
+      const onContainedBoot = vi.fn();
+      const onUncontainedBoot = vi.fn();
+      const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-crash-boot-"));
+      const fixture = supervisorFixture(
+        deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+        undefined,
+        undefined,
+        undefined,
+        {
+          agentsStoppedSince: () => stoppedSince,
+          onContainedBoot,
+          onUncontainedBoot,
+          restartBackoffMs: 1,
+        },
+      );
+      Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+      const replacementRunner = deferred<string>();
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      let runnerIndex = 0;
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const child = originalSpawn(spec);
+        if (spec.component !== "runner") return child;
+        runnerIndex += 1;
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+        const terminate = child.terminate.bind(child);
+        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+          await mkdir(path.dirname(receipt), { recursive: true });
+          await writeFile(
+            receipt,
+            JSON.stringify({
+              bootId: `rbt_crash_recovery_${runnerIndex}`,
+              processIdentities: [],
+              termination: "proven",
+              unconfirmedScopes: [],
+            }),
+            "utf8",
+          );
+          await terminate(mode);
+        });
+        if (runnerIndex === 1) {
+          mkdirSync(path.dirname(receipt), { recursive: true });
+          writeFileSync(
+            receipt,
+            JSON.stringify({
+              port: 43230,
+              token: crypto.randomUUID(),
+              earlierBootsContained: true,
+            }),
+            "utf8",
+          );
+        } else if (runnerIndex === 2) {
+          replacementRunner.resolve(receipt);
+        }
+        return child;
+      });
+
+      try {
+        await fixture.supervisor.start();
+        await vi.waitFor(() =>
+          expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
+        );
+        onContainedBoot.mockClear();
+        const observed = observeStatus(fixture.supervisor);
+
+        childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+        const replacementReceipt = await replacementRunner.promise;
+        await new Promise((resolvePromise) => setImmediate(resolvePromise));
+        expect(observed.some(({ state }) => state === "ready")).toBe(false);
+
+        await writeFile(
+          replacementReceipt,
+          JSON.stringify({
+            port: 43231,
+            token: crypto.randomUUID(),
+            earlierBootsContained: replacementContained,
+          }),
+          "utf8",
+        );
+        if (replacementContained) {
+          await vi.waitFor(() => {
+            expect(fixture.supervisor.status.state).toBe("ready");
+            expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
+          });
+          expect(onUncontainedBoot).not.toHaveBeenCalled();
+          expect(observed.some(({ state }) => state === "ready")).toBe(true);
+        } else {
+          await vi.waitFor(() => {
+            expect(fixture.supervisor.status.state).toBe("degraded");
+            expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
+          });
+          expect(onContainedBoot).not.toHaveBeenCalled();
+          expect(observed.some(({ state }) => state === "ready")).toBe(false);
+        }
+        expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+        expect(childrenOf(fixture, "host")).toHaveLength(2);
+        expect(childrenOf(fixture, "runner")).toHaveLength(2);
+        await fixture.supervisor.stop();
+      } finally {
+        await rm(runnerDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("lets a queued Stop proceed when a live Runner's receipt read stalls", async () => {
+    const stoppedSince = "2026-12-12T03:20:00.000Z";
+    const readStarted = deferred<void>();
+    const onUncontainedBoot = vi.fn();
+    const fixture = supervisorFixture(
+      deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+      undefined,
+      undefined,
+      undefined,
+      {
+        agentsStoppedSince: () => stoppedSince,
+        onUncontainedBoot,
+        readRunnerBootReceipt: async () => {
+          readStarted.resolve();
+          return new Promise<string>(() => undefined);
+        },
+        runnerBootTimeoutMs: 5,
+      },
+    );
+
+    const starting = fixture.supervisor.start();
+    await readStarted.promise;
+    const stopping = fixture.supervisor.stop();
+
+    await expect(starting).resolves.not.toMatchObject({ state: "ready" });
+    await expect(stopping).resolves.toBeUndefined();
+    expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
+    expect(fixture.supervisor.status.state).toBe("stopped");
+  });
+
+  it.each([
+    { outcome: "negative-receipt", scenario: "explicit" },
+    { outcome: "runner-exit", scenario: "explicit" },
+    { outcome: "late-positive-after-exit", scenario: "explicit" },
+    { outcome: "negative-receipt", scenario: "recovery" },
+    { outcome: "runner-exit", scenario: "recovery" },
+    { outcome: "late-positive-after-exit", scenario: "recovery" },
+  ] as const)(
+    "revalidates a saved Stop during enrolled $scenario startup after $outcome",
+    async ({ outcome, scenario }) => {
+      const stoppedSince = "2026-12-12T02:30:00.000Z";
+      let stoppedMode: string | null = null;
+      const onContainedBoot = vi.fn();
+      const onUncontainedBoot = vi.fn();
+      const runnerDirectory = await mkdtemp(path.join(tmpdir(), "opensteer-mid-start-stop-"));
+      const manifest = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+      const inspection = deferred<{
+        readonly enrolled: true;
+        readonly environmentId: EnvironmentId;
+        readonly runnerId: RunnerId;
+      }>();
+      const latePositiveRead = deferred<string>();
+      const targetReadStarted = deferred<void>();
+      let receiptReads = 0;
+      const targetRead = scenario === "recovery" ? 2 : 1;
+      let inspectionCalls = 0;
+      const fixture = supervisorFixture(manifest, undefined, undefined, undefined, {
+        agentsStoppedSince: () => stoppedMode,
+        inspectRunnerIdentity: async () => {
+          inspectionCalls += 1;
+          if (
+            (scenario === "explicit" && inspectionCalls === 1) ||
+            (scenario === "recovery" && inspectionCalls === 2)
+          )
+            return inspection.promise;
+          return {
+            enrolled: true,
+            environmentId: manifest.environmentId,
+            runnerId: manifest.runnerId,
+          };
+        },
+        onContainedBoot,
+        onUncontainedBoot,
+        ...(outcome === "late-positive-after-exit"
+          ? {
+              readRunnerBootReceipt: async () => {
+                receiptReads += 1;
+                if (receiptReads < targetRead) {
+                  return JSON.stringify({
+                    port: 43240,
+                    token: crypto.randomUUID(),
+                    earlierBootsContained: true,
+                  });
+                }
+                targetReadStarted.resolve();
+                return latePositiveRead.promise;
+              },
+            }
+          : {}),
+        restartBackoffMs: 1,
+      });
+      Object.assign(fixture.files.paths, { runnerDataDirectory: runnerDirectory });
+      const stoppedRunner = deferred<string>();
+      const originalSpawn = fixture.processes.spawn.bind(fixture.processes);
+      let runnerIndex = 0;
+      vi.spyOn(fixture.processes, "spawn").mockImplementation((spec) => {
+        const child = originalSpawn(spec);
+        if (spec.component !== "runner") return child;
+        runnerIndex += 1;
+        const receipt = spec.environment.OPENSTEER_RUNNER_SHUTDOWN_RECEIPT!;
+        const terminate = child.terminate.bind(child);
+        vi.spyOn(child, "terminate").mockImplementation(async (mode) => {
+          await mkdir(path.dirname(receipt), { recursive: true });
+          await writeFile(
+            receipt,
+            JSON.stringify({
+              bootId: `rbt_mid_start_stop_${runnerIndex}`,
+              processIdentities: [],
+              termination: "proven",
+              unconfirmedScopes: [],
+            }),
+            "utf8",
+          );
+          await terminate(mode);
+        });
+        if (scenario === "recovery" && runnerIndex === 1) {
+          mkdirSync(path.dirname(receipt), { recursive: true });
+          writeFileSync(
+            receipt,
+            JSON.stringify({
+              port: 43240,
+              token: crypto.randomUUID(),
+              earlierBootsContained: true,
+            }),
+            "utf8",
+          );
+        } else {
+          stoppedRunner.resolve(receipt);
+        }
+        return child;
+      });
+
+      try {
+        let starting: Promise<DesktopPersonalDeploymentStatus> | undefined;
+        if (scenario === "explicit") {
+          starting = fixture.supervisor.start();
+        } else {
+          await fixture.supervisor.start();
+          childrenOf(fixture, "runner")[0]!.emit("exit", 1, null);
+        }
+        await vi.waitFor(() => expect(inspectionCalls).toBe(scenario === "explicit" ? 1 : 2));
+        const observed = observeStatus(fixture.supervisor);
+        stoppedMode = stoppedSince;
+        const queuedRestart = fixture.supervisor.restartForAgentMode();
+        inspection.resolve({
+          enrolled: true,
+          environmentId: manifest.environmentId,
+          runnerId: manifest.runnerId,
+        });
+        const receipt = await stoppedRunner.promise;
+        if (outcome === "negative-receipt") {
+          await mkdir(path.dirname(receipt), { recursive: true });
+          await writeFile(
+            receipt,
+            JSON.stringify({
+              port: 43241,
+              token: crypto.randomUUID(),
+              earlierBootsContained: false,
+            }),
+            "utf8",
+          );
+        } else {
+          if (outcome === "late-positive-after-exit") await targetReadStarted.promise;
+          const stoppedChild = childrenOf(fixture, "runner").at(-1)!;
+          stoppedChild.emit("exit", 1, null);
+          if (outcome === "late-positive-after-exit") {
+            // `MemoryProcesses.children` is an audit log, not the live registry.
+            // Cross the event-loop boundary so the supervisor's exit handlers
+            // remove the exact child before the in-flight read finishes.
+            await new Promise((resolvePromise) => setImmediate(resolvePromise));
+            latePositiveRead.resolve(
+              JSON.stringify({
+                port: 43241,
+                token: crypto.randomUUID(),
+                earlierBootsContained: true,
+              }),
+            );
+          }
+        }
+
+        if (starting) await expect(starting).rejects.toBeInstanceOf(Error);
+        await vi.waitFor(() => {
+          expect(fixture.supervisor.status.state).toBe("degraded");
+          expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince);
+        });
+        await expect(queuedRestart).resolves.toBeUndefined();
+        expect(observed.some(({ state }) => state === "ready")).toBe(false);
+        expect(onContainedBoot).not.toHaveBeenCalled();
+        await fixture.supervisor.stop();
+      } finally {
+        await rm(runnerDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { action: "park", component: "host" },
+    { action: "stop", component: "postgresql" },
+  ] as const)(
+    "lets $action supersede $component recovery during agent-mode cleanup",
+    async ({ action, component }) => {
+      const settled = deferred<boolean>();
+      const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+        computerUse: {
+          workerDisconnected: () => ({
+            settled: settled.promise,
+            withinGrace: Promise.resolve(false),
+          }),
+        },
+        restartBackoffMs: 60_000,
+      });
+      await fixture.supervisor.start();
+
+      const restarting = fixture.supervisor.restartForAgentMode();
+      await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+      childrenOf(fixture, component)[0]!.emit("exit", 1, null);
+      const superseding = action === "park" ? fixture.supervisor.park() : fixture.supervisor.stop();
+      await expect(superseding).rejects.toThrow("Personal deployment did not stop cleanly");
+
+      settled.resolve(true);
+      await expect(restarting).resolves.toBeUndefined();
+      await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("stopped"));
+      expect(childrenOf(fixture, "postgresql")).toHaveLength(1);
+      expect(childrenOf(fixture, "host")).toHaveLength(1);
+      expect(childrenOf(fixture, "runner")).toHaveLength(1);
+      expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("lets explicit Start replace cleanup without confirming the superseded agent restart", async () => {
+    const settled = deferred<boolean>();
+    let drains = 0;
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () =>
+          drains++ === 0
+            ? { settled: settled.promise, withinGrace: Promise.resolve(false) }
+            : { settled: Promise.resolve(true), withinGrace: Promise.resolve(true) },
+      },
+    });
+    await fixture.supervisor.start();
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    let startFinished = false;
+    const replacement = fixture.supervisor.start().finally(() => {
+      startFinished = true;
+    });
+    await new Promise((resolvePromise) => setImmediate(resolvePromise));
+    expect(startFinished).toBe(false);
+    expect(fixture.supervisor.status.state).toBe("degraded");
+    expect(specsOf(fixture, "host")).toHaveLength(1);
+
+    settled.resolve(true);
+    await expect(restarting).rejects.toThrow("superseded by a newer Personal start");
+    await expect(replacement).resolves.toMatchObject({ state: "ready" });
+    expect(specsOf(fixture, "host")).toHaveLength(2);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledTimes(2);
+
+    await fixture.supervisor.stop();
+  });
+
+  it("does not return cached ready when agent-mode cleanup is unsuccessful", async () => {
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () => ({
+          settled: settled.promise,
+          withinGrace: Promise.resolve(false),
+        }),
+      },
+    });
+    await fixture.supervisor.start();
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    const replacement = fixture.supervisor.start();
+    const replacementRejected = expect(replacement).rejects.toThrow(
+      "previous computer-use worker did not confirm cleanup",
+    );
+    settled.resolve(false);
+
+    await expect(restarting).rejects.toThrow("superseded by a newer Personal start");
+    await replacementRejected;
+    expect(fixture.supervisor.status.state).toBe("degraded");
+    expect(specsOf(fixture, "host")).toHaveLength(1);
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+
+    await expect(fixture.supervisor.stop()).rejects.toThrow(
+      "Personal deployment did not stop cleanly",
+    );
+  });
+
+  it("releases an agent-mode restart on timeout and keeps the old bridge fenced", async () => {
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null);
+    fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+      settled: settled.promise,
+      withinGrace: Promise.resolve(false),
+    });
+    await fixture.supervisor.start();
+    await expect(fixture.supervisor.restartForAgentMode()).rejects.toThrow("Couldn't confirm");
+    expect(fixture.supervisor.status).toMatchObject({
+      state: "degraded",
+      issue: { code: "shutdown-incomplete", component: "runner" },
+    });
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+    settled.resolve(true);
+    await fixture.supervisor.restartForAgentMode();
+    expect(fixture.supervisor.status.state).toBe("ready");
+    expect(specsOf(fixture, "host")).toHaveLength(1);
+    expect(specsOf(fixture, "runner")).toHaveLength(2);
+    await fixture.supervisor.stop();
+  });
+
+  it("recovers the backend once if both services exit just after the cleanup deadline", async () => {
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      restartBackoffMs: 1,
+    });
+    fixture.computerUse.workerDisconnected.mockReturnValueOnce({
+      settled: settled.promise,
+      withinGrace: Promise.resolve(false),
+    });
+    await fixture.supervisor.start();
+    await expect(fixture.supervisor.restartForAgentMode()).rejects.toThrow("Couldn't confirm");
+    childrenOf(fixture, "host")[0]!.emit("exit", 1, null);
+    childrenOf(fixture, "postgresql")[0]!.emit("exit", 1, null);
+    await vi.waitFor(() => {
+      expect(childrenOf(fixture, "host")).toHaveLength(2);
+      expect(fixture.supervisor.status.issue?.code).toBe("shutdown-incomplete");
+    });
+    settled.resolve(false);
+    await vi.waitFor(() =>
+      expect(fixture.supervisor.status.issue?.detail).toContain("did not confirm cleanup"),
+    );
+    await expect(fixture.supervisor.start()).rejects.toThrow("did not confirm cleanup");
+    expect(childrenOf(fixture, "host")).toHaveLength(2);
+    expect(childrenOf(fixture, "postgresql")).toHaveLength(2);
+    expect(childrenOf(fixture, "runner")).toHaveLength(1);
+    await expect(fixture.supervisor.stop()).rejects.toThrow("did not stop cleanly");
+  });
+
+  it("lets shutdown overtake an agent-mode restart waiting for computer-use cleanup", async () => {
+    const withinGrace = deferred<boolean>();
+    const settled = deferred<boolean>();
+    const fixture = supervisorFixture(null, undefined, undefined, undefined, {
+      computerUse: {
+        workerDisconnected: () => ({
+          settled: settled.promise,
+          withinGrace: withinGrace.promise,
+        }),
+      },
+    });
+    await fixture.supervisor.start();
+
+    const restarting = fixture.supervisor.restartForAgentMode();
+    await vi.waitFor(() => expect(fixture.computerUse.workerDisconnected).toHaveBeenCalledOnce());
+    const stopping = fixture.supervisor.stop();
+    const stopped = expect(stopping).rejects.toThrow("Personal deployment did not stop cleanly");
+    withinGrace.resolve(false);
+    await stopped;
+    await expect(restarting).resolves.toBeUndefined();
+
+    settled.resolve(true);
+    await vi.waitFor(() => expect(fixture.supervisor.status.state).toBe("stopped"));
+    expect(specsOf(fixture, "runner")).toHaveLength(1);
+    expect(fixture.computerUse.startForSlot).toHaveBeenCalledOnce();
+  });
+
   it("propagates the resolved login PATH to Runner and fails explicitly when it is unavailable", async () => {
     const fixture = supervisorFixture(null, {
       resolve: vi.fn(async () => ({ HOME: "/Users/test", PATH: "/opt/homebrew/bin:/usr/bin" })),
@@ -2117,6 +3798,11 @@ function supervisorFixture(
     readonly agentsStoppedSince?: () => string | null;
     readonly onContainedBoot?: (mode: string) => void;
     readonly onUncontainedBoot?: (mode: string) => void;
+    readonly readRunnerBootReceipt?: (file: string) => Promise<string>;
+    readonly runnerBootTimeoutMs?: number;
+    readonly inspectRunnerIdentity?: NonNullable<
+      ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["inspectRunnerIdentity"]
+    >;
     readonly stopProofPollMs?: number;
     readonly upgradePostgres?: NonNullable<
       ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["upgradePostgres"]
@@ -2128,6 +3814,9 @@ function supervisorFixture(
     readonly moveHoldsHome?: () => Promise<boolean>;
     readonly onSuperseded?: (home: { deploymentId: string; hostInstanceId: string }) => void;
     readonly superseded?: NonNullable<PersonalHostControlPort["superseded"]>;
+    readonly computerUse?: Partial<
+      NonNullable<ConstructorParameters<typeof PersonalDeploymentSupervisor>[0]["computerUse"]>
+    >;
   } = {},
 ) {
   const lifecycle: string[] = [];
@@ -2195,11 +3884,21 @@ function supervisorFixture(
     }),
   } satisfies PersonalLocalRuntimePort;
   const computerUse = {
-    startForSlot: vi.fn(async () => ({
-      token: "c".repeat(43),
-      url: new URL("ws://127.0.0.1:7788/v1/computer-use"),
-    })),
-    stopForSlot: vi.fn(async () => undefined),
+    startForSlot: vi.fn(
+      restarts.computerUse?.startForSlot ??
+        (async () => ({
+          token: "c".repeat(43),
+          url: new URL("ws://127.0.0.1:7788/v1/computer-use"),
+        })),
+    ),
+    stopForSlot: vi.fn(restarts.computerUse?.stopForSlot ?? (async () => undefined)),
+    workerDisconnected: vi.fn(
+      restarts.computerUse?.workerDisconnected ??
+        (() => ({
+          settled: Promise.resolve(true),
+          withinGrace: Promise.resolve(true),
+        })),
+    ),
   };
   const catalog = {
     upsertAndSelect: vi.fn(async (_connection: DeploymentConnection) => ({}) as never),
@@ -2227,6 +3926,12 @@ function supervisorFixture(
     ...(restarts.agentsStoppedSince ? { agentsStoppedSince: restarts.agentsStoppedSince } : {}),
     ...(restarts.onContainedBoot ? { onContainedBoot: restarts.onContainedBoot } : {}),
     ...(restarts.onUncontainedBoot ? { onUncontainedBoot: restarts.onUncontainedBoot } : {}),
+    ...(restarts.readRunnerBootReceipt
+      ? { readRunnerBootReceipt: restarts.readRunnerBootReceipt }
+      : {}),
+    ...(restarts.runnerBootTimeoutMs !== undefined
+      ? { runnerBootTimeoutMs: restarts.runnerBootTimeoutMs }
+      : {}),
     ...(restarts.stopProofPollMs !== undefined
       ? { stopProofPollMs: restarts.stopProofPollMs }
       : {}),
@@ -2241,10 +3946,12 @@ function supervisorFixture(
     files: restarts.files ?? files,
     host,
     // A Deployment that already exists has a Runner that enrolled on an earlier launch.
-    inspectRunnerIdentity: async () =>
-      existing
-        ? { enrolled: true, environmentId: existing.environmentId, runnerId: existing.runnerId }
-        : null,
+    inspectRunnerIdentity:
+      restarts.inspectRunnerIdentity ??
+      (async () =>
+        existing
+          ? { enrolled: true, environmentId: existing.environmentId, runnerId: existing.runnerId }
+          : null),
     localRuntimes,
     loopbackPorts,
     processes,
@@ -2383,6 +4090,12 @@ class MemoryPersonalFiles implements PersonalDeploymentFilesystemPort {
 
   async load(): Promise<PersonalDeploymentManifest | null> {
     return this.manifest;
+  }
+
+  async inspectManifest(): Promise<PersonalDeploymentManifestRead> {
+    return this.manifest === null
+      ? ({ kind: "absent" } as const)
+      : ({ kind: "present", manifest: this.manifest } as const);
   }
 
   async inspectDatabase(): Promise<"empty" | "initialized" | "inconsistent"> {
@@ -2782,36 +4495,45 @@ it("keeps looking for Home Stop proof across transient faults and Home restarts,
       fixture.supervisor.waitForStopProof(stoppedSince, new AbortController().signal),
     ).rejects.toBeInstanceOf(PersonalHostBootstrapRefusedError);
 
-    // 4. Replaced Home (manifest deploymentId changes mid-look): follows the new Home and asks it.
+    // 4. Replaced Home: proof stays pending until full recovery installs the
+    // matching signed runtime, then follows that Home and asks it independently.
     mode = "replace";
-    const originalLoad = fixture.files.load.bind(fixture.files);
-    const replacementDeploymentId = createId("deployment");
+    const originalInspect = fixture.files.inspectManifest.bind(fixture.files);
+    const current = fixture.files.manifest!;
+    const replacement: PersonalDeploymentManifest = {
+      ...current,
+      deploymentId: createId("deployment"),
+      environmentId: createId("environment"),
+      hostInstanceId: createId("hostInstance"),
+      revision: current.revision + 1,
+      runnerId: createId("runner"),
+      setupIntentId: crypto.randomUUID(),
+      updatedAt: new Date(Date.parse(current.updatedAt) + 1_000).toISOString(),
+    };
     const askedDeployments: string[] = [];
-    let loadCount = 0;
-    const loadSpy = vi.spyOn(fixture.files, "load").mockImplementation(async () => {
-      const current = await originalLoad();
-      loadCount += 1;
-      if (!current) return null;
-      return loadCount >= 2 ? { ...current, deploymentId: replacementDeploymentId } : current;
-    });
     vi.mocked(fixture.host.checkPluginAgentWorkStopped!).mockImplementation(
       async (_origin, depId) => {
         askedDeployments.push(depId);
-        return depId === replacementDeploymentId;
+        return depId === replacement.deploymentId;
       },
     );
-    await expect(
-      fixture.supervisor.waitForStopProof(stoppedSince, new AbortController().signal),
-    ).resolves.toBe(true);
-    expect(askedDeployments).toContain(replacementDeploymentId);
-    loadSpy.mockRestore();
+    const replacementProof = fixture.supervisor.waitForStopProof(
+      stoppedSince,
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(askedDeployments).toContain(current.deploymentId));
+    fixture.files.manifest = replacement;
+    childrenOf(fixture, "runner").at(-1)!.emit("exit", 1, null);
+    await expect(replacementProof).resolves.toBe(true);
+    expect(askedDeployments).toContain(replacement.deploymentId);
+    expect(fixture.supervisor.status.state).toBe("ready");
 
     // 5. Removed Home (manifest becomes null mid-look): nothing left to prove, resolves true.
     mode = "remove";
     let removeCount = 0;
-    const removeSpy = vi.spyOn(fixture.files, "load").mockImplementation(async () => {
+    const removeSpy = vi.spyOn(fixture.files, "inspectManifest").mockImplementation(async () => {
       removeCount += 1;
-      return removeCount >= 2 ? null : originalLoad();
+      return removeCount >= 2 ? { kind: "absent" } : originalInspect();
     });
     vi.mocked(fixture.host.checkPluginAgentWorkStopped!).mockResolvedValue(false);
     await expect(
@@ -2820,6 +4542,182 @@ it("keeps looking for Home Stop proof across transient faults and Home restarts,
     removeSpy.mockRestore();
   } finally {
     await fixture.supervisor.stop();
+  }
+});
+
+it("keeps Home Stop proof pending across a transient manifest read failure", async () => {
+  const stoppedSince = "2026-12-12T02:45:00.000Z";
+  let checks = 0;
+  const fixture = supervisorFixture(
+    deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+    undefined,
+    undefined,
+    undefined,
+    {
+      checkPluginAgentWorkStopped: vi.fn(async () => {
+        checks += 1;
+        return checks >= 2;
+      }),
+      stopProofPollMs: 5,
+    },
+  );
+  await fixture.supervisor.start();
+  const originalInspect = fixture.files.inspectManifest.bind(fixture.files);
+  let inspections = 0;
+  vi.spyOn(fixture.files, "inspectManifest").mockImplementation(async () => {
+    inspections += 1;
+    if (inspections === 2)
+      throw Object.assign(new Error("temporary manifest read failure"), { code: "EIO" });
+    return originalInspect();
+  });
+
+  try {
+    await expect(
+      fixture.supervisor.waitForStopProof(stoppedSince, new AbortController().signal),
+    ).resolves.toBe(true);
+    expect(checks).toBe(2);
+    expect(inspections).toBeGreaterThanOrEqual(3);
+  } finally {
+    await fixture.supervisor.stop();
+  }
+});
+
+it("keeps Home Stop proof pending while the production manifest is invalid", async () => {
+  const stoppedSince = "2026-12-12T03:10:00.000Z";
+  const root = await mkdtemp(path.join(tmpdir(), "opensteer-invalid-stop-proof-"));
+  const dataDirectory = path.join(root, "data");
+  await mkdir(dataDirectory);
+  const nativeFiles = new NativePersonalDeploymentFilesystem({
+    dataDirectory,
+    minimumFreeBytes: 0,
+  });
+  await writeFile(nativeFiles.manifestPath, "not-json\n", "utf8");
+  const manifest = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+  let checks = 0;
+  const fixture = supervisorFixture(manifest, undefined, undefined, undefined, {
+    checkPluginAgentWorkStopped: vi.fn(async () => {
+      checks += 1;
+      return checks >= 2;
+    }),
+    stopProofPollMs: 5,
+  });
+
+  try {
+    await fixture.supervisor.start();
+    const inspect = vi
+      .spyOn(fixture.files, "inspectManifest")
+      .mockImplementation(() => nativeFiles.inspectManifest());
+    const proof = fixture.supervisor.waitForStopProof(stoppedSince, new AbortController().signal);
+    await vi.waitFor(() => expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(2));
+    expect(checks).toBe(0);
+
+    await writeFile(nativeFiles.manifestPath, `${JSON.stringify(manifest)}\n`, "utf8");
+    await expect(proof).resolves.toBe(true);
+    expect(checks).toBe(2);
+  } finally {
+    await fixture.supervisor.stop().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("revalidates the exact Home after an in-flight positive Stop proof", async () => {
+  const stoppedSince = "2026-12-12T03:25:00.000Z";
+  const original = deploymentManifest({ databaseInitialized: true, ownerInitialized: true });
+  const replacement: PersonalDeploymentManifest = {
+    ...original,
+    hostInstanceId: createId("hostInstance"),
+    revision: original.revision + 1,
+    updatedAt: new Date(Date.parse(original.updatedAt) + 1_000).toISOString(),
+  };
+  const originalProof = deferred<boolean>();
+  const check = vi
+    .fn<NonNullable<PersonalHostControlPort["checkPluginAgentWorkStopped"]>>()
+    .mockImplementationOnce(async () => originalProof.promise)
+    .mockResolvedValue(true);
+  const fixture = supervisorFixture(original, undefined, undefined, undefined, {
+    checkPluginAgentWorkStopped: check,
+    stopProofPollMs: 5,
+  });
+  let state: PersonalDeploymentManifestRead = { kind: "present", manifest: original };
+  const cancellation = new AbortController();
+
+  try {
+    await fixture.supervisor.start();
+    const inspect = vi
+      .spyOn(fixture.files, "inspectManifest")
+      .mockImplementation(async () => state);
+    const proof = fixture.supervisor.waitForStopProof(stoppedSince, cancellation.signal);
+    let settled = false;
+    void proof.finally(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+
+    // B deliberately retains deployment/environment/Runner identity and the
+    // same port. Only its signed Host instance and manifest revision change.
+    state = { kind: "present", manifest: replacement };
+    originalProof.resolve(true);
+    await vi.waitFor(() => expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(3));
+    expect(check).toHaveBeenCalledOnce();
+    expect(settled).toBe(false);
+    cancellation.abort(new Error("Replacement runtime not installed."));
+    await expect(proof).resolves.toBe(false);
+  } finally {
+    await fixture.supervisor.stop().catch(() => undefined);
+  }
+
+  const replacementCheck = vi.fn(async () => true);
+  const replacementFixture = supervisorFixture(replacement, undefined, undefined, undefined, {
+    checkPluginAgentWorkStopped: replacementCheck,
+    stopProofPollMs: 5,
+  });
+  try {
+    await replacementFixture.supervisor.start();
+    await expect(
+      replacementFixture.supervisor.waitForStopProof(stoppedSince, new AbortController().signal),
+    ).resolves.toBe(true);
+    expect(replacementCheck).toHaveBeenCalledOnce();
+  } finally {
+    await replacementFixture.supervisor.stop().catch(() => undefined);
+  }
+});
+
+it("rejects an in-flight positive Home proof after cancellation", async () => {
+  const stoppedSince = "2026-12-12T03:30:00.000Z";
+  const response = deferred<boolean>();
+  const check = vi.fn(async () => response.promise);
+  const fixture = supervisorFixture(
+    deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+    undefined,
+    undefined,
+    undefined,
+    { checkPluginAgentWorkStopped: check, stopProofPollMs: 5 },
+  );
+
+  try {
+    await fixture.supervisor.start();
+    const cancellation = new AbortController();
+    const proof = fixture.supervisor.waitForStopProof(stoppedSince, cancellation.signal);
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    cancellation.abort(new Error("Stop mode changed."));
+    response.resolve(true);
+    await expect(proof).resolves.toBe(false);
+  } finally {
+    await fixture.supervisor.stop().catch(() => undefined);
+  }
+});
+
+it("does not confirm an existing Home when its Stop-proof capability is unavailable", async () => {
+  const fixture = supervisorFixture(
+    deploymentManifest({ databaseInitialized: true, ownerInitialized: true }),
+  );
+  try {
+    await fixture.supervisor.start();
+    await expect(
+      fixture.supervisor.waitForStopProof("2026-12-12T03:35:00.000Z", new AbortController().signal),
+    ).rejects.toThrow("Couldn't confirm that one task on this Mac stopped.");
+  } finally {
+    await fixture.supervisor.stop().catch(() => undefined);
   }
 });
 
@@ -2905,17 +4803,22 @@ it("reports positive and negative boot containment outcomes under a saved Stop",
       return originalSpawn(spec);
     });
     try {
-      await fixture.supervisor.start();
+      const starting = fixture.supervisor.start();
       if (contained) {
+        await expect(starting).resolves.toMatchObject({ state: "ready" });
         await vi.waitFor(() =>
           expect(onContainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
         );
         expect(onUncontainedBoot).not.toHaveBeenCalled();
       } else {
+        await expect(starting).rejects.toThrow(
+          "Couldn't confirm that one task on this Mac stopped.",
+        );
         await vi.waitFor(() =>
           expect(onUncontainedBoot).toHaveBeenCalledExactlyOnceWith(stoppedSince),
         );
         expect(onContainedBoot).not.toHaveBeenCalled();
+        expect(fixture.supervisor.status.state).toBe("degraded");
       }
     } finally {
       await fixture.supervisor.stop().catch(() => undefined);

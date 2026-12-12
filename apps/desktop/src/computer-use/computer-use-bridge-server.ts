@@ -1,3 +1,4 @@
+import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type {
   DesktopIphoneRunnerPort,
   DesktopIphoneRunnerConnection,
@@ -356,6 +357,7 @@ type Outcome<Value> =
 export class ComputerUseBridgeServer {
   readonly #connections = new Set<BridgeConnection>();
   #cleanupUnconfirmed = false;
+  #workerDrain: ComputerUseWorkerDrain | undefined;
   readonly #passwords: PasswordsAuthorityPort | undefined;
   readonly #iphone: DesktopIphoneRunnerPort | undefined;
   readonly #iphoneMediaSockets = new Set<WebSocket>();
@@ -690,6 +692,10 @@ export class ComputerUseBridgeServer {
         refuseConnection(socket, 401, "Unauthorized");
         return;
       }
+      if (this.#closed || this.#workerDrain) {
+        refuseConnection(socket, 409, "Conflict");
+        return;
+      }
       if (mediaPath) {
         this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
           void this.#acceptMedia(mediaPath[1]!, websocket);
@@ -712,6 +718,10 @@ export class ComputerUseBridgeServer {
         if (!claim.accepted) release();
       });
       this.#websocketServer.handleUpgrade(request, socket, head, (websocket) => {
+        if (this.#claim !== claim || this.#closed || this.#workerDrain) {
+          websocket.terminate();
+          return;
+        }
         claim.accepted = true;
         this.#accept(
           websocket,
@@ -899,12 +909,27 @@ export class ComputerUseBridgeServer {
     socket.once("error", () => socket.close());
   }
 
-  async workerDisconnected(): Promise<boolean> {
-    const outcome = await this.#within(
-      Promise.all([...this.#connections].map((connection) => connection.drained)),
-      this.#now() + sessionCloseTimeoutMs,
+  /** Freeze admission before snapshotting the live and closing connections. */
+  workerDisconnected(): ComputerUseWorkerDrain {
+    if (this.#workerDrain) return this.#workerDrain;
+    if (!this.#claim?.accepted) this.#claim = null;
+    const settled = Promise.all(
+      Array.from(this.#connections, (connection) => connection.drained),
+    ).then((results) => !this.#cleanupUnconfirmed && results.every(Boolean));
+    const withinGrace = this.#within(settled, this.#now() + sessionCloseTimeoutMs).then(
+      (outcome) => outcome.kind === "answer" && outcome.value,
     );
-    return !this.#cleanupUnconfirmed && outcome.kind === "answer" && outcome.value.every(Boolean);
+    this.#workerDrain = { settled, withinGrace };
+    return this.#workerDrain;
+  }
+
+  /** The listener stays alive across a Runner-only restart. */
+  async resumeWorker(): Promise<void> {
+    const drain = this.#workerDrain;
+    if (!drain) return;
+    await waitForWorkerDrain(drain);
+    if (this.#closed) throw new Error("The computer-use bridge is shutting down.");
+    if (this.#workerDrain === drain) this.#workerDrain = undefined;
   }
 
   async #handle(socket: WebSocket, owner: BridgeOwner, data: RawData): Promise<void> {

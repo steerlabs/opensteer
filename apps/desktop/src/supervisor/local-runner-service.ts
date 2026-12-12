@@ -1,3 +1,5 @@
+import { workerCleanupTimeoutMs } from "../computer-use/worker-drain.js";
+import { ComputerUseWorkerCleanup, type ComputerUseSlotPort } from "./computer-use-worker.js";
 import { nodeTrustEnvironment } from "../../../../deploy/container/opensteer-node-trust.mjs";
 import { DesktopBrowserProfileErasure } from "./browser-profile-erasure.js";
 import { logShutdownError, type ShutdownLog } from "../app/desktop-shutdown.js";
@@ -236,14 +238,7 @@ export interface LocalRunnerServiceDependencies {
    * The computer-use bridge for one slot, or null where computer use does not
    * exist. It is started for every enrolled slot.
    */
-  readonly computerUse?: {
-    startForSlot(
-      deploymentId: string,
-      owner: { deploymentId: string; hostInstanceId: string; runnerId: string },
-    ): Promise<{ readonly token: string; readonly url: URL } | null>;
-    stopForSlot(deploymentId: string): Promise<void>;
-    workerDisconnected?(deploymentId: string): Promise<boolean>;
-  };
+  readonly computerUse?: ComputerUseSlotPort;
   /** The OS name of this machine, read once. */
   readonly computerName?: () => Promise<string>;
   readonly fork: (
@@ -270,6 +265,7 @@ export interface LocalRunnerServiceDependencies {
   }>;
   /** Bounds on a worker's shutdown; each defaults to the shipped one. */
   readonly stopTimeouts?: {
+    readonly workerCleanupMs?: number;
     readonly forcedMs?: number;
     readonly gracefulMs?: number;
     readonly removalMs?: number;
@@ -313,6 +309,9 @@ interface RunnerSlot {
    * for every enrolled slot, and a listener nobody stops is a listener.
    */
   computerUseSlotId: DeploymentId | undefined;
+  /** Exact cleanup proof retained after a bridge leaves the service map. */
+  computerUseDrain: ComputerUseWorkerCleanup | undefined;
+  cleanupWait: AbortController | undefined;
   /** Every computer-use shutdown asked for so far, chained; never dropped. */
   computerUseShutdown: Promise<void> | undefined;
   /** The exit of {@link RunnerSlot.child}, resolved by its exit event alone. */
@@ -460,6 +459,7 @@ export class LocalRunnerService {
     this.#restartDelayMs = dependencies.restartDelayMs;
     this.#bindRetryDelaysMs = dependencies.bindRetryDelaysMs ?? defaultBindRetryDelaysMs;
     this.#stopTimeouts = {
+      workerCleanupMs: dependencies.stopTimeouts?.workerCleanupMs ?? workerCleanupTimeoutMs,
       forcedMs: dependencies.stopTimeouts?.forcedMs ?? forcedStopTimeoutMs,
       gracefulMs: dependencies.stopTimeouts?.gracefulMs ?? gracefulStopTimeoutMs,
       removalMs: dependencies.stopTimeouts?.removalMs ?? removalExitTimeoutMs,
@@ -1766,6 +1766,7 @@ export class LocalRunnerService {
 
   quiesce(): void {
     this.#shuttingDown = true;
+    for (const slot of this.#runners.values()) slot.cleanupWait?.abort();
     for (const timer of this.#bindRetryTimers.values()) clearTimeout(timer);
     this.#bindRetryTimers.clear();
   }
@@ -1803,7 +1804,11 @@ export class LocalRunnerService {
     const ids = await this.joinedDeploymentIds();
     const inventory = () =>
       [...this.#runners.values()].filter(
-        (slot) => slot.desiredEnabled || slot.child || slot.pendingExits.size,
+        (slot) =>
+          slot.desiredEnabled ||
+          slot.child ||
+          slot.pendingExits.size ||
+          (slot.computerUseDrain && slot.computerUseDrain.confirmed !== true),
       );
     const slots = inventory();
     if (
@@ -1891,8 +1896,10 @@ export class LocalRunnerService {
       clearTimeout(timeout);
       detach();
     }
-    for (const slot of affected)
+    for (const slot of affected) {
       if (!booted(slot) || slot.control?.earlierBootsContained !== true) unconfirmed.add(slot);
+      else if (slot.shutdownConfirmed) unconfirmed.delete(slot);
+    }
     if (unconfirmed.size) throw new Error(connectionStopProblem(unconfirmed.size));
   }
 
@@ -1936,7 +1943,7 @@ export class LocalRunnerService {
   }
 
   dispose(): void {
-    this.#shuttingDown = true;
+    this.quiesce();
     for (const timer of this.#leaveTimers.values()) clearTimeout(timer);
     this.#leaveTimers.clear();
     this.#unsubscribeTargets();
@@ -2035,6 +2042,7 @@ export class LocalRunnerService {
         try {
           await this.#start(target, runner.runnerName, undefined, intentGeneration);
         } catch (error) {
+          if (this.#shuttingDown || !this.#intentIsCurrent(slot, intentGeneration)) return;
           slot.detail = safeDetail(error);
           slot.state = "failed";
           this.#emit();
@@ -2160,6 +2168,22 @@ export class LocalRunnerService {
     slot.environmentId = null;
     slot.runnerId = null;
     this.#emit();
+    // Wait on the previous receipt before acquiring anything. Timing out a
+    // launch itself could leave an unowned browser or listener behind.
+    if (slot.computerUseDrain) {
+      this.#assertCurrentIntent(slot, intentGeneration);
+      const wait = new AbortController();
+      slot.cleanupWait = wait;
+      try {
+        await slot.computerUseDrain.waitForConfirmation(
+          wait.signal,
+          this.#stopTimeouts.workerCleanupMs,
+        );
+      } finally {
+        slot.cleanupWait = undefined;
+      }
+      this.#assertCurrentIntent(slot, intentGeneration);
+    }
     // The browser starts before the Runner that relays it, and belongs to the
     // same machine identity: one computer, two modules.
     await this.#profileErasure.prepare(target.deploymentId);
@@ -2189,6 +2213,7 @@ export class LocalRunnerService {
           hostInstanceId: target.authority.document.hostInstanceId,
           runnerId: runnerIdentity.runnerId,
         })) ?? undefined);
+    slot.computerUseDrain = undefined;
     slot.computerUseSlotId = computerUse ? target.deploymentId : undefined;
     if (!this.#intentIsCurrent(slot, intentGeneration)) {
       await stopSlotBrowser(slot, this.#log);
@@ -2275,6 +2300,7 @@ export class LocalRunnerService {
       const teardown = (error: unknown, cancelled: boolean): void => {
         if (slot.child !== child || tearingDown) return;
         tearingDown = true;
+        this.#beginSlotComputerUseDrain(slot);
         const startupPending = settleStartup();
         ++statusGeneration;
         verified.reject(error);
@@ -2502,6 +2528,7 @@ export class LocalRunnerService {
             }
             if (this.#agentsStoppedSince && slot.state !== "stopping")
               slot.shutdownConfirmed = false;
+            if (!slot.keepingPersonal) this.#beginSlotComputerUseDrain(slot);
             this.#dropChild(slot, child);
             if (!slot.keepingPersonal) {
               void stopSlotBrowser(slot, this.#log);
@@ -2566,10 +2593,16 @@ export class LocalRunnerService {
     const exited = slot.childExit;
     const keep = options.keepPersonal === true;
     slot.keepingPersonal = keep;
+    const computerUseDrain = this.#beginSlotComputerUseDrain(slot);
     if (!child || !exited) {
-      if (keep) return;
-      await stopSlotBrowser(slot, this.#log);
-      await this.#stopSlotComputerUse(slot);
+      const nonBridgeConfirmed = computerUseDrain?.nonBridgeConfirmed ?? slot.shutdownConfirmed;
+      slot.shutdownConfirmed = computerUseDrain
+        ? computerUseDrain.recordStop(nonBridgeConfirmed, await computerUseDrain.withinGrace)
+        : nonBridgeConfirmed;
+      if (!keep) {
+        await stopSlotBrowser(slot, this.#log);
+        await this.#stopSlotComputerUse(slot);
+      }
       return;
     }
     const target = slot.activeTarget;
@@ -2577,9 +2610,6 @@ export class LocalRunnerService {
     slot.detail = "Stopping this device connection…";
     this.#emit();
     slot.stopPromise = (async () => {
-      const bridgeDrained = slot.computerUseSlotId
-        ? this.#computerUse?.workerDisconnected?.(slot.computerUseSlotId)
-        : undefined;
       if (keep) slot.browser?.prepareRunnerRestart?.();
       else await stopSlotBrowser(slot, this.#log);
       let gone = false;
@@ -2597,7 +2627,7 @@ export class LocalRunnerService {
       // A worker that has not been seen to exit is still this slot's worker:
       // dropping the handle here would hide a live process from everything
       // that reads the slot afterwards.
-      slot.shutdownConfirmed =
+      let nonBridgeConfirmed =
         gone &&
         (!this.#agentsStoppedSince ||
           (!!target &&
@@ -2605,15 +2635,17 @@ export class LocalRunnerService {
               this.#deploymentDataDirectory(target.deploymentId),
               slot.shutdownProof,
             ).catch(() => false))));
-      if (!graceful && this.#agentsStoppedSince) slot.shutdownConfirmed = false;
-      if (bridgeDrained && !(await bridgeDrained)) slot.shutdownConfirmed = false;
+      if (!graceful && this.#agentsStoppedSince) nonBridgeConfirmed = false;
       if (
         keep &&
         gone &&
         slot.browser?.drainRunnerAttachments &&
         !(await slot.browser.drainRunnerAttachments())
       )
-        slot.shutdownConfirmed = false;
+        nonBridgeConfirmed = false;
+      slot.shutdownConfirmed = computerUseDrain
+        ? computerUseDrain.recordStop(nonBridgeConfirmed, await computerUseDrain.withinGrace)
+        : nonBridgeConfirmed;
       if (gone) this.#dropChild(slot, child);
       if (!keep) {
         await stopSlotBrowser(slot, this.#log);
@@ -2638,6 +2670,7 @@ export class LocalRunnerService {
    * something for removal to wait on.
    */
   #stopSlotComputerUse(slot: RunnerSlot): Promise<void> {
+    this.#beginSlotComputerUseDrain(slot);
     const deploymentId = slot.computerUseSlotId;
     slot.computerUseSlotId = undefined;
     const previous = slot.computerUseShutdown ?? Promise.resolve();
@@ -2652,6 +2685,28 @@ export class LocalRunnerService {
     );
     slot.computerUseShutdown = shutdown;
     return shutdown;
+  }
+
+  #beginSlotComputerUseDrain(slot: RunnerSlot): RunnerSlot["computerUseDrain"] {
+    const deploymentId = slot.computerUseSlotId;
+    const service = this.#computerUse;
+    if (!deploymentId || !service?.workerDisconnected) return slot.computerUseDrain;
+    const existing = slot.computerUseDrain;
+    if (existing?.deploymentId === deploymentId) return existing;
+    const drain = service.workerDisconnected(deploymentId);
+    const record = new ComputerUseWorkerCleanup(deploymentId, drain, (cleanup) => {
+      if (
+        slot.computerUseDrain !== cleanup ||
+        !cleanup.stopped ||
+        slot.child ||
+        slot.shutdownConfirmed
+      )
+        return;
+      slot.shutdownConfirmed = true;
+      this.#emit();
+    });
+    slot.computerUseDrain = record;
+    return record;
   }
 
   /**
@@ -2827,6 +2882,8 @@ export class LocalRunnerService {
       childExit: undefined,
       computerUseShutdown: undefined,
       computerUseSlotId: undefined,
+      computerUseDrain: undefined,
+      cleanupWait: undefined,
       detail: notEnrolledDetail,
       desiredEnabled: false,
       enrolled: false,
@@ -2921,6 +2978,7 @@ export class LocalRunnerService {
   }
 
   #disableIntent(slot: RunnerSlot): void {
+    slot.cleanupWait?.abort();
     slot.desiredEnabled = false;
     slot.intentGeneration += 1;
   }

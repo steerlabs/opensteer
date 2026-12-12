@@ -118,6 +118,16 @@ export const PersonalDeploymentManifestSchema = z
   .superRefine(refinePersonalDeploymentManifest);
 export type PersonalDeploymentManifest = z.infer<typeof PersonalDeploymentManifestSchema>;
 
+/**
+ * The ownership manifest deliberately keeps `load()`'s historical behavior of
+ * treating invalid content as unavailable. Callers that make a security or
+ * lifecycle decision about *absence* need the lossless state instead.
+ */
+export type PersonalDeploymentManifestRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "present"; readonly manifest: PersonalDeploymentManifest };
+
 function refinePersonalDeploymentManifest(
   manifest: {
     readonly createdAt: string;
@@ -160,6 +170,7 @@ export interface PersonalDeploymentFilesystemPort {
     updatedAt: string,
   ): Promise<PersonalDeploymentManifest>;
   create(input: Omit<PersonalDeploymentManifest, "revision">): Promise<PersonalDeploymentManifest>;
+  inspectManifest(): Promise<PersonalDeploymentManifestRead>;
   load(): Promise<PersonalDeploymentManifest | null>;
   inspectDatabase(
     manifest: PersonalDeploymentManifest,
@@ -229,18 +240,28 @@ export class NativePersonalDeploymentFilesystem implements PersonalDeploymentFil
     return this.#mutations.run(() => this.#load());
   }
 
+  /** Distinguishes a missing manifest from content that exists but cannot be trusted. */
+  inspectManifest(): Promise<PersonalDeploymentManifestRead> {
+    return this.#mutations.run(() => this.#inspectManifest());
+  }
+
   async #load(): Promise<PersonalDeploymentManifest | null> {
+    const observed = await this.#inspectManifest();
+    return observed.kind === "present" ? observed.manifest : null;
+  }
+
+  async #inspectManifest(): Promise<PersonalDeploymentManifestRead> {
     let content: string;
     if (this.#privateFiles) {
       const bytes = await this.#privateFiles.readFile(this.#manifestPath, maximumManifestBytes);
-      if (!bytes) return null;
+      if (!bytes) return { kind: "absent" };
       content = bytes.toString("utf8");
     } else {
       let metadata;
       try {
         metadata = await lstat(this.#manifestPath);
       } catch (error) {
-        if (nodeErrorCode(error) === "ENOENT") return null;
+        if (nodeErrorCode(error) === "ENOENT") return { kind: "absent" };
         throw error;
       }
       if (metadata.isSymbolicLink() || !metadata.isFile()) {
@@ -252,7 +273,7 @@ export class NativePersonalDeploymentFilesystem implements PersonalDeploymentFil
       content = await readFile(this.#manifestPath, "utf8");
     }
     const parsed = parsePersonalDeploymentManifest(content);
-    if (!parsed) return null;
+    if (!parsed) return { kind: "invalid" };
     if (parsed.migrated) {
       if (this.#privateFiles) {
         await this.#privateFiles.writeFileAtomic(
@@ -263,7 +284,7 @@ export class NativePersonalDeploymentFilesystem implements PersonalDeploymentFil
         await writeAtomicJson(this.#manifestPath, parsed.manifest);
       }
     }
-    return parsed.manifest;
+    return { kind: "present", manifest: parsed.manifest };
   }
 
   async inspectDatabase(

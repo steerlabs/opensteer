@@ -1,3 +1,4 @@
+import { waitForWorkerDrain, type ComputerUseWorkerDrain } from "./worker-drain.js";
 import type { DesktopIphoneRunnerPort } from "../iphone/iphone-service.js";
 import type {
   DesktopUseComputerViewInput,
@@ -157,6 +158,8 @@ export interface ComputerUseServiceOptions {
  */
 export class ComputerUseService {
   readonly #bridges = new Map<string, ComputerUseBridgeServer>();
+  /** A removed listener can still be closing its previous worker's resources. */
+  readonly #workerDrains = new Map<string, ComputerUseWorkerDrain>();
   readonly #now: () => number;
   readonly #options: ComputerUseServiceOptions;
   readonly #ownership = new ComputerUseSessionOwnership();
@@ -217,8 +220,17 @@ export class ComputerUseService {
   ): Promise<ComputerUseBridgeHandle | null> {
     if (!this.supported || this.#stopped) return null;
     const deploymentId = DeploymentIdSchema.parse(deploymentIdInput);
+    const pending = this.#workerDrains.get(deploymentId);
+    if (pending) {
+      await waitForWorkerDrain(pending);
+      if (this.#stopped) return null;
+    }
     const existing = this.#bridges.get(deploymentId);
-    if (existing) return { token: existing.token, url: existing.url };
+    if (existing) {
+      await existing.resumeWorker();
+      if (this.#stopped) return null;
+      return { token: existing.token, url: existing.url };
+    }
     const server = new ComputerUseBridgeServer({
       helper: this.#helperPort(),
       ...(iphone ? { iphone } : {}),
@@ -289,19 +301,25 @@ export class ComputerUseService {
     };
   }
 
-  /**
-   * The person's answer, to the Runner of the slot the approval came from.
-   * False when that Runner is not connected to this desktop right now.
-   */
-
-  async workerDisconnected(deploymentId: string): Promise<boolean> {
-    return (await this.#bridges.get(deploymentId)?.workerDisconnected()) ?? true;
+  workerDisconnected(deploymentId: string): ComputerUseWorkerDrain {
+    const bridge = this.#bridges.get(deploymentId);
+    if (bridge) return bridge.workerDisconnected();
+    const pending = this.#workerDrains.get(deploymentId);
+    if (pending) return pending;
+    const settled = Promise.resolve(true);
+    return { settled, withinGrace: settled };
   }
 
   async stopForSlot(deploymentId: string): Promise<void> {
     const server = this.#bridges.get(deploymentId);
     if (!server) return;
+    const drain = server.workerDisconnected();
+    this.#workerDrains.set(deploymentId, drain);
     this.#bridges.delete(deploymentId);
+    void drain.settled.then((confirmed) => {
+      if (confirmed && this.#workerDrains.get(deploymentId) === drain)
+        this.#workerDrains.delete(deploymentId);
+    });
     await server.close();
   }
 
