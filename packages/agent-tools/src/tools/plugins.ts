@@ -199,6 +199,35 @@ export const opensteer_plugin_install = defineAgentTool({
   input: z.strictObject({ source: PluginInstallSourceSchema }),
   output: opensteer_command.output,
 });
+const fakeUser = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u);
+const fakeFields = z.record(id, z.string().max(4096));
+export const opensteer_plugin_try = defineAgentTool({
+  name: "opensteer_plugin_try",
+  title: "Try a plugin draft",
+  callers: ["run", "program"],
+  capability: "apps",
+  access: "write",
+  readsOnly: (input) => !input.allowNetwork,
+  openWorld: true,
+  description:
+    "Build an apps 2 sandbox folder in Agent home. List tools and accounts, run calls in order or run a named job once, and discard everything. Use fake accounts only (slot or slot:user, append #id for many). Calls use bare names and default to user test. Reports whether approval would be needed. Offline by default. allowNetwork permits real public requests and package downloads in Auto or Full access.",
+  input: z.strictObject({
+    path: z.string().min(1).max(4096),
+    calls: z
+      .array(
+        z.union([
+          z.strictObject({ tool: id, input: object, as: fakeUser.optional() }),
+          z.strictObject({ job: id }),
+        ]),
+      )
+      .max(20)
+      .optional(),
+    accounts: z.record(id, z.union([z.string().min(1).max(4096), fakeFields])).optional(),
+    settings: fakeFields.optional(),
+    allowNetwork: z.boolean().optional(),
+  }),
+  output: json,
+});
 const publishCommand = PluginCommandSchema.options[0];
 export const opensteer_plugin_publish = defineAgentTool({
   name: "opensteer_plugin_publish",
@@ -353,6 +382,7 @@ export const pluginTools = [
   plugin_resume,
   opensteer_plugin_list,
   opensteer_plugin_install,
+  opensteer_plugin_try,
   opensteer_plugin_publish,
   opensteer_plugin_start,
   opensteer_plugin_stop,

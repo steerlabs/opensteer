@@ -66,6 +66,7 @@ export interface PluginHostProcessOptions {
   readonly selfOrigin: string;
   /** The npm registry builds resolve dependencies from; the public one when empty. */
   readonly npmRegistry?: string;
+  readonly offline?: boolean;
   readonly invocations: HostInvocations;
   readonly handlers: HostCapabilityHandlers;
   /** The directory with the worker's modules; beside the Home's own module by default. */
@@ -362,6 +363,7 @@ export class PluginHostProcess {
           homePort: server.port,
           selfOrigin: this.#options.selfOrigin,
           npmRegistry: this.#options.npmRegistry ?? "",
+          offline: this.#options.offline === true,
         }),
       );
       child = await (this.#options.launcher ?? launchWorkerd)({

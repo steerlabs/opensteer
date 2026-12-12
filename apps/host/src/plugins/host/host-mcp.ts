@@ -153,65 +153,77 @@ export async function hostMcp(
   params: Record<string, unknown>,
   options: McpOptions = {},
 ) {
-  const id = randomUUID();
-  const timeoutMs = options.timeoutMs ?? defaultMcpLimits.timeoutMs;
-  const signal = options.signal;
+  const { signal } = options;
   signal?.throwIfAborted();
   await grant.authorize();
   const { invocation, release } = invocations.issue(grant, method === "tools/list");
   signal?.addEventListener("abort", release, { once: true });
   try {
-    signal?.throwIfAborted();
-    const context = options.context ?? {
-      kind: "internal",
-      via: "internal",
-      reference: null,
-      name: method,
-      readsUnavailableParts: true,
-    };
-    // The worker closes the stream only after the report has been accepted. Reading
-    // the bounded MCP body now also keeps the invocation live for that callback.
-    const raw = await client.mcp(
-      grant.plugin,
-      {
-        build: grant.build,
-        caller: invocation.caller,
-        context: { ...context, invocation: invocation.id, firstResponseBy: Date.now() + timeoutMs },
-      },
-      {
-        id,
-        method,
-        params: {
-          ...params,
-          _meta: {
-            "io.modelcontextprotocol/protocolVersion": mcpRevision,
-            "io.modelcontextprotocol/clientInfo": { name: "opensteer", version: "1" },
-            "io.modelcontextprotocol/clientCapabilities":
-              context.via === "request" ? {} : { elicitation: { form: {} } },
-          },
-        },
-      },
-      {
-        timeoutMs,
-        ...(signal ? { signal } : {}),
-        ...(options.maximumBytes ? { maximumBytes: options.maximumBytes } : {}),
-        ...(options.onToolsChanged ? { onToolsChanged: options.onToolsChanged } : {}),
-      },
-    );
-    const parsed = response.safeParse(raw);
-    if (
-      !parsed.success ||
-      parsed.data.id !== id ||
-      Boolean(parsed.data.result) === Boolean(parsed.data.error)
-    )
-      throw new PluginHostError("plugin", "The plugin returned an invalid MCP response.");
-    if (parsed.data.error)
-      throw new McpFailure(parsed.data.error.code, parsed.data.error.message.slice(0, 2000));
-    return parsed.data.result!;
+    return await invokeMcp(client, invocation, method, params, options);
   } finally {
     signal?.removeEventListener("abort", release);
     release();
   }
+}
+
+/** The same stateless MCP exchange for an installed plugin or a disposable draft. */
+export async function invokeMcp(
+  client: PluginHostClient,
+  invocation: HostInvocation,
+  method: string,
+  params: Record<string, unknown>,
+  options: McpOptions,
+) {
+  const id = randomUUID();
+  const timeoutMs = options.timeoutMs ?? defaultMcpLimits.timeoutMs;
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  const context = options.context ?? {
+    kind: "internal",
+    via: "internal",
+    reference: null,
+    name: method,
+    readsUnavailableParts: true,
+  };
+  // The worker closes the stream only after the report has been accepted. Reading
+  // the bounded MCP body now also keeps the invocation live for that callback.
+  const raw = await client.mcp(
+    invocation.plugin,
+    {
+      build: invocation.build,
+      caller: invocation.caller,
+      context: { ...context, invocation: invocation.id, firstResponseBy: Date.now() + timeoutMs },
+    },
+    {
+      id,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": mcpRevision,
+          "io.modelcontextprotocol/clientInfo": { name: "opensteer", version: "1" },
+          "io.modelcontextprotocol/clientCapabilities":
+            context.via === "request" ? {} : { elicitation: { form: {} } },
+        },
+      },
+    },
+    {
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+      ...(options.maximumBytes ? { maximumBytes: options.maximumBytes } : {}),
+      ...(options.onToolsChanged ? { onToolsChanged: options.onToolsChanged } : {}),
+    },
+  );
+  const parsed = response.safeParse(raw);
+  if (
+    !parsed.success ||
+    parsed.data.id !== id ||
+    Boolean(parsed.data.result) === Boolean(parsed.data.error)
+  )
+    throw new PluginHostError("plugin", "The plugin returned an invalid MCP response.");
+  if (parsed.data.error)
+    throw new McpFailure(parsed.data.error.code, parsed.data.error.message.slice(0, 2000));
+  return parsed.data.result!;
 }
 
 export async function listPages<T>(

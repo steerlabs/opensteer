@@ -31,6 +31,7 @@ export interface HostConfigInput {
   /** The Home's own origin, which plugin code may never reach through its outbound. */
   readonly selfOrigin: string;
   readonly npmRegistry: string;
+  readonly offline?: boolean;
 }
 
 /**
@@ -58,6 +59,11 @@ export function hostConfig(input: HostConfigInput): string {
   const embed = (name: string) => capnpText(`/${name}`);
   const secret = (name: keyof typeof hostSecretVariables) =>
     `(name = ${capnpText(name)}, fromEnvironment = ${capnpText(hostSecretVariables[name])})`;
+  // In a draft, replace the service itself so neither dependencies nor plugin
+  // code can even resolve an external name. No network service is installed.
+  const internet = input.offline
+    ? `worker = (compatibilityDate = ${capnpText(compatibilityDate)}, modules = [(name = "offline.js", esModule = ${capnpText('export default { fetch() { return new Response("Network disabled for this plugin try.", { status: 403 }) } }')})])`
+    : 'network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))';
   return `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
@@ -66,7 +72,7 @@ const config :Workerd.Config = (
     (name = "store", disk = (path = ${capnpText(input.objects)}, writable = true)),
     (name = "builds", disk = (path = ${capnpText(input.builds)}, writable = false)),
     (name = "home", external = (address = ${capnpText(`127.0.0.1:${port(input.homePort)}`)}, http = ())),
-    (name = "internet", network = (allow = ["public"], tlsOptions = (trustBrowserCas = true)))
+    (name = "internet", ${internet})
   ],
   sockets = [(name = "http", address = "127.0.0.1:0", http = (), service = "main")]
 );

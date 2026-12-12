@@ -48,7 +48,10 @@ const listedTool = z.object({
   annotations: object.optional(),
   _meta: object.optional(),
 });
-const page = z.object({ tools: z.array(listedTool), nextCursor: z.string().min(1).optional() });
+export const toolPage = z.object({
+  tools: z.array(listedTool),
+  nextCursor: z.string().min(1).optional(),
+});
 const day = 24 * 60 * 60_000;
 
 export interface HostPlugin {
@@ -274,7 +277,7 @@ export class HostTools {
       const { digest } = await this.selection(app);
       const tools = app.mcp
         ? await listPages(async (params) => {
-            const parsed = page.parse(await this.mcp(app, "tools/list", params));
+            const parsed = toolPage.parse(await this.mcp(app, "tools/list", params));
             return { items: parsed.tools.map(listing), nextCursor: parsed.nextCursor };
           })
         : [];
