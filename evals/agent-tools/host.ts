@@ -132,6 +132,7 @@ export async function startFakeHost(testCase: EvalCase, workspace?: string) {
     opensteer_plugin_remove: async () => unavailable(),
     browser_use: async () => unavailable(),
     browser_connect: async () => unavailable(),
+    opensteer_plugin_try: async () => unavailable(),
     opensteer_plugin_publish: async () => unavailable(),
     opensteer_plugin_start: async () => unavailable(),
     opensteer_plugin_stop: async () => unavailable(),

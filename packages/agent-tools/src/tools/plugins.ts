@@ -97,7 +97,7 @@ export const plugin_call = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. ${pending}`,
+  description: `Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Keep apps 2 plugins in a separate batch from other targets. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. ${pending}`,
   input: z.strictObject({ ...directInput, calls: z.union([call, z.array(call).min(1).max(100)]) }),
   output: directExecutionOutput,
 });
@@ -107,7 +107,7 @@ export const plugin_execute = defineAgentTool({
   access: "write",
   callers: executionCallers,
   openWorld: true,
-  description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. ${pending}`,
+  description: `Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). See opensteer:plugins for code mode. Name namespaces explicitly and keep apps 2 plugins in separate programs from other targets. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. ${pending}`,
   input: z.strictObject({
     ...directInput,
     namespace: id.optional(),
@@ -236,7 +236,7 @@ export const opensteer_plugin_publish = defineAgentTool({
   callers: ["run", "program"],
   capability: "apps",
   description:
-    "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
+    "Publish a sandbox, a page, a server, or a combination. New sandbox code uses apps 2 and Effect 4 with a separate pages part for any page. For an update, keep the format and pass pluginId. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
   input: publishCommand.omit({ type: true, idempotencyKey: true }),
   output: opensteer_command.output,
 });
@@ -268,7 +268,7 @@ export const opensteer_plugin_export = defineAgentTool({
   access: "settings",
   callers: ["run", "program"],
   description:
-    "Write a sandbox plugin version's retained source into a new Agent home folder. Edit it and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
+    "Write a sandbox plugin version's retained source into a new Agent home folder. Keep its framework format and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
   input: z.strictObject({
     pluginId: id,
     version: versionNumber.optional(),
@@ -338,7 +338,7 @@ export const plugin_resources = defineAgentTool({
   access: "read",
   callers: ["run", "program", "connection"],
   description:
-    "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
+    "Read a sandbox plugin's schedules, workflows, runs or classic webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
   input: z.strictObject({
     pluginId: id,
     resource: z.enum(["schedules", "workflows", "webhooks"]),
@@ -353,7 +353,7 @@ export const opensteer_plugin_resource_update = defineAgentTool({
   callers: ["run", "program"],
   openWorld: true,
   description:
-    "Configure or run a declared schedule, start or stop a workflow, or remove a webhook subscription; your task's mode decides whether the person is asked. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
+    "Configure or run a schedule or stop a workflow. Only classic plugins support direct workflow starts and webhook removal. Reuse the same unique key to recover a start. Read plugin_resources for current identities. Your task's mode decides whether the person is asked.",
   input: z.strictObject({
     pluginId: id,
     change: z.discriminatedUnion("action", [
