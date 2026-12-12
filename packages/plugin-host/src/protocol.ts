@@ -234,8 +234,8 @@ const route = <I extends z.ZodType, O extends z.ZodType>(input: I, output: O) =>
 });
 const named = z.object({ build });
 /** Health is GET. The other control routes are POST. All non-control paths including
- * /mcp carry an unmodified HTTP body and the four routing headers above. The activate
- * context names the Home's background grant, reused by alarms until the next activation. */
+ * /mcp carry an unmodified HTTP body and the four routing headers above. Alarms
+ * request a new background grant for the build selected by activation. */
 export const routes = {
   "/__host/health": route(z.undefined(), ok.extend({ workerdVersion: z.string() })),
   "/__host/compile": route(compile, compiled),

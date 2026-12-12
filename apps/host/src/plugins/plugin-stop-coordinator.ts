@@ -117,6 +117,11 @@ export class PluginStopCoordinator {
     this.#enqueueAttempt(identity, mode, this.#generation, 1);
   }
 
+  /** Wait for attempts already queued for this registration, excluding any later retry. */
+  settled(): Promise<void> {
+    return this.#tail;
+  }
+
   close(): void {
     this.#closed = true;
     this.#cancelPending();

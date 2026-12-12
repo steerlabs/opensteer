@@ -1,3 +1,7 @@
+import type { CommandRegistry, ActorCommandHandler } from "../apps/host/src/commands/registry.js";
+import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
+import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
+import { hostBackgroundCommand } from "../apps/host/src/plugins/host/host-resources.js";
 import { EventEmitter } from "node:events";
 import { HostBackground } from "../apps/host/src/plugins/host/host-background.js";
 import type { CallbackInput } from "../packages/plugin-host/src/protocol.js";
@@ -98,6 +102,7 @@ export async function hostFixture(
   const memory = memoryCapabilities();
   const storage = new PluginHostStore(database);
   let executions: PluginExecutions;
+  let stopped = false;
   const start = async () => {
     const store = new OpensteerStore(database);
     const records = new PluginAgentStore(database);
@@ -105,6 +110,7 @@ export async function hostFixture(
       store,
       settings: records,
       owner: async () => owner,
+      computerStopped: () => stopped,
       beforeAuthorize: () => executions.settled(),
     });
     const service = new PluginService({
@@ -182,7 +188,28 @@ export async function hostFixture(
         void executions.stopForBinding(binding).catch(onError);
       },
     });
+    const control: ActorCommandHandler<"plugins.schedule.run" | "plugins.workflow.stop"> = {
+      accepts: "any",
+      record: true,
+      async run(_actor, command, { authority }) {
+        if (!authority) throw new Error("Expected an admitted agent");
+        const result = await hostBackgroundCommand(tools, authority.caller.userId, command);
+        if (!result) throw new Error("Expected a host plugin");
+        return result;
+      },
+    };
+    const door = new CommandTools({
+      database,
+      registry: {
+        "plugins.schedule.run": control,
+        "plugins.workflow.stop": control,
+      } as unknown as CommandRegistry,
+      requests: () => undefined,
+      administration: {} as AdministrationToolHandlers,
+      secretDigestKey: credentialKey,
+    });
     const handlers = new PluginToolHandlers({
+      command: (call) => door.opensteer_command(call),
       agentWork: () => agentWork,
       service,
       authority,
@@ -422,6 +449,9 @@ export async function hostFixture(
     });
   }
   return {
+    setStopped(value: boolean) {
+      stopped = value;
+    },
     get home() {
       return home;
     },

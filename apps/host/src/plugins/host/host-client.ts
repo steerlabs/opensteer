@@ -108,8 +108,8 @@ export class PluginHostClient {
   }
 
   /**
-   * Makes `build` the plugin's active build and wakes it once. `invocation` becomes the plugin's
-   * background invocation, which its alarms use until the next activation.
+   * Makes `build` the plugin's active build and requests its first wake.
+   * The Home checks the active version before granting the worker a new invocation.
    */
   activate(plugin: string, build: string, invocation: string, signal?: AbortSignal) {
     return this.#route(
@@ -124,7 +124,7 @@ export class PluginHostClient {
     );
   }
 
-  /** Wakes the plugin's active build: under `invocation`, or its background invocation. */
+  /** Ask the worker to run the active build's due work, subject to wake admission. */
   wake(plugin: string, invocation?: string, signal?: AbortSignal) {
     return this.#route("/__host/wake", undefined, {
       plugin,

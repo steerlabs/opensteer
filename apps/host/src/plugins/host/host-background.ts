@@ -98,7 +98,15 @@ export class HostBackground {
 
   async changed(plugin: string) {
     await this.#timer.refresh(plugin);
-    if (this.#active.has(plugin) && !(await this.#allowed(plugin))) await this.#stop(plugin);
+    const grant = this.#active.get(plugin);
+    if (!grant) return;
+    const { authority, store } = this.#tools.options;
+    const current = await new PluginStore(store.database).activeHost(
+      await authority.options.owner(),
+      plugin,
+    );
+    if (current?.host.build !== grant.invocation.build || !(await this.#allowed(plugin)))
+      await this.#stop(plugin);
   }
 
   async #allowed(plugin: string) {
