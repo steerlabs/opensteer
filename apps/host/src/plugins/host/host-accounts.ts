@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { z } from "zod";
 import type { AccountDeclaration, AccountOwner } from "@opensteer/plugin-framework/contract";
 import {
   credentialGrant,
@@ -55,27 +56,31 @@ async function answer<T>(resolve: () => Promise<T>) {
   }
 }
 
+const projection = z.object({
+  properties: z.record(z.string(), z.unknown()),
+  required: z.array(z.string()),
+});
+
 function grantOf(linked: PluginOutput<"accountCredential">, generation: number): CredentialGrant {
   const { account, label, expiresAt, scopes } = linked;
   const { id, provider, fields, method, managed } = account;
   const auth = provider.auth[method];
   if (!auth || auth.raw !== undefined || account.drivePickerSelection) deny("Unavailable");
+  if (auth.type !== "oauth2" && auth.type !== "secrets") deny("Unavailable");
   const { plain, request } = auth;
-  let primary: string | undefined;
-  if (auth.type === "oauth2") primary = "access_token";
-  else if (auth.type === "secrets") {
-    const schema = auth.fields;
-    if (
-      schema &&
-      typeof schema === "object" &&
-      !Array.isArray(schema) &&
-      Array.isArray(schema.required)
-    )
-      primary = schema.required.find(
-        (field): field is string =>
-          typeof field === "string" && !(Array.isArray(plain) && plain.includes(field)),
-      );
-  }
+  const { properties, required } = projection.parse(
+    auth.type === "oauth2" ? auth.response : auth.fields,
+  );
+  // The engine's JSON Schema allows extra properties, including token_type and
+  // numeric expires_in. Only the declared fields belong to the plugin.
+  const values = Object.fromEntries(
+    Object.entries(fields).filter(([name]) => Object.hasOwn(properties, name)),
+  );
+  if (required.some((name) => !Object.hasOwn(values, name))) deny("Unavailable");
+  const primary =
+    auth.type === "oauth2"
+      ? "access_token"
+      : required.find((field) => !(Array.isArray(plain) && plain.includes(field)));
   // The engine has already intersected the provider with this account's grants.
   // The plugin's description cannot widen the hosts or replace a managed placement.
   const grant = credentialGrant.parse({
@@ -84,7 +89,7 @@ function grantOf(linked: PluginOutput<"accountCredential">, generation: number):
     label,
     method,
     provider: provider.name,
-    fields,
+    fields: values,
     primary,
     hosts: provider.hosts,
     ...(plain === undefined ? {} : { plain }),
@@ -108,6 +113,22 @@ export class PluginAccounts {
   constructor(engine: Engine, invocation: PluginAccountInvocation) {
     this.#engine = engine;
     this.#call = invocation;
+  }
+
+  /** Call after activating an accounts-only deployment, in the per-plugin command
+   * queue. The engine hides obsolete slots but keeps their links for rollback.
+   * Unlink them through the normal account fence and purge, leaving links that
+   * merely need renewed consent for a still-declared slot alone. */
+  static async reconcile(
+    engine: Pick<PluginService, "installed" | "unlinkAccount">,
+    plugin: string,
+  ) {
+    const [active] = await engine.installed({ plugins: [plugin] }, personal);
+    if (!active || active.plugin.id !== plugin) deny("Unavailable");
+    for (const { requirement, scope, account } of active.links) {
+      if (active.plugin.requirements.accounts[requirement]?.scope !== scope)
+        await engine.unlinkAccount({ plugin, requirement, scope, account }, personal);
+    }
   }
 
   #slot(stamp: Stamp, name: string, owner?: AccountOwner) {
