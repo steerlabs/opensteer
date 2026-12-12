@@ -243,9 +243,8 @@ export class PluginOwnerApi {
 
   /** A host plugin's code as its screens list it, or undefined for any other plugin. */
   async #hostCode(userId: UserId, pluginId: string) {
-    const row = await this.#options.catalogue.row(userId, pluginId);
-    if (!row) throw notFound();
-    if (!row.host) return undefined;
+    // Any other plugin, or none, reads as it always did: through the engine.
+    if (!(await this.#options.catalogue.row(userId, pluginId))?.host) return undefined;
     return (await this.#options.hostCode?.(userId, pluginId)) ?? unlistedHostCode;
   }
 
@@ -747,7 +746,8 @@ export class PluginOwnerApi {
         changed();
         return { type: command.type };
       case "plugins.account.unlink": {
-        const { host, onError } = this.#options;
+        const { host } = this.#options;
+        const reported = (error: unknown) => this.#options.onError?.(error);
         const link = {
           requirement: command.requirement,
           scope: command.scope,
@@ -755,9 +755,9 @@ export class PluginOwnerApi {
         };
         // Its unlink hooks run while the account's token still works; a failing hook never
         // keeps the account linked.
-        await host?.unlinking(userId, command.pluginId, link).catch(onError);
+        await host?.unlinking(userId, command.pluginId, link).catch(reported);
         await this.#call(service.unlinkAccount({ plugin: command.pluginId, ...link }, owner));
-        await host?.accountsChanged(userId, command.pluginId).catch(onError);
+        await host?.accountsChanged(userId, command.pluginId).catch(reported);
         await this.#options.cancelPlugin?.(userId, command.pluginId);
         changed();
         return { type: command.type };

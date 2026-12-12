@@ -121,7 +121,7 @@ test("refuses non-registry dependency specifiers before any network access", asy
   expect(home.provider).toHaveLength(before);
 });
 
-test("rejects a missing app, a provider without hosts and settings without defaults", async () => {
+test("rejects a missing app and a provider without hosts", async () => {
   await refused(
     { "index.ts": 'import {Layer} from "effect";export default Layer.empty;' },
     /default export/u,
@@ -134,14 +134,19 @@ test("rejects a missing app, a provider without hosts and settings without defau
     },
     /hosts/u,
   );
-  await refused(
-    {
-      "index.ts":
-        empty +
-        'import {Settings} from "apps";export const settings=Settings.declare({KEY:Settings.secret("Secret")});',
-    },
-    /Required setting KEY/u,
-  );
+});
+
+test("describes settings without defaults, for the Home to decide which it can supply", async () => {
+  const compiled = await compile({
+    "index.ts":
+      empty +
+      'import {Settings} from "apps";export const settings=Settings.declare({KEY:Settings.secret("Secret"),SIGNING:Settings.generated()});',
+  });
+  if (!compiled.ok) throw new Error(compiled.error);
+  expect(compiled.description.settings).toMatchObject([
+    { name: "KEY", kind: "secret", default: null },
+    { name: "SIGNING", kind: "generated", default: null },
+  ]);
 });
 
 test("describes with no provider, network or database access", async () => {

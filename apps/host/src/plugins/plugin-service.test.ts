@@ -21,6 +21,7 @@ vi.mock("./memory-pressure.js", () => ({
 const active = vi.hoisted(() => new Map<string, string>());
 vi.mock("./engine-storage.js", () => ({
   engineActiveVersions: async () => active,
+  activeHostPlugins: async () => new Set(),
   engineDemand: async () => ({ busy: false, dueInMs: null }),
   engineInventoryEmpty: vi.fn(async () => false),
 }));
