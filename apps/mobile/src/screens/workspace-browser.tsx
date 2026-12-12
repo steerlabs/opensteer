@@ -137,7 +137,7 @@ import { refusal, useScreenAction } from "../ui/client-feedback.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
 import { ConnectionRouteGate } from "../ui/route-gate.js";
 import { closeTabs, tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
-import { homePlace, type StackView } from "../top-level.js";
+import { isTabsGrid } from "../navigation-places.js";
 import { DeploymentGate } from "./deployment-gate.js";
 import { Screen } from "../ui/screen.js";
 import { useScreenPresence, type PagePresence } from "../ui/page-presence.js";
@@ -598,22 +598,22 @@ function Focused(
   const latest = useRef({ appThreadId, shownPage });
   latest.current = { appThreadId, shownPage };
 
-  /**
-   * An agent's Thread, as its own screen. The screen directly under this one
-   * may be that very Thread — the page was opened from it — and then Back is
-   * the way there, not a second copy.
-   */
+  /** Reuse the conversation that opened this page, directly or through its Tabs grid. */
   const openThread = useCallback(
     (threadId: string) => {
       const state = navigation.getState();
-      const below = state?.routes[state.index - 1];
+      const depth = state?.routes[state.index - 1]?.name === "ThreadTabs" ? 2 : 1;
+      const origin = state?.routes[state.index - depth];
       if (
-        below?.name === "Thread" &&
-        isRecord(below.params) &&
-        below.params["threadId"] === threadId
-      )
-        navigation.goBack();
-      else navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
+        origin?.name === "Thread" &&
+        isRecord(origin.params) &&
+        origin.params["threadId"] === threadId
+      ) {
+        if (depth === 1) navigation.goBack();
+        else navigation.dispatch(StackActions.pop(depth));
+        return;
+      }
+      navigation.dispatch(StackActions.push("Thread", { deploymentId, threadId }));
     },
     [deploymentId, navigation],
   );
@@ -746,7 +746,8 @@ function Focused(
   // tab ringed in it, rather than drawing a second over the tab. From anywhere else the list is a
   // sheet over the tab, starting with the tabs of the conversation it was opened from, if it was.
   const onShowTabs = useCallback(() => {
-    if (route.threadId === undefined && overTabsGrid(navigation.getState())) {
+    const state = navigation.getState();
+    if (route.threadId === undefined && isTabsGrid(state?.routes[state.index - 1])) {
       navigation.goBack();
       return;
     }
@@ -1061,13 +1062,6 @@ function Focused(
 
 /** Wide enough for a task's name, never wider than a pane beside a page leaves it. */
 const companionPillWidth = 320;
-
-/** Whether the screen in front stands directly on Home with its Tabs grid in front. */
-function overTabsGrid(state: StackView | undefined): boolean {
-  if (state === undefined || state.index !== 1) return false;
-  const home = state.routes[0];
-  return home?.name === "Home" && homePlace(home) === "Tabs";
-}
 
 /**
  * The native bar the tab stands in for (`usePageHeader`). An app's bar carries its Tabs

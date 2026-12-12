@@ -1,3 +1,4 @@
+import { useDockFocus } from "../shell/use-dock-focus.js";
 import { useWorkspaceItems } from "../voice/workspace-items.js";
 import {
   matchSearch,
@@ -247,8 +248,9 @@ export function TabList(props: TabListProps): ReactNode {
   const tabDock = props.tabDock === true;
   const reserve = useTabDockReserve(tabDock);
   // While Search tabs is in use the dock steps aside and the field takes the row.
-  const [searching, setSearching] = useState(false);
-  useTabDockYield(tabDock && searching);
+  const dockActive = tabDock && props.shown !== false;
+  const search = useDockFocus(dockActive);
+  useTabDockYield(dockActive && search.focused);
   const keyboardVisible = useKeyboardVisible();
   const reduceMotion = useReducedMotion();
   // What the scope now keeps arrives with a short fade, so a switch reads as one change.
@@ -622,7 +624,7 @@ export function TabList(props: TabListProps): ReactNode {
   // Tabs in the dock, pressed again here, goes back to the foot, where the newest tabs are.
   useTabDockScroll(
     "Tabs",
-    tabDock
+    dockActive
       ? () => {
           // The person's own way to the foot: the grid stays there, not at the ringed tab.
           touched.current = true;
@@ -941,9 +943,9 @@ export function TabList(props: TabListProps): ReactNode {
                   clearButtonMode="while-editing"
                   keyboardAppearance="dark"
                   maxFontSizeMultiplier={controlFontScaleLimit}
-                  onBlur={() => setSearching(false)}
+                  onBlur={search.onBlur}
                   onChangeText={setQuery}
-                  onFocus={() => setSearching(true)}
+                  onFocus={search.onFocus}
                   placeholder="Search tabs"
                   placeholderTextColor={color.muted}
                   returnKeyType="search"

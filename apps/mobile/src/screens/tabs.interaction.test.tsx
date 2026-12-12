@@ -205,7 +205,7 @@ vi.mock("@react-navigation/native", () => ({
   }),
 }));
 
-const { TabsPlace } = await import("./tabs.js");
+const { TabsPlace, ThreadTabsScreen } = await import("./tabs.js");
 const { rememberShownTab } = await import("../tabs/last-tab.js");
 const { BrowserTabsScreen } = await import("./browser-tabs.js");
 
@@ -243,7 +243,7 @@ const outside = [
   "Inventory sync",
 ];
 
-async function mount(screen: "tabs" | "sheet" = "tabs", threadId: string | null = null) {
+async function mount(screen: "tabs" | "sheet" | "thread" = "tabs", threadId: string | null = null) {
   const host = new MockHostClient({
     automations: "absent",
     latencyMs: 0,
@@ -261,6 +261,8 @@ async function mount(screen: "tabs" | "sheet" = "tabs", threadId: string | null 
     root.render(
       screen === "tabs" ? (
         <TabsPlace deploymentId={deploymentId} />
+      ) : screen === "thread" ? (
+        <ThreadTabsScreen route={{ params: { deploymentId, originThreadId: threadId! } }} />
       ) : (
         <BrowserTabsScreen
           route={
@@ -890,6 +892,27 @@ describe("the tab sheet over a tab", () => {
       },
     ]);
     expect(harness.goBack).toBe(1);
+  });
+
+  it("starts a thread grid on its own tabs, and its agent mark returns to the mounted task", async () => {
+    const id = "thr_00000000-0000-4000-8000-000000000001";
+    const { container, host } = await mount("thread", id);
+    const used = [...host.getSnapshot().tabs.rows.values()].filter((tab) =>
+      tab.usedBy.some((use) => "taskId" in use && use.taskId === id),
+    );
+    expect(rowTitles(container).sort()).toEqual(used.map(({ title }) => title).sort());
+    expect(scope(container, "This task").getAttribute("aria-selected")).toBe("true");
+    await press(button(container, "Build the new architecture, Asking"));
+    expect(harness.goBack).toBe(1);
+    expect(pushes()).toEqual([]);
+    await press(scope(container, "All tabs"));
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
+  });
+
+  it("opens all tabs when a thread is using none", async () => {
+    const { container } = await mount("thread", "unused");
+    expect(container.querySelector('[aria-label="This task"]')).toBeNull();
+    expect(cardLabels(container)).toEqual(["[Launch prep]", ...outside]);
   });
 
   it("starts on the tabs of the conversation the tab was opened from, and its scope shows every tab", async () => {

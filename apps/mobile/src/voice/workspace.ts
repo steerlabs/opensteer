@@ -63,6 +63,7 @@ const surfaces: Partial<Record<keyof RootParamList, string>> = {
   Schedules: "automations",
   WorkspaceBrowser: "tab",
   BrowserTabs: "tabs",
+  ThreadTabs: "tabs",
   AgentView: "agent",
   Thread: "task",
   RequestSheet: "request",

@@ -64,6 +64,8 @@ export interface QuestionRequestCardProps {
    * card takes a typed answer itself.
    */
   readonly composer: "answer" | "message" | null;
+  /** A full-width tray can tuck under a full-width bar. */
+  readonly docked?: boolean;
   readonly deploymentId: string;
   readonly disabledReason: string | null;
   readonly highlighted: boolean;
@@ -160,7 +162,7 @@ export function QuestionRequestCard(props: QuestionRequestCardProps): ReactNode 
 
   return (
     <RequestTray
-      docked={props.composer !== null}
+      docked={props.docked ?? props.composer !== null}
       highlighted={props.highlighted}
       tone={requestTone(request)}
     >

@@ -1,3 +1,4 @@
+import { useDockFocus } from "../shell/use-dock-focus.js";
 import { clientScopeKey, type ClientScope } from "@opensteer/client/connections";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { presentClientIssue } from "@opensteer/client/feedback";
@@ -7,8 +8,8 @@ import { useVoiceAvailable } from "../voice/use-voice-value.js";
 import { DictationRecovery, useComposerDictation } from "../dictation/composer-dictation.js";
 import { DictationBar, DictationMic, DictationStatus } from "../dictation/controls.js";
 import { dictationView } from "@opensteer/client/dictation";
-import { collectComposerTokens, type ComposerEditorHandle } from "@opensteer/client/references";
-import { ComposerEditor } from "../ui/composer-editor.js";
+import type { ComposerEditorHandle } from "@opensteer/client/references";
+import { ComposerField, shelfNeedsAttention, useComposerRoom } from "./composer-field.js";
 import {
   activeReferenceQuery,
   clearReference,
@@ -51,7 +52,6 @@ import {
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
   type LayoutChangeEvent,
   type RefreshControlProps,
@@ -81,8 +81,6 @@ import {
 } from "../theme.js";
 import { computerOptions, type HomeComputerChoice } from "../home/computer-options.js";
 import { useHomeStage } from "../home/home-stage.js";
-import { useBottomBar } from "../shell/bottom-bar.js";
-import { useTabDockKeptWidth, useTabDockYield } from "../shell/tab-dock-room.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
@@ -90,10 +88,11 @@ import { useReadingColumn } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
-import { ComposerBar, ComposerGlyph, composerLaneHeight } from "./composer-bar.js";
+import { ComposerBar, ComposerGlyph } from "./composer-bar.js";
 import type { NativeMenuOption } from "./composer-menu.js";
 import {
   ComposerDockLayout,
+  ComposerDockRow,
   DockScrollView,
   dockOffset,
   useDockKeyboard,
@@ -530,7 +529,6 @@ export function FirstMessageComposer(props: {
   const column = useReadingColumn();
   const stage = useHomeStage();
   const stacked = useStackedLayout();
-  const { fontScale } = useWindowDimensions();
   const { blocker, held, sending, staged } = props;
   const places = props.places ?? null;
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -569,8 +567,6 @@ export function FirstMessageComposer(props: {
   const canSend =
     actionable || (dictating && !held && !sending && (blocker === null || blocker.choose));
   const voiceReady = useVoiceAvailable() && props.voice === true;
-  const bar = useBottomBar();
-  const keptForDock = useTabDockKeptWidth(props.tabDock === true);
 
   // Only the outcome of the picker opened by this Send may finish it. A later
   // preference update, including one from another screen or device, cannot.
@@ -773,12 +769,9 @@ export function FirstMessageComposer(props: {
   ];
   const shelf = useComposerShelf({ places, quote: props.quote, sending, staged });
   const firstPlace = places?.shown[0];
-  const fieldMaxHeight =
-    type.body.lineHeight * 6 * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
-  const restFieldHeight =
-    type.body.lineHeight * Math.min(fontScale, controlFontScaleLimit) + space[6] * 2;
   const [caret, setCaret] = useState(props.text.length);
-  const [fieldFocused, setFieldFocused] = useState(false);
+  const field = useDockFocus(props.tabDock === true && focused, props.inputRef);
+  const fieldFocused = field.focused;
   const referenceQuery =
     fieldFocused && !dictating && !held ? activeReferenceQuery(displayedText, caret) : null;
   // The bar opens only while it is in use, never for what it holds: at rest it is the capsule,
@@ -787,17 +780,17 @@ export function FirstMessageComposer(props: {
   // the field or the keyboard, only while that has something to say: a file still uploading, or
   // a reason it cannot go (a failed upload, a file waiting for the connection, a place that could
   // not be added). Its shelf says so, and the bar rests again once it is settled.
-  const shelfSpeaks =
-    shelf.status !== null ||
-    shelf.pieces.some(
-      (piece) =>
-        piece.kind !== "place" && (piece.transfer === "uploading" || piece.transfer === "checking"),
-    );
   // The same for a written message its AI cannot take as chosen: the bar opens on the choice that
   // has to change, with the reason beside it, rather than resting on a Send that cannot be pressed.
   const blockedDraft = written && blocker !== null && !blocker.choose;
-  const open = fieldFocused || dictating || sheetOpen || menuHeld || shelfSpeaks || blockedDraft;
-  useTabDockYield(props.tabDock === true && open);
+  const open =
+    fieldFocused ||
+    dictating ||
+    sheetOpen ||
+    menuHeld ||
+    shelfNeedsAttention(shelf) ||
+    blockedDraft;
+  const room = useComposerRoom(props.tabDock === true, focused && open);
   const holds = written || props.quote !== null;
   const auto = firstPlace?.auto === true ? firstPlace : null;
   const starters =
@@ -847,10 +840,7 @@ export function FirstMessageComposer(props: {
         ? "send"
         : null;
   const shownCircle =
-    circle === null ||
-    open ||
-    props.tabDock !== true ||
-    restLaneFits(bar.width - keptForDock, fontScale, micShown ? 2 : 1)
+    circle === null || open || props.tabDock !== true || room.fits(micShown ? 2 : 1)
       ? circle
       : null;
   const holdForMenu = (): void => {
@@ -865,7 +855,6 @@ export function FirstMessageComposer(props: {
   const releaseMenuOnTouch = (): void => {
     if (menuHeld) setMenuHeld(false);
   };
-  const restLine = open ? "" : firstLine(displayedText);
   const away = props.computers?.away ?? null;
 
   const pills = (
@@ -943,118 +932,102 @@ export function FirstMessageComposer(props: {
           />
           <VoiceDock />
           {stacked ? null : starterList}
-          <ComposerBar
-            shelf={
-              <ComposerShelf
-                disabled={held}
-                hostClient={props.hostClient}
-                onDismissNotice={() => {
-                  staged.dismissNotice();
-                  places?.dismissError();
-                }}
-                onRemoveFile={staged.remove}
-                onRemovePlace={(key) => places?.remove(key)}
-                onRemoveReply={props.onRemoveQuote}
-                onRetry={(keys) => {
-                  for (const key of keys) staged.retry(key);
-                }}
-                shelf={shelf}
-              />
-            }
-            {...(auto === null
-              ? {}
-              : { restLeading: <RestMark hostClient={props.hostClient} icon={auto.icon} /> })}
-            // An accessory holds the bar open, so the model waits for the bar to open.
-            accessory={
-              dictating ? (
-                <DictationBar
-                  canSend={canSend}
-                  controller={speech.controller}
-                  onSend={submit}
-                  owner={owner}
-                  snapshot={speech.snapshot}
+          <ComposerDockRow>
+            <ComposerBar
+              shelf={
+                <ComposerShelf
+                  disabled={held}
+                  hostClient={props.hostClient}
+                  onDismissNotice={() => {
+                    staged.dismissNotice();
+                    places?.dismissError();
+                  }}
+                  onRemoveFile={staged.remove}
+                  onRemovePlace={(key) => places?.remove(key)}
+                  onRemoveReply={props.onRemoveQuote}
+                  onRetry={(keys) => {
+                    for (const key of keys) staged.retry(key);
+                  }}
+                  shelf={shelf}
                 />
-              ) : open ? (
-                <View style={styles.pills}>
-                  <View style={styles.modelPill}>{pills}</View>
-                  {away === null || computerChoices === null ? null : (
-                    <ComputerPill
-                      disabledReason={props.computers?.choice.disabledReason ?? null}
-                      name={away}
-                      onPresent={holdForMenu}
-                      onSettle={releaseMenu}
-                      options={computerChoices}
+              }
+              {...(auto === null
+                ? {}
+                : { restLeading: <RestMark hostClient={props.hostClient} icon={auto.icon} /> })}
+              // An accessory holds the bar open, so the model waits for the bar to open.
+              accessory={
+                dictating ? (
+                  <DictationBar
+                    canSend={canSend}
+                    controller={speech.controller}
+                    onSend={submit}
+                    owner={owner}
+                    snapshot={speech.snapshot}
+                  />
+                ) : open ? (
+                  <View style={styles.pills}>
+                    <View style={styles.modelPill}>{pills}</View>
+                    {away === null || computerChoices === null ? null : (
+                      <ComputerPill
+                        disabledReason={props.computers?.choice.disabledReason ?? null}
+                        name={away}
+                        onPresent={holdForMenu}
+                        onSettle={releaseMenu}
+                        options={computerChoices}
+                      />
+                    )}
+                  </View>
+                ) : undefined
+              }
+              action={
+                <View style={styles.actions}>
+                  {micShown ? (
+                    <DictationMic
+                      controller={speech.controller}
+                      snapshot={speech.snapshot}
+                      owner={owner}
+                      disabled={held || sending || props.started === true}
+                      onStart={speech.start}
+                    />
+                  ) : null}
+                  {shownCircle === null ? null : shownCircle === "voice" ? (
+                    // With nothing typed the circle is voice where it exists, as in a
+                    // thread's own bar, rather than a Send that cannot be pressed.
+                    <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
+                  ) : (
+                    <ComposerAction
+                      // What was sent already shows it is on its way; the circle does not repeat it.
+                      busy={false}
+                      disabled={!actionable}
+                      kind="send"
+                      label={
+                        sending
+                          ? "Sending"
+                          : blocker?.choose === true
+                            ? "Choose an AI"
+                            : "Send message"
+                      }
+                      onPress={submit}
                     />
                   )}
                 </View>
-              ) : undefined
-            }
-            action={
-              <View style={styles.actions}>
-                {micShown ? (
-                  <DictationMic
-                    controller={speech.controller}
-                    snapshot={speech.snapshot}
-                    owner={owner}
-                    disabled={held || sending || props.started === true}
-                    onStart={speech.start}
-                  />
-                ) : null}
-                {shownCircle === null ? null : shownCircle === "voice" ? (
-                  // With nothing typed the circle is voice where it exists, as in a
-                  // thread's own bar, rather than a Send that cannot be pressed.
-                  <VoiceMic disabled={held} face="disc" onLine={props.onVoiceLine} />
-                ) : (
-                  <ComposerAction
-                    // What was sent already shows it is on its way; the circle does not repeat it.
-                    busy={false}
-                    disabled={!actionable}
-                    kind="send"
-                    label={
-                      sending
-                        ? "Sending"
-                        : blocker?.choose === true
-                          ? "Choose an AI"
-                          : "Send message"
-                    }
-                    onPress={submit}
-                  />
-                )}
-              </View>
-            }
-            field={
-              <Pressable
-                accessible={false}
-                onPress={() => {
-                  if (held) releaseMenuOnTouch();
-                  else props.inputRef.current?.focus();
-                }}
-                style={[styles.lane, !open && styles.laneRest]}
-              >
-                {restLine === "" ? null : (
-                  // At rest the draft is its first line, cut at its end; the field holding all of
-                  // it stays mounted under it, so a tap opens the bar with the caret where it was.
-                  <View pointerEvents="none" style={styles.restLine} testID="composer-rest-line">
-                    <Text
-                      maxFontSizeMultiplier={controlFontScaleLimit}
-                      numberOfLines={1}
-                      style={styles.restWords}
-                    >
-                      {restLine}
-                    </Text>
-                  </View>
-                )}
-                <ComposerEditor
+              }
+              field={
+                <ComposerField
+                  open={open}
+                  onPress={() => {
+                    if (held) releaseMenuOnTouch();
+                    else props.inputRef.current?.focus();
+                  }}
                   accessibilityLabel="Message"
                   autoFocus={props.autoFocus ?? false}
                   editable={!held}
-                  maxHeight={open ? fieldMaxHeight : restFieldHeight}
                   maxImageBytes={attachmentMaxBytes}
-                  onBlur={() => setFieldFocused(false)}
+                  onBlur={field.onBlur}
                   onChangeText={changeText}
                   onFocus={() => {
                     setMenuHeld(false);
-                    setFieldFocused(true);
+                    field.onFocus();
                   }}
                   onPasteImages={(pasted) => void staged.paste(pasted)}
                   draftPasteTarget={staged.pasteTarget}
@@ -1062,56 +1035,54 @@ export function FirstMessageComposer(props: {
                     speech.onSelectionChange(next);
                     setCaret(next.start);
                   }}
-                  paddingVertical={space[6]}
                   placeholder={
                     firstPlace === undefined ? props.placeholder : askAbout(firstPlace.kind)
                   }
-                  ref={props.inputRef}
-                  {...(restLine === "" ? {} : { style: styles.fieldUnder })}
+                  inputRef={props.inputRef}
                   value={props.text}
                 />
-              </Pressable>
-            }
-            leading={
-              <View style={styles.leading}>
-                <NativeMenu
-                  accessibilityHint={
-                    computerChoices === null
-                      ? "Attach photos, files, tabs or apps, or choose which AI this starts on"
-                      : "Attach photos, files, tabs or apps, or choose which computer and AI this starts on"
-                  }
-                  accessibilityLabel={
-                    !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
-                  }
-                  onPresent={holdForMenu}
-                  onSettle={releaseMenu}
-                  options={menuSections}
-                >
-                  <ComposerGlyph count={open ? 0 : carried} icon="plus" />
-                </NativeMenu>
-                {open ? (
-                  <Pressable
-                    accessibilityHint="Puts a link to a task, automation or computer in your message"
-                    accessibilityLabel="Add a reference"
-                    accessibilityRole="button"
-                    disabled={held}
-                    onPress={() => startReference(props.inputRef.current)}
+              }
+              leading={
+                <View style={styles.leading}>
+                  <NativeMenu
+                    accessibilityHint={
+                      computerChoices === null
+                        ? "Attach photos, files, tabs or apps, or choose which AI this starts on"
+                        : "Attach photos, files, tabs or apps, or choose which computer and AI this starts on"
+                    }
+                    accessibilityLabel={
+                      !open && carried > 0 ? `Message actions, ${carried} added` : "Message actions"
+                    }
+                    onPresent={holdForMenu}
+                    onSettle={releaseMenu}
+                    options={menuSections}
                   >
-                    <ComposerGlyph icon="at" muted={held} />
-                  </Pressable>
-                ) : null}
-              </View>
-            }
-            shape={open ? "rounded" : "capsule"}
-          />
-          <UsageNotice
-            notice={usageLimitNotice({
-              placements: props.execution.placements,
-              scope: props.usageScope,
-              selection: props.execution.selection,
-            })}
-            onOpen={chooseManually}
-          />
+                    <ComposerGlyph count={open ? 0 : carried} icon="plus" />
+                  </NativeMenu>
+                  {open ? (
+                    <Pressable
+                      accessibilityHint="Puts a link to a task, automation or computer in your message"
+                      accessibilityLabel="Add a reference"
+                      accessibilityRole="button"
+                      disabled={held}
+                      onPress={() => startReference(props.inputRef.current)}
+                    >
+                      <ComposerGlyph icon="at" muted={held} />
+                    </Pressable>
+                  ) : null}
+                </View>
+              }
+              shape={open ? "rounded" : "capsule"}
+            />
+            <UsageNotice
+              notice={usageLimitNotice({
+                placements: props.execution.placements,
+                scope: props.usageScope,
+                selection: props.execution.selection,
+              })}
+              onOpen={chooseManually}
+            />
+          </ComposerDockRow>
         </>
       }
     >
@@ -1202,35 +1173,6 @@ function ComputerPill(props: {
       </View>
     </NativeMenu>
   );
-}
-
-/**
- * The draft as the resting capsule says it: its first line with words in it, a reference by its
- * own name rather than its link.
- */
-export function firstLine(text: string): string {
-  let named = text;
-  for (const token of [...collectComposerTokens(text, { commitTrailing: true })].reverse())
-    named = named.slice(0, token.start) + token.label + named.slice(token.end);
-  return (
-    named
-      .split("\n")
-      .find((line) => line.trim() !== "")
-      ?.trim() ?? ""
-  );
-}
-
-/** The glass between the resting capsule's rim and its controls. */
-const restInset = 2;
-
-/**
- * Whether the resting capsule, `width` wide, keeps room for about seven characters of its words
- * beside the `+` and `trailing` controls after them: short of that, the circle waits for the bar
- * to open and the words keep their room.
- */
-export function restLaneFits(width: number, fontScale: number, trailing: number): boolean {
-  const lane = width - 2 * restInset - touchTarget * (1 + trailing);
-  return lane >= 7 * type.body.fontSize * 0.55 * Math.min(fontScale, controlFontScaleLimit);
 }
 
 /** Below this much room above the dock, the question takes its compact size. */
@@ -1520,26 +1462,12 @@ const styles = StyleSheet.create({
   chipsWrapped: { flexDirection: "row", flexWrap: "wrap", gap: space[8], justifyContent: "center" },
   content: { flexGrow: 1, gap: space[16] },
   dockRowPick: { flex: 1 },
-  // Under the resting line, holding the whole draft unseen.
-  fieldUnder: { opacity: 0 },
   group: { gap: space[16] },
   invitation: { alignItems: "flex-start", gap: space[10] },
   invitationCentered: { alignItems: "center" },
-  lane: { flex: 1, justifyContent: "center", minHeight: composerLaneHeight },
-  // At rest the lane is one line, whatever the field under it holds.
-  laneRest: { height: composerLaneHeight, overflow: "hidden" },
   leading: { flexDirection: "row" },
   modelPill: { flexShrink: 1, minWidth: 0 },
   pills: { alignItems: "center", flexDirection: "row", gap: space[6] },
-  restLine: {
-    bottom: 0,
-    justifyContent: "center",
-    left: 0,
-    position: "absolute",
-    right: 0,
-    top: 0,
-  },
-  restWords: { ...type.body, color: color.text },
   reason: { paddingHorizontal: space[12] },
   row: {
     ...material.plate,

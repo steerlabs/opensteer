@@ -63,6 +63,8 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     editable?: boolean;
     onChangeText: (value: string) => void;
+    onFocus?: () => void;
+    onBlur?: () => void;
     placeholder?: string;
     value: string;
   }) => (
@@ -70,6 +72,8 @@ vi.mock("react-native", () => ({
       aria-label={props.accessibilityLabel}
       disabled={props.editable === false}
       onChange={(event) => props.onChangeText(event.target.value)}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
       placeholder={props.placeholder}
       value={props.value}
     />
@@ -106,6 +110,8 @@ vi.mock("../ui/composer-action.js", () => ({
     />
   ),
 }));
+const dock = vi.hoisted(() => ({ yield: vi.fn() }));
+vi.mock("../shell/tab-dock-room.js", () => ({ useTabDockYield: dock.yield }));
 vi.mock("./composer-bar.js", () => ({
   ComposerBar: (props: { action: ReactNode; field: ReactNode }) => (
     <div>
@@ -228,6 +234,7 @@ async function render(
         />
         {composer ? (
           <AnswerBar
+            tabDock
             {...shared}
             awayReason={options.away ?? null}
             gate={gate}
@@ -301,6 +308,16 @@ describe("answering a question", () => {
     vi.setSystemTime(Date.now() - 1_000);
     await tap("Leave it for now");
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("gives a focused answer the whole row even without a software keyboard", async () => {
+    await render(asking([backends]));
+    const field = document.querySelector("textarea")!;
+    expect(dock.yield).toHaveBeenLastCalledWith(false);
+    await act(async () => field.focus());
+    expect(dock.yield).toHaveBeenLastCalledWith(true);
+    await act(async () => field.blur());
+    expect(dock.yield).toHaveBeenLastCalledWith(false);
   });
 
   it("sends typed words instead of the options chosen, and unmarks them", async () => {

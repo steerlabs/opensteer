@@ -75,6 +75,15 @@ describe("the phone workspace", () => {
     expect(work.actions?.every((name) => WorkspaceNameSchema.safeParse(name).success)).toBe(true);
   });
 
+  it("treats the task's grid as Tabs and leaves the underlying draft alone", () => {
+    const grid = route("ThreadTabs", { originThreadId: threadId });
+    const view = workspaceView(workspace(task, grid));
+    expect(view).toMatchObject({ screen: "tabs", threadId: null, tabId: null });
+    expect(view.actions).toContain("back");
+    expect(view.actions).not.toContain("task-settings");
+    expect(readDraft).not.toHaveBeenCalled();
+  });
+
   it("tracks the underlying task through tab replacements and the sheet in front", () => {
     const tab = route("WorkspaceBrowser", { tabId });
     const page = workspace(task, tab);

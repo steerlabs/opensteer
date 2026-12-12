@@ -1,15 +1,22 @@
 import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useHostSelector, useTabsSyncing, useUnreadableResources } from "@opensteer/client/react";
 import type { TabId, WorkOwner } from "@opensteer/core";
-import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
+import {
+  StackActions,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { memo, useCallback, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { tabRoute } from "../browser/surface-route.js";
+import type { RootParamList } from "../navigation.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { useTabZoom, type ZoomOrigin } from "../shell/tab-zoom.js";
 import { useLastShownTab } from "../tabs/last-tab.js";
 import { tabActionKey, tabActionSpecs } from "../tabs/tab-actions.js";
 import { TabList } from "../tabs/tab-list.js";
+import { useTaskTabScope } from "../tabs/use-tabs.js";
 import { space } from "../theme.js";
 import { Gated } from "../ui/connection-gate.js";
 import { useConnectionReady } from "../ui/connection-live.js";
@@ -22,8 +29,18 @@ import { Screen } from "../ui/screen.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
+interface TabsProps {
+  readonly deploymentId: string;
+  readonly originThreadId?: string;
+}
+
+/** The same grid over a conversation. The native stack owns its return route. */
+export function ThreadTabsScreen(props: StaticScreenProps<RootParamList["ThreadTabs"]>): ReactNode {
+  return <TabsPlace {...props.route.params} />;
+}
+
 /**
- * Tabs, Home's other place beside the new task (`HomeScreen`): the person's tabs as a phone's
+ * The person's tabs as a phone's
  * browser shows them, a grid of cards —
  * pages, Mac windows, Agent Phones and apps in the Host's one order, as web
  * and desktop list them, groups mixing any of them. A card opens exactly its
@@ -32,18 +49,14 @@ import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
  * never streamed: a stream per card is what a grid must not cost on cellular. The tab this phone
  * showed last is ringed, and the grid opens there, so going back to it is one tap. Its bar is New
  * tab and Search tabs, sharing their row with the tab dock; as a root it has nothing to be Done
- * with. Kept once shown, it is where it was left each time it is come back to.
+ * with. Home keeps its grid mounted. A task opens its own grid scoped to that task.
  */
-export const TabsPlace = memo(function TabsPlace(props: {
-  readonly deploymentId: string;
-}): ReactNode {
+export const TabsPlace = memo(function TabsPlace(props: TabsProps): ReactNode {
   const { deploymentId } = props;
   const hostClient = useAttachedHost(deploymentId);
   return (
     <Gated gate={hostClient === null ? <DeploymentGate deploymentId={deploymentId} /> : null}>
-      {hostClient === null ? null : (
-        <AttachedTabs deploymentId={deploymentId} hostClient={hostClient} />
-      )}
+      {hostClient === null ? null : <AttachedTabs {...props} hostClient={hostClient} />}
     </Gated>
   );
 });
@@ -55,10 +68,7 @@ const selectReader = (snapshot: HostSnapshot) =>
 
 const tabKinds = ["tab", "tab-layout"] as const;
 
-function AttachedTabs(props: {
-  readonly deploymentId: string;
-  readonly hostClient: HostClient;
-}): ReactNode {
+function AttachedTabs(props: TabsProps & { readonly hostClient: HostClient }): ReactNode {
   const { hostClient } = props;
   // Only who is reading: a streamed token re-renders nothing here.
   const reader = useHostSelector(hostClient, selectReader);
@@ -90,9 +100,7 @@ function AttachedTabs(props: {
   return (
     <Gated gate={gate}>
       {/* Nothing one person was shown is ever shown to another. */}
-      {reader === null ? null : (
-        <TabsForReader deploymentId={props.deploymentId} hostClient={hostClient} key={reader} />
-      )}
+      {reader === null ? null : <TabsForReader {...props} key={reader} />}
     </Gated>
   );
 }
@@ -105,17 +113,14 @@ function useTabsHeld(hostClient: HostClient): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-function TabsForReader(props: {
-  readonly deploymentId: string;
-  readonly hostClient: HostClient;
-}): ReactNode {
-  const { deploymentId, hostClient } = props;
+function TabsForReader(props: TabsProps & { readonly hostClient: HostClient }): ReactNode {
+  const { deploymentId, hostClient, originThreadId } = props;
+  const { matches, task } = useTaskTabScope(hostClient, originThreadId ?? null);
   const navigation = useNavigation();
-  // Tabs' own focus: in front of Home's new task, with nothing over Home.
   const focused = useIsFocused();
   // Beside iOS's vertical bar Home has no row (`homeBar`): the grid names itself and keeps clear
   // of the status bar, as the new task does.
-  const noRow = useVerticalBar();
+  const noRow = useVerticalBar() && originThreadId === undefined;
   const top = useContentInsets().top;
   const syncing = useTabsSyncing(hostClient);
   const hereId = useHereDeviceId(deploymentId);
@@ -165,13 +170,18 @@ function TabsForReader(props: {
     [deploymentId, navigation, zoom],
   );
   const openAgent = useCallback(
-    (owner: WorkOwner) =>
+    (owner: WorkOwner) => {
+      if (owner.kind === "task" && owner.threadId === originThreadId) {
+        navigation.goBack();
+        return;
+      }
       navigation.dispatch(
         owner.kind === "task"
           ? StackActions.push("Thread", { deploymentId, threadId: owner.threadId })
           : StackActions.push("AgentView", { deploymentId, connectionId: owner.connectionId }),
-      ),
-    [deploymentId, navigation],
+      );
+    },
+    [deploymentId, navigation, originThreadId],
   );
   // A held list stays with its controls; above it, that it could not be refreshed.
   const tabsRead = useUnreadableResources(hostClient, tabKinds);
@@ -209,6 +219,8 @@ function TabsForReader(props: {
         header={unreadable}
         hereId={hereId}
         hostClient={hostClient}
+        matches={matches}
+        task={task}
         onNewTab={canOpen ? openApp : null}
         onOpen={open}
         onOpenAgent={openAgent}

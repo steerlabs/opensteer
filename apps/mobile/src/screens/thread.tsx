@@ -52,6 +52,7 @@ function AttachedThread(props: {
   return (
     <Screen edgeToEdge>
       <ThreadPane
+        tabDock
         deploymentId={deploymentId}
         hostClient={props.hostClient}
         key={`${deploymentId}:${threadId}`}
