@@ -313,3 +313,112 @@ test("acknowledges accepted events so later calls do not repeat them", async () 
   ).toMatchObject([{ name: "record.changed", data: { id: "123" } }]);
   expect(await home.rows(plugin, "SELECT count(*) FROM apps_event_outbox")).toEqual([[0]]);
 });
+
+// Hold the runner through stopped() so shutdown has to leave SQL available for
+// its finalizer. The callback after the last statement witnesses that ordering.
+const heldBuild = `
+  import { WorkerEntrypoint } from "cloudflare:workers";
+  const notify = path => fetch("https://api.bank.example/" + path);
+  export default class extends WorkerEntrypoint {
+    report(db) {
+      return db.report({ nextWakeAt: Date.now(), pagesChanged: false, batch: null,
+        status: { build: this.env.OPENSTEER_APP_BUILD, parked: [], failure: null } });
+    }
+    async wake(db) {
+      await db.exec({sql:"CREATE TABLE closing (n INTEGER)"});
+      await db.workQueued();
+      await notify("waking");
+      await db.stopped();
+      await db.exec({sql:"INSERT INTO closing VALUES (1)"});
+      await notify("finished");
+      await this.report(db);
+    }
+    async serve(request, db) {
+      if (new URL(request.url).pathname === "/stream") {
+        const held = db.dup();
+        this.ctx.waitUntil(held.stopped().then(() => this.report(held)).finally(() => held[Symbol.dispose]()));
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new Uint8Array([1])); }
+        }));
+      }
+      await notify("serving");
+      await db.stopped();
+      await this.report(db);
+      return Response.json({ok:true});
+    }
+  }`;
+
+test("removal drains the runner, drops queued work and interrupts calls and streams", async () => {
+  const plugin = "held";
+  const build = await home.stageModule(plugin, heldBuild);
+  const waking = Promise.withResolvers<void>();
+  const serving = Promise.withResolvers<void>();
+  const paths: string[] = [];
+  home.registry = (url, res) => {
+    paths.push(url.pathname);
+    if (url.pathname === "/waking") waking.resolve();
+    if (url.pathname === "/serving") serving.resolve();
+    res.end();
+  };
+  try {
+    const wake = home.request(
+      "/__host/activate",
+      { method: "POST", body: JSON.stringify({ build }) },
+      { plugin },
+    );
+    await waking.promise;
+    const call = home.request("/call", {}, { plugin });
+    await serving.promise;
+    const stream = await home.request("/stream", {}, { plugin });
+    const reader = stream.body!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+    await home.control("/__host/remove", undefined, { plugin });
+    expect(paths).toEqual(["/waking", "/serving", "/finished"]);
+    for (const response of await Promise.all([wake, call])) {
+      expect(response.status).toBe(410);
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: { reason: "PluginRemoved" },
+      });
+    }
+    await expect(reader.read()).rejects.toThrow();
+    expect(home.calls.filter((c) => c.input.plugin === plugin)).toEqual([]);
+    expect(await home.rows(plugin, "SELECT name FROM sqlite_master WHERE name='closing'")).toEqual(
+      [],
+    );
+  } finally {
+    delete home.registry;
+  }
+});
+
+test("immediately reinstalls the same build while its scheduled runner is starting", async () => {
+  const plugin = "reinstall";
+  const build = home.builds.get(ledger)!;
+  home.builds.set(plugin, build);
+  for (let i = 0; i < 4; i++) {
+    const { description, migrated } = await home.install(plugin);
+    expect(description.scheduledJobs).toMatchObject([{ name: "tick" }]);
+    expect(migrated.applied).toEqual([[1, "init"]]);
+    expect((await home.tool(plugin, alice, "count")).result.structuredContent).toEqual({
+      notes: 0,
+    });
+    expect(
+      (await home.tool(plugin, alice, "remember", { ref: "old" })).result.structuredContent,
+    ).toEqual({ notes: 1 });
+    expect(
+      await home.control(
+        "/__host/run",
+        { build, action: "runJob", run: { name: "tick" } },
+        { plugin },
+      ),
+    ).toMatchObject({ ok: true, value: { action: "started" } });
+    if (i === 3) {
+      await home.control("/__host/wake", undefined, { plugin });
+      expect((await home.rows(plugin, "SELECT count(*) FROM runs"))[0]![0]).toBeGreaterThan(0);
+    }
+    await home.control("/__host/remove", undefined, { plugin });
+  }
+  expect(home.worker.log).not.toMatch(
+    /Facet was deleted|Could not release shards|could not report to the host/u,
+  );
+});
