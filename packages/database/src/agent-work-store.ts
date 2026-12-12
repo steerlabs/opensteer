@@ -228,10 +228,15 @@ export function openAgentWork(
     await assertHomeTakesChanges(tx);
     await requirePersonalOwner(tx, input.userId);
     await lockLiveConnection(tx, input.userId, input.connectionId, input.grantTarget);
-    // The first work makes the row and opens it. A concurrent first waits on that insert and
-    // then finds the row. (PostgreSQL 17 has no "returning old.", so the row is read, locked,
-    // before it changes.)
-    const inserted = await tx
+    // PostgreSQL 17 has no "returning old.": the row as it was is read first, locked so no
+    // simultaneous call opens it in between (the connection is only held FOR SHARE).
+    const before = await tx
+      .selectFrom("agentWork")
+      .select("activeAt")
+      .where("connectionId", "=", input.connectionId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
+    const work = await tx
       .insertInto("agentWork")
       .values({
         connectionId: input.connectionId,
@@ -239,32 +244,22 @@ export function openAgentWork(
         generation: 1,
         activeAt: sql<Date>`now()`,
       })
-      .onConflict((conflict) => conflict.column("connectionId").doNothing())
-      .returning("generation")
-      .executeTakeFirst();
-    let generation = inserted?.generation;
-    let opened = inserted !== undefined;
-    if (generation === undefined) {
-      const before = await tx
-        .selectFrom("agentWork")
-        .select(["activeAt", "generation"])
-        .where("connectionId", "=", input.connectionId)
-        .forNoKeyUpdate()
-        .executeTakeFirstOrThrow();
-      // Found closed: this call opens the next generation. Open: it continues it.
-      opened = before.activeAt === null;
-      generation = opened ? before.generation + 1 : before.generation;
-      await tx
-        .updateTable("agentWork")
-        .set({ generation, activeAt: sql<Date>`now()` })
-        .where("connectionId", "=", input.connectionId)
-        .execute();
-    }
+      .onConflict((conflict) =>
+        conflict.column("connectionId").doUpdateSet({
+          generation: sql<number>`case when agent_work.active_at is null
+            then agent_work.generation + 1 else agent_work.generation end`,
+          activeAt: sql<Date>`now()`,
+        }),
+      )
+      // xmax = 0: this statement inserted the row (a simultaneous first call updates it instead).
+      .returning(["generation", sql<boolean>`xmax = 0`.as("inserted")])
+      .executeTakeFirstOrThrow();
     return {
       connectionId: input.connectionId,
-      generation,
-      bindingId: agentWorkBinding(input.connectionId, generation),
-      opened,
+      generation: work.generation,
+      bindingId: agentWorkBinding(input.connectionId, work.generation),
+      // Inserted, or found closed: this call opened it.
+      opened: work.inserted || before?.activeAt === null,
     };
   });
 }
