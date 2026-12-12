@@ -66,6 +66,7 @@ export async function stopHostTree(pid: number): Promise<void> {
 
 function announcedPort(control: Readable, signal: AbortSignal): Promise<number> {
   return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
     let text = "";
     const done = () => {
       control.off("data", data);
@@ -101,11 +102,11 @@ function announcedPort(control: Readable, signal: AbortSignal): Promise<number> 
   });
 }
 
-async function healthy(url: string, token: string, signal: AbortSignal) {
+export async function waitForHost(url: string, token: string, signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
     const ok = await fetch(`${url}/__host/health`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: { authorization: `Bearer ${token}`, connection: "close" },
       signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
     })
       .then(async (response) =>
@@ -157,7 +158,7 @@ export const launchWorkerd: HostLauncher = async (input) => {
     const control = child.stdio[3] as Readable;
     const port = await Promise.race([failed, announcedPort(control, ready)]);
     const url = `http://127.0.0.1:${port}`;
-    await Promise.race([failed, healthy(url, input.token, ready)]);
+    await Promise.race([failed, waitForHost(url, input.token, ready)]);
     child.stdout?.off("data", keep);
     child.stderr?.off("data", keep);
     // Plugin output is not the Home's to keep; it is still read so workerd never blocks on it.

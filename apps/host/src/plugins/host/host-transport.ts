@@ -1,10 +1,10 @@
 /**
  * HTTP to the plugin host on loopback. workerd ends a request's own signal only when the
- * connection under it is reset; an orderly close goes unnoticed until the plugin answers. So a
- * request the Home abandons resets its connection, which is how a caller's cancellation, a
- * deadline or a stopping Home reaches the plugin still working on it.
+ * connection under it is reset. An orderly close goes unnoticed until the plugin answers.
  */
-import { request, type Agent } from "node:http";
+import { once } from "node:events";
+import { request, type IncomingMessage } from "node:http";
+import { createConnection } from "node:net";
 import { Readable } from "node:stream";
 
 export type HostBody = string | Uint8Array | ReadableStream<Uint8Array>;
@@ -15,51 +15,56 @@ export interface HostHttpRequest {
   readonly body?: HostBody;
 }
 
+/** Only failures before handing the connection to HTTP prove no request was sent. */
+export class HostConnectionError extends Error {}
+
 const nullBodyStatuses = new Set([204, 205, 304]);
 
-export function hostFetch(
-  agent: Agent,
+export async function hostFetch(
   url: string,
   init: HostHttpRequest,
   signal: AbortSignal,
+  lost: AbortSignal,
 ): Promise<Response> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    const target = new URL(url);
-    const sized = typeof init.body === "string" || init.body instanceof Uint8Array;
-    const outgoing = request({
-      agent,
-      host: target.hostname,
-      port: target.port,
-      path: `${target.pathname}${target.search}`,
+  // HTTP queues writes even on a connecting socket, so bytesWritten can include bytes
+  // that never left the Home. Connect a fresh socket before submitting anything to HTTP.
+  const target = new URL(url);
+  const connecting = AbortSignal.any([signal, lost]);
+  if (connecting.aborted)
+    throw new HostConnectionError("The plugin host connection was cancelled", {
+      cause: connecting.reason,
+    });
+  const socket = createConnection({ host: target.hostname, port: Number(target.port) });
+  try {
+    await once(socket, "connect", { signal: connecting });
+    connecting.throwIfAborted();
+  } catch (cause) {
+    socket.destroy();
+    throw new HostConnectionError("The plugin host was not listening", { cause });
+  }
+
+  // The process exit notification can overtake its last response in the kernel's
+  // receive buffer. Once sent, let HTTP read to completion or detect truncation.
+  return new Promise<Response>((resolve, reject) => {
+    const body = init.body;
+    const sized = typeof body === "string" || body instanceof Uint8Array;
+    const outgoing = request(target, {
+      createConnection: () => socket,
       method: init.method,
       headers: {
         ...init.headers,
-        ...(sized ? { "content-length": String(Buffer.byteLength(init.body as string)) } : {}),
+        ...(sized ? { "content-length": String(Buffer.byteLength(body)) } : {}),
       },
     });
-    // Once the answer is read whole, its connection may already carry another request.
-    let finished = false;
+    let response: IncomingMessage | undefined;
     const abort = () => {
-      if (finished) return;
-      if (outgoing.socket && !outgoing.socket.destroyed) outgoing.socket.resetAndDestroy();
-      outgoing.destroy(signal.reason instanceof Error ? signal.reason : undefined);
+      if (!response?.complete && !socket.destroyed) socket.resetAndDestroy();
     };
     signal.addEventListener("abort", abort, { once: true });
-    const done = () => {
-      finished = true;
-      signal.removeEventListener("abort", abort);
-    };
-    outgoing.once("error", (error) => {
-      done();
-      reject(error);
-    });
+    outgoing.once("close", () => signal.removeEventListener("abort", abort));
+    outgoing.once("error", reject);
     outgoing.once("response", (incoming) => {
-      incoming.once("end", done);
-      incoming.once("close", done);
+      response = incoming;
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers))
         for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value])
@@ -75,10 +80,17 @@ export function hostFetch(
         }),
       );
     });
-    const body = init.body;
     if (body === undefined) outgoing.end();
-    else if (typeof body === "string" || body instanceof Uint8Array) outgoing.end(body);
-    else
-      Readable.fromWeb(body as import("node:stream/web").ReadableStream<Uint8Array>).pipe(outgoing);
+    else if (sized) outgoing.end(body);
+    else {
+      const upload = Readable.fromWeb(body as import("node:stream/web").ReadableStream<Uint8Array>);
+      upload.once("error", abort);
+      outgoing.once("close", () => upload.destroy());
+      outgoing.flushHeaders();
+      upload.pipe(outgoing);
+    }
+  }).catch((error: unknown) => {
+    socket.destroy();
+    throw error;
   });
 }

@@ -1,10 +1,11 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginHostClient } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import type { HostLease } from "./host-process.js";
+import * as transport from "./host-transport.js";
 
 const servers: Server[] = [];
 
@@ -17,12 +18,16 @@ afterEach(async () => {
   );
 });
 
-async function serve(status: number, body: unknown) {
-  const server = createServer((request, response) => {
+function serve(status: number, body: unknown) {
+  return listen((request, response) => {
     request.resume();
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
   });
+}
+
+async function listen(handler: RequestListener) {
+  const server = createServer(handler);
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -32,9 +37,11 @@ async function serve(status: number, body: unknown) {
 function host(...urls: string[]) {
   const events: string[] = [];
   const leases: AbortController[] = [];
+  const check = vi.fn<HostLease["check"]>(async () => {});
   return {
     events,
     leases,
+    check,
     lease(): Promise<HostLease> {
       const url = urls[leases.length];
       if (url === undefined) throw new Error("No host left");
@@ -45,24 +52,164 @@ function host(...urls: string[]) {
         url,
         token: "token",
         lost: lost.signal,
+        check,
         release: () => events.push(`release ${index}${lost.signal.aborted ? " after loss" : ""}`),
       });
     },
   };
 }
 
+const call = { build: "b".repeat(64), caller: null, context: context() };
+const healthy = { ok: true, workerdVersion: "1" };
+
 describe("the plugin host client", () => {
-  it("sends again to the replacement when the host refused the connection before its end was heard", async () => {
-    const dead = `http://127.0.0.1:${await freePort()}`;
-    const fake = host(dead, await serve(200, { ok: true, workerdVersion: "1" }));
-    const client = new PluginHostClient(fake);
-    const answer = client.health();
-    // The supervisor hears of the exit after the refusal; it ends only leases still held.
-    await expect.poll(() => fake.events).toContain("lease 1");
-    setTimeout(() => fake.leases[0]!.abort(new Error("ended")), 20);
-    await expect(answer).resolves.toEqual({ ok: true, workerdVersion: "1" });
+  it.each([
+    ["ECONNREFUSED", "connection"],
+    ["ECONNREFUSED", "exit"],
+    ["ECONNRESET", "connection"],
+    ["ECONNRESET", "exit"],
+  ])(
+    "resends an unsent request once after %s during connect with the %s failure observed first",
+    async (code, first) => {
+      const fake = host("http://dead", await serve(200, healthy));
+      const connecting = Promise.withResolvers<void>();
+      const connection = Promise.withResolvers<Response>();
+      const checking = Promise.withResolvers<void>();
+      const checked = Promise.withResolvers<void>();
+      vi.spyOn(transport, "hostFetch").mockImplementationOnce(() => {
+        connecting.resolve();
+        return connection.promise;
+      });
+      fake.check.mockImplementation(() => {
+        checking.resolve();
+        return checked.promise;
+      });
+      const answer = new PluginHostClient(fake).health();
+      await connecting.promise;
+      const refused = () =>
+        connection.reject(
+          new transport.HostConnectionError("could not connect", {
+            cause: Object.assign(new Error(), { code }),
+          }),
+        );
+      const ended = () => fake.leases[0]!.abort(new Error("ended"));
+      if (first === "connection") {
+        refused();
+        await checking.promise;
+        expect(fake.events).toEqual(["lease 1"]);
+        ended();
+        checked.resolve();
+      } else {
+        ended();
+        refused();
+      }
+      await expect(answer).resolves.toEqual(healthy);
+      expect(fake.check).toHaveBeenCalledTimes(first === "exit" ? 0 : 1);
+      expect(fake.events).toEqual(["lease 1", "release 1 after loss", "lease 2", "release 2"]);
+    },
+  );
+
+  it("sends nothing to a host already lost when the lease arrives", async () => {
+    const stale = vi.fn<RequestListener>();
+    const fake = host(await listen(stale), await serve(200, healthy));
+    const answer = new PluginHostClient(fake).health();
+    fake.leases[0]!.abort(new Error("ended"));
+    await expect(answer).resolves.toEqual(healthy);
+    expect(stale).not.toHaveBeenCalled();
     expect(fake.events).toEqual(["lease 1", "release 1 after loss", "lease 2", "release 2"]);
   });
+
+  it("stops after a second failure to connect, even when both hosts exited", async () => {
+    const dead = `http://127.0.0.1:${await freePort()}`;
+    const fake = host(dead, dead);
+    const lease = fake.lease;
+    fake.lease = () => {
+      const current = lease();
+      fake.leases.at(-1)!.abort(new Error("ended"));
+      return current;
+    };
+    await expect(new PluginHostClient(fake).health()).rejects.toMatchObject({
+      kind: "not-started",
+    });
+    expect(fake.events).toEqual([
+      "lease 1",
+      "release 1 after loss",
+      "lease 2",
+      "release 2 after loss",
+    ]);
+  });
+
+  it("does not resend an unsent request if the same process is still up", async () => {
+    const fake = host(`http://127.0.0.1:${await freePort()}`);
+    await expect(new PluginHostClient(fake).health()).rejects.toMatchObject({
+      kind: "not-started",
+      cause: { code: "ECONNREFUSED" },
+    });
+    expect(fake.check).toHaveBeenCalledOnce();
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
+
+  it("does not replay a request that reached the server before a reset", async () => {
+    const seen = Promise.withResolvers<string>();
+    const fake = host(
+      await listen((request) => {
+        let body = "";
+        request.setEncoding("utf8").on("data", (part) => {
+          body += part;
+        });
+        request.once("end", () => {
+          seen.resolve(body);
+          request.socket.resetAndDestroy();
+        });
+      }),
+    );
+    const client = new PluginHostClient(fake);
+    const sent = client.serve("p", call, { path: "/write", method: "POST", body: "once" });
+    await expect(seen.promise).resolves.toBe("once");
+    await expect(sent).rejects.toMatchObject({ kind: "interrupted" });
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+    expect(fake.check).toHaveBeenCalledOnce();
+  });
+
+  it.each(["content-length", "chunked"])(
+    "drains the complete %s answer when the exit is heard before the response is read",
+    async (framing) => {
+      const fake = host(
+        await listen((request, response) => {
+          request.resume();
+          if (framing === "content-length") response.setHeader("content-length", 6);
+          response.write("abc");
+          response.end("def", () => fake.leases[0]!.abort(new Error("ended")));
+        }),
+      );
+      const answer = await new PluginHostClient(fake).serve("p", call, {
+        path: "/read",
+        method: "GET",
+      });
+      await expect(answer.text()).resolves.toBe("abcdef");
+      expect(fake.events).toEqual(["lease 1", "release 1 after loss"]);
+    },
+  );
+
+  it.each(["content-length", "chunked"])(
+    "reports a truncated %s body as interrupted without replay",
+    async (framing) => {
+      const fake = host(
+        await listen((request, response) => {
+          request.resume();
+          if (framing === "content-length") response.setHeader("content-length", 6);
+          response.write("abc", () => response.destroy());
+        }),
+      );
+      const answer = await new PluginHostClient(fake).serve("p", call, {
+        path: "/read",
+        method: "GET",
+      });
+      await expect(answer.text()).rejects.toMatchObject({ kind: "interrupted" });
+      expect(fake.events).toEqual(["lease 1", "release 1"]);
+      expect(fake.check).toHaveBeenCalledOnce();
+    },
+  );
 
   it("does not send a streamed body twice", async () => {
     const fake = host(`http://127.0.0.1:${await freePort()}`);
@@ -73,10 +220,33 @@ describe("the plugin host client", () => {
         controller.close();
       },
     });
-    const call = { build: "b".repeat(64), caller: null, context: context() };
     await expect(
       client.serve("p", call, { path: "/upload", method: "POST", body }),
     ).rejects.toMatchObject({ kind: "not-started", message: "The plugin host was not listening" });
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
+
+  it("keeps an early answer and stops the unfinished upload", async () => {
+    const stopped = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("part"));
+      },
+      cancel: () => stopped.resolve(),
+    });
+    const fake = host(
+      await listen((request, response) => {
+        request.once("data", () => response.writeHead(413).end("too large"));
+      }),
+    );
+    const answer = await new PluginHostClient(fake).serve("p", call, {
+      path: "/upload",
+      method: "POST",
+      body,
+    });
+    expect(answer.status).toBe(413);
+    expect(await answer.text()).toBe("too large");
+    await stopped.promise;
     expect(fake.events).toEqual(["lease 1", "release 1"]);
   });
 

@@ -7,6 +7,8 @@ import { HostInvocations } from "./host-capabilities.js";
 import { memoryCapabilities } from "./host-capabilities.test-support.js";
 import { hostSecretVariables } from "./host-config.js";
 import { PluginHostError } from "./host-error.js";
+import * as launch from "./host-launch.js";
+import { HostDirectory } from "./host-ownership.js";
 import {
   HostLaunchError,
   type HostChild,
@@ -198,6 +200,94 @@ describe("PluginHostProcess", () => {
     await vi.advanceTimersByTimeAsync(250);
     await host.lease();
     expect(launches).toHaveLength(3);
+  });
+
+  it("shares a health check after a broken connection and keeps the healthy host", async () => {
+    const first = await host.lease();
+    const checked = Promise.withResolvers<void>();
+    const check = vi.spyOn(launch, "waitForHost").mockReturnValue(checked.promise);
+    const one = first.check();
+    const two = first.check();
+    const caller = new AbortController();
+    const waiting = host.lease(caller.signal);
+    const next = host.lease();
+    caller.abort(new Error("cancelled while checking"));
+    await expect(waiting).rejects.toThrow("cancelled while checking");
+    expect(check).toHaveBeenCalledOnce();
+    expect(first.lost.aborted).toBe(false);
+    checked.resolve();
+    await Promise.all([one, two]);
+    expect((await next).token).toBe(first.token);
+    expect(launches).toHaveLength(1);
+    expect(states.map((s) => s.status)).toEqual(["starting", "ready"]);
+  });
+
+  it("does not infer an exit from a failed health check", async () => {
+    const first = await host.lease();
+    vi.spyOn(launch, "waitForHost").mockRejectedValueOnce(new Error("unreachable"));
+    const check = first.check();
+    const next = host.lease();
+    await Promise.all(
+      [check, next].map((answer) => expect(answer).rejects.toMatchObject({ kind: "not-started" })),
+    );
+    expect(first.lost.aborted).toBe(false);
+    expect((await host.lease()).token).toBe(first.token);
+    expect(last().signals).toEqual([]);
+  });
+
+  it("cancels an individual waiter while the idle host is draining", async () => {
+    await host.close();
+    host = supervisor({ idleMs: 0 });
+    (await host.lease()).release();
+    const child = last();
+    vi.spyOn(child, "kill").mockImplementation((signal) => child.signals.push(signal));
+    const stopped = host.stopIfIdle();
+    expect(child.signals).toEqual(["SIGTERM"]);
+    const caller = new AbortController();
+    const waiting = host.lease(caller.signal);
+    const next = host.lease();
+    caller.abort(new Error("cancelled while stopping"));
+    await expect(waiting).rejects.toThrow("cancelled while stopping");
+    expect(launches).toHaveLength(1);
+    child.exit({ code: 0, signal: null });
+    await expect(stopped).resolves.toBe(true);
+    await next;
+    expect(launches).toHaveLength(2);
+  });
+
+  it("rejects a request in backoff as soon as the Home closes", async () => {
+    await host.lease();
+    last().exit({ code: 1, signal: null });
+    await last().exited;
+    const waiting = host.lease();
+    const closed = host.close();
+    await expect(waiting).rejects.toMatchObject({ kind: "not-started" });
+    await closed;
+    expect(launches).toHaveLength(1);
+  });
+
+  it("ends backoff when repeated restart attempts fail before spawning a child", async () => {
+    await host.close();
+    const restarted = Promise.withResolvers<void>();
+    host = supervisor({
+      onState: (state) => {
+        if (state.status === "restarting" && lastState()?.status === "restarting")
+          restarted.resolve();
+        states.push(state);
+      },
+    });
+    await host.lease();
+    last().exit({ code: 1, signal: null });
+    await last().exited;
+    const waiting = expect(host.lease()).rejects.toMatchObject({ kind: "not-started" });
+    const failure = new Error("cannot inspect previous process");
+    vi.spyOn(HostDirectory.prototype, "clearOrphan").mockRejectedValue(failure);
+    await vi.advanceTimersByTimeAsync(250);
+    await restarted.promise;
+    await vi.advanceTimersByTimeAsync(500);
+    await waiting;
+    expect(lastState().status).toBe("unavailable");
+    expect(launches).toHaveLength(1);
   });
 
   it("does not relaunch a host that was SIGKILLed", async () => {

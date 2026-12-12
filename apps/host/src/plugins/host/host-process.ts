@@ -31,6 +31,7 @@ import { PluginHostError, hostInterrupted } from "./host-error.js";
 import {
   launchWorkerd,
   stopHostTree,
+  waitForHost,
   HostLaunchError,
   type HostChild,
   type HostExit,
@@ -54,6 +55,8 @@ export interface HostLease {
   readonly token: string;
   /** Aborted, with an `interrupted` error, when this host process ends under the request. */
   readonly lost: AbortSignal;
+  /** After a broken connection, hold new leases until the host answers or exits. */
+  check(signal?: AbortSignal): Promise<void>;
   release(): void;
 }
 
@@ -119,6 +122,21 @@ interface Running {
   readonly leases: Set<AbortController>;
   readonly healthySince: number;
   readonly killsBefore: number | undefined;
+  checking?: Promise<void>;
+}
+
+/** Cancelling one waiter leaves the shared start, stop or health check running. */
+async function waitFor(work: Promise<void>, signal?: AbortSignal) {
+  if (!signal) return work;
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await Promise.race([work, cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
 }
 
 export class PluginHostProcess {
@@ -141,7 +159,7 @@ export class PluginHostProcess {
   #failures = 0;
   #capabilityCalls = 0;
   #lastActivity = Date.now();
-  #closed = false;
+  readonly #closed = new AbortController();
   #namespace: Promise<string | null> | undefined;
   #machineId: Promise<string | null> | undefined;
 
@@ -176,7 +194,7 @@ export class PluginHostProcess {
 
   /** Begins supervising. Nothing starts until a request needs the host. */
   start(): void {
-    if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
+    this.#closed.signal.throwIfAborted();
     this.#idleCheck ??= setInterval(() => {
       if (this.#state.status === "ready") void this.stopIfIdle().catch(() => {});
     }, idleCheckMs).unref();
@@ -184,14 +202,15 @@ export class PluginHostProcess {
 
   /** The running host for one request, started first when it is not running. */
   async lease(signal?: AbortSignal): Promise<HostLease> {
+    const until = signal ? AbortSignal.any([signal, this.#closed.signal]) : this.#closed.signal;
     for (;;) {
-      signal?.throwIfAborted();
-      if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
-      if (this.#stopping) {
-        await this.#stopping;
+      until.throwIfAborted();
+      const running = this.#running;
+      const pending = this.#stopping ?? running?.checking;
+      if (pending) {
+        await waitFor(pending, until);
         continue;
       }
-      const running = this.#running;
       if (this.#state.status === "ready" && running) return this.#lease(running);
       if (this.#state.status === "unavailable")
         throw new PluginHostError(
@@ -200,11 +219,7 @@ export class PluginHostProcess {
         );
       const waiting =
         this.#state.status === "restarting" ? this.#changed.promise : this.#launchOnce();
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal?.reason);
-        signal?.addEventListener("abort", abort, { once: true });
-        waiting.then(resolve, reject).finally(() => signal?.removeEventListener("abort", abort));
-      });
+      await waitFor(waiting, until);
     }
   }
 
@@ -229,7 +244,7 @@ export class PluginHostProcess {
 
   /** Stops the host for good, and lets another Home take its directory. */
   async close(): Promise<void> {
-    this.#closed = true;
+    this.#closed.abort(new PluginHostError("not-started", "The plugin host is closed"));
     if (this.#restart) clearTimeout(this.#restart);
     if (this.#idleCheck) clearInterval(this.#idleCheck);
     await this.#starting?.catch(() => {});
@@ -270,6 +285,7 @@ export class PluginHostProcess {
       url: running.child.url,
       token: running.token,
       lost: lost.signal,
+      check: (signal) => waitFor(this.#check(running), signal),
       release: () => {
         if (released) return;
         released = true;
@@ -279,21 +295,59 @@ export class PluginHostProcess {
     };
   }
 
+  // The kernel can still complete a TCP handshake for a dying process after
+  // closing one of its sockets. Only a reply proves it can serve a new call,
+  // and only the child's exit proves it is gone.
+  #check(running: Running) {
+    if (this.#running !== running || this.#closed.signal.aborted) return Promise.resolve();
+    if (running.checking) return running.checking;
+    const probe = this.#lease(running);
+    const until = AbortSignal.any([probe.lost, this.#closed.signal, AbortSignal.timeout(5_000)]);
+    running.checking = waitForHost(probe.url, probe.token, until)
+      .catch((cause: unknown) => {
+        if (probe.lost.aborted) return;
+        this.#closed.signal.throwIfAborted();
+        throw new PluginHostError(
+          "not-started",
+          "The plugin host did not answer its health check",
+          {
+            cause,
+          },
+        );
+      })
+      .finally(() => {
+        delete running.checking;
+        probe.release();
+      });
+    return running.checking;
+  }
+
   async #stop(running: Running) {
     running.child.kill("SIGTERM");
-    const exited = await Promise.race([
-      running.child.exited.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), stopGraceMs).unref()),
-    ]);
+    const overdue = Promise.withResolvers<void>();
+    const timer = setTimeout(overdue.resolve, stopGraceMs).unref();
+    const exited = await Promise.race([running.child.exited, overdue.promise]);
+    clearTimeout(timer);
     if (!exited) await stopHostTree(running.child.pid);
     await running.child.exited;
     await this.#cleaning;
   }
 
   #launchOnce(): Promise<void> {
-    this.#starting ??= this.#launch().finally(() => {
-      this.#starting = undefined;
-    });
+    this.#starting ??= this.#launch()
+      .catch((error: unknown) => {
+        // Directory or capability-server setup can fail before a child exists.
+        // A restart must still wake its waiters and advance the failure budget.
+        if (
+          this.#state.status === "starting" ||
+          (this.#state.status === "restarting" && !this.#restart)
+        )
+          this.#failed(this.#state.generation, undefined, undefined, false, false);
+        throw error;
+      })
+      .finally(() => {
+        this.#starting = undefined;
+      });
     return this.#starting;
   }
 
@@ -318,7 +372,7 @@ export class PluginHostProcess {
   async #launch(): Promise<void> {
     await this.#cleaning;
     await this.#checkResources();
-    if (this.#closed) throw new PluginHostError("not-started", "The plugin host is closed");
+    this.#closed.signal.throwIfAborted();
     if (!(await this.#ownership.hold(this.#options.directoryWaitMs ?? 10_000)))
       throw new PluginHostError(
         "not-started",
@@ -413,7 +467,7 @@ export class PluginHostProcess {
     };
     this.#running = running;
     void child.exited.then((exit) => this.#exited(running, generation, exit));
-    if (this.#closed) {
+    if (this.#closed.signal.aborted) {
       await this.#stop(running);
       throw new PluginHostError("not-started", "The plugin host is closed");
     }
@@ -433,7 +487,7 @@ export class PluginHostProcess {
     this.#cleaning = Promise.all([stopHostTree(running.child.pid), running.server.close()])
       .then(() => this.#ownership.forget())
       .catch(() => {});
-    if (this.#closed) return;
+    if (this.#closed.signal.aborted) return;
     const healthy = Date.now() - running.healthySince >= healthyAfterMs;
     if (idle || this.#stopping) {
       if (healthy) this.#failures = 0;
@@ -451,7 +505,7 @@ export class PluginHostProcess {
     killedRunning: boolean,
     healthy: boolean,
   ) {
-    if (this.#closed) return;
+    if (this.#closed.signal.aborted) return;
     // A SIGKILL may be an OOM kill: with no proof of headroom, another start can put the whole
     // Home back under the same pressure. It is said to be memory only on the kernel's own record.
     if (killedRunning || exit?.signal === "SIGKILL") {
