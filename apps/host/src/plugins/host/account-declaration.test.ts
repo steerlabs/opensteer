@@ -148,7 +148,7 @@ test("the generated module typechecks and declares both scopes and every sign-in
       discovered,
     },
   });
-}, 30_000);
+});
 
 test("an empty declaration has no remaining requirements", async () => {
   expect(await requirements([], false)).toEqual({ user: {}, app: {} });
