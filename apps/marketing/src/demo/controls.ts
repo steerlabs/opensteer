@@ -14,9 +14,9 @@ import {
   step,
   YOU,
 } from "./story/moves.js";
-import { frame, mountScene, windowStage } from "./story/scene.js";
+import { frame, isCompact, mountScene, windowStage } from "./story/scene.js";
 import { aim } from "./story/sites.js";
-import { benefits, benefitsAccount, gustoFav } from "./scenes/benefits.js";
+import { benefits, benefitsAccount, benefitsFav } from "./scenes/benefits.js";
 import { enterHand, identify, studio, workPage, workTab, workspace } from "./scenes/work.js";
 import "./controls.css";
 
@@ -29,36 +29,36 @@ const renewal: StoryTask = {
   tone: "purple",
   glyph: "task-document",
   title: "Check benefits renewal",
-  ask: "Sign in to gusto.com",
+  ask: "Sign in to benefits.bracken.internal",
 };
 
 /** The product's saved-login request, word for word, with its three answers. */
 const signInCard = `<div class="req req--login" data-req="login">
-  <div class="req__head">${ic("ui-key")}<b>Sign in to gusto.com</b></div>
+  <div class="req__head">${ic("ui-key")}<b>Sign in to benefits.bracken.internal</b></div>
   <div class="login__why"><small>Agent’s reason</small>Check when the 2027 benefits renewal is due.</div>
   <p class="login__saved">Saved on ${studio}</p>
   <p class="login__as">Sign in as <b>${benefitsAccount}</b></p>
-  <p class="login__fine">Let your agents sign in to gusto.com as ${benefitsAccount}. Opensteer fills your saved login on gusto.com, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn’t handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.</p>
+  <p class="login__fine">Let your agents sign in to benefits.bracken.internal as ${benefitsAccount}. Opensteer fills your saved login on benefits.bracken.internal, and in apps on your devices, like your phone, for Opensteer and external agents you allow. It isn't handed to the agent, but an agent working in that page can read it, and a tricked agent could reveal it.</p>
   <div class="login__foot"><small>Expires in 14 minutes</small>
     <span class="login__btn">Not now</span><span class="login__btn login-once">Only this time</span><span class="login__btn login__btn--main">${ic("ui-key")}Allow</span></div>
 </div>`;
 
 const renewalDock = threadDock(renewal, {
-  body: `<div class="msg">When is our benefits renewal due in Gusto?</div>
+  body: `<div class="msg">When is our benefits renewal due in our staff portal?</div>
     ${workLog(
       "renewal",
       [
-        ["ui-globe", "Opened", "app.gusto.com in Work"],
+        ["ui-globe", "Opened", "benefits.bracken.internal in Work"],
         ["ui-key", "Signed in", `as ${benefitsAccount}`],
         ["ui-file", "Read", "2027 health benefits"],
       ],
       { done: "Worked for 1m 05s", at: "1" },
     )}
-    <p class="say" data-say="allowed"><span class="login__done">${ic("ui-key")}Allowed agents to sign in to gusto.com as ${benefitsAccount}</span></p>
+    <p class="say" data-say="allowed"><span class="login__done">${ic("ui-key")}Allowed agents to sign in to benefits.bracken.internal as ${benefitsAccount}</span></p>
     <p class="say" data-say="due">Renewal plans are due <b>Dec 18</b>. New coverage starts Feb 1, 2027.</p>`,
   foot: `${signInCard}${composer({
     hint: "Reply to Check benefits renewal…",
-    model: "Claude Opus 5.5",
+    model: "Opus 5.5",
     provider: `<span class="labmark labmark--claude">${brandIcon("claude")}</span>`,
     computer: studio,
     send: "stop",
@@ -70,27 +70,34 @@ const permissions = (): string =>
   windowStage(
     workspace({
       tasks: [{ task: renewal, state: "ask" }],
-      tabs: [workTab("benefits", gustoFav, "Sign in · Gusto")],
+      tabs: [workTab("benefits", benefitsFav, "Bracken Benefits · Sign in")],
       place: "benefits",
-      places: workPage("benefits", "app.gusto.com", "/login", gustoFav, benefits(renewal)),
+      places: workPage(
+        "benefits",
+        "benefits.bracken.internal",
+        "/login",
+        benefitsFav,
+        benefits(renewal),
+      ),
       docks: renewalDock,
     }),
   );
 
 // The request, whole; then the page it opens.
-const CARD = { x: 942, y: 432, w: 498, h: 468 };
+const CARD = { x: 960, y: 449, w: 480, h: 451 };
+const CARD_PHONE = { x: 956, y: 437, w: 488, h: 388 };
 const PAGE = { x: 236, y: 6, w: 600, h: 564 };
 
 const grant: Chapter = {
   id: "grant",
-  ms: 11000,
   async run(ctx) {
     selectTab(ctx, "benefits");
     dock(ctx, renewal.id);
     selectRow(ctx, renewal.id);
     identify(ctx, "benefits", renewal, true);
     ctx.cls(`[data-dk="${renewal.id}"]`, "is-asking");
-    await frame(ctx, CARD, CARD);
+    await frame(ctx, CARD, CARD_PHONE);
+    if (ctx.poster && isCompact(ctx)) return;
     await ctx.wait(2300);
     await enterHand(ctx, ".req--login", 0.35, 1.05);
     await clickOn(ctx, ".login-once");
@@ -116,7 +123,7 @@ const grant: Chapter = {
     await ctx.wait(1200);
     say(ctx, '[data-say="due"]');
     finish(ctx, renewal.id);
-    await frame(ctx, CARD, CARD, 800);
+    await frame(ctx, CARD, CARD_PHONE, 800);
     await ctx.wait(2600);
   },
 };
@@ -124,7 +131,7 @@ const grant: Chapter = {
 export function mountControls(el: HTMLElement): void {
   mountScene(el, {
     label:
-      "In Opensteer, the task Check benefits renewal asks to sign in to gusto.com with the login saved on Studio Mac. Maya chooses Only this time; Opensteer fills the login, the agent signs in, and finds that renewal plans are due Dec 18.",
+      "In Opensteer, the task Check benefits renewal asks to sign in to benefits.bracken.internal with the login saved on Studio Mac. Maya chooses Only this time; Opensteer fills the login, the agent signs in, and finds that renewal plans are due Dec 18.",
     width: 1440,
     height: 900,
     render: permissions,

@@ -1,11 +1,11 @@
 import { byId } from "../../dom.js";
 import { mountFilm } from "./player.js";
-import { SCRIPT, bindViewport } from "./script.js";
+import { SCRIPT } from "./script.js";
 import { SPRITE } from "./sprite.js";
 import { WORLD, world } from "./world.js";
 import "./styles.js";
 
-/** The hero: one continuous film of Opensteer at work, told without words. */
+/** The hero: one continuous demo across the Mac and iPhone. */
 export function mountStory(): void {
   if (!document.getElementById("os-sprite")) {
     const holder = document.createElement("div");
@@ -13,10 +13,8 @@ export function mountStory(): void {
     holder.innerHTML = SPRITE;
     document.body.prepend(holder);
   }
-  const viewport = byId("film-view");
-  bindViewport(viewport);
   const film = mountFilm({
-    viewport,
+    viewport: byId("film-view"),
     toggle: byId<HTMLButtonElement>("film-toggle"),
     width: WORLD.width,
     height: WORLD.height,

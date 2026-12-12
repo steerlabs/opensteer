@@ -17,8 +17,6 @@ export interface StoryTask {
   glyph: string;
   title: string;
   ask?: string;
-  /** An outside agent that started the task. Its row wears that agent's mark and names it. */
-  from?: string;
 }
 
 /** The hero's tasks: the board deck the film follows, and the work already running beside it. */
@@ -33,7 +31,7 @@ export const TASKS: Record<string, StoryTask> = {
   support: {
     id: "support",
     tone: "green",
-    glyph: "task-inbox",
+    glyph: "task-document",
     title: "Answer 40 support tickets",
   },
   forecast: {
@@ -53,11 +51,8 @@ export const TASKS: Record<string, StoryTask> = {
 export const favicon = (name: BrandIcon, style = ""): string =>
   `<span class="fav${style ? ` fav--${style}` : ""}">${brandIcon(name)}</span>`;
 
-export const mailFav = favicon("gmail", "mail");
-export const docFav = favicon("docs", "doc");
-export const calendarFav = favicon("calendar");
-export const slackFav = favicon("slack", "app");
-export const excelFav = favicon("excel", "app");
+export const bulletinFav = favicon("bulletin", "app");
+export const sheetFav = favicon("quotes", "app");
 
 /** A profile marker on a favicon, as the Tabs list draws it. */
 export const profile = (letter: string, tone: "p" | "w"): string =>

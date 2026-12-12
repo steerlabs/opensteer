@@ -1,6 +1,8 @@
 # Demo icon sources
 
-The demo bundles the SVGs in `brands.ts` and `lucide.ts` and the Opensteer PNG beside them. The browser loads them locally. SVGs are optimized with SVGO and brand gradient IDs are prefixed. The WebGL ribbon rasterizes the same artwork into textures.
+The demo uses selected artwork from `brands.ts`, the SVGs in `lucide.ts`, and the Opensteer PNG beside them. The browser loads them locally. SVGs are optimized with SVGO and brand gradient IDs are prefixed. The WebGL ribbon rasterizes the same artwork into textures.
+
+The private portals and offline tools are illustrative. Their original icons live in `portals.ts`.
 
 ## Product and model marks
 
@@ -26,8 +28,6 @@ The license column describes the source collection or the file's published copyr
 | Excel              | [Microsoft 2025 artwork, via Wikimedia Commons](<https://commons.wikimedia.org/wiki/File:Microsoft_Office_Excel_(2025%E2%80%93present).svg>)                           | Commons labels the vector PD-textlogo. Microsoft retains trademark rights. [Microsoft 365 branding guidelines](https://learn.microsoft.com/en-us/microsoft-365/cloud-storage-partner-program/online/branding).                                                        |
 | Gemini             | [Lobe Icons](https://unpkg.com/@lobehub/icons-static-svg@1.107.0/icons/gemini-color.svg)                                                                               | MIT collection. Google product mark. [Google icon guidance](https://about.google/brand-resource-center/guidance/).                                                                                                                                                    |
 | GitHub             | [Simple Icons](https://github.com/simple-icons/simple-icons/blob/develop/icons/github.svg)                                                                             | CC0-1.0 collection. [GitHub logos and usage](https://github.com/logos).                                                                                                                                                                                               |
-| Gmail              | [Google 2026 artwork, via Logopedia](https://static.wikia.nocookie.net/logopedia/images/c/ca/Gmail2026.svg/revision/latest?cb=20260519214227)                          | [Commons labels the same artwork PD-textlogo](<https://commons.wikimedia.org/wiki/File:Gmail_icon_(2026).svg>). Google product mark. [Google icon guidance](https://about.google/brand-resource-center/guidance/).                                                    |
-| Google Calendar    | [Google 2026 artwork, via Wikimedia Commons](<https://commons.wikimedia.org/wiki/File:Google_Calendar_icon_(2026).svg>)                                                | Commons labels the vector PD-textlogo. Google product mark. [Google icon guidance](https://about.google/brand-resource-center/guidance/).                                                                                                                             |
 | Google Docs        | [Google 2026 artwork, via Wikimedia Commons](<https://commons.wikimedia.org/wiki/File:Google_Docs_icon_(2026).svg>)                                                    | Commons labels the vector PD-textlogo. Google product mark. [Google icon guidance](https://about.google/brand-resource-center/guidance/).                                                                                                                             |
 | Grok               | [Lobe Icons](https://unpkg.com/@lobehub/icons-static-svg@1.107.0/icons/grok.svg)                                                                                       | MIT collection. xAI mark. The collection license gives no separate brand permission.                                                                                                                                                                                  |
 | MCP                | [Lobe Icons](https://unpkg.com/@lobehub/icons-static-svg@1.107.0/icons/mcp.svg)                                                                                        | MIT collection. The [MCP project](https://modelcontextprotocol.io/) owns its identity. The collection license gives no separate brand permission.                                                                                                                     |
@@ -52,24 +52,37 @@ Android attribution required by Google:
 >
 > Android is a trademark of Google LLC.
 
-## Scene photographs
+## Publishing demo and platform icons
 
-| Asset                         | Source                                                                                                                                                   | License                                                                                                  |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `assets/press-facade.webp`    | [Marcus Lenk, concrete facade in Berlin](https://unsplash.com/photos/concrete-apartment-building-facade-with-numerous-windows-and-balconies-c8izqQqxjPQ) | [Unsplash License](https://unsplash.com/license). Cropped and resized for the Dropbox and Preview scene. |
-| `assets/catalog-pottery.webp` | [Adil Murshed, terracotta pottery](https://unsplash.com/photos/terracotta-pottery-displayed-on-a-white-table-XQ2pAmrfljs)                                | [Unsplash License](https://unsplash.com/license). Resized for the InDesign catalog.                      |
+The parallel tasks use the existing mountain and Berlin photographs listed below. Roam, its publishing tools, the release form and the print invoices are illustrative. The local task uses the Preview icon. Raster app icons are in `public/demo/`.
+
+Keynote, Preview and Photos use the Mac app icons from their application bundles. The iPhone Home Screen uses Apple’s App Store icons for [Keynote](https://apps.apple.com/us/app/keynote/id361285480), [Safari](https://apps.apple.com/us/app/safari/id1146562112), [Files](https://apps.apple.com/us/app/files/id1232058109), [Phone](https://apps.apple.com/us/app/phone/id1146562108), [Messages](https://apps.apple.com/us/app/messages/id1146560473), [Photos](https://apps.apple.com/us/app/photos/id1584215428), [Maps](https://apps.apple.com/us/app/maps/id915056765) and [Notes](https://apps.apple.com/us/app/notes/id1110145109). The Android Photos icon comes from [Google Play](https://play.google.com/store/apps/details?id=com.google.android.apps.photos).
+
+The eye in the agent activity view uses Opensteer’s own `eye` icon from `apps/web/src/components/icon.tsx`. Product photos and marks remain the property of their respective owners.
+
+## Scene artwork
+
+These four WebP illustrations were generated with OpenAI ImageGen for the demos.
+
+- `assets/northstar.webp` appears on the board deck and Android home screen.
+- `assets/alpenglow.webp` is the same photograph in Photos and the offline field journal.
+- `assets/team-call.webp` depicts four fictional call participants.
+- `assets/cloud.webp` illustrates the hosted Cloud Computer service.
+
+| Asset                      | Source                                                                                                                                                   | License                                                                                           |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `assets/press-facade.webp` | [Marcus Lenk, concrete facade in Berlin](https://unsplash.com/photos/concrete-apartment-building-facade-with-numerous-windows-and-balconies-c8izqQqxjPQ) | [Unsplash License](https://unsplash.com/license). Cropped and resized for the Berlin cover proof. |
 
 ## Controls, task icons, and illustrated apps
 
 The External agents button (`ui-agents`) uses the same Opensteer artwork as the desktop and mobile apps from `@opensteer/shared/productIcons`.
 
-The controls, fictional site favicons, and system app glyphs use [Lucide Static 1.89.0](https://www.npmjs.com/package/lucide-static/v/1.89.0). See [LICENSE-lucide.txt](LICENSE-lucide.txt) for the ISC notice and the upstream MIT notice covering Feather-derived glyphs. The CSS tiles for Apple's built-in apps and the Preview icon are illustrations using Lucide. The Calendar date tile and wallpaper are CSS. Agents' pointers draw Opensteer's own arrow, the same path the product uses (`apps/web` cursor motion). The demo bundles no Apple app icon files, Apple Design Resources, SF Symbols, or Apple fonts.
+The interface controls and task glyphs use [Lucide Static 1.89.0](https://www.npmjs.com/package/lucide-static/v/1.89.0). See [LICENSE-lucide.txt](LICENSE-lucide.txt) for the ISC notice and the upstream MIT notice covering Feather-derived glyphs. Agents' pointers draw Opensteer's own arrow, the same path the product uses (`apps/web` cursor motion).
 
 | Demo symbol        | Lucide SVG                                                                                        |
 | ------------------ | ------------------------------------------------------------------------------------------------- |
 | `task-chart`       | [chart-no-axes-combined](https://unpkg.com/lucide-static@1.89.0/icons/chart-no-axes-combined.svg) |
 | `task-document`    | [file-text](https://unpkg.com/lucide-static@1.89.0/icons/file-text.svg)                           |
-| `task-inbox`       | [inbox](https://unpkg.com/lucide-static@1.89.0/icons/inbox.svg)                                   |
 | `task-receipt`     | [receipt-text](https://unpkg.com/lucide-static@1.89.0/icons/receipt-text.svg)                     |
 | `task-rocket`      | [rocket](https://unpkg.com/lucide-static@1.89.0/icons/rocket.svg)                                 |
 | `ui-app`           | [app-window](https://unpkg.com/lucide-static@1.89.0/icons/app-window.svg)                         |
@@ -104,7 +117,6 @@ The controls, fictional site favicons, and system app glyphs use [Lucide Static 
 | `ui-layers`        | [layers](https://unpkg.com/lucide-static@1.89.0/icons/layers.svg)                                 |
 | `ui-layout`        | [layout-template](https://unpkg.com/lucide-static@1.89.0/icons/layout-template.svg)               |
 | `ui-list`          | [list](https://unpkg.com/lucide-static@1.89.0/icons/list.svg)                                     |
-| `ui-mail`          | [mail](https://unpkg.com/lucide-static@1.89.0/icons/mail.svg)                                     |
 | `ui-message`       | [message-circle](https://unpkg.com/lucide-static@1.89.0/icons/message-circle.svg)                 |
 | `ui-mic`           | [mic](https://unpkg.com/lucide-static@1.89.0/icons/mic.svg)                                       |
 | `ui-mic-off`       | [mic-off](https://unpkg.com/lucide-static@1.89.0/icons/mic-off.svg)                               |

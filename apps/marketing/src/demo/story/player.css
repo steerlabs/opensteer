@@ -1,0 +1,74 @@
+.hero__film {
+  container: cinema / inline-size;
+}
+#film-view {
+  touch-action: pan-y pinch-zoom;
+}
+.player {
+  flex: none;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  padding: 4px clamp(14px, 2cqi, 28px) clamp(14px, 2cqi, 26px);
+  gap: 10px;
+}
+#film-caption {
+  grid-column: 2;
+  color: var(--text-soft);
+  text-align: center;
+  text-wrap: balance;
+  font-size: clamp(14px, 1.6cqi, 16px);
+  line-height: 1.4;
+  letter-spacing: -0.014em;
+}
+.film-toggle {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.film-toggle svg {
+  width: 32px;
+  height: 32px;
+  padding: 5px;
+  border-radius: 50%;
+  background: #ffffff16;
+  transition:
+    background-color 180ms,
+    transform 180ms;
+}
+@media (hover: hover) {
+  .film-toggle:hover svg {
+    background: #ffffff29;
+  }
+}
+.film-toggle:active svg {
+  transform: scale(0.92);
+}
+.film-toggle .i-play,
+.film-toggle .i-next,
+.film-toggle:is(.is-paused, .is-next) .i-pause {
+  display: none;
+}
+.film-toggle.is-paused .i-play,
+.film-toggle.is-next .i-next {
+  display: block;
+}
+@container cinema (max-width: 555px) {
+  .player {
+    grid-template-columns: minmax(0, 1fr) 44px;
+    padding: 3px 10px 10px 18px;
+  }
+  #film-caption {
+    grid-column: 1;
+    text-align: left;
+    font-size: clamp(13px, 3.55cqi, 14px);
+  }
+}

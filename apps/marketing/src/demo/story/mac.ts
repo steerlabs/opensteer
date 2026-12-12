@@ -12,8 +12,8 @@ import { ic, mark, type StoryTask } from "./kit.js";
 
 export const taskRow = (t: StoryTask, state: string, show = true): string =>
   `<div class="st" data-task="${t.id}" data-state="${state}" data-show="${show ? 1 : 0}"><div class="st__in">
-    ${t.from ? mark("agent", t.glyph) : mark(t.tone, t.glyph)}
-    <span class="st__text"><b>${t.title}</b>${t.from ? `<small class="st__from">started by ${t.from}</small>` : ""}<small class="st__ask">${t.ask ?? ""}</small></span>
+    ${mark(t.tone, t.glyph)}
+    <span class="st__text"><b>${t.title}</b><small class="st__ask">${t.ask ?? ""}</small></span>
     <span class="ts"></span>
   </div></div>`;
 
@@ -46,7 +46,7 @@ export const sidebar = ({
   <header class="ow__head">
     <span class="ow__lights"><i></i><i></i><i></i></span>
     <span class="ow__headIcons">
-      <span class="ow__btn">${ic("ui-agents")}</span>
+      <span class="ow__btn ow__agents" title="External agents">${ic("ui-agents")}</span>
       <span class="ow__btn">${ic("ui-waveform")}</span>
       <span class="ow__btn">${ic("ui-search")}</span>
       <span class="ow__btn">${ic("ui-collapse")}</span>
@@ -113,6 +113,7 @@ export const webPlace = (
 export const watchBar = (app: string, computer: string, who = "The agent in this task"): string =>
   `<div class="pl__watch">
     <span class="pl__say pl__say--agent"><i class="pl__dot"></i>${who} is using ${app} on ${computer}. You are watching it.</span>
+    <span class="pl__take">Use ${app} yourself</span>
   </div>`;
 
 export const appPlace = (
@@ -160,7 +161,7 @@ export const composer = ({
   hint,
   model = "Opus 5.5",
   effort = "High",
-  provider = brandIcon("claude"),
+  provider = `<span class="labmark labmark--claude">${brandIcon("claude")}</span>`,
   computer = "Mac mini",
   send = "send",
   cls = "",
@@ -173,6 +174,7 @@ export const composer = ({
       <span class="ow__btn">${ic("ui-plus")}</span>
       <span class="cmp__chip cmp__model"><span class="cmp__prov">${provider}</span><b class="cmp__modelName">${model}</b><em class="cmp__effort">${effort}</em></span>
       <span class="cmp__chip cmp__computer">${ic("ui-desktop")}<b class="cmp__computerName">${computer}</b>${ic("ui-chevron-down", "ic--chev")}</span>
+      <span class="ow__btn cmp__dictate">${ic("ui-mic")}</span>
       <span class="cmp__go cmp__go--send">${ic("ui-arrow-up")}</span>
       <span class="cmp__go cmp__go--stop">${ic("ui-stop")}</span>
     </div>
@@ -221,7 +223,7 @@ export const threadDock = (
   t: StoryTask,
   { body, foot, cls = "" }: { body: string; foot: string; cls?: string },
 ): string => `<div class="dk${cls ? ` ${cls}` : ""}" data-dk="${t.id}">
-  <header class="dk__head">${mark(t.tone, t.glyph, "tm--lg")}<b>${t.title}</b>${ic("ui-chevron-down", "ic--chev")}<i class="dk__dot"></i></header>
+  <header class="dk__head">${mark(t.tone, t.glyph, "tm--lg")}<b>${t.title}</b>${ic("ui-chevron-down", "ic--chev")}<span class="dk__state">Asking</span></header>
   <div class="dk__body"><div class="tr">${body}</div></div>
   <div class="dk__foot">${foot}</div>
 </div>`;
@@ -267,7 +269,7 @@ export const questionCard = (
   </div>`;
 
 /**
- * An outside agent's task: started from its own app, it shows the steps it takes through Opensteer
+ * An external agent has one activity view across all its calls. It shows the steps it takes through Opensteer
  * and its request to use something of the person's, answered here. `page` names exactly what it
  * wants to open; without one, the card says where.
  */
@@ -275,7 +277,6 @@ export const outsideDock = ({
   id,
   name,
   agentMark,
-  title = name,
   ask,
   where,
   page = "",
@@ -286,7 +287,6 @@ export const outsideDock = ({
   id: string;
   name: string;
   agentMark: string;
-  title?: string;
   ask: string;
   where: string;
   page?: string;
@@ -295,12 +295,11 @@ export const outsideDock = ({
   /** A script it wants to run: the card offers to show exactly what it will run. */
   calls?: boolean;
 }): string => `<div class="dk dk--ext" data-dk="${id}">
-  <header class="dk__head"><span class="tm tm--agent tm--lg">${agentMark}</span><b>${title}</b>${ic("ui-chevron-down", "ic--chev")}<i class="dk__dot"></i></header>
+  <header class="dk__head"><span class="tm tm--agent tm--lg">${agentMark}</span><b>${name}</b><span class="ext-state"></span>${ic("ui-shield")}</header>
   <div class="dk__body">
     <div class="tr">
-      ${title === name ? "" : `<div class="tr__from"><span class="tm tm--agent">${agentMark}</span>Started by ${name}</div>`}
+      <span class="ext-day">Today</span>
       <div class="work work--ext is-open" data-work="${id}">
-        ${title === name ? `<div class="work__line">${ic("ui-browser")}<b>${where}</b></div>` : ""}
         ${steps
           .map(
             ([glyph, text, wait], i) =>
@@ -312,7 +311,7 @@ export const outsideDock = ({
   </div>
   <div class="dk__foot">
     <div class="req req--ext" data-req="${id}">
-      <div class="req__who"><span class="tm tm--agent">${agentMark}</span><b>${name}</b><span>asks</span></div>
+      <div class="req__who"><span class="tm tm--agent">${agentMark}</span><b>“${name}”</b></div>
       <h4>${ask}</h4>
       ${page ? `<div class="req__page">${page}</div>` : `<small class="req__where">${where}</small>`}
       <blockquote><small>“${name}” says:</small>${says}</blockquote>
@@ -320,7 +319,7 @@ export const outsideDock = ({
       <div class="req__btns"><span>Don’t allow</span><span class="is-main">Allow once</span></div>
       <p class="req__note">“${name}” is told your answer. Allowing this once doesn’t give it any more access.</p>
     </div>
-    <div class="ext-bar"><i></i><span class="ext-bar__wait">“${name}” is waiting for you</span><span class="ext-bar__work">“${name}” is working</span><span class="ext-bar__stopped">Stopped by you</span><span class="ext-bar__stop">${ic("ui-stop")}Stop</span><span class="ext-bar__resume">${ic("ui-arrow-right")}Resume</span></div>
+    <div class="ext-bar"><i></i><span class="ext-bar__wait">${ask}</span><span class="ext-bar__work">${name} is working</span><span class="ext-bar__stopped">Stopped by you</span><span class="ext-bar__watch">${ic("ui-eye")}Watch</span><span class="ext-bar__stop">${ic("ui-stop")}Stop</span><span class="ext-bar__resume">${ic("ui-arrow-right")}Resume</span></div>
   </div>
 </div>`;
 

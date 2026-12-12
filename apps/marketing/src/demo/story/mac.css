@@ -341,12 +341,6 @@
   white-space: nowrap;
   mask: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
 }
-/* An outside agent's task names who started it, as the product's origin line does. */
-.st__from {
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.36;
-}
 .st[data-state="ask"] .st__ask {
   display: block;
 }
@@ -363,10 +357,6 @@
   background: linear-gradient(rgb(255 255 255 / 3.5%), transparent), rgb(255 255 255 / 8%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%);
 }
-.st.is-hover > .st__in {
-  background: rgb(255 255 255 / 5%);
-}
-.st.is-new > .st__in,
 .tb.is-new > .tb__in {
   animation: st-arrive 900ms var(--ease);
 }
@@ -873,16 +863,14 @@
 .dk__head .ic--chev {
   margin-left: -6px;
 }
-.dk__dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--amber);
-  opacity: 0;
-  transition: opacity 200ms;
+.dk__state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  display: none;
 }
-.dk.is-asking .dk__dot {
-  opacity: 1;
+.dk.is-asking .dk__state {
+  display: inline;
 }
 .dk__new {
   position: relative;
@@ -917,23 +905,6 @@
      turn in view (the body's flex-end takes over when there is no free space for this margin). */
   margin-bottom: auto;
   padding: 28px 6px 18px;
-}
-.tr__from {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  color: var(--soft);
-  font-size: 12.5px;
-}
-.tr__from .tm {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-}
-.tr__from .tm .ic {
-  width: 11px;
-  height: 11px;
 }
 .tr__ctx {
   display: inline-flex;
@@ -1163,6 +1134,7 @@
 }
 .cmp__foot {
   display: flex;
+  container-type: inline-size;
   align-items: center;
   gap: 6px;
   height: 50px;
@@ -1198,7 +1170,21 @@
 .cmp__chip.is-press {
   background: rgb(255 255 255 / 8%);
 }
+.cmp__foot .cmp__dictate {
+  width: 25px;
+  flex: none;
+}
+@container (max-width:385px) {
+  .cmp__foot .cmp__chip {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+  .cmp__chip .cmp__effort {
+    display: none;
+  }
+}
 .cmp__go {
+  flex: none;
   display: none;
   place-items: center;
   width: 32px;
@@ -1387,9 +1373,7 @@
   width: 16px;
   height: 16px;
 }
-.req__who span:last-child {
-  color: var(--muted);
-}
+
 /* Exactly the page an outside agent wants to open, as an address. */
 .req__page {
   display: flex;
@@ -1496,6 +1480,7 @@
 .dk--ext:not(.is-asking) .ext-bar__work {
   display: inline;
 }
+.ext-bar__watch,
 .ext-bar__stop {
   display: inline-flex;
   align-items: center;
@@ -1506,6 +1491,7 @@
   color: var(--text);
   font-weight: 550;
 }
+.ext-bar__watch .ic,
 .ext-bar__stop .ic,
 .ext-bar__resume .ic {
   width: 11px;
@@ -1615,4 +1601,126 @@
 }
 .ow__dock .dk--ext.is-shown .tr {
   padding-top: 18px;
+}
+
+/* Mirrors AgentsMenu and AgentView. Only an agent with a live place can be watched. */
+.ow__agents {
+  position: relative;
+}
+.ow__agents.has-request::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--ground);
+}
+.agent-list {
+  position: absolute;
+  z-index: 8;
+  left: 12px;
+  top: 48px;
+  width: 288px;
+  padding: 5px;
+  background: var(--float);
+  border: 1px solid #ffffff24;
+  box-shadow: 0 15px 45px #0008;
+  border-radius: 14px;
+  color: var(--text);
+  font-size: 13px;
+  opacity: 0;
+  transform-origin: 100px top;
+  transform: scale(0.96) translateY(-4px);
+  transition:
+    opacity 0.2s,
+    transform 0.28s var(--ease-out);
+}
+.agent-list.is-open {
+  opacity: 1;
+  transform: none;
+}
+.agent-list > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 9px;
+}
+.agent-list__row {
+  background: #ffffff0c;
+}
+.agent-list__row.is-hover {
+  background: #ffffff1b;
+}
+.agent-list__row b {
+  font-weight: 550;
+}
+.agent-list__row small {
+  margin-left: auto;
+  color: var(--amber);
+  font-size: 12px;
+}
+.agent-list .agent-list__foot {
+  margin-top: 5px;
+  border-radius: 0;
+  border-top: 1px solid #ffffff16;
+  color: var(--soft);
+}
+.agent-list__foot .ic:last-child {
+  margin-left: auto;
+}
+.ext-state {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.dk--ext.is-asking .ext-state::after {
+  content: "Asking";
+}
+.dk--ext:has(.is-stopped) .ext-state::after {
+  content: "Stopped";
+}
+.ext-day {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.ext-bar__wait,
+.ext-bar__work {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ext-bar i {
+  flex: none;
+}
+.ext-bar__watch,
+.ext-bar__stop {
+  flex: none;
+}
+.dk--ext:not(.is-asking) .ext-bar:not(.is-stopped, .is-quiet) .ext-bar__stop {
+  margin-left: 0;
+}
+.dk--ext.is-asking .ext-bar__watch,
+.ext-bar:is(.is-quiet, .is-stopped) .ext-bar__watch {
+  display: none;
+}
+.dk--ext .ext-bar.is-quiet i {
+  background: var(--muted);
+}
+
+.os-app-art {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+.fav .os-app-art {
+  width: 100%;
+  height: 100%;
+  transform: scale(1.16);
 }

@@ -31,6 +31,7 @@ export const SPRITE = `<svg width="0" height="0" style="position:absolute" aria-
 <metadata>${notices.replaceAll("&", "&amp;").replaceAll("<", "&lt;")}</metadata>
 ${LUCIDE_SYMBOLS}
 <symbol id="os-ui-agents" viewBox="0 0 24 24"><path d="${productIconPaths.agents}"/></symbol>
+<symbol id="os-ui-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></symbol>
 ${brands.join("")}
 ${agents.join("")}
 </svg>`;

@@ -1,0 +1,39 @@
+/* Match the widths of the two opening lines while the display fonts load.
+   A full-size Georgia italic pushes the film down by a line on phones. */
+@font-face {
+  font-family: "Opening fallback";
+  font-style: normal;
+  font-weight: 350;
+  src: local("Georgia"), local("Times New Roman"), local("Noto Serif");
+  size-adjust: 82%;
+}
+@font-face {
+  font-family: "Opening fallback";
+  font-style: italic;
+  font-weight: 330;
+  src: local("Georgia Italic"), local("Times New Roman Italic"), local("Noto Serif Italic");
+  size-adjust: 74%;
+}
+
+/* Match the original variable faces, including their optical size and weight
+   axes. Fontsource still supplies every character outside this subset. */
+@font-face {
+  font-family: "Fraunces Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fraunces-latin-opsz-normal.woff2") format("woff2");
+  unicode-range:
+    U+0020-007E, U+00A0, U+00A9, U+00AE, U+00B0, U+00B7, U+00D7, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Fraunces Variable";
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fraunces-latin-opsz-italic.woff2") format("woff2");
+  unicode-range:
+    U+0020-007E, U+00A0, U+00A9, U+00AE, U+00B0, U+00B7, U+00D7, U+2000-206F, U+20AC, U+2122,
+    U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}

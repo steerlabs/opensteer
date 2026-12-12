@@ -1,26 +1,22 @@
 import { MARK } from "./marks.js";
 import "./ribbon.css";
 
-/**
- * Pane 7: every model, app and device Opensteer works with, as dark glass slabs floating around
- * an Opensteer pearl. The 3D scene (three.js and cannon-es) loads only when WebGL works; without
- * it the same marks sit in two static rows of tiles.
- */
-
+// The 3D scene and the static fallback share their layout.
 type RibbonKind = "model" | "tool" | "device";
 
 export type RibbonThing = {
   id: string;
   name: string;
   kind: RibbonKind;
-  /** The brand mark as an SVG string. */
+  /** An inline SVG or the local URL of an app icon. */
   mark: string;
   /** The colour a one colour mark is printed in on glass. */
   ink: string;
   /** The printed mark's size as a share of the slab's face. */
   logo: number;
-  /** The static tile's colour treatment, used only by the fallback rows. */
-  tone: "claude" | "mono" | "app" | "ember";
+  /** Resting offsets from the pearl, in fractions of the stage. */
+  wide: [number, number];
+  compact: [number, number];
 };
 
 export const THINGS: RibbonThing[] = [
@@ -31,7 +27,8 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.claude(),
     ink: "#e69573",
     logo: 0.44,
-    tone: "claude",
+    wide: [-0.204, 0.294],
+    compact: [-0.115, 0.325],
   },
   {
     id: "chatgpt",
@@ -40,7 +37,8 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.openai(),
     ink: "#f1efec",
     logo: 0.46,
-    tone: "mono",
+    wide: [-0.362, 0.089],
+    compact: [-0.296, 0.195],
   },
   {
     id: "gemini",
@@ -49,7 +47,8 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.gemini(),
     ink: "#ffffff",
     logo: 0.42,
-    tone: "mono",
+    wide: [-0.182, -0.009],
+    compact: [0.29, 0.2],
   },
   {
     id: "local",
@@ -58,7 +57,8 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.ollama(),
     ink: "#f1efec",
     logo: 0.46,
-    tone: "mono",
+    wide: [-0.3, -0.265],
+    compact: [0.12, 0.33],
   },
   {
     id: "chrome",
@@ -67,25 +67,28 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.chrome(),
     ink: "#ffffff",
     logo: 0.62,
-    tone: "app",
+    wide: [0.132, 0.225],
+    compact: [-0.14, -0.171],
   },
   {
-    id: "excel",
-    name: "Excel",
+    id: "preview",
+    name: "Preview",
     kind: "tool",
-    mark: MARK.excel(),
+    mark: "/demo/Preview.webp",
     ink: "#ffffff",
     logo: 0.66,
-    tone: "app",
+    wide: [0.317, 0.267],
+    compact: [0.014, -0.309],
   },
   {
-    id: "slack",
-    name: "Slack",
+    id: "keynote",
+    name: "Keynote",
     kind: "tool",
-    mark: MARK.slack(),
+    mark: "/demo/Keynote.webp",
     ink: "#ffffff",
     logo: 0.6,
-    tone: "app",
+    wide: [0.217, -0.014],
+    compact: [0.145, -0.155],
   },
   {
     id: "iphone",
@@ -94,16 +97,18 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.apple(),
     ink: "#f1efec",
     logo: 0.4,
-    tone: "mono",
+    wide: [0.37, -0.055],
+    compact: [0.359, -0.045],
   },
   {
-    id: "github",
-    name: "GitHub",
+    id: "photos",
+    name: "Photos",
     kind: "tool",
-    mark: MARK.github(),
-    ink: "#f1efec",
-    logo: 0.46,
-    tone: "mono",
+    mark: "/demo/Photos.webp",
+    ink: "#ffffff",
+    logo: 0.6,
+    wide: [0.09, -0.264],
+    compact: [-0.283, -0.285],
   },
   {
     id: "android",
@@ -112,7 +117,8 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.android(),
     ink: "#3ddc84",
     logo: 0.5,
-    tone: "mono",
+    wide: [0.273, -0.274],
+    compact: [0.278, -0.305],
   },
   {
     id: "mcp",
@@ -121,57 +127,41 @@ export const THINGS: RibbonThing[] = [
     mark: MARK.mcp(),
     ink: "#e6beb0",
     logo: 0.5,
-    tone: "ember",
+    wide: [-0.109, -0.299],
+    compact: [-0.35, -0.047],
   },
 ];
 
-export const OPENSTEER = { name: "Opensteer" };
-
-/** WebGL is checked on a throwaway canvas so a missing GPU never loads three.js. */
-function hasWebGL(): boolean {
+// Three requires WebGL 2. Reuse the checked context so a second GPU context
+// is never needed, even while the renderer chunk is loading.
+function sceneContext(): WebGL2RenderingContext | null {
   try {
-    const probe = document.createElement("canvas");
-    return Boolean(probe.getContext("webgl2") ?? probe.getContext("webgl"));
+    return document.createElement("canvas").getContext("webgl2", {
+      antialias: true,
+      alpha: true,
+      premultipliedAlpha: true,
+      powerPreference: "high-performance",
+    });
   } catch {
-    return false;
+    return null;
   }
 }
 
-const renderTile = ({ id, name, mark, tone }: RibbonThing, active: boolean): string =>
-  `<button type="button" class="rib__tile rib__tile--${tone}${active ? " is-on" : ""}" data-rib="${id}" aria-pressed="${active}">
-    <span class="rib__mark">${mark}</span>
-    <span class="rib__label">${name}</span>
-  </button>`;
-
-/** The static rows, for browsers without WebGL. */
 function mountTiles(el: HTMLElement): void {
-  const models = THINGS.filter((t) => t.kind === "model");
-  const rest = THINGS.filter((t) => t.kind !== "model");
-  el.innerHTML = `<div class="rib">
-    <div class="rib__row rib__row--a">${models.map((t, i) => renderTile(t, i === 0)).join("")}</div>
-    <div class="rib__row rib__row--b">${rest.map((t) => renderTile(t, false)).join("")}</div>
-  </div>`;
-
-  const buttons = [...el.querySelectorAll<HTMLButtonElement>(".rib__tile")];
-  const pick = (id: string): void => {
-    const found = THINGS.find((t) => t.id === id) ?? THINGS[0];
-    if (!found) return;
-    for (const btn of buttons) {
-      const active = btn.dataset["rib"] === found.id;
-      btn.classList.toggle("is-on", active);
-      btn.setAttribute("aria-pressed", String(active));
-    }
-  };
-  for (const btn of buttons) {
-    const id = btn.dataset["rib"] ?? "";
-    btn.addEventListener("pointerenter", () => pick(id));
-    btn.addEventListener("focus", () => pick(id));
-    btn.addEventListener("click", () => pick(id));
-  }
+  const icons = THINGS.map(({ wide, compact, ink, mark, logo, kind }) => {
+    const art = mark.startsWith("/") ? `<img src="${mark}" alt="">` : mark;
+    return `<span class="rib__tile rib__tile--${kind}" style="--x:${wide[0]};--y:${wide[1]};--sx:${compact[0]};--sy:${compact[1]};color:${ink};--logo:${logo * 100}%">${art}</span>`;
+  }).join("");
+  el.innerHTML = `<div class="rib" aria-hidden="true"><span class="orb"></span>${icons}</div>`;
 }
 
 export function mountRibbon(el: HTMLElement): void {
-  if (!hasWebGL()) return mountTiles(el);
+  el.setAttribute("role", "img");
+  el.setAttribute("aria-label", `Opensteer surrounded by ${THINGS.map((t) => t.name).join(", ")}.`);
+  const gl = sceneContext();
+  if (!gl) return mountTiles(el);
   const tiles = (): void => mountTiles(el);
-  void import("./ribbon3d.js").then(({ mountFloating }) => mountFloating(el, tiles)).catch(tiles);
+  void import("./ribbon3d.js")
+    .then(({ mountFloating }) => mountFloating(el, tiles, gl))
+    .catch(tiles);
 }

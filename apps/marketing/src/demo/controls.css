@@ -83,7 +83,7 @@
   color: var(--ember);
 }
 .benefits-page {
-  background: #faf4f1;
+  background: #f2f7f6;
   color: #292529;
   font:
     16px/1.4 system-ui,
@@ -95,7 +95,7 @@
 }
 .benefits-login header .demo-logo,
 .benefits-account .demo-logo {
-  width: 66px;
+  width: 29px;
   height: 29px;
 }
 .benefits-form {
@@ -155,7 +155,7 @@
   gap: 17px;
   padding: 7px 20px;
   border-bottom: 1px solid #ede6e2;
-  background: #faf4f1;
+  background: #f2f7f6;
 }
 .benefits-signed nav {
   background: #fff;
@@ -206,16 +206,4 @@
 }
 #controls .ow[data-dock]:not([data-dock=""]) .ow__mid {
   width: 712px;
-}
-/* Gusto's favicon: its g alone, at a favicon's size. */
-.gusto-fav {
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-}
-.gusto-fav svg {
-  display: block;
-  width: 16px;
-  height: 16px;
 }

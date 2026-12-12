@@ -1,18 +1,13 @@
 import type { Chapter, Ctx } from "./story/engine.js";
-import { excelFav, type StoryTask } from "./story/kit.js";
+import { sheetFav, type StoryTask } from "./story/kit.js";
 import { appPlace, watchBar } from "./story/mac.js";
-import { agentClick, clickOn, selectRow, selectTab, YOU } from "./story/moves.js";
+import { clickOn, selectRow, selectTab, YOU } from "./story/moves.js";
 import { frame, isCompact, mountScene, windowStage } from "./story/scene.js";
 import { aim } from "./story/sites.js";
 import {
-  arFav,
-  arrow,
-  digikey,
-  dkFav,
+  quote,
   FIRST_ROW,
   LAST_ROW,
-  moFav,
-  mouser,
   PARTS,
   SAVED_ROW,
   SUPPLIER_COL,
@@ -27,9 +22,9 @@ import { enterHand, identify, studio, workPage, workTab, workspace } from "./sce
 import "./lightsplit.css";
 
 // ---------------------------------------------------------------------------
-// Your apps, signed in and ready: Gemini reads Maya's saved list at DigiKey, Mouser and Arrow,
-// where her account pricing shows, and fills the Excel workbook on her Mac with every price and the
-// cheapest source for each part. Maya steps into Excel and orders 2,500 instead of 500: the price
+// Your apps, signed in and ready: Gemini reads three quotes in Maya's purchasing portal,
+// where her account pricing shows, and fills the local bid sheet on her Mac with every price and the
+// cheapest source for each part. Maya steps into Bid Desk and orders 2,500 instead of 500: the price
 // breaks move, and the cheapest supplier for most parts changes under her.
 
 const task: StoryTask = {
@@ -39,29 +34,33 @@ const task: StoryTask = {
   title: "Price the Line 4 restock",
 };
 
-const XL = '[data-pl="excel"]';
+const XL = '[data-pl="bids"]';
 
 const render = (): string =>
   windowStage(
     workspace({
       tasks: [{ task, state: "work" }],
       tabs: [
-        workTab("dk", dkFav, "DigiKey · myLists"),
-        workTab("mo", moFav, "Mouser · Projects"),
-        workTab("ar", arFav, "Arrow · BOM Tool"),
-        { id: "excel", icon: excelFav, title: "Line 4 Restock.xlsx" },
+        ...SUPPLIERS.map((id) => workTab(id, sheetFav, `${SUPPLIER_NAME[id]} · Line 4 quote`)),
+        { id: "bids", icon: sheetFav, title: "Line 4 Restock" },
       ],
       place: "dk",
       places:
-        workPage("dk", "www.digikey.com", "/mylists/line-4-restock", dkFav, digikey(task)) +
-        workPage("mo", "www.mouser.com", "/MyMouser/Projects/line-4-restock", moFav, mouser(task)) +
-        workPage("ar", "www.arrow.com", "/en/bom-tool/line-4-restock", arFav, arrow(task)) +
-        appPlace("excel", {
-          icon: excelFav,
-          name: "Microsoft Excel",
+        SUPPLIERS.map((id) =>
+          workPage(
+            id,
+            "purchasing.northstar.internal",
+            `/quotes/line-4/${id}`,
+            sheetFav,
+            quote(id, task),
+          ),
+        ).join("") +
+        appPlace("bids", {
+          icon: sheetFav,
+          name: "Bid Desk",
           computer: studio,
           page: workbook(),
-          watch: watchBar("Microsoft Excel", studio),
+          watch: watchBar("Bid Desk", studio),
         }),
     }),
   );
@@ -71,14 +70,17 @@ const W = 1180;
 const H = 840;
 /** The window's corner on the pane, its sidebar of signed-in tabs, and the page beside it. */
 const opening = { x: -46, y: -46, w: 1010, h: 850 };
-const openingCompact = { x: -26, y: -26, w: 640, h: 660 };
+const openingCompact = { x: -26, y: -26, w: 746, h: 516 };
 /** The workbook, close enough to read every price. */
-const sheet = { x: 256, y: 46, w: 728, h: 612 };
-const sheetCompact = { x: 262, y: 120, w: 596, h: 620 };
+const sheet = { x: 252, y: 4, w: 912, h: 722 };
+const sheetCompact = { x: 258, y: 62, w: 910, h: 642 };
 /** The whole workbook, from the quantity cell to the bar under it that says whose turn it is. */
-const stepIn = { x: 256, y: 120, w: 924, h: 720 };
+const stepIn = { x: 256, y: 136, w: 924, h: 716 };
+const takeCompact = { x: 246, y: 188, w: 940, h: 660 };
+const quantity = { x: 254, y: 128, w: 632, h: 470 };
+const quantityCompact = { x: 258, y: 162, w: 480, h: 330 };
 /** A phone holds the quantity and the price columns through to the cheapest source. */
-const columnsCompact = { x: 452, y: 200, w: 540, h: 580 };
+const columnsCompact = { x: 270, y: 216, w: 726, h: 504 };
 
 const prices = (qty: number): number[][] => PARTS.map((p) => (qty >= 2500 ? p.at2500 : p.at500));
 
@@ -132,41 +134,38 @@ async function tick(ctx: Ctx, ref: string, from: number, to: number, ms = 520): 
   }
 }
 
+/** Run the row changes and the cursor together so a seek cancels both. */
+async function scanRows(ctx: Ctx, ms: number, visit: (r: number) => void): Promise<void> {
+  for (let r = 0; r < PARTS.length; r++) {
+    visit(r);
+    await ctx.wait(ms);
+  }
+}
+
 /** Gemini reads one supplier's list, row by row, from the price column. */
 async function readList(ctx: Ctx, id: SupplierId): Promise<void> {
   selectTab(ctx, id);
   identify(ctx, id, task);
   const page = ctx.all(`.sp--${id}`);
   await ctx.wait(260);
-  await aim(ctx, page, ".sp__priceHead", 0.4, 0.55);
-  const last = aim(ctx, page, `tr[data-r="${PARTS.length - 1}"] .sp__price`, 0.4, 0.5);
-  for (let r = 0; r < PARTS.length; r++) {
-    ctx.cls(`.sp--${id} tr[data-r="${r}"]`, "is-read");
-    await ctx.wait(70);
-  }
-  await last;
+  await aim(ctx, page, ".sp__priceHead", 0.02, 0.55);
+  await Promise.all([
+    aim(ctx, page, `tr[data-r="${PARTS.length - 1}"] .sp__price`, 0.02, 0.5),
+    scanRows(ctx, 70, (r) => ctx.cls(`.sp--${id} tr[data-r="${r}"]`, "is-read")),
+  ]);
   await ctx.wait(160);
 }
 
 /** ...and writes that column of the workbook. */
 async function writeColumn(ctx: Ctx, id: SupplierId, qty: number): Promise<void> {
-  selectTab(ctx, "excel");
-  identify(ctx, "excel", task);
-  const xl = ctx.all(".xl");
   const col = SUPPLIER_COL[id];
   const i = SUPPLIERS.indexOf(id);
   const unit = prices(qty);
   select(ctx, `${col}${FIRST_ROW}`);
-  await aim(ctx, xl, `[data-cell="${col}${FIRST_ROW}"]`, 0.5, 0.55);
-  await agentClick(ctx, xl);
+  await ctx.wait(130);
   select(ctx, `${col}${FIRST_ROW}`, `${col}${LAST_ROW}`);
   formula(ctx, `${unit[0]![i]}`);
-  const glide = aim(ctx, xl, `[data-cell="${col}${LAST_ROW}"]`, 0.5, 0.55);
-  for (let r = 0; r < PARTS.length; r++) {
-    put(ctx, `${col}${FIRST_ROW + r}`, usd(unit[r]![i]!));
-    await ctx.wait(62);
-  }
-  await glide;
+  await scanRows(ctx, 62, (r) => put(ctx, `${col}${FIRST_ROW + r}`, usd(unit[r]![i]!)));
   await ctx.wait(220);
 }
 
@@ -196,7 +195,7 @@ function mix(qty: number): Mix {
   };
 }
 
-/** Marks each part's cheapest price with Excel's "Good" style, as conditional formatting does. */
+/** Marks each part's cheapest price with a green highlight, as conditional formatting does. */
 function markBest(ctx: Ctx, m: Mix): void {
   PARTS.forEach((_, r) => {
     for (const id of SUPPLIERS)
@@ -205,21 +204,17 @@ function markBest(ctx: Ctx, m: Mix): void {
 }
 
 async function writeBest(ctx: Ctx, m: Mix, flash = "is-new"): Promise<void> {
-  const xl = ctx.all(".xl");
   select(ctx, `E${FIRST_ROW}`, `F${LAST_ROW}`);
   formula(ctx, `=MIN(B${FIRST_ROW}:D${FIRST_ROW})`);
-  const glide = aim(ctx, xl, `[data-cell="F${LAST_ROW}"]`, 0.4, 0.55);
   PARTS.forEach((_, r) => {
     for (const id of SUPPLIERS)
       ctx.cls(`.xl [data-cell="${SUPPLIER_COL[id]}${FIRST_ROW + r}"]`, "is-good", false);
   });
-  for (let r = 0; r < PARTS.length; r++) {
+  await scanRows(ctx, 70, (r) => {
     put(ctx, `E${FIRST_ROW + r}`, usd(m.best[r]!), flash);
     put(ctx, `F${FIRST_ROW + r}`, SUPPLIER_NAME[m.from[r]!], flash);
     ctx.cls(`.xl [data-cell="${SUPPLIER_COL[m.from[r]!]}${FIRST_ROW + r}"]`, "is-good");
-    await ctx.wait(70);
-  }
-  await glide;
+  });
   markBest(ctx, m);
   select(ctx, `B${TOTAL_ROW}`, `E${TOTAL_ROW}`);
   formula(ctx, `=SUMPRODUCT($B$2,B${FIRST_ROW}:B${LAST_ROW})`);
@@ -239,8 +234,8 @@ async function writeTotals(ctx: Ctx, from: Mix | null, to: Mix): Promise<void> {
 
 const restock: Chapter = {
   id: "restock",
-  ms: 17000,
   async run(ctx) {
+    ctx.cls(".sc", "is-compact", isCompact(ctx));
     selectTab(ctx, "dk");
     selectRow(ctx, task.id);
     ctx.set(XL, "ctl", "agent");
@@ -250,44 +245,49 @@ const restock: Chapter = {
     // A phone can't hold the tabs and the price column at once: show the tabs, then the list.
     if (isCompact(ctx)) await ctx.frame(sheetCompact, 900);
 
-    // Three signed-in lists, one column each, as fast as the pages load.
-    await readList(ctx, "dk");
-    await frame(ctx, sheet, sheetCompact, 900);
-    await writeColumn(ctx, "dk", 500);
-    await readList(ctx, "mo");
-    await writeColumn(ctx, "mo", 500);
-    await readList(ctx, "ar");
-    await writeColumn(ctx, "ar", 500);
+    // Read the three quotes in sequence, then stay in one workbook for the handoff.
+    for (const id of SUPPLIERS) await readList(ctx, id);
+    selectTab(ctx, "bids");
+    identify(ctx, "bids", task);
+    await frame(ctx, sheet, sheetCompact, 850);
+    for (const id of SUPPLIERS) await writeColumn(ctx, id, 500);
 
     // The cheapest source for every part, and what the mix saves.
-    if (isCompact(ctx)) await ctx.frame(columnsCompact, 900);
     const at500 = mix(500);
     await writeBest(ctx, at500);
     await writeTotals(ctx, null, at500);
-    ctx.cls(".xl", "is-idle");
-    await ctx.wait(1300);
+    await ctx.wait(600);
 
-    // Maya just clicks into the same Excel window and orders 2,500 instead.
-    await frame(ctx, stepIn, columnsCompact, 900);
-    await enterHand(ctx, `.xl [data-cell="C${FIRST_ROW + 3}"]`, 0.6, 0.5);
-    await clickOn(ctx, `.xl [data-cell="B2"]`, 0.4, 0.55);
+    // Use the same takeover control as the app watch pane. The worksheet stays in place.
+    await frame(ctx, stepIn, takeCompact, 760);
+    await ctx.wait(600);
+    await enterHand(ctx, `.xl [data-cell="F${TOTAL_ROW}"]`);
+    await clickOn(ctx, `${XL} .pl__take`);
     ctx.set(XL, "ctl", "you");
+    await Promise.all([
+      clickOn(ctx, '.xl [data-cell="B2"]', 0.4, 0.55),
+      frame(ctx, quantity, quantityCompact, 820),
+    ]);
     select(ctx, "B2");
-    formula(ctx, "500");
-    ctx.cls(`.xl [data-cell="B2"]`, "is-editing");
-    for (const el of ctx.all(`.xl [data-cell="B2"]`)) el.textContent = "";
-    await ctx.type(`.xl [data-cell="B2"]`, "2500", { cps: 16 });
-    formula(ctx, "2500");
+    ctx.cls('.xl [data-cell="B2"]', "is-editing");
+    await ctx.type('.xl [data-cell="B2"], .xl__f', "2500", { cps: 12 });
     await ctx.wait(260);
-    ctx.cls(`.xl [data-cell="B2"]`, "is-editing", false);
+    ctx.cls('.xl [data-cell="B2"]', "is-editing", false);
     put(ctx, "B2", "2,500", "is-recalc");
     select(ctx, "B3");
     formula(ctx, "");
 
-    // Every price break moves, and the cheapest supplier changes for most parts.
+    await ctx.wait(560);
+    ctx.cls(YOU, "is-on", false);
+    ctx.set(XL, "ctl", "agent");
+    await frame(ctx, stepIn, columnsCompact, 850);
+
+    // The agent resumes at the new quantity and replaces the price block.
     const at2500 = mix(2500);
     const unit = prices(2500);
-    PARTS.forEach((_, r) =>
+    select(ctx, `B${FIRST_ROW}`, `D${LAST_ROW}`);
+    formula(ctx, String(unit[0]![0]));
+    await scanRows(ctx, 85, (r) =>
       SUPPLIERS.forEach((id, i) =>
         put(ctx, `${SUPPLIER_COL[id]}${FIRST_ROW + r}`, usd(unit[r]![i]!), "is-recalc"),
       ),
@@ -303,17 +303,16 @@ const restock: Chapter = {
       );
     });
     await writeTotals(ctx, at500, at2500);
-    await ctx.wait(900);
-    ctx.cls(YOU, "is-on", false);
-    ctx.set(XL, "ctl", "agent");
-    await ctx.wait(3200);
+    select(ctx, `E${SAVED_ROW}`);
+    formula(ctx, `=MIN(B${TOTAL_ROW}:D${TOTAL_ROW})-E${TOTAL_ROW}`);
+    await ctx.wait(1550);
   },
 };
 
 export function mountLightSplit(el: HTMLElement): void {
   mountScene(el, {
     label:
-      "Gemini reads Maya’s saved parts lists at DigiKey, Mouser, and Arrow, signed in with her account pricing, and fills an Excel workbook with every price and the cheapest supplier for each part. Maya changes the order quantity from 500 to 2,500 in the same workbook, and the cheapest supplier changes for most parts.",
+      "Gemini reads three private quotes from DigiKey, Mouser and Arrow in Maya’s purchasing portal, and fills a local bid sheet with every price and the cheapest supplier for each part. Maya takes over, changes the quantity from 500 to 2,500 and hands the sheet back to Gemini, who updates the prices and highlights the new savings.",
     width: W,
     height: H,
     render,

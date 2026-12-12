@@ -2,7 +2,7 @@ import * as CANNON from "cannon-es";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
-import { OPENSTEER, THINGS, type RibbonThing } from "./ribbon.js";
+import { THINGS, type RibbonThing } from "./ribbon.js";
 
 /**
  * Dark lacquered glass slabs, shaped like app icons, floating in slow water-like drag around a
@@ -18,12 +18,8 @@ const TURN_C = 1.5; // drag on turning (1/s)
 const GRAB_K = 28; // the hand's spring when holding something (1/s²)
 const GRAB_C = 5.5; // its damping (1/s)
 const BRUSH = 0.22; // how much of the hand's speed a brushed object picks up
-/** Where the outer ring's apps and devices rest, in degrees, in THINGS order. */
-const REST_ANGLES = [90, 160, 200, 252, 288, 340, 20];
 
 type Body = {
-  id: string;
-  name: string;
   kind: RibbonThing["kind"] | "pearl";
   home: CANNON.Vec3;
   /** Its current size, and its size and depth as built (resizes scale from these). */
@@ -89,8 +85,8 @@ function slabGeometry(s: number): { geo: THREE.BufferGeometry; depth: number } {
   return { geo: g, depth: zMax - zMin };
 }
 
-/** Rasters the sourced SVG for the mark printed on the glass. */
-function svgTexture(
+/** Rasters the app artwork or sourced SVG for the mark printed on the glass. */
+function markTexture(
   svg: string,
   ink: string,
   renderer: THREE.WebGLRenderer,
@@ -112,22 +108,22 @@ function svgTexture(
       resolve(tex);
     };
     img.onerror = () => resolve(null);
-    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+    img.src = svg.startsWith("/")
+      ? svg
+      : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
   });
 }
 
-export function mountFloating(el: HTMLElement, fallback: () => void): void {
+export function mountFloating(
+  el: HTMLElement,
+  fallback: () => void,
+  gl: WebGL2RenderingContext,
+): void {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const coarse = matchMedia("(pointer: coarse)").matches;
-  const sway = reduced ? 0 : 1;
 
-  // Made before anything touches the page, so a failure here falls back to the static tiles.
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    alpha: true,
-    premultipliedAlpha: true,
-    powerPreference: "high-performance",
-  });
+  const canvas = gl.canvas as HTMLCanvasElement;
+  const renderer = new THREE.WebGLRenderer({ canvas, context: gl, alpha: true });
   let ratio = Math.min(window.devicePixelRatio || 1, coarse ? 1.75 : 2);
   renderer.setPixelRatio(ratio);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -138,17 +134,9 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   // Clear, so the slabs float on the pane itself rather than on a backdrop of their own.
   renderer.setClearColor(0x000000, 0);
 
-  // Keyboard and screen reader users pick from a list of the same things; each pick nudges its
-  // slab.
-  el.innerHTML = `<div class="rib3d"></div>
-    <ul class="rib3d__list" aria-label="Models, apps, and devices">${[
-      ...THINGS,
-      { id: "opensteer", ...OPENSTEER },
-    ]
-      .map(({ id, name }) => `<li><button type="button" data-rib="${id}">${name}</button></li>`)
-      .join("")}</ul>`;
-  const stage = el.querySelector<HTMLElement>(".rib3d")!;
-  const canvas = renderer.domElement;
+  const stage = document.createElement("div");
+  stage.className = "rib3d";
+  el.replaceChildren(stage);
   canvas.setAttribute("aria-hidden", "true");
   stage.appendChild(canvas);
 
@@ -165,24 +153,24 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   // onto the pane they float over, with no lit surface of their own behind them.
   const wall = new THREE.Mesh(
     new THREE.PlaneGeometry(90, 60),
-    new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.3 }),
+    new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.12 }),
   );
   wall.position.z = -2;
   wall.receiveShadow = true;
   scene.add(wall);
 
-  const key = new THREE.SpotLight(0xfff1e8, 700, 0, 0.5, 0.95, 2);
+  const key = new THREE.SpotLight(0xfff1e8, 385, 0, 0.5, 0.95, 2);
   key.position.set(-5, 8.5, 12);
   key.target.position.set(0.4, -0.6, 0);
   key.castShadow = true;
-  key.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048);
+  key.shadow.mapSize.set(coarse ? 512 : 1024, coarse ? 512 : 1024);
   key.shadow.bias = -0.0003;
   key.shadow.normalBias = 0.02;
   key.shadow.camera.near = 6;
   key.shadow.camera.far = 40;
   // Soft, wide penumbras like a big softbox, never hard cut-outs.
-  key.shadow.radius = coarse ? 10 : 16;
-  key.shadow.blurSamples = coarse ? 12 : 24;
+  key.shadow.radius = coarse ? 5 : 8;
+  key.shadow.blurSamples = coarse ? 8 : 12;
   scene.add(key, key.target);
   const rim = new THREE.DirectionalLight(0xf3c9b8, 2.2);
   rim.position.set(7, 3, -6);
@@ -218,59 +206,47 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   );
 
   /* Layout. */
-  let W = 1;
+  let W = 0;
+  let H = 0;
   let S = 1.1;
   const frame = { w: 10, h: 8 };
-  const narrow = (): boolean => W < 560;
-  function measure(): void {
+  const narrow = (width = W): boolean => width < 560;
+  function measure(): boolean {
     const r = stage.getBoundingClientRect();
+    if (W === r.width && H === r.height) return false;
     W = Math.max(1, r.width);
-    const H = Math.max(1, r.height);
+    H = Math.max(1, r.height);
     renderer.setSize(W, H, false);
     camera.aspect = W / H;
     camera.updateProjectionMatrix();
     frame.h = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.z;
     frame.w = frame.h * camera.aspect;
+    return true;
   }
   measure();
-  // A phone's stage is tall and thin, so its slabs are smaller and its rings taller than wide.
   const scaleFor = (): number =>
     narrow()
-      ? Math.min(frame.w * 0.13, 0.9)
-      : clamp(Math.min(frame.w, frame.h * 1.6) * 0.085, 0.85, 1.25);
+      ? Math.min(frame.w * 0.131, 0.96)
+      : clamp(Math.min(frame.w, frame.h * 1.68) * 0.082, 0.85, 1.25);
   S = scaleFor();
   const S0 = S;
-  const PR = S * 0.74;
+  const PR = S * 0.94;
   const sizeOf = (t: RibbonThing): number =>
     S * (t.kind === "model" ? 1.12 : t.kind === "device" ? 0.92 : 1);
 
   const homes = new Map<string, CANNON.Vec3>();
   function placeHomes(): void {
-    const ax = narrow() ? frame.w * 0.36 : Math.min(frame.w * 0.33, frame.h * 0.78);
-    const ay = frame.h * (narrow() ? 0.36 : 0.31);
-    const cy = narrow() ? 0 : frame.h * 0.03;
-    const models = THINGS.filter((t) => t.kind === "model");
-    const rest = THINGS.filter((t) => t.kind !== "model");
     const set = (id: string, x: number, y: number, z: number): void => {
       const v = homes.get(id);
       if (v) v.set(x, y, z);
       else homes.set(id, new CANNON.Vec3(x, y, z));
     };
-    models.forEach((t, i) => {
-      const th = Math.PI / 4 + (i / models.length) * Math.PI * 2;
-      set(t.id, Math.cos(th) * ax * 0.64, cy + Math.sin(th) * ay * 0.64, 0.35);
+    THINGS.forEach((thing, i) => {
+      const [x, y] = narrow() ? thing.compact : thing.wide;
+      const span = narrow() ? frame.w : Math.min(frame.w, frame.h * 2.55);
+      set(thing.id, x * span, y * frame.h, 0.23 * Math.cos(2 * i));
     });
-    rest.forEach((t, i) => {
-      // Spread so no outer slab sits straight above or below an inner one.
-      const th = ((REST_ANGLES[i] ?? (i / rest.length) * 360) * Math.PI) / 180;
-      set(
-        t.id,
-        Math.cos(th) * ax * 1.04,
-        cy + Math.sin(th) * ay * 1.04,
-        -0.25 + ((i * 0.37) % 0.6),
-      );
-    });
-    set("opensteer", 0, cy, 0);
+    set("opensteer", 0, 0, 0);
   }
 
   // Six invisible panes of glass keep everything inside the picture.
@@ -299,44 +275,43 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   placeBounds();
 
   /* Objects. */
+  // Soften the studio reflections so even a face angled into the key light keeps its logo.
   const slabMat = new THREE.MeshPhysicalMaterial({
     color: 0x151312,
-    roughness: 0.28,
+    roughness: 0.49,
     metalness: 0,
-    clearcoat: 1,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 0.55,
-    specularIntensity: 0.7,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.42,
+    envMapIntensity: 0.36,
+    specularIntensity: 0.3,
   });
-  const geoCache = new Map<string, { geo: THREE.BufferGeometry; depth: number }>();
-  const slabFor = (s: number): { geo: THREE.BufferGeometry; depth: number } => {
-    const k = s.toFixed(3);
-    let g = geoCache.get(k);
-    if (!g) geoCache.set(k, (g = slabGeometry(s)));
-    return g;
-  };
+  // Every tile has the same bevel and silhouette, at a different scale.
+  const slab = slabGeometry(1);
+  const face = new THREE.PlaneGeometry(1, 1);
 
   const objs: Body[] = [];
   for (const t of THINGS) {
     const s = sizeOf(t);
-    const { geo, depth } = slabFor(s);
-    const mesh = new THREE.Mesh(geo, slabMat);
+    const depth = slab.depth * s;
+    const mesh = new THREE.Mesh(slab.geo, slabMat);
+    mesh.scale.setScalar(s);
+    mesh.visible = false;
     mesh.castShadow = true;
     const logoMat = new THREE.MeshPhysicalMaterial({
       transparent: true,
       depthWrite: false,
-      roughness: 0.32,
+      roughness: 0.55,
       metalness: 0,
-      clearcoat: 0.7,
-      clearcoatRoughness: 0.1,
+      specularIntensity: 0.16,
       emissive: 0xffffff,
       emissiveIntensity: 0.16,
       envMapIntensity: 0.3,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     });
-    const logo = new THREE.Mesh(new THREE.PlaneGeometry(s * t.logo, s * t.logo), logoMat);
-    logo.position.z = depth / 2 + 0.002;
+    const logo = new THREE.Mesh(face, logoMat);
+    logo.scale.setScalar(t.logo);
+    logo.position.z = slab.depth / 2 + 0.002 / s;
     logo.visible = false;
     mesh.add(logo);
     scene.add(mesh);
@@ -351,7 +326,7 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
     body.position.copy(home);
     world.addBody(body);
     const o: Body = {
-      ...t,
+      kind: t.kind,
       home,
       s,
       s0: s,
@@ -363,12 +338,14 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
     };
     mesh.userData["o"] = o;
     objs.push(o);
-    void svgTexture(t.mark, t.ink, renderer).then((tex) => {
+    void markTexture(t.mark, t.ink, renderer).then((tex) => {
       if (!tex) return;
       logoMat.map = tex;
       logoMat.emissiveMap = tex;
       logoMat.needsUpdate = true;
       logo.visible = true;
+      mesh.visible = true;
+      wake();
     });
   }
 
@@ -376,18 +353,18 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   const pearl = new THREE.Mesh(
     new THREE.SphereGeometry(PR, coarse ? 64 : 96, coarse ? 48 : 64),
     new THREE.MeshPhysicalMaterial({
-      color: 0xd6bbb0,
-      roughness: 0.14,
-      metalness: 0.05,
+      color: 0xe3b4a4,
+      roughness: 0.33,
+      metalness: 0.24,
       clearcoat: 1,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.13,
       iridescence: 1,
       iridescenceIOR: 1.45,
       iridescenceThicknessRange: [260, 720],
       sheen: 0.5,
       sheenRoughness: 0.35,
       sheenColor: new THREE.Color(0xffd8c8),
-      envMapIntensity: 1.25,
+      envMapIntensity: 0.28,
     }),
   );
   pearl.castShadow = true;
@@ -403,8 +380,6 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   pearlBody.position.copy(pearlHome);
   world.addBody(pearlBody);
   const pearlObj: Body = {
-    id: "opensteer",
-    ...OPENSTEER,
     kind: "pearl",
     home: pearlHome,
     s: PR * 2,
@@ -456,7 +431,7 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
       // Drift: a slow current moves each resting place a little, several seconds per sway.
       const k = isPearl ? 0.6 : HOME_K;
       const c = isPearl ? 1.2 : HOME_C;
-      const sw = sway * (isPearl ? 0.4 : 1);
+      const sw = reduced ? 0 : isPearl ? 0.4 : 1;
       const hx = home.x + Math.sin(t * 0.31 * fr[0]! + ph[0]!) * 0.12 * sw;
       const hy = home.y + Math.sin(t * 0.27 * fr[1]! + ph[1]!) * 0.1 * sw;
       const hz = home.z + Math.sin(t * 0.22 * fr[2]! + ph[2]!) * 0.18 * sw;
@@ -511,18 +486,9 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   const objOf = (hit: THREE.Intersection | null): Body | null =>
     (hit?.object.userData["o"] as Body | undefined) ?? null;
 
-  // A finger on an object holds it; a finger anywhere else scrolls the page as usual.
-  canvas.addEventListener(
-    "touchstart",
-    (e) => {
-      const tch = e.touches[0];
-      if (tch && cast(tch.clientX, tch.clientY)) e.preventDefault();
-    },
-    { passive: false },
-  );
-
+  // Preserve native vertical scrolling even over a model on a touch screen.
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || owner !== null) return;
+    if (reduced || e.button !== 0 || owner !== null) return;
     const hit = cast(e.clientX, e.clientY);
     const o = objOf(hit);
     if (!hit || !o) return;
@@ -565,7 +531,7 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   };
 
   canvas.addEventListener("pointermove", (e) => {
-    if (owner !== null && e.pointerId !== owner) return;
+    if (reduced || (owner !== null && e.pointerId !== owner)) return;
     aimAt(e.clientX, e.clientY);
     if (held?.held) {
       if (ray.ray.intersectPlane(grabPlane, hit3)) held.held.target.set(hit3.x, hit3.y, hit3.z);
@@ -579,7 +545,7 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
         const vx = (hit3.x - hand.p.x) / dt;
         const vy = (hit3.y - hand.p.y) / dt;
         hand.v.set(hand.v.x * 0.5 + vx * 0.5, hand.v.y * 0.5 + vy * 0.5, 0);
-        if (dt < 0.1 && !reduced) brush(dt);
+        if (dt < 0.1) brush(dt);
       }
       hand.p.copy(hit3);
       hand.t = now;
@@ -617,10 +583,10 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   let entered = false;
   let raf = 0;
   let last = 0;
-  // A phone that cannot keep up drops to a lower resolution once, instead of stuttering.
+  // Lower the pixel density on displays that struggle at full resolution.
   let slowFrames = 0;
   let measured = 0;
-  let still = 0;
+
   let lost = false;
 
   function enter(): void {
@@ -631,10 +597,10 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
       if (o.kind === "pearl") continue;
       const h = o.home;
       const len = Math.hypot(h.x, h.y) || 1;
-      o.body.position.set(h.x + (h.x / len) * 1.6, h.y + (h.y / len) * 1.1, -1.3);
+      o.body.position.set(h.x + (h.x / len) * 0.45, h.y + (h.y / len) * 0.38, -0.65);
       o.body.quaternion.setFromEuler(
-        (Math.random() - 0.5) * 1.2,
-        (Math.random() - 0.5) * 1.2,
+        (Math.random() - 0.5) * 0.65,
+        (Math.random() - 0.5) * 0.65,
         (Math.random() - 0.5) * 0.8,
       );
     }
@@ -646,34 +612,24 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
     raf = requestAnimationFrame(loop);
     const ms = last ? ts - last : 16.7;
     last = ts;
-    if (measured < 120 && ratio > 1) {
+    if (measured < 48 && ratio > 1) {
       measured++;
       if (ms > 24) slowFrames++;
-      if (measured === 120 && slowFrames > 50) {
+      if (measured === 48 && slowFrames > 20) {
         ratio = 1;
         renderer.setPixelRatio(ratio);
-        measure();
       }
     }
-    world.step(1 / 60, Math.min(0.05, ms / 1000), 4);
+    const dt = Math.min(0.05, ms / 1000);
+    if (!reduced) world.step(1 / 60, dt, 4);
     sync();
     renderer.render(scene, camera);
-    // With reduced motion nothing sways, so once everything has come to rest the loop sleeps
-    // until a hand or a key moves something again.
-    if (reduced && !held) {
-      const moving = objs.some(
-        ({ body: b }) =>
-          b.velocity.lengthSquared() > 1e-4 || b.angularVelocity.lengthSquared() > 1e-4,
-      );
-      still = moving ? 0 : still + 1;
-      if (still > 30) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      }
+    if (reduced) {
+      cancelAnimationFrame(raf);
+      raf = 0;
     }
   }
   function wake(): void {
-    still = 0;
     if (raf || !visible || document.hidden || lost) return;
     last = 0;
     raf = requestAnimationFrame(loop);
@@ -682,12 +638,13 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
   // Sizes follow the stage: crossing to a phone's layout shrinks every slab and its collision box
   // together, instead of crowding desktop-sized slabs into a narrow room.
   function resize(): void {
-    measure();
+    const previousWidth = W;
+    if (!measure()) return;
     const k = scaleFor() / S0;
     S = S0 * k;
     for (const o of objs) {
       o.s = o.s0 * k;
-      o.mesh.scale.setScalar(k);
+      o.mesh.scale.setScalar(o.kind === "pearl" ? k : o.s);
       const b = o.body;
       // removeShape edits b.shapes, so walk a copy.
       for (const shape of b.shapes.slice()) b.removeShape(shape);
@@ -699,24 +656,36 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
     }
     placeHomes();
     placeBounds();
+    // Large width changes can put the old layout outside the new collision walls.
+    // Place the bodies directly at their new homes instead of flinging them inward.
+    const changedLayout = narrow(previousWidth) !== narrow();
+    if (Math.abs(previousWidth - W) > W * 0.1 || changedLayout || reduced) {
+      for (const o of objs) {
+        if (o.held) continue;
+        o.body.position.copy(o.home);
+        o.body.velocity.setZero();
+        o.body.angularVelocity.setZero();
+      }
+    }
     sync();
-    renderer.render(scene, camera);
+    if (visible) renderer.render(scene, camera);
     wake();
   }
   const resizing = new ResizeObserver(resize);
   resizing.observe(stage);
+  // Leave the GPU free for the phones while only the edge of this panel is in view.
+  const visibilityThreshold = 0.15;
   const seeing = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
-        visible = e.isIntersecting;
+        visible = e.intersectionRatio >= visibilityThreshold;
         if (visible) wake();
       }
     },
-    { threshold: 0.05 },
+    { threshold: visibilityThreshold },
   );
   seeing.observe(stage);
   document.addEventListener("visibilitychange", wake);
-
   // A lost GPU context (a driver reset, too many tabs) swaps in the static tiles.
   canvas.addEventListener("webglcontextlost", () => {
     lost = true;
@@ -728,19 +697,6 @@ export function mountFloating(el: HTMLElement, fallback: () => void): void {
     renderer.dispose();
     fallback();
   });
-
-  for (const btn of el.querySelectorAll<HTMLButtonElement>(".rib3d__list button")) {
-    const o = objs.find((q) => q.id === btn.dataset["rib"]);
-    if (!o) continue;
-    const pick = (): void => {
-      if (reduced || o.kind === "pearl") return;
-      // A small turn, as if tapped on its corner, so the picked slab is easy to spot.
-      o.body.angularVelocity.set(0.6, -0.9, 0.2);
-      wake();
-    };
-    btn.addEventListener("focus", pick);
-    btn.addEventListener("click", pick);
-  }
 
   enter();
   sync();

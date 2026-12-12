@@ -69,7 +69,14 @@ export async function aim(
   fx = 0.5,
   fy = 0.5,
 ): Promise<void> {
-  const glides: Promise<void>[] = [];
+  // Finish measuring all live views before changing classes on any one of them.
+  const targets: {
+    root: HTMLElement;
+    pointer: HTMLElement;
+    to: Point;
+    flipX: boolean;
+    flipY: boolean;
+  }[] = [];
   let arrived = false;
   for (const root of copies) {
     const pointer = root.querySelector<HTMLElement>(":scope > .acur");
@@ -88,10 +95,22 @@ export async function aim(
     }
     // The product's rule: the label hangs to the other side when it would cross the picture's edge.
     const label = pointer.querySelector<HTMLElement>(".acur__name");
-    const w = label?.offsetWidth ?? 0;
-    const h = label?.offsetHeight ?? 0;
-    root.classList.toggle("is-flip", to.x + LABEL_X + w > root.clientWidth);
-    root.classList.toggle("is-flip-y", to.y + LABEL_Y + h > root.clientHeight);
+    // The four-up overview enlarges the cursor independently of the page.
+    const scale = Number.parseFloat(getComputedStyle(pointer).scale) || 1;
+    const w = (label?.offsetWidth ?? 0) * scale;
+    const h = (label?.offsetHeight ?? 0) * scale;
+    targets.push({
+      root,
+      pointer,
+      to,
+      flipX: to.x + LABEL_X * scale + w > root.clientWidth,
+      flipY: to.y + LABEL_Y * scale + h > root.clientHeight,
+    });
+  }
+  const glides: Promise<void>[] = [];
+  for (const { root, pointer, to, flipX, flipY } of targets) {
+    root.classList.toggle("is-flip", flipX);
+    root.classList.toggle("is-flip-y", flipY);
     root.classList.remove("is-quiet");
     const fresh = !root.classList.contains("is-aimed") || root.classList.contains("is-idle");
     if (fresh) arrived = true;

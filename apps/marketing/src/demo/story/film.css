@@ -1,14 +1,10 @@
-/* Every film: a fixed size canvas the camera pans and zooms across, and the hero's pause control. */
+/* Every film uses a fixed size canvas the camera pans and zooms across. */
 
 .film-view {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  transition: opacity 600ms var(--ease-out);
-}
-.film-view.is-rewinding {
-  opacity: 0;
 }
 .film {
   position: absolute;
@@ -120,50 +116,6 @@
 }
 .fc--touch::after {
   display: none;
-}
-
-/* ---------- The pause control ---------- */
-/* One quiet control: pause. It surfaces when the pointer is over the film or it has focus. */
-.film-toggle {
-  position: absolute;
-  right: 16px;
-  bottom: 16px;
-  z-index: 3;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 50%;
-  background: rgb(20 16 14 / 55%);
-  color: var(--text);
-  cursor: pointer;
-  opacity: 0;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  transition: opacity 260ms var(--ease-out);
-}
-.hero__film:hover .film-toggle,
-.film-toggle:focus-visible,
-.film-toggle.is-paused {
-  opacity: 1;
-}
-@media (hover: none) {
-  .film-toggle {
-    opacity: 0.7;
-  }
-}
-.film-toggle svg {
-  width: 13px;
-  height: 13px;
-  fill: currentColor;
-}
-.film-toggle .i-play,
-.film-toggle.is-paused .i-pause {
-  display: none;
-}
-.film-toggle.is-paused .i-play {
-  display: block;
 }
 
 /* ---------- Beams: a command crossing from one device to another ---------- */

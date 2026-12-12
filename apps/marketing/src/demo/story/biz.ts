@@ -5,17 +5,17 @@ import { opensteerAppIcon } from "./phone.js";
 import { agentPointer } from "./sites.js";
 
 /**
- * The business pages the hero film works in: a Salesforce report signed in on the Work profile,
- * the board deck in PowerPoint on the Mac mini, and ChatGPT in a browser on the side. Each is drawn
+ * The business pages the hero film works in: a read-only intranet report in the Work profile,
+ * the board deck in Keynote on the Mac mini, and ChatGPT in a browser on the side. Each is drawn
  * once and can be drawn again inside the phone; the script moves them forward with data attributes.
  */
 
-export const sfCloud = brandIcon("salesforce");
-export const pptIcon = brandIcon("powerpoint");
+export const ledgerIcon = brandIcon("ledger");
+export const boardIcon = brandIcon("boardroom");
 export const gptMark = brandIcon("openai");
 
 // ---------------------------------------------------------------------------
-// Salesforce: the Q3 pipeline report
+// Northstar’s intranet: the Q3 pipeline report
 
 const DEALS = [
   ["Northwind Health", "Enterprise renewal", "$640,000", "Closed Won", "Sep 28"],
@@ -56,19 +56,19 @@ export function crm(
     <div class="site__scroll">
       <header class="crm__nav">
         <div class="crm__global">
-          <span class="crm__logo">${sfCloud}</span>
-          <span class="crm__search">${ic("ui-search")}Search…</span>
+          <span class="crm__logo">${ledgerIcon}Northstar <b>Intranet</b></span>
+          <span class="crm__search">${ic("ui-search")}Find an account</span>
           <span class="crm__actions">${ic("ui-star")}${ic("ui-settings")}${ic("ui-bell")}<span class="crm__me">A</span></span>
         </div>
-        <div class="crm__navigation">${ic("ui-grid")}<b class="crm__app">Sales</b>
+        <div class="crm__navigation">${ic("ui-grid")}<b class="crm__app">Sales ledger</b>
           <nav><span>Home</span><span>Opportunities</span><span>Accounts</span><span class="is-on">Reports ${ic("ui-chevron-down")}</span><span>Dashboards</span></nav>
         </div>
       </header>
       <section class="crm__head">
         <small>${ic("ui-chart-column")}Report · Opportunities</small>
         <h3>Q3 Pipeline by Region</h3>
-        <div class="crm__filters"><span class="crm__chip crm__chip--q">Close date: <b>Q3 FY25</b>${ic("ui-chevron-down")}</span><span class="crm__chip">Owner: All</span><span class="crm__chip">Stage: All</span></div>
-        <span class="crm__export">${ic("ui-download")}Export</span>
+        <div class="crm__filters"><span class="crm__chip crm__chip--q">Close date: <b>Q3 FY26</b>${ic("ui-chevron-down")}</span><span class="crm__chip">Owner: All</span><span class="crm__chip">Stage: All</span></div>
+        <span class="crm__access">${ic("ui-file")}View only</span>
       </section>
       <section class="crm__kpis">
         <div><small>Closed won</small><b>$4.82M</b><em>▲ 38% vs Q2</em></div>
@@ -87,7 +87,7 @@ export function crm(
 }
 
 // ---------------------------------------------------------------------------
-// PowerPoint: the board deck an agent builds, slide by slide
+// Keynote: the board deck an agent builds, slide by slide
 
 /** The deck's slides, as thumbnails and as the slide on stage. */
 const SLIDES = [
@@ -101,14 +101,14 @@ const SLIDES = [
 const slideBody = (kind: (typeof SLIDES)[number]["kind"]): string => {
   switch (kind) {
     case "title":
-      return `<div class="sl sl--title"><i class="sl__mark"></i><h5>Q3 Board Update</h5><p>Northstar · Board meeting, October 16</p></div>`;
+      return `<div class="sl sl--title"><h5>Q3 Board<br/>Update</h5><p></p></div>`;
     case "bars":
       return `<div class="sl sl--bars"><h5 class="sl__h"><span class="pp__titleText">Q3 bookings by region</span></h5>
         <div class="sl__chart">${REGIONS.map(
           ([name, q3], i) =>
             `<div class="sl__bar" style="--h:${((q3 / 1.8) * 100).toFixed(1)}%;--i:${i}"><i></i><b>$${q3.toFixed(1)}M</b><small>${name}</small></div>`,
         ).join("")}</div>
-        <p class="sl__note">Closed won $4.82M · up 38% on Q2 · Source: Salesforce</p></div>`;
+        <p class="sl__note">Closed won $4.82M · up 38% on Q2 · Source: Northstar sales ledger</p></div>`;
     case "deals":
       return `<div class="sl sl--deals"><h5 class="sl__h">The deals that made the quarter</h5>
         <ol>${DEALS.filter((d) => d[3] === "Closed Won")
@@ -122,7 +122,7 @@ const slideBody = (kind: (typeof SLIDES)[number]["kind"]): string => {
   }
 };
 
-/** Every slide of the deck, for a view that shows one at a time (the iPhone's PowerPoint). */
+/** Every slide of the deck, for a view that shows one at a time (the iPhone's Boardroom). */
 export const deckSlides = (): string =>
   SLIDES.map((s) => `<div class="pp__slide" data-s="${s.id}">${slideBody(s.kind)}</div>`).join("");
 
@@ -141,39 +141,43 @@ export function deck(
   ).join("");
   return `<div class="site pp${cls ? ` ${cls}` : ""}" data-cur="1" data-built="">
     <div class="pp__win">
-      <div class="pp__bar"><span class="nm__lights"><i></i><i></i><i></i></span><span class="pp__quick">${ic("ui-home")}${ic("ui-undo")}</span><span class="pp__file">${pptIcon}Q3 Board Update</span>
-        <span class="pp__people acur--${tone}"><i class="pp__you">A</i><i class="pp__bot">${ic(glyph)}</i></span><span class="pp__share">${ic("ui-share")}Share</span></div>
-      <div class="pp__ribbon"><span class="is-on">Home</span><span>Insert</span><span>Design</span><span>Transitions</span><span>Animations</span><span>Slide Show</span><span>Review</span></div>
-      <div class="pp__tools">
-        <span class="pp__toolGroup"><span title="Paste">${ic("ui-clipboard")}</span><span title="New slide">${ic("ui-layout")}${ic("ui-chevron-down")}</span></span>
-        <span class="pp__toolGroup"><span class="pp__font" title="Font">${ic("ui-type")}${ic("ui-chevron-down")}</span><span title="Bold">${ic("ui-bold")}</span><span title="Italic">${ic("ui-italic")}</span><span title="Underline">${ic("ui-underline")}</span></span>
-        <span class="pp__toolGroup"><span title="Bulleted list">${ic("ui-list")}</span><span title="Arrange">${ic("ui-layers")}</span><span title="Insert picture">${ic("ui-image")}</span></span>
+      <div class="pp__bar">
+        <span class="nm__lights"><i></i><i></i><i></i></span>
+        <span class="pp__file">Q3 Board Update${ic("ui-chevron-down")}</span>
+        <div class="pp__tools">
+          <span>${ic("ui-play")}</span>
+          <span title="New slide">${ic("ui-plus")}</span>
+          <span>${ic("ui-table")}${ic("ui-chart-column")}${ic("ui-type")}${ic("ui-layers")}${ic("ui-image")}</span>
+          <span>${ic("ui-message")}</span>
+          <span>100%${ic("ui-chevron-down")}</span>
+        </div>
+        <span class="pp__share">${ic("ui-share")}</span>
+        <span class="pp__format">${ic("ui-pencil")}${ic("ui-panel")}</span>
       </div>
       <div class="pp__body">
         <div class="pp__thumbs">${thumbs}</div>
         <div class="pp__stage">${stage}</div>
       </div>
-      ${msVerify}
     </div>
     ${agentPointer(tone, glyph, title)}
   </div>`;
 }
 
 /**
- * Microsoft's sign-in check over PowerPoint: a code from the person's authenticator app, the one
- * thing in the film only the person can do. Hidden until `.site.pp.is-verifying`.
+ * Boardroom’s sign-in check: a code from the person's authenticator app, the one
+ * thing in the film only the person can do. The sign-in belongs to the portal in a separate browser tab.
  */
-const msLogo = `<span class="msv__logo">${brandIcon("microsoft")}</span>`;
-const msVerify = `<div class="msv">
+const boardLogo = `<span class="msv__logo">${boardIcon}</span>`;
+export const boardVerify = `<div class="site msv">
   <div class="msv__card">
-    <div class="msv__brand">${msLogo}<span>Microsoft</span></div>
-    <div class="msv__acct">alex@northstar.com</div>
+    <div class="msv__brand">${boardLogo}<span>Northstar Boardroom</span></div>
+    <div class="msv__acct">alex@northstar.example</div>
     <h6>Enter code</h6>
-    <p>Enter the code displayed in the Microsoft Authenticator app on your mobile device</p>
+    <p>Enter the code from your authenticator to save this draft in the board portal.</p>
     <div class="msv__field"><span class="msv__code"></span><em>Code</em></div>
     <div class="msv__foot"><span class="msv__btn">Verify</span></div>
   </div>
-  <div class="msv__saved">Saved to SharePoint</div>
+  <div class="msv__saved">${ic("ui-check-circle")} Q3 Board Update saved as a private draft</div>
 </div>`;
 
 // ---------------------------------------------------------------------------
@@ -197,22 +201,26 @@ export function chatgpt(): string {
     </div>
     <div class="gpt__app">
       <aside class="gpt__side">
-        <span class="gpt__new">${gptMark}New chat</span>
-        <small>Today</small>
+        <span class="gpt__home">${gptMark}${ic("ui-collapse")}</span>
+        <span class="gpt__new">${ic("ui-compose")}New chat</span>
+        <span class="gpt__new">${ic("ui-search")}Search chats</span>
+        <span class="gpt__new">${ic("ui-image")}Images</span>
+        <span class="gpt__new">${ic("ui-grid")}Apps</span>
+        <small>Recent</small>
         <span class="is-on">Investor update</span><span>Hiring plan Q4</span>
-        <small>Yesterday</small>
         <span>Pricing page copy</span><span>Board agenda</span>
+        <span class="gpt__account"><i>AL</i>Alex Lee</span>
       </aside>
       <main class="gpt__main">
-        <header class="gpt__model">ChatGPT <em>6.2</em>${ic("ui-chevron-down")}</header>
+        <header class="gpt__model">ChatGPT ${ic("ui-chevron-down")}<span>${ic("ui-share")} Share ${ic("ui-more")}</span></header>
         <div class="gpt__thread">
           <div class="gpt__you"><span class="gpt__typed"></span></div>
           <div class="gpt__call">
             <span class="gpt__callIcon">${opensteerAppIcon}</span>
             <span class="gpt__callText"><b>Opensteer</b>
               <span data-g="ask">Waiting for you to allow it in Opensteer</span>
-              <span data-g="work">Reading the Q3 dashboard in your Salesforce…</span>
-              <span data-g="done">Read the Q3 Sales Dashboard in Salesforce</span>
+              <span data-g="work">Reading your private Q3 sales report…</span>
+              <span data-g="done">Read the Q3 report in your sales portal</span>
             </span>
             <i class="gpt__spin"></i>${ic("ui-check", "gpt__ok")}
           </div>

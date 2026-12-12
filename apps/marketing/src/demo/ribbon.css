@@ -1,17 +1,7 @@
-/* Pane 7. With WebGL, a 3D stage of floating glass slabs (ribbon3d.ts) that bleeds to the pane's
-   edges and fades into its background. Without it, two static rows of tiles (.rib). */
-.eco__ribbon:has(.rib3d) {
-  display: block;
-  width: auto;
-  margin: calc(-1 * var(--eco-pad)) calc(-1 * var(--eco-pad)) 0;
-}
-/* The stage's lower edge already fades out, so the words can sit closer to it. */
-.eco:has(.rib3d) {
-  row-gap: 0;
-}
+/* Floating icons and pearl. The canvas fades into the pane at its edges. */
 .rib3d {
   position: relative;
-  height: clamp(420px, 42vw, 600px);
+  height: var(--art-height);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -21,158 +11,79 @@
   display: block;
   width: 100%;
   height: 100%;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
   -webkit-mask-image:
-    linear-gradient(180deg, transparent 0, #000 8%, #000 80%, transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 7%, #000 93%, transparent 100%),
     linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
   -webkit-mask-composite: source-in;
   mask-image:
-    linear-gradient(180deg, transparent 0, #000 8%, #000 80%, transparent 100%),
+    linear-gradient(180deg, transparent 0, #000 7%, #000 93%, transparent 100%),
     linear-gradient(90deg, transparent 0, #000 7%, #000 93%, transparent 100%);
   mask-composite: intersect;
 }
-/* The list is for keyboards and screen readers; picking from it rings the stage and turns the
-   picked slab. */
-.eco__ribbon:has(.rib3d__list :focus-visible) .rib3d {
-  outline: 2px solid rgb(236 190 172 / 60%);
-  outline-offset: -6px;
-  border-radius: 20px;
-}
-.rib3d__list {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 @media (max-width: 560px) {
-  .rib3d {
-    height: 400px;
-  }
   .rib3d canvas {
     -webkit-mask-image:
-      linear-gradient(180deg, transparent 0, #000 5%, #000 90%, transparent 100%),
+      linear-gradient(180deg, transparent 0, #000 5%, #000 96%, transparent 100%),
       linear-gradient(90deg, transparent 0, #000 6%, #000 94%, transparent 100%);
     mask-image:
-      linear-gradient(180deg, transparent 0, #000 5%, #000 90%, transparent 100%),
+      linear-gradient(180deg, transparent 0, #000 5%, #000 96%, transparent 100%),
       linear-gradient(90deg, transparent 0, #000 6%, #000 94%, transparent 100%);
   }
 }
 
 .rib {
-  display: grid;
-  justify-items: end;
-  gap: 18px;
-  padding: 16px 0 18px;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0%, #000 10%, #000 90%, transparent 100%);
+  position: relative;
+  height: var(--art-height);
+  --span: min(100cqw, var(--art-height) * 2.55);
+  --size: min(8.2cqw, var(--art-height) * 0.138);
+  pointer-events: none;
 }
-.rib__row {
-  display: flex;
-  gap: 18px;
+.rib__tile,
+.rib .orb {
+  position: absolute;
+  left: calc(50% + var(--x, 0) * var(--span));
+  top: calc(50% - var(--y, 0) * 100%);
+  translate: -50% -50%;
+  width: calc(var(--size) * var(--scale, 1));
+  height: auto;
+  aspect-ratio: 1;
 }
-.rib__row--a {
-  padding-right: 68px;
-}
-.rib__row--b {
-  padding-right: 0;
+.rib .orb {
+  --scale: 1.88;
 }
 .rib__tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  width: 146px;
-  height: 146px;
-  flex: none;
-  border-radius: 34px;
-  border: 1px solid rgb(255 255 255 / 9%);
-  background:
-    radial-gradient(85% 65% at 50% 0%, rgb(255 255 255 / 7%), transparent 70%),
-    linear-gradient(180deg, #1e1c1b 0%, #100f0f 100%);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 16%),
-    inset 0 -2px 4px rgb(0 0 0 / 60%),
-    0 24px 44px -18px rgb(0 0 0 / 95%),
-    0 4px 12px -4px rgb(0 0 0 / 70%);
-  cursor: pointer;
-  transition:
-    transform 260ms var(--ease-out),
-    border-color 200ms,
-    box-shadow 260ms var(--ease-out);
-}
-.rib__tile:hover,
-.rib__tile.is-on {
-  transform: translateY(-5px);
-  border-color: rgb(236 190 172 / 34%);
-  box-shadow:
-    inset 0 1px 0 rgb(246 212 198 / 34%),
-    inset 0 -2px 4px rgb(0 0 0 / 60%),
-    0 30px 56px -18px rgb(0 0 0 / 98%),
-    0 12px 34px -16px rgb(230 176 150 / 38%);
-}
-.rib__mark {
   display: grid;
+  grid-template: 100% / 100%;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  border-radius: 24%;
+  border: 1px solid #fff2;
+  background: linear-gradient(155deg, #393635, #181616);
+  box-shadow:
+    inset 0 1px 1px #ffffff20,
+    0 3px 0 #171413,
+    0 12px 24px #0005;
 }
-.rib__mark svg {
-  width: 100%;
-  height: 100%;
+.rib__tile--model {
+  --scale: 1.12;
 }
-.rib__tile--claude .rib__mark {
-  color: #e69573;
+.rib__tile--device {
+  --scale: 0.92;
 }
-.rib__tile--mono .rib__mark {
-  color: #f3f1ee;
+.rib__tile :is(img, svg) {
+  display: block;
+  width: var(--logo);
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
 }
-.rib__tile--ember .rib__mark {
-  color: var(--ember);
-}
-.rib__tile--app .rib__mark svg {
-  border-radius: 11px;
-}
-.rib__label {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  transition: color 180ms;
-}
-.rib__tile.is-on .rib__label,
-.rib__tile:hover .rib__label {
-  color: var(--text);
-}
-
-@media (max-width: 900px) {
+@container (width < 560px) {
   .rib {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    justify-items: stretch;
-    gap: 10px;
-    width: 100%;
-    padding: 4px 0 8px;
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-  .rib__row {
-    display: contents;
+    --span: 100cqw;
+    --size: min(13.1cqw, var(--art-height) * 0.112);
   }
   .rib__tile {
-    width: auto;
-    height: 100px;
-    border-radius: 22px;
-    gap: 8px;
-  }
-  .rib__mark {
-    width: 30px;
-    height: 30px;
-  }
-  .rib__label {
-    font-size: 12px;
+    left: calc(50% + var(--sx) * var(--span));
+    top: calc(50% - var(--sy) * 100%);
   }
 }

@@ -35,16 +35,22 @@
 .wd__phone {
   position: absolute;
 }
+.wd__win {
+  isolation: isolate;
+}
 .wd__phone {
+  transform-origin: left top;
   opacity: 0;
   translate: 120px 60px;
   rotate: 4deg;
   transition:
+    transform 900ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 700ms cubic-bezier(0.22, 1, 0.36, 1),
     translate 1100ms cubic-bezier(0.16, 1, 0.3, 1),
     rotate 1100ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .wd[data-phone="1"] .wd__phone {
+  transform-origin: left top;
   opacity: 1;
   translate: 0 0;
   rotate: 0deg;
@@ -309,4 +315,229 @@
   width: 7px;
   height: 7px;
   stroke-width: 2.4;
+}
+
+/* At the opening the iPhone is in front of the Mac, showing the very same slide. */
+.wd.is-opening .wd__phone {
+  transform: translate(-316px, 115px) scale(1.14);
+  transform-origin: left top;
+  transition: none;
+}
+.wd.is-opening .ow,
+.wd.is-opening .wd__phone,
+.wd.is-opening .ip__scr,
+.wd.is-opening .pl,
+.wd.is-opening .st,
+.wd.is-opening .tb {
+  transition: none;
+}
+.wd.is-opening .ow__side {
+  transform: scale(1.26);
+  transform-origin: top left;
+  height: 714px;
+}
+.wd.is-opening .ow__mid {
+  left: 312px;
+  width: 1128px;
+}
+.wd.is-opening .pp__stage {
+  padding-right: 210px;
+}
+.wd.is-opening .wd__win .pp__slide {
+  width: 740px;
+  height: 416px;
+}
+.wd.is-opening .wd__win .pp__stage .sl--title {
+  padding-inline: 50px;
+}
+.wd.is-opening .wd__win .pp__stage .sl--title h5 {
+  font-size: 60px;
+}
+.wd.is-opening .wd__win .pp__stage .sl--title p {
+  font-size: 20px;
+}
+.wd.is-opening .wd__win .pp__bar {
+  height: 48px;
+}
+.wd.is-opening .wd__win .pp__file {
+  font-size: 16px;
+}
+.wd.is-opening .wd__win .pb,
+.wd.is-opening .wd__win .pl__watch {
+  height: 54px;
+  font-size: 17px;
+}
+.wd .ip {
+  background: linear-gradient(
+    125deg,
+    #ffeddf,
+    #71655f 8%,
+    #24201d 14%,
+    #a6998f 40%,
+    #151312 62%,
+    #ad978b 86%,
+    #302925 96%
+  );
+}
+.wd .ip__glassFace {
+  box-shadow:
+    0 0 0 9px #080708,
+    0 0 0 10px #f1dfd590;
+}
+.wd .ip__tr {
+  justify-content: flex-end;
+  overflow-anchor: none;
+  gap: 15px;
+  padding-top: 28px;
+}
+.wd .ip__msg,
+.wd .ip__say {
+  font-size: 18px;
+  line-height: 1.34;
+}
+.wd .ip__work {
+  font-size: 17px;
+}
+.wd .ip__workText {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wd .ip__workText svg {
+  color: #ed9878;
+  width: 20px;
+  height: 20px;
+}
+.wd .ip__tr > * {
+  flex-shrink: 0;
+}
+.wd .ip__live {
+  border-radius: 16px;
+}
+.wd.is-opening .ip__scr .ip__tr {
+  justify-content: flex-start;
+  padding-top: 76px;
+}
+.wd .wd__win .acur {
+  scale: 1.45;
+}
+.wd.is-opening .wd__win .acur {
+  scale: 1.65;
+}
+
+.wd .acur__agent,
+.wd.is-compact .acur__task {
+  display: none;
+}
+.wd.is-compact .acur__agent {
+  display: inline;
+}
+.wd.is-compact .atouch__name {
+  left: 0;
+  top: 25px;
+  transform: translateX(-50%);
+  font-size: 18px;
+  line-height: 26px;
+}
+.wd.is-opening.is-compact .wd__win .acur__name {
+  opacity: 1;
+  scale: 1;
+}
+
+.wd__win,
+.wd .threads {
+  transition: opacity 450ms;
+}
+.wd.is-solo :is(.wd__win, .threads) {
+  opacity: 0;
+}
+.wd.is-solo .wd__win {
+  /* Keep the Mac in view until the phone enters the frame. */
+  transition-delay: 320ms;
+}
+.wd.is-presenting .wd__win .pp__slide {
+  top: 28px;
+}
+
+/* On narrow screens put Boardroom itself beside the live phone. Keep both
+   copies of the slide in the film so edits and cursor movements stay in sync. */
+.wd.is-opening.is-compact {
+  .wd__phone {
+    transform: translate(-674px, -6px) scale(1.01);
+  }
+  .ow {
+    width: 1190px;
+    height: 830px;
+    border-radius: 32px;
+    box-shadow:
+      0 0 0 2px #ffffff4d,
+      0 42px 96px -24px #000e;
+  }
+  .ow__mid {
+    inset: 0;
+    width: 100%;
+    padding: 0;
+  }
+  .ow__side,
+  .wd__win .pb,
+  .wd__win .pl__watch,
+  .wd__win .pp__thumbs,
+  .wd__win .pp__tools {
+    display: none;
+  }
+  .wd__win .pp__bar {
+    height: 78px;
+    padding-inline: 30px;
+  }
+  .wd__win .pp__file {
+    gap: 13px;
+    font-size: 30px;
+  }
+  .wd__win .pp__file svg {
+    width: 34px;
+    height: 34px;
+  }
+  .wd__win .nm__lights {
+    gap: 11px;
+  }
+  .wd__win .nm__lights i {
+    width: 22px;
+    height: 22px;
+  }
+  .wd__win :is(.pp__share, .pp__format) {
+    height: 48px;
+    padding: 0 16px;
+  }
+  .wd__win :is(.pp__share, .pp__format) .ic {
+    width: 26px;
+    height: 26px;
+  }
+  .wd__win .pp__stage {
+    padding: 0;
+  }
+  .wd__win .pp__slide {
+    width: 1140px;
+    height: 641px;
+    border-radius: 7px;
+  }
+  .wd__win .pp__stage .sl--title {
+    padding-inline: 54px;
+  }
+  .wd__win .pp__stage .sl--title h5 {
+    font-size: 88px;
+  }
+  .wd__win .pp__stage .sl--title p {
+    font-size: 29px;
+  }
+  .wd__win .acur {
+    scale: 3;
+  }
+  .ip__scr .ip__tr {
+    padding-top: 38px;
+    gap: 22px;
+  }
+  .ip__msg,
+  .ip__say {
+    font-size: 22px;
+  }
 }

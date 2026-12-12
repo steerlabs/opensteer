@@ -99,7 +99,7 @@
   white-space: nowrap;
 }
 
-/* Zoom, the app in front. Cameras are off, so each tile shows its name. */
+/* Four stills share one texture, each cropped to its own camera tile. */
 .ny__call {
   position: absolute;
   left: 18px;
@@ -158,15 +158,17 @@
 }
 .zm__tile {
   position: relative;
-  display: grid;
-  place-items: center;
   border-radius: 8px;
-  background: #262626;
+  background: #262626 url(./assets/team-call.webp) 0 0 / 214% 204% no-repeat;
 }
-.zm__tile > b {
-  font-size: 22px;
-  font-weight: 600;
-  color: #f2f2f2;
+.zm__tile:nth-child(2) {
+  background-position: 100% 0;
+}
+.zm__tile:nth-child(3) {
+  background-position: 0 100%;
+}
+.zm__tile:nth-child(4) {
+  background-position: 100% 100%;
 }
 .zm__tile > span {
   position: absolute;
@@ -188,7 +190,7 @@
 .zm__tile.is-talking {
   box-shadow: inset 0 0 0 3px #29c35d;
 }
-.zm__tile.is-talking > span .ic {
+.zm__tile:is(.is-talking, .is-you) > span .ic {
   display: none;
 }
 .zm__tools {
@@ -248,7 +250,7 @@
   width: 372px;
   padding: 12px 14px 12px 12px;
   border-radius: 20px;
-  background: rgb(52 46 46 / 72%);
+  background: rgb(43 36 36 / 78%);
   backdrop-filter: blur(30px) saturate(1.6);
   box-shadow:
     inset 0 0 0 0.5px rgb(255 255 255 / 16%),
@@ -373,45 +375,30 @@
     opacity 260ms,
     scale 360ms var(--ease);
 }
-.nyw__side {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 0 6px;
+.nyw .ow__side {
+  position: relative;
+  width: 100%;
+  min-height: 0;
 }
-.nyw__sideHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 40px;
-  padding: 0 4px 0 8px;
+.nyw .ow__head {
+  height: 42px;
 }
-.nyw__icons {
-  display: flex;
-  gap: 9px;
-  color: var(--muted);
+.nyw .ow__btn {
+  width: 25px;
+  height: 25px;
 }
-.nyw__icons .ic {
+.nyw .ow__headIcons .ic {
   width: 14px;
   height: 14px;
 }
-.nyw__tasksHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 6px 6px 8px;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 500;
+.nyw .ow__taskHead {
+  height: 34px;
 }
-.nyw__filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+.nyw .ow__tabs {
+  min-height: 0;
 }
-.nyw__filter .ic {
-  width: 12px;
-  height: 12px;
+.nyw .ow__foot {
+  height: 40px;
 }
 .nyw .st__in {
   gap: 8px;

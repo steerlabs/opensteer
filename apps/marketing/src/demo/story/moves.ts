@@ -75,14 +75,16 @@ export async function tap(ctx: Ctx, sel: string, fx = 0.5, fy = 0.5): Promise<vo
  * page answers a beat later, as a real page does.
  */
 export async function agentClick(ctx: Ctx, sites: HTMLElement[]): Promise<void> {
+  if (ctx.instant) return ctx.wait(160);
+  const pointers: HTMLElement[] = [];
   for (const s of sites) {
     const pointer = s.querySelector<HTMLElement>(":scope > .acur");
-    if (!pointer) continue;
-    // Restarted, so two clicks in a row each show.
-    pointer.classList.remove("is-click");
-    void pointer.offsetWidth;
-    pointer.classList.add("is-click");
+    if (pointer) pointers.push(pointer);
   }
+  // Restart click rings on the Mac and its live mirror with one layout read.
+  for (const pointer of pointers) pointer.classList.remove("is-click");
+  if (pointers.length) void pointers[0]!.offsetWidth;
+  for (const pointer of pointers) pointer.classList.add("is-click");
   await ctx.wait(160);
 }
 
