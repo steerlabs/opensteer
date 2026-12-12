@@ -587,15 +587,21 @@ export class PluginHost extends DurableObject<Env> {
       }
       case "/__host/run": {
         const input = routes[path].input.parse(body);
-        return Response.json(
-          await this.#call(stamp(input.build), "run", (entry, db) =>
-            input.action === "runJob"
-              ? entry.runJob(input.run, db)
-              : input.action === "cancel"
-                ? entry.cancelRun(input.run, db)
-                : entry.rerunRun(input.run, db),
-          ),
+        if (input.action === "runJob" && input.once && (this.#active || !plugin.startsWith("try-")))
+          return failure("Only an inactive plugin draft can run a single slot.");
+        const result = await this.#call(stamp(input.build), "run", (entry, db) =>
+          input.action === "runJob"
+            ? entry.runJob(input.run, db)
+            : input.action === "cancel"
+              ? entry.cancelRun(input.run, db)
+              : entry.rerunRun(input.run, db),
         );
+        // A try never activates the object. Its ordinary alarms cannot run work.
+        if (input.action === "runJob" && input.once && result.ok)
+          await this.#call(stamp(input.build), "run", (entry, db) =>
+            entry.wake(db, input.run.name),
+          );
+        return Response.json(result);
       }
       case "/__host/remove": {
         // Preparation commits migrations independently of the host's hash

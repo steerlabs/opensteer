@@ -256,7 +256,11 @@ export const routes = {
   "/__host/run": route(
     z.discriminatedUnion("action", [
       named.extend({ action: z.enum(["cancel", "rerun"]), run }),
-      named.extend({ action: z.literal("runJob"), run: z.object({ name }) }),
+      named.extend({
+        action: z.literal("runJob"),
+        run: z.object({ name }),
+        once: z.literal(true).optional(),
+      }),
     ]),
     result(z.object({ run, action: z.enum(["cancelled", "restarted", "started"]) })),
   ),

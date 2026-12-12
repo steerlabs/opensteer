@@ -109,7 +109,7 @@ import {
 } from "./contract.ts";
 import * as Files from "./internal/files.ts";
 import { Host, HostInvocation } from "./internal/host.ts";
-import { makeRecorder } from "./internal/records.ts";
+import { CRON_PREFIX, makeRecorder } from "./internal/records.ts";
 import { RunMember } from "./internal/member.ts";
 import * as Retention from "./internal/retention.ts";
 import * as Retries from "./internal/retries.ts";
@@ -712,6 +712,9 @@ class Invocation {
   #settingsSeen: Readonly<Record<string, string>> | undefined;
   /** Entity types of the app's ClusterCron jobs. */
   readonly #crons = new Set<string>();
+  /** In a disposable try only, deliver one manually queued slot and leave everything else alone. */
+  onlyJob: string | undefined;
+  #delivered = false;
   /** Every entity type the running code registered (workflows, their clocks, jobs). */
   readonly #types = new Set<string>();
   #startedWorkflows: Array<string> = [];
@@ -827,11 +830,13 @@ class Invocation {
         );
       },
       registerSingleton: (name, run, options) =>
-        upstream.registerSingleton(
-          name,
-          runner && name.startsWith("ClusterCron/") ? this.#cronStart(client, name, run) : run,
-          options,
-        ),
+        this.onlyJob !== undefined
+          ? Effect.void
+          : upstream.registerSingleton(
+              name,
+              runner && name.startsWith("ClusterCron/") ? this.#cronStart(client, name, run) : run,
+              options,
+            ),
     });
   }
 
@@ -915,6 +920,7 @@ class Invocation {
      * if a claim stopped being released by `resetAddress`, a held request would wait for the
      * ten-minute storage poll.
      */
+    const invocation = this;
     const messageStorage =
       retries === undefined
         ? SqlMessageStorage.layer
@@ -926,6 +932,18 @@ class Invocation {
                 unprocessedMessages: (shardIds, options) =>
                   Effect.flatMap(upstream.unprocessedMessages(shardIds, options), (messages) =>
                     Effect.gen(function* () {
+                      if (invocation.onlyJob !== undefined) {
+                        if (invocation.#delivered) return [];
+                        const job = messages.find(
+                          (message) =>
+                            message._tag === "IncomingRequest" &&
+                            message.envelope.address.entityType ===
+                              CRON_PREFIX + invocation.onlyJob,
+                        );
+                        if (!job) return [];
+                        invocation.#delivered = true;
+                        return [job];
+                      }
                       const requests = messages.flatMap((message) =>
                         message._tag !== "IncomingRequest"
                           ? []
@@ -1424,7 +1442,7 @@ class Invocation {
       await this.telemetry.relieve(this.env.OPENSTEER?.telemetry).catch((cause: unknown) => {
         console.error("apps: telemetry export failed", cause);
       });
-      const overdue = await this.#overdue();
+      const overdue = this.onlyJob === undefined ? await this.#overdue() : this.#delivered ? 0 : 1;
       if (overdue === 0 && this.#active === 0) break;
       if (overdue > 0) await this.run(poll);
     }
@@ -1689,8 +1707,9 @@ export const makeEntrypoint = (
       return new Response(readable, response);
     }
 
-    async wake(db: AppInvocation): Promise<void> {
+    async wake(db: AppInvocation, onlyJob?: string): Promise<void> {
       await this.#call(db, "runner", async (call) => {
+        call.onlyJob = onlyJob;
         try {
           await call.start();
         } catch (cause) {
