@@ -14,7 +14,8 @@ import {
   type WorkTraceStep,
   type WorkTraceStretch,
   type SentencePart,
-  workWords,
+  type WorkTraceRun,
+  workStepReason,
 } from "@opensteer/client/host";
 import { useConnectedAgents } from "@opensteer/client/react";
 import { type Request, type RequestResponse } from "@opensteer/core";
@@ -52,16 +53,43 @@ export function TraceStretch({ stretch }: { readonly stretch: WorkTraceStretch }
         className="work-trace__place"
         icon={<Icon name={stretch.place.icon} />}
         label={<SentenceText parts={stretch.place.parts} quoteNames={false} />}
+        duration={<time dateTime={stretch.steps[0]!.startedAt}>{stretch.time}</time>}
+        wrap
       />
-      {stretch.steps.map((step) => (
-        <WorkStep key={step.id} step={step} />
-      ))}
+      <div className="work-trace__steps">
+        {stretch.runs.map((run) => (
+          <StepRun key={run.key} run={run} />
+        ))}
+      </div>
     </div>
   );
 }
 
-/** A step that did not go as asked says why on the line under it, not squeezed beside it. */
-const saysWhyBelow: ReadonlySet<WorkStepState> = new Set(["failed", "refused", "unknown"]);
+function StepRun({ run }: { readonly run: WorkTraceRun }) {
+  const [open, setOpen] = useState(false);
+  const { summary, steps } = run;
+  return (
+    <>
+      {summary ? (
+        <TraceLine
+          className="work-trace__summary"
+          icon={<Icon name="list" />}
+          label={
+            <>
+              {summary.completed}
+              {summary.completed && summary.failed ? " " : null}
+              {summary.failed ? <span className="trace-line__failed">{summary.failed}</span> : null}
+            </>
+          }
+          onToggle={() => setOpen(!open)}
+          open={open}
+          wrap
+        />
+      ) : null}
+      {!summary || open ? steps.map((step) => <WorkStep key={step.id} step={step} />) : null}
+    </>
+  );
+}
 
 /** How a step went, in its icon slot: an agent's steps read as a sequence of outcomes. */
 function stepMark(state: WorkStepState): IconName {
@@ -81,22 +109,21 @@ function stepMark(state: WorkStepState): IconName {
 }
 
 function WorkStep({ step }: { readonly step: WorkTraceStep }) {
-  const below = saysWhyBelow.has(step.state) && step.detailParts !== null;
-  const times = step.count > 1 ? workWords("op.times", { count: step.count }) : "";
-  const head = below ? { ...step.head, detail: times } : step.head;
+  const reason = workStepReason(step);
+  const { head } = step;
   return (
     <TraceLine
       className={`work-step work-step--${step.state}`}
       detail={head.detail}
       detailKind={head.detailKind}
-      failed={step.state === "failed"}
+      wrap
       icon={<Icon name={stepMark(step.state)} />}
       label={head.label}
       live={step.state === "active"}
     >
-      {below ? (
+      {reason ? (
         <p className="work-step__why">
-          {step.explanation ?? <SentenceText parts={step.detailParts!} quoteNames={false} />}
+          <SentenceText parts={reason} quoteNames={false} />
         </p>
       ) : null}
     </TraceLine>

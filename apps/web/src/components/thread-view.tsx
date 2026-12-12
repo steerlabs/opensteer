@@ -34,6 +34,7 @@ import {
 import {
   type AssignmentEntry,
   type ConversationActivitySelection,
+  type EarlierPageState,
   canContinueThreadOnPlacement,
   canRespondToRequests,
   conversationActivityTurn,
@@ -98,6 +99,7 @@ import {
 import { BesideSlot } from "./workspace/workspace-layout.js";
 import { UsageNotice } from "./usage-notice.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
+import { EarlierMessages } from "./earlier-button.js";
 import { Icon } from "./icon.js";
 import type { ComposerQuote } from "./composer.js";
 import { composerDraftKeyFor, composerDrafts } from "./composer-drafts.js";
@@ -404,7 +406,8 @@ const ThreadView = memo(function ThreadView({
   const [atTail, setAtTail] = useState(true);
   const seenSequenceRef = useRef<string | null>(null);
   const [pendingUpdates, setPendingUpdates] = useState(0);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierState, setEarlierState] = useState<EarlierPageState>("idle");
+  const loadingEarlier = earlierState === "loading";
   const earlierAnchor = useRef<{
     readonly scroller: HTMLElement;
     readonly key: string | null;
@@ -873,7 +876,9 @@ const ThreadView = memo(function ThreadView({
         : scroller.querySelector<HTMLElement>(
             `[data-transcript-row="${CSS.escape(held.key)}"]:not(:empty)`,
           ));
-    if (element) scroller.scrollTop += element.getBoundingClientRect().top - top;
+    // A retry notice changes the header height without adding any messages.
+    if (element && earlierState !== "failed")
+      scroller.scrollTop += element.getBoundingClientRect().top - top;
     if (loadingEarlier) return;
     earlierAnchor.current = null;
     setPinnedRowKeys((current) => (current.length === 0 ? current : []));
@@ -907,13 +912,16 @@ const ThreadView = memo(function ThreadView({
           easing: style.getPropertyValue("--ease-out").trim() || "ease-out",
         },
       ) ?? null;
-  }, [conversation, loadingEarlier]);
+  }, [conversation, earlierState, loadingEarlier]);
 
   useLayoutEffect(() => {
     if (loadingEarlier) return;
     const held = earlierFocus.current;
     earlierFocus.current = null;
-    if (held && !held.button.isConnected && document.activeElement === document.body) {
+    if (!held || document.activeElement !== document.body) return;
+    // Disabling the button can drop keyboard focus even if another page remains.
+    if (held.button.isConnected) held.button.focus({ preventScroll: true });
+    else {
       held.scroller.tabIndex = -1;
       held.scroller.focus({ preventScroll: true });
     }
@@ -955,13 +963,12 @@ const ThreadView = memo(function ThreadView({
     if (scroller && button && document.activeElement === button)
       earlierFocus.current = { button, scroller };
     setFollows(false);
-    setLoadingEarlier(true);
+    setEarlierState("loading");
     try {
       await hostClient.loadEarlierTranscript(thread.id);
-    } catch (error) {
-      reportActionError(error);
-    } finally {
-      setLoadingEarlier(false);
+      setEarlierState("idle");
+    } catch {
+      setEarlierState("failed");
     }
   };
 
@@ -1565,26 +1572,7 @@ const ThreadView = memo(function ThreadView({
                       role="log"
                     >
                       {canLoadEarlier || loadingEarlier ? (
-                        <button
-                          className="btn btn--small transcript__load-earlier"
-                          disabled={loadingEarlier}
-                          aria-busy={loadingEarlier}
-                          aria-label={
-                            loadingEarlier ? "Loading earlier messages" : "Earlier messages"
-                          }
-                          onClick={() => void loadEarlier()}
-                          type="button"
-                        >
-                          {loadingEarlier ? (
-                            <span aria-hidden="true" className="spinner" />
-                          ) : (
-                            <Icon name="arrow-up" />
-                          )}
-                          <span className="transcript__earlier-label">
-                            <span aria-hidden={loadingEarlier}>Earlier messages</span>
-                            {loadingEarlier ? <span>Loading…</span> : null}
-                          </span>
-                        </button>
+                        <EarlierMessages state={earlierState} onClick={() => void loadEarlier()} />
                       ) : null}
                       {/* Gone with the first message, this device's waiting ones too, so
                           their bubbles never jump when the Host takes them. */}

@@ -3,6 +3,27 @@ import type { TranscriptGroup } from "./agent-activity-model.js";
 import type { MessageEntry } from "./client.js";
 import { formatClockTime } from "./thread-list-model.js";
 
+export type EarlierPageState = "idle" | "loading" | "failed";
+export type EarlierPage = ReturnType<typeof earlierPage>;
+
+/** Use one label for sizing and a complete, state-specific name for assistive technology. */
+export function earlierPage(idleLabel: string, state: EarlierPageState) {
+  const subject = idleLabel.toLowerCase();
+  const disabled = state === "loading";
+  const failed = state === "failed";
+  return {
+    idleLabel,
+    disabled,
+    label: disabled ? "Loading…" : failed ? "Try again" : idleLabel,
+    accessibilityLabel: disabled
+      ? `Loading ${subject}`
+      : failed
+        ? `Retry loading ${subject}`
+        : idleLabel,
+    issue: failed ? `Couldn’t load ${subject}.` : null,
+  };
+}
+
 export function conversationName(title: string): string {
   return title;
 }

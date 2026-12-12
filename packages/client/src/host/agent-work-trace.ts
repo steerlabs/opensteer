@@ -12,6 +12,7 @@ import {
   operationToolKey,
 } from "./agent-work.js";
 import { workSentence, workWords, type AgentWorkCopyId } from "./agent-work-copy.js";
+import { formatClockTime } from "./thread-list-model.js";
 import { named, plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /**
@@ -50,11 +51,17 @@ export interface WorkTraceStep {
   readonly detailParts: readonly SentencePart[] | null;
   /** The Home's whole sentence for an uncertain or unsent step, for a step opened or read aloud. */
   readonly explanation: string | null;
-  /** The step as a native trace row draws it (`StepHead` on web and phone). */
+  /** The compact row under the place heading, shared by both clients. */
   readonly head: ActivityStepHead;
   readonly startedAt: string;
   /** When its last operation ended or was refused; its start while it still runs. */
   readonly at: string;
+}
+
+/** The explanation belongs below the row. Preserve the origin of words returned by the work. */
+export function workStepReason(step: WorkTraceStep): readonly SentencePart[] | null {
+  if (step.state !== "failed" && step.state !== "refused" && step.state !== "unknown") return null;
+  return step.explanation ? [step.explanation] : step.detailParts;
 }
 
 /** Where a stretch of steps happened: a browser profile, a Mac app or phone, a plugin, a device. */
@@ -76,7 +83,56 @@ export interface WorkTraceStretch {
   /** Its first step's id: stable as steps are appended. */
   readonly key: string;
   readonly place: WorkTracePlace;
+  readonly time: string;
+  readonly runs: readonly WorkTraceRun[];
   readonly steps: readonly WorkTraceStep[];
+}
+
+export interface WorkTraceRun {
+  readonly key: string;
+  readonly steps: readonly WorkTraceStep[];
+  /** Short runs and interruptions stay visible without a disclosure. */
+  readonly summary: { readonly completed: string | null; readonly failed: string | null } | null;
+}
+
+/** Keep live work, requests, interruptions and a final failure in sight on both surfaces. */
+export function workTraceRuns(steps: readonly WorkTraceStep[]): WorkTraceRun[] {
+  const runs: WorkTraceRun[] = [];
+  let start = 0;
+  let completed = 0;
+  let failed = 0;
+  function flush(end: number) {
+    const first = steps[start];
+    if (!first || start === end) return;
+    // The threshold counts visible rows. The summary counts each underlying attempt.
+    const summary =
+      end - start > 3
+        ? {
+            completed: completed
+              ? workWords(completed === 1 ? "trace.actionDone" : "trace.actionsDone", {
+                  count: completed,
+                })
+              : null,
+            failed: failed
+              ? workWords(completed ? "trace.failed" : "trace.actionsFailed", { count: failed })
+              : null,
+          }
+        : null;
+    runs.push({ key: first.id, steps: steps.slice(start, end), summary });
+    completed = 0;
+    failed = 0;
+  }
+  for (const [index, step] of steps.entries()) {
+    if (step.state === "done") completed += step.count;
+    else if (step.state === "failed" && index < steps.length - 1) failed += step.count;
+    else {
+      flush(index);
+      runs.push({ key: step.id, steps: [step], summary: null });
+      start = index + 1;
+    }
+  }
+  flush(steps.length);
+  return runs;
 }
 
 export interface WorkTrace {
@@ -133,9 +189,13 @@ const headlineForms: Readonly<Record<WorkStepState, string>> = {
 
 /** "Used Helium", "Using Helium", "Couldn’t use Helium", "Use Helium": by how it stands. */
 export function sessionStepHeadlineParts(
-  operation: Pick<AgentOperationView, "tool" | "target" | "outcome" | "state">,
+  operation: Pick<AgentOperationView, "tool" | "target" | "outcome" | "state" | "effect">,
 ): readonly SentencePart[] {
-  const key = `${headlineForms[workStepState(operation)]}${operationToolKey(operation.tool)}`;
+  const tool =
+    operation.tool === "computer_use" && operation.effect === "read"
+      ? "computer_read"
+      : operationToolKey(operation.tool);
+  const key = `${headlineForms[workStepState(operation)]}${tool}`;
   return workSentence(key as AgentWorkCopyId, { target: named(operation.target.name) });
 }
 
@@ -166,14 +226,24 @@ function stepDetailParts(operation: AgentOperationView): readonly SentencePart[]
   }
 }
 
-function stepFrom(operation: AgentOperationView): PlacedStep {
+/** A computer call can include many clicks. Count calls, never guess the individual gestures. */
+type StepDraft = Omit<WorkTraceStep, "head" | "operationIds" | "count" | "at"> & {
+  operationIds: string[];
+  count: number;
+  at: string;
+  readonly target: AgentOperationTarget;
+  readonly computerAction: boolean;
+};
+
+function stepFrom(operation: AgentOperationView): StepDraft {
   const state = workStepState(operation);
   const headlineParts = sessionStepHeadlineParts(operation);
   const detailParts = stepDetailParts(operation);
   const explanation = state === "unknown" ? operationDetail(operation) : null;
-  return withHead({
+  return {
     id: operation.id,
     operationIds: [operation.id],
+    computerAction: operation.tool === "computer_use" && operation.effect === "write",
     state,
     count: 1,
     headline: plainSentence(headlineParts, { quoteNames: false }),
@@ -184,45 +254,53 @@ function stepFrom(operation: AgentOperationView): PlacedStep {
     startedAt: operation.createdAt,
     at: operationTime(operation),
     target: operation.target,
-  });
+  };
 }
 
-/** A step while the trace is built: it keeps its target, to name its icon. */
-type PlacedStep = WorkTraceStep & { readonly target: AgentOperationTarget };
-type StepDraft = Omit<PlacedStep, "head">;
-
-function withHead(draft: StepDraft): PlacedStep {
-  const times = draft.count > 1 ? workWords("op.times", { count: draft.count }) : null;
-  const detail = [draft.detail, times].filter((part): part is string => part !== null).join(" · ");
+/** Under the app's name, count generic computer actions. Keep the standalone headline for the dock.
+ * Errors and interruptions have their own line below the head, including on the phone. */
+function withHead({ target, computerAction, ...step }: StepDraft): WorkTraceStep {
+  const { state, count } = step;
+  let label = step.headline;
+  let detail = count > 1 ? workWords("op.times", { count }) : "";
+  if (state === "asking") detail = step.detail ?? "";
+  if (computerAction && state === "done") {
+    label = workWords(count === 1 ? "trace.actionDone" : "trace.actionsDone", { count });
+    detail = "";
+  } else if (computerAction && state === "failed") {
+    label = workWords(count === 1 ? "trace.actionFailed" : "trace.actionsFailed", { count });
+    detail = "";
+  }
   return {
-    ...draft,
+    ...step,
     head: {
-      label: draft.headline,
+      label,
       detail,
       detailKind: "prose",
       duration: null,
-      errors: draft.state === "failed" ? draft.count : 0,
-      icon: placeIcons[draft.target.grant.kind],
-      tone: stepTones[draft.state],
+      errors: state === "failed" ? count : 0,
+      icon: placeIcons[target.grant.kind],
+      tone: stepTones[state],
     },
   };
 }
 
 /** Two steps read the same and both ended: the later joins the earlier with a count. */
-function joins(previous: PlacedStep, next: PlacedStep): boolean {
+function joins(previous: StepDraft, next: StepDraft): boolean {
   return (
     previous.state === next.state &&
     previous.state !== "active" &&
     previous.state !== "asking" &&
+    previous.computerAction === next.computerAction &&
     previous.headline === next.headline &&
     previous.detail === next.detail &&
     previous.explanation === next.explanation
   );
 }
 
-function placeOf(target: AgentOperationTarget, sharedDeviceName?: string | null) {
+function placeOf(key: string, target: AgentOperationTarget, sharedDeviceName?: string | null) {
   return {
-    key: agentPlaceKey(target),
+    key,
     kind: target.grant.kind,
     name: target.name,
     parts: agentPlaceParts(target, sharedDeviceName),
@@ -246,37 +324,41 @@ export function workTrace(
     key: string;
     place: Omit<WorkTracePlace, "tabId">;
     tabId: string | null;
-    steps: PlacedStep[];
+    steps: StepDraft[];
   }[] = [];
   for (const operation of operations) {
-    const place = placeOf(operation.target, options.sharedDeviceName);
+    const key = agentPlaceKey(operation.target);
     let stretch = stretches.at(-1);
-    if (stretch?.place.key !== place.key) {
+    if (stretch?.place.key !== key) {
+      const place = placeOf(key, operation.target, options.sharedDeviceName);
       stretch = { key: operation.id, place, tabId: null, steps: [] };
       stretches.push(stretch);
     }
     if (operation.tabId) stretch.tabId = operation.tabId;
     const step = stepFrom(operation);
     const previous = stretch.steps.at(-1);
-    if (previous && joins(previous, step))
-      stretch.steps[stretch.steps.length - 1] = withHead({
-        ...previous,
-        operationIds: [...previous.operationIds, operation.id],
-        count: previous.count + 1,
-        at: step.at,
-      });
-    else stretch.steps.push(step);
+    if (previous && joins(previous, step)) {
+      previous.operationIds.push(operation.id);
+      previous.count += 1;
+      previous.at = step.at;
+    } else stretch.steps.push(step);
   }
-  const shown: WorkTraceStretch[] = stretches.map((stretch) => ({
-    key: stretch.key,
-    place: { ...stretch.place, tabId: stretch.tabId },
-    steps: stretch.steps.map(({ target: _target, ...step }) => step),
-  }));
-  const steps = shown.flatMap((stretch) => stretch.steps);
-  const current =
-    steps.findLast((step) => step.state === "active" || step.state === "asking") ??
-    steps.at(-1) ??
-    null;
+  let running: WorkTraceStep | undefined;
+  const shown: WorkTraceStretch[] = stretches.map((stretch) => {
+    const steps = stretch.steps.map(withHead);
+    running =
+      steps.findLast((step) => step.state === "active" || step.state === "asking") ?? running;
+    const start = formatClockTime(steps[0]!.startedAt);
+    const end = formatClockTime(steps.at(-1)!.at);
+    return {
+      key: stretch.key,
+      place: { ...stretch.place, tabId: stretch.tabId },
+      steps,
+      runs: workTraceRuns(steps),
+      time: start && end && start !== end ? `${start}–${end}` : start || end,
+    };
+  });
+  const current = running ?? shown.at(-1)?.steps.at(-1) ?? null;
   return { stretches: shown, current };
 }
 

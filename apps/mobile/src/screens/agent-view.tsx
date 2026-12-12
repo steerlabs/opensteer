@@ -35,9 +35,10 @@ import {
 import type { VisibleView } from "../notifications/notification-routing.js";
 import { useSidebarVisible } from "../sidebar/sidebar-context.js";
 import { useShowTab } from "../tabs/viewer-open.js";
-import { color, radius, space, touchTarget } from "../theme.js";
+import { color, space, touchTarget } from "../theme.js";
 import { AgentAsk, AgentDockBar, OperationRowView } from "../thread/agent-cards.js";
 import { ComposerDockLayout } from "../thread/composer-dock.js";
+import { EarlierButton } from "../thread/earlier-button.js";
 import { TraceStretchView } from "../thread/work-trace.js";
 import { issueLine } from "../ui/client-feedback.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
@@ -132,6 +133,7 @@ function AgentView(props: {
   // The view keeps to the end while the reader is there.
   const scroll = useRef<ScrollViewInstance | null>(null);
   const atEnd = useRef(true);
+  const viewportHeight = useRef(0);
   const [readingLatest, setReadingLatest] = useState(true);
   const reachEnd = useCallback((at: boolean) => {
     atEnd.current = at;
@@ -198,7 +200,29 @@ function AgentView(props: {
       </Screen>
     );
 
-  const lastKey = history.days.at(-1)?.items.at(-1)?.key ?? null;
+  // Opening history is a deliberate move away from the latest item. Leave the
+  // disclosure where it was tapped as the content below it grows.
+  const readHistory = () => {
+    focus.current = null;
+    reachEnd(false);
+  };
+  const earlier = history.more ? (
+    <EarlierButton
+      page={history.more}
+      testID="agent-view-earlier"
+      onPress={() => {
+        readHistory();
+        view.showEarlier();
+      }}
+    />
+  ) : null;
+  const earlierIssue = history.more?.issue ? (
+    <View accessibilityRole="alert" accessible>
+      <AppText role="caption" tone="soft">
+        {history.more.issue}
+      </AppText>
+    </View>
+  ) : null;
   const control = dock.control;
   const dockBar = (
     <AgentDockBar
@@ -234,7 +258,11 @@ function AgentView(props: {
               },
             ]}
             contentInsetAdjustmentBehavior="never"
-            onContentSizeChange={() => {
+            onLayout={(event) => {
+              viewportHeight.current = event.nativeEvent.layout.height;
+            }}
+            onContentSizeChange={(_, height) => {
+              if (height <= viewportHeight.current) reachEnd(true);
               if (atEnd.current && focus.current === null)
                 scroll.current?.scrollToEnd({ animated: false });
             }}
@@ -248,30 +276,11 @@ function AgentView(props: {
             testID="agent-view-scroll"
           >
             <View style={styles.content} testID="agent-view">
-              {history.more ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityState={{
-                    busy: history.more.disabled,
-                    disabled: history.more.disabled,
-                  }}
-                  disabled={history.more.disabled}
-                  onPress={() => {
-                    reachEnd(false);
-                    view.showEarlier();
-                  }}
-                  style={styles.earlier}
-                  testID="agent-view-earlier"
-                >
-                  <AppText role="secondaryMedium" tone="soft">
-                    {history.more.label}
-                  </AppText>
-                </Pressable>
-              ) : null}
-              {history.moreFailed ? (
-                <AppText role="caption" tone="muted">
-                  Couldn’t load earlier activity.
-                </AppText>
+              {history.days.length === 0 ? (
+                <>
+                  {earlier}
+                  {earlierIssue}
+                </>
               ) : null}
               {history.failed ? (
                 <View style={styles.failed}>
@@ -293,16 +302,23 @@ function AgentView(props: {
                   {workWords("work.activityEmpty")}
                 </AppText>
               ) : null}
-              {history.days.map((day) => (
+              {history.days.map((day, index) => (
                 <View key={day.day} style={styles.day} testID={`agent-view-day:${day.day}`}>
-                  <AppText role="caption" tone="muted">
-                    {agentHistoryDayLabel(day, today)}
-                  </AppText>
+                  <View style={styles.dayHeading}>
+                    <View accessibilityRole="header" accessible>
+                      <AppText role="caption" tone="muted">
+                        {agentHistoryDayLabel(day, today)}
+                      </AppText>
+                    </View>
+                    <View style={styles.rule} />
+                    {index === 0 ? earlier : null}
+                  </View>
+                  {index === 0 ? earlierIssue : null}
                   {day.items.map((item) =>
                     item.kind === "stretch" ? (
                       <TraceStretchView
                         key={item.key}
-                        latest={item.key === lastKey}
+                        onToggle={readHistory}
                         stretch={item.stretch}
                       />
                     ) : (
@@ -361,14 +377,14 @@ const styles = StyleSheet.create({
     width: touchTarget,
   },
   content: { gap: space[16] },
-  day: { gap: space[6] },
-  earlier: {
-    alignSelf: "center",
-    borderRadius: radius.full,
-    justifyContent: "center",
-    minHeight: touchTarget,
-    paddingHorizontal: space[12],
+  day: { gap: space[8] },
+  dayHeading: {
+    alignItems: "center",
+    columnGap: space[12],
+    flexDirection: "row",
+    flexWrap: "wrap",
   },
+  rule: { backgroundColor: color.lineStrong, flex: 1, height: StyleSheet.hairlineWidth },
   failed: { gap: space[4] },
   retry: { alignSelf: "flex-start", justifyContent: "center", minHeight: touchTarget },
 });

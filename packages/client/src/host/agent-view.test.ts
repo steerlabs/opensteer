@@ -143,6 +143,19 @@ describe("an agent's history", () => {
     expect(agentHistoryLastAt(history)).toBe(after.completedAt);
   });
 
+  it("keeps a command between identical actions in the same place", () => {
+    const before = operation(personal, at(0, 0));
+    const after = operation(personal, at(0, 2));
+    const between = command(at(0, 1), "Renamed a task");
+    const history = agentHistory({
+      page: page([before, after], [between]),
+      loadingMore: false,
+      failed: false,
+    });
+    expect(history.days[0]!.items.map(({ key }) => key)).toEqual([before.id, between.id, after.id]);
+    expect(history.latest?.operationIds).toEqual([after.id]);
+  });
+
   it("says loading, empty, a failed read, and earlier work still to read, each apart", () => {
     expect(agentHistory({ page: undefined, loadingMore: false, failed: false })).toMatchObject({
       loading: true,
@@ -161,9 +174,15 @@ describe("an agent's history", () => {
       empty: true,
     });
     const earlier = page([operation(personal, at(0, 0))], [], "cursor");
-    expect(agentHistory({ page: earlier, loadingMore: false, failed: false }).more).toEqual({
-      label: "Show earlier",
+    expect(agentHistory({ page: earlier, loadingMore: false, failed: false }).more).toMatchObject({
+      label: "Earlier activity",
       disabled: false,
+    });
+    expect(agentHistory({ page: earlier, loadingMore: false, failed: true }).more).toMatchObject({
+      disabled: false,
+      label: "Try again",
+      accessibilityLabel: "Retry loading earlier activity",
+      issue: "Couldn’t load earlier activity.",
     });
     // Reading the earlier page: the button waits; that read failing keeps what was read.
     expect(agentHistory({ page: earlier, loadingMore: true, failed: true })).toMatchObject({

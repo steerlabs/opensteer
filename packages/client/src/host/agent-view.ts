@@ -18,7 +18,7 @@ import {
 import { workSentence, workWords } from "./agent-work-copy.js";
 import { workTrace, type WorkTraceStep, type WorkTraceStretch } from "./agent-work-trace.js";
 import type { WaitingRequestView } from "./client.js";
-import { agentWords } from "./connected-agents-copy.js";
+import { earlierPage, type EarlierPage } from "./conversation-presentation.js";
 import { connectedAgentConnected, type ConnectedAgentPhase } from "./connected-agent-view.js";
 import { liveActionParts } from "./connected-agents-now.js";
 import { plainSentence, type SentencePart } from "./sentence-parts.js";
@@ -45,7 +45,7 @@ export interface AgentHistoryDay {
 export interface AgentHistory {
   readonly days: readonly AgentHistoryDay[];
   /** Earlier work the Home holds and this view has not read yet; null once all of it is here. */
-  readonly more: { readonly label: string; readonly disabled: boolean } | null;
+  readonly more: EarlierPage | null;
   /** Its history has not been read yet. */
   readonly loading: boolean;
   /** Reading its history failed: said once, with Try again. */
@@ -78,14 +78,6 @@ export function agentHistoryDayLabel(day: Pick<AgentHistoryDay, "when">, now: Da
   return named === yesterday ? "Yesterday" : formatDate.format(day.when);
 }
 
-const oldestFirst = <T extends { readonly id: string; readonly createdAt: string }>(
-  items: readonly T[],
-): T[] =>
-  [...items].sort(
-    (left, right) =>
-      Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id),
-  );
-
 /** The history from every page of `connections.activity` read so far, grouped by day. */
 export function agentHistory(input: {
   readonly page: AgentActivityPage | null | undefined;
@@ -96,55 +88,52 @@ export function agentHistory(input: {
   readonly sharedDeviceName?: string | null;
 }): AgentHistory {
   const { page } = input;
-  const read = oldestFirst(page?.operations ?? []);
+  const read = page?.operations ?? [];
   const operations = input.shown ? input.shown(read) : read;
-  const commands = oldestFirst(page?.commands ?? []);
+  const events = [...operations, ...(page?.commands ?? [])].sort(
+    (left, right) =>
+      Date.parse(left.createdAt) - Date.parse(right.createdAt) || left.id.localeCompare(right.id),
+  );
 
-  // Each day's operations become that day's trace; a command sits where it happened among them.
-  const byDay = new Map<string, { when: Date; operations: AgentOperationView[] }>();
-  const commandsByDay = new Map<string, AgentCommandActivity[]>();
-  for (const operation of operations) {
-    const when = new Date(operation.createdAt);
-    const key = when.toDateString();
-    const group = byDay.get(key);
-    if (group) group.operations.push(operation);
-    else byDay.set(key, { when, operations: [operation] });
-  }
-  for (const command of commands) {
-    const when = new Date(command.createdAt);
-    const key = when.toDateString();
-    if (!byDay.has(key)) byDay.set(key, { when, operations: [] });
-    const list = commandsByDay.get(key);
-    if (list) list.push(command);
-    else commandsByDay.set(key, [command]);
-  }
-  const traceOptions = { sharedDeviceName: input.sharedDeviceName ?? null };
-  // The step running or asking now, else the latest one: the last day with a step holds it.
+  // A command or day boundary ends a stretch, even if the next operation uses the same app.
+  // Build each day's items in order so a summary never swallows an intervening command.
+  const days: AgentHistoryDay[] = [];
+  const pending: AgentOperationView[] = [];
+  let items: AgentHistoryItem[] = [];
+  let current: WorkTraceStep | null = null;
   let latest: WorkTraceStep | null = null;
-  const days = [...byDay]
-    .sort(([, left], [, right]) => left.when.getTime() - right.when.getTime())
-    .map(([day, group]): AgentHistoryDay => {
-      const trace = workTrace(group.operations, traceOptions);
-      latest = trace.current ?? latest;
-      const timed: { at: number; item: AgentHistoryItem }[] = [
-        ...trace.stretches.map((stretch) => ({
-          at: Date.parse(stretch.steps[0]?.startedAt ?? ""),
-          item: { kind: "stretch", key: stretch.key, stretch } as const,
-        })),
-        ...(commandsByDay.get(day) ?? []).map((command) => ({
-          at: Date.parse(command.createdAt),
-          item: { kind: "command", key: command.id, row: commandActivityRow(command) } as const,
-        })),
-      ];
-      timed.sort((left, right) => left.at - right.at);
-      return { day, when: group.when, items: timed.map(({ item }) => item) };
-    });
+  function flush() {
+    if (!pending.length) return;
+    const trace = workTrace(pending, { sharedDeviceName: input.sharedDeviceName ?? null });
+    pending.length = 0;
+    if (trace.current?.state === "active" || trace.current?.state === "asking")
+      current = trace.current;
+    latest = current ?? trace.current;
+    for (const stretch of trace.stretches)
+      items.push({ kind: "stretch", key: stretch.key, stretch });
+  }
+  for (const event of events) {
+    const when = new Date(event.createdAt);
+    const day = when.toDateString();
+    if (days.at(-1)?.day !== day) {
+      flush();
+      current = null;
+      items = [];
+      days.push({ day, when, items });
+    }
+    if ("tool" in event) pending.push(event);
+    else {
+      flush();
+      items.push({ kind: "command", key: event.id, row: commandActivityRow(event) });
+    }
+  }
+  flush();
 
   const more = page?.nextBefore
-    ? {
-        label: input.loadingMore ? agentWords("common.loading") : "Show earlier",
-        disabled: input.loadingMore,
-      }
+    ? earlierPage(
+        workWords("work.earlierActivity"),
+        input.loadingMore ? "loading" : input.failed ? "failed" : "idle",
+      )
     : null;
   const known = days.length > 0;
   return {

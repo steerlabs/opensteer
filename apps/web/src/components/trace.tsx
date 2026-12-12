@@ -84,7 +84,7 @@ interface TraceLineProps {
   readonly failed?: boolean;
   /** A group's count of steps that failed, said at the end of its line. */
   readonly errors?: number;
-  readonly duration?: string | null;
+  readonly duration?: ReactNode;
   /** The work under way: its label shimmers. */
   readonly live?: boolean;
   /**
@@ -196,7 +196,7 @@ function TraceLineContent({
 }: {
   readonly detail: ReactNode;
   readonly detailKind: ActivityStepHead["detailKind"];
-  readonly duration: string | null;
+  readonly duration: ReactNode;
   readonly errors: number;
   readonly failed: boolean;
   readonly icon: ReactNode;

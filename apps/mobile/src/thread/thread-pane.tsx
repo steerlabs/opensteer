@@ -54,6 +54,7 @@ import {
   type HostClient,
   type HostSnapshot,
   type ConversationRow,
+  type EarlierPageState,
   type MessageEntry,
   type RequesterLink,
   type TabDestination,
@@ -87,7 +88,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Pressable,
   StyleSheet,
@@ -143,6 +143,7 @@ import { ScrollEdgeSurface } from "../ui/scroll-edge.js";
 import { PasswordsSuggestion } from "./passwords-suggestion.js";
 import { useWaitingEdit } from "./waiting-edit.js";
 import { WaitingEditBar } from "./waiting-dock.js";
+import { EarlierMessages } from "./earlier-button.js";
 import { AnswerPill } from "./answer-pill.js";
 import { WaitingInputs } from "./waiting-inputs.js";
 import { pillRowClearance } from "../ui/pill-metrics.js";
@@ -467,7 +468,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   // How far below the bar the transcript starts: under the Run's page, or its row
   // beside a page, while either shows. Nothing else stands between the bar and the words.
   const [pageInset, setPageInset] = useState(0);
-  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierState, setEarlierState] = useState<EarlierPageState>("idle");
   // A read the reader asked for that didn't come, with its own way to ask again.
   // Said only while the connection is fine: otherwise the pill says why.
   const [failure, setFailure] = useState<{
@@ -885,20 +886,18 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     },
     [],
   );
-  const loadEarlier = useCallback(() => {
+  const loadEarlier = useCallback(async () => {
     if (paging.current || !canLoadEarlier) return;
     paging.current = true;
-    setFailure(null);
-    setLoadingEarlier(true);
-    void hostClient
-      .loadEarlierTranscript(threadId)
-      .catch(() =>
-        setFailure({ key: Date.now(), resource: "earlier messages", retry: loadEarlier }),
-      )
-      .finally(() => {
-        paging.current = false;
-        setLoadingEarlier(false);
-      });
+    setEarlierState("loading");
+    try {
+      await hostClient.loadEarlierTranscript(threadId);
+      setEarlierState("idle");
+    } catch {
+      setEarlierState("failed");
+    } finally {
+      paging.current = false;
+    }
   }, [canLoadEarlier, hostClient, threadId]);
 
   const pendingRequest =
@@ -1453,14 +1452,13 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const listHeader = useMemo(
     () => (
       <ThreadHeader
-        earlier={canLoadEarlier}
-        loadingEarlier={loadingEarlier}
-        onLoadEarlier={loadEarlier}
+        earlier={canLoadEarlier || earlierState === "loading" ? earlierState : null}
+        onLoadEarlier={() => void loadEarlier()}
         onOpenRequester={openSource}
         requester={requester}
       />
     ),
-    [canLoadEarlier, loadEarlier, loadingEarlier, openSource, requester],
+    [canLoadEarlier, earlierState, loadEarlier, openSource, requester],
   );
 
   // Never under a finger: the list moves only where the reader puts it.
@@ -1577,14 +1575,15 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       // as they move toward older messages: a short window sits within a screen of
       // its top wherever the reader is, and reading on down never asks for the past.
       if (
+        earlierState === "idle" &&
         towardOlder &&
         contentOffset.y < layoutMeasurement.height &&
         contentSize.height > layoutMeasurement.height &&
         !follows
       )
-        loadEarlier();
+        void loadEarlier();
     },
-    [dragging, loadEarlier, scrolling],
+    [dragging, earlierState, loadEarlier, scrolling],
   );
 
   // Access capabilities follow the engine that will enforce them.
@@ -2032,8 +2031,7 @@ const TranscriptList = memo(function TranscriptList({
 });
 
 function ThreadHeader(props: {
-  readonly earlier: boolean;
-  readonly loadingEarlier: boolean;
+  readonly earlier: EarlierPageState | null;
   readonly onLoadEarlier: () => void;
   readonly onOpenRequester: (threadId: string) => void;
   /** The conversation this Thread works for, when the reader can open it. */
@@ -2058,21 +2056,7 @@ function ThreadHeader(props: {
         </Pressable>
       )}
       {props.earlier ? (
-        <View style={styles.earlier}>
-          {props.loadingEarlier ? (
-            <ActivityIndicator color={color.muted} size="small" />
-          ) : (
-            <Pressable
-              accessibilityRole="button"
-              onPress={props.onLoadEarlier}
-              style={styles.loadEarlier}
-            >
-              <AppText role="caption" tone="muted">
-                Load earlier activity
-              </AppText>
-            </Pressable>
-          )}
-        </View>
+        <EarlierMessages state={props.earlier} onPress={props.onLoadEarlier} />
       ) : null}
     </View>
   );
@@ -2175,7 +2159,6 @@ function sameGroup(left: TranscriptGroup, right: TranscriptGroup): boolean {
       left.turn.source?.task === right.turn.source?.task &&
       left.turn.source?.createdAt === right.turn.source?.createdAt &&
       left.turn.continued === right.turn.continued &&
-      left.turn.since === right.turn.since &&
       left.turn.inputQueuePaused === right.turn.inputQueuePaused &&
       left.turn.startHold === right.turn.startHold &&
       sameEntries(left.turn.work, right.turn.work) &&
@@ -2224,17 +2207,6 @@ function EmptyThread(props: { readonly loading: boolean; readonly voice: boolean
 const styles = StyleSheet.create({
   body: { flex: 1 },
   centred: { flex: 1, gap: space[12], justifyContent: "center" },
-  // The title's menu sizes to its own words, so the column holds it at the
-  // start rather than stretching it across the pane.
-  // One height whether it offers the page or shows it loading, so the swap
-  // never nudges the transcript under it.
-  earlier: {
-    alignItems: "center",
-    minHeight: touchTarget,
-    justifyContent: "center",
-    marginBottom: space[8],
-  },
-  loadEarlier: { minHeight: touchTarget, justifyContent: "center", paddingHorizontal: space[12] },
   empty: { gap: space[12], paddingVertical: space[48] },
   header: { gap: space[8] },
   requester: {

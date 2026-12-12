@@ -259,7 +259,13 @@ export function InputSurface({
     );
   }
   return (
-    <div className="input-surface" ref={rootRef}>
+    <div
+      className="input-surface"
+      data-standalone={
+        (!docked && !messageHidden && !done && !compactionOffer.visible) || undefined
+      }
+      ref={rootRef}
+    >
       {done ? <p className="input-surface__done">Done · Sending reopens it</p> : null}
       {docked ? (
         <RequestStack

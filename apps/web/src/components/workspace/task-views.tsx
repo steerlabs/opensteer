@@ -44,11 +44,7 @@ export function taskViewLabel(view: TaskView): string {
   return views.find(({ value }) => value === view)!.label;
 }
 
-/**
- * Beside Tasks' name, the view showing, as quiet words that open the three
- * choices; each shows its list in the same place. Away from Active the words
- * light up, as the tab filter's do, so the way back is always in sight.
- */
+/** Like the Tabs filter, show the choice beside the icon only away from the default. */
 export function TaskViewSwitch({
   counts,
   onChange,
@@ -64,7 +60,7 @@ export function TaskViewSwitch({
   const choose = (next: TaskView) => {
     setOpen(false);
     onChange(next);
-    // Focus left with the closed menu: back to the words that opened it, unless the person has
+    // Focus left with the closed menu: back to the filter button, unless the person has
     // moved it somewhere since.
     requestAnimationFrame(() => {
       const at = document.activeElement;
@@ -78,20 +74,21 @@ export function TaskViewSwitch({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={`Show tasks: ${label}`}
-        className={`side-head__action side-view-pick${view === "active" ? "" : " is-active"}`}
+        className={`icon-btn side-head__action side-view-pick${view === "active" ? "" : " is-active"}`}
         onClick={() => setOpen(!open)}
         ref={anchor}
-        title="Active, scheduled or done"
+        title="Filter tasks"
         type="button"
       >
-        <span>{label}</span>
-        <Icon name="chevron-down" />
+        <Icon name="sliders" />
+        {view === "active" ? null : <span>{label}</span>}
       </button>
       {open && anchor.current ? (
         <Popover
+          align="end"
           anchor={anchor.current}
           below
-          className="popover--surface"
+          className="popover--task-views"
           label="Show tasks"
           onClose={() => setOpen(false)}
         >
