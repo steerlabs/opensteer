@@ -234,8 +234,6 @@ it("starts in place, keeps a private draft across Settings and exposes call cont
   await click(element('.voice-island [aria-label="End"]'));
   expect(stop).toHaveBeenCalledOnce();
   expect(handle).toBeUndefined();
-  await click(element('#app-sidebar [aria-label="Voice history"]'));
-  expect(history.at(-1)?.path).toBe("/voice");
   expect(document.querySelector(".voice-island")).toBeNull();
 });
 

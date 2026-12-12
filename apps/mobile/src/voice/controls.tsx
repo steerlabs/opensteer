@@ -41,10 +41,10 @@ import { usePaneInView } from "../ui/pane.js";
 import { Symbol } from "../ui/symbol.js";
 import { VoiceAsk } from "./ask.js";
 import { CallTimer } from "./call-timer.js";
-import { PillMic, VoiceCursor } from "./cursor-mark.js";
 import { floatLift, floatRest } from "./float-lift.js";
 import { useKeyboardHeight } from "./keyboard-height.js";
 import { usePillFit } from "./pill-fit.js";
+import { PillMic } from "./pill-mic.js";
 import { useVoiceAvailable, useVoiceValue } from "./use-voice-value.js";
 import type { ActionLineValue } from "../ui/action-line.js";
 import { issueLine } from "../ui/client-feedback.js";
@@ -310,7 +310,7 @@ function Pill(props: {
         pointerEvents="none"
         style={[styles.lead, leadRide]}
       >
-        <VoiceCursorMark controller={controller} muted={muted} phase={phase} speaker={speaker} />
+        <VoiceFace controller={controller} muted={muted} phase={phase} speaker={speaker} />
         {activity === null ? null : (
           <Animated.View entering={appear} exiting={exit} key={activity}>
             <Symbol
@@ -431,11 +431,11 @@ function Glow(props: { readonly controller: VoiceControls }): ReactNode {
 }
 
 /**
- * The call's face. Its color says who is talking, its size how loudly, and a
+ * The call's face: the waveform on every Voice button. Its color says who is talking, its size how loudly, and a
  * slow pulse that the call is getting somewhere on its own. Levels go straight
  * into a shared value, so all of it runs on the UI thread without a render.
  */
-function VoiceCursorMark(props: {
+function VoiceFace(props: {
   readonly controller: VoiceControls;
   readonly muted: boolean;
   readonly phase: VoicePhase;
@@ -485,12 +485,12 @@ function VoiceCursorMark(props: {
   const opensteerInk = useAnimatedStyle(() => ({ opacity: opensteer.value }));
   return (
     <Animated.View style={[styles.mark, mark]}>
-      <VoiceCursor size={markSize} tint={color.muted} />
+      <Symbol name="waveform" size={markSize} tint={color.muted} weight="medium" />
       <Animated.View style={[styles.ink, personInk]}>
-        <VoiceCursor size={markSize} tint={color.text} />
+        <Symbol name="waveform" size={markSize} tint={color.text} weight="medium" />
       </Animated.View>
       <Animated.View style={[styles.ink, opensteerInk]}>
-        <VoiceCursor size={markSize} tint={color.ember} />
+        <Symbol name="waveform" size={markSize} tint={color.ember} weight="medium" />
       </Animated.View>
     </Animated.View>
   );
@@ -502,10 +502,9 @@ export const voiceBarHeight = 56;
 const plateHeight = touchTarget;
 const plateInset = (voiceBarHeight - plateHeight) / 2;
 const markSize = 18;
-const markWidth = (markSize * 16) / 18;
 const activitySize = 14;
 const activityRoom = activitySize + space[6];
-const leadRoom = space[14] + markWidth + space[8];
+const leadRoom = space[14] + markSize + space[8];
 
 const styles = StyleSheet.create({
   clip: {
@@ -551,7 +550,7 @@ const styles = StyleSheet.create({
     position: "absolute",
     top: plateInset,
   },
-  mark: { height: markSize, width: markWidth },
+  mark: { height: markSize, width: markSize },
   micBox: { alignItems: "center", height: 44, justifyContent: "center", width: 44 },
   micOn: {
     ...material.accent,

@@ -1684,8 +1684,6 @@ function SidebarFooter({
   const shell = useOptionalShell();
   const desktopBridge = places?.bridge ?? shell?.desktopBridge ?? null;
   const user = useHostSelector(hostClient, selectUser);
-  const hasCalls = useHostSelector(hostClient, selectHasCalls);
-  const { nav } = useWorkspace();
   const ownerProfile = useHostSelector(hostClient, selectOwnerProfile);
   const identityConfig = useHostSelector(hostClient, selectIdentityConfig);
   const account = (places?.snapshot ?? deploymentAccess)?.account ?? null;
@@ -1753,20 +1751,6 @@ function SidebarFooter({
             <span className="sidebar__me-name">{name}</span>
           </button>
         )}
-        {hasCalls ? (
-          <button
-            aria-label="Voice history"
-            className="icon-btn"
-            onClick={() => {
-              onCloseMobile();
-              nav.openConversation("/voice");
-            }}
-            title="Voice history"
-            type="button"
-          >
-            <Icon name="history" />
-          </button>
-        ) : null}
         <DesktopUpdateButton />
         <button
           aria-haspopup="dialog"
@@ -1783,7 +1767,6 @@ function SidebarFooter({
   );
 }
 
-const selectHasCalls = (snapshot: HostSnapshot) => !!snapshot.voiceThreadId;
 const selectUser = (snapshot: HostSnapshot) => snapshot.user;
 const selectOwnerProfile = (snapshot: HostSnapshot) => snapshot.ownerProfile;
 const selectIdentityConfig = (snapshot: HostSnapshot) => snapshot.identityConfig;

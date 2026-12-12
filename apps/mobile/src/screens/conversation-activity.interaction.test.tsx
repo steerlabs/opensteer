@@ -38,7 +38,7 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
-vi.mock("../voice/cursor-mark.js", () => ({ PillMic: () => null, VoiceCursor: () => null }));
+vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 vi.mock("react-native", () => {
   type Children = { readonly children?: ReactNode };

@@ -10,7 +10,7 @@ import {
   type VoiceSnapshot,
 } from "@opensteer/client/voice";
 
-const renders = vi.hoisted(() => ({ marks: 0, symbols: 0, words: 0 }));
+const renders = vi.hoisted(() => ({ symbols: 0, words: 0 }));
 vi.mock("react-native", () => {
   const view = (props: { readonly children?: ReactNode }) =>
     createElement("div", null, props.children);
@@ -67,13 +67,9 @@ vi.mock("../ui/symbol.js", () => ({
 }));
 vi.mock("./ask.js", () => ({ VoiceAsk: () => null }));
 vi.mock("./call-timer.js", () => ({ CallTimer: () => null }));
-vi.mock("./cursor-mark.js", () => ({
+vi.mock("./pill-mic.js", () => ({
   PillMic: () => {
     renders.symbols += 1;
-    return null;
-  },
-  VoiceCursor: () => {
-    renders.marks += 1;
     return null;
   },
 }));
@@ -140,6 +136,5 @@ it("redraws only the words for a caption's tokens and nothing for its levels", a
   }
   expect(container.textContent).toContain("Six fifteen is open.");
   expect(renders.words - shell.words).toBe(tokens.length);
-  expect(renders.marks).toBe(shell.marks);
   expect(renders.symbols).toBe(shell.symbols);
 });

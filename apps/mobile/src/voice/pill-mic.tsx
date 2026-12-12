@@ -1,23 +1,7 @@
-import { voiceCursorPath } from "@opensteer/client/voice";
 import type { ReactNode } from "react";
 import { Platform } from "react-native";
 import Svg, { Line, Path, Rect } from "react-native-svg";
 import { Symbol } from "../ui/symbol.js";
-
-/** The call's mark on the pill, whose tint says who is talking. */
-export function VoiceCursor(props: { readonly size: number; readonly tint: string }): ReactNode {
-  return (
-    <Svg height={props.size} viewBox="0 0 16 18" width={(props.size * 16) / 18}>
-      <Path
-        d={voiceCursorPath}
-        fill={props.tint}
-        stroke={props.tint}
-        strokeLinejoin="round"
-        strokeWidth={1}
-      />
-    </Svg>
-  );
-}
 
 /**
  * The pill's mic. iOS has its own; Android has no icon set, and its character

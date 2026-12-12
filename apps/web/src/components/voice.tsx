@@ -19,7 +19,6 @@ import {
   earlierCallsLabel,
   heldWords,
   voiceBar,
-  voiceCursorPath,
   voiceRecovery,
   type voiceHistoryMode,
   type VoiceControllerInput,
@@ -344,18 +343,6 @@ function VoiceRecovery({ hostClient }: { hostClient: HostClient }) {
 }
 
 /** The cursor's arrow: the call's mark on the pill and on the move. */
-export function VoiceMark({ className }: { readonly className?: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      className={className ? `voice-mark ${className}` : "voice-mark"}
-      viewBox="0 0 16 18"
-    >
-      <path d={voiceCursorPath} />
-    </svg>
-  );
-}
-
 /** The call's length, owning its own tick so only these digits redraw each second. */
 export function VoiceClock() {
   const since = useVoiceValue(selectSince);
@@ -564,7 +551,7 @@ function Glow({ controller }: { controller: VoiceControls }) {
         if (still) return;
         element
           .closest(".voice-island")
-          ?.querySelector(".voice-cursor")
+          ?.querySelector(".voice-face")
           ?.animate(
             [
               { scale: 1, easing: "cubic-bezier(0.3, 0, 0.2, 1)" },
@@ -588,7 +575,7 @@ function Glow({ controller }: { controller: VoiceControls }) {
 function Mark({ controller }: { controller: VoiceControls }) {
   const phase = useVoiceValue(selectPhase);
   const muted = useVoiceValue(selectMuted);
-  const cursor = useRef<HTMLSpanElement | null>(null);
+  const face = useRef<HTMLSpanElement | null>(null);
   const listening = useRef({ phase, muted });
   listening.current = { phase, muted };
   useEffect(
@@ -596,16 +583,16 @@ function Mark({ controller }: { controller: VoiceControls }) {
       controller.subscribeLevel(({ input, output }) => {
         const { phase: now, muted: silent } = listening.current;
         const level = now === "speaking" ? output : silent || now === "thinking" ? 0 : input;
-        cursor.current?.style.setProperty("--level", Math.min(1, Math.max(0, level)).toFixed(3));
+        face.current?.style.setProperty("--level", Math.min(1, Math.max(0, level)).toFixed(3));
       }),
     [controller],
   );
   return (
     <span className="voice-island__mark" aria-hidden="true">
-      <span className="voice-cursor" ref={cursor}>
-        <VoiceMark className="voice-cursor__quiet" />
-        <VoiceMark className="voice-cursor__person" />
-        <VoiceMark className="voice-cursor__opensteer" />
+      <span className="voice-face" ref={face}>
+        <Icon className="voice-mark voice-face__quiet" name="waveform" />
+        <Icon className="voice-mark voice-face__person" name="waveform" />
+        <Icon className="voice-mark voice-face__opensteer" name="waveform" />
       </span>
     </span>
   );

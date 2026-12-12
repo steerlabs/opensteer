@@ -131,7 +131,7 @@ vi.mock("../voice/use-voice-value.js", () => ({
 // Nothing is sent here: the started task's view is not drawn.
 vi.mock("../thread/first-message-started.js", () => ({ FirstMessageStarted: () => null }));
 vi.mock("../thread/settings/engine-mark.js", () => ({ EngineMark: () => null }));
-vi.mock("../voice/cursor-mark.js", () => ({ PillMic: () => null, VoiceCursor: () => null }));
+vi.mock("../voice/pill-mic.js", () => ({ PillMic: () => null }));
 vi.mock("../ui/composer-editor.js", () => import("../ui/composer-editor.fake.js"));
 vi.mock("react-native-webview", () => ({ WebView: () => null }));
 const dictation = new DictationController({
