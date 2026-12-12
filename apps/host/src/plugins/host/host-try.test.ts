@@ -51,3 +51,22 @@ test("classic code stays in its existing format", async () => {
     build: { ok: false, errors: [expect.stringContaining("existing plugins")] },
   });
 });
+
+test("cancelling a try during a slow read frees the caller without starting workerd", async () => {
+  const reading = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<{ files: [] }>();
+  const folder = vi
+    .fn(async () => ({ files: [] }))
+    .mockImplementationOnce(() => {
+      reading.resolve();
+      return pending.promise;
+    });
+  const draft = new HostTry({ selfOrigin, folder });
+  const controller = new AbortController();
+  const first = draft.run({ ...call, signal: controller.signal }, authority);
+  await reading.promise;
+  controller.abort(new Error("task cancelled"));
+  await expect(first).rejects.toThrow("task cancelled");
+  expect(await draft.run(call, authority)).toMatchObject({ build: { ok: false } });
+  pending.resolve({ files: [] });
+});

@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { PluginHostProcess } from "../apps/host/src/plugins/host/host-process.js";
@@ -9,7 +9,21 @@ let notes: string;
 beforeAll(async () => {
   f = await hostFixture();
   notes = await f.publish("notes");
-  await f.install("Linked");
+  const plugin = await f.install("Linked", ["api.crm.example"]);
+  const owner = { caller: "personal", mode: "automatic" as const };
+  const target = { plugin: plugin.id, requirement: "service", scope: "user" as const };
+  const account = await f.home.service.createApiKeyAccount(
+    {
+      provider: plugin.requirements.accounts.service!.provider,
+      method: "key",
+      fields: { token: "installed-key" },
+    },
+    owner,
+  );
+  const consent = await f.home.service.reviewAccountLink(target, owner);
+  await f.home.service.linkAccount({ ...target, account: account.id, consent }, owner);
+  const [linked] = await f.home.service.installed({ plugins: [plugin.id] }, owner);
+  expect(linked?.links).toMatchObject([{ account: account.id, current: true }]);
   await mkdir(join(f.directory, "draft/migrations"), { recursive: true });
   await writeFile(
     join(f.directory, "draft/package.json"),
@@ -89,7 +103,8 @@ function cleanupCheck() {
   const close = vi.spyOn(PluginHostProcess.prototype, "close");
   return async () => {
     expect(close).toHaveBeenCalledTimes(1);
-    const process = close.mock.contexts[0]!;
+    const process = close.mock.contexts[0];
+    if (!(process instanceof PluginHostProcess)) throw new Error("Missing draft host");
     expect(process.currentProcess()).toBeNull();
     expect(process.directory).not.toBe(f.home.process.directory);
     await expect(stat(dirname(dirname(process.directory)))).rejects.toMatchObject({
@@ -149,8 +164,38 @@ test("a draft uses only its fake links, database and one job, with no real netwo
     ],
     logs: expect.arrayContaining([expect.objectContaining({ message: ["daily"] })]),
   });
-  expect(JSON.stringify(result)).not.toContain("fake-key");
+  expect(JSON.stringify(result)).not.toMatch(/fake-key|installed-key/u);
 }, 90_000);
+test("the bundled mail sample lists only the fake links of each caller", async () => {
+  await cp(
+    new URL("../apps/runner/agent-skills/skills/plugins/samples/accounts/", import.meta.url),
+    join(f.directory, "mail"),
+    { recursive: true },
+  );
+  const caller = await f.run("auto");
+  const before = await snapshot();
+  const cleaned = cleanupCheck();
+  const result = await f.call(caller, "opensteer_plugin_try", {
+    path: "mail",
+    accounts: { "mail:ann#work": "fake-work", "mail:bob#home": { access_token: "fake-home" } },
+    calls: [
+      { tool: "mailboxes", input: {}, as: "ann" },
+      { tool: "mailboxes", input: {}, as: "bob" },
+      { tool: "inbox", input: { id: "acc_work" }, as: "bob" },
+    ],
+  });
+  await cleaned();
+  expect(await snapshot()).toEqual(before);
+  expect(result).toMatchObject({
+    build: { ok: true },
+    results: [
+      { result: { structuredContent: [{ id: "acc_work", label: "work" }] } },
+      { result: { structuredContent: [{ id: "acc_home", label: "home" }] } },
+      { result: { isError: true } },
+    ],
+  });
+}, 90_000);
+
 test("a compile error points at the source and discards the draft", async () => {
   const caller = await f.run("auto");
   await writeFile(join(f.directory, "draft/index.ts"), "export const app = ;");

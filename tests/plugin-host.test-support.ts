@@ -321,13 +321,13 @@ export async function hostFixture() {
       grant.release();
     }
   }
-  async function install(name: string) {
+  async function install(name: string, sites?: string[]) {
     const engine = new EngineHome(database, owner);
     const installed = await home.service.install(
       {
         kind: "files",
         name,
-        files: pluginFixtureFiles(1),
+        files: pluginFixtureFiles(1, sites),
         publication: await engine.publication(name),
       },
       { caller: "personal", mode: "automatic" },

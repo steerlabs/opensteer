@@ -10,6 +10,7 @@ import {
   type Description,
   type Report,
 } from "@opensteer/plugin-host/protocol";
+import { withTimeout } from "@opensteer/shared/withTimeout";
 import { z } from "zod";
 import { callerLineage } from "../../mcp/agent-caller.js";
 import type { ToolCall } from "../../mcp/handlers/types.js";
@@ -23,6 +24,7 @@ import { invokeMcp, listPages, McpFailure } from "./host-mcp.js";
 import { PluginHostProcess } from "./host-process.js";
 import { toolPage } from "./host-tools.js";
 
+const tryMs = 60_000;
 type Call = ToolCall<"opensteer_plugin_try">;
 type Batch = NonNullable<Report["batch"]>;
 const message = (error: unknown) =>
@@ -193,7 +195,7 @@ export class HostTry {
       throw refused("conflict", "A plugin try is already running for this caller.");
     this.#busy.add(caller.key);
     const signal = AbortSignal.any([
-      AbortSignal.timeout(60_000),
+      AbortSignal.timeout(tryMs),
       ...(call.signal ? [call.signal] : []),
     ]);
     const authorize = async () => {
@@ -207,7 +209,10 @@ export class HostTry {
     };
     try {
       await authorize();
-      const { files } = await this.#options.folder(input.path);
+      const { files } = await withTimeout(this.#options.folder(input.path), tryMs, {
+        signal,
+        timeoutError: () => new Error("The draft folder took too long to read."),
+      });
       await authorize();
       const dataDirectory = await mkdtemp(join(tmpdir(), "opensteer-plugin-try-"));
       try {
@@ -265,7 +270,14 @@ export class HostTry {
       await new HostBuildFiles(host.directory).putBuild(build, compiled.bundle);
       await authorize();
       const issue = (caller: string | null) =>
-        invocations.issue({ caller, plugin, build, links: links.map((l) => l.grant.accountId) });
+        invocations.issue({
+          caller,
+          plugin,
+          build,
+          links: links
+            .filter((link) => !caller || !link.user || link.user === caller)
+            .map((link) => link.grant.accountId),
+        });
       const prepare = issue(null);
       let description;
       try {

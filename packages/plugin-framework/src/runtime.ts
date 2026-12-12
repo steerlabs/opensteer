@@ -920,7 +920,6 @@ class Invocation {
      * if a claim stopped being released by `resetAddress`, a held request would wait for the
      * ten-minute storage poll.
      */
-    const invocation = this;
     const messageStorage =
       retries === undefined
         ? SqlMessageStorage.layer
@@ -930,20 +929,19 @@ class Invocation {
               MessageStorage.MessageStorage.of({
                 ...upstream,
                 unprocessedMessages: (shardIds, options) =>
-                  Effect.flatMap(upstream.unprocessedMessages(shardIds, options), (messages) =>
-                    Effect.gen(function* () {
-                      if (invocation.onlyJob !== undefined) {
-                        if (invocation.#delivered) return [];
-                        const job = messages.find(
-                          (message) =>
-                            message._tag === "IncomingRequest" &&
-                            message.envelope.address.entityType ===
-                              CRON_PREFIX + invocation.onlyJob,
-                        );
-                        if (!job) return [];
-                        invocation.#delivered = true;
-                        return [job];
-                      }
+                  Effect.flatMap(upstream.unprocessedMessages(shardIds, options), (messages) => {
+                    if (this.onlyJob !== undefined) {
+                      if (this.#delivered) return Effect.succeed([]);
+                      const job = messages.find(
+                        (message) =>
+                          message._tag === "IncomingRequest" &&
+                          message.envelope.address.entityType === CRON_PREFIX + this.onlyJob,
+                      );
+                      if (!job) return Effect.succeed([]);
+                      this.#delivered = true;
+                      return Effect.succeed([job]);
+                    }
+                    return Effect.gen(function* () {
                       const requests = messages.flatMap((message) =>
                         message._tag !== "IncomingRequest"
                           ? []
@@ -967,8 +965,8 @@ class Invocation {
                         { discard: true },
                       );
                       return messages.filter((message) => held.get(message) === undefined);
-                    }),
-                  ),
+                    });
+                  }),
               }),
             ),
           ).pipe(Layer.provide(SqlMessageStorage.layer));
