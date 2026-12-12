@@ -847,6 +847,12 @@ importers:
       '@opensteer/plugin-engine-utils':
         specifier: workspace:*
         version: link:../../packages/plugin-engine/utils
+      '@opensteer/plugin-framework':
+        specifier: workspace:*
+        version: link:../../packages/plugin-framework
+      '@opensteer/plugin-host':
+        specifier: workspace:*
+        version: link:../../packages/plugin-host
       '@opensteer/plugin-source':
         specifier: workspace:*
         version: link:../../packages/plugin-source
