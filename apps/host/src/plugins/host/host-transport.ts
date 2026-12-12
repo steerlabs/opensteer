@@ -24,12 +24,12 @@ export async function hostFetch(
   url: string,
   init: HostHttpRequest,
   signal: AbortSignal,
-  lost: AbortSignal,
+  lost?: AbortSignal,
 ): Promise<Response> {
   // HTTP queues writes even on a connecting socket, so bytesWritten can include bytes
   // that never left the Home. Connect a fresh socket before submitting anything to HTTP.
   const target = new URL(url);
-  const connecting = AbortSignal.any([signal, lost]);
+  const connecting = lost ? AbortSignal.any([signal, lost]) : signal;
   if (connecting.aborted)
     throw new HostConnectionError("The plugin host connection was cancelled", {
       cause: connecting.reason,

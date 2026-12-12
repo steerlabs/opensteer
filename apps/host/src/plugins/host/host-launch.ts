@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { routes } from "@opensteer/plugin-host/protocol";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import type { Readable } from "node:stream";
+import { hostFetch } from "./host-transport.js";
 
 export interface HostExit {
   readonly code: number | null;
@@ -105,15 +106,20 @@ function announcedPort(control: Readable, signal: AbortSignal): Promise<number> 
 export async function waitForHost(url: string, token: string, signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
-    const ok = await fetch(`${url}/__host/health`, {
-      headers: { authorization: `Bearer ${token}`, connection: "close" },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
-    })
-      .then(async (response) =>
-        response.ok
-          ? routes["/__host/health"].output.safeParse(await response.json()).success
-          : false,
-      )
+    // A probe often connects while the child is exiting. Use the same dedicated
+    // socket as a request so its errors and cancellation stay with this probe.
+    const ok = await hostFetch(
+      `${url}/__host/health`,
+      { method: "GET", headers: { authorization: `Bearer ${token}` } },
+      AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+    )
+      .then(async (response) => {
+        if (!response.ok) {
+          await response.body?.cancel();
+          return false;
+        }
+        return routes["/__host/health"].output.safeParse(await response.json()).success;
+      })
       .catch(() => false);
     if (ok) return;
     await delay(pollMs, undefined, { signal });

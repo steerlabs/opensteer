@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,11 +23,12 @@ import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./h
 class FakeChild implements HostChild {
   static next = 9_000_000;
   readonly pid = FakeChild.next++;
-  readonly url = "http://127.0.0.1:9";
+  readonly url: string;
   readonly signals: NodeJS.Signals[] = [];
   readonly exited: Promise<HostExit>;
   #exit!: (exit: HostExit) => void;
-  constructor() {
+  constructor(url = "http://127.0.0.1:9") {
+    this.url = url;
     this.exited = new Promise((resolve) => (this.#exit = resolve));
   }
   kill(signal: NodeJS.Signals) {
@@ -220,6 +223,36 @@ describe("PluginHostProcess", () => {
     expect((await next).token).toBe(first.token);
     expect(launches).toHaveLength(1);
     expect(states.map((s) => s.status)).toEqual(["starting", "ready"]);
+  });
+
+  it("cancels an outstanding health probe on exit and sends waiters to the replacement", async () => {
+    const received = Promise.withResolvers<string | undefined>();
+    const closed = Promise.withResolvers<void>();
+    const server = createServer((request, response) => {
+      received.resolve(request.headers.authorization);
+      response.once("close", closed.resolve);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      await host.close();
+      const child = new FakeChild(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      const replacement = new FakeChild();
+      const children = [child, replacement];
+      host = supervisor({ launcher: async () => children.shift()! });
+      const first = await host.lease();
+      const checking = first.check();
+      const next = host.lease();
+      expect(await received.promise).toBe(`Bearer ${first.token}`);
+      child.exit({ code: null, signal: "SIGINT" });
+      await Promise.all([checking, closed.promise]);
+      expect(first.lost.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(250);
+      expect((await next).url).toBe(replacement.url);
+      expect(host.state().pid).toBe(replacement.pid);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it("does not infer an exit from a failed health check", async () => {
