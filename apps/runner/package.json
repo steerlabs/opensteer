@@ -12,7 +12,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "tsup --config tsup.config.ts",
+    "build:plugin-kit": "node ../../packages/plugin-framework/scripts/authoring.mjs",
+    "build": "pnpm build:plugin-kit && tsup --config tsup.config.ts",
     "build:integration": "tsup --config tsup.integration.config.ts",
     "build:integration:runner": "tsup --config tsup.config.ts --out-dir dist-integration-runner --metafile",
     "build:native-fs": "tsx scripts/build-native-fs.ts",

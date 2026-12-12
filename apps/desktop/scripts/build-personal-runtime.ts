@@ -393,6 +393,12 @@ async function main(): Promise<void> {
         )),
       );
     }
+    // This release builds the Runner directly, outside its package scripts.
+    await run(
+      process.execPath,
+      ["packages/plugin-framework/scripts/authoring.mjs"],
+      repositoryRoot,
+    );
     artifacts.push(
       ...(await stageDataTree(
         path.join(repositoryRoot, "apps/runner/agent-skills"),
