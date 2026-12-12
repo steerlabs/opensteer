@@ -1,8 +1,10 @@
-# Phone browser wire vectors
+# Phone browser fixtures
 
-Shared cross-language fixtures tested by TypeScript, Swift, and Kotlin (the only check that phone
-native allowlists match the protocol — change field names on all sides).
+TypeScript, Swift and Kotlin share these protocol examples. To regenerate both
+sets, run the [ticket](../src/portable.test.ts) and
+[descriptor](../../../apps/mobile/src/phone-browser/descriptor.test.ts) tests
+from the repository root.
 
-Regenerate with `OPENSTEER_WRITE_PHONE_VECTORS=1` via `src/portable.test.ts` (`attach-tickets.v1.json`)
-or `apps/mobile/src/phone-browser/descriptor.ts` (`phone-descriptors.v1.json`). Media-link vectors
-live in `packages/media/fixtures/wire-vectors.json`.
+```sh
+OPENSTEER_WRITE_PHONE_VECTORS=1 pnpm exec vitest run packages/browser-core/src/portable.test.ts apps/mobile/src/phone-browser/descriptor.test.ts
+```

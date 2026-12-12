@@ -6,11 +6,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
-/**
- * Verifies that every repo-relative file path, relative Markdown link, and
- * `pnpm <script>` cited in Markdown (`README.md`, `CONTRIBUTING.md`, `docs/**`,
- * `deploy/**`, `.agents/skills/**`, and `apps/runner/agent-skills/**`) exists.
- */
 const root = fileURLToPath(new URL("..", import.meta.url));
 const execFileAsync = promisify(execFile);
 
@@ -80,10 +75,11 @@ async function trackedMarkdownFiles(): Promise<readonly string[]> {
       "-z",
       "--",
       "README.md",
+      "*/README.md",
       "CONTRIBUTING.md",
+      ".agents/skills",
       "docs",
       "deploy",
-      ".agents/skills",
       "apps/runner/agent-skills",
     ],
     { cwd: root, maxBuffer: 16 * 1024 * 1024 },
@@ -256,7 +252,7 @@ describe("agent-facing documentation references", () => {
             let candidate = match[1]!.replace(/[.,;:]+$/u, "");
             if (/[<>*${}…]/u.test(candidate)) continue;
             if (candidate.endsWith("/")) candidate = candidate.slice(0, -1);
-            if (isGeneratedPath(candidate) || candidate === ".claude/rules") continue;
+            if (isGeneratedPath(candidate)) continue;
             if (/\bfrom\s+["']apps\//u.test(segment.text)) continue;
             if (existsSync(path.join(root, candidate))) continue;
             // Commands under `pnpm test:vm -- ...` start in `apps/desktop`.

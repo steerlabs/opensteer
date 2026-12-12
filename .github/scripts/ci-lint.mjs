@@ -43,6 +43,7 @@ export function lintGroups(event, changed, isFile = () => true) {
         "tests/product-name-spelling.test.ts",
         "tests/docs-references.test.ts",
         "tests/telemetry-docs.test.ts",
+        "apps/control-plane/src/server/monitoring-files.test.ts",
       ],
       node(
         "--test",
