@@ -2,7 +2,7 @@ import { mainComputerWords } from "@opensteer/client/computers";
 import { homeFailureText, isPresenceCancelled } from "@opensteer/client/host";
 import { useState } from "react";
 import { useShell } from "../../app-shell.js";
-import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
+import { SettingsError, SettingsRow } from "../primitives.js";
 
 /** Export in Settings › Account: the person's own copy of everything in their Opensteer. */
 export function ExportEverything() {
@@ -26,17 +26,16 @@ export function ExportEverything() {
   if (!exportEverything) return null;
   return (
     <>
-      <SettingsGroup heading={null} headingId="settings-account-export">
-        <SettingsRow
-          action={
-            <button className="btn" disabled={exporting} onClick={download} type="button">
-              {exporting ? mainComputerWords("export.running") : mainComputerWords("export.action")}
-            </button>
-          }
-          detail={mainComputerWords("export.detail")}
-          title={mainComputerWords("export.title")}
-        />
-      </SettingsGroup>
+      <SettingsRow
+        id="settings-account-export"
+        action={
+          <button className="btn" disabled={exporting} onClick={download} type="button">
+            {exporting ? mainComputerWords("export.running") : mainComputerWords("export.action")}
+          </button>
+        }
+        detail={mainComputerWords("export.detail")}
+        title={mainComputerWords("export.title")}
+      />
       <SettingsError message={error} />
     </>
   );

@@ -73,7 +73,6 @@ describe("Settings over the workspace", () => {
         ...settings.matchAll(/class="settings-navigation__link[^"]*" href="([^"]+)"/gu),
       ];
       expect(links.map(([, href]) => href)).toEqual([
-        "/settings/setup",
         "/settings/general",
         "/settings/account",
         "/settings/ai",
@@ -82,9 +81,12 @@ describe("Settings over the workspace", () => {
         "/settings/external-agents",
         "/settings/messaging",
         "/settings/devices",
+        "/settings/setup",
       ]);
       expect(settings.match(/class="settings-navigation__group"/gu)).toHaveLength(3);
-      expect(settings).not.toContain("For your agents");
+      expect(settings).toContain(">Agents<");
+      expect(settings).toContain(">Connections<");
+      expect(settings).toContain('aria-label="Search settings"');
       expect(settings).toContain("settings-navigation__connection-name");
 
       const devices = renderSettings(placementFixtures()[placement], "/settings/devices");

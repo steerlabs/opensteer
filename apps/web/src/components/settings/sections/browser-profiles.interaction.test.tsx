@@ -10,7 +10,7 @@ import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ShellContext } from "../../app-shell.js";
 import { lastBrowsingChoice, rememberBrowsingChoice } from "../../workspace/start-page.js";
-import { settingsRail } from "../copy.js";
+import { settingsGroups } from "../copy.js";
 import { BrowserProfilesSection } from "./browser-profiles.js";
 
 /*
@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe("Settings → Browser profiles", () => {
   it("sits with the other browser sign-ins", async () => {
-    expect(settingsRail("personal")[1]!.map(({ id }) => id)).toEqual(["ai", "plugins", "sign-ins"]);
+    expect(settingsGroups[1].sections).toEqual(["ai", "plugins", "sign-ins"]);
     const { page } = await mount();
     expect(rows(page)).toEqual(["Shopping", "Work"]);
   });

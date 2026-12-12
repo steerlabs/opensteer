@@ -1,7 +1,7 @@
 import { Route, Routes } from "react-router";
 import { mainComputerWords } from "@opensteer/client/computers";
 import { useShell } from "../../app-shell.js";
-import { AccountIdentity } from "../../account/account-page.js";
+import { AccountIdentity, AccountSignOutRow } from "../../account/account-page.js";
 import { SectionHeader, SettingsGroup } from "../primitives.js";
 import { OwnerNameRow } from "./owner-name.js";
 import { ExportEverything } from "./export.js";
@@ -30,13 +30,12 @@ function AccountHome() {
     <>
       <SectionHeader title="Account" />
       <AccountIdentity />
-      <SettingsGroup heading={null} headingId="settings-account-name">
-        <OwnerNameRow />
-      </SettingsGroup>
-      <ExportEverything />
       <HomeAccountLinkCard />
-      <SettingsGroup heading={null} headingId="settings-account-cloud">
+      <SettingsGroup heading={null} headingId="settings-account-details">
+        <OwnerNameRow />
         <CloudComputerEntryRow />
+        <ExportEverything />
+        <AccountSignOutRow />
       </SettingsGroup>
       {desktopBridge && signedIn && portalOrigin ? (
         <>

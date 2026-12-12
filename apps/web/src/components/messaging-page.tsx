@@ -266,12 +266,13 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
 
         {connectionId ? <Link to="/settings/messaging">All accounts</Link> : null}
         {view === "overview" ? (
-          <>
-            <SectionHeader
-              title={agentWords("messaging.title")}
-              action={
+          <SectionHeader
+            title={agentWords("messaging.title")}
+            lead={agentWords("messaging.lead")}
+            action={
+              dashboard?.connections.length ? (
                 <button
-                  className="btn"
+                  className="btn btn--primary"
                   disabled={
                     readFailed ||
                     !dashboard?.providers.some(({ availability }) => availability === "available")
@@ -284,10 +285,9 @@ export function MessagingPage({ embedded = false }: { readonly embedded?: boolea
                 >
                   {agentWords("messaging.add")}
                 </button>
-              }
-            />
-            <p className="section__hint">{agentWords("messaging.lead")}</p>
-          </>
+              ) : null
+            }
+          />
         ) : (
           <PageHeader
             description={subheading(view)}
@@ -523,7 +523,7 @@ export function ChannelOverview({
       <div className="messaging-overview">
         {dashboard.connections.length === 0 ? (
           <div className="card">
-            <div className="card__empty">
+            <div className="card__empty messaging-overview__empty">
               <p>{agentWords("messaging.empty")}</p>
               <button
                 className="btn btn--primary"

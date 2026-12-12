@@ -6,7 +6,7 @@ import { problemText, type Problem } from "@opensteer/protocol/problems";
 import { Dialog } from "../../dialog.js";
 import { useShell } from "../../app-shell.js";
 import { useSettingsRead } from "../use-settings-read.js";
-import { SettingsError, SettingsGroup, SettingsRow } from "../primitives.js";
+import { SettingsDisclosure, SettingsError, SettingsRow } from "../primitives.js";
 
 const operationWords = {
   "agent-operation": "an agent’s action",
@@ -93,18 +93,30 @@ export function ProblemsGroup() {
   if (!view) return read.error ? <SettingsError message={read.error} /> : null;
   const { problems, reporting, body } = view;
   return (
-    <SettingsGroup heading="Problems" headingId="settings-general-problems">
-      {problems.length === 0 ? (
-        <SettingsRow detail="Opensteer has found nothing wrong." title="No problems" />
-      ) : (
-        problems.map((problem) => (
-          <SettingsRow
-            detail={problemDetail(problem)}
-            key={`${problem.code} ${JSON.stringify(problem.fields)}`}
-            title={problemText(problem).words}
-          />
-        ))
-      )}
+    <SettingsDisclosure
+      id="settings-general-problems"
+      title="Diagnostics"
+      icon="activity"
+      status={
+        problems.length === 0 ? (
+          <>
+            <span aria-hidden className="status-dot status-dot--ok" />
+            No problems
+          </>
+        ) : (
+          `${problems.length} ${problems.length === 1 ? "problem" : "problems"}`
+        )
+      }
+      attention={problems.length > 0 || !!read.error}
+    >
+      <SettingsError message={read.error} />
+      {problems.map((problem) => (
+        <SettingsRow
+          detail={problemDetail(problem)}
+          key={`${problem.code} ${JSON.stringify(problem.fields)}`}
+          title={problemText(problem).words}
+        />
+      ))}
       {reporting.destination === "none" || body === null ? (
         <SettingsRow detail={nothingLeaves} title="Problem reports" />
       ) : (
@@ -135,6 +147,6 @@ export function ProblemsGroup() {
           <ReportPreview reporting={reporting} body={body} />
         </Dialog>
       ) : null}
-    </SettingsGroup>
+    </SettingsDisclosure>
   );
 }

@@ -3,11 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { OtherDevice } from "@opensteer/protocol";
 import {
-  computerGlyph,
   deviceWords,
   devicesScreen,
   hostsDeployment,
-  type DeviceRowTone,
   type DeviceScreenRow,
   type SignedInDeviceRow,
 } from "@opensteer/client/computers";
@@ -15,8 +13,7 @@ import { otherDeviceLine } from "@opensteer/client/settings";
 import { unwrapRpcResult } from "@opensteer/client/host";
 import { act, failureWords } from "../use-action.js";
 import { useShell } from "../app-shell.js";
-import { computerIcon } from "../computers/device-art.js";
-import { HerePin } from "../computers/here-pin.js";
+import { DeviceRowContents } from "./device-row-contents.js";
 import { useHereId } from "../computers/here.js";
 import { Icon, type IconName } from "../icon.js";
 import { LoadingRows } from "../loading-rows.js";
@@ -32,7 +29,12 @@ import { useToast } from "../toast.js";
 import { mutationIdempotencyKey } from "@opensteer/client/host";
 import { AddDeviceDialog } from "./add-device-dialog.js";
 import { DeviceDataSetup } from "./device-data-setup.js";
-import { MainComputerCard, MainComputerMovedNotice } from "./main-computer-card.js";
+import {
+  MainComputerCard,
+  MainComputerHoldStatus,
+  MainComputerMovedNotice,
+  useMainComputerHold,
+} from "./main-computer-card.js";
 import { useHomeKind } from "./home-facts.js";
 import { deviceRoute, otherDeviceRoute } from "./device-routes.js";
 import { rememberSignedOutHere } from "../../account/signed-out-here.js";
@@ -50,6 +52,7 @@ const deviceKinds = ["machine"] as const;
 export function DevicesSection() {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const home = useHomeKind();
+  const hold = useMainComputerHold();
   const toast = useToast();
   const hereId = useHereId();
   const [adding, setAdding] = useState(false);
@@ -88,6 +91,9 @@ export function DevicesSection() {
     deploymentName: homeName,
     devicesAvailable: snapshot.devicesAvailable === true,
   });
+  // A move replaces the main computer summary, but the device remains reachable.
+  const mainRow = view.computers.find((row) => row.main);
+  const computers = hold ? view.computers : view.computers.filter((row) => !row.main);
   const otherDevices = overview.data?.otherDevices ?? [];
   const machinesRead = useUnreadableResources(hostClient, deviceKinds);
 
@@ -149,18 +155,19 @@ export function DevicesSection() {
       ) : (
         <>
           <MainComputerMovedNotice home={home} />
-          <MainComputerCard
-            glyph={view.computers.find((row) => row.main)?.machine ?? null}
-            home={home}
-            main={view.main}
-          />
-          {view.computers.length > 0 ? (
+          {hold ? <MainComputerHoldStatus hold={hold} /> : null}
+          {!hold || computers.length > 0 ? (
             <section aria-labelledby="devices-computers-title" className="settings-group">
               <h2 className="settings-group__title" id="devices-computers-title">
                 {deviceWords("devices.section.computers")}
               </h2>
               <ul className="card devices-list">
-                {view.computers.map((row) => (
+                {!hold ? (
+                  <li className="devices-list__item">
+                    <MainComputerCard row={mainRow} home={home} main={view.main} />
+                  </li>
+                ) : null}
+                {computers.map((row) => (
                   <DeviceListRow key={row.machine.id} row={row} />
                 ))}
               </ul>
@@ -230,46 +237,14 @@ export function DevicesSection() {
   );
 }
 
-/** One status word, one dot: asleep and needs-update are amber, offline is quiet. */
-const toneDots: Readonly<Record<DeviceRowTone, string>> = {
-  online: "ok",
-  asleep: "warn",
-  attention: "warn",
-  waiting: "busy",
-  offline: "muted",
-};
-
 function DeviceListRow({ row }: { readonly row: DeviceScreenRow }) {
-  const { machine } = row;
-  const away = row.tone === "offline";
   return (
     <li className="devices-list__item">
       <Link
-        className={`card__row devices-row${away ? " devices-row--away" : ""}${row.thisDevice ? " devices-row--here" : ""}`}
-        to={deviceRoute(machine.id)}
+        className={`card__row devices-row devices-row--machine${row.tone === "offline" ? " devices-row--away" : ""}${row.thisDevice ? " devices-row--here" : ""}`}
+        to={deviceRoute(row.machine.id)}
       >
-        <span aria-hidden className="devices-row__glyph">
-          <Icon name={computerIcon(computerGlyph(machine))} />
-        </span>
-        <span className="card__row-body">
-          <span className="card__row-title devices-row__title">
-            <span className="devices-row__name">{row.title}</span>
-            {row.main ? (
-              <span className="devices-row__tag">{deviceWords("devices.tag.main")}</span>
-            ) : null}
-            {row.thisDevice ? <HerePin /> : null}
-            {row.temporary ? (
-              <span className="chip devices-row__badge">
-                {deviceWords("devices.temporary.badge")}
-              </span>
-            ) : null}
-          </span>
-          <span className="card__row-detail devices-row__status">
-            <span aria-hidden className={`status-dot status-dot--${toneDots[row.tone]}`} />
-            {row.detail}
-          </span>
-        </span>
-        <Icon className="devices-row__chevron" name="chevron-right" />
+        <DeviceRowContents row={row} />
       </Link>
     </li>
   );

@@ -5,35 +5,13 @@
 
 /* ---- Settings › Devices ---- */
 
-/* Which computer is the main one: a single summary line under the page title. It is quieter
-   than the cards below it (no rim, no lift) so it reads as a fact about the list, not a row of
-   it; its computer is listed again under Computers, tagged Main. */
-.devices-main {
-  margin: 0;
-}
-
-.devices-main__inner {
-  display: flex;
-  align-items: center;
-  gap: var(--space-10);
-  min-width: 0;
-  padding: var(--space-10) var(--space-12);
-  border-radius: var(--radius-md);
-  background: var(--fill-match);
-  color: inherit;
-  text-decoration: none;
-}
-
-/* The name opens its device page; Change… sits beside it, never inside the link. */
+/* The main computer shares the device list. Change… stays outside the link. */
 .devices-main__open {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: var(--space-10);
+  gap: var(--space-12);
   min-width: 0;
-  margin: calc(-1 * var(--space-4)) 0;
-  padding: var(--space-4) 0;
-  border-radius: var(--radius-sm);
   color: inherit;
   text-decoration: none;
 }
@@ -161,62 +139,6 @@ a.devices-main__open:focus-visible {
   font-size: var(--text-lg);
 }
 
-@media (max-width: 560px) {
-  .devices-main__inner {
-    flex-wrap: wrap;
-  }
-}
-
-.devices-main__glyph {
-  flex: none;
-  display: inline-flex;
-  color: var(--muted);
-}
-
-.devices-main__glyph .icon {
-  width: 16px;
-  height: 16px;
-}
-
-/* One line when it fits; the status drops under the name when it doesn't. */
-.devices-main__text {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2) var(--space-12);
-  min-width: 0;
-}
-
-.devices-main__heading {
-  min-width: 0;
-  font-size: var(--text-2xl);
-  overflow-wrap: anywhere;
-}
-
-.devices-main__label {
-  color: var(--muted);
-}
-
-.devices-main__name {
-  color: var(--text);
-  font-weight: var(--weight-strong);
-}
-
-.devices-main__status {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: var(--space-6);
-  min-width: 0;
-  color: var(--muted);
-  font-size: var(--text-lg);
-}
-
-.devices-main__chevron {
-  flex: none;
-  color: var(--muted);
-}
-
 .devices-list,
 .settings-content__inner > .devices-list {
   margin: 0;
@@ -249,8 +171,6 @@ a.devices-row:focus-visible {
 .devices-row__glyph {
   flex: none;
   display: inline-flex;
-  align-self: flex-start;
-  margin-top: var(--space-2);
   color: var(--muted);
 }
 
@@ -295,10 +215,6 @@ a.devices-row:focus-visible {
   white-space: nowrap;
 }
 
-.devices-row__uses {
-  color: var(--muted);
-}
-
 .devices-row__status {
   display: flex;
   align-items: flex-start;
@@ -306,9 +222,41 @@ a.devices-row:focus-visible {
 }
 
 /* A status that wraps keeps its dot on the first line, not halfway down. */
-.devices-row__status > .status-dot,
-.devices-main__status > .status-dot {
+.devices-row__status > .status-dot {
   margin-top: calc((1lh - 7px) / 2);
+}
+
+/* Keep status in a consistent column. Detailed warnings use the full width under the name. */
+:is(.devices-row--machine, .devices-main__open) > .devices-row__status {
+  flex: none;
+  max-width: 38%;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .devices-main__inner {
+    flex-wrap: wrap;
+  }
+  .devices-main__open {
+    flex-basis: 100%;
+  }
+  .devices-main__change {
+    margin-inline-start: calc(18px + var(--space-12));
+  }
+  .settings-layout :is(.devices-row--machine, .devices-main__open) {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    row-gap: var(--space-4);
+    column-gap: var(--space-12);
+  }
+  :is(.devices-row--machine, .devices-main__open) > .devices-row__status {
+    grid-column: 2;
+    max-width: none;
+  }
+  :is(.devices-row--machine, .devices-main__open) > .devices-row__chevron {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
 }
 
 .devices-row__chevron {

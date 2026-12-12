@@ -1,8 +1,3 @@
-import { resolveDesktopAppBranding } from "@opensteer/protocol/desktop";
-import { useDesktopUpdate } from "../../../desktop/update-store.js";
-import { Dialog } from "../../dialog.js";
-import { useDesktopPlaces } from "../../../desktop/places-context.js";
-import { PlaceMenuPlaces } from "../../places/place-menu.js";
 import { DesktopUpdatesRow } from "./desktop-updates.js";
 import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
@@ -17,98 +12,64 @@ import {
 } from "../../../desktop/notifications.js";
 import { act, failureWords } from "../../use-action.js";
 import { useShell } from "../../app-shell.js";
-import { settingsPlaceDetail } from "../copy.js";
-import { desktopBridge } from "../../../desktop/desktop-bridge.js";
+import { useDesktopUpdateActivity } from "../../../desktop/update-store.js";
+import { desktopUpdateSummary } from "../../../desktop/app-update-model.js";
+import { useDesktopUpdatesBridge } from "../../app-update.js";
+import { Icon } from "../../icon.js";
 import {
   SectionHeader,
   SettingsError,
   SettingsGroup,
   SettingsRow,
-  SettingsSegmented,
+  SettingsDisclosure,
+  SettingsSelect,
   SettingsSwitch,
   type SettingsView,
 } from "../primitives.js";
 
 export function GeneralSection({ view }: { readonly view: SettingsView }) {
-  const places = useDesktopPlaces();
-  const update = useDesktopUpdate();
-  const [switching, setSwitching] = useState(false);
-  const { desktopBridge: shellDesktopBridge, snapshot } = useShell();
-  const placeDetail = settingsPlaceDetail({
-    facts: view.facts,
-    kind: view.kind,
-    publicOrigin: snapshot.identityConfig?.publicOrigin,
-  });
+  const { desktopBridge } = useShell();
   return (
     <>
       <SectionHeader title="General" />
-      <SettingsGroup heading={null} headingId="settings-general-place">
-        <SettingsRow
-          action={
-            places ? (
-              <button className="btn" type="button" onClick={() => setSwitching(true)}>
-                Switch…
-              </button>
-            ) : undefined
-          }
-          detail={view.deployment?.onThisComputer ? "Running here" : placeDetail}
-          title={view.name}
-        />
-      </SettingsGroup>
-      <SettingsGroup heading="Behavior" headingId="settings-general-behavior">
+      <SettingsGroup plain heading="Behavior" headingId="settings-general-behavior">
         <QuietTasksRow />
         <SearchSuggestionsRow />
         <NotificationsRow />
       </SettingsGroup>
-      <InterfaceGroup />
-      <ProblemsGroup />
-      <UpdatesGroup view={view} />
-      <DesktopTelemetryGroup bridge={shellDesktopBridge?.telemetry} />
-      <SettingsGroup heading="About" headingId="settings-general-about">
-        <SettingsRow
-          title={
-            update
-              ? `${resolveDesktopAppBranding(update.currentVersion).displayName} ${update.currentVersion}`
-              : "Opensteer"
-          }
-          action={
-            <a
-              className="btn"
-              href="https://github.com/steerlabs/opensteer"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Website
-            </a>
-          }
-        />
+      <DesktopTelemetryGroup bridge={desktopBridge?.telemetry} />
+      <SettingsGroup heading="System" headingId="settings-general-system">
+        <InterfaceGroup />
+        <ProblemsGroup />
+        <AboutOpensteer />
       </SettingsGroup>
-      {switching && places ? (
-        <Dialog
-          labelledBy="switch-opensteer"
-          title="Switch Opensteer"
-          onClose={() => setSwitching(false)}
-        >
-          <PlaceMenuPlaces places={places} onClose={() => setSwitching(false)} />
-        </Dialog>
-      ) : null}
+      <RemoteDesktopUpdateSection view={view} />
     </>
   );
 }
 
-/** This app's own updates on Desktop, or the hosting computer's when opened remotely. */
-function UpdatesGroup({ view }: { readonly view: SettingsView }) {
-  const local = useDesktopUpdate();
-  const showsLocal = desktopBridge()?.updates !== undefined && local !== null;
+/** The local app and the computer hosting a remote session can update independently. */
+function AboutOpensteer() {
+  const updates = useDesktopUpdatesBridge();
+  const summary = desktopUpdateSummary(useDesktopUpdateActivity(updates));
   return (
-    <>
-      {showsLocal ? (
-        <SettingsGroup heading="Updates" headingId="settings-general-updates">
-          <DesktopUpdatesRow />
-        </SettingsGroup>
-      ) : null}
-      <RemoteDesktopUpdateSection view={view} />
-    </>
+    <SettingsDisclosure
+      id="settings-general-about"
+      icon="download"
+      title={summary ? "About & updates" : "About Opensteer"}
+      status={summary?.label}
+      attention={summary?.attention ?? false}
+    >
+      {updates && summary ? <DesktopUpdatesRow /> : null}
+      <a
+        className="settings-website"
+        href="https://github.com/steerlabs/opensteer"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Website <Icon name="external-link" />
+      </a>
+    </SettingsDisclosure>
   );
 }
 
@@ -143,7 +104,7 @@ function NotificationsRow() {
     };
   }, []);
   if (failure !== null) {
-    return <SettingsRow detail={failure} title="Notifications" />;
+    return <SettingsRow id="settings-notifications" detail={failure} title="Notifications" />;
   }
   // Nothing is claimed while the answer is outstanding.
   if (availability === null) return null;
@@ -156,6 +117,7 @@ function NotificationsRow() {
   }[availability];
   return (
     <SettingsRow
+      id="settings-notifications"
       action={
         availability === "prompt" ? (
           <button
@@ -185,8 +147,9 @@ function SearchSuggestionsRow() {
   if (!snapshot.searchSuggestionsAvailable) return null;
   return (
     <SettingsRow
+      id="settings-suggestions"
       title="Search suggestions"
-      detail="Uses Google"
+      detail="Show suggestions from Google as you type."
       action={
         <SettingsSwitch
           label="Show search suggestions"
@@ -203,9 +166,9 @@ function SearchSuggestionsRow() {
 
 const quietTaskChoices = [
   { value: "0", label: "Off" },
-  { value: "1", label: "1 day" },
-  { value: "3", label: "3 days" },
-  { value: "7", label: "1 week" },
+  { value: "1", label: "After 1 day" },
+  { value: "3", label: "After 3 days" },
+  { value: "7", label: "After 1 week" },
 ] as const;
 
 /** When the Host moves this person's untouched tasks to Done, for every device they use. */
@@ -228,15 +191,16 @@ function QuietTasksRow() {
     <>
       <SettingsRow
         action={
-          <SettingsSegmented
+          <SettingsSelect
+            disabled={pending !== null}
             label="Move quiet tasks to Done"
             onChange={choose}
             options={quietTaskChoices}
             value={String(pending ?? snapshot.quietTaskDays)}
           />
         }
-        className="card__row--choice"
-        detail="Finished tasks you’ve read, with nothing waiting on you"
+        id="settings-quiet-tasks"
+        detail="For finished tasks you’ve read with no pending requests."
         title="Move quiet tasks to Done"
       />
       <SettingsError message={error} />

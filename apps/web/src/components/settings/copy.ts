@@ -128,39 +128,28 @@ export const settingsItems: Readonly<Record<SettingsSectionId, SettingsRailItem>
   account: {
     id: "account",
     label: "Account",
-    description: "Your name and Opensteer sign-in",
+    description: "Opensteer sign-in",
   },
   general: {
     id: "general",
     label: "General",
-    description: "Where it runs and whether your Account lists it",
+    description: "Behavior, interface, diagnostics and updates",
   },
 };
 
-export function settingsItem(
-  id: SettingsSectionId,
-  _kind: DeploymentDisplayKind,
-): SettingsRailItem {
-  return settingsItems[id];
-}
+/** The section order, grouping and route table all come from the same list.
+ * Setup stays available at the foot of the list, outside the everyday groups. */
+export const settingsGroups = [
+  { label: null, sections: ["general", "account"] },
+  { label: "Agents", sections: ["ai", "plugins", "sign-ins"] },
+  { label: "Connections", sections: ["external-agents", "messaging", "devices"] },
+] as const satisfies readonly { label: string | null; sections: readonly SettingsSectionId[] }[];
 
-/**
- * Settings' sections under Set up Opensteer, in three quiet groups read from the top: this
- * Opensteer and you (General, where Settings opens, then Account); what your agents work with
- * (AI, Plugins, Sign-ins); and what reaches out from them (External agents, Messaging, Devices).
- * The agents' sections keep the phone's order.
- */
-export function settingsRail(
-  kind: DeploymentDisplayKind,
-): readonly (readonly SettingsRailItem[])[] {
-  return (
-    [
-      ["general", "account"],
-      ["ai", "plugins", "sign-ins"],
-      ["external-agents", "messaging", "devices"],
-    ] as const
-  ).map((group) => group.map((id) => settingsItem(id, kind)));
-}
+export const settingsSections = [
+  ...settingsGroups.flatMap((group) => group.sections),
+  "setup",
+] as const;
+export type SettingsSection = (typeof settingsSections)[number];
 
 /** Route matching, not labels, determines which settings category owns a detail page. */
 export function settingsSectionForPath(pathname: string): SettingsSectionId | null {
@@ -175,7 +164,11 @@ export function settingsPlaceDetail(input: {
   readonly kind: DeploymentDisplayKind;
   readonly publicOrigin: string | undefined;
 }): string {
-  if (input.kind === "personal") return input.facts.remote ? "Opened remotely" : "Running here";
+  if (input.kind === "personal") {
+    if (input.facts.remote) return "Opened remotely";
+    if (input.facts.onThisComputer) return "Running here";
+    return "Connected";
+  }
   return originHostname(input.publicOrigin) ?? "Server";
 }
 

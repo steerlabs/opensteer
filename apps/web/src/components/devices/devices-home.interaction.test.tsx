@@ -123,12 +123,21 @@ describe("Devices: the main computer says what kind it is", () => {
     );
     // The summary names the computer once; it is not said again in a lead above it.
     expect(container.textContent).not.toContain("Opensteer runs on");
-    const heading = container.querySelector("#devices-main-title")?.textContent ?? "";
-    expect(heading).toMatch(/^Main computer · .+/u);
+    expect(container.querySelector("#devices-main-title .devices-row__tag")?.textContent).toBe(
+      "Main computer",
+    );
     const firstComputer = container.querySelector(
       '[aria-labelledby="devices-computers-title"] .devices-row',
     );
+    expect(firstComputer).toBe(mainRow(container));
     expect(firstComputer?.textContent).toContain("Main");
+    const name = firstComputer?.querySelector(".devices-row__name")?.textContent;
+    expect(name).toBeTruthy();
+    expect(
+      [...container.querySelectorAll(".devices-row__name")].filter(
+        (row) => row.textContent === name,
+      ),
+    ).toHaveLength(1);
   });
 
   it("is another Mac, online, from anywhere else", async () => {
@@ -248,7 +257,7 @@ describe("Devices: the main computer card", () => {
 
   it("names the main computer with Change…, and says nothing about backups", async () => {
     const { container } = await render(<DevicesSection />, { main: "ok", onThisComputer: true });
-    await vi.waitFor(() => expect(card(container)?.textContent).toMatch(/^Main computer · /u));
+    await vi.waitFor(() => expect(card(container)?.textContent).toContain("Main computer"));
     expect(card(container)?.textContent).not.toMatch(/back(ed|ing)? ?up/iu);
     expect(button("Change…")).toBeDefined();
   });

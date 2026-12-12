@@ -1077,13 +1077,6 @@ label.machine-access__grant-head {
   font-size: var(--text-md);
 }
 
-.settings-ai-engines__locations {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--fill-sheet);
-  overflow: hidden;
-}
-
 .settings-ai-engine-form {
   display: grid;
   gap: 14px;
@@ -1095,21 +1088,46 @@ label.machine-access__grant-head {
   gap: 8px;
 }
 
-/* One card per AI engine: the engine's mark and name up top, its accounts
-   as rows beneath. The card is the engine; the rows are who it signs in as. */
-.settings-engines__help {
-  color: var(--muted);
-  font-size: var(--text-sm);
-  line-height: 1.5;
+/* One accounts list, with installation and account actions scoped to their provider. */
+.settings-engine + .settings-engine {
+  border-top: 1px solid var(--rim-selected);
 }
-.settings-engines {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-14);
+
+.settings-provider .settings-engine__head {
+  border: 0;
+  padding-block: var(--space-12);
+}
+
+.settings-layout .settings-provider .settings-account {
+  padding-block: var(--space-6);
+  padding-inline-start: calc(var(--space-16) + 28px);
+  min-height: var(--touch-target);
+}
+
+.settings-provider .settings-account .card__row-body {
+  flex-direction: row;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-12);
+}
+
+.settings-provider .settings-account .card__row-title {
+  font-size: var(--text-lg);
+  overflow-wrap: anywhere;
+}
+
+.settings-provider .settings-account .card__row-detail {
+  min-width: 0;
+  margin-left: auto;
+}
+
+.settings-provider .settings-account:has(.usage-meter) .card__row-detail {
+  flex-basis: 100%;
 }
 
 .settings-engine__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-10);
   padding: var(--space-12) var(--space-16);
@@ -1126,12 +1144,13 @@ label.machine-access__grant-head {
 }
 
 .settings-engine__mark svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .settings-engine__title {
-  font-size: var(--text-lg);
+  margin: 0;
+  font-size: var(--text-2xl);
   font-weight: var(--weight-medium);
   color: var(--text);
 }
@@ -1162,6 +1181,25 @@ label.machine-access__grant-head {
 
 .settings-engine__add {
   margin-left: auto;
+}
+
+@media (max-width: 600px) {
+  .settings-engine__head:has(.settings-engine__update-state) .settings-engine__add {
+    order: 1;
+    margin-left: auto;
+  }
+  .settings-engine__head .settings-engine__update-state {
+    order: 2;
+    flex-basis: 55%;
+    margin-left: calc(18px + var(--space-10));
+  }
+  .settings-engine__head .settings-engine__update {
+    order: 3;
+    margin-left: auto;
+  }
+  .settings-layout .settings-provider .settings-account {
+    padding-inline: var(--space-16);
+  }
 }
 
 /* An account's detail is two facts stacked: who it signs in as and how much

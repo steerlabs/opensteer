@@ -16,11 +16,7 @@ import { act, failureWords } from "../use-action.js";
 import { ErrorNotice } from "../onboarding-card.js";
 import { PersonAvatar } from "./person-avatar.js";
 
-/**
- * Who is signed in, at the head of Settings › Account, with signing in and signing out. The name,
- * export and the Cloud Computer follow it there.
- */
-export function AccountIdentity() {
+function useAccountIdentity() {
   const { deploymentAccess, desktopBridge, snapshot } = useShell();
   const places = useDesktopPlaces();
   const { user, ownerProfile } = snapshot;
@@ -28,7 +24,13 @@ export function AccountIdentity() {
   const bridge = places?.bridge ?? desktopBridge;
   const account = access?.account ?? null;
   const person = shellPerson({ user, ownerProfile, account, desktop: bridge !== null });
-  const [signingOut, setSigningOut] = useState(false);
+  return { access, account, bridge, person };
+}
+
+/** The signed-in person, or the available way to sign in. */
+export function AccountIdentity() {
+  const { account, bridge, person } = useAccountIdentity();
+  const { snapshot } = useShell();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = (operation: () => Promise<void>) => {
@@ -42,7 +44,6 @@ export function AccountIdentity() {
       .catch((reason: unknown) => setError(failureWords(reason)))
       .finally(() => setPending(false));
   };
-  const blockedReason = deploymentMutationsBlockedReason(access);
   const portalHref = bridge
     ? null
     : accountPortalHref({ desktop: false, identityConfig: snapshot.identityConfig });
@@ -95,29 +96,36 @@ export function AccountIdentity() {
           />
         </SettingsGroup>
       ) : null}
+    </>
+  );
+}
 
-      {person && (!bridge || account?.status === "signed-in") ? (
-        <SettingsGroup heading={null} headingId="account-sign-out">
-          {bridge ? (
-            <SettingsRow
-              action={
-                <button
-                  className="btn"
-                  disabled={blockedReason !== null}
-                  onClick={() => setSigningOut(true)}
-                  title={blockedReason ?? undefined}
-                  type="button"
-                >
-                  Sign out…
-                </button>
-              }
-              title="Sign out on this computer"
-            />
-          ) : (
-            <BrowserSignOutRow />
-          )}
-        </SettingsGroup>
-      ) : null}
+/** Keep sign-out after profile and data controls, with its existing confirmation. */
+export function AccountSignOutRow() {
+  const { access, account, bridge, person } = useAccountIdentity();
+  const [signingOut, setSigningOut] = useState(false);
+  if (!person || (bridge && account?.status !== "signed-in")) return null;
+  const blockedReason = deploymentMutationsBlockedReason(access);
+  return (
+    <>
+      {bridge ? (
+        <SettingsRow
+          action={
+            <button
+              className="btn"
+              disabled={blockedReason !== null}
+              onClick={() => setSigningOut(true)}
+              title={blockedReason ?? undefined}
+              type="button"
+            >
+              Sign out…
+            </button>
+          }
+          title="Sign out on this computer"
+        />
+      ) : (
+        <BrowserSignOutRow />
+      )}
 
       {signingOut && bridge ? (
         <SignOutDialog

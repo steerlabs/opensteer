@@ -8,12 +8,12 @@ import { AutomationEditorPage } from "./components/automations/automation-editor
 import { AutomationsPage } from "./components/automations/automations-page.js";
 import { SetupPage } from "./components/first-run/setup-page.js";
 import { HomeRoute } from "./components/home/home-route.js";
+import { settingsSections } from "./components/settings/copy.js";
 import { SettingsRedirect } from "./components/settings/settings-redirect.js";
 import {
   SettingsNotFound,
   SettingsSectionRoute,
   SettingsShell,
-  type SettingsRouteSection,
 } from "./components/settings/settings-shell.js";
 import { AgentViewRoute } from "./components/agent-view.js";
 import { ThreadRoute } from "./components/thread-view.js";
@@ -98,18 +98,6 @@ function WorkspaceRoutes() {
     </Routes>
   );
 }
-
-const settingsSections: readonly SettingsRouteSection[] = [
-  "setup",
-  "general",
-  "account",
-  "messaging",
-  "external-agents",
-  "devices",
-  "ai",
-  "plugins",
-  "sign-ins",
-];
 
 /** Settings, at the real address, while it is open; older addresses of its pages lead into it. */
 function SettingsRoutes() {

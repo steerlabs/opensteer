@@ -1,8 +1,8 @@
 import { Dialog } from "../dialog.js";
-import { useState, type ReactNode } from "react";
+import { createContext, use, useCallback, useState, type ReactNode } from "react";
 import type { DeploymentDisplayKind } from "@opensteer/core";
 import type { DesktopDeploymentSummary } from "@opensteer/protocol/desktop";
-import { Icon } from "../icon.js";
+import { Icon, type IconName } from "../icon.js";
 import type { SettingsFacts } from "./copy.js";
 
 /**
@@ -17,6 +17,27 @@ export interface SettingsView {
   readonly machineOwner: boolean;
   readonly name: string;
   readonly facts: SettingsFacts;
+}
+
+/** A destination can mount after its section's asynchronous read completes.
+ * Let that row reveal itself once per visit, including repeat searches. */
+export const SettingsDestination = createContext<{ readonly hash: string } | null>(null);
+
+function useSettingsTarget(id: string | undefined) {
+  const destination = use(SettingsDestination);
+  const reveal = useCallback(
+    (node: HTMLElement | null) => {
+      if (!node || !destination) return;
+      if (node instanceof HTMLDetailsElement) node.open = true;
+      const control = node.querySelector<HTMLElement>(
+        "summary, input:not(:disabled), select:not(:disabled), button:not(:disabled), a[href]",
+      );
+      (control ?? node).focus({ preventScroll: true });
+      node.scrollIntoView({ block: "nearest" });
+    },
+    [destination],
+  );
+  return id && destination?.hash === `#${id}` ? { ref: reveal, tabIndex: -1 } : {};
 }
 
 /** The heading block each Settings section opens with. */
@@ -48,16 +69,22 @@ export function SectionHeader({
 export function SettingsRow({
   action,
   className,
+  id,
   detail,
   title,
 }: {
   readonly action?: ReactNode;
   readonly className?: string;
+  readonly id?: string;
   readonly detail?: ReactNode;
   readonly title: ReactNode;
 }) {
   return (
-    <div className={className ? `card__row ${className}` : "card__row"}>
+    <div
+      {...useSettingsTarget(id)}
+      id={id}
+      className={className ? `card__row ${className}` : "card__row"}
+    >
       <span className="card__row-body">
         <span className="card__row-title">{title}</span>
         {detail ? <span className="card__row-detail">{detail}</span> : null}
@@ -67,30 +94,111 @@ export function SettingsRow({
   );
 }
 
-/** A titled card between sections' cards — "Devices with access", and friends. */
+/** Preferences live on the page. Collections of related items share a single surface. */
 export function SettingsGroup({
   children,
   heading,
   headingId,
   note = null,
+  plain = false,
 }: {
   readonly children: ReactNode;
   /** Null when the card's only row already names the group. */
   readonly heading: string | null;
   readonly headingId: string;
+  readonly plain?: boolean;
   /** The sentence under the card: what turning this off would take with it. */
   readonly note?: ReactNode;
 }) {
   return (
-    <section aria-labelledby={heading ? headingId : undefined} className="settings-group">
+    <section
+      {...useSettingsTarget(headingId)}
+      aria-labelledby={heading ? headingId : undefined}
+      id={heading ? undefined : headingId}
+      className={plain ? "settings-group settings-group--plain" : "settings-group"}
+    >
       {heading ? (
         <h2 className="settings-group__title" id={headingId}>
           {heading}
         </h2>
       ) : null}
-      <div className="card">{children}</div>
+      <div className={plain ? "settings-preferences" : "card"}>{children}</div>
       {note ? <p className="settings-footnote">{note}</p> : null}
     </section>
+  );
+}
+
+/** Keep the live summary in view. Native disclosure keeps forms and reads mounted when closed. */
+export function SettingsDisclosure({
+  id,
+  icon,
+  title,
+  status,
+  attention = false,
+  children,
+}: {
+  readonly id: string;
+  readonly icon: IconName;
+  readonly title: string;
+  readonly status?: ReactNode;
+  readonly attention?: boolean;
+  readonly children: ReactNode;
+}) {
+  return (
+    <details
+      {...useSettingsTarget(id)}
+      className="settings-disclosure"
+      id={id}
+      open={attention || undefined}
+      onToggle={(event) => {
+        const item = event.currentTarget;
+        if (item.open && item.firstElementChild === document.activeElement)
+          item.scrollIntoView({ block: "nearest" });
+      }}
+    >
+      <summary>
+        <Icon name={icon} />
+        <span className="settings-disclosure__title">{title}</span>
+        {status ? (
+          <span className="settings-disclosure__status" data-attention={attention || undefined}>
+            {status}
+          </span>
+        ) : null}
+        <Icon name="chevron-right" />
+      </summary>
+      <div className="settings-disclosure__body">{children}</div>
+    </details>
+  );
+}
+
+/** A compact choice with the platform's own menu and keyboard navigation. */
+export function SettingsSelect({
+  label,
+  value,
+  options,
+  onChange,
+  disabled = false,
+}: {
+  readonly label: string;
+  readonly value: string;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+  readonly onChange: (value: string) => void;
+  readonly disabled?: boolean;
+}) {
+  return (
+    <select
+      aria-label={label}
+      className="select-input settings-select"
+      disabled={disabled}
+      value={value}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
