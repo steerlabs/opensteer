@@ -1,7 +1,7 @@
 import { OpensteerError, type UserId } from "@opensteer/core";
 import type { AesGcmSecretVault } from "@opensteer/access";
 import {
-  PluginAgentStore,
+  type PluginAgentStore,
   type PluginExecutionRecord as Row,
   type PluginHostCall,
 } from "@opensteer/database";
@@ -28,7 +28,7 @@ import {
 } from "../engine-protocol.js";
 import {
   changed,
-  HostTools,
+  type HostTools,
   hostVersion,
   hostPath,
   type HostPlugin,
@@ -165,14 +165,23 @@ export class HostCalls {
     const selected = apps.filter((app) => named.has(app.namespace));
     const app = selected[0];
     if (!app) throw changed();
-    const { tools } = await this.tools.catalog(owner, caller, selected, paths, signal);
-    const slots = calls.map((call) =>
-      slot(
-        call.path,
-        call.input,
-        tools.find((t) => canonical(t.path) === canonical(call.path)),
-      ),
+    const { tools, unavailableApps } = await this.tools.catalog(
+      owner,
+      caller,
+      selected,
+      paths,
+      signal,
     );
+    const slots = calls.map((call) => {
+      const tool = tools.find((t) => canonical(t.path) === canonical(call.path));
+      const item = slot(call.path, call.input, tool);
+      if (!tool) {
+        const app = selected.find((a) => a.namespace === parseToolPath(call.path).namespace);
+        const blocked = unavailableApps.find((entry) => entry.app === app?.id)?.blocked;
+        if (blocked) item.outcome = { ok: false, path: call.path, error: blocked };
+      }
+      return item;
+    });
     const round: Round = {
       slots,
       batch: "calls" in input && Array.isArray(input.calls),
@@ -241,6 +250,7 @@ export class HostCalls {
               active.throwIfAborted();
             },
           );
+          await authorize();
           if (result.resultType === "input_required")
             throw new McpFailure(-32602, "This plugin needs a person’s answer. Use plugin_call.");
           return answer.parse(result);
@@ -486,6 +496,8 @@ export class HostCalls {
     }
     const outcomes = round.slots.map((s) => s.outcome!);
     const targets = round.slots.flatMap((s) => (s.target ? [s.target] : []));
+    if (round.batch && !(await this.mayRead(row.ownerUserId, context(row), targets)))
+      throw changed();
     const toolCalls = outcomes.map((o) => ({
       name: canonical(o.path),
       outcome: o.ok ? "success" : "failure",
@@ -545,6 +557,8 @@ export class HostCalls {
   async resume(row: Row, signal?: AbortSignal): Promise<HostReply> {
     this.#clearTimer(row.id);
     const { record, round } = await this.#waits.open(row);
+    if (round.expiresAt && Date.now() >= round.expiresAt)
+      return stopped(row, "expired", "The plugin question expired.");
     const running = await this.records.moveHostCall(row, "running", record, {
       requestId: null,
       interactionId: null,
@@ -618,6 +632,8 @@ export class HostCalls {
           );
         },
         async (error: unknown) => {
+          // A worker deadline or crash also ends any tool the worker was awaiting.
+          this.#active.get(initial.id)?.abort();
           const row = await this.records.execution(initial.id);
           program.next.resolve(
             row?.hostCall?.sentAt
@@ -749,7 +765,7 @@ export class HostCalls {
             }
           : undefined,
       );
-      if (round.wait) this.expire(row, round.wait.expiresAt, onExpire);
+      if (round.expiresAt) this.expire(row, round.expiresAt, onExpire);
       return undefined;
     } catch {
       return stopped(row, "interrupted", invalidated);

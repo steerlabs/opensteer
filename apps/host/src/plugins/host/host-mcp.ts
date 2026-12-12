@@ -45,11 +45,14 @@ export class HostToolInvocations {
         signal: AbortSignal,
       ) => {
         const entry = this.#live.get(call.invocation);
-        if (entry && path !== "/report") {
+        if (entry) {
           await entry.authorize();
           if (!this.#live.has(call.invocation)) throw new Error("Plugin invocation ended.");
         }
-        return (entry && use ? use(entry.accounts) : base[path])(call, signal);
+        const response = await (entry && use ? use(entry.accounts) : base[path])(call, signal);
+        signal.throwIfAborted();
+        if (entry && !this.#live.has(call.invocation)) throw new Error("Plugin invocation ended.");
+        return response;
       };
       return handler as HostCapabilityHandlers[P];
     };

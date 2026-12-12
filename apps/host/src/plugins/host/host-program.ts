@@ -75,12 +75,7 @@ export class HostProgram {
     HostProgram.#live++;
     this.#left = timeoutMs;
     this.resume();
-    this.result = this.#answer.promise.finally(async () => {
-      this.#closed = true;
-      clearTimeout(this.#timer);
-      await this.#worker.terminate();
-      HostProgram.#live--;
-    });
+    this.result = this.#finish();
     this.#worker.on("error", this.#answer.reject);
     this.#worker.on("exit", () => this.cancel());
     this.#worker.on("message", (message: Message) => {
@@ -101,6 +96,17 @@ export class HostProgram {
           }),
       );
     });
+  }
+
+  async #finish() {
+    try {
+      return await this.#answer.promise;
+    } finally {
+      this.#closed = true;
+      clearTimeout(this.#timer);
+      await this.#worker.terminate();
+      HostProgram.#live--;
+    }
   }
 
   pause() {

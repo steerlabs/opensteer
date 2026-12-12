@@ -871,7 +871,7 @@ export class PluginToolHandlers {
         ...(input.settlementSessionId ? { settlementSessionId: input.settlementSessionId } : {}),
       });
     }
-    this.options.host.changed(input.owner, input.plugin);
+    this.options.host?.changed(input.owner, input.plugin);
     this.options.changed?.(input.owner);
   }
   handlers(): Partial<AgentToolHandlers> {

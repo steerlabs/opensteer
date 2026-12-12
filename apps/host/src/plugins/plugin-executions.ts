@@ -596,7 +596,7 @@ export class PluginExecutions {
     if (
       row?.runner !== "host" ||
       row.interactionId !== previous.interactionId ||
-      row.state !== "waiting"
+      (row.state !== "waiting" && row.state !== "answered")
     )
       return;
     await this.#record({

@@ -80,6 +80,52 @@ test("internal listings are anonymous, release their invocation and search and d
   ).toMatchObject(value(4));
 });
 
+test("a connected reader sees and runs only the granted installation's reads", async () => {
+  const reader = await f.connect(notes);
+  const page = await f.call(reader, "plugin_search", { limit: 1 });
+  expect(page).toMatchObject({ items: [{ path: count.path }], remaining: 0, next: null });
+  const detail = await f.call(reader, "plugin_describe", {
+    paths: [add.path, "tools.other.count"],
+  });
+  expect(detail).toMatchObject({
+    items: [],
+    missing: [{ path: add.path }, { path: "tools.other.count", matches: [] }],
+  });
+  await expect(f.call(reader, "plugin_call", { calls: add })).rejects.toThrow(/unavailable/iu);
+  expect(await f.call(reader, "plugin_call", { calls: count })).toMatchObject({
+    ...value({ notes: await saved() }),
+    operationId: expect.any(String),
+  });
+});
+
+test("turning a plugin off blocks discovery and calls while preserving the owner's own reads", async () => {
+  const caller = await f.run();
+  await f.home.records.setAccess(f.owner, notes, "off");
+  try {
+    expect(await f.call(caller, "plugin_search", { namespace: "tools.notes" })).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          path: count.path,
+          blocked: expect.objectContaining({ code: "access_denied" }),
+        }),
+      ]),
+    });
+    expect(await f.call(caller, "plugin_call", { calls: add })).toMatchObject({
+      result: { execution: { value: { ok: false, error: { code: "access_denied" } } } },
+    });
+    expect(
+      await f.executions.callOwner(f.owner, {
+        pluginId: notes,
+        tool: "count",
+        input: {},
+        idempotencyKey: randomUUID(),
+      }),
+    ).toMatchObject({ result: { status: "completed" } });
+  } finally {
+    await f.home.records.setAccess(f.owner, notes, "all");
+  }
+});
+
 test.each(ThreadAccessModeSchema.options)(
   "a read completes without a Request in %s",
   async (mode) => {
@@ -276,8 +322,8 @@ test("a plugin cannot request a different owner's account through the live capab
   const list = vi.spyOn(PluginAccounts.prototype, "list");
   const credential = vi.spyOn(f.home.service, "accountCredential");
   try {
-    await f.foreignAccount().catch((error: unknown) => {
-      if (!(error instanceof Error)) throw error;
+    expect(await f.foreignAccount()).toMatchObject({
+      structuredContent: [{ id: "denied", label: "denied" }],
     });
     const index = list.mock.calls.findIndex(
       ([request]) => request.owner.kind === "user" && request.owner.userId === "another-owner",

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AesGcmSecretVault } from "@opensteer/access";
 import { OpensteerError, requestTextMaxLength } from "@opensteer/core";
 import type { PluginExecutionRecord, PluginHostCall } from "@opensteer/database";
+import { validateJsonSchema } from "@opensteer/shared/jsonSchemaValidation";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { z } from "zod";
 import type { AgentCaller } from "../../mcp/agent-caller.js";
@@ -69,6 +70,7 @@ export interface Round {
   batch: boolean;
   program: boolean;
   remainingMs: number;
+  expiresAt?: number;
   wait?: { index: number; key?: string; expiresAt: number; id: string };
 }
 
@@ -144,6 +146,7 @@ export function interaction(
   const slot = round.slots[index]!;
   const target = slot.target!;
   const expiresAt = Date.now() + ttl;
+  round.expiresAt = expiresAt;
   const id = randomUUID();
   round.wait = { index, expiresAt, id, ...(key ? { key } : {}) };
   const detail: NonNullable<PluginExecution["interaction"]> = {
@@ -177,6 +180,13 @@ export function recordAnswer(row: PluginExecutionRecord, round: Round, response:
       error: { code: "declined_by_person", message: "The person declined this call." },
     };
   } else if (wait.key) {
+    const schema = slot.pending!.inputRequests[wait.key]!.params.requestedSchema;
+    const [issue] = validateJsonSchema(schema, response.content ?? {});
+    if (issue)
+      throw new OpensteerError({
+        code: "bad_request",
+        message: `Invalid answer. ${issue.path} ${issue.message}.`,
+      });
     slot.answers = { ...slot.answers, [wait.key]: response };
   } else {
     slot.approval = row.requestId;

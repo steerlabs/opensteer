@@ -206,8 +206,9 @@ export class HostTools {
             scope: string;
             consent: string;
             label: string;
+            generation: number;
           }>`
-      select l.account,l.requirement,l.scope,l.consent,a.label
+      select l.account,l.requirement,l.scope,l.consent,a.label,a.credential_generation as generation
       from plugin_engine.opensteer_account_links l join plugin_engine.plugin_engine_accounts a on a.id=l.account
       where l.app=${app.id} order by l.requirement,l.created_at,l.account`.execute(
             this.options.store.database,
@@ -219,6 +220,7 @@ export class HostTools {
         .update(canonicalJson([hostVersion(app), links, settings]))
         .digest("hex"),
       links,
+      hasSettings: settings.length > 0,
     };
   }
 
@@ -251,7 +253,9 @@ export class HostTools {
       params,
       {
         ...options,
-        onToolsChanged: () => this.changed(app.ownerId, app.id),
+        ...(method === "tools/list"
+          ? {}
+          : { onToolsChanged: () => this.changed(app.ownerId, app.id) }),
       },
     );
   }
@@ -360,7 +364,7 @@ export class HostTools {
             .join("; ");
           const snapshot = this.#listed.get(app.id);
           if (
-            (!snapshot && (!entries.length || app.slots.length)) ||
+            (!snapshot && (!entries.length || app.slots.length || selected.hasSettings)) ||
             (snapshot && snapshot.selection !== selection) ||
             this.#failures.has(app.id)
           ) {
@@ -422,6 +426,8 @@ export class HostTools {
         ...(blocked ? { blocked } : {}),
       };
       for (const entry of entries) {
+        if (entry.annotations.readOnlyHint !== true && access.readOnlyGrant?.includes(app.id))
+          continue;
         const path = hostPath(app, entry.name);
         let tool: PluginHostToolListing = entry;
         let reason = blocked ?? (entry.blocked ? unavailable(entry.blocked.message) : undefined);
@@ -498,10 +504,18 @@ export class HostTools {
     const until = (input.offset ?? 0) + (input.limit ?? defaultSearchLimits.defaultItems);
     if (!onlyHost && !namespace && (await this.hasOtherSources(owner, context))) {
       const hostIds = new Set(apps.map((a) => a.id));
+      const permission = await this.options.authority.authorize({
+        ...context,
+        operation: "search",
+      });
+      if (!permission.allowed) throw changed();
+      // A read grant may remove writes anywhere in the returned order, including
+      // past this page. Count only the items left after applying that grant.
+      const countVisible = Boolean(permission.readOnlyGrant?.length);
       let offset = 0;
       do {
         const result = await this.options.service.search(
-          { ...input, offset, limit: until },
+          { ...input, offset, limit: Math.min(100, until) },
           context,
           signal,
         );
@@ -516,7 +530,7 @@ export class HostTools {
         engine.remaining = result.remaining;
         if (!result.items.length) break;
         offset += result.items.length;
-      } while (engine.remaining && engine.items.length < until);
+      } while (engine.remaining && (countVisible || engine.items.length < until));
     }
     return mergedSearch(input, tools, engine);
   }

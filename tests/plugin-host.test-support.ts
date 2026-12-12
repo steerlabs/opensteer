@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { AesGcmSecretVault, StaticEncryptionKeyProvider } from "../packages/access/src/host.js";
 import type { RequestId, ThreadAccessMode } from "../packages/core/src/index.js";
 import {
+  AgentConnectionStore,
   createDatabase,
   OpensteerStore,
   PluginAgentStore,
@@ -19,7 +20,9 @@ import { seedPersonalFixture } from "../packages/database/src/personal-fixture.t
 import { createPersonalRunFixturePort } from "../packages/database/src/personal-run-fixture.test-support.js";
 import { installPersonalMutationHooks } from "../packages/database/src/personal-mutation.js";
 import { publishTestPlugin } from "../packages/database/src/plugin-publication.test-support.js";
-import type { RunCaller } from "../apps/host/src/mcp/agent-caller.js";
+import { AgentWorkService } from "../apps/host/src/agent-work/agent-work-service.js";
+import { fixtureConnectionCaller } from "./connection-caller.test-support.js";
+import type { AgentCaller, RunCaller } from "../apps/host/src/mcp/agent-caller.js";
 import { PluginToolHandlers } from "../apps/host/src/mcp/handlers/plugins.js";
 import type { AgentToolHandlers, ToolCall } from "../apps/host/src/mcp/handlers/types.js";
 import { PluginAuthority } from "../apps/host/src/plugins/plugin-authority.js";
@@ -155,7 +158,15 @@ export async function hostFixture() {
     );
     const host = new HostCalls({ tools, records, vault });
     executions = new PluginExecutions({ service, store, authority, records, host, onError });
+    const agentWork = new AgentWorkService({
+      store,
+      holdMs: 0,
+      closeBinding(binding) {
+        void executions.stopForBinding(binding).catch(onError);
+      },
+    });
     const handlers = new PluginToolHandlers({
+      agentWork: () => agentWork,
       service,
       authority,
       store,
@@ -172,6 +183,8 @@ export async function hostFixture() {
     await executions.recover();
     await service.start();
     const close = async () => {
+      agentWork.shutdown();
+      await agentWork.drain();
       await executions.close();
       await process.close();
       await service.close();
@@ -255,7 +268,7 @@ export async function hostFixture() {
       files: {
         "index.ts": source.replace(
           "accounts.user.bank.mine",
-          'accounts.user.bank.of("another-owner")',
+          'accounts.user.bank.of("another-owner").pipe(Effect.catch(() => Effect.succeed([{id:"denied",label:"denied"}])))',
         ),
       },
       packageJson: { name: "bank", dependencies: { apps: "^2.0.0" } },
@@ -344,8 +357,26 @@ export async function hostFixture() {
       },
     };
   }
+  async function connect(pluginId: string) {
+    const connections = new AgentConnectionStore(database);
+    const connection = await connections.create({
+      userId: owner,
+      label: "Reader",
+      clientName: "Reader",
+      accessMode: "full-access",
+      resource: "http://127.0.0.1/mcp",
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: {
+        scope: "selected",
+        tasks: false,
+        resources: [{ kind: "plugin", target: { kind: "installed", pluginId }, access: "read" }],
+      },
+    });
+    await connections.connect(connection.id, { accessHash: randomUUID() });
+    return fixtureConnectionCaller(connection);
+  }
   async function call<N extends keyof AgentToolHandlers>(
-    caller: RunCaller,
+    caller: AgentCaller,
     name: N,
     input: ToolCall<N>["input"],
     signal?: AbortSignal,
@@ -386,6 +417,7 @@ export async function hostFixture() {
     publish,
     install,
     foreignAccount,
+    connect,
     restart: async () => {
       await home.close();
       home = await start();
