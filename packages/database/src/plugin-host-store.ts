@@ -13,6 +13,9 @@ import { jsonValue } from "./store-primitives.js";
 export type PluginHostTool = Selectable<DatabaseSchema["pluginHostTools"]>;
 export type PluginHostState = Selectable<DatabaseSchema["pluginHostState"]>;
 export type PluginHostRun = Selectable<DatabaseSchema["pluginHostRuns"]>;
+// A run key can be longer than an owner command's ID, and two jobs can share a slot.
+const runId = sql<string>`encode(sha256(convert_to(json_build_array(plugin_id, kind, name, run_key)::text, 'UTF8')), 'hex')`;
+export type IdentifiedHostRun = PluginHostRun & { id: string };
 export type PluginHostRunKind = PluginHostRun["kind"];
 
 /** One tool as the plugin's MCP server listed it. */
@@ -434,6 +437,30 @@ export class PluginHostStore {
       : this.database.transaction().execute(write);
   }
 
+  run(pluginId: string, id: string) {
+    return this.database
+      .selectFrom("pluginHostRuns")
+      .selectAll()
+      .select(runId.as("id"))
+      .where("pluginId", "=", pluginId)
+      .where(runId, "=", id)
+      .executeTakeFirst();
+  }
+
+  /** One live or retrying slot per job, independent of the history page being viewed. */
+  activeJobs(pluginId: string) {
+    return this.database
+      .selectFrom("pluginHostRuns")
+      .distinctOn("name")
+      .select(["name", "status", "error", "wakeAt", runId.as("id")])
+      .where("pluginId", "=", pluginId)
+      .where("kind", "=", "scheduled")
+      .where("status", "not in", pluginHostEndedRunStatuses)
+      .orderBy("name")
+      .orderBy("updatedAt", "desc")
+      .execute();
+  }
+
   /** A page of a plugin's runs of one kind, optionally of one job or workflow, latest change first. */
   async runs(
     pluginId: string,
@@ -442,14 +469,17 @@ export class PluginHostStore {
       readonly name?: string;
       readonly limit: number;
       readonly cursor?: PluginHostRunCursor;
+      readonly ids?: readonly string[];
     },
-  ): Promise<{ items: PluginHostRun[]; nextCursor: PluginHostRunCursor | null }> {
+  ): Promise<{ items: IdentifiedHostRun[]; nextCursor: PluginHostRunCursor | null }> {
     const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
     const rows = await this.database
       .selectFrom("pluginHostRuns")
       .selectAll()
       .where("pluginId", "=", pluginId)
       .where("kind", "=", input.kind)
+      .select(runId.as("id"))
+      .$if(input.ids !== undefined, (query) => query.where(runId, "in", input.ids!))
       .$if(input.name !== undefined, (query) => query.where("name", "=", input.name!))
       .$if(input.cursor !== undefined, (query) =>
         query.where(

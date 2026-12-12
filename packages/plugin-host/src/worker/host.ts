@@ -626,6 +626,7 @@ export class PluginHost extends DurableObject<Env> {
       }
       case "/__host/run": {
         const input = routes[path].input.parse(body);
+        if (this.#active?.build !== input.build) return failure("Build is no longer active", 409);
         return Response.json(
           await this.#call(stamp(input.build), "run", (entry, db) =>
             input.action === "runJob"
