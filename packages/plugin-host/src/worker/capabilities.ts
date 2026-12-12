@@ -13,6 +13,9 @@ import {
 } from "../credentials/credential-handles.ts";
 import {
   callbacks,
+  wakeControl,
+  type WakeRequest,
+  type WakeAnswer,
   type Callback,
   type CallbackInput,
   type CallbackOutput,
@@ -21,12 +24,20 @@ import {
 import type { Env } from "./env.ts";
 import { checkedTelemetry } from "./report.ts";
 
-export async function home<R extends Callback>(
+export class InvocationReleased extends Error {}
+
+export function home(env: Env, path: "/wake", body: WakeRequest): Promise<WakeAnswer>;
+export function home<R extends Callback>(
   env: Env,
   path: R,
   body: CallbackInput<R>,
-): Promise<CallbackOutput<R>> {
-  const { input, output } = callbacks[path];
+): Promise<CallbackOutput<R>>;
+export async function home(
+  env: Env,
+  path: Callback | "/wake",
+  body: CallbackInput<Callback> | WakeRequest,
+) {
+  const { input, output } = path === "/wake" ? wakeControl : callbacks[path];
   const request = input.safeParse(body);
   if (!request.success) throw new Error("Invalid capability arguments");
   const response = await env.HOME.fetch("http://home" + path, {
@@ -35,11 +46,12 @@ export async function home<R extends Callback>(
     redirect: "manual",
     body: JSON.stringify(request.data),
   });
+  if (response.status === 403) throw new InvocationReleased("The invocation ended");
   if (!response.ok) throw new Error("Home refused the plugin callback");
   const answer = output.safeParse(await response.json());
   // A schema error can quote a credential returned by the Home.
   if (!answer.success) throw new Error("Invalid Home response");
-  return answer.data as CallbackOutput<R>;
+  return answer.data;
 }
 
 export interface Call {

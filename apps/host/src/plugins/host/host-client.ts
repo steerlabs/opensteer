@@ -134,6 +134,11 @@ export class PluginHostClient {
     });
   }
 
+  /** Interrupt the current runner without retiring the plugin or losing its stored work. */
+  stopWake(plugin: string, signal?: AbortSignal) {
+    return this.#route("/__host/stop-wake", undefined, { plugin, signal, timeoutMs: 2 * minute });
+  }
+
   accountEvent(
     plugin: string,
     input: Input<"/__host/account-event">,

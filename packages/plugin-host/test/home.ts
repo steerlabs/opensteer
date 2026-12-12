@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   account,
   callbacks,
+  wakeControl,
   headers,
   routes,
   type Callback,
@@ -62,6 +63,13 @@ export class Home {
     (req, res) => {
       void text(req)
         .then((data) => {
+          if (req.url === "/wake") {
+            const input = wakeControl.input.parse(JSON.parse(data));
+            const ticket = this.tickets.get(input.invocation);
+            const valid = ticket?.plugin === input.plugin && ticket.build === input.build;
+            res.end(JSON.stringify({ invocation: valid ? input.invocation : null }));
+            return;
+          }
           const path = req.url as Callback;
           const input: CallbackInput<Callback> = callbacks[path].input.parse(JSON.parse(data));
           this.calls.push({ path, input });

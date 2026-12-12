@@ -20,6 +20,7 @@ import {
 import { APP_DATABASE_FACET, openInvocation, type Invocation } from "./app-database.ts";
 import {
   Accounts,
+  InvocationReleased,
   Pages,
   Settings,
   Telemetry,
@@ -202,6 +203,7 @@ class Interrupted extends Error {
 export class PluginHost extends DurableObject<Env> {
   #calls = new Map<string, Call & { done: Promise<void> }>();
   #waking: Promise<void> | undefined;
+  #wakeStop: AbortController | undefined;
   #pending: { source: "wake" | "alarm" | "queued"; invocation: string | undefined } | undefined;
   #duringWake: number | null = null;
   #preparing = false;
@@ -278,7 +280,14 @@ export class PluginHost extends DurableObject<Env> {
       await this.#arm(report.nextWakeAt);
     }
     if (signal.aborted) return;
-    await home(this.env, "/report", { ...stamp, source, report });
+    try {
+      await home(this.env, "/report", { ...stamp, source, report });
+    } catch (error) {
+      // A released caller may still be draining its error response. Never acknowledge
+      // events on its behalf. A storage failure, in contrast, must fail delivery.
+      if (error instanceof InvocationReleased && source === "call") return;
+      throw error;
+    }
     const last = report.events?.at(-1);
     if (last && !signal.aborted) {
       // No subscriptions are active. Acknowledge only the page the Home
@@ -300,6 +309,7 @@ export class PluginHost extends DurableObject<Env> {
     invoke: (entry: AppEntrypoint, db: AppInvocation) => Promise<T>,
     request?: Request,
     caller: string | null = null,
+    wakeStop?: AbortSignal,
   ): Promise<T> {
     const { signal } = this.#lifetime;
     const key = crypto.randomUUID();
@@ -319,10 +329,12 @@ export class PluginHost extends DurableObject<Env> {
     const stop = bridge.stop;
     signal.addEventListener("abort", stop, { once: true });
     request?.signal.addEventListener("abort", stop, { once: true });
+    wakeStop?.addEventListener("abort", stop, { once: true });
     const end = () => {
       release();
       signal.removeEventListener("abort", stop);
       request?.signal.removeEventListener("abort", stop);
+      wakeStop?.removeEventListener("abort", stop);
       this.#calls.delete(key);
       bridge.end(signal.aborted ? signal.reason.message : "call complete");
       resolve();
@@ -333,8 +345,7 @@ export class PluginHost extends DurableObject<Env> {
         async (error) => {
           // Even a rejected method can have queued a job. A missing entrypoint
           // cannot report, so do not hold its caller open for the full report limit.
-          deferred = true;
-          this.ctx.waitUntil(this.#take(stamp, source, bridge, entry).finally(end));
+          await this.#take(stamp, source, bridge, entry);
           throw error;
         },
       );
@@ -393,6 +404,7 @@ export class PluginHost extends DurableObject<Env> {
       if (invocation !== undefined || !this.#pending) this.#pending = { source, invocation };
       return this.#waking;
     }
+    const stop = (this.#wakeStop = new AbortController());
     this.#waking = (async () => {
       for (;;) {
         this.#pending = undefined;
@@ -401,7 +413,24 @@ export class PluginHost extends DurableObject<Env> {
         if (!active || this.#lifetime.signal.aborted) return;
         const stamp = { ...active, invocation: invocation ?? active.invocation };
         try {
-          await this.#call(stamp, source, (entry, db) => entry.wake(db));
+          // An alarm can outlive the process and the activation that set it.
+          const grant = await home(this.env, "/wake", { ...stamp, source, phase: "begin" });
+          if (!grant.invocation) return;
+          const admitted = { ...stamp, invocation: grant.invocation };
+          try {
+            if (stop.signal.aborted || this.#lifetime.signal.aborted) return;
+            await this.#call(
+              admitted,
+              source,
+              (entry, db) => entry.wake(db),
+              undefined,
+              null,
+              stop.signal,
+            );
+          } finally {
+            await home(this.env, "/wake", { ...admitted, source, phase: "end" });
+          }
+          if (stop.signal.aborted) return;
         } catch (error) {
           if (this.#lifetime.signal.aborted) return;
           await this.#arm(Date.now() + 1000);
@@ -414,10 +443,14 @@ export class PluginHost extends DurableObject<Env> {
       }
     })().finally(() => {
       this.#waking = undefined;
+      this.#wakeStop = undefined;
     });
     return this.#waking;
   }
   override async alarm() {
+    // A due-now alarm may arrive while the preceding wake is still reporting.
+    // Its work must not extend the request that armed it.
+    await this.#waking;
     await this.#wake("alarm");
   }
 
@@ -531,7 +564,9 @@ export class PluginHost extends DurableObject<Env> {
     if (request.method !== "POST") return failure("Expected POST", 405);
     if (!Object.hasOwn(routes, path)) return failure("Unknown host route", 404);
     const body =
-      path === "/__host/wake" || path === "/__host/remove" ? undefined : await request.json();
+      path === "/__host/wake" || path === "/__host/stop-wake" || path === "/__host/remove"
+        ? undefined
+        : await request.json();
     // A slow request body must not admit an old call into a new installation.
     signal.throwIfAborted();
     const stamp = (build: string, invocation = callContext(request).invocation) => ({
@@ -565,6 +600,10 @@ export class PluginHost extends DurableObject<Env> {
           request.headers.has(headers.context) ? callContext(request).invocation : undefined,
         );
       }
+      case "/__host/stop-wake":
+        this.#wakeStop?.abort();
+        await this.#waking;
+        return accepted();
       case "/__host/query":
         return Response.json(
           await this.#track(this.#db().readOnly(routes[path].input.parse(body))),
