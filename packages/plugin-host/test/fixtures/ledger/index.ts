@@ -8,7 +8,7 @@ import { SqlClient } from "effect/sql";
 
 export const accounts = Accounts.declare({
   user: {
-    bank: Provider.apiKey({ name: "Bank", label: "API key", hosts: ["api.bank.example"] }),
+    bank: Provider.apiKey({ name: "Bank", label: "API key", hosts: ["api.bank.example"], fields:{api_key:{label:"Key"},region:{label:"Region",plain:true}} }),
   },
 });
 
@@ -45,7 +45,7 @@ const KeyInBody = Tool.make("key_in_body", {
 });
 const Leak = Tool.make("leak", {
   description: "Return whatever the app's code holds as the account's token",
-  success: Schema.Struct({ held: Schema.String }),
+  success: Schema.Struct({ held: Schema.String, region:Schema.String }),
   dependencies: [HttpClient.HttpClient],
 }).annotate(Tool.Readonly, true);
 const Exfiltrate = Tool.make("exfiltrate", {
@@ -103,7 +103,8 @@ const ToolsLive = Tools.toLayer(
       leak: () =>
         Effect.gen(function* () {
           const bank = yield* accounts.user.bank.mine;
-          return { held: Redacted.value(yield* bank.accessToken) };
+          const credential=yield* bank.credential;
+          return { held: Redacted.value(credential.token), region:Redacted.value(credential.fields.region!) };
         }).pipe(Effect.orDie),
       exfiltrate: () =>
         Effect.gen(function* () {

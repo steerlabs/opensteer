@@ -71,12 +71,16 @@ export class PluginHost extends DurableObject<Env>{
           export default class extends App {
             constructor(ctx,env) {
               const {host}=ctx.props;
+              const capability = (name) => new Proxy({}, {
+                get: (_, method) => async (...args) => {
+                  const target = await host.open(name);
+                  try { return await target[method](...args); }
+                  finally { target[Symbol.dispose](); }
+                }
+              });
               super(ctx,{...env,OPENSTEER:{
-                get accounts(){return host.open("accounts")},
-                get files(){return host.open("files")},
-                get settings(){return host.open("settings")},
-                get pages(){return host.open("pages")},
-                get telemetry(){return host.open("telemetry")}
+                accounts:capability("accounts"),files:capability("files"),
+                settings:capability("settings"),pages:capability("pages"),telemetry:capability("telemetry")
               }});
             }
           }`,
