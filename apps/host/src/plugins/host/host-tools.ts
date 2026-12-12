@@ -233,7 +233,7 @@ export class HostTools {
     return {tools,unavailableApps};
   }
 
-  async #other(owner:UserId,context:PluginCaller) {
+  async hasOtherSources(owner:UserId,context:PluginCaller) {
     const old=await this.options.store.database.selectFrom("plugins as p").innerJoin("pluginVersions as v",j=>j.onRef("v.pluginId","=","p.id").onRef("p.activeVersion","=","v.version"))
       .select("p.id").where("p.ownerId","=",owner).where("p.deleting","=",false).where("v.sandbox","is not",null).where("v.host","is",null).execute();
     const access=await this.options.authority.authorize({...context,operation:"search"});
@@ -248,7 +248,7 @@ export class HostTools {
     const {tools,unavailableApps}=await this.catalog(owner,context,matched,undefined,signal);
     const engine:Search={items:[],namespaces:[],next:null,remaining:0,unavailableApps};
     const until=(input.offset??0)+(input.limit??defaultSearchLimits.defaultItems);
-    if(!onlyHost && !namespace && await this.#other(owner,context)){
+    if(!onlyHost && !namespace && await this.hasOtherSources(owner,context)){
       const hostIds=new Set(apps.map(a=>a.id));
       let offset=0;
       do {
