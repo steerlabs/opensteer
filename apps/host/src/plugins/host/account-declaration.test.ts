@@ -169,6 +169,24 @@ test("refuses duplicate slots across scopes, missing methods and missing or inva
     refused([{ ...app, provider: { ...provider, hosts } }], /host/u);
 });
 
+test("refuses names that would change meaning as object literal keys", () => {
+  refused([{ ...app, name: "__proto__" }], /slot name/u);
+  refused([{ ...app, provider: { ...provider, auth: { ["__proto__"]: key } } }], /sign-in method/u);
+  const fields = {
+    ...key.fields,
+    properties: { ...key.fields.properties, ["__proto__"]: { type: "string" } },
+  };
+  refused(
+    [{ ...app, provider: { ...provider, auth: { key: { ...key, fields } } } }],
+    /field named/u,
+  );
+  const authorizationParams = { ["__proto__"]: "offline" };
+  refused(
+    [{ ...app, provider: { ...provider, auth: { oauth: { ...oauth, authorizationParams } } } }],
+    /parameter/u,
+  );
+});
+
 const unsupported: [string, ProviderAuthMethod, RegExp][] = [
   [
     "non-string secrets",

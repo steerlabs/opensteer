@@ -72,6 +72,8 @@ function methodSource(where: string, method: ProviderAuthMethod) {
   }
 
   const { type: _type, response: _response, clientGuide, ...config } = method;
+  if (Object.hasOwn(config.authorizationParams ?? {}, "__proto__"))
+    invalid(where, "cannot use __proto__ as an OAuth parameter.");
   if (clientGuide !== undefined && typeof clientGuide !== "string")
     invalid(where, "needs a string OAuth client guide.");
   // Let the pinned framework check all the OAuth forms, including reserved parameters
