@@ -1042,8 +1042,14 @@ try {
                 await frame();
                 const before = list.scrollTop;
                 await frame();
-                const gliding = list.scrollTop !== before;
-                list.scrollTop -= 80;
+                const top = list.scrollTop;
+                const gliding = top !== before;
+                // A fixed scroll delta can hit a snap point exactly, depending on the frame.
+                // Interrupt about two rows back, a third of the way into a real row.
+                const rows = [...list.querySelectorAll<HTMLElement>(":scope > [data-motion-key]")];
+                const target = rows.findLast((row) => row.offsetTop <= top - 2 * row.offsetHeight);
+                if (!target) throw new Error("No row above the glide to scroll into");
+                list.scrollTop = target.offsetTop + target.offsetHeight / 3;
                 const person = list.scrollTop;
                 if (release)
                   window.dispatchEvent(
@@ -1069,7 +1075,8 @@ try {
           },
         });
         runs.push({ release, cut, held });
-        expectThat({ release, cut }, cut.gliding && !cut.whole, "the cut did not land mid-glide");
+        expectThat({ release, cut }, cut.gliding, "the list was not gliding at the cut");
+        expectThat({ release, cut }, !cut.whole, "the cut landed exactly on a row");
         expectThat({ release, held }, held.whole, "the list rested between rows");
         expectThat(
           { release, cut, held },
