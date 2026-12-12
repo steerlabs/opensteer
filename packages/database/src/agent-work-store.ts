@@ -249,7 +249,7 @@ export function openAgentWork(
         .selectFrom("agentWork")
         .select(["activeAt", "generation"])
         .where("connectionId", "=", input.connectionId)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirstOrThrow();
       // Found closed: this call opens the next generation. Open: it continues it.
       opened = before.activeAt === null;

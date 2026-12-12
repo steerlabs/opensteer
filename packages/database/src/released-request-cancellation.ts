@@ -50,7 +50,7 @@ export async function cancelReleasedRequests(
       -- "returning old.").
       select id, response_command_id from requests
       where id = any(${ids}::text[]) and status = 'pending'
-      for update
+      for no key update
     ), ended as (
       update requests r set status = 'cancelled', cancellation_reason = 'resource-deleted',
         resolved_at = ${resolvedAt}, resolved_by = null, response_command_id = null
