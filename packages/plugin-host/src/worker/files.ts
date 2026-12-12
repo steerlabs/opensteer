@@ -1,5 +1,6 @@
 import { RpcTarget } from "cloudflare:workers";
 import type { FileInfo, Result } from "@opensteer/plugin-framework/contract";
+import type { Call } from "./capabilities.ts";
 
 const chunkBytes = 1024 * 1024;
 export const fileLimit = 64 * chunkBytes;
@@ -28,11 +29,11 @@ interface Entry extends Record<string, SqlStorageValue> {
  * under its own name, so failure or cancellation leaves the old file intact. */
 export class Files extends RpcTarget {
   readonly #storage: DurableObjectStorage;
-  readonly #live: () => void;
-  constructor(storage: DurableObjectStorage, live: () => void) {
+  readonly #call: Call;
+  constructor(storage: DurableObjectStorage, call: Call) {
     super();
     this.#storage = storage;
-    this.#live = live;
+    this.#call = call;
     const sql = storage.sql;
     sql.exec(
       "CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY,type TEXT NOT NULL,size INTEGER NOT NULL)",
@@ -43,7 +44,7 @@ export class Files extends RpcTarget {
     sql.exec("INSERT OR IGNORE INTO files VALUES ('/','Directory',0)");
   }
   get #sql() {
-    this.#live();
+    this.#call.live();
     return this.#storage.sql;
   }
   #entry(path: string) {
@@ -121,7 +122,15 @@ export class Files extends RpcTarget {
       }),
     );
   }
-  async write(
+  write(
+    path: string,
+    data: Uint8Array | ReadableStream<Uint8Array>,
+    options?: { append?: boolean; exclusive?: boolean },
+  ) {
+    this.#call.live();
+    return this.#call.track(this.#write(path, data, options));
+  }
+  async #write(
     path: string,
     data: Uint8Array | ReadableStream<Uint8Array>,
     options?: { append?: boolean; exclusive?: boolean },
@@ -156,7 +165,7 @@ export class Files extends RpcTarget {
       used = 0;
     };
     const take = (bytes: Uint8Array) => {
-      this.#live();
+      this.#call.live();
       if (!(bytes instanceof Uint8Array) || size + bytes.length > ceiling) return false;
       size += bytes.length;
       for (let at = 0; at < bytes.length;) {
@@ -174,16 +183,23 @@ export class Files extends RpcTarget {
         if (!take(data)) return tooLarge();
       } else {
         const reader = data.getReader();
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (!take(value)) {
-            await reader.cancel();
-            return tooLarge();
+        const { signal } = this.#call;
+        const stop = () => void reader.cancel(signal.reason).catch(() => undefined);
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (!take(value)) {
+              await reader.cancel();
+              return tooLarge();
+            }
           }
+        } finally {
+          signal.removeEventListener("abort", stop);
         }
       }
-      this.#live();
+      this.#call.live();
       if (used) flush();
       return this.#storage.transactionSync(() => {
         const now = this.#entry(path);

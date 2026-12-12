@@ -12,6 +12,7 @@ import {
   context,
   headers,
   routes,
+  type InvocationEnded,
   type Stamp,
   type CallbackInput,
   type CallContext,
@@ -159,13 +160,64 @@ export class Dispatch extends WorkerEntrypoint<Env, DispatchProps> {
   }
 }
 
+// With a declared length HTTP clients can detect a truncated response, but
+// they consider the last byte EOF. Keep the last chunk until the host has
+// accepted the report, just as we delay EOF for an unknown-length body.
+function responsePipe(headers: Headers) {
+  let left = Number(headers.get("content-length"));
+  if (!Number.isSafeInteger(left) || left <= 0 || headers.has("content-encoding"))
+    return new TransformStream<Uint8Array, Uint8Array>();
+  const exact = new FixedLengthStream(left);
+  const writer = exact.writable.getWriter();
+  let last: Uint8Array | undefined;
+  const writable = new WritableStream<Uint8Array>({
+    async write(chunk) {
+      if (!chunk.byteLength) return;
+      left -= chunk.byteLength;
+      if (left < 0) {
+        const error = new Error("Response exceeds its declared length");
+        await writer.abort(error);
+        throw error;
+      }
+      if (left === 0) last = chunk;
+      else await writer.write(chunk);
+    },
+    async close() {
+      if (last) await writer.write(last);
+      await writer.close();
+    },
+    abort: (reason) => writer.abort(reason),
+  });
+  return { readable: exact.readable, writable };
+}
+
+class Interrupted extends Error {
+  constructor(readonly reason: InvocationEnded["error"]["reason"]) {
+    super(
+      reason === "PluginRemoved" ? "The plugin was removed." : "The plugin build was replaced.",
+    );
+  }
+}
+
 export class PluginHost extends DurableObject<Env> {
-  #calls = new Map<string, { call: Call; bridge: Invocation }>();
+  #calls = new Map<string, Call & { done: Promise<void> }>();
   #waking: Promise<void> | undefined;
   #pending: { source: "wake" | "alarm" | "queued"; invocation: string | undefined } | undefined;
   #duringWake: number | null = null;
   #preparing = false;
-  #removing = false;
+  #lifetime = new AbortController();
+  #removing: Promise<void> | undefined;
+  #pendingIO = new Set<Promise<unknown>>();
+
+  // A plugin may return without awaiting a capability call or a transaction.
+  #track = async <T>(work: Promise<T>): Promise<T> => {
+    this.#pendingIO.add(work);
+    try {
+      return await work;
+    } finally {
+      this.#pendingIO.delete(work);
+    }
+  };
 
   get #exports() {
     return (this.ctx as unknown as { exports: Exports }).exports;
@@ -180,9 +232,9 @@ export class PluginHost extends DurableObject<Env> {
   }
 
   capability(key: string, kind: "accounts" | "settings" | "pages" | "telemetry" | "files") {
-    const found = this.#calls.get(key);
-    if (!found) throw new Error("This invocation has ended");
-    const { call } = found;
+    const call = this.#calls.get(key);
+    if (!call) throw new Error("This invocation has ended");
+    call.live();
     switch (kind) {
       case "accounts":
         return new Accounts(call);
@@ -193,7 +245,7 @@ export class PluginHost extends DurableObject<Env> {
       case "pages":
         return new Pages(call);
       case "files":
-        return new Files(this.ctx.storage, call.live);
+        return new Files(this.ctx.storage, call);
     }
   }
 
@@ -210,32 +262,34 @@ export class PluginHost extends DurableObject<Env> {
     if (current === null || at < current)
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 5, at));
   }
-  async #take(stamp: Stamp, source: Source, bridge: Invocation, entry: AppEntrypoint, key: string) {
+  async #take(stamp: Stamp, source: Source, bridge: Invocation, entry: AppEntrypoint) {
+    const { signal } = this.#lifetime;
     const raw = await bridge.reportWithin(60000);
+    if (signal.aborted) return;
     if (!raw) throw new Error("Plugin did not report.");
     const report = checkedReport(raw, stamp.build);
-    if (this.#calls.has(key)) {
-      if (source === "wake" || source === "alarm" || source === "queued") {
-        const at = earlier(report.nextWakeAt, this.#duringWake);
-        report.nextWakeAt = at;
-        if (at === null) await this.ctx.storage.deleteAlarm();
-        else await this.ctx.storage.setAlarm(Math.max(Date.now() + 5, at));
-      } else if (report.nextWakeAt !== null) {
-        if (this.#waking) this.#duringWake = earlier(this.#duringWake, report.nextWakeAt);
-        await this.#arm(report.nextWakeAt);
-      }
-      if (!this.#calls.has(key)) return;
-      await home(this.env, "/report", { ...stamp, source, report });
-      const last = report.events?.at(-1);
-      if (last && this.#calls.has(key)) {
-        // No subscriptions are active. Acknowledge only the page the Home
-        // accepted, without recursively consuming events from the next page.
-        const ack = openInvocation(this.#db());
-        try {
-          await entry.eventsTaken(last.seq, ack.bridge as unknown as AppInvocation);
-        } finally {
-          ack.end("events acknowledged");
-        }
+    if (source === "wake" || source === "alarm" || source === "queued") {
+      const at = earlier(report.nextWakeAt, this.#duringWake);
+      report.nextWakeAt = at;
+      if (at === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(Math.max(Date.now() + 5, at));
+    } else if (report.nextWakeAt !== null) {
+      if (this.#waking) this.#duringWake = earlier(this.#duringWake, report.nextWakeAt);
+      await this.#arm(report.nextWakeAt);
+    }
+    if (signal.aborted) return;
+    await home(this.env, "/report", { ...stamp, source, report });
+    const last = report.events?.at(-1);
+    if (last && !signal.aborted) {
+      // No subscriptions are active. Acknowledge only the page the Home
+      // accepted, without recursively consuming events from the next page.
+      const ack = openInvocation(this.#db(), { track: this.#track });
+      signal.addEventListener("abort", ack.stop, { once: true });
+      try {
+        await entry.eventsTaken(last.seq, ack.bridge as unknown as AppInvocation);
+      } finally {
+        signal.removeEventListener("abort", ack.stop);
+        ack.end("events acknowledged");
       }
     }
   }
@@ -247,24 +301,31 @@ export class PluginHost extends DurableObject<Env> {
     request?: Request,
     caller: string | null = null,
   ): Promise<T> {
+    const { signal } = this.#lifetime;
     const key = crypto.randomUUID();
     const bridge = openInvocation(this.#db(), {
+      track: this.#track,
       onWorkQueued: () => {
-        if (!this.#removing) this.ctx.waitUntil(this.#wake("queued"));
+        if (!signal.aborted) this.ctx.waitUntil(this.#wake("queued"));
       },
     });
     const live = () => {
+      signal.throwIfAborted();
       if (!this.#calls.has(key)) throw new Error("Invocation ended");
     };
-    this.#calls.set(key, { call: { stamp, caller, env: this.env, live }, bridge });
-    const stop = () => bridge.stop();
-    request?.signal.addEventListener("abort", stop, { once: true });
     const { entry, release } = this.#entry(stamp, key);
+    const { promise: done, resolve } = Promise.withResolvers<void>();
+    this.#calls.set(key, { stamp, caller, env: this.env, live, done, track: this.#track, signal });
+    const stop = bridge.stop;
+    signal.addEventListener("abort", stop, { once: true });
+    request?.signal.addEventListener("abort", stop, { once: true });
     const end = () => {
       release();
+      signal.removeEventListener("abort", stop);
       request?.signal.removeEventListener("abort", stop);
       this.#calls.delete(key);
-      bridge.end("call complete");
+      bridge.end(signal.aborted ? signal.reason.message : "call complete");
+      resolve();
     };
     let deferred = false;
     try {
@@ -273,16 +334,20 @@ export class PluginHost extends DurableObject<Env> {
           // Even a rejected method can have queued a job. A missing entrypoint
           // cannot report, so do not hold its caller open for the full report limit.
           deferred = true;
-          this.ctx.waitUntil(this.#take(stamp, source, bridge, entry, key).finally(end));
+          this.ctx.waitUntil(this.#take(stamp, source, bridge, entry).finally(end));
           throw error;
         },
       );
-      const report = this.#take(stamp, source, bridge, entry, key);
+      const report = this.#take(stamp, source, bridge, entry);
       if (result instanceof Response && result.body) {
         // serve() reports only after pipeTo has drained. Stream straight through
         // and keep the invocation live through both the body and its report.
-        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-        const body = result.body.pipeTo(writable, { preventClose: true });
+        const { readable, writable } = responsePipe(result.headers);
+        const pipe = new AbortController();
+        const body = result.body.pipeTo(writable, {
+          preventClose: true,
+          signal: AbortSignal.any([signal, pipe.signal]),
+        });
         deferred = true;
         this.ctx.waitUntil(
           Promise.all([body, report])
@@ -290,12 +355,14 @@ export class PluginHost extends DurableObject<Env> {
               () => writable.close(),
               async (error) => {
                 stop();
+                pipe.abort(error);
+                await Promise.allSettled([body, report]);
                 await writable.abort(error).catch(() => undefined);
-                await report;
               },
             )
             .finally(end),
         );
+        signal.throwIfAborted();
         const responseHeaders = new Headers(result.headers);
         responseHeaders.delete("content-length");
         return new Response(readable, {
@@ -305,7 +372,11 @@ export class PluginHost extends DurableObject<Env> {
         }) as T;
       }
       await report;
+      signal.throwIfAborted();
       return result;
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
     } finally {
       if (!deferred) end();
     }
@@ -315,6 +386,7 @@ export class PluginHost extends DurableObject<Env> {
     return this.#pending;
   }
   #wake(source: "wake" | "alarm" | "queued", invocation?: string): Promise<void> {
+    if (this.#lifetime.signal.aborted) return Promise.resolve();
     if (this.#waking) {
       if (invocation !== undefined || !this.#pending) this.#pending = { source, invocation };
       return this.#waking;
@@ -324,13 +396,13 @@ export class PluginHost extends DurableObject<Env> {
         this.#pending = undefined;
         this.#duringWake = null;
         const active = this.#active;
-        if (!active || this.#removing) return;
+        if (!active || this.#lifetime.signal.aborted) return;
         const stamp = { ...active, invocation: invocation ?? active.invocation };
         try {
           await this.#call(stamp, source, (entry, db) => entry.wake(db));
         } catch (error) {
-          if (!this.#removing && this.#active?.build === active.build)
-            await this.#arm(Date.now() + 1000);
+          if (this.#lifetime.signal.aborted) return;
+          await this.#arm(Date.now() + 1000);
           throw error;
         }
         const next = this.#nextWake();
@@ -409,12 +481,57 @@ export class PluginHost extends DurableObject<Env> {
     );
   }
 
+  // Stop admission and callbacks first. The runner still needs SQL to release
+  // shards and finish its report. Only retire code and storage once every call
+  // (including response pipes), the wake loop and outstanding I/O have settled.
+  async #drain(plugin: string, reason: InvocationEnded["error"]["reason"]) {
+    this.#pending = undefined;
+    this.#lifetime.abort(new Interrupted(reason));
+    await Promise.allSettled([this.#waking, ...Array.from(this.#calls.values(), (c) => c.done)]);
+    await Promise.allSettled(this.#pendingIO);
+    await forget(this.#exports.Eviction, plugin);
+    await this.ctx.storage.deleteAlarm();
+    if (reason === "PluginRemoved") {
+      this.ctx.facets.delete(APP_DATABASE_FACET);
+      await this.ctx.storage.deleteAll();
+    }
+  }
+
+  async #wakeForHome(invocation?: string) {
+    const { signal } = this.#lifetime;
+    await this.#wake("wake", invocation);
+    signal.throwIfAborted();
+    return accepted();
+  }
+
   override async fetch(request: Request) {
+    try {
+      return await this.#route(request);
+    } catch (error) {
+      if (!(error instanceof Interrupted)) throw error;
+      const { reason, message } = error;
+      return Response.json({ ok: false, error: { reason, message } } satisfies InvocationEnded, {
+        status: 410,
+      });
+    }
+  }
+
+  async #route(request: Request) {
     const path = new URL(request.url).pathname;
     const plugin = request.headers.get(headers.plugin)!;
-    if (this.#removing) return failure("Plugin is being removed", 409);
+    if (path === "/__host/remove" && request.method === "POST" && this.#removing) {
+      await this.#removing;
+      return accepted();
+    }
+    const { signal } = this.#lifetime;
+    if (signal.aborted) return failure(signal.reason.message, 409);
     if (!path.startsWith("/__host/")) return this.#serve(request, plugin);
     if (request.method !== "POST") return failure("Expected POST", 405);
+    if (!Object.hasOwn(routes, path)) return failure("Unknown host route", 404);
+    const body =
+      path === "/__host/wake" || path === "/__host/remove" ? undefined : await request.json();
+    // A slow request body must not admit an old call into a new installation.
+    signal.throwIfAborted();
     const stamp = (build: string, invocation = callContext(request).invocation) => ({
       build,
       invocation,
@@ -422,29 +539,36 @@ export class PluginHost extends DurableObject<Env> {
     });
     switch (path) {
       case "/__host/prepare": {
-        const input = routes[path].input.parse(await request.json());
+        const input = routes[path].input.parse(body);
         return this.#prepare(stamp(input.build));
       }
       case "/__host/activate": {
-        const input = routes[path].input.parse(await request.json());
-        this.ctx.storage.kv.put("active", stamp(input.build));
-        await this.#wake("wake");
-        return accepted();
+        const input = routes[path].input.parse(body);
+        const next = stamp(input.build);
+        const active = this.#active;
+        if (this.#preparing) return failure("A build is being prepared.", 409);
+        if (active && active.build !== next.build) {
+          try {
+            await this.#drain(plugin, "BuildReplaced");
+          } finally {
+            this.#lifetime = new AbortController();
+          }
+        }
+        this.ctx.storage.kv.put("active", next);
+        return this.#wakeForHome();
       }
       case "/__host/wake": {
         if (!this.#active) return failure("No active build", 409);
-        await this.#wake(
-          "wake",
+        return this.#wakeForHome(
           request.headers.has(headers.context) ? callContext(request).invocation : undefined,
         );
-        return accepted();
       }
       case "/__host/query":
         return Response.json(
-          await this.#db().readOnly(routes[path].input.parse(await request.json())),
+          await this.#track(this.#db().readOnly(routes[path].input.parse(body))),
         );
       case "/__host/account-event": {
-        const { build, event } = routes[path].input.parse(await request.json());
+        const { build, event } = routes[path].input.parse(body);
         return Response.json(
           await this.#call(stamp(build, event.invocation), "hook", (entry, db) =>
             entry.accountEvent(event, db),
@@ -452,7 +576,7 @@ export class PluginHost extends DurableObject<Env> {
         );
       }
       case "/__host/check-account": {
-        const { build, account, invocation } = routes[path].input.parse(await request.json());
+        const { build, account, invocation } = routes[path].input.parse(body);
         return Response.json(
           await this.#call(stamp(build, invocation), "check", (entry, db) =>
             entry.checkAccount(account, db, { invocation }),
@@ -460,7 +584,7 @@ export class PluginHost extends DurableObject<Env> {
         );
       }
       case "/__host/run": {
-        const input = routes[path].input.parse(await request.json());
+        const input = routes[path].input.parse(body);
         return Response.json(
           await this.#call(stamp(input.build), "run", (entry, db) =>
             input.action === "runJob"
@@ -472,22 +596,16 @@ export class PluginHost extends DurableObject<Env> {
         );
       }
       case "/__host/remove": {
+        // Preparation commits migrations independently of the host's hash
+        // record. Refuse removal until both sides agree about what was applied.
         if (this.#preparing) return failure("A build is being prepared.", 409);
-        this.#removing = true;
+        this.#removing = this.#drain(plugin, "PluginRemoved");
         try {
-          for (const { bridge } of this.#calls.values()) {
-            bridge.stop();
-            bridge.end("plugin removed");
-          }
-          this.#pending = undefined;
-          this.#calls.clear();
-          await forget(this.#exports.Eviction, plugin);
-          this.ctx.facets.delete(APP_DATABASE_FACET);
-          await this.ctx.storage.deleteAlarm();
-          await this.ctx.storage.deleteAll();
+          await this.#removing;
           return accepted();
         } finally {
-          this.#removing = false;
+          this.#lifetime = new AbortController();
+          this.#removing = undefined;
         }
       }
       default:

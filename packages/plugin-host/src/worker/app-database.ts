@@ -255,19 +255,21 @@ class HostFeeder extends RpcTarget implements SqlTxnFeeder {
 }
 
 export interface InvocationOptions {
+  readonly track?: <T>(work: Promise<T>) => Promise<T>;
   readonly idleTimeoutMs?: number | undefined;
   readonly transactionLifetimeMs?: number | undefined;
   readonly onWorkQueued?: (() => void) | undefined;
 }
 
 interface InvocationState {
+  readonly track: <T>(work: Promise<T>) => Promise<T>;
   readonly db: AppSql;
   readonly idleMs: number;
   readonly lifetimeMs: number;
   readonly live: Set<HostFeeder>;
   ended: string | undefined;
   report: CallReport | undefined;
-  resolveReport: (report: CallReport) => void;
+  resolveReport: (report: CallReport | undefined) => void;
   readonly stopped: Promise<boolean>;
   readonly onWorkQueued: (() => void) | undefined;
 }
@@ -300,12 +302,12 @@ export class HostSqlBridge
 
   async exec(statement: SqlStatement): Promise<SqlRowResult> {
     refuseInTransaction(this.#state, "exec");
-    return this.#state.db.exec(statement);
+    return this.#state.track(this.#state.db.exec(statement));
   }
 
   async batch(statements: ReadonlyArray<SqlStatement>): Promise<ReadonlyArray<SqlRowResult>> {
     refuseInTransaction(this.#state, "batch");
-    return this.#state.db.batch(statements);
+    return this.#state.track(this.#state.db.batch(statements));
   }
 
   async transact(feeder: SqlTxnFeeder): Promise<"committed" | "rolledBack"> {
@@ -313,7 +315,7 @@ export class HostSqlBridge
     const host = new HostFeeder(feeder, this.#state.idleMs, this.#state.lifetimeMs);
     this.#state.live.add(host);
     try {
-      return await this.#state.db.transact(host);
+      return await this.#state.track(this.#state.db.transact(host));
     } finally {
       this.#state.live.delete(host);
     }
@@ -321,12 +323,18 @@ export class HostSqlBridge
 
   async readOnly(request: QueryRequest): Promise<Result<QueryResult>> {
     refuseInTransaction(this.#state, "readOnly");
-    return this.#state.db.readOnly(request);
+    return this.#state.track(this.#state.db.readOnly(request));
   }
 
   async databaseSize(): Promise<number> {
     refuseInTransaction(this.#state, "databaseSize");
-    return this.#state.db.databaseSize();
+    return this.#state.track(this.#state.db.databaseSize());
+  }
+
+  // A rejected method may never report. Once the last stub (including any
+  // retained for a response stream) is gone, there is no sender left to wait for.
+  [Symbol.dispose]() {
+    this.#state.resolveReport(undefined);
   }
 
   async report(report: CallReport): Promise<void> {
@@ -348,7 +356,7 @@ export class HostSqlBridge
 
 export interface Invocation {
   readonly bridge: HostSqlBridge;
-  readonly reported: Promise<CallReport>;
+  readonly reported: Promise<CallReport | undefined>;
   readonly reportWithin: (ms: number) => Promise<CallReport | undefined>;
   readonly openTransactions: () => number;
   readonly abortTransactions: (reason?: string) => void;
@@ -357,8 +365,8 @@ export interface Invocation {
 }
 
 export const openInvocation = (db: AppSql, options: InvocationOptions = {}): Invocation => {
-  let resolveReport: (report: CallReport) => void = () => {};
-  const reported = new Promise<CallReport>((resolve) => {
+  let resolveReport: (report: CallReport | undefined) => void = () => {};
+  const reported = new Promise<CallReport | undefined>((resolve) => {
     resolveReport = resolve;
   });
   let answerStopped: (stopped: boolean) => void = () => {};
@@ -367,6 +375,7 @@ export const openInvocation = (db: AppSql, options: InvocationOptions = {}): Inv
   });
   const state: InvocationState = {
     db,
+    track: options.track ?? ((work) => work),
     idleMs: options.idleTimeoutMs ?? IDLE_TIMEOUT_MS,
     lifetimeMs: options.transactionLifetimeMs ?? TRANSACTION_LIFETIME_MS,
     live: new Set(),

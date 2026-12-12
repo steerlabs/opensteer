@@ -47,6 +47,13 @@ export interface Call {
   stamp: Stamp;
   caller: string | null;
   live: () => void;
+  signal: AbortSignal;
+  track: <T>(work: Promise<T>) => Promise<T>;
+}
+
+function callback<R extends Callback>(call: Call, path: R, body: CallbackInput<R>) {
+  call.live();
+  return call.track(home(call.env, path, body));
 }
 
 export class Accounts extends RpcTarget {
@@ -58,8 +65,7 @@ export class Accounts extends RpcTarget {
   // Ignore the plugin's claimed caller and invocation, including on a direct RPC call.
   async token(account: AccountRef) {
     const { env, stamp, caller, live } = this.#call;
-    live();
-    const answer = await home(env, "/capabilities/accounts/token", {
+    const answer = await callback(this.#call, "/capabilities/accounts/token", {
       ...stamp,
       account,
       use: { caller, invocation: stamp.invocation },
@@ -80,17 +86,15 @@ export class Accounts extends RpcTarget {
     }
   }
   list(name: string, owner: AccountOwner) {
-    const { env, stamp, live } = this.#call;
-    live();
-    return home(env, "/capabilities/accounts/list", { ...stamp, name, owner });
+    const { stamp } = this.#call;
+    return callback(this.#call, "/capabilities/accounts/list", { ...stamp, name, owner });
   }
   owners(name: string) {
-    const { env, stamp, live } = this.#call;
-    live();
-    return home(env, "/capabilities/accounts/owners", { ...stamp, name });
+    const { stamp } = this.#call;
+    return callback(this.#call, "/capabilities/accounts/owners", { ...stamp, name });
   }
   async rejected(account: AccountRef, token: string) {
-    const { env, stamp, live } = this.#call;
+    const { env, stamp } = this.#call;
     const rejection = await rejectedCredential(
       await pluginCredentialKey(env.CREDENTIAL_SECRET),
       stamp.plugin,
@@ -101,8 +105,11 @@ export class Accounts extends RpcTarget {
       (account.accountId !== undefined && account.accountId !== rejection.accountId)
     )
       return { ok: false, error: { reason: "NotLinked", message: "Invalid credential handle." } };
-    live();
-    return home(env, "/capabilities/accounts/rejected", { ...stamp, account, ...rejection });
+    return callback(this.#call, "/capabilities/accounts/rejected", {
+      ...stamp,
+      account,
+      ...rejection,
+    });
   }
 }
 export class Settings extends RpcTarget {
@@ -112,9 +119,8 @@ export class Settings extends RpcTarget {
     this.#call = call;
   }
   read() {
-    const { env, stamp, live } = this.#call;
-    live();
-    return home(env, "/capabilities/settings/read", stamp);
+    const { stamp } = this.#call;
+    return callback(this.#call, "/capabilities/settings/read", stamp);
   }
 }
 export class Telemetry extends RpcTarget {
@@ -124,9 +130,11 @@ export class Telemetry extends RpcTarget {
     this.#call = call;
   }
   async export(batch: TelemetryBatch) {
-    const { env, stamp, live } = this.#call;
-    live();
-    await home(env, "/capabilities/telemetry/export", { ...stamp, batch: checkedTelemetry(batch) });
+    const { stamp } = this.#call;
+    await callback(this.#call, "/capabilities/telemetry/export", {
+      ...stamp,
+      batch: checkedTelemetry(batch),
+    });
   }
 }
 export class Pages extends RpcTarget {
@@ -136,9 +144,8 @@ export class Pages extends RpcTarget {
     this.#call = call;
   }
   async changed() {
-    const { env, stamp, live } = this.#call;
-    live();
-    await home(env, "/capabilities/pages/changed", stamp);
+    const { stamp } = this.#call;
+    await callback(this.#call, "/capabilities/pages/changed", stamp);
   }
 }
 

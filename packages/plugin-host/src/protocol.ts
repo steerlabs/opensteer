@@ -51,6 +51,17 @@ const result = <T extends z.ZodType>(value: T) =>
     z.object({ ok: z.literal(true), value }),
     z.object({ ok: z.literal(false), error }),
   ]);
+/** HTTP 410 before response headers. An already-started stream is aborted
+ * because HTTP cannot replace its status or send a second response. */
+export const invocationEnded = z.object({
+  ok: z.literal(false),
+  error: z.object({
+    reason: z.enum(["PluginRemoved", "BuildReplaced"]),
+    message: z.string(),
+  }),
+});
+export type InvocationEnded = z.infer<typeof invocationEnded>;
+
 const ok = z.object({ ok: z.literal(true) });
 const owner = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("app") }),
