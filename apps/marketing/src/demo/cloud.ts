@@ -5,7 +5,7 @@ import { Spring } from "./scenes/spring.js";
 const clamp = (n: number) => Math.max(-1, Math.min(1, n));
 const TURN = Math.PI * 1.6;
 
-export function mountCloud(host: HTMLElement): void {
+export function mountCloud(host: HTMLElement, showArtwork: () => void): void {
   const canvas = document.createElement("canvas");
   const control = document.createElement("button");
   control.className = "cloud__object";
@@ -25,9 +25,6 @@ export function mountCloud(host: HTMLElement): void {
   canvas.setAttribute("aria-hidden", "true");
   control.append(canvas, hint);
   host.append(control);
-  const draw = cloudPainter(canvas, () => {
-    if (!host.classList.contains("is-live")) host.classList.add("is-live");
-  });
   let width = 0;
   let height = 0;
 
@@ -80,7 +77,12 @@ export function mountCloud(host: HTMLElement): void {
       lower: lower.step(space - (pressed ? 0.07 : 0), dt, lift !== null ? 28 : 12, 0.76),
       upper: upper.step(space - (pressed ? 0.19 : 0), dt, lift !== null ? 35 : 9, 0.71),
     };
-    draw({ width, height, pose });
+    try {
+      draw({ width, height, pose });
+    } catch {
+      fallback();
+      return;
+    }
     if (!reduced.matches && [turn, tilt, lamp, power, lower, upper].some((s) => s.velocity !== 0)) {
       request();
     } else previous = 0;
@@ -97,10 +99,8 @@ export function mountCloud(host: HTMLElement): void {
     height = nextHeight;
     request();
   }
-  resize();
-  new ResizeObserver(resize).observe(host);
   function show(visible: boolean) {
-    active = visible;
+    active = visible && control.parentElement === host;
     previous = 0;
     if (!started && active) {
       started = true;
@@ -110,9 +110,31 @@ export function mountCloud(host: HTMLElement): void {
     }
     request();
   }
-  if ("IntersectionObserver" in window) {
-    new IntersectionObserver(([entry]) => show(!!entry?.isIntersecting)).observe(host);
-  } else show(true);
+  const size = new ResizeObserver(resize);
+  const visibility =
+    "IntersectionObserver" in window
+      ? new IntersectionObserver(([entry]) => show(!!entry?.isIntersecting))
+      : null;
+  function fallback() {
+    active = false;
+    cancelAnimationFrame(frame);
+    size.disconnect();
+    visibility?.disconnect();
+    document.removeEventListener("visibilitychange", request);
+    reduced.removeEventListener("change", request);
+    showArtwork();
+  }
+  const draw = cloudPainter(
+    canvas,
+    () => {
+      if (!host.classList.contains("is-live")) host.classList.add("is-live");
+    },
+    fallback,
+  );
+  resize();
+  size.observe(host);
+  if (visibility) visibility.observe(host);
+  else show(true);
   document.addEventListener("visibilitychange", request);
   reduced.addEventListener("change", request);
 

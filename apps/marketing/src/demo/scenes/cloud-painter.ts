@@ -14,7 +14,11 @@ function localPainter(canvas: HTMLCanvasElement, ready: () => void): Paint {
 
 // Keep input and spring timing on the page. The worker paints the same frame
 // as the local renderer and never queues a backlog of old drag positions.
-export function cloudPainter(canvas: HTMLCanvasElement, ready: () => void): Paint {
+export function cloudPainter(
+  canvas: HTMLCanvasElement,
+  ready: () => void,
+  fallback: () => void,
+): Paint {
   if (
     !canvas.transferControlToOffscreen ||
     typeof Worker === "undefined" ||
@@ -47,9 +51,18 @@ export function cloudPainter(canvas: HTMLCanvasElement, ready: () => void): Pain
   };
   painter.onerror = (error) => {
     error.preventDefault();
+    // The canvas transfer and the first frame can both report a worker error.
+    if (local) return;
     painter.terminate();
-    local = replaceCanvas(canvas, ready);
-    if (last) local(last);
+    painter.onmessage = null;
+    try {
+      local = replaceCanvas(canvas, ready);
+      if (last) local(last);
+    } catch {
+      // Recovery runs after mount, outside the synchronous setup error handler.
+      local = () => {};
+      fallback();
+    }
   };
   return (frame) => {
     if (local) return local(frame);

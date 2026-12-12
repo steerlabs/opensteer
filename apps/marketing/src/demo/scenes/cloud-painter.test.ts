@@ -33,10 +33,11 @@ function start() {
   const surface = new OffscreenCanvas(1, 1);
   canvas.transferControlToOffscreen = () => surface;
   const ready = vi.fn();
-  const paint = cloudPainter(canvas, ready);
+  const fallback = vi.fn();
+  const paint = cloudPainter(canvas, ready, fallback);
   expect(worker.postMessage).toHaveBeenCalledWith(surface, [surface]);
   worker.postMessage.mockClear();
-  return { host, canvas, paint, ready, worker };
+  return { host, canvas, paint, ready, worker, fallback };
 }
 
 const frame = (angle: number) => ({
@@ -74,5 +75,31 @@ describe("Cloud Computer rendering", () => {
     paint(frame(2));
     expect(draw.mock.calls).toEqual([[frame(1)], [frame(2)]]);
     expect(worker.postMessage).toHaveBeenCalledOnce();
+  });
+
+  it("falls back once if both the worker and replacement canvas fail", () => {
+    const { worker, paint, ready, fallback } = start();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    paint(frame(0));
+    worker.onerror(new ErrorEvent("error"));
+    worker.onerror(new ErrorEvent("error"));
+    paint(frame(1));
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    expect(ready).not.toHaveBeenCalled();
+  });
+
+  it("falls back if the local renderer fails while replaying the last frame", () => {
+    const { worker, paint, fallback } = start();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      {} as CanvasRenderingContext2D,
+    );
+    draw.mockImplementationOnce(() => {
+      throw new Error("Canvas lost");
+    });
+    paint(frame(0));
+    worker.onerror(new ErrorEvent("error"));
+    expect(fallback).toHaveBeenCalledOnce();
   });
 });

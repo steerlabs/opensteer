@@ -40,10 +40,14 @@ deferMount(devices, async () =>
 
 const cloud = byId("cloud-stack");
 deferMount(cloud, async () => {
-  try {
-    (await import("./demo/cloud.js")).mountCloud(cloud);
-  } catch {
+  const showArtwork = () => {
+    cloud.classList.remove("is-live", "is-used");
     cloud.innerHTML = '<div class="cloud__computer"></div>';
+  };
+  try {
+    (await import("./demo/cloud.js")).mountCloud(cloud, showArtwork);
+  } catch {
+    showArtwork();
   }
 });
 

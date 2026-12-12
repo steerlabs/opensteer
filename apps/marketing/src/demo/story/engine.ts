@@ -271,7 +271,6 @@ export class Film {
   private readonly glider = new Glider();
   private canvas!: HTMLElement;
   private index = 0;
-  private seekToken = 0;
   private visible = false;
   private userPaused = false;
   /** On a still or held frame with nothing left to play, so the clock stays stopped. */
@@ -327,8 +326,8 @@ export class Film {
   async seek(index: number, { thenPause = false }: { thenPause?: boolean } = {}): Promise<void> {
     // Only the newest seek may publish its state or start playback; an older one still replaying
     // unwinds at its next wait and only ever touched the canvas it built.
-    const token = ++this.seekToken;
     this.clock.cut();
+    const gen = this.clock.gen;
     this.resting = false;
     this.drive();
     this.rng = seeded(7 + index);
@@ -339,32 +338,30 @@ export class Film {
       void this.play(0);
       return;
     }
-    const ctx = this.ctx("replay", token);
+    const ctx = this.ctx("replay");
+    const still = this.opts.reducedMotion || thenPause;
     this.canvas.classList.add("is-snap");
     try {
-      for (let i = 0; i < index; i += 1) await this.opts.chapters[i]!.run(ctx);
-    } catch (error) {
-      if (!(error instanceof Aborted)) throw error;
-    }
-    if (token !== this.seekToken) return;
-    this.index = index;
-    if (this.opts.reducedMotion || thenPause) {
-      // Chapters with a short-lived interaction can stop on that moment.
-      try {
-        await this.opts.chapters[index]!.run(this.ctx("poster", token));
-      } catch (error) {
-        if (!(error instanceof Aborted)) throw error;
+      for (let i = 0; i < index; i += 1) {
+        await this.opts.chapters[i]!.run(ctx);
+        if (gen !== this.clock.gen) return;
       }
-      if (token !== this.seekToken) return;
-      void this.canvas.offsetWidth;
-      this.canvas.classList.remove("is-snap");
-      this.opts.onChapter?.(index);
-      this.rest();
-      return;
+      this.index = index;
+      if (still) {
+        // Chapters with a short-lived interaction can stop on that moment.
+        await this.opts.chapters[index]!.run(this.ctx("poster"));
+        if (gen !== this.clock.gen) return;
+      }
+    } catch (error) {
+      if (error instanceof Aborted) return;
+      throw error;
     }
     void this.canvas.offsetWidth;
     this.canvas.classList.remove("is-snap");
-    void this.play(index);
+    if (still) {
+      this.opts.onChapter?.(index);
+      this.rest();
+    } else void this.play(index);
   }
 
   private async play(from: number): Promise<void> {
@@ -375,6 +372,8 @@ export class Film {
         this.index = i;
         this.opts.onChapter?.(i);
         await this.opts.chapters[i]!.run(ctx);
+        // A seek can land after the wait resolves but before this loop resumes.
+        if (gen !== this.clock.gen) return;
       }
       await ctx.wait(2600);
       if (gen !== this.clock.gen) return;
@@ -446,16 +445,15 @@ export class Film {
     this.canvas.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
   }
 
-  private ctx(mode: "play" | "replay" | "poster", token = this.seekToken): Ctx {
+  private ctx(mode: "play" | "replay" | "poster"): Ctx {
     const instant = mode !== "play";
     // Arrow functions keep the film in reach from the ctx's own methods.
     const clock = this.clock;
     const glider = this.glider;
     // Every script stays on the canvas and layout it started with, even across a resize.
     const canvas = this.canvas;
-    const stale = (): boolean => token !== this.seekToken;
-    const replayWait = (): Promise<void> =>
-      stale() ? Promise.reject(new Aborted()) : Promise.resolve();
+    const gen = clock.gen;
+    const stale = (): boolean => gen !== clock.gen;
     const running = (): boolean => this.running;
     const camera = (shot: Shot, ms: number): void => {
       if (stale()) return;
@@ -469,7 +467,10 @@ export class Film {
       instant,
       poster: mode === "poster",
       layout: this.layout,
-      wait: instant ? replayWait : (ms) => clock.wait(ms),
+      wait(ms) {
+        if (stale()) return Promise.reject(new Aborted());
+        return instant ? Promise.resolve() : clock.wait(ms);
+      },
       rand,
       all: <T extends HTMLElement>(sel: string) => [...canvas.querySelectorAll<T>(sel)],
       one: <T extends HTMLElement>(sel: string) => {
@@ -495,7 +496,7 @@ export class Film {
         for (const el of els) el.classList.add("is-typing");
         for (let n = 1; n <= text.length; n += 1) {
           for (const el of els) el.textContent = text.slice(0, n);
-          await clock.wait(keyGap(text[n - 1], cps, rand));
+          await ctx.wait(keyGap(text[n - 1], cps, rand));
         }
         for (const el of els) el.classList.remove("is-typing");
       },
@@ -524,7 +525,7 @@ export class Film {
         );
         if (!running()) flight.pause();
         el.style.translate = end;
-        await clock.wait(path.duration);
+        await ctx.wait(path.duration);
       },
       async glide(pointer, to, { snap = false } = {}) {
         if (stale()) throw new Aborted();
@@ -533,7 +534,7 @@ export class Film {
           return;
         }
         const ms = glider.to(pointer, to, clock.now);
-        if (ms > 0) await clock.wait(ms);
+        if (ms > 0) await ctx.wait(ms);
       },
       async click(cursor) {
         const el = pick(cursor);
@@ -541,9 +542,9 @@ export class Film {
         el.classList.remove("is-click", "is-down");
         void el.offsetWidth;
         el.classList.add("is-down", "is-click");
-        await clock.wait(90);
+        await ctx.wait(90);
         el.classList.remove("is-down");
-        await clock.wait(110);
+        await ctx.wait(110);
       },
       async beam(route, { ms = 900, land = true } = {}) {
         if (instant) return;
@@ -574,7 +575,7 @@ export class Film {
         );
         if (reverse) comet.style.offsetRotate = "auto 180deg";
         if (!running()) run.pause();
-        await clock.wait(ms);
+        await ctx.wait(ms);
         comet.remove();
         if (!land) return;
         const hit = document.createElement("span");
@@ -596,7 +597,7 @@ export class Film {
       },
       async frame(shot, ms = 1300) {
         camera(shot, ms);
-        if (!instant) await clock.wait(ms * 0.6);
+        if (!instant) await ctx.wait(ms * 0.6);
       },
     };
     return ctx;
