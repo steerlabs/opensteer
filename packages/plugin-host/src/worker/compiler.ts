@@ -9,6 +9,7 @@ import validRange from "semver/ranges/valid.js";
 import {z} from "zod";
 import {compile,description,type Compile,type Compiled} from "../protocol.ts";
 import {compatibilityDate,type Env} from "./env.ts";
+import {boundedJson} from "./report.ts";
 import vendorText from "./vendor.json";
 
 const vendor: {appsVersion:string;effectVersion:string;entries:Record<string,string>;files:Record<string,string>;imports:Record<string,string[]>} = JSON.parse(vendorText);
@@ -56,7 +57,17 @@ function sources(input:Compile) {
   if(!Object.hasOwn(files,"index.ts"))throw new Error("Plugin source must include index.ts.");
   const pkg=JSON.stringify(input.packageJson);
   if(!Object.hasOwn(files,"package.json") && bytes+encoder.encode(pkg).length>sourceLimit)throw new Error("Plugin source exceeds 20 MiB.");
-  files["package.json"]??=pkg;
+  const manifest=files["package.json"];
+  if(manifest!==undefined){
+    const declared=compile.shape.packageJson.parse(JSON.parse(manifest));
+    dependencies(declared);
+    for(const group of ["dependencies","devDependencies","optionalDependencies","peerDependencies"] as const){
+      const actual=declared[group]??{};
+      const supplied=input.packageJson[group]??{};
+      if(Object.keys(actual).length!==Object.keys(supplied).length || Object.keys(actual).some(key=>actual[key]!==supplied[key]))
+        throw new Error("Dependency declarations do not match package.json.");
+    }
+  }else files["package.json"]=pkg;
   return {files,binary};
 }
 
@@ -105,7 +116,7 @@ function pluginFiles(fs:InMemoryFileSystem, imports:Set<string>, binary:Map<stri
       if(args.path.startsWith("node_modules/"))return;
       const data=binary.get(args.path);
       if(data)return {contents:data,loader:"binary"};
-      if(/\.[cm]?[jt]sx?$/u.test(args.path) && encoder.encode(fs.read(args.path)??"").length>2_000_000)
+      if(!/\.(json|css)$/u.test(args.path) && encoder.encode(fs.read(args.path)??"").length>2_000_000)
         return {errors:[{text:args.path+" is over the 2 MB compiled-file limit."}]};
     });
   }};
@@ -116,7 +127,7 @@ function pluginFiles(fs:InMemoryFileSystem, imports:Set<string>, binary:Map<stri
 export async function describe(loader:WorkerLoader,modules:Record<string,string>) {
   const code=loader.load({compatibilityDate,mainModule:"app.js",modules,globalOutbound:null});
   const raw = await (code.getEntrypoint() as unknown as AppEntrypoint).describe();
-  if(encoder.encode(JSON.stringify(raw)).length>1024*1024)throw new Error("Plugin description exceeds 1 MiB.");
+  boundedJson(raw,1024*1024);
   const parsed=description.safeParse(raw);
   if(!parsed.success)throw new Error("Invalid plugin description at "+parsed.error.issues[0]?.path.join(".")+". Providers must declare non-empty hosts.");
   const value=parsed.data;

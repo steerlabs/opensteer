@@ -3195,6 +3195,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      tar:
+        specifier: 8.1.5
+        version: 8.1.5
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
