@@ -7,9 +7,6 @@ import { computerReplLimits } from "./messages.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ComputerReplService } from "./computer-repl-service.js";
 
-// These programs run in a real interpreter worker thread.
-vi.setConfig({ testTimeout: 30_000 });
-
 // Failure cases defined before implementation: synchronous starvation; total CPU;
 // memory/stack exhaustion; wall/code/text/image/bridge limits; overlapping calls;
 // FIFO aliases; detached work; cancellation and late results; generation changes;

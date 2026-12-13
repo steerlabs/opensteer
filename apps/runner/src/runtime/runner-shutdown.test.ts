@@ -3,15 +3,12 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   confirmRunnerShutdown,
   executionScopeVariable,
   ExecutionContainment,
 } from "./execution-containment.js";
-
-// The shutdown proof starts and reaps two real detached process groups.
-vi.setConfig({ testTimeout: 30_000 });
 
 it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
   "proves detached engine and shell groups that ignored SIGTERM are gone",

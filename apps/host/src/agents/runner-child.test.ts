@@ -2,12 +2,9 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { ExecutionContainment, executionScopeVariable } from "@opensteer/runner";
 import { forkRunnerChild } from "./runner-child.test-support.js";
-
-// Each case starts a real Runner child and waits for its process tree to exit.
-vi.setConfig({ testTimeout: 30_000 });
 
 // Failure cases: ownership begins only after readiness; close is ignored;
 // the leader exits but descendants retain its group; a close promise finishes

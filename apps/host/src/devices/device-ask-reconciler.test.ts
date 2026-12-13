@@ -21,9 +21,6 @@ import {
 import { DeviceToolHandlers } from "../mcp/handlers/devices.js";
 import type { RunCaller, ProgramCaller } from "../mcp/agent-caller.js";
 
-// These programs run in a real interpreter worker thread.
-vi.setConfig({ testTimeout: 30_000 });
-
 describe("inferDeviceNeedsFromError", () => {
   const deviceId = DeviceIdSchema.parse(createId("runner"));
 

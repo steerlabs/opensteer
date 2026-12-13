@@ -3,13 +3,10 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { spawnSupervised } from "@opensteer/harness";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ExecutionContainment } from "./execution-containment.js";
-
-// Proving containment can require a real process tree to exit after its leader.
-vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * Real process trees, each shaped like a way an engine's processes outlive the
