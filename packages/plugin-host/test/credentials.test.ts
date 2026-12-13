@@ -169,9 +169,17 @@ test("a plugin host handle opens only while the invocation that obtained it runs
   const refused = await credentialFetch(request(token), outbound);
   expect(refused.status).toBe(421);
   expect(await refused.json()).toMatchObject({
-    refusal: { reason: "credential_expired", provider: "Service" },
+    refusal: { reason: "credential_invocation_ended", provider: "Service" },
+    message: expect.stringContaining("works only during the call that obtained it"),
   });
   // An outbound that cannot tell whether the invocation runs never opens it either.
   expect((await credentialFetch(request(token), engineOutbound)).status).toBe(421);
+  // A handle past its lifetime is expired, even while its invocation still runs.
+  running.add(call.invocation);
+  const lapsed = await pluginCredential(key, call, { ...grant, expiresAt: Date.now() - 1 });
+  expect(await (await credentialFetch(request(lapsed.token), outbound)).json()).toMatchObject({
+    refusal: { reason: "credential_expired", provider: "Service" },
+  });
+  running.delete(call.invocation);
   expect(send).toHaveBeenCalledTimes(1);
 });

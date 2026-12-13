@@ -880,14 +880,18 @@ const forward = async (request: Request, outbound: CredentialOutbound): Promise<
         new NetworkRefused({ host: url.host, refusal: { reason: "credential_app" } }),
       );
     const { provider, hosts, expires, value, invocation } = sealed.value;
-    if (
-      expires <= now ||
-      ((invocation !== undefined || outbound.live !== undefined) && !(await live(invocation)))
-    )
+    if (expires <= now)
       return networkRefusalResponse(
         new NetworkRefused({
           host: url.host,
           refusal: { reason: "credential_expired", provider },
+        }),
+      );
+    if ((invocation !== undefined || outbound.live !== undefined) && !(await live(invocation)))
+      return networkRefusalResponse(
+        new NetworkRefused({
+          host: url.host,
+          refusal: { reason: "credential_invocation_ended", provider },
         }),
       );
     if (!hosts.some((host) => credentialHostMatches(host, url)))
