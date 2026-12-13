@@ -713,7 +713,7 @@ import WebKit
     var reloaded = false
     let tab: PhoneBrowserTab = try gate.perform(input.epoch) {
       guard foreground else { throw BrowserRefusal.notActionable }
-      let tab = try tab(input.tabId, live: false)
+      let tab = try self.tab(input.tabId, live: false)
       try state.activate(tab.id, covered: covered)
       reloaded = tab.webView == nil
       let view = try tab.webView ?? makeView(tab)
