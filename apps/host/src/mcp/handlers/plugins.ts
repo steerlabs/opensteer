@@ -359,6 +359,8 @@ export class PluginToolHandlers {
     const unavailable = result.unavailableApps;
     if (!unavailable?.length) return result;
     const remoteIds = [...new Set(unavailable.filter((e) => !e.blocked).map((e) => e.app))];
+    // Temporary bridge (see PluginAccounts): the engine also holds the host plugins' accounts,
+    // so this one read serves both formats.
     const installed = remoteIds.length
       ? await this.options.service.installed({ plugins: remoteIds }, owner).catch(() => [])
       : [];
@@ -778,6 +780,8 @@ export class PluginToolHandlers {
       requirement: ask.requirement,
       scope: ask.scope,
     };
+    // Temporary bridge (see PluginAccounts): the engine also holds the host plugins' accounts,
+    // so this one read serves both formats.
     const [detail] = await this.options.service.installed(
       { plugins: [target.plugin] },
       owner,
@@ -853,6 +857,8 @@ export class PluginToolHandlers {
     consent: PluginConsent;
     settlementSessionId?: string;
   }) {
+    // Temporary bridge (see PluginAccounts): the engine also holds the host plugins' accounts,
+    // so this one read serves both formats.
     const [detail] = await this.options.service.installed({ plugins: [input.plugin] }, owner);
     const current = detail?.readiness[input.requirement]?.consent;
     if (

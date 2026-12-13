@@ -370,6 +370,8 @@ export async function installedPage(
 ): Promise<{ plugins: PluginSummaryView[]; cursor: string | null }> {
   const page = await sources.catalogue.list(userId, filter, cursor);
   const sandboxed = page.items.filter((row) => row.sandbox).map((row) => row.summary.id);
+  // Temporary bridge (see PluginAccounts): the engine also holds the host plugins' accounts,
+  // so this one read serves both formats.
   const engine =
     sandboxed.length && sources.service.state().status === "ready"
       ? await sources.service
@@ -519,6 +521,8 @@ export async function pluginScreen(
         }
       : null;
   if (row.host) {
+    // Temporary bridge (see PluginAccounts): the engine holds the host plugin's accounts, and
+    // this screen reads them as it does a sandbox plugin's.
     const host = await hostScreen(
       { service: sources.service, settings: sources.settings, origin: sources.webhooks?.origin },
       userId,
