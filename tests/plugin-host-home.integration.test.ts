@@ -219,7 +219,8 @@ async function namespace(pluginId: string) {
 /** A task the person started, whose agent calls the Home's tools in `mode`. */
 async function task(mode: ThreadAccessMode): Promise<RunCaller> {
   const store = runtime().store;
-  const port = createPersonalRunFixturePort(store);
+  // No Runner renews this fixture's binding while we publish builds and restart the Home.
+  const port = createPersonalRunFixturePort(store, { bindingLeaseMs: 600_000 });
   const created = await port.createTask({ ownerId: home.host.ownerId, suffix: randomUUID() });
   await db()
     .updateTable("threads")
