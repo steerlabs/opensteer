@@ -18,7 +18,7 @@ import {
 import { shareFileBytes } from "../platform/attachment-draft-files.js";
 import { DeploymentGate, useAttachedHost } from "../screens/deployment-gate.js";
 import { color, radius, space, type } from "../theme.js";
-import { useContentInsets } from "../ui/pane.js";
+import { TopBandRow, useContentInsets } from "../ui/pane.js";
 import { AppText, monoFontFamily, SecondaryButton } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
@@ -127,40 +127,46 @@ function FileView(props: { readonly client: HostClient; readonly params: FileVie
           };
   return (
     <View style={[styles.screen, { paddingBottom: insets.bottom }]}>
-      <View style={[styles.header, { paddingTop: insets.top + space[8] }]}>
-        <Symbol
-          name={file?.preview.kind === "image" ? "photo" : "doc"}
-          size={18}
-          tint={color.muted}
-        />
-        <View style={styles.titles}>
-          <AppText numberOfLines={1} role="secondaryMedium">
-            {name}
-          </AppText>
-          {folder ? (
-            // The folder's start and its last name say where the file is; the middle gives way.
-            <Text ellipsizeMode="middle" numberOfLines={1} style={styles.folder}>
-              {folder}
-            </Text>
+      <TopBandRow
+        gap={{ above: space[8], below: space[10] }}
+        style={styles.headerBand}
+        testID="file-viewer-header"
+      >
+        <View style={styles.header}>
+          <Symbol
+            name={file?.preview.kind === "image" ? "photo" : "doc"}
+            size={18}
+            tint={color.muted}
+          />
+          <View style={styles.titles}>
+            <AppText numberOfLines={1} role="secondaryMedium">
+              {name}
+            </AppText>
+            {folder ? (
+              // The folder's start and its last name say where the file is; the middle gives way.
+              <Text ellipsizeMode="middle" numberOfLines={1} style={styles.folder}>
+                {folder}
+              </Text>
+            ) : null}
+          </View>
+          {file?.preview.kind === "image" ? (
+            <HeaderAction
+              icon="square.on.square"
+              label="Copy"
+              onPress={() => imageActions.act("copy")}
+            />
           ) : null}
+          {download ? (
+            <HeaderAction
+              disabled={saving}
+              icon="square.and.arrow.up"
+              label="Share"
+              onPress={download}
+            />
+          ) : null}
+          <HeaderAction icon="xmark" label="Close" onPress={() => navigation.goBack()} />
         </View>
-        {file?.preview.kind === "image" ? (
-          <HeaderAction
-            icon="square.on.square"
-            label="Copy"
-            onPress={() => imageActions.act("copy")}
-          />
-        ) : null}
-        {download ? (
-          <HeaderAction
-            disabled={saving}
-            icon="square.and.arrow.up"
-            label="Share"
-            onPress={download}
-          />
-        ) : null}
-        <HeaderAction icon="xmark" label="Close" onPress={() => navigation.goBack()} />
-      </View>
+      </TopBandRow>
       {line === null ? null : (
         <View style={styles.line}>
           <ActionLine line={line} onDismiss={() => setLine(null)} />
@@ -445,13 +451,14 @@ const styles = StyleSheet.create({
   },
   download: { alignItems: "center", flex: 1, gap: space[12], justifyContent: "center" },
   folder: { ...type.caption, color: color.muted },
-  header: {
-    alignItems: "center",
+  headerBand: {
     borderBottomColor: color.line,
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  header: {
+    alignItems: "center",
     flexDirection: "row",
     gap: space[10],
-    paddingBottom: space[10],
     paddingHorizontal: space[16],
   },
   headerAction: {

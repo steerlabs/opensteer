@@ -93,17 +93,26 @@ export const barWithTabs = toolbarRoom(3);
 
 /**
  * Where a place's bar shows its Tabs button, while the bar is `width` wide (null before it is
- * measured). A bar outside a place, or too narrow for it, shows nothing here: Tabs is in More.
+ * measured). On the vertical rail Tabs always stands in the rail capsule; in a bar too narrow for
+ * it, Tabs waits in More.
  */
-export function ToolbarTabs(props: { readonly width: number | null }): ReactNode {
+export function ToolbarTabs(props: {
+  readonly placement?: "bar" | "rail" | undefined;
+  readonly width: number | null;
+}): ReactNode {
   const { tabs } = useContext(PlaceBarContext);
+  if (props.placement === "rail") return tabs;
   return props.width !== null && props.width < barWithTabs ? null : tabs;
 }
 
-/** Tabs as a choice in More, where the bar is too narrow for its button; null otherwise. */
-export function useTabsInMore(width: number | null): NativeMenuOption | null {
+/** Tabs as a choice in More, where the bar is too narrow for its button; never moved off a rail. */
+export function useTabsInMore(
+  width: number | null,
+  placement: "bar" | "rail" = "bar",
+): NativeMenuOption | null {
   const { onShowTabs } = useContext(PlaceBarContext);
-  if (onShowTabs === null || width === null || width >= barWithTabs) return null;
+  if (placement === "rail" || onShowTabs === null || width === null || width >= barWithTabs)
+    return null;
   return { icon: "square.grid.2x2", id: "tabs", label: "Tabs", onPress: onShowTabs };
 }
 

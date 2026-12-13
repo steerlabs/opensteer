@@ -9,7 +9,7 @@ vi.mock("react-native", () => ({
   View: () => null,
 }));
 
-const { deriveComposerBottomInset } = await import("./native-layout.js");
+const { deriveComposerBottomInset, sameNativeLayoutMetrics } = await import("./native-layout.js");
 const { barOverContentOptions } = await import("./bar-over-content.js");
 const { deriveLayout } = await import("../layout.js");
 const { space } = await import("../theme.js");
@@ -57,5 +57,38 @@ describe("native layout & scroll-edge contracts", () => {
       headerStyle: { backgroundColor: "transparent" },
       scrollEdgeEffects: { bottom: "hidden", left: "hidden", right: "hidden", top: "soft" },
     });
+  });
+
+  it("compares topBarInsets across all four edges in sameNativeLayoutMetrics", () => {
+    const base = {
+      bottomBarInset: 14,
+      hasHinge: true,
+      height: 1000,
+      horizontalSizeClass: "regular" as const,
+      reservedRegions: [],
+      safeArea: { bottom: 20, left: 0, right: 0, top: 82 },
+      topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+      verticalBarEdge: "none" as const,
+      width: 704,
+    };
+    expect(
+      sameNativeLayoutMetrics(base, {
+        ...base,
+        topBarInsets: { bottom: 0, left: 0, right: 122, top: 28 },
+      }),
+    ).toBe(true);
+    expect(
+      sameNativeLayoutMetrics(base, {
+        ...base,
+        topBarInsets: { bottom: 0, left: 0, right: 0, top: 28 },
+      }),
+    ).toBe(false);
+    expect(sameNativeLayoutMetrics(base, { ...base, topBarInsets: undefined })).toBe(false);
+    expect(
+      sameNativeLayoutMetrics(
+        { ...base, topBarInsets: undefined },
+        { ...base, topBarInsets: undefined },
+      ),
+    ).toBe(true);
   });
 });

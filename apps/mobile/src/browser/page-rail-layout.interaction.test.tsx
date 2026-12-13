@@ -1,0 +1,243 @@
+// @vitest-environment happy-dom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { layout, layoutWindow, overlaps } from "../../test-support/yoga-frames.js";
+import type { NativeLayoutMetrics } from "../../modules/native-layout/index.js";
+
+/*
+ * iPhone Duo cover screen (466×678, verticalBarEdge right/left, 84pt rail column, bottomBarInset 14)
+ * laid out by Yoga. Verifies that PageRail lands on the exact same frame as TabDock, More stands
+ * above Tabs, the bottom address capsule fills the 382pt column minus gutters, and nothing overlaps.
+ */
+
+const state = vi.hoisted(() => ({
+  side: "right" as "left" | "right",
+}));
+
+function coverMetrics(): NativeLayoutMetrics {
+  const right = state.side === "right" ? 84 : 0;
+  const left = state.side === "left" ? 84 : 0;
+  return {
+    bottomBarInset: 14,
+    hasHinge: true,
+    height: 678,
+    horizontalSizeClass: "compact",
+    reservedRegions: [],
+    safeArea: { bottom: 20, left, right, top: 0 },
+    verticalBarEdge: state.side,
+    width: 466,
+  };
+}
+
+vi.mock(
+  "react-native",
+  async () => (await import("../../test-support/yoga-frames.js")).layoutReactNative,
+);
+vi.mock("react-native-reanimated", async () => {
+  const base = (await import("../../test-support/yoga-frames.js")).layoutReanimated;
+  return {
+    ...base,
+    Easing: { ...base.Easing, cubic: (value: number) => value, out: (easing: unknown) => easing },
+    useAnimatedStyle: (run: () => Record<string, unknown>) => run(),
+    useReducedMotion: () => true,
+  };
+});
+vi.mock("react-native-gesture-handler", () => ({
+  GestureDetector: (props: { children?: ReactNode }) => props.children,
+  usePanGesture: () => ({}),
+}));
+vi.mock("react-native-worklets", () => ({ scheduleOnRN: () => undefined }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
+vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
+vi.mock("../ui/favicon-image.js", () => ({ FaviconImage: () => null }));
+vi.mock("react-native-safe-area-context", () => ({
+  SafeAreaProvider: (props: { children?: ReactNode }) => props.children,
+  useSafeAreaFrame: () => ({ height: 678, width: 466, x: 0, y: 0 }),
+  useSafeAreaInsets: () => coverMetrics().safeArea,
+}));
+vi.mock("../ui/native-layout.js", () => ({
+  deriveComposerBottomInset: (safeBottom: number, duo: number | null) =>
+    Math.max(duo ?? safeBottom, 8),
+  useDuoBottomBarInset: () => 14,
+  useNativeLayoutMetrics: () => coverMetrics(),
+}));
+vi.mock("../ui/glass.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    GlassSurface: (props: { children?: ReactNode; style?: unknown }) => (
+      <View style={props.style}>{props.children}</View>
+    ),
+  };
+});
+vi.mock("../ui/symbol.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    Symbol: (props: { size?: number }) => (
+      <View style={{ height: props.size ?? 17, width: props.size ?? 17 }} />
+    ),
+  };
+});
+vi.mock("../thread/composer-menu.js", async () => {
+  const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+  return {
+    NativeMenu: (props: { accessibilityLabel: string; children?: ReactNode; style?: unknown }) => (
+      <View accessibilityLabel={props.accessibilityLabel} style={props.style}>
+        {props.children}
+      </View>
+    ),
+  };
+});
+vi.mock("./place-agents.js", async (load) => ({
+  ...(await load<typeof import("./place-agents.js")>()),
+  useRankedPlaceAgents: () => ({ agents: [], unnamedActing: false }),
+}));
+vi.mock("./place-bar.js", () => ({
+  usePlaceAction: () => ({ onAsk: () => undefined, onShowAgents: () => undefined }),
+}));
+
+const { AddressCapsule } = await import("./address-bar.js");
+const { PageRail } = await import("./page-rail.js");
+const { Toolbar, ToolbarButton, ToolbarMenu } = await import("./toolbar.js");
+const { useBottomBar } = await import("../shell/bottom-bar.js");
+const { railDockFrame, useRailDock } = await import("../shell/rail-dock.js");
+const { useContentInsets } = await import("../ui/pane.js");
+const { physicalMargin } = await import("../ui/physical-edges.js");
+const { I18nManager, View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const roots: Root[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount());
+  document.body.replaceChildren();
+  layoutWindow.fontScale = 1;
+  state.side = "right";
+});
+
+const noop = () => undefined;
+const place = { hostClient: {} as never, tabId: "tab-1" };
+
+function DuoCoverPage(): ReactNode {
+  const insets = useContentInsets();
+  const bottomBar = useBottomBar();
+  const rail = useRailDock();
+  const rtl = I18nManager.isRTL;
+  const more = (
+    <ToolbarMenu
+      label="More"
+      sections={[[{ id: "r", label: "Reload", onPress: noop }]]}
+      symbol="ellipsis"
+    />
+  );
+  const tabs = <ToolbarButton count={4} label="Tabs" onPress={noop} />;
+  return (
+    <View style={{ flex: 1 }}>
+      <View
+        style={[
+          {
+            flex: 1,
+            paddingBottom: bottomBar.bottom,
+          },
+          physicalMargin(insets.left, insets.right, rtl),
+        ]}
+        testID="page-column"
+      >
+        <View style={{ flex: 1 }} testID="page-stage" />
+        <Toolbar edge="bottom" testID="page-toolbar">
+          <AddressCapsule
+            acting={false}
+            back={null}
+            favicon={null}
+            forward={null}
+            loading={false}
+            onEdit={noop}
+            onSwitch={null}
+            place={place}
+            secure
+            site="apple.com"
+          />
+        </Toolbar>
+      </View>
+      {rail ? <PageRail more={more} rail={rail} shown tabs={tabs} /> : null}
+    </View>
+  );
+}
+
+async function draw() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () =>
+    root.render(
+      <View style={{ height: 678, width: 466 }}>
+        <DuoCoverPage />
+      </View>,
+    ),
+  );
+  const frames = await layout(container, { height: 678, width: 466 });
+  expect(frames.settled).toBe(true);
+  return { container, frames };
+}
+
+describe("iPhone Duo cover vertical rail layout", () => {
+  for (const rtl of [false, true] as const) {
+    for (const side of ["right", "left"] as const) {
+      it(`matches TabDock's frame on the ${side} rail (${rtl ? "RTL" : "LTR"}), gives the capsule the full 382pt column, and stacks More above Tabs`, async () => {
+        I18nManager.isRTL = rtl;
+        state.side = side;
+        try {
+          const { container, frames } = await draw();
+          const expected = railDockFrame({ bottom: 14, column: 84, rtl, side })!;
+
+          const railFrame = frames.frame(container.querySelector('[data-testid="page-rail"]')!);
+          const toolbarFrame = frames.frame(
+            container.querySelector('[data-testid="page-toolbar"]')!,
+          );
+          const stageFrame = frames.frame(container.querySelector('[data-testid="page-stage"]')!);
+          const addressFrame = frames.frame(
+            container.querySelector('[aria-label="Address, apple.com"]')!,
+          );
+          const moreFrame = frames.frame(container.querySelector('[aria-label="More"]')!);
+          const tabsFrame = frames.frame(container.querySelector('[aria-label="Tabs, 4"]')!);
+
+          // Rail matches TabDock's frame without double-mirroring in RTL.
+          expect(Math.abs(railFrame.width - expected.width)).toBeLessThanOrEqual(1);
+          expect(Math.abs(railFrame.height - expected.height)).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs(678 - (railFrame.y + railFrame.height) - expected.bottom),
+          ).toBeLessThanOrEqual(1);
+          const expectedOffset = (84 - expected.width) / 2;
+          if (side === "right") {
+            expect(
+              Math.abs(466 - (railFrame.x + railFrame.width) - expectedOffset),
+            ).toBeLessThanOrEqual(1);
+            expect(toolbarFrame.x).toBe(0);
+          } else {
+            expect(Math.abs(railFrame.x - expectedOffset)).toBeLessThanOrEqual(1);
+            expect(toolbarFrame.x).toBe(84);
+          }
+          expect(toolbarFrame.width).toBe(382);
+
+          // Rail overlaps neither the stage nor the bottom toolbar.
+          expect(overlaps(railFrame, toolbarFrame)).toBe(false);
+          expect(overlaps(railFrame, stageFrame)).toBe(false);
+
+          // More stands cleanly above Tabs, both full 44×44 touch targets.
+          expect(moreFrame.y + moreFrame.height).toBeLessThanOrEqual(tabsFrame.y + 0.5);
+          expect(moreFrame.width).toBeGreaterThanOrEqual(43.5);
+          expect(moreFrame.height).toBeGreaterThanOrEqual(43.5);
+          expect(tabsFrame.width).toBeGreaterThanOrEqual(43.5);
+          expect(tabsFrame.height).toBeGreaterThanOrEqual(43.5);
+
+          // Bottom capsule center lines up with the rail's Tabs item center!
+          const capsuleCenterY = addressFrame.y + addressFrame.height / 2;
+          const tabsCenterY = tabsFrame.y + tabsFrame.height / 2;
+          expect(Math.abs(capsuleCenterY - tabsCenterY)).toBeLessThanOrEqual(1);
+        } finally {
+          I18nManager.isRTL = false;
+        }
+      });
+    }
+  }
+});

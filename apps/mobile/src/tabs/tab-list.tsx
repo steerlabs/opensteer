@@ -1,22 +1,16 @@
-import { useDockFocus } from "../shell/use-dock-focus.js";
 import { useWorkspaceItems } from "../voice/workspace-items.js";
 import {
-  matchSearch,
   placeFilterList,
   placeHasAgents,
-  placeSearchFields,
-  searchQuery,
   tabGroupOf,
   type HostClient,
   type HostSnapshot,
   type PlaceItem,
   type TabFilter as SharedTabFilter,
-  type TabStripEntry,
 } from "@opensteer/client/host";
 import {
   useHostSelector,
   usePlace,
-  usePlaceList,
   useTabDeviceChoice,
   useTabFilterMatches,
   useTabLayout,
@@ -49,19 +43,17 @@ import {
 } from "react";
 import {
   FlatList,
-  Keyboard,
+  I18nManager,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   useWindowDimensions,
   View,
   type AccessibilityActionEvent,
   type HostInstance,
   type LayoutChangeEvent,
 } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, {
   useAnimatedStyle,
   useReducedMotion,
@@ -82,23 +74,20 @@ import {
   radius,
   space,
   touchTarget,
-  type,
 } from "../theme.js";
 import { NativeMenu, type NativeMenuOption } from "../thread/composer-menu.js";
 import { PlaceMark } from "../thread/shelf/place-mark.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { HostLine } from "../ui/address-text.js";
 import { screenAction, useScreenAction } from "../ui/client-feedback.js";
-import { GlassSurface } from "../ui/glass.js";
-import { useKeyboardVisible } from "../ui/keyboard.js";
 import { pressedScale, usePressScale } from "../ui/press-scale.js";
-import { bottomBarHeight, bottomBarRim, useBottomBar } from "../shell/bottom-bar.js";
-import { bottomBarGlyph } from "../shell/bottom-bar-glyph.js";
-import { useTabDockReserve, useTabDockScroll, useTabDockYield } from "../shell/tab-dock-room.js";
+import { useTabDockScroll } from "../shell/tab-dock-room.js";
 import type { ZoomOrigin } from "../shell/tab-zoom.js";
+import { GlassSurface } from "../ui/glass.js";
 import { appear, duration, enter, exit } from "../ui/motion.js";
+import { useContentInsets } from "../ui/pane.js";
+import { physicalPadding } from "../ui/physical-edges.js";
 import { AppText, Field, SecondaryButton } from "../ui/primitives.js";
-import { ClearSearch } from "../ui/search-field.js";
 import { Symbol } from "../ui/symbol.js";
 import { HoldMenu, holdMenuChoices, runHoldMenuChoice, type HoldMenuItem } from "./hold-menu.js";
 import {
@@ -122,6 +111,7 @@ import {
   type GridRow,
 } from "./tab-grid.js";
 import { moveBefore, moveGroupBefore, tabDetail, tabKindNoun, tabTitle } from "./tab-entries.js";
+import { TabsBar, type TabsBarOverlayState } from "./tabs-bar.js";
 import { useTabListSpans } from "./use-tabs.js";
 
 /** Chrome's group tints, as the web draws them. */
@@ -144,8 +134,18 @@ type Moving =
 
 /** A name being typed: a group's new name, or a new group for one tab. */
 type Naming =
-  | { readonly kind: "rename"; readonly group: TabGroup }
-  | { readonly kind: "new-group"; readonly tabId: TabId };
+  | {
+      readonly draft: string;
+      readonly focus: boolean;
+      readonly group: TabGroup;
+      readonly kind: "rename";
+    }
+  | {
+      readonly draft: string;
+      readonly focus: boolean;
+      readonly kind: "new-group";
+      readonly tabId: TabId;
+    };
 
 /** What the scope narrows to: every tab or only those agents use, on every computer or one. */
 interface ScopeFilter {
@@ -156,6 +156,7 @@ const everyTab: ScopeFilter = { agents: false, computerId: null };
 
 /** A tab just closed, which Undo brings back. */
 interface Closed {
+  readonly id: number;
   readonly tabId: TabId;
   readonly title: string;
 }
@@ -169,9 +170,14 @@ export interface TaskScope {
   readonly onChange: (only: boolean) => void;
 }
 
+/** How the person chose a tab: tapping a card (zooming from its picture) or through the omnibox bar. */
+export type TabOpenVia =
+  { readonly kind: "card"; readonly from?: ZoomOrigin } | { readonly kind: "bar" };
+
 export interface TabListProps {
+  readonly deploymentId: string;
   readonly hostClient: HostClient;
-  /** The tabs the screen lists (a task's, say); the scope and search narrow within them. Null keeps all. */
+  /** The tabs the screen lists (a task's, say); the scope narrows within them. Null keeps all. */
   readonly matches?: ReadonlySet<string> | null;
   /**
    * The grid is on screen: a card shows its tab's picture, asked of the Home only while it is,
@@ -190,8 +196,8 @@ export interface TabListProps {
   readonly empty?: ReactElement | null;
   /** This device's id, so the computers' menu leads with it. */
   readonly hereId?: string | null;
-  /** Opens the tab; `from` is where its card's picture stands, for a screen that opens it out of there. */
-  readonly onOpen: (tabId: TabId, from?: ZoomOrigin) => void;
+  /** Opens the tab, either out of a card or through the bottom omnibox bar. */
+  readonly onOpen: (tabId: TabId, via: TabOpenVia) => void;
   /** A task's conversation or a connected agent's view, from its mark on a card. */
   readonly onOpenAgent: (owner: WorkOwner) => void;
   /** The new-tab page, from `+`; null where nothing can be opened. */
@@ -199,13 +205,15 @@ export interface TabListProps {
   /** The new-tab page browsing as Guest, from holding `+`; null where no browser can. */
   readonly onNewGuestTab?: (() => void) | null;
   /**
-   * Done, once any search is cleared, where the grid was opened over something to return to;
+   * Done, where the grid was opened over something to return to;
    * absent on the Tabs root, which has nothing to be done with.
    */
   readonly onDone?: (() => void) | undefined;
+  /** True when mounted inside `BrowserTabsScreen`'s form sheet. */
+  readonly sheet?: boolean;
   /** The Tabs root: its bar shares its row with the tab dock, and the dock's Tabs returns to the foot. */
   readonly tabDock?: boolean;
-  /** A card opens its tab out of itself: it says where its picture stands as it is pressed. */
+  /** Opens a tab out of its card, where the stack pushes the tab over this screen. */
   readonly openFromCard?: boolean;
   /** The tab this phone is showing, or showed last: ringed, and where the grid opens. */
   readonly selectedTabId?: TabId | null;
@@ -253,20 +261,13 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [publishTabs],
   );
-  const { hostClient } = props;
+  const { deploymentId, hostClient } = props;
   const client = hostClient;
   const strip = useTabStrip(hostClient);
   const layout = useTabLayout(hostClient);
   const spans = useTabListSpans(hostClient);
   const signIns = useHostSelector(hostClient, selectSignIns);
-  const bottomBar = useBottomBar();
   const tabDock = props.tabDock === true;
-  const reserve = useTabDockReserve(tabDock);
-  // While Search tabs is in use the dock steps aside and the field takes the row.
-  const dockActive = tabDock && props.shown !== false;
-  const search = useDockFocus(dockActive);
-  useTabDockYield(dockActive && search.focused);
-  const keyboardVisible = useKeyboardVisible();
   const reduceMotion = useReducedMotion();
   // What the scope now keeps arrives with a short fade, so a switch reads as one change.
   const arriving = useSharedValue(1);
@@ -296,20 +297,32 @@ export function TabList(props: TabListProps): ReactNode {
     },
     [arriving, reduceMotion],
   );
-  const [query, setQuery] = useState("");
   const [closed, setClosed] = useState<Closed | null>(null);
-  const [plusMenu, setPlusMenu] = useState(false);
+  const closeSeq = useRef(0);
+  const [overlayTyping, setOverlayTyping] = useState(false);
+  const [containerHeight, setContainerHeight] = useState(0);
+  const [headHeight, setHeadHeight] = useState(0);
+  const handleOverlay = useCallback((next: TabsBarOverlayState) => {
+    if (next.engaged) {
+      setMoving(null);
+      setClosed(null);
+      // Returning from search restores any unsaved rename draft without reclaiming keyboard focus.
+      setNaming((current) => (current && current.focus ? { ...current, focus: false } : current));
+    }
+    setOverlayTyping(next.typing);
+  }, []);
+  const measureRoot = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    setContainerHeight((current) => (current === next ? current : next));
+  }, []);
+  const measureHead = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.height);
+    setHeadHeight((current) => (current === next ? current : next));
+  }, []);
 
   const groups = useMemo(
     () => strip.entries.flatMap((entry) => (entry.kind === "group" ? [entry.group] : [])),
     [strip],
-  );
-  // The groups a tab's menu offers, by id and name: the same list while tabs open, close and
-  // move, so a card's menu, and the card, are built again only when a group itself changes.
-  const groupNames = JSON.stringify(groups.map(({ groupId, name }) => [groupId, name]));
-  const menuGroups = useMemo(
-    () => JSON.parse(groupNames) as readonly (readonly [TabGroupId, string])[],
-    [groupNames],
   );
   // A group closed or emptied elsewhere takes the grid back out of it.
   const openGroup = groups.find((group) => group.groupId === openGroupId) ?? null;
@@ -327,7 +340,7 @@ export function TabList(props: TabListProps): ReactNode {
     if (openGroupId !== null && openGroup === null) setOpenGroupId(null);
   }, [openGroup, openGroupId]);
 
-  // What the scope, the search and the screen each keep, joined.
+  // What the scope and the screen each keep, joined.
   const shared = useMemo<SharedTabFilter>(
     () => ({ agents: filter.agents, device: filter.computerId, profile: null }),
     [filter],
@@ -335,13 +348,9 @@ export function TabList(props: TabListProps): ReactNode {
   const scope = props.matches ?? null;
   const scopeMatches = useTabFilterMatches(hostClient, shared);
   const choice = useTabDeviceChoice(hostClient, props.hereId ?? null, null, shared, scope);
-  const searchMatches = useSearchMatches(hostClient, query, strip.entries);
-  const matches = useMemo(
-    () => intersect([scope, scopeMatches, searchMatches]),
-    [scope, scopeMatches, searchMatches],
-  );
+  const matches = useMemo(() => intersect([scope, scopeMatches]), [scope, scopeMatches]);
   const agentTabs = useAgentTabCount(hostClient, strip.ordered, scope);
-  const narrowed = filter.agents || filter.computerId !== null || searchMatches !== null;
+  const narrowed = filter.agents || filter.computerId !== null;
   useEffect(() => {
     if (
       filter.computerId !== null &&
@@ -353,17 +362,20 @@ export function TabList(props: TabListProps): ReactNode {
     }
   }, [choice.devices, filter.computerId]);
 
-  // As many cards across as the grid's own width holds: the window's, until it is measured.
+  // As many cards across as the usable grid width holds (clear of any physical vertical rail).
   const window = useWindowDimensions();
+  const insets = useContentInsets();
+  const rtl = I18nManager?.isRTL === true;
   const [viewport, setViewport] = useState<{
     readonly height: number;
     readonly width: number;
   } | null>(null);
   const width = viewport?.width ?? Math.round(window.width);
+  const usableWidth = Math.max(0, width - insets.left - insets.right);
   const viewportHeight = viewport?.height ?? 0;
-  const columns = gridColumns(width);
-  // Every card's size is fixed by the grid's width, so a row's height is known before it is drawn.
-  const size = useMemo(() => cardSize(width, columns), [columns, width]);
+  const columns = gridColumns(usableWidth);
+  // Every card's size is fixed by the usable width, so a row's height is known before it is drawn.
+  const size = useMemo(() => cardSize(usableWidth, columns), [columns, usableWidth]);
   const measure = useCallback((event: LayoutChangeEvent) => {
     const nextWidth = Math.round(event.nativeEvent.layout.width);
     const nextHeight = Math.round(event.nativeEvent.layout.height);
@@ -413,7 +425,7 @@ export function TabList(props: TabListProps): ReactNode {
     (tabId: TabId, title: string) =>
       act("close", tabId, async () => {
         await closeTabs(client, [tabId]);
-        setClosed({ tabId, title });
+        setClosed({ id: ++closeSeq.current, tabId, title });
       }),
     [act, client],
   );
@@ -433,34 +445,45 @@ export function TabList(props: TabListProps): ReactNode {
     const timer = setTimeout(() => setClosed(null), undoMs);
     return () => clearTimeout(timer);
   }, [closed]);
+  useEffect(() => {
+    if (!shown) setClosed(null);
+  }, [shown]);
 
   // What holding a tab's card offers: where it goes, which group it is in, and closing it.
   const tabActions = useCallback(
-    (place: PlaceItem, current: TabGroupId | null): readonly HoldMenuItem[] => {
+    (place: PlaceItem): readonly HoldMenuItem[] => {
       const tab = place.tab;
-      const others = menuGroups.filter(([groupId]) => groupId !== current);
+      const current = tabGroupOf(layout, tab.tabId);
+      const others = groups.filter((group) => group.groupId !== current?.groupId);
       const newGroup: HoldMenuItem = {
         icon: "plus.square.on.square",
         id: "new-group",
         label: "New group…",
-        onPress: () => setNaming({ kind: "new-group", tabId: tab.tabId }),
+        onPress: () => {
+          setClosed(null);
+          setNaming({ draft: "", focus: true, kind: "new-group", tabId: tab.tabId });
+        },
       };
       return [
         {
           icon: "arrow.up.left.and.arrow.down.right",
           id: "move",
           label: "Move…",
-          onPress: () => setMoving({ kind: "tab", tabId: tab.tabId, title: tabTitle(tab) }),
+          onPress: () => {
+            setClosed(null);
+            setMoving({ kind: "tab", tabId: tab.tabId, title: tabTitle(tab) });
+          },
         },
         // With no other group to choose, a new one is the only place to put it.
         others.length === 0
           ? newGroup
           : {
               choices: [
-                ...others.map(([groupId, name]): HoldMenuItem => ({
-                  id: `group:${groupId}`,
-                  label: name,
-                  onPress: () => organize({ group: { groupId }, tabIds: [tab.tabId] }),
+                ...others.map((group): HoldMenuItem => ({
+                  id: `group:${group.groupId}`,
+                  label: group.name,
+                  onPress: () =>
+                    organize({ group: { groupId: group.groupId }, tabIds: [tab.tabId] }),
                 })),
                 newGroup,
               ],
@@ -485,7 +508,7 @@ export function TabList(props: TabListProps): ReactNode {
         },
       ];
     },
-    [close, menuGroups, organize],
+    [close, groups, layout, organize],
   );
   // What a group can do, for the menu its card opens when held and the one over its own tabs.
   const groupChoices = useCallback(
@@ -515,6 +538,7 @@ export function TabList(props: TabListProps): ReactNode {
                 id: "move",
                 label: "Move group…",
                 onPress: () => {
+                  setClosed(null);
                   setOpenGroupId(null);
                   setMoving({ group, kind: "group" });
                 },
@@ -524,7 +548,10 @@ export function TabList(props: TabListProps): ReactNode {
         icon: "pencil" as const,
         id: "rename",
         label: "Rename",
-        onPress: () => setNaming({ group, kind: "rename" }),
+        onPress: () => {
+          setClosed(null);
+          setNaming({ draft: group.name, focus: true, group, kind: "rename" });
+        },
       },
       ungroup: {
         id: "ungroup",
@@ -587,41 +614,35 @@ export function TabList(props: TabListProps): ReactNode {
 
   const { onNewGuestTab, onOpen } = props;
   const reopenLast = useCallback(() => {
-    setPlusMenu(false);
     setClosed(null);
     void reopen.run(() => client.reopenTab());
   }, [client, reopen]);
-  const newGuestTab = useMemo(
-    () =>
-      onNewGuestTab === null || onNewGuestTab === undefined
-        ? null
-        : () => {
-            setPlusMenu(false);
-            onNewGuestTab();
-          },
-    [onNewGuestTab],
-  );
-  const { onDone } = props;
-  const done = useMemo(
-    () =>
-      onDone === undefined
-        ? null
-        : () => {
-            if (query !== "") {
-              setQuery("");
-              Keyboard.dismiss();
-              return;
-            }
-            onDone();
-          },
-    [onDone, query],
-  );
   const task = props.task ?? null;
   const showAll = useCallback(() => {
     setFilterNow(everyTab);
-    setQuery("");
     task?.onChange(false);
   }, [task]);
+  const openFromCard = useCallback(
+    (tabId: TabId, from?: ZoomOrigin) =>
+      onOpen(tabId, { kind: "card", ...(from === undefined ? {} : { from }) }),
+    [onOpen],
+  );
+  // If the omnibox opens or switches to a tab outside the current scope or group, widen so the
+  // tab is visible and ringed on return.
+  const openFromBar = useCallback(
+    (tabId: TabId) => {
+      const outsideScope = matches !== null && !matches.has(tabId);
+      const outsideGroup = openGroup !== null && !openGroup.tabIds.includes(tabId);
+      if (outsideScope || outsideGroup) {
+        task?.onChange(false);
+        setFilterNow(everyTab);
+        setOpenGroupId(null);
+      }
+      onOpen(tabId, { kind: "bar" });
+    },
+    [matches, onOpen, openGroup, task],
+  );
+  const preferredPlaceKeys = task?.only === true ? scope : null;
 
   // The chrome under the grid: what is said there, and the bar. Its height is the grid's foot.
   const [chromeHeight, setChromeHeight] = useState(touchTarget + space[24]);
@@ -630,9 +651,17 @@ export function TabList(props: TabListProps): ReactNode {
     setChromeHeight((current) => (current === next ? current : next));
   }, []);
   const bottomPadding = chromeHeight + space[16];
+  const gridPad = useMemo(
+    () => physicalPadding(gridEdge + insets.left, gridEdge + insets.right, rtl),
+    [insets.left, insets.right, rtl],
+  );
+  const dockPad = useMemo(
+    () => physicalPadding(space[12] + insets.left, space[12] + insets.right, rtl),
+    [insets.left, insets.right, rtl],
+  );
   const listContentStyle = useMemo(
-    () => [styles.content, { paddingBottom: bottomPadding }],
-    [bottomPadding],
+    () => [styles.content, gridPad, { paddingBottom: bottomPadding }],
+    [bottomPadding, gridPad],
   );
 
   // Every row is one height, so initial anchoring hits its row or the exact bottom of the list
@@ -654,17 +683,8 @@ export function TabList(props: TabListProps): ReactNode {
   // Tabs in the dock, pressed again here, goes back to the foot, where the newest tabs are.
   useTabDockScroll(
     "Tabs",
-    dockActive
-      ? () => {
-          // The person's own way to the foot: the grid stays there, not at the ringed tab.
-          touched.current = true;
-          list.current?.scrollToEnd({ animated: true });
-        }
-      : null,
+    tabDock && shown ? () => list.current?.scrollToEnd({ animated: true }) : null,
   );
-  const heldByPerson = useCallback(() => {
-    touched.current = true;
-  }, []);
   const selectedRow = props.selectedTabId ? rowOfTab(rows, props.selectedTabId) : -1;
   // Another tab came in front, under this grid or over it: the grid finds it again, wherever
   // the person had scrolled to before.
@@ -677,7 +697,7 @@ export function TabList(props: TabListProps): ReactNode {
     if (narrowed) {
       list.current?.scrollToOffset({ animated: false, offset: 0 });
     }
-  }, [filter.agents, filter.computerId, narrowed, openGroupId, query]);
+  }, [filter.agents, filter.computerId, narrowed, openGroupId]);
   useEffect(() => {
     if (touched.current || narrowed || rows.length === 0) return;
     if (viewportHeight <= 0) return;
@@ -729,13 +749,12 @@ export function TabList(props: TabListProps): ReactNode {
             <KeyedTabCard
               hostClient={hostClient}
               key={cell.key}
-              groupId={cell.groupId}
               measure={props.openFromCard === true}
               menu={tabActions}
               moving={moving}
               signInWaiting={signInSet.has(cell.tabId)}
               onClose={close}
-              onOpen={moving === null ? onOpen : placeBefore}
+              onOpen={moving === null ? openFromCard : placeBefore}
               onOpenAgent={props.onOpenAgent}
               selected={props.selectedTabId === cell.tabId}
               showComputer={spans.showComputer}
@@ -754,7 +773,7 @@ export function TabList(props: TabListProps): ReactNode {
       groupHeld,
       hostClient,
       moving,
-      onOpen,
+      openFromCard,
       openGroupCard,
       placeBefore,
       props.onOpenAgent,
@@ -784,16 +803,71 @@ export function TabList(props: TabListProps): ReactNode {
   // The scope is there only while there is something to narrow by.
   const scoped = task !== null || agentTabs > 0 || filter.agents || choice.devices.length > 1;
   const header = props.header ?? null;
+  const hasHead =
+    header !== null || titled || scoped || openGroup !== null || Boolean(props.topInset);
+  const showClosedToast =
+    closed !== null && moving === null && naming === null && reopen.line === null;
+  const aboveBar =
+    !showClosedToast && moving === null && naming === null && reopen.line === null ? null : (
+      <Animated.View entering={enter} exiting={exit} style={[styles.dock, dockPad]}>
+        {!showClosedToast ? null : (
+          <GlassSurface style={styles.toast}>
+            <AppText numberOfLines={1} role="caption" style={styles.flex}>
+              {`Closed “${closed.title}”`}
+            </AppText>
+            <Pressable
+              accessibilityLabel={`Undo closing ${closed.title}`}
+              accessibilityRole="button"
+              hitSlop={space[8]}
+              onPress={undo}
+              style={styles.toastAction}
+            >
+              <AppText role="secondaryMedium" tone="ember">
+                Undo
+              </AppText>
+            </Pressable>
+          </GlassSurface>
+        )}
+        {moving === null ? null : (
+          <MoveBar
+            moving={moving}
+            onCancel={() => setMoving(null)}
+            onEnd={
+              moving.kind === "tab" ? () => organize({ group: null, tabIds: [moving.tabId] }) : null
+            }
+          />
+        )}
+        {naming === null ? null : (
+          <NameField
+            autoFocus={naming.focus}
+            draft={naming.draft}
+            key={naming.kind === "rename" ? naming.group.groupId : naming.tabId}
+            label={naming.kind === "rename" ? "Group name" : "New group name"}
+            onCancel={() => setNaming(null)}
+            onChangeDraft={(draft) =>
+              setNaming((current) => (current ? { ...current, draft } : null))
+            }
+            onSubmit={submitName}
+          />
+        )}
+        {reopen.line === null ? null : <ActionLine line={reopen.line} onDismiss={reopen.dismiss} />}
+      </Animated.View>
+    );
   return (
-    <KeyboardAvoidingView
-      automaticOffset
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={styles.switcher}
-    >
-      <View style={styles.flex}>
-        {header === null && !titled && !scoped && openGroup === null && !props.topInset ? null : (
+    <View onLayout={measureRoot} style={styles.switcher}>
+      <View
+        accessibilityElementsHidden={overlayTyping}
+        importantForAccessibility={overlayTyping ? "no-hide-descendants" : "auto"}
+        style={styles.flex}
+      >
+        {!hasHead ? null : (
           <View
-            style={[styles.head, props.topInset ? { paddingTop: space[8] + props.topInset } : null]}
+            onLayout={measureHead}
+            style={[
+              styles.head,
+              gridPad,
+              props.topInset ? { paddingTop: space[8] + props.topInset } : null,
+            ]}
           >
             {header}
             {titled ? (
@@ -852,167 +926,46 @@ export function TabList(props: TabListProps): ReactNode {
           <FlatList
             contentContainerStyle={listContentStyle}
             data={rows}
-            initialNumToRender={6}
-            maxToRenderPerBatch={6}
-            onViewableItemsChanged={reportTabs}
             getItemLayout={getItemLayout}
+            initialNumToRender={6}
             keyboardDismissMode="on-drag"
             keyboardShouldPersistTaps="handled"
             keyExtractor={rowKey}
             ListEmptyComponent={empty ?? undefined}
+            maxToRenderPerBatch={6}
             onLayout={measure}
-            // A drag, or a screen reader's scroll, is the person's: the grid stays where they go.
-            onMomentumScrollBegin={heldByPerson}
-            onScrollBeginDrag={heldByPerson}
+            onScrollBeginDrag={() => {
+              touched.current = true;
+            }}
+            onViewableItemsChanged={reportTabs}
             ref={list}
             renderItem={renderItem}
             showsVerticalScrollIndicator={false}
+            testID="tabs-grid"
             windowSize={5}
           />
         </Animated.View>
-        <View onLayout={measureChrome} pointerEvents="box-none" style={styles.chrome}>
-          {closed === null ? null : (
-            <Animated.View entering={enter} exiting={exit}>
-              <GlassSurface style={styles.toast}>
-                <AppText numberOfLines={1} role="caption" style={styles.flex}>
-                  {`Closed “${closed.title}”`}
-                </AppText>
-                <Pressable
-                  accessibilityLabel={`Undo closing ${closed.title}`}
-                  accessibilityRole="button"
-                  hitSlop={space[8]}
-                  onPress={undo}
-                  style={styles.toastAction}
-                >
-                  <AppText role="secondaryMedium" tone="ember">
-                    Undo
-                  </AppText>
-                </Pressable>
-              </GlassSurface>
-            </Animated.View>
-          )}
-          {moving === null && naming === null && reopen.line === null ? null : (
-            <Animated.View entering={enter} exiting={exit} style={styles.dock}>
-              {moving === null ? null : (
-                <MoveBar
-                  moving={moving}
-                  onCancel={() => setMoving(null)}
-                  onEnd={
-                    moving.kind === "tab"
-                      ? () => organize({ group: null, tabIds: [moving.tabId] })
-                      : null
-                  }
-                />
-              )}
-              {naming === null ? null : (
-                <NameField
-                  initial={naming.kind === "rename" ? naming.group.name : ""}
-                  key={naming.kind === "rename" ? naming.group.groupId : naming.tabId}
-                  label={naming.kind === "rename" ? "Group name" : "New group name"}
-                  onCancel={() => setNaming(null)}
-                  onSubmit={submitName}
-                />
-              )}
-              {reopen.line === null ? null : (
-                <ActionLine line={reopen.line} onDismiss={reopen.dismiss} />
-              )}
-            </Animated.View>
-          )}
-          {plusMenu ? (
-            <PlusMenu
-              onClose={() => setPlusMenu(false)}
-              onGuest={newGuestTab}
-              onReopen={reopenLast}
-            />
-          ) : null}
-          <View
-            style={[
-              styles.bar,
-              bottomBar.column,
-              {
-                paddingBottom: keyboardVisible ? space[8] : bottomBar.bottom,
-                paddingLeft: bottomBar.left,
-                paddingRight: bottomBar.right,
-              },
-            ]}
-            testID="tabs-bar"
-          >
-            <GlassSurface interactive shape="capsule" style={styles.round}>
-              <Pressable
-                accessibilityActions={[
-                  { label: "Reopen closed tab", name: "reopen" },
-                  ...(newGuestTab === null ? [] : [{ label: "New Guest tab", name: "guest" }]),
-                ]}
-                accessibilityHint="Opens a new tab. Hold for a closed tab or a Guest tab."
-                accessibilityLabel="New tab"
-                accessibilityRole="button"
-                accessibilityState={{ disabled: props.onNewTab === null }}
-                onAccessibilityAction={(event) => {
-                  if (event.nativeEvent.actionName === "reopen") reopenLast();
-                  else if (event.nativeEvent.actionName === "guest") newGuestTab?.();
-                }}
-                onLongPress={() => setPlusMenu(true)}
-                onPress={() => props.onNewTab?.()}
-                style={({ pressed }) => [styles.roundPress, pressed && styles.pressed]}
-              >
-                <Symbol
-                  name="plus"
-                  size={bottomBarGlyph.size}
-                  tint={props.onNewTab === null ? color.muted : color.text}
-                  weight={bottomBarGlyph.weight}
-                />
-              </Pressable>
-            </GlassSurface>
-            {/* On the Tabs root the field ends short of the tab dock beside it, and takes the
-                room back while the dock is away. */}
-            <Animated.View style={[styles.searchSlot, reserve]}>
-              <GlassSurface shape="capsule" style={styles.search}>
-                <Symbol name="magnifyingglass" size={15} tint={color.muted} />
-                <TextInput
-                  accessibilityLabel="Search tabs"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  clearButtonMode="while-editing"
-                  keyboardAppearance="dark"
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  onBlur={search.onBlur}
-                  onChangeText={setQuery}
-                  onFocus={search.onFocus}
-                  placeholder="Search tabs"
-                  placeholderTextColor={color.muted}
-                  returnKeyType="search"
-                  selectionColor={color.ember}
-                  style={styles.searchInput}
-                  value={query}
-                />
-                {/* iOS draws its own clear button in the field; elsewhere the field has none,
-                    and with Done gone from the root this is the way to empty it. */}
-                {Platform.OS === "ios" || query === "" ? null : (
-                  <ClearSearch onClear={() => setQuery("")} />
-                )}
-              </GlassSurface>
-            </Animated.View>
-            {done === null ? null : (
-              <Pressable
-                accessibilityHint={query === "" ? undefined : "Clears the search"}
-                accessibilityLabel="Done"
-                accessibilityRole="button"
-                onPress={done}
-                style={({ pressed }) => [styles.done, pressed && styles.pressed]}
-              >
-                <AppText
-                  maxFontSizeMultiplier={controlFontScaleLimit}
-                  role="secondaryMedium"
-                  style={styles.doneText}
-                >
-                  Done
-                </AppText>
-              </Pressable>
-            )}
-          </View>
-        </View>
       </View>
-    </KeyboardAvoidingView>
+      <TabsBar
+        aboveBar={aboveBar}
+        containerHeight={containerHeight}
+        deploymentId={deploymentId}
+        headHeight={hasHead ? headHeight : 0}
+        hostClient={hostClient}
+        onChromeLayout={measureChrome}
+        onDone={props.onDone ?? null}
+        onNewGuestTab={onNewGuestTab ?? null}
+        onNewTab={props.onNewTab}
+        onOpen={openFromBar}
+        onOverlay={handleOverlay}
+        onReopenLast={reopenLast}
+        preferredPlaceKeys={preferredPlaceKeys}
+        sheet={props.sheet === true}
+        shown={shown}
+        tabDock={tabDock}
+        topInset={props.topInset ?? 0}
+      />
+    </View>
   );
 }
 
@@ -1032,33 +985,6 @@ function intersect(sets: readonly (ReadonlySet<string> | null)[]): ReadonlySet<s
   if (active.length === 1) return active[0]!;
   const [first, ...rest] = active;
   return new Set([...first!].filter((key) => rest.every((set) => set.has(key))));
-}
-
-/**
- * The tabs a search finds: by title most, then site, group, profile and computer, as every
- * surface finds them. Null while nothing is typed, when the places are not read at all.
- */
-function useSearchMatches(
-  hostClient: HostClient,
-  query: string,
-  strip: readonly TabStripEntry[],
-): ReadonlySet<string> | null {
-  const words = useMemo(() => searchQuery(query), [query]);
-  const places = usePlaceList(hostClient, words.length > 0);
-  return useMemo(() => {
-    if (words.length === 0) return null;
-    const groupOf = new Map<string, string>();
-    for (const entry of strip)
-      if (entry.kind === "group")
-        for (const tabId of entry.tabIds) groupOf.set(tabId, entry.group.name);
-    return new Set(
-      places
-        .filter((place) =>
-          matchSearch(placeSearchFields(place, groupOf.get(place.key) ?? null), words),
-        )
-        .map((place) => place.key),
-    );
-  }, [places, strip, words]);
 }
 
 /**
@@ -1174,27 +1100,24 @@ function ScopeBar(props: {
               selected: each.id === filter.computerId,
             })),
           ]}
-          triggerStyle={styles.deviceTarget}
+          triggerStyle={[styles.deviceChip, device !== null && styles.deviceChipOn]}
         >
-          {/* The chip drawn inside a target the whole height of a touch. */}
-          <View style={[styles.deviceChip, device !== null && styles.deviceChipOn]}>
-            <Symbol
-              name="line.3.horizontal.decrease"
-              size={13}
-              tint={device === null ? color.textSoft : color.ember}
-              weight="medium"
-            />
-            {device === null ? null : (
-              <AppText
-                maxFontSizeMultiplier={controlFontScaleLimit}
-                numberOfLines={1}
-                role="caption"
-                style={styles.deviceChipText}
-              >
-                {device.name}
-              </AppText>
-            )}
-          </View>
+          <Symbol
+            name="line.3.horizontal.decrease"
+            size={13}
+            tint={device === null ? color.textSoft : color.ember}
+            weight="medium"
+          />
+          {device === null ? null : (
+            <AppText
+              maxFontSizeMultiplier={controlFontScaleLimit}
+              numberOfLines={1}
+              role="caption"
+              style={styles.deviceChipText}
+            >
+              {device.name}
+            </AppText>
+          )}
         </NativeMenu>
       )}
     </ScrollView>
@@ -1259,8 +1182,7 @@ function Segments(props: {
             }
             accessibilityRole="tab"
             accessibilityState={{ selected: on }}
-            // Each choice's target is the whole height of a touch, though the key is shorter.
-            hitSlop={{ bottom: segmentSlop, top: segmentSlop }}
+            hitSlop={space[6]}
             key={segment.key}
             onLayout={(event) => {
               const { width: next, x: left } = event.nativeEvent.layout;
@@ -1291,50 +1213,6 @@ function Segments(props: {
   );
 }
 
-/** What holding `+` offers: the last closed tab back, or a blank Guest tab. */
-function PlusMenu(props: {
-  readonly onClose: () => void;
-  readonly onGuest: (() => void) | null;
-  readonly onReopen: () => void;
-}): ReactNode {
-  return (
-    <>
-      <Pressable
-        accessibilityLabel="Close menu"
-        accessibilityRole="button"
-        onPress={props.onClose}
-        style={styles.backdrop}
-      />
-      <Animated.View entering={enter} exiting={exit} style={styles.popover}>
-        <GlassSurface style={styles.popoverGlass}>
-          <MenuLine icon="clock" label="Reopen closed tab" onPress={props.onReopen} />
-          {props.onGuest === null ? null : (
-            <MenuLine icon="person.crop.circle" label="New Guest tab" onPress={props.onGuest} />
-          )}
-        </GlassSurface>
-      </Animated.View>
-    </>
-  );
-}
-
-function MenuLine(props: {
-  readonly icon: "clock" | "person.crop.circle";
-  readonly label: string;
-  readonly onPress: () => void;
-}): ReactNode {
-  return (
-    <Pressable
-      accessibilityLabel={props.label}
-      accessibilityRole="menuitem"
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.menuLine, pressed && styles.menuLinePressed]}
-    >
-      <Symbol name={props.icon} size={16} tint={color.textSoft} />
-      <AppText role="secondary">{props.label}</AppText>
-    </Pressable>
-  );
-}
-
 function MoveBar(props: {
   readonly moving: Moving;
   readonly onCancel: () => void;
@@ -1355,31 +1233,32 @@ function MoveBar(props: {
 }
 
 function NameField(props: {
-  readonly initial: string;
+  readonly autoFocus: boolean;
+  readonly draft: string;
   readonly label: string;
   readonly onCancel: () => void;
+  readonly onChangeDraft: (draft: string) => void;
   readonly onSubmit: (name: string) => void;
 }): ReactNode {
-  const [draft, setDraft] = useState(props.initial);
   return (
     <View style={styles.notice}>
       <Field
         input={{
-          autoFocus: true,
+          autoFocus: props.autoFocus,
           maxLength: 80,
-          onChangeText: setDraft,
-          onSubmitEditing: () => props.onSubmit(draft),
+          onChangeText: props.onChangeDraft,
+          onSubmitEditing: () => props.onSubmit(props.draft),
           returnKeyType: "done",
-          value: draft,
+          value: props.draft,
         }}
         label={props.label}
       />
       <View style={styles.noticeActions}>
         <SecondaryButton
           compact
-          disabled={draft.trim() === ""}
+          disabled={props.draft.trim() === ""}
           label="Save"
-          onPress={() => props.onSubmit(draft)}
+          onPress={() => props.onSubmit(props.draft)}
         />
         <SecondaryButton compact label="Cancel" onPress={props.onCancel} />
       </View>
@@ -1550,11 +1429,9 @@ const GroupMini = memo(function GroupMini(props: {
 
 interface TabCardProps {
   readonly hostClient: HostClient;
-  /** The group the tab is in, which its menu offers to move it out of. */
-  readonly groupId: TabGroupId | null;
   /** The card measures where its picture stands, for the screen to open the tab out of it. */
   readonly measure: boolean;
-  readonly menu: (place: PlaceItem, groupId: TabGroupId | null) => readonly HoldMenuItem[];
+  readonly menu: (place: PlaceItem) => readonly HoldMenuItem[];
   readonly moving: Moving | null;
   /** A sign-in in this tab waits on the person. */
   readonly signInWaiting: boolean;
@@ -1682,9 +1559,9 @@ const TabCard = memo(function TabCard(
             label: `Open ${agent.title}`,
             onPress: () => onOpenAgent(agent.owner),
           }))),
-      ...menu(place, props.groupId),
+      ...menu(place),
     ],
-    [agents.agents, menu, onOpenAgent, place, props.groupId],
+    [agents.agents, menu, onOpenAgent, place],
   );
   // Nothing is offered while a move is being placed or the tab's last change is under way.
   const off = props.moving !== null || busy;
@@ -1906,10 +1783,8 @@ const shownMarks = 3;
 /** The ring on the tab this phone showed last. */
 const ringWidth = 2.5;
 /** The scope's switch and the menu beside it: one height, with the track's own room inside it. */
-const scopeHeight = 40;
+const scopeHeight = 36;
 const scopeInset = 3;
-/** Above and below each choice of the scope, so its target is a whole touch high. */
-const segmentSlop = (touchTarget - (scopeHeight - 2 * scopeInset - 2)) / 2;
 
 const styles = StyleSheet.create({
   backPill: {
@@ -1920,14 +1795,6 @@ const styles = StyleSheet.create({
     gap: space[2],
     minHeight: 30,
     paddingHorizontal: space[10],
-  },
-  // Under the open menu, over everything else, so a tap anywhere closes it.
-  backdrop: { bottom: -2000, left: 0, position: "absolute", right: 0, top: -2000 },
-  bar: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    paddingTop: space[8],
   },
   // The one line under a picture, centred on it as a phone's browser has it.
   caption: {
@@ -1949,7 +1816,6 @@ const styles = StyleSheet.create({
   },
   captionTitle: { flexShrink: 1, fontWeight: "500" },
   cards: { flexDirection: "row", gap: cardGap, paddingBottom: cardGap },
-  chrome: { bottom: 0, left: 0, position: "absolute", right: 0 },
   // Close, on the picture's corner: small on a scrim that reads over any page.
   close: {
     alignItems: "center",
@@ -1967,7 +1833,7 @@ const styles = StyleSheet.create({
   closePressed: { backgroundColor: color.surfacePressed },
   collage: { flexDirection: "column", gap: space[8], padding: space[10] },
   collageRow: { flex: 1, flexDirection: "row", gap: space[8], minHeight: 0 },
-  content: { paddingHorizontal: gridEdge, paddingTop: gridTop },
+  content: { paddingTop: gridTop },
   deviceChip: {
     ...material.plate,
     alignItems: "center",
@@ -1982,18 +1848,8 @@ const styles = StyleSheet.create({
   },
   deviceChipOn: { backgroundColor: color.emberWash, borderColor: color.emberLine },
   deviceChipText: { color: color.ember, flexShrink: 1, fontWeight: "500" },
-  deviceTarget: { justifyContent: "center", minHeight: touchTarget },
   dimmed: { opacity: 0.45 },
-  dock: { gap: space[8], paddingHorizontal: space[12], paddingTop: space[8] },
-  done: {
-    alignItems: "center",
-    backgroundColor: color.ember,
-    borderRadius: radius.full,
-    height: bottomBarHeight,
-    justifyContent: "center",
-    paddingHorizontal: space[16],
-  },
-  doneText: { color: color.inkOnEmber, fontWeight: "600" },
+  dock: { gap: space[8], paddingTop: space[8] },
   empty: {
     alignItems: "center",
     gap: space[8],
@@ -2030,7 +1886,6 @@ const styles = StyleSheet.create({
   head: {
     gap: space[8],
     paddingBottom: space[4],
-    paddingHorizontal: gridEdge,
     paddingTop: space[8],
   },
   menu: {
@@ -2039,14 +1894,6 @@ const styles = StyleSheet.create({
     minHeight: touchTarget,
     minWidth: touchTarget,
   },
-  menuLine: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[10],
-    minHeight: touchTarget,
-    paddingHorizontal: space[14],
-  },
-  menuLinePressed: { backgroundColor: color.surfacePressed },
   mini: {
     ...material.raised,
     alignItems: "center",
@@ -2070,8 +1917,6 @@ const styles = StyleSheet.create({
   // A tab's picture, or what stands for one: the whole card but its caption. Its edge is drawn
   // over it (`edge`), since a picture would cover a rim of its own.
   picture: { backgroundColor: plateFill, borderRadius: radius.lg, overflow: "hidden" },
-  popover: { left: space[12], marginBottom: space[8], width: 230 },
-  popoverGlass: { overflow: "hidden", paddingVertical: space[4] },
   outcome: {
     backgroundColor: color.scrimBadge,
     borderColor: color.lineStrong,
@@ -2108,14 +1953,6 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
     borderWidth: ringWidth,
   },
-  // Each piece of the bar is the composer's glass: 48 points inside its hairline rim.
-  round: {
-    borderColor: color.lineStrong,
-    borderWidth: bottomBarRim,
-    height: bottomBarHeight,
-    width: bottomBarHeight,
-  },
-  roundPress: { alignItems: "center", flex: 1, justifyContent: "center" },
   // Its switch at the leading end and the computers' menu at the trailing one, while both fit.
   scope: {
     alignItems: "center",
@@ -2123,19 +1960,8 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     gap: space[8],
     justifyContent: "space-between",
-    minHeight: touchTarget,
+    minHeight: scopeHeight,
   },
-  search: {
-    alignItems: "center",
-    borderColor: color.lineStrong,
-    borderWidth: bottomBarRim,
-    flexDirection: "row",
-    gap: space[6],
-    height: bottomBarHeight,
-    paddingHorizontal: space[14],
-  },
-  searchSlot: { flex: 1, minWidth: 0 },
-  searchInput: { ...type.secondary, color: color.text, flex: 1, minWidth: 0, paddingVertical: 0 },
   segment: {
     alignItems: "center",
     borderRadius: radius.full,
@@ -2186,10 +2012,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     gap: space[12],
-    marginHorizontal: space[16],
-    minHeight: 44,
-    paddingLeft: space[14],
-    paddingRight: space[6],
+    minHeight: touchTarget,
+    paddingEnd: space[6],
+    paddingStart: space[14],
   },
   toastAction: { justifyContent: "center", minHeight: touchTarget, paddingHorizontal: space[8] },
   waitingDot: { backgroundColor: color.amber, borderRadius: radius.full, height: 7, width: 7 },

@@ -74,6 +74,51 @@ export function useHostSelector<Selection>(
   return useSnapshotSelector(source, selector, isEqual);
 }
 
+const idleSubscribe = () => () => undefined;
+
+/**
+ * Like `useHostSelector`, but creates and opens its `SnapshotReader` strictly while `active` is
+ * true and calls `reader.close()` immediately when `active` flips to false so idle surfaces hold
+ * zero resource subscriptions.
+ */
+export function useHostSelectorWhen<Selection>(
+  hostClient: HostSnapshotSource,
+  active: boolean,
+  selector: HostSnapshotSelector<Selection>,
+  fallback: Selection,
+  isEqual: HostSelectionEquality<Selection> = Object.is,
+): Selection {
+  const store = hostSnapshotStore(hostClient);
+  const source = useMemo<SnapshotSource<HostSnapshot | null>>(() => {
+    if (!active) {
+      return {
+        getSnapshot: () => null,
+        subscribe: idleSubscribe,
+      };
+    }
+    const reader = store.reader?.();
+    if (!reader) return store;
+    return {
+      getSnapshot: () => reader.view(store.getSnapshot()),
+      getNotificationVersion: store.getNotificationVersion,
+      subscribe: (listener: () => void) => {
+        reader.open();
+        const unsubscribe = store.subscribe(listener);
+        return () => {
+          unsubscribe();
+          reader.close();
+        };
+      },
+    };
+  }, [active, store]);
+  const select = useCallback(
+    (snapshot: HostSnapshot | null): Selection =>
+      snapshot === null ? fallback : selector(snapshot),
+    [fallback, selector],
+  );
+  return useSnapshotSelector(source, select, isEqual);
+}
+
 const selectSnapshot = (snapshot: HostSnapshot) => snapshot;
 
 export function useHostSnapshot(

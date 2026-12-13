@@ -25,6 +25,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const harness = vi.hoisted(() => ({
   asking: 0,
+  insets: { bottom: 34, left: 0, right: 0, top: 59 },
   keyboard: false,
   selection: vi.fn(async () => undefined),
   working: 0,
@@ -90,21 +91,26 @@ vi.mock("../tabs/use-tabs-at-work.js", () => ({
 }));
 vi.mock("../ui/keyboard.js", () => ({ useKeyboardVisible: () => harness.keyboard }));
 vi.mock("../ui/pane.js", () => ({
-  useContentInsets: () => ({ bottom: 34, left: 0, right: 0, top: 59 }),
+  useContentInsets: () => harness.insets,
 }));
-vi.mock("./bottom-bar.js", () => ({
-  bottomBarRim: 0,
-  useBottomBar: () => ({
-    bottom: 34,
-    column: {},
-    gap: 8,
-    height: 48,
-    left: 8,
-    margin: 0,
-    right: 8,
-  }),
-}));
+vi.mock("./bottom-bar.js", async () => {
+  const metrics = await import("./bottom-bar-metrics.js");
+  return {
+    ...metrics,
+    useBottomBar: () => ({
+      bottom: 34,
+      column: {},
+      gap: 8,
+      height: metrics.bottomBarHeight,
+      left: 8,
+      margin: 0,
+      right: 8,
+      width: 390,
+    }),
+  };
+});
 
+const { tabDockLength } = await import("./tab-dock-room.js");
 const { TabDockLayer } = await import("./tab-dock.js");
 const { useTabDockReserve, useTabDockScroll, useTabDockYield } = await import("./tab-dock-room.js");
 
@@ -113,7 +119,12 @@ const roots: Root[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
-  Object.assign(harness, { asking: 0, keyboard: false, working: 0 });
+  Object.assign(harness, {
+    asking: 0,
+    insets: { bottom: 34, left: 0, right: 0, top: 59 },
+    keyboard: false,
+    working: 0,
+  });
   harness.selection.mockClear();
 });
 
@@ -238,8 +249,8 @@ describe("the tab dock", () => {
     const container = mount({ current: "Tabs" });
     expect(shown(container)).toBe(true);
     expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
-    // The dock's 92 points and the 8 before it.
-    expect(room(container)).toBe(92 + 8);
+    // The dock's shared length (92 + 2 * rim) and the 8pt gap before it.
+    expect(room(container)).toBe(tabDockLength + 8);
   });
 
   it("leaves a tab and other screens the whole screen", () => {
@@ -266,15 +277,15 @@ describe("the tab dock", () => {
     expect(shown(container)).toBe(false);
     // The root stays marked beneath, and its field rests unchanged under the sheet.
     expect(tab(container, "tabs").getAttribute("aria-selected")).toBe("true");
-    expect(room(container)).toBe(92 + 8);
+    expect(room(container)).toBe(tabDockLength + 8);
     // A keyboard the sheet raises is the sheet's own: the field beneath keeps its room.
     harness.keyboard = true;
     container.cover(true);
-    expect(room(container)).toBe(92 + 8);
+    expect(room(container)).toBe(tabDockLength + 8);
     harness.keyboard = false;
     container.cover(false);
     expect(shown(container)).toBe(true);
-    expect(room(container)).toBe(92 + 8);
+    expect(room(container)).toBe(tabDockLength + 8);
   });
 
   it("is not there beside a docked sidebar, and the field keeps no room for it", () => {
@@ -284,6 +295,7 @@ describe("the tab dock", () => {
   });
 
   it("keeps no room in the field where it stands in the vertical bar's column", () => {
+    harness.insets = { bottom: 34, left: 0, right: 84, top: 59 };
     const container = mount({ current: "NewTask", placement: "rail" });
     expect(shown(container)).toBe(true);
     expect(room(container)).toBe(0);
@@ -335,7 +347,7 @@ describe("the tab dock", () => {
     expect(room(container)).toBe(0);
     container.use(false);
     expect(shown(container)).toBe(true);
-    expect(room(container)).toBe(92 + 8);
+    expect(room(container)).toBe(tabDockLength + 8);
   });
 
   it("marks only the place not in front: what asks on Home from Tabs, an agent at work in Tabs from Home", () => {

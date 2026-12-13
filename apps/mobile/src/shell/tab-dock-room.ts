@@ -1,8 +1,9 @@
 import { createContext, use, useEffect, useLayoutEffect, useRef } from "react";
 import { useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
-import { touchTarget } from "../theme.js";
 import type { HomePlace } from "../top-level.js";
-import { bottomBarRim } from "./bottom-bar.js";
+import { tabDockInset, tabDockItem, tabDockLength } from "./bottom-bar-metrics.js";
+
+export { tabDockInset, tabDockItem, tabDockLength };
 
 /**
  * What a root sees of the tab dock (`tab-dock.tsx`), which the shell draws over the stack's
@@ -12,13 +13,6 @@ import { bottomBarRim } from "./bottom-bar.js";
 
 /** Beside the field in the bottom row, or upright in the vertical bar's column. */
 export type TabDockPlacement = "bar" | "rail";
-
-/** Each place's square in the dock, a full touch target. */
-export const tabDockItem = touchTarget;
-/** The glass around the dock's items, inside its rim: the field's 48 points less the 44-point target, halved. */
-export const tabDockInset = 2;
-/** The dock's long side: two items, the glass at either end and its rim. */
-export const tabDockLength = tabDockInset * 2 + tabDockItem * 2 + bottomBarRim * 2;
 
 export interface TabDockRoom {
   readonly placement: TabDockPlacement;

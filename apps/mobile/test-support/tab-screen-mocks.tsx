@@ -1,4 +1,4 @@
-import { useImperativeHandle, type ReactNode, type Ref } from "react";
+import { useImperativeHandle, useRef, type ReactNode, type Ref } from "react";
 
 /*
  * DOM stand-ins for the native pieces the tab and app screens draw, for
@@ -8,6 +8,7 @@ import { useImperativeHandle, type ReactNode, type Ref } from "react";
 
 type Children = { readonly children?: ReactNode };
 type Pressing = Children & {
+  readonly accessibilityHint?: string;
   readonly accessibilityLabel?: string;
   readonly accessibilityState?: { readonly disabled?: boolean; readonly selected?: boolean };
   readonly disabled?: boolean;
@@ -16,12 +17,15 @@ type Pressing = Children & {
   readonly testID?: string;
 };
 type Typing = {
+  readonly accessibilityHint?: string;
   readonly accessibilityLabel?: string;
   readonly onBlur?: () => void;
   readonly onChangeText?: (text: string) => void;
   readonly onFocus?: () => void;
   readonly onSubmitEditing?: () => void;
   readonly placeholder?: string;
+  readonly ref?: Ref<{ blur: () => void; focus: () => void }>;
+  readonly testID?: string;
   readonly value?: string;
 };
 type Listing<T> = {
@@ -33,13 +37,39 @@ type Listing<T> = {
   readonly stickyHeaderIndices?: readonly number[];
 };
 
+const backListeners = new Set<() => boolean>();
+const keyboardListeners = new Map<string, Set<() => void>>();
+
+/** Fires an Android hardware back press against listeners registered via `BackHandler`. */
+export function pressHardwareBack(): boolean {
+  for (const listener of [...backListeners].reverse()) {
+    if (listener()) return true;
+  }
+  return false;
+}
+
+/** Fires a Keyboard event (e.g. `keyboardDidHide`) in tests. */
+export function emitKeyboardEvent(event: string): void {
+  const listeners = keyboardListeners.get(event);
+  if (!listeners) return;
+  for (const listener of Array.from(listeners)) listener();
+}
+
 export const reactNative = {
+  AccessibilityInfo: { announceForAccessibility: () => undefined },
   ActivityIndicator: () => <i role="progressbar" />,
+  BackHandler: {
+    addEventListener: (_event: string, listener: () => boolean) => {
+      backListeners.add(listener);
+      return { remove: () => void backListeners.delete(listener) };
+    },
+  },
+  I18nManager: { isRTL: false },
   // The window as a phone at the default text size reports it.
   useWindowDimensions: () => ({ fontScale: 1, height: 844, scale: 3, width: 390 }),
   // A list, its header first, and which of its children stay put (`data-sticky`).
-  FlatList: <T,>(props: Listing<T>) => (
-    <div data-list="" data-sticky={props.stickyHeaderIndices?.join(",")}>
+  FlatList: <T,>(props: Listing<T> & { readonly testID?: string }) => (
+    <div data-list="" data-sticky={props.stickyHeaderIndices?.join(",")} data-testid={props.testID}>
       {props.ListHeaderComponent}
       {props.data.length === 0
         ? props.ListEmptyComponent
@@ -50,23 +80,40 @@ export const reactNative = {
   ),
   // A picture, as its presence alone: a journey reads whether a card drew one.
   Image: () => <i data-picture="" />,
-  Keyboard: { dismiss: () => undefined },
+  Keyboard: {
+    addListener: (event: string, listener: () => void) => {
+      let set = keyboardListeners.get(event);
+      if (!set) keyboardListeners.set(event, (set = new Set()));
+      set.add(listener);
+      return { remove: () => void set!.delete(listener) };
+    },
+    dismiss: () => undefined,
+  },
   KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
   ScrollView: ({ children }: Children) => <div>{children}</div>,
   // A field by its label; Enter submits it, as the keyboard's return key does.
-  TextInput: (props: Typing) => (
-    <input
-      aria-label={props.accessibilityLabel}
-      onBlur={props.onBlur}
-      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
-      onFocus={props.onFocus}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") props.onSubmitEditing?.();
-      }}
-      placeholder={props.placeholder}
-      value={props.value}
-    />
-  ),
+  TextInput: (props: Typing) => {
+    const input = useRef<HTMLInputElement>(null);
+    useImperativeHandle(props.ref, () => ({
+      blur: () => input.current?.blur(),
+      focus: () => input.current?.focus(),
+    }));
+    return (
+      <input
+        aria-label={props.accessibilityLabel}
+        data-testid={props.testID}
+        onBlur={props.onBlur}
+        onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+        onFocus={props.onFocus}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") props.onSubmitEditing?.();
+        }}
+        placeholder={props.placeholder}
+        ref={input}
+        value={props.value}
+      />
+    );
+  },
   Platform: { OS: "ios", Version: "18.0", select: (choices: { ios?: unknown }) => choices.ios },
   Pressable: (props: Pressing) => (
     <button
@@ -82,7 +129,27 @@ export const reactNative = {
     </button>
   ),
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
-  View: ({ children }: Children) => <div>{children}</div>,
+  View: ({
+    accessibilityElementsHidden,
+    accessibilityViewIsModal,
+    children,
+    importantForAccessibility,
+    testID,
+  }: Children & {
+    readonly accessibilityElementsHidden?: boolean;
+    readonly accessibilityViewIsModal?: boolean;
+    readonly importantForAccessibility?: string;
+    readonly testID?: string;
+  }) => (
+    <div
+      aria-hidden={accessibilityElementsHidden || undefined}
+      aria-modal={accessibilityViewIsModal || undefined}
+      data-important-for-accessibility={importantForAccessibility}
+      data-testid={testID}
+    >
+      {children}
+    </div>
+  ),
 };
 
 const anything = new Proxy({}, { get: () => "#000" });
@@ -103,6 +170,7 @@ export const primitives = {
   Field: (props: {
     readonly label: string;
     readonly input: {
+      readonly autoFocus?: boolean;
       readonly value?: string;
       readonly onChangeText?: (text: string) => void;
       readonly onSubmitEditing?: () => void;
@@ -110,6 +178,7 @@ export const primitives = {
   }) => (
     <input
       aria-label={props.label}
+      data-autofocus={props.input.autoFocus ? "true" : "false"}
       onChange={(event) => props.input.onChangeText?.(event.currentTarget.value)}
       value={props.input.value}
     />
@@ -234,6 +303,7 @@ export const placeholder = {
 
 export const keyboardController = {
   KeyboardAvoidingView: ({ children }: Children) => <div>{children}</div>,
+  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
 };
 export const keyboard = {
   useKeyboardVisible: () => false,
@@ -241,11 +311,43 @@ export const keyboard = {
 /** Motion is the end state at once: entering and leaving views are plain views. */
 export const reanimated = {
   default: {
-    View: ({ children, testID }: Children & { readonly testID?: string }) => (
-      <div data-testid={testID}>{children}</div>
+    View: ({
+      accessibilityElementsHidden,
+      children,
+      importantForAccessibility,
+      testID,
+    }: Children & {
+      readonly accessibilityElementsHidden?: boolean;
+      readonly importantForAccessibility?: string;
+      readonly testID?: string;
+    }) => (
+      <div
+        aria-hidden={accessibilityElementsHidden || undefined}
+        data-important-for-accessibility={importantForAccessibility}
+        data-testid={testID}
+      >
+        {children}
+      </div>
     ),
   },
-  Easing: { bezier: () => undefined },
+  Easing: {
+    bezier: () => undefined,
+    cubic: (value: number) => value,
+    out: (easing: unknown) => easing,
+  },
+  Extrapolation: { CLAMP: "clamp" },
+  interpolate: (
+    value: number,
+    input: readonly number[],
+    output: readonly number[],
+    extrapolation?: string,
+  ) => {
+    const [in0 = 0, in1 = 1] = input;
+    const [out0 = 0, out1 = 1] = output;
+    const raw = in1 === in0 ? 0 : (value - in0) / (in1 - in0);
+    const t = extrapolation === "clamp" ? Math.min(1, Math.max(0, raw)) : raw;
+    return out0 + (out1 - out0) * t;
+  },
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => false,
   useSharedValue: <T,>(value: T) => ({ value }),

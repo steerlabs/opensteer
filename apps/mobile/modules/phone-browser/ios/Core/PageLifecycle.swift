@@ -244,6 +244,24 @@ public enum HostLayoutResizePolicy {
   }
 }
 
+/// Keeps a page resting at its top pinned just under a changing top bar inset without
+/// moving a page that the person has scrolled away from the top, overscrolled, or is refreshing.
+public enum ObscuredInsetPin {
+  public static func offset(
+    previousTop: Double,
+    nextTop: Double,
+    offset: Double,
+    tracking: Bool,
+    refreshing: Bool = false
+  ) -> Double? {
+    guard !tracking, !refreshing, previousTop.isFinite, nextTop.isFinite, offset.isFinite else { return nil }
+    guard abs(nextTop - previousTop) > 0.001 else { return nil }
+    guard abs(offset - (-previousTop)) <= 0.5 else { return nil }
+    let pinned = -nextTop
+    return abs(pinned - offset) > 0.001 ? pinned : nil
+  }
+}
+
 /// Tracks durable mutation progress during multi-profile deployment erasure.
 /// Once any tombstone/store mutation has been committed, any subsequent failure MUST settle as
 /// `BrowserRefusal.outcomeUnknown` rather than falling into a generic `not-actionable` error.

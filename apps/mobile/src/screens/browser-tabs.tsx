@@ -6,11 +6,11 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useRef, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { PlaceChoice } from "../browser/surface-route.js";
 import { TabList } from "../tabs/tab-list.js";
-import { useMatchingTabCount, useTaskTabScope } from "../tabs/use-tabs.js";
+import { useTaskTabScope } from "../tabs/use-tabs.js";
 import { useHostSelector, useTabsSyncing } from "@opensteer/client/react";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { color, space } from "../theme.js";
@@ -26,8 +26,8 @@ export type BrowserTabsScreenProps = StaticScreenProps<{
 }>;
 
 /**
- * The one tab list over the tab it was opened from, titled with how many it
- * shows and that tab ringed, as Safari's tab button shows tabs. Choosing any tab — a page, a window, a
+ * The one tab list over the tab it was opened from, that tab ringed, as
+ * Safari's tab button shows tabs. Choosing any tab — a page, a window, a
  * phone or an app — puts it in front in that tab's place; an agent's mark
  * opens that agent's task as the tab's own bar does; `+` goes to the new-tab
  * page once the sheet has closed. Opened from a tab a conversation opened, it
@@ -47,10 +47,6 @@ export function BrowserTabsScreen(props: BrowserTabsScreenProps): ReactNode {
   );
 }
 
-function tabCount(count: number): string {
-  return count === 0 ? "No tabs" : count === 1 ? "1 tab" : `${count} tabs`;
-}
-
 function BrowserTabs(props: {
   readonly deploymentId: string;
   readonly hostClient: HostClient;
@@ -64,14 +60,23 @@ function BrowserTabs(props: {
   const browsing = useHostSelector(hostClient, selectBrowsing);
   const syncing = useTabsSyncing(hostClient);
   const { matches, task } = useTaskTabScope(hostClient, threadId, tabId);
-  const count = useMatchingTabCount(hostClient, matches);
+
+  // Capture the page this sheet was presented over so a delayed async completion can never target
+  // a different route if the stack changed while the sheet was open.
+  const initialPageKey = useRef<string | null>(null);
+  if (initialPageKey.current === null) {
+    const state = navigation.getState();
+    initialPageKey.current = state?.routes[state.index - 1]?.key ?? null;
+  }
 
   // The tab under this sheet takes the chosen one; it is the screen the sheet
   // was presented over, so it is found by where it is rather than by name.
   const choose = useCallback(
     (id: TabId) => {
+      if (!navigation.isFocused()) return;
       const state = navigation.getState();
       const page = state?.routes[state.index - 1];
+      if (initialPageKey.current !== null && page?.key !== initialPageKey.current) return;
       if (id !== tabId && page !== undefined)
         navigation.dispatch({
           ...CommonActions.setParams({ editAddress: false, popup: false, tabId: id }),
@@ -107,6 +112,7 @@ function BrowserTabs(props: {
   return (
     <View style={[styles.sheet, { paddingTop: insets.top }]}>
       <TabList
+        deploymentId={deploymentId}
         empty={
           syncing ? (
             <AppText role="secondary" style={styles.finding} tone="muted">
@@ -123,8 +129,8 @@ function BrowserTabs(props: {
         onOpen={choose}
         onOpenAgent={openAgent}
         selectedTabId={tabId}
+        sheet
         task={task}
-        title={syncing ? "Tabs" : tabCount(count)}
       />
     </View>
   );

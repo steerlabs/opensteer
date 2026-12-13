@@ -1,11 +1,14 @@
 import { useMemo } from "react";
-import { StyleSheet, type ViewStyle } from "react-native";
+import type { ViewStyle } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { deriveCenteredColumnMargin } from "../layout.js";
 import { space } from "../theme.js";
 import { deriveComposerBottomInset, useDuoBottomBarInset } from "../ui/native-layout.js";
 import { useContentInsets } from "../ui/pane.js";
 import { useLayout } from "../ui/screen.js";
+import { bottomBarHeight, bottomBarRim } from "./bottom-bar-metrics.js";
+
+export { bottomBarHeight, bottomBarRim };
 
 /**
  * The one row at the foot of a root, where its own field (the composer on Home, Search tabs on
@@ -33,15 +36,6 @@ export interface BottomBar {
   /** The row's own width, inside its gutters, before any of it is kept for the tab dock. */
   readonly width: number;
 }
-
-/** The hairline rim every glass piece in the row is drawn with, as the composer's capsule is. */
-export const bottomBarRim = StyleSheet.hairlineWidth;
-
-/**
- * A resting field's height, rim included: 48 points inside its hairline rim, a 44-point control
- * with two points of glass around it, as the composer's capsule.
- */
-export const bottomBarHeight = 48 + 2 * bottomBarRim;
 
 /**
  * Tighter than the content's gutter: the bar floats over the page rather than sitting in its
