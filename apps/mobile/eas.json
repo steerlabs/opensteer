@@ -1,0 +1,11 @@
+{
+  "cli": {
+    "version": ">= 18.4.0"
+  },
+  "build": {
+    "production": {
+      "channel": "production",
+      "environment": "production"
+    }
+  }
+}

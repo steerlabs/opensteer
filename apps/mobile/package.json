@@ -8,8 +8,10 @@
   "scripts": {
     "android": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:android",
     "export": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo export",
+    "fingerprint:ios": "node ../../scripts/publish-ios-update.ts --fingerprint-only",
     "ios": "EXPO_PUBLIC_OPENSTEER_ACCOUNT_ORIGIN=https://accounts.opensteer.com EXPO_PUBLIC_OPENSTEER_PORTAL_ORIGIN=https://app.opensteer.com expo run:ios",
     "prebuild:ios:release": "node ../../scripts/prepare-ios-release.ts",
+    "publish:ios:update": "node ../../scripts/publish-ios-update.ts",
     "start": "expo start",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json"
   },
@@ -53,6 +55,7 @@
     "expo-status-bar": "~58.0.4",
     "expo-symbols": "~58.0.4",
     "expo-system-ui": "~58.0.6",
+    "expo-updates": "~58.0.23",
     "expo-web-browser": "~58.0.6",
     "react": "catalog:",
     "react-dom": "catalog:",
