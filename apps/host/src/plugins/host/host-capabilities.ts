@@ -189,8 +189,7 @@ export async function startHostCapabilityServer(
 ): Promise<HostCapabilityServer> {
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "";
-    if (!Object.hasOwn(callbacks, path))
-      throw new Refusal(404, "Unknown capability");
+    if (!Object.hasOwn(callbacks, path)) throw new Refusal(404, "Unknown capability");
     if (request.method !== "POST") throw new Refusal(405, "Expected POST");
     if (!authorized(request.headers.authorization, options.token))
       throw new Refusal(401, "Unauthorized");

@@ -369,7 +369,12 @@ export class PluginHostStore {
     return this.#underActiveBuild(pluginId, build, (store) =>
       store.database
         .insertInto("pluginHostState")
-        .values({ pluginId, parked: jsonValue([]), backgroundStopped: reason, updatedAt: new Date() })
+        .values({
+          pluginId,
+          parked: jsonValue([]),
+          backgroundStopped: reason,
+          updatedAt: new Date(),
+        })
         .onConflict((conflict) =>
           conflict.column("pluginId").doUpdateSet({
             backgroundStopped: reason,

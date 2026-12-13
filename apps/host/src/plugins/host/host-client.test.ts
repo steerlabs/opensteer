@@ -101,7 +101,9 @@ describe("the plugin host client", () => {
       await expect(client.mcp("notes", call, message)).rejects.toMatchObject({
         kind: "interrupted",
       });
-      await expect(client.wake("notes", "build", "wake")).rejects.toMatchObject({ kind: "interrupted" });
+      await expect(client.wake("notes", "build", "wake")).rejects.toMatchObject({
+        kind: "interrupted",
+      });
     },
   );
   it.each([
