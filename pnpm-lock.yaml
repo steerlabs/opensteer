@@ -1077,6 +1077,9 @@ importers:
       '@opensteer/media':
         specifier: workspace:*
         version: link:../../packages/media
+      '@opensteer/mobile-selectable-text':
+        specifier: workspace:*
+        version: link:modules/selectable-text
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -1176,6 +1179,9 @@ importers:
       react-native:
         specifier: 0.88.0
         version: 0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0)
+      react-native-enriched-markdown:
+        specifier: 1.3.0-nightly-20261211-f3656fb30
+        version: 1.3.0-nightly-20261211-f3656fb30(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
       react-native-gesture-handler:
         specifier: ~3.3.0
         version: 3.3.0(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0)
@@ -1252,6 +1258,8 @@ importers:
       yoga-layout:
         specifier: 3.2.1
         version: 3.2.1
+
+  apps/mobile/modules/selectable-text: {}
 
   apps/pool-agent:
     dependencies:
@@ -9925,6 +9933,18 @@ packages:
     peerDependencies:
       '@types/react': '>=18'
       react: '>=18'
+
+  react-native-enriched-markdown@1.3.0-nightly-20261211-f3656fb30:
+    resolution: {integrity: sha512-FqPAjTH3EBrCGRAXRzBltYWcXUbwnpLvtRsDcq64IedDuyQf8mfjccKQkcDCLDYx3EnGJna2pxW6dEMOORNzDA==}
+    peerDependencies:
+      katex: '>=0.16.0'
+      react: '*'
+      react-native: '*'
+    peerDependenciesMeta:
+      katex:
+        optional: true
+      react-native:
+        optional: true
 
   react-native-gesture-handler@3.3.0:
     resolution: {integrity: sha512-ZCTlJ09nE3GPbm7J74lvwpxmx1TQ/7MDlHZNLARVYTN82k21mJUJ7BmI9eWjEi8eevHiAudI5O1Cpnt0rJfoJA==}
@@ -18867,6 +18887,12 @@ snapshots:
       vfile: 6.0.3
     transitivePeerDependencies:
       - supports-color
+
+  react-native-enriched-markdown@1.3.0-nightly-20261211-f3656fb30(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0):
+    dependencies:
+      react: 19.3.0
+    optionalDependencies:
+      react-native: 0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0)
 
   react-native-gesture-handler@3.3.0(react-native@0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0))(react@19.3.0):
     dependencies:

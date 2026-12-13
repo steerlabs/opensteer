@@ -52,6 +52,9 @@ export const color = {
   emberWash: "rgba(230, 190, 176, 0.11)",
   emberLine: "rgba(230, 190, 176, 0.22)",
   inkOnEmber,
+  /** Native word/character selection tint in threads and verbatim blocks. */
+  selectionHighlight: ember,
+  selectionHandle: ember,
 
   /**
    * The fill of a person's own message in a transcript (`material.bubble`): a

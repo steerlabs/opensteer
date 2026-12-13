@@ -1,3 +1,4 @@
+import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { RetainedToolImage } from "../markdown/asset-image.js";
 import { useThreadTranscript } from "@opensteer/client/react";
 import { TranscriptImageContext } from "@opensteer/client/react";
@@ -15,7 +16,7 @@ import {
 } from "@opensteer/client/host";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { Markdown } from "../markdown/markdown.js";
 import { useNodeWatch } from "../thread/node-watch.js";
 import { color, radius, space, touchTarget, type } from "../theme.js";
@@ -282,9 +283,13 @@ function Verbatim(props: {
       </View>
       {open ? (
         <View style={styles.verbatim}>
-          <Text selectable style={[type.caption, styles.verbatimText]}>
+          <SelectableText
+            selectable
+            selectionColor={color.selectionHighlight}
+            style={[type.caption, styles.verbatimText]}
+          >
             {props.text}
-          </Text>
+          </SelectableText>
         </View>
       ) : null}
     </View>

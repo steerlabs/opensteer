@@ -1,10 +1,11 @@
 import { fileDeviceUpdateMessage } from "@opensteer/client/host";
+import { SelectableText } from "@opensteer/mobile-selectable-text";
 import { useContext, useState } from "react";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { TranscriptImageContext, useAssetImage } from "@opensteer/client/react";
 import { ImageHold, personalImageSource } from "../images/image-actions.js";
-import { color, radius } from "../theme.js";
+import { color, radius, type } from "../theme.js";
 import { ReferenceVisibility, useReferenceNavigation } from "./reference-context.js";
 
 /**
@@ -20,9 +21,16 @@ export function AssetImage({ path, alt = "" }: { path: string; alt?: string }) {
   const [open, setOpen] = useState(false);
   if (preview.failed)
     return (
-      <Text>{preview.updateRequired ? fileDeviceUpdateMessage : alt || "Image unavailable"}</Text>
+      <SelectableText selectionColor={color.selectionHighlight} style={styles.fallback}>
+        {preview.updateRequired ? fileDeviceUpdateMessage : alt || "Image unavailable"}
+      </SelectableText>
     );
-  if (!owner || !preview.available) return <Text>{alt || path}</Text>;
+  if (!owner || !preview.available)
+    return (
+      <SelectableText selectionColor={color.selectionHighlight} style={styles.fallback}>
+        {alt || path}
+      </SelectableText>
+    );
   const image = preview.image;
   const viewer = navigation?.ports ?? null;
   return (
@@ -111,6 +119,7 @@ function OriginalImage({ path, close }: { path: string; close: () => void }) {
 }
 
 const styles = StyleSheet.create({
+  fallback: { ...type.reading, color: color.text },
   // A bounded place held before the image's own shape is known.
   image: {
     backgroundColor: color.surfaceElevated,
@@ -127,7 +136,11 @@ export function RetainedToolImage({ imageId }: { imageId: string }) {
   });
   const image = preview.image;
   if (preview.failed)
-    return <Text>{preview.updateRequired ? fileDeviceUpdateMessage : "Image unavailable"}</Text>;
+    return (
+      <SelectableText selectionColor={color.selectionHighlight} style={styles.fallback}>
+        {preview.updateRequired ? fileDeviceUpdateMessage : "Image unavailable"}
+      </SelectableText>
+    );
   if (!image) return null;
   return (
     <Image

@@ -1,9 +1,10 @@
+import { SelectableText } from "@opensteer/mobile-selectable-text";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Alert, Share, Text, type StyleProp, type ViewStyle } from "react-native";
+import { Alert, Share, type StyleProp, type ViewStyle } from "react-native";
 import { contactSupport } from "../report-mail.js";
-import { color, type } from "../theme.js";
+import { color, space, type } from "../theme.js";
 import { Sheet } from "../ui/sheet.js";
 import { HoldMenu } from "./hold-menu.js";
 import type { LinkAction } from "./link-context.js";
@@ -111,9 +112,18 @@ export function MessageHold(
       </HoldMenu>
       {selecting ? (
         <Sheet onClose={stopSelecting} open title="Select text">
-          <Text selectable style={{ ...type.reading, color: color.text }}>
+          <SelectableText
+            selectable
+            selectionColor={color.selectionHighlight}
+            style={{
+              ...type.reading,
+              color: color.text,
+              paddingHorizontal: space[16],
+              paddingVertical: space[8],
+            }}
+          >
             {props.text}
-          </Text>
+          </SelectableText>
         </Sheet>
       ) : null}
     </>

@@ -29,7 +29,12 @@ vi.mock("react-native", () => ({
     </span>
   ),
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  useWindowDimensions: () => ({ fontScale: 1, height: 800, scale: 3, width: 400 }),
 }));
+vi.mock("react-native-enriched-markdown", async () => {
+  const { MockEnrichedMarkdownText } = await import("../../test-support/enriched-markdown-mock.js");
+  return { EnrichedMarkdownText: MockEnrichedMarkdownText };
+});
 vi.mock("@react-navigation/native", () => ({
   StackActions: {
     pop: () => ({ type: "POP" }),

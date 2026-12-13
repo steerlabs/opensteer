@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext } from "react";
 
 /** One choice in a held link's menu, in the hold menu's own shape. */
 export interface LinkAction {
@@ -24,8 +24,6 @@ export interface ConversationLinks {
   /** What holding the link offers; empty where a hold keeps doing what it did. */
   readonly menu: (link: HeldLink) => readonly LinkAction[];
   readonly act: (link: HeldLink, id: string) => void;
-  /** Words a hold selects, around which a hold that begins on a link offers its places. */
-  readonly Hold: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
 export const ConversationLinksContext = createContext<ConversationLinks | null>(null);

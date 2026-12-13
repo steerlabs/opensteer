@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - apps/mobile/modules/selectable-text
   - packages/*
   - evals/*
   - packages/plugin-engine/*

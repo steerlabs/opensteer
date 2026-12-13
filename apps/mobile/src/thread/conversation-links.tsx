@@ -11,14 +11,12 @@ import { useNavigation } from "@react-navigation/native";
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import { useMemo, type ReactNode } from "react";
-import { Alert, Linking, Platform, StyleSheet } from "react-native";
+import { Alert, Linking, Platform } from "react-native";
 import { openMobileTab } from "../browser/open-tab.js";
 import { systemBrowserLabel } from "../browser/system-browser.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import { useReferenceNavigation } from "../markdown/reference-context.js";
 import { computerSymbols } from "../screens/settings-model.js";
-import { color, radius } from "../theme.js";
-import { HoldMenu } from "./hold-menu.js";
 import { ConversationLinksContext, type ConversationLinks } from "./link-context.js";
 
 /** The system's way, which is how every link opened before a phone could browse. */
@@ -83,7 +81,6 @@ export function ConversationLinksProvider(props: {
       });
     };
     return {
-      Hold: ReadingHold,
       open: (url) => {
         if (isInternalHref(url)) {
           void references?.open(url);
@@ -145,19 +142,4 @@ export function ConversationLinksProvider(props: {
   );
 }
 
-/**
- * Selectable words take no menu of their own; only a link held in them does.
- * Lifted, they keep the page's ground, so nothing under them shows through.
- */
-function ReadingHold(props: { readonly children: ReactNode }): ReactNode {
-  return (
-    <HoldMenu actions={noActions} onAction={noop} previewRadius={radius.md} style={styles.reading}>
-      {props.children}
-    </HoldMenu>
-  );
-}
-
-const noActions: readonly never[] = [];
 function noop(): void {}
-
-const styles = StyleSheet.create({ reading: { backgroundColor: color.background } });
