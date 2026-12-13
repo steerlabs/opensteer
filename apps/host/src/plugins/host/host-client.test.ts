@@ -63,6 +63,35 @@ const call = { build: "b".repeat(64), caller: null, context: context() };
 const healthy = { ok: true, workerdVersion: "1" };
 
 describe("the plugin host client", () => {
+  const message = { id: "m", method: "skills/list" };
+  const rpcError = {
+    jsonrpc: "2.0",
+    id: "m",
+    error: { code: -32601, message: "Method not found" },
+  };
+  it.each([400, 500])("preserves a JSON-RPC error on HTTP %i", async (status) => {
+    const client = new PluginHostClient(host(await serve(status, rpcError)));
+    await expect(client.mcp("notes", call, message)).resolves.toEqual(rpcError);
+  });
+  it.each([
+    { ...rpcError, id: "another" },
+    { ...rpcError, result: {} },
+    { ...rpcError, error: { code: "bad" } },
+  ])("rejects an invalid error body", async (body) => {
+    const client = new PluginHostClient(host(await serve(400, body)));
+    await expect(client.mcp("notes", call, message)).rejects.toMatchObject({ kind: "plugin" });
+  });
+  it.each(["BuildReplaced", "PluginRemoved"])(
+    "keeps a dispatched write unknown after %s",
+    async (reason) => {
+      const url = await serve(410, { ok: false, error: { reason, message: "Invocation ended" } });
+      const client = new PluginHostClient(host(url, url));
+      await expect(client.mcp("notes", call, message)).rejects.toMatchObject({
+        kind: "interrupted",
+      });
+      await expect(client.wake("notes")).rejects.toMatchObject({ kind: "interrupted" });
+    },
+  );
   it.each([
     ["ECONNREFUSED", "connection"],
     ["ECONNREFUSED", "exit"],

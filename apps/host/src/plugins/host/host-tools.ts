@@ -36,6 +36,7 @@ import type { HostBuildFiles } from "./host-builds.js";
 import type { HostGrants } from "./host-grants.js";
 import { hostMcp, listPages, type McpOptions } from "./host-mcp.js";
 import { mergedSearch, type Listed, type Search } from "./host-search.js";
+import { PluginAccounts } from "./host-accounts.js";
 import { hostRoute } from "./host-program.js";
 
 const ownerContext = { caller: pluginOwnerId, mode: "automatic" } as const;
@@ -203,21 +204,7 @@ export class HostTools {
   async selection(app: HostPlugin) {
     const settings = await this.options.store.settings(app.id);
     const links = app.slots.length
-      ? (
-          await sql<{
-            account: string;
-            requirement: string;
-            scope: string;
-            consent: string;
-            label: string;
-            generation: number;
-          }>`
-      select l.account,l.requirement,l.scope,l.consent,a.label,a.credential_generation as generation
-      from plugin_engine.opensteer_account_links l join plugin_engine.plugin_engine_accounts a on a.id=l.account
-      where l.app=${app.id} order by l.requirement,l.created_at,l.account`.execute(
-            this.options.store.database,
-          )
-        ).rows
+      ? await PluginAccounts.selection(this.options.store.database, app.id)
       : [];
     return {
       digest: createHash("sha256")

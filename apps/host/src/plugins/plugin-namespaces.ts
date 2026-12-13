@@ -51,6 +51,7 @@ export async function freeHostNamespace(
   pluginId: string,
   name: string,
 ): Promise<string> {
+  // Temporary bridge until both formats share a namespace registry.
   const {
     rows: [schema],
   } = await sql<{ installed: boolean }>`

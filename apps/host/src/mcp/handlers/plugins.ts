@@ -711,10 +711,10 @@ export class PluginToolHandlers {
     const authorize = () => this.options.authority.assert(context, "export", c.input.pluginId);
     // A plugin whose code runs on the plugin host exports the source its version was built from;
     // the engine holds only that plugin's accounts. The engine authorizes its own exports.
+    await authorize();
     const hosted = await this.options
       .owner()
       .hostSource(c.caller.userId, c.input.pluginId, c.input.version);
-    if (hosted) await authorize();
     const files =
       hosted ??
       (await this.options.service.export(

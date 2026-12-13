@@ -1,5 +1,7 @@
+import { once } from "node:events";
+import { PluginHostError } from "../apps/host/src/plugins/host/host-error.js";
 import { PluginAccounts } from "../apps/host/src/plugins/host/host-accounts.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { RequestIdSchema, ThreadAccessModeSchema } from "../packages/core/src/index.js";
@@ -86,6 +88,9 @@ test("internal listings are anonymous, release their invocation and search and d
 
 test("a connected reader sees and runs only the granted installation's reads", async () => {
   const reader = await f.connect(notes);
+  await expect(
+    f.call(reader, "opensteer_plugin_export", { pluginId: notes, directory: "copy" }),
+  ).rejects.toMatchObject({ code: "forbidden" });
   const page = await f.call(reader, "plugin_search", { limit: 1 });
   expect(page).toMatchObject({ items: [{ path: count.path }], remaining: 0, next: null });
   const detail = await f.call(reader, "plugin_describe", {
@@ -388,6 +393,32 @@ test("the owner's call uses the same host and one receipt per write key", async 
   ).toMatchObject({ result: { status: "completed", value: { notes: before + 1 } } });
 });
 
+test("an owner's write with no usable reply stays interrupted across a retry", async () => {
+  const input = {
+    pluginId: notes,
+    tool: "add_note",
+    input: add.input,
+    idempotencyKey: randomUUID(),
+  };
+  const client = f.home.client;
+  const original = client.mcp.bind(client);
+  const before = await saved();
+  const call = vi.spyOn(client, "mcp").mockImplementation(async (...args) => {
+    const answer = await original(...args);
+    if (args[2].method === "tools/call") throw new PluginHostError("plugin", "Missing report");
+    return answer;
+  });
+  try {
+    for (let i = 0; i < 2; i++)
+      expect(await f.executions.callOwner(f.owner, input)).toMatchObject({
+        result: { status: "unknown" },
+      });
+    expect(await saved()).toBe(before + 1);
+  } finally {
+    call.mockRestore();
+  }
+});
+
 test("skills are listed and read from both sources and background resources are empty", async () => {
   const caller = await f.run();
   const list = await f.call(caller, "plugin_skills", { app: "notes" });
@@ -440,28 +471,58 @@ test("the registry and engine cannot take each other's namespace", async () => {
   await expect(f.publish("fixture")).rejects.toThrow(/namespace|unique/i);
 });
 
+test("activating another build during a write records an unknown outcome", async () => {
+  const caller = await f.run("auto");
+  const before = await saved();
+  const {
+    host: { build },
+  } = (await f.home.tools.plugins(f.owner)).find((app) => app.id === notes)!;
+  const bundle = (await f.home.builds.readBuild(build))! + " ";
+  const next = createHash("sha256").update(bundle).digest("hex");
+  await f.home.builds.putBuild(next, bundle);
+  const started = once(f.events, "changed");
+  const answer = f.call(caller, "plugin_call", { calls: slow });
+  await started;
+  try {
+    await f.home.client.activate(notes, next, randomUUID());
+    expect(await answer).toMatchObject({
+      status: "interrupted",
+      reason: expect.stringContaining("outcome-unknown"),
+    });
+    expect((await query("SELECT text FROM notes WHERE text='running'")).length).toBe(1);
+    expect(await saved()).toBeGreaterThan(before);
+  } finally {
+    await f.home.client.activate(notes, build, randomUUID());
+  }
+});
+
 test("cancelling the task interrupts workerd's live tool", async () => {
   const caller = await f.run("auto");
   const before = await saved();
+  const started = once(f.events, "changed");
   const answer = f.call(caller, "plugin_call", { calls: slow });
-  await vi.waitFor(async () => expect(await saved()).toBe(before + 1), { timeout: 8000 });
+  await started;
+  expect(await saved()).toBe(before + 1);
+  const cancelled = () => query("SELECT text FROM notes WHERE text='cancelled'");
+  const prior = await cancelled();
   await f.executions.stopRun(caller.claims.runId);
   expect(await answer).toMatchObject({
     status: "interrupted",
     reason: expect.stringContaining("outcome-unknown"),
   });
-  await vi.waitFor(
-    async () =>
-      expect(await query("SELECT text FROM notes WHERE text='cancelled'")).toEqual([["cancelled"]]),
-    { timeout: 8000 },
-  );
+  // A cancelled task has already released its grant, so the Home receives no report.
+  await vi.waitFor(async () => expect(await cancelled()).toEqual([...prior, ["cancelled"]]), {
+    timeout: 8000,
+  });
 });
 
 test("a lost write stays unknown without retry and a host failure stays scoped", async () => {
   const caller = await f.run("auto");
   const before = await saved();
+  const started = once(f.events, "changed");
   const answer = f.call(caller, "plugin_call", { calls: slow });
-  await vi.waitFor(async () => expect(await saved()).toBe(before + 1), { timeout: 8000 });
+  await started;
+  expect(await saved()).toBe(before + 1);
   process.kill(f.home.process.currentProcess()!.pid, "SIGKILL");
   const result = await answer;
   expect(result).toMatchObject({

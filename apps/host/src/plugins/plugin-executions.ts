@@ -1,7 +1,6 @@
 import { interrupted, type HostCalls } from "./host/host-calls.js";
 import { touches, type HostReply } from "./host/host-round.js";
-import { PluginHostError } from "./host/host-error.js";
-import { McpFailure } from "./host/host-mcp.js";
+import { definiteHostFailure } from "./host/host-mcp.js";
 import { changed } from "./host/host-tools.js";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
@@ -376,9 +375,7 @@ export class PluginExecutions {
       // A reply-path error after a handoff needs positive evidence of refusal or failure.
       const lost =
         (hostCall
-          ? Boolean(row?.hostCall?.sentAt) &&
-            !(error instanceof McpFailure) &&
-            !(error instanceof PluginHostError && error.kind !== "interrupted")
+          ? Boolean(row?.hostCall?.sentAt) && !definiteHostFailure(error)
           : row?.engineUnsent === null) &&
         !(error instanceof PluginExecutionRefused) &&
         !answeredMcpError(error);

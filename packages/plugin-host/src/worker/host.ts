@@ -47,7 +47,10 @@ interface Exports {
 }
 const accepted = () => Response.json({ ok: true });
 const failure = (message: string, status = 400) =>
-  Response.json({ ok: false, error: message }, { status });
+  Response.json(
+    { ok: false, error: message },
+    { status, headers: status < 500 ? { [headers.refused]: "1" } : {} },
+  );
 const earlier = (a: number | null, b: number | null) =>
   a === null ? b : b === null ? a : Math.min(a, b);
 
@@ -378,6 +381,7 @@ export class PluginHost extends DurableObject<Env> {
         signal.throwIfAborted();
         const responseHeaders = new Headers(result.headers);
         responseHeaders.delete("content-length");
+        responseHeaders.delete(headers.refused);
         return new Response(readable, {
           status: result.status,
           statusText: result.statusText,

@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { defaultMcpLimits } from "@opensteer/plugin-engine-mcp";
 import type { CallContext } from "@opensteer/plugin-host/protocol";
-import { z } from "zod";
 import type { HostInvocation } from "./host-capabilities.js";
 import type { HostGrant, HostGrants } from "./host-grants.js";
-import { mcpRevision, type PluginHostClient } from "./host-client.js";
+import { mcpResponse, mcpRevision, type PluginHostClient } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 
 /**
@@ -27,12 +26,13 @@ export class McpFailure extends Error {
   }
 }
 
-const response = z.object({
-  jsonrpc: z.literal("2.0"),
-  id: z.string(),
-  error: z.object({ code: z.number(), message: z.string() }).optional(),
-  result: z.record(z.string(), z.unknown()).optional(),
-});
+/** A completed MCP error or evidence that the host never dispatched. */
+export function definiteHostFailure(error: unknown) {
+  return (
+    error instanceof McpFailure ||
+    (error instanceof PluginHostError && (error.kind === "refused" || error.kind === "not-started"))
+  );
+}
 
 export interface McpOptions {
   context?: Omit<CallContext, "invocation" | "firstResponseBy">;
@@ -116,7 +116,7 @@ async function invokeMcp(
       ...(options.onToolsChanged ? { onToolsChanged: options.onToolsChanged } : {}),
     },
   );
-  const parsed = response.safeParse(raw);
+  const parsed = mcpResponse.safeParse(raw);
   if (
     !parsed.success ||
     parsed.data.id !== id ||

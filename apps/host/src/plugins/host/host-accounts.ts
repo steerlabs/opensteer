@@ -1,3 +1,5 @@
+import type { DatabaseSchema } from "@opensteer/database";
+import { sql, type Kysely } from "kysely";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
 import type { AccountDeclaration, AccountOwner } from "@opensteer/plugin-framework/contract";
@@ -106,6 +108,24 @@ function grantOf(linked: PluginOutput<"accountCredential">, generation: number):
 /** Temporary bridge until accounts move into the Home. An accounts-only engine
  * installation under this plugin id lets both plugin formats share one account service. */
 export class PluginAccounts {
+  /** Temporary bridge while the engine owns accounts. An approval must bind
+   * the saved consent and credential generation even when the engine sleeps.
+   * installed and accountList expose neither generation nor saved consent. */
+  static async selection(database: Kysely<DatabaseSchema>, plugin: string) {
+    return (
+      await sql<{
+        account: string;
+        requirement: string;
+        scope: string;
+        consent: string;
+        label: string;
+        generation: number;
+      }>`
+      select l.account,l.requirement,l.scope,l.consent,a.label,a.credential_generation as generation
+      from plugin_engine.opensteer_account_links l join plugin_engine.plugin_engine_accounts a on a.id=l.account
+      where l.app=${plugin} order by l.requirement,l.created_at,l.account`.execute(database)
+    ).rows;
+  }
   readonly #engine: Engine;
   readonly #call: PluginAccountInvocation;
   readonly #issued = new Map<number, { requirement: string; account: string; token: string }>();

@@ -6,6 +6,7 @@
  */
 import {
   headers,
+  invocationEnded,
   limits,
   routes,
   type CallContext,
@@ -14,6 +15,7 @@ import {
   type Output,
   type Route,
 } from "@opensteer/plugin-host/protocol";
+import { z } from "zod";
 import { readBoundedResponse } from "@opensteer/shared/boundedJson";
 import { PluginHostError, hostInterrupted } from "./host-error.js";
 import { HostConnectionError, hostFetch, type HostBody } from "./host-transport.js";
@@ -48,6 +50,19 @@ interface Exchange {
 
 /** The MCP revision plugins answer at `/mcp`: stateless, one JSON-RPC request per HTTP request. */
 export const mcpRevision = "2026-07-28";
+
+export const mcpResponse = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number()]),
+  error: z.object({ code: z.int(), message: z.string() }).optional(),
+  result: z.record(z.string(), z.unknown()).optional(),
+});
+
+function checkInterruption(status: number, body: unknown) {
+  if (status !== 410) return;
+  const ended = invocationEnded.safeParse(body);
+  if (ended.success) throw hostInterrupted(ended.data.error.message);
+}
 
 const minute = 60_000;
 const controlBytes = 4 * 1024 * 1024;
@@ -281,13 +296,8 @@ export class PluginHostClient {
         sizeError: () => new PluginHostError("plugin", "The plugin's answer is too large"),
       }),
     );
-    if (!response.ok)
-      throw new PluginHostError(
-        response.status < 500 ? "refused" : "plugin",
-        `The plugin's MCP endpoint answered ${response.status}: ${text.slice(0, 500)}`,
-      );
     const contentType = response.headers.get("content-type") ?? "";
-    try {
+    const parse = (): unknown => {
       if (!contentType.startsWith("text/event-stream")) return JSON.parse(text);
       const messages = text
         .split(/\r?\n\r?\n/u)
@@ -308,8 +318,28 @@ export class PluginHostClient {
         options.onToolsChanged?.();
       const answers = messages.filter((item) => item.id === message.id);
       if (answers.length === 1) return answers[0];
+    };
+    let body: unknown;
+    try {
+      body = parse();
     } catch {
-      // Reported below.
+      // The status still distinguishes a pre-dispatch refusal from a broken plugin.
+    }
+    checkInterruption(response.status, body);
+    if (response.ok && body !== undefined) return body;
+    if (!response.ok) {
+      const answer = mcpResponse.safeParse(body);
+      if (
+        answer.success &&
+        answer.data.id === message.id &&
+        answer.data.error &&
+        !answer.data.result
+      )
+        return body;
+      throw new PluginHostError(
+        response.headers.has(headers.refused) ? "refused" : "plugin",
+        `The plugin's MCP endpoint answered ${response.status}: ${text.slice(0, 500)}`,
+      );
     }
     throw new PluginHostError("plugin", "The plugin's MCP endpoint answered no JSON-RPC response");
   }
@@ -356,8 +386,10 @@ export class PluginHostClient {
         let message = text.slice(0, 2_000);
         try {
           const parsed = JSON.parse(text) as { error?: unknown };
+          checkInterruption(response.status, parsed);
           if (typeof parsed.error === "string") message = parsed.error;
-        } catch {
+        } catch (error) {
+          if (error instanceof PluginHostError) throw error;
           // A plain-text refusal is its own message.
         }
         throw new PluginHostError(response.status < 500 ? "refused" : "plugin", message);

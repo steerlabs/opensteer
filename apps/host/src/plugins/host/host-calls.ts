@@ -47,8 +47,7 @@ import {
   type Round,
   type Slot,
 } from "./host-round.js";
-import { PluginHostError } from "./host-error.js";
-import { McpFailure } from "./host-mcp.js";
+import { definiteHostFailure, McpFailure } from "./host-mcp.js";
 
 const ttl = 24 * 60 * 60_000;
 const context = (row: Row) => ({ caller: row.caller, mode: row.mode });
@@ -422,8 +421,7 @@ export class HostCalls {
       delete s.pending;
     } catch (error) {
       const known =
-        error instanceof McpFailure ||
-        (error instanceof PluginHostError && ["not-started", "refused"].includes(error.kind)) ||
+        definiteHostFailure(error) ||
         (error instanceof OpensteerError && error.reason === "context-changed");
       if (!known) throw error;
       s.outcome = { path: s.path, ok: false, error: { message: message(error) } };

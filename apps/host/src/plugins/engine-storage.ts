@@ -111,6 +111,7 @@ export async function hasUnfinishedPluginWorkflows(
  * The plugins whose active version runs on the plugin host. The engine may hold such a plugin's
  * accounts, never its code, so nothing of the engine's decides its skills.
  */
+// Temporary bridge while the engine holds the host plugins’ accounts.
 export async function activeHostPlugins(databaseUrl: string): Promise<ReadonlySet<string>> {
   return readEngineState(databaseUrl, async (client) => {
     const schema = (await client.query<{ registry: boolean }>(`SELECT ${registryPresent}`)).rows[0];
@@ -172,6 +173,7 @@ export const engineAppAddresses = (sql: SqlClient.SqlClient, owner: string) =>
   sql<{ slug: string }>`select slug from plugin_engine_apps where owner = ${owner}`;
 
 /** Every namespace the Home registry holds for the person's plugins other than `plugin`. */
+// Temporary bridge until both formats share a namespace registry.
 export const homeNamespaces = (sql: SqlClient.SqlClient, plugin: string) =>
   sql<{ namespace: string }>`
     select plugins.namespace from public.plugins plugins

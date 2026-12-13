@@ -7,6 +7,7 @@ import { CONTRACT_VERSION, EVENTS_PER_ANSWER } from "@opensteer/plugin-framework
 export const compatibilityDate = "2026-07-30";
 
 export const headers = {
+  refused: "x-opensteer-plugin-refused",
   plugin: "x-opensteer-plugin",
   build: "x-opensteer-plugin-build",
   caller: "x-opensteer-plugin-caller",

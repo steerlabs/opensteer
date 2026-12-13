@@ -47,7 +47,7 @@ const files = async () => {
     "utf8",
   );
   return {
-    "index.ts": index
+    "index.ts": ('import { Changes } from "apps";\n' + index)
       .replace(
         "const Tools = Toolkit.make(Add, Clear);",
         `
@@ -62,7 +62,8 @@ const files = async () => {
       count: () => sql.unsafe("SELECT count(*) AS n FROM notes").pipe(Effect.map(rows=>({notes:rows[0].n})),Effect.orDie),
       slow: () => Effect.gen(function*(){
         yield* sql.unsafe("INSERT INTO notes (text) VALUES ('running')");
-        yield* Effect.sleep("1 minute");
+        yield* Changes.notify;
+        yield* Effect.never;
         return "done";
       }).pipe(Effect.onInterrupt(()=>sql.unsafe("INSERT INTO notes (text) VALUES ('cancelled')").pipe(Effect.orDie)), Effect.orDie),
       add_note: ({ text })`,
@@ -82,7 +83,11 @@ const files = async () => {
 export async function hostFixture(
   options: { files?: Record<string, string>; keepForMs?: number } = {},
 ) {
-  const events = new EventEmitter<{ report: [CallbackInput<"/report">]; admitted: [string] }>();
+  const events = new EventEmitter<{
+    changed: [string];
+    report: [CallbackInput<"/report">];
+    admitted: [string];
+  }>();
   const clone = await cloneTestDatabase("host");
   const database = createDatabase({ connectionString: clone.url });
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-host-tools-")));
@@ -136,7 +141,12 @@ export async function hostFixture(
       authority,
       records,
       owner: async () => owner,
-      notices: { dataChanged() {}, pluginChanged() {} },
+      notices: {
+        dataChanged(_owner, plugin) {
+          events.emit("changed", plugin);
+        },
+        pluginChanged() {},
+      },
       onError,
     });
     const { background } = host;
