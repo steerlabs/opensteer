@@ -94,14 +94,11 @@ import { SidebarPanel, type ShelfMemory, type SidebarActions } from "./sidebar-p
  * the swipe starts anywhere on the screen, not only at its edge.
  *
  * The drawer is not a panel beside the screen: it comes in over the whole
- * window, every platform alike, and the screen beneath sinks back, blurs and
- * dims away under it as it comes (`SidebarBackdrop`), following the finger.
+ * window, every platform alike, and the screen beneath stays in place as it
+ * blurs and dims away under it (`SidebarBackdrop`), following the finger.
  * Its rows and round controls stand on that glass with no panel edge of their
  * own, so closing it is its Close, a tap on its empty ground, the swipe back
  * toward the leading edge, Back on Android and the screen reader's escape.
- * Beside iPhone Duo's vertical bar, which UIKit pins to the window with the
- * screen's own bar items in it, the screen stays where it is under the glass,
- * so the Menu is never pulled away from its bar.
  *
  * Over the stack's own pane it draws one tab dock between the current task
  * and Tabs (`TabDockLayer`), so the glass covers it and
@@ -558,8 +555,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
         <SidebarVisibleContext.Provider value={visible}>
           <SidebarDrawer
             onShownChanged={onDrawerShownChanged}
-            // Beside iPhone Duo's vertical bar the screen must stay under the bar UIKit pins.
-            recede={!verticalBar}
             ref={drawer}
             renderPanel={renderDrawer}
             // The leading edge, where the column docks and iOS's own swipe starts.

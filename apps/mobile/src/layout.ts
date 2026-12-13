@@ -1,35 +1,102 @@
 import type { ReservedRegion } from "react-native-reserved-regions";
 import { space } from "./theme.js";
+import type { TopBand } from "./ui/top-band.js";
 
 /**
- * What a pane's width means for its content: `compact` is one column with
- * edge-to-edge rows; `split` has room for a list beside what it opens, so the
- * paddings are wider. It is asked of the pane a screen is drawn in, never of
- * the window, because the window's width is shared with a sidebar or a page.
+ * What a pane's width means for its content:
+ * - `compact`: phone / narrow pane with 16pt gutters and unbounded reading width on iOS.
+ * - `medium`: unfolded portrait foldable / small tablet (`>= 600pt`, e.g. iPhone Duo's
+ *   inner screen) with 20pt gutters and wide reading measure.
+ * - `split`: wide tablet pane (`>= 720pt`) with 24pt gutters and wide reading measure.
+ *
+ * It is asked of the pane a screen is drawn in, never of the window, because the window's
+ * width is shared with a sidebar or a page.
  */
-export type LayoutKind = "compact" | "split";
+export type LayoutKind = "compact" | "medium" | "split";
 
 export interface Layout {
   /** The side padding a screen's content sits inside. */
   readonly gutter: number;
   readonly kind: LayoutKind;
-  /** The width a column of text is allowed to reach before it stops growing. */
-  readonly readingWidth: number;
+  /**
+   * The width a column of content is allowed to reach before extra space becomes
+   * centred side margins, or `null` when content runs to the pane's gutters.
+   */
+  readonly readingWidth: number | null;
 }
 
+export interface LayoutOptions {
+  /** The pane's horizontal safe-area / reserved-region insets, subtracted before classifying width. */
+  readonly insets?: Pick<EdgeInsets, "left" | "right">;
+  /** Platform OS (`Platform.OS`). Defaults to `"ios"`. */
+  readonly platform?: string;
+}
+
+const mediumMinimumWidth = 600;
 const splitMinimumWidth = 720;
 const splitMinimumHeight = 600;
-// Roughly 75 characters of 16pt Inter: the top of the range a line of prose is
-// read in one sweep, and the widest a row's two ends still belong to each other.
-const readingWidth = 560;
 
-export function deriveLayout(width: number, height: number): Layout {
-  const split = width >= splitMinimumWidth && height >= splitMinimumHeight;
-  return {
-    gutter: split ? space[24] : space[16],
-    kind: split ? "split" : "compact",
-    readingWidth,
-  };
+/** Wide reading max width on iOS (unfolded iPhone Duo, iPad). */
+export const chatContentMaxWidth = 960;
+/** Reading max width on Android for wide foldables and keyboard-open split views. */
+export const androidReadingMaxWidth = 640;
+
+export function deriveLayout(width: number, height: number, options?: LayoutOptions): Layout {
+  const usableWidth = Math.max(
+    0,
+    width - (options?.insets?.left ?? 0) - (options?.insets?.right ?? 0),
+  );
+  const kind: LayoutKind =
+    height < splitMinimumHeight || usableWidth < mediumMinimumWidth
+      ? "compact"
+      : usableWidth >= splitMinimumWidth
+        ? "split"
+        : "medium";
+  const gutter = kind === "split" ? space[24] : kind === "medium" ? space[20] : space[16];
+  const readingWidth =
+    options?.platform === "android"
+      ? androidReadingMaxWidth
+      : kind === "compact"
+        ? null
+        : chatContentMaxWidth;
+  return { gutter, kind, readingWidth };
+}
+
+/**
+ * Extra horizontal margin on each side of a centred column inside `viewportWidth`
+ * (the pane's usable width after side insets). Zero when unbounded or when the
+ * pane is no wider than `maxContentWidth`.
+ */
+export function deriveCenteredColumnMargin(input: {
+  readonly viewportWidth: number;
+  readonly maxContentWidth: number | null;
+}): number {
+  const viewportWidth = Number.isFinite(input.viewportWidth) ? Math.max(0, input.viewportWidth) : 0;
+  if (
+    input.maxContentWidth === null ||
+    !Number.isFinite(input.maxContentWidth) ||
+    input.maxContentWidth <= 0
+  ) {
+    return 0;
+  }
+  return Math.max(0, (viewportWidth - input.maxContentWidth) / 2);
+}
+
+/**
+ * Horizontal padding on each side of a centred reading column inside a pane's
+ * usable width. Below `maxContentWidth` (or when null), content runs to
+ * `minimumPadding`; past it, excess room splits evenly onto both sides so
+ * gutters and asymmetric insets never shrink or skew the column.
+ */
+export function deriveCenteredContentHorizontalPadding(input: {
+  readonly viewportWidth: number;
+  readonly maxContentWidth: number | null;
+  readonly minimumPadding: number;
+}): number {
+  const minimumPadding = Number.isFinite(input.minimumPadding)
+    ? Math.max(0, input.minimumPadding)
+    : 0;
+  return minimumPadding + deriveCenteredColumnMargin(input);
 }
 
 export interface Size {
@@ -241,24 +308,25 @@ export function occlusionClearance(pane: Rect, occlusions: readonly Rect[]): Edg
     : { bottom, left, right, top };
 }
 
-/**
- * An iPhone's status bar ends within this inset (iPhone Air's is 68), with its
- * clock over the sidebar. Past it the inset is iPhone Duo's band across the top
- * of its inner screen, 82 points, whose status items stand at the far end.
- */
-const tallestStatusBar = 72;
-/** Where UIKit stands the Menu button in that band: the sidebar's head lines up with it. */
-const bandRowTop = 26;
 /** How much of the home indicator's zone a row must stay out of to take a tap. */
 const homeIndicatorClearance = 20;
 
 /**
- * Where the sidebar's head starts. Its heading clears a status bar, or the
- * screen's corner where there is none; in iPhone Duo's band nothing stands over
- * the sidebar unless the platform reports it.
+ * How far a control along the bottom edge keeps off the screen's foot: iOS's
+ * inset is mostly empty around a thin indicator (20pt clears it); Android's
+ * holds whatever its navigation bar draws, so all of it stays.
  */
-export function sidebarTop(inset: number, clearance: number, ios: boolean): number {
-  const top = ios && inset > tallestStatusBar ? bandRowTop : Math.max(inset, space[8]);
+export function tapFloor(bottomInset: number, ios: boolean): number {
+  return ios ? Math.min(bottomInset, homeIndicatorClearance) : bottomInset;
+}
+
+/**
+ * Where the sidebar's head starts. In iPhone Duo's top band it lines up with
+ * UIKit's band row; everywhere else it clears the status bar or the screen's
+ * corner, and always drops below any reported obstruction.
+ */
+export function sidebarTop(band: Pick<TopBand, "inBand" | "rowTop">, clearance: number): number {
+  const top = band.inBand ? band.rowTop : Math.max(band.rowTop, space[8]);
   return Math.max(top, clearance);
 }
 
@@ -268,7 +336,7 @@ export function sidebarTop(inset: number, clearance: number, ios: boolean): numb
  * draws, so all of it stays.
  */
 export function sidebarBottom(inset: number, clearance: number, ios: boolean): number {
-  return Math.max(ios ? Math.min(inset, homeIndicatorClearance) : inset, clearance, space[8]);
+  return Math.max(tapFloor(inset, ios), clearance, space[8]);
 }
 
 export type SidebarArrangement =

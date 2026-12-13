@@ -1,8 +1,7 @@
 import { useMemo } from "react";
-import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { space } from "../theme.js";
 import { useContentInsets } from "../ui/pane.js";
-import { useLayout } from "../ui/screen.js";
+import { useCenteredContentInsets, useLayout } from "../ui/screen.js";
 import { useVerticalBar } from "../ui/vertical-bar.js";
 
 /**
@@ -13,12 +12,12 @@ import { useVerticalBar } from "../ui/vertical-bar.js";
  */
 export interface HomeStage {
   /**
-   * The reading column floats in its pane, clear of both gutters: the question, its line and
-   * the starters are centred, as the web's Home is. A column that touches its gutters keeps a
-   * strong leading edge instead, so the far side reads as the system's margin rather than ours.
+   * Wide panes (medium / split, such as unfolded iPhone Duo or iPad) centre the question,
+   * its line and the starters, as the web's Home does. Compact phones keep a strong leading
+   * edge instead.
    */
   readonly centered: boolean;
-  /** The content's side padding, each side's own inset included. */
+  /** The content's side padding, each side's own inset and any wide-pane centring margin included. */
   readonly paddingLeft: number;
   readonly paddingRight: number;
 }
@@ -29,20 +28,16 @@ const barSideGutter = space[8];
 const awaySideGutter = space[20];
 
 export function useHomeStage(): HomeStage {
-  const { width } = useSafeAreaFrame();
   const insets = useContentInsets();
-  const { gutter, readingWidth } = useLayout();
+  const { gutter, kind } = useLayout();
   const verticalBar = useVerticalBar();
-  const centered = width - insets.left - insets.right >= readingWidth + 2 * space[16];
+  const centered = kind !== "compact";
   const barOnRight = insets.right > insets.left;
   const left = verticalBar ? (barOnRight ? awaySideGutter : barSideGutter) : gutter;
   const right = verticalBar ? (barOnRight ? barSideGutter : awaySideGutter) : gutter;
+  const { paddingLeft, paddingRight } = useCenteredContentInsets({ left, right });
   return useMemo(
-    () => ({
-      centered,
-      paddingLeft: left + insets.left,
-      paddingRight: right + insets.right,
-    }),
-    [centered, insets.left, insets.right, left, right],
+    () => ({ centered, paddingLeft, paddingRight }),
+    [centered, paddingLeft, paddingRight],
   );
 }

@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { color, controlFontScaleLimit, radius, space } from "../theme.js";
 import { AppText } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   sectionNote,
@@ -46,7 +46,6 @@ export function AutomationList(props: AutomationListProps): ReactNode {
     },
     [publish],
   );
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const [refreshing, setRefreshing] = useState(false);
   const { onOpen, onRefresh } = props;
@@ -73,7 +72,7 @@ export function AutomationList(props: AutomationListProps): ReactNode {
   return (
     <Screen edgeToEdge>
       <SectionList<AutomationRowModel, ListSection>
-        contentContainerStyle={[styles.content, column, insets]}
+        contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         keyExtractor={(row) => row.id}
         ListEmptyComponent={

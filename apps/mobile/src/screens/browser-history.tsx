@@ -12,7 +12,7 @@ import { ActionLine } from "../ui/action-line.js";
 import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Notice, SecondaryButton } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { useStackedLayout } from "../ui/stacked-layout.js";
 import { Symbol } from "../ui/symbol.js";
 import { BrowserHistoryMenu } from "./browser-history-menu.js";
@@ -100,7 +100,6 @@ function HistoryList({
     () => isUsable(hostClient.connection.getSnapshot()),
     () => isUsable(hostClient.connection.getSnapshot()),
   );
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const [attempt, setAttempt] = useState(0);
   // The history owner rereads by itself when the connection comes back.
@@ -141,7 +140,7 @@ function HistoryList({
         data={entries}
         extraData={revision}
         keyExtractor={(entry) => entry.url}
-        contentContainerStyle={[styles.content, column, insets]}
+        contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         initialNumToRender={12}
         ListHeaderComponent={

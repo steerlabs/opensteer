@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, View } from "react-native";
 import { space } from "../theme.js";
 import { AppText, DisplayTitle, PrimaryButton, SecondaryButton } from "../ui/primitives.js";
 import { useContentInsets } from "../ui/pane.js";
-import { useGutter, useReadingColumn } from "../ui/screen.js";
+import { useCenteredContentInsets } from "../ui/screen.js";
 import type { RemovedViewProps } from "./removed-copy.js";
 
 /**
@@ -13,18 +13,16 @@ import type { RemovedViewProps } from "./removed-copy.js";
  * draws. It keeps the screen's gutter and clears the home indicator.
  */
 export function RemovedView(props: RemovedViewProps): ReactNode {
-  const column = useReadingColumn();
-  const gutter = useGutter();
+  const sides = useCenteredContentInsets();
   const insets = useContentInsets();
   return (
     <ScrollView
       contentContainerStyle={[
         styles.content,
-        column,
         {
           paddingBottom: insets.bottom + space[16],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
+          paddingLeft: sides.paddingLeft,
+          paddingRight: sides.paddingRight,
         },
       ]}
     >

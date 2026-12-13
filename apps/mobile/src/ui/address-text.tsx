@@ -109,6 +109,8 @@ type HostLineProps = Omit<
    * that does not fit gives up its end rather than wrap.
    */
   readonly oneLine?: boolean;
+  /** Reports the actual visible drawn width (clear of any dropped subdomains). */
+  readonly onVisibleWidth?: (width: number) => void;
   /** Where the line stands among its neighbours. */
   readonly style?: StyleProp<ViewStyle>;
 };
@@ -130,7 +132,16 @@ export function HostLine(props: HostLineProps): ReactNode {
 }
 
 function MeasuredHostLine(props: HostLineProps): ReactNode {
-  const { accessibilityLabel, after = "", before = "", host, oneLine, style, ...text } = props;
+  const {
+    accessibilityLabel,
+    after = "",
+    before = "",
+    host,
+    oneLine,
+    onVisibleWidth,
+    style,
+    ...text
+  } = props;
   const parts = useMemo(() => hostLineParts(host), [host]);
   const pieces = useMemo(
     () =>
@@ -205,40 +216,58 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
           </View>
           {plan === null ? null : plan.kind === "cut" ? (
             <View {...unseen} style={styles.drawn}>
-              {parts.scheme === "" ? null : (
-                <AppText {...text} numberOfLines={1} style={styles.kept}>
-                  {parts.scheme}
+              <View
+                onLayout={
+                  onVisibleWidth
+                    ? (event) => onVisibleWidth(event.nativeEvent.layout.width)
+                    : undefined
+                }
+                style={styles.drawnInner}
+              >
+                {parts.scheme === "" ? null : (
+                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                    {parts.scheme}
+                  </AppText>
+                )}
+                <AppText {...text} ellipsizeMode="tail" numberOfLines={1} style={styles.stump}>
+                  {parts.kept}
                 </AppText>
-              )}
-              <AppText {...text} ellipsizeMode="tail" numberOfLines={1} style={styles.stump}>
-                {parts.kept}
-              </AppText>
+              </View>
             </View>
           ) : (
             <View {...unseen} style={styles.drawn}>
-              {plan.before && before !== "" ? (
+              <View
+                onLayout={
+                  onVisibleWidth
+                    ? (event) => onVisibleWidth(event.nativeEvent.layout.width)
+                    : undefined
+                }
+                style={styles.drawnInner}
+              >
+                {plan.before && before !== "" ? (
+                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                    {before}
+                  </AppText>
+                ) : null}
+                {parts.scheme === "" ? null : (
+                  <AppText {...text} numberOfLines={1} style={styles.kept}>
+                    {parts.scheme}
+                  </AppText>
+                )}
                 <AppText {...text} numberOfLines={1} style={styles.kept}>
-                  {before}
+                  {`${plan.dropped > 0 ? "…" : ""}${parts.labels.slice(plan.dropped).join("")}${parts.kept}`}
                 </AppText>
-              ) : null}
-              {parts.scheme === "" ? null : (
-                <AppText {...text} numberOfLines={1} style={styles.kept}>
-                  {parts.scheme}
-                </AppText>
-              )}
-              <AppText {...text} numberOfLines={1} style={styles.kept}>
-                {`${plan.dropped > 0 ? "…" : ""}${parts.labels.slice(plan.dropped).join("")}${parts.kept}`}
-              </AppText>
-              {after === "" || plan.after === "none" ? null : (
-                <AppText
-                  {...text}
-                  ellipsizeMode="tail"
-                  numberOfLines={1}
-                  style={plan.after === "whole" ? styles.kept : styles.stump}
-                >
-                  {after}
-                </AppText>
-              )}
+                {after === "" || plan.after === "none" ? null : (
+                  <AppText
+                    {...text}
+                    ellipsizeMode="tail"
+                    numberOfLines={1}
+                    style={plan.after === "whole" ? styles.kept : styles.stump}
+                  >
+                    {after}
+                  </AppText>
+                )}
+              </View>
             </View>
           )}
         </>
@@ -250,6 +279,7 @@ function MeasuredHostLine(props: HostLineProps): ReactNode {
 const styles = StyleSheet.create({
   // Drawn over the unseen copy of the line, which gives it its room.
   drawn: { flexDirection: "row", left: 0, position: "absolute", right: 0, top: 0 },
+  drawnInner: { flexDirection: "row", flexShrink: 1, minWidth: 0 },
   hostLine: { flexShrink: 1, minWidth: 0 },
   kept: { flexShrink: 0 },
   // Each piece at its own width, wherever the line stands.

@@ -40,6 +40,11 @@ final class StorageAndCaptureTests: XCTestCase {
 
   func testAnchorClampsToPlayableScrollRangeAfterResize() {
     XCTAssertEqual(ScrollAnchor.clamped(target: 900, content: 1000, viewport: 400, leadingInset: 0), 600)
+    // Bottom/trailing floating bar inset extends the reachable scroll end by trailingInset.
+    XCTAssertEqual(
+      ScrollAnchor.clamped(target: 900, content: 1000, viewport: 400, leadingInset: 0, trailingInset: 80),
+      680
+    )
     XCTAssertEqual(ScrollAnchor.clamped(target: -40, content: 200, viewport: 400, leadingInset: 12), -12)
     XCTAssertEqual(ScrollAnchor.clamped(target: .nan, content: 1000, viewport: 400, leadingInset: 0), 0)
   }

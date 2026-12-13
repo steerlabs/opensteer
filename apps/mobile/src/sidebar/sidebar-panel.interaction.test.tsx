@@ -145,6 +145,7 @@ vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => n
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
+  useTopBand: () => ({ inBand: false, left: 0, right: 0, rowTop: 0, under: 0 }),
 }));
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
 vi.mock("./saved-tasks.js", () => ({ SavedTasks: () => null }));

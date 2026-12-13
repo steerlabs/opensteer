@@ -303,8 +303,15 @@ const phones = [
   duo,
 ];
 
-/** The reading column a pane wider than it keeps the row to (`deriveLayout`). */
-const readingWidth = 560;
+const { deriveCenteredColumnMargin, deriveLayout } = await import("../layout.js");
+/** The reading column margin a pane wider than `readingWidth` applies (`deriveLayout`). */
+function barMargin(phone: LayoutPhone): number {
+  const usableWidth = Math.max(0, phone.window.width - phone.insets.left - phone.insets.right);
+  const { readingWidth } = deriveLayout(phone.window.width, phone.window.height, {
+    insets: phone.insets,
+  });
+  return deriveCenteredColumnMargin({ maxContentWidth: readingWidth, viewportWidth: usableWidth });
+}
 
 describe("the tab dock beside Home's composer", () => {
   for (const phone of [compact, ...others])
@@ -322,7 +329,7 @@ describe("the tab dock beside Home's composer", () => {
         // The composer's own gutter at the leading end, the same at the dock's trailing end, and
         // eight points between them; in a pane wider than the reading column, at its ends.
         const gutter = 8;
-        const margin = Math.max(0, (phone.window.width - readingWidth) / 2);
+        const margin = barMargin(phone);
         expect(bar.x).toBeCloseTo(margin + phone.insets.left + gutter, 1);
         expect(right(dock)).toBeCloseTo(
           phone.window.width - margin - phone.insets.right - gutter,

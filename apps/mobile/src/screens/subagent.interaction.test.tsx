@@ -84,6 +84,7 @@ vi.mock("../ui/action-review.js", () => ({ ActionReviewSheet: () => null }));
 vi.mock("../ui/foreground.js", () => ({ useAppForeground: () => true }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
   useGutter: () => 16,
   useReadingColumn: () => null,
 }));

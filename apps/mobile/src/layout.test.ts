@@ -3,12 +3,18 @@ vi.mock("react-native", () => ({ Platform: { OS: "ios", Version: "26" } }));
 
 import type { ReservedRegion } from "react-native-reserved-regions";
 import {
+  androidReadingMaxWidth,
+  chatContentMaxWidth,
+  deriveCenteredColumnMargin,
+  deriveCenteredContentHorizontalPadding,
+  deriveLayout,
   derivePagePair,
   deriveShell,
   noInsets,
   occlusionClearance,
   sidebarBottom,
   sidebarTop,
+  tapFloor,
   type PagePair,
   type PairInput,
   type ShellInput,
@@ -290,23 +296,26 @@ describe("occlusion clearance", () => {
 });
 
 describe("the sidebar's ends", () => {
-  it("stays under any status bar, and rises only into iPhone Duo's band", () => {
-    // iPhone 17 Pro and iPhone Air: the clock stands over the sidebar.
-    expect(sidebarTop(62, 0, true)).toBe(62);
-    expect(sidebarTop(68, 0, true)).toBe(68);
-    // iPhone Duo's inner screen, level with the Menu button.
-    expect(sidebarTop(82, 0, true)).toBe(26);
+  it("stays under any status bar, and rises only into iPhone Duo's top band", () => {
+    // iPhone 17 Pro and iPhone Air: out of band, clock stands over the sidebar.
+    expect(sidebarTop({ inBand: false, rowTop: 62 }, 0)).toBe(62);
+    expect(sidebarTop({ inBand: false, rowTop: 68 }, 0)).toBe(68);
+    // iPhone Duo's inner screen: in band, level with UIKit's band row.
+    expect(sidebarTop({ inBand: true, rowTop: 28 }, 0)).toBe(28);
     // Its cover, whose status bar stands aside: only the screen's corner is left.
-    expect(sidebarTop(0, 0, true)).toBe(8);
-    // An Android status bar is always over the sidebar, however tall its cutout.
-    expect(sidebarTop(82, 0, false)).toBe(82);
+    expect(sidebarTop({ inBand: false, rowTop: 0 }, 0)).toBe(8);
+    // An Android status bar is always out of band, however tall its cutout.
+    expect(sidebarTop({ inBand: false, rowTop: 82 }, 0)).toBe(82);
   });
 
   it("drops below a reported obstruction wherever the head would rise to", () => {
-    expect(sidebarTop(82, 60, true)).toBe(60);
+    expect(sidebarTop({ inBand: true, rowTop: 28 }, 60)).toBe(60);
   });
 
   it("gives back only the empty part of iOS's indicator zone, and none of Android's bar", () => {
+    expect(tapFloor(34, true)).toBe(20);
+    expect(tapFloor(14, true)).toBe(14);
+    expect(tapFloor(48, false)).toBe(48);
     expect(sidebarBottom(34, 0, true)).toBe(20);
     expect(sidebarBottom(20, 0, true)).toBe(20);
     expect(sidebarBottom(0, 0, true)).toBe(8);
@@ -486,5 +495,130 @@ describe("the shell and the page pair together", () => {
       regions: [division(0, 420, 900, 20)],
     });
     expect(result.content).toEqual({ height: 460, width: 900, x: 0, y: 440 });
+  });
+});
+
+describe("deriveLayout and centred reading columns", () => {
+  it("keeps compact iOS phones unbounded and gives unfolded iPhone Duo 20pt gutters with a 960pt reading cap", () => {
+    expect(deriveLayout(393, 852, { platform: "ios" })).toEqual({
+      gutter: 16,
+      kind: "compact",
+      readingWidth: null,
+    });
+    expect(deriveLayout(466, 678, { insets: { left: 0, right: 84 }, platform: "ios" })).toEqual({
+      gutter: 16,
+      kind: "compact",
+      readingWidth: null,
+    });
+    // iPhone Duo unfolded portrait (669x951 and 704x1000) and landscape detail pane beside sidebar.
+    expect(deriveLayout(669, 951, { platform: "ios" })).toEqual({
+      gutter: 20,
+      kind: "medium",
+      readingWidth: chatContentMaxWidth,
+    });
+    expect(deriveLayout(704, 1000, { platform: "ios" })).toEqual({
+      gutter: 20,
+      kind: "medium",
+      readingWidth: chatContentMaxWidth,
+    });
+    expect(deriveLayout(631, 669, { platform: "ios" })).toEqual({
+      gutter: 20,
+      kind: "medium",
+      readingWidth: chatContentMaxWidth,
+    });
+    // Wide tablets and full-width Duo landscape use split gutters with the same 960pt iOS cap.
+    expect(deriveLayout(860, 820, { platform: "ios" })).toEqual({
+      gutter: 24,
+      kind: "split",
+      readingWidth: chatContentMaxWidth,
+    });
+    expect(deriveLayout(1366, 1024, { platform: "ios" })).toEqual({
+      gutter: 24,
+      kind: "split",
+      readingWidth: chatContentMaxWidth,
+    });
+    // Phone landscape stays compact when height is under 600pt.
+    expect(deriveLayout(852, 393, { platform: "ios" })).toEqual({
+      gutter: 16,
+      kind: "compact",
+      readingWidth: null,
+    });
+  });
+
+  it("classifies width by usable width after horizontal safe-area insets", () => {
+    expect(deriveLayout(640, 900, { insets: { left: 0, right: 84 }, platform: "ios" })).toEqual({
+      gutter: 16,
+      kind: "compact",
+      readingWidth: null,
+    });
+  });
+
+  it("caps Android reading width at 640pt across compact, medium and split panes", () => {
+    expect(deriveLayout(393, 852, { platform: "android" })).toEqual({
+      gutter: 16,
+      kind: "compact",
+      readingWidth: androidReadingMaxWidth,
+    });
+    expect(deriveLayout(704, 1000, { platform: "android" })).toEqual({
+      gutter: 20,
+      kind: "medium",
+      readingWidth: androidReadingMaxWidth,
+    });
+    expect(deriveLayout(1200, 800, { platform: "android" })).toEqual({
+      gutter: 24,
+      kind: "split",
+      readingWidth: androidReadingMaxWidth,
+    });
+  });
+
+  it("pads edge-to-edge on unfolded iPhone Duo and centres only once usable width exceeds maxContentWidth", () => {
+    // Unfolded iPhone Duo (669pt): zero centring margin -> 20pt gutters on each side (629pt text).
+    expect(
+      deriveCenteredColumnMargin({ maxContentWidth: chatContentMaxWidth, viewportWidth: 669 }),
+    ).toBe(0);
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        maxContentWidth: chatContentMaxWidth,
+        minimumPadding: 20,
+        viewportWidth: 669,
+      }),
+    ).toBe(20);
+
+    // 13" iPad full-screen (1366pt): 203pt centring margin + 24pt gutter each side.
+    expect(
+      deriveCenteredColumnMargin({ maxContentWidth: chatContentMaxWidth, viewportWidth: 1366 }),
+    ).toBe(203);
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        maxContentWidth: chatContentMaxWidth,
+        minimumPadding: 24,
+        viewportWidth: 1366,
+      }),
+    ).toBe(227);
+
+    // Android foldable (704dp): 32dp centring margin + 20dp gutter each side.
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        maxContentWidth: androidReadingMaxWidth,
+        minimumPadding: 20,
+        viewportWidth: 704,
+      }),
+    ).toBe(52);
+
+    // Unbounded (null) and non-finite inputs stay at minimumPadding.
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        maxContentWidth: null,
+        minimumPadding: 16,
+        viewportWidth: 1200,
+      }),
+    ).toBe(16);
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        maxContentWidth: Number.NaN,
+        minimumPadding: 16,
+        viewportWidth: Number.NaN,
+      }),
+    ).toBe(16);
   });
 });

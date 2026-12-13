@@ -114,8 +114,8 @@ function PanePage(
   const keyboard = useKeyboardVisible();
   const cellular = useCellular();
   const { fontScale } = useWindowDimensions();
-  // As wide as the reading column and its gutters, so it lines up with the words under it.
-  const column = useLayout().readingWidth + 2 * space[16];
+  // As wide as the reading column (or the full pane when unbounded), so it lines up with the words under it.
+  const column = useLayout().readingWidth;
   const yielding = props.yielding === true;
   const runId = authorized ? props.runId : null;
   const { acting, place } = useRunPlaceView(hostClient, runId, threadId);
@@ -135,7 +135,7 @@ function PanePage(
         ? null
         : {
             height: size.height - top - clearance - runPageHandleHeight,
-            width: Math.min(size.width, column),
+            width: column === null ? size.width : Math.min(size.width, column),
           },
     headHasRoom: true,
     transcript: Math.round(runPageKeptTranscript * Math.min(fontScale, 2)),
@@ -181,7 +181,7 @@ function BesideRow(props: SlotProps): ReactNode {
   const { acting, entry, place } = useRunPlaceView(hostClient, props.runId, threadId);
   const authorized = useHostSelector(hostClient, selectAuthorized);
   const foreground = useAppForeground();
-  const column = useLayout().readingWidth + 2 * space[16];
+  const column = useLayout().readingWidth;
   const current = useNavigationState(layoutRoute);
   const inFront =
     current?.name === "WorkspaceBrowser" &&
@@ -225,7 +225,7 @@ function BesideRow(props: SlotProps): ReactNode {
  */
 const RunPagePanel = memo(function RunPagePanel(props: {
   readonly active: boolean;
-  readonly column: number;
+  readonly column: number | null;
   readonly acting: boolean;
   readonly place: RunPlaceView;
   readonly hostClient: HostClient;
@@ -292,7 +292,7 @@ const RunPagePanel = memo(function RunPagePanel(props: {
         }}
         style={({ pressed }) => [
           page === null
-            ? [styles.row, { maxWidth: props.column, paddingHorizontal: gutter }]
+            ? [styles.row, { maxWidth: props.column ?? undefined, paddingHorizontal: gutter }]
             : styles.page,
           pressed && (page === null ? styles.rowPressed : styles.pagePressed),
         ]}
