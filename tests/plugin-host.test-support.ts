@@ -1,3 +1,9 @@
+import type { CommandRegistry, ActorCommandHandler } from "../apps/host/src/commands/registry.js";
+import { CommandTools } from "../apps/host/src/mcp/handlers/commands.js";
+import type { AdministrationToolHandlers } from "../apps/host/src/mcp/handlers/administration.js";
+import { hostBackgroundCommand } from "../apps/host/src/plugins/host/host-resources.js";
+import { EventEmitter } from "node:events";
+import type { CallbackInput } from "../packages/plugin-host/src/protocol.js";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -71,7 +77,10 @@ const files = async () => {
   };
 };
 
-export async function hostFixture() {
+export async function hostFixture(
+  options: { files?: Record<string, string>; keepForMs?: number } = {},
+) {
+  const events = new EventEmitter<{ report: [CallbackInput<"/report">]; admitted: [string] }>();
   const clone = await cloneTestDatabase("host");
   const database = createDatabase({ connectionString: clone.url });
   const directory = await realpath(await mkdtemp(join(tmpdir(), "opensteer-host-tools-")));
@@ -84,6 +93,7 @@ export async function hostFixture() {
   };
   const storage = new PluginHostStore(database);
   let executions: PluginExecutions;
+  let stopped = false;
   const start = async () => {
     const store = new OpensteerStore(database);
     const records = new PluginAgentStore(database);
@@ -91,6 +101,7 @@ export async function hostFixture() {
       store,
       settings: records,
       owner: async () => owner,
+      computerStopped: () => stopped,
       beforeAuthorize: () => executions.settled(),
     });
     const service = new PluginService({
@@ -118,15 +129,28 @@ export async function hostFixture() {
       selfOrigin: "https://home.example.com",
       artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
       idleMs: 0,
+      ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
       vault,
       engine: service,
       authority,
       records,
       owner: async () => owner,
-      dataChanged: () => {},
+      notices: { dataChanged() {}, pluginChanged() {} },
       onError,
     });
-    await host.start();
+    const { background } = host;
+    const wake = background.wake;
+    background.wake = async (request) => {
+      const result = await wake(request);
+      if (request.phase === "begin" && result.invocation) events.emit("admitted", request.plugin);
+      return result;
+    };
+    const report = background.report;
+    background.report = async (...args) => {
+      const result = await report(...args);
+      events.emit("report", args[0].input);
+      return result;
+    };
     executions = new PluginExecutions({
       service,
       store,
@@ -142,7 +166,28 @@ export async function hostFixture() {
         void executions.stopForBinding(binding).catch(onError);
       },
     });
+    const control: ActorCommandHandler<"plugins.schedule.run" | "plugins.workflow.stop"> = {
+      accepts: "any",
+      record: true,
+      async run(_actor, command, { authority }) {
+        if (!authority) throw new Error("Expected an admitted agent");
+        const result = await hostBackgroundCommand(host.tools, authority.caller.userId, command);
+        if (!result) throw new Error("Expected a host plugin");
+        return result;
+      },
+    };
+    const door = new CommandTools({
+      database,
+      registry: {
+        "plugins.schedule.run": control,
+        "plugins.workflow.stop": control,
+      } as unknown as CommandRegistry,
+      requests: () => undefined,
+      administration: {} as AdministrationToolHandlers,
+      secretDigestKey: credentialKey,
+    });
     const handlers = new PluginToolHandlers({
+      command: (call) => door.opensteer_command(call),
       agentWork: () => agentWork,
       service,
       authority,
@@ -159,6 +204,7 @@ export async function hostFixture() {
     }).handlers();
     await executions.recover();
     await service.start();
+    await host.start();
     const close = async () => {
       agentWork.shutdown();
       await agentWork.drain();
@@ -192,7 +238,7 @@ export async function hostFixture() {
   let home = await start();
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => home.close() }));
   const source = {
-    files: await files(),
+    files: options.files ?? (await files()),
     packageJson: { name: "notes", dependencies: { apps: "^2.0.0" } },
   };
   const compiled = await home.client.compile(source);
@@ -253,7 +299,9 @@ export async function hostFixture() {
     const plugin = draft.pluginId;
     const build = built.digest;
     const prepared = await home.part.prepare(owner, plugin, build);
-    const background = home.grants.background({
+    const background = home.grants.issue({
+      caller: null,
+      purpose: "hook",
       ownerId: owner,
       plugin,
       build,
@@ -285,7 +333,7 @@ export async function hostFixture() {
         { context: { kind: "tool", name: "my_accounts", via: "call", reference: randomUUID() } },
       );
     } finally {
-      home.grants.endBackground(plugin);
+      background.release();
     }
   }
   async function install(name: string) {
@@ -373,6 +421,9 @@ export async function hostFixture() {
     });
   }
   return {
+    setStopped(value: boolean) {
+      stopped = value;
+    },
     get home() {
       return home;
     },
@@ -381,6 +432,8 @@ export async function hostFixture() {
     },
     database,
     storage,
+    events,
+    build,
     owner,
     errors,
     run,

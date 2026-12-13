@@ -1931,6 +1931,7 @@ export async function createHostRuntime(
     const credentials = new CredentialService({ key: credentialKey, store });
     const pluginAgentStore = new PluginAgentStore(database);
     const pluginStopCoordinator = new PluginStopCoordinator({
+      background: () => pluginHost?.background,
       pluginService: () => pluginService,
       pluginExecutions: () => pluginExecutions,
       hasUnfinishedWorkflows: () => hasUnfinishedPluginWorkflows(database),
@@ -2907,7 +2908,7 @@ export async function createHostRuntime(
       records: pluginAgentStore,
       localProviders: providerNames,
       owner: async () => (await personalSettings(database)).ownerId,
-      dataChanged: (owner, plugin) => notices.dataChanged(owner, plugin),
+      notices,
       afterStart: (owner) => finishPluginRemovals?.(owner) ?? Promise.resolve(),
       onState: (state) => {
         // The person sees one plugin banner: the host's trouble shows when the engine has none.
@@ -4547,6 +4548,8 @@ export async function createHostRuntime(
       settings: pluginAgentStore,
       accountLinked: pluginAccountLinked,
       host: hostServices.part,
+      hostTools: hostServices.tools,
+      background: hostServices.background,
       hostCode: (owner, pluginId) => hostServices.code(owner, pluginId),
       hostState: () => hostServices.process.state(),
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),

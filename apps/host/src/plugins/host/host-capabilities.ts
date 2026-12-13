@@ -9,6 +9,9 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
   callbacks,
+  wakeControl,
+  type WakeRequest,
+  type WakeAnswer,
   type Callback,
   type CallbackInput,
   type CallbackOutput,
@@ -36,11 +39,11 @@ export interface IssuedInvocation {
 /** The invocations the Home has issued and not yet released. */
 export class HostInvocations {
   readonly #live = new Map<string, HostInvocation>();
+  readonly wake: ((request: WakeRequest) => Promise<WakeAnswer>) | undefined;
+  constructor(wake?: (request: WakeRequest) => Promise<WakeAnswer>) {
+    this.wake = wake;
+  }
 
-  /**
-   * Issues an invocation. `id` is given only to reissue one the host already holds, such as the
-   * background invocation an activation stored for its alarms; otherwise a fresh one is made.
-   */
   issue(grant: Omit<HostInvocation, "id"> & { readonly id?: string }): IssuedInvocation {
     const invocation: HostInvocation = {
       id: grant.id ?? randomUUID(),
@@ -193,12 +196,22 @@ export async function startHostCapabilityServer(
 ): Promise<HostCapabilityServer> {
   const serve = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "";
-    if (!Object.hasOwn(callbacks, path)) throw new Refusal(404, "Unknown capability");
+    if (path !== "/wake" && !Object.hasOwn(callbacks, path))
+      throw new Refusal(404, "Unknown capability");
     if (request.method !== "POST") throw new Refusal(405, "Expected POST");
     if (!authorized(request.headers.authorization, options.token))
       throw new Refusal(401, "Unauthorized");
     const end = options.onCall?.();
     try {
+      if (path === "/wake") {
+        const parsed = wakeControl.input.safeParse(await body(request));
+        if (!parsed.success) throw new Refusal(400, "Invalid wake request");
+        const result = (await options.invocations.wake?.(parsed.data)) ?? { invocation: null };
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify(wakeControl.output.parse(result)));
+        return;
+      }
       const route = path as Callback;
       const parsed = callbacks[route].input.safeParse(await body(request));
       if (!parsed.success) throw new Refusal(400, "Invalid capability arguments");

@@ -52,6 +52,13 @@ import {
   workflowRuns,
   type HostCodeView,
 } from "./parts/sandbox-screens.js";
+import type { HostTools } from "./host/host-tools.js";
+import type { HostBackground } from "./host/host-background.js";
+import {
+  hostScheduleRuns,
+  hostWorkflowRuns,
+  hostBackgroundCommand,
+} from "./host/host-resources.js";
 import type { HostPart } from "./host/host-part.js";
 import type { PluginHostState } from "./host/host-process.js";
 import { keysetPage } from "./keyset-page.js";
@@ -150,6 +157,8 @@ export interface PluginOwnerApiOptions {
   /** Plugins whose code runs on the plugin host: their account hooks and their source. */
   readonly host?: Pick<HostPart, "unlinking" | "accountsChanged" | "source">;
   /** What a host plugin's code shows: its tools, skills, schedules and workflows. */
+  readonly hostTools?: HostTools;
+  readonly background?: Pick<HostBackground, "changed">;
   readonly hostCode?: (owner: UserId, pluginId: string) => Promise<HostCodeView>;
   /** The plugin host's state, shown in the engine's banner when the engine itself is fine. */
   readonly hostState?: () => PluginHostState;
@@ -409,9 +418,10 @@ export class PluginOwnerApi {
       },
       "plugins.schedule.runs": async (input, context) => {
         const session = await this.#owner(context);
-        // A host plugin's runs are its own background work's, never the engine's.
-        if ((await catalogue.row(session.user.id, input.pluginId))?.host)
-          return rpcSuccess({ cursor: null, pending: [], runs: [] });
+        if (this.#options.hostTools) {
+          const result = await hostScheduleRuns(this.#options.hostTools, session.user.id, input);
+          if (result) return rpcSuccess(result);
+        }
         return rpcSuccess(await scheduleRuns(service, input));
       },
       "plugins.workflow.runs": async (input, context) => {
@@ -420,6 +430,10 @@ export class PluginOwnerApi {
         // plugin's workflows are its own background work's.
         const row = await catalogue.row(session.user.id, input.pluginId);
         if (!row) throw notFound();
+        if (row.host && this.#options.hostTools) {
+          const result = await hostWorkflowRuns(this.#options.hostTools, session.user.id, input);
+          if (result) return rpcSuccess(result);
+        }
         if (!row.sandbox || row.host) return rpcSuccess({ runs: [], cursor: null });
         return rpcSuccess(await workflowRuns(service, input));
       },
@@ -575,6 +589,10 @@ export class PluginOwnerApi {
           service.manage({ operation, input: input as Record<string, PluginJson> }, owner),
         ),
       );
+    if (this.#options.hostTools) {
+      const result = await hostBackgroundCommand(this.#options.hostTools, userId, command);
+      if (result) return result;
+    }
     switch (command.type) {
       case "plugins.publish": {
         const published = await publisher.publish(
@@ -698,6 +716,7 @@ export class PluginOwnerApi {
           : command.pluginId;
         if (!pluginId) throw notFound();
         await settings.setAccess(userId, pluginId, command.access, widens);
+        await this.#options.background?.changed(pluginId);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
         // Off takes the page away, and On brings it back.
         this.#options.changed(userId, pageChange(pluginId));

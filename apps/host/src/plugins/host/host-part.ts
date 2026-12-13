@@ -56,7 +56,8 @@ export interface HostPartOptions {
   readonly store: Pick<PluginHostStore, "recordBuild" | "build">;
   readonly plugins: Pick<PluginStore, "get" | "inventoryPage" | "versions">;
   readonly settings: Pick<HostSettings, "generate">;
-  readonly grants: Pick<HostGrants, "issue" | "background" | "endBackground">;
+  readonly grants: Pick<HostGrants, "issue">;
+  readonly background: Pick<import("./host-background.js").HostBackground, "activated" | "changed">;
   /** The plugin engine, which keeps every plugin's linked accounts. */
   readonly engine: Engine;
   /**
@@ -181,8 +182,8 @@ export class HostPart {
   }
 
   /**
-   * Brings the plugin's host to the version the registry has active: its generated settings, its
-   * background invocation, the build its alarms run, its tools listed, and each linked account
+   * Brings the plugin's host to the version the registry has active: its generated settings,
+   * the build its alarms run, its tools listed, and each linked account
    * offered to the new build's link hooks. Idempotent, so a publish or activation whose reply was
    * lost repeats it, as does the host's next start.
    */
@@ -201,16 +202,11 @@ export class HostPart {
       // The engine hides the slots a new declaration dropped but keeps their links; unlink them.
       if (accountsOnly) await PluginAccounts.reconcile(this.#options.engine, pluginId);
       const links = await this.#links(pluginId, description);
-      const { invocation } = this.#options.grants.background({
-        ownerId: owner,
-        plugin: pluginId,
-        build: code.build,
-        slots: description.accounts,
-        links,
-      });
-      await this.#options.client
-        .activate(pluginId, code.build, invocation.id)
-        .catch((error: unknown) => hostPartError(error));
+      await this.#options.background.activated(pluginId, code.build, () =>
+        this.#options.client
+          .activate(pluginId, code.build, randomUUID())
+          .catch((error: unknown) => hostPartError(error)),
+      );
       this.#activated.set(pluginId, code.build);
       if (description.hooks?.onLink)
         for (const link of links.filter(({ current }) => current))
@@ -220,9 +216,8 @@ export class HostPart {
   }
 
   /**
-   * Activates every host plugin this Home has not yet brought to its active build: after the
-   * Home starts, the host holds no live background invocation, and an activation a crash cut
-   * short left the host on the build before.
+   * Activates every host plugin this Home has not yet brought to its active build: an activation a crash
+   * cut short can leave the host on the build before.
    */
   async reconcile(owner: UserId): Promise<void> {
     const { items } = await this.#options.plugins.inventoryPage(owner, { limit: pluginListLimit });
@@ -254,8 +249,7 @@ export class HostPart {
   }
 
   /**
-   * After a link changes: the background invocation is reissued with the plugin's links now,
-   * the tools are listed again, and each account just linked to `requirement` is offered to the
+   * After a link changes: the tools are listed again, and each account just linked to `requirement` is offered to the
    * build's link hooks. A hook's failure is reported, never undoes the link.
    */
   accountsChanged(
@@ -268,14 +262,6 @@ export class HostPart {
       if (!active) return;
       const { code, description } = active;
       const links = await this.#links(pluginId, description);
-      if (this.#activated.get(pluginId) === code.build)
-        this.#options.grants.background({
-          ownerId: owner,
-          plugin: pluginId,
-          build: code.build,
-          slots: description.accounts,
-          links,
-        });
       if (linked && description.hooks?.onLink)
         for (const link of links)
           if (
@@ -340,7 +326,7 @@ export class HostPart {
       return false;
     }
     return this.#queue.run(pluginId, async () => {
-      this.#options.grants.endBackground(pluginId);
+      await this.#options.background.changed(pluginId);
       this.#activated.delete(pluginId);
       this.#options.listing.forget(pluginId);
       try {

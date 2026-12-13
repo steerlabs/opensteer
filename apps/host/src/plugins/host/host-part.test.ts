@@ -108,11 +108,15 @@ function part(options: {
     settings: { generate: vi.fn(async () => calls.push("settings")) as never },
     grants: {
       issue: vi.fn(() => ({ invocation: { id: "hook" }, release: () => {} }) as never),
-      background: vi.fn((grant: Parameters<HostPartOptions["grants"]["background"]>[0]) => {
-        calls.push(`background ${grant.links.map(({ account }) => account).join(",")}`);
-        return { invocation: { id: "background:p" }, release: () => {} } as never;
-      }),
-      endBackground: vi.fn(() => calls.push("end background")),
+    },
+    background: {
+      activated: async (id, build, activate) => {
+        calls.push("background " + id + " " + build);
+        await activate();
+      },
+      changed: async (id) => {
+        calls.push("end background " + id);
+      },
     },
     engine: { installed, unlinkAccount, accountList: vi.fn() } as never,
     listing: {
@@ -140,8 +144,8 @@ describe("activate", () => {
     expect(installed).not.toHaveBeenCalled();
     expect(calls).toEqual([
       "settings",
-      "background ",
-      `activate p ${build} background:p`,
+      `background p ${build}`,
+      expect.stringMatching(new RegExp("^activate p " + build + " [a-f0-9-]{36}$", "u")),
       "list tools",
     ]);
   });
@@ -155,8 +159,8 @@ describe("activate", () => {
     );
     expect(calls).toEqual([
       "settings",
-      "background acct-1,acct-2",
-      `activate p ${build} background:p`,
+      `background p ${build}`,
+      expect.stringMatching(new RegExp("^activate p " + build + " [a-f0-9-]{36}$", "u")),
       "list tools",
     ]);
   });
@@ -232,7 +236,7 @@ describe("remove", () => {
   test("a removal that may start the host ends the background work and deletes the data", async () => {
     const { part: host, calls } = part({ accountsOnly: false });
     expect(await host.remove("p", { start: true })).toBe(true);
-    expect(calls).toEqual(["end background", "forget tools", "remove p"]);
+    expect(calls).toEqual(["end background p", "forget tools", "remove p"]);
   });
 });
 

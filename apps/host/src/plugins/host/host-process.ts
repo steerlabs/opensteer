@@ -75,6 +75,8 @@ export interface PluginHostProcessOptions {
   readonly artifact?: string;
   /** Quiet time after which a host with nothing to do is stopped. Default five minutes. */
   readonly idleMs?: number;
+  /** Keep a quiet host for a wake within this window. Default two minutes. */
+  readonly keepForMs?: number;
   /** When any plugin's mirrored wake is next due (epoch ms), or null when none is. */
   readonly nextWakeAt?: () => number | null;
   /** Work in the Home that needs the host up though no request is in flight. */
@@ -273,7 +275,7 @@ export class PluginHostProcess {
       return false;
     if (Date.now() - this.#lastActivity < this.#idleMs) return false;
     const wake = this.#options.nextWakeAt?.() ?? null;
-    return wake === null || wake - Date.now() >= keepForMs;
+    return wake === null || wake - Date.now() >= (this.#options.keepForMs ?? keepForMs);
   }
 
   #lease(running: Running): HostLease {

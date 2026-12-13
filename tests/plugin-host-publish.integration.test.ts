@@ -15,7 +15,7 @@ import {
   pluginFixture,
   runnerHome,
 } from "../apps/host/src/plugins/parts/server-runner.test-support.js";
-import { backgroundInvocation } from "../apps/host/src/plugins/host/host-grants.js";
+import { PluginHostError } from "../apps/host/src/plugins/host/host-error.js";
 
 type File = { readonly path: string; readonly content: string };
 const personal = { caller: "personal", mode: "automatic" } as const;
@@ -139,15 +139,28 @@ async function version(pluginId: string, number: number) {
     .executeTakeFirst();
 }
 
-/** The build the plugin's background work runs under in the host, while one is live. */
+/** Observe a real wake, including the end of its per-call account grant. */
 async function background(pluginId: string, number: number) {
   const code = (await version(pluginId, number))?.host;
   if (!code) throw new Error("Not a host version");
-  return runtime().pluginHost.invocations.resolve({
-    plugin: pluginId,
-    build: code.build,
-    invocation: backgroundInvocation(pluginId),
-  });
+  const { client, grants, invocations } = runtime().pluginHost;
+  const issued = vi.spyOn(grants, "issue");
+  try {
+    await client.wake(pluginId);
+    const grant = issued.mock.results.find(
+      ({ value }) => value?.invocation.plugin === pluginId && value.invocation.build === code.build,
+    )?.value;
+    if (!grant) return;
+    expect(
+      invocations.resolve({ plugin: pluginId, build: code.build, invocation: grant.invocation.id }),
+    ).toBeUndefined();
+    return grant.invocation;
+  } catch (error) {
+    if (error instanceof PluginHostError && error.message === "No active build") return;
+    throw error;
+  } finally {
+    issued.mockRestore();
+  }
 }
 
 /** The plugin's own database, as the host holds it. */
@@ -241,8 +254,7 @@ test("an API-key account links through the existing command and reaches both sid
 
   const account = await linkBank(pluginId);
   expect(await engineLinks(pluginId)).toEqual([account]);
-  // The host's background work is reissued with the link once the command settles.
-  await vi.waitFor(async () => expect((await background(pluginId, 1))?.links).toEqual([account]));
+  expect((await background(pluginId, 1))?.links).toEqual([account]);
 
   // Unlinking reaches both sides too.
   const unlinked = await command({
@@ -411,7 +423,8 @@ test("removing a plugin deletes its data, links and state, and is safe to repeat
   expect(await engineLinks(pluginId)).toEqual([account]);
   expect(await tables(pluginId)).toEqual(["notes"]);
   const { build } = (await version(pluginId, 1))!.host!;
-  expect(await background(pluginId, 1)).toBeDefined();
+  const grant = await background(pluginId, 1);
+  expect(grant).toBeDefined();
   const idempotencyKey = randomUUID();
   const remove = () =>
     api()["commands.dispatch"]({ type: "plugins.remove", idempotencyKey, pluginId });
@@ -424,7 +437,7 @@ test("removing a plugin deletes its data, links and state, and is safe to repeat
     runtime().pluginHost.invocations.resolve({
       plugin: pluginId,
       build,
-      invocation: backgroundInvocation(pluginId),
+      invocation: grant!.id,
     }),
   ).toBeUndefined();
   expect(await tables(pluginId)).toEqual([]);
@@ -508,10 +521,15 @@ describe("a publish cut short at any step leaves nothing, or a state its retry c
     expect(await background(pluginId, 1)).toBeUndefined();
     // The host's next start brings every host plugin to its active build.
     expect(await runtime().pluginHost.process.stopIfIdle()).toBe(true);
-    await runtime().pluginHost.client.health();
-    await vi.waitFor(async () => expect(await background(pluginId, 1)).toBeDefined(), {
-      timeout: 30_000,
+    const reconciled = Promise.withResolvers<void>();
+    const reconcile = part.reconcile.bind(part);
+    vi.spyOn(part, "reconcile").mockImplementationOnce(async (owner) => {
+      await reconcile(owner);
+      reconciled.resolve();
     });
+    await runtime().pluginHost.client.health();
+    await reconciled.promise;
+    expect(await background(pluginId, 1)).toBeDefined();
     // Retrying the same command answers with the version it made.
     const retried = await publish(name, plugin("crash-before-activation"), attempt);
     expect(retried.ok ? retried.data : retried.error).toMatchObject({ pluginId, version: 1 });

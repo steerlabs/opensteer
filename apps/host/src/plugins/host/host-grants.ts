@@ -33,8 +33,6 @@ export interface HostGrant {
   readonly slots: readonly Pick<AccountDeclaration, "name" | "owner" | "many">[];
   /** The plugin's links as the engine records them; only current ones are usable. */
   readonly links: Readonly<EngineAccountMetadata["links"]>;
-  /** Given only to reissue an invocation the host already holds. */
-  readonly id?: string;
   /**
    * Checked again before each capability call the invocation makes: the caller may still act on
    * this plugin and build. A failure refuses that call; the invocation itself ends on release.
@@ -68,7 +66,6 @@ export class HostGrants {
   readonly invocations: HostInvocations;
   readonly #engine: Engine;
   readonly #live = new Map<string, Live>();
-  readonly #background = new Map<string, IssuedInvocation>();
 
   constructor(invocations: HostInvocations, engine: Engine) {
     this.invocations = invocations;
@@ -77,7 +74,6 @@ export class HostGrants {
 
   issue(grant: HostGrant): IssuedInvocation {
     const issued = this.invocations.issue({
-      ...(grant.id === undefined ? {} : { id: grant.id }),
       caller: grant.caller,
       plugin: grant.plugin,
       build: grant.build,
@@ -152,29 +148,4 @@ export class HostGrants {
       },
     };
   }
-
-  /**
-   * Issues the plugin's background invocation, which the host's alarms report under until the
-   * next activation, in place of the one before. Its id stays the plugin's, so a reissue after
-   * the Home restarts names what the host already holds.
-   */
-  background(grant: Omit<HostGrant, "caller" | "purpose" | "id">): IssuedInvocation {
-    this.#background.get(grant.plugin)?.release();
-    const issued = this.issue({
-      ...grant,
-      caller: null,
-      purpose: "call",
-      id: backgroundInvocation(grant.plugin),
-    });
-    this.#background.set(grant.plugin, issued);
-    return issued;
-  }
-
-  /** Ends the plugin's background invocation: its alarms report to no one until it is reissued. */
-  endBackground(plugin: string): void {
-    this.#background.get(plugin)?.release();
-    this.#background.delete(plugin);
-  }
 }
-
-export const backgroundInvocation = (plugin: string) => `background:${plugin}`;

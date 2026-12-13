@@ -699,6 +699,7 @@ export async function sandboxScreen(
 
 /** What a plugin whose code runs on the plugin host shows of that code on its screens. */
 export interface HostCodeView {
+  readonly backgroundUnavailable?: string | null;
   readonly tools: readonly PluginToolView[];
   readonly skills: readonly { readonly name: string; readonly description: string }[];
   readonly schedules: InstalledPluginView["schedules"];
@@ -748,6 +749,7 @@ export async function hostScreen(
       webhooks: [],
       webhookUnavailable: null,
       backgroundUnavailable:
+        input.code.backgroundUnavailable ??
         accounts?.view.backgroundUnavailable ??
         (access === "off" ? "This plugin is off. Its schedules and workflows cannot run." : null),
     } satisfies Partial<InstalledPluginView>,

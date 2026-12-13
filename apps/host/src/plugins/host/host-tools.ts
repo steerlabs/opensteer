@@ -225,6 +225,24 @@ export class HostTools {
     };
   }
 
+  async grant(app: HostPlugin, authorize: () => Promise<void>, signal?: AbortSignal) {
+    await authorize();
+    const detail = app.slots.length
+      ? (await this.options.service.installed({ plugins: [app.id] }, ownerContext, signal)).find(
+          (d) => d.plugin.id === app.id,
+        )
+      : undefined;
+    if (app.slots.length && !detail) throw changed();
+    return {
+      ownerId: app.ownerId,
+      plugin: app.id,
+      build: app.host.build,
+      slots: app.slots,
+      links: detail?.links ?? [],
+      authorize,
+    };
+  }
+
   async mcp(
     app: HostPlugin,
     method: string,
@@ -232,33 +250,13 @@ export class HostTools {
     options: McpOptions = {},
     authorize: () => Promise<void> = () => this.check(app),
   ) {
-    await authorize();
-    const detail = app.slots.length
-      ? (
-          await this.options.service.installed({ plugins: [app.id] }, ownerContext, options.signal)
-        ).find((d) => d.plugin.id === app.id)
-      : undefined;
-    if (app.slots.length && !detail) throw changed();
-    return hostMcp(
-      this.options.client,
-      this.options.grants,
-      {
-        ownerId: app.ownerId,
-        plugin: app.id,
-        build: app.host.build,
-        slots: app.slots,
-        links: detail?.links ?? [],
-        authorize,
-      },
-      method,
-      params,
-      {
-        ...options,
-        ...(method === "tools/list"
-          ? {}
-          : { onToolsChanged: () => this.changed(app.ownerId, app.id) }),
-      },
-    );
+    const grant = await this.grant(app, authorize, options.signal);
+    return hostMcp(this.options.client, this.options.grants, grant, method, params, {
+      ...options,
+      ...(method === "tools/list"
+        ? {}
+        : { onToolsChanged: () => this.changed(app.ownerId, app.id) }),
+    });
   }
 
   /** Drops what this Home remembers of a removed plugin's listing; its rows go with the plugin. */

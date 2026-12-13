@@ -13,6 +13,9 @@ import { jsonValue } from "./store-primitives.js";
 export type PluginHostTool = Selectable<DatabaseSchema["pluginHostTools"]>;
 export type PluginHostState = Selectable<DatabaseSchema["pluginHostState"]>;
 export type PluginHostRun = Selectable<DatabaseSchema["pluginHostRuns"]>;
+// A run key can be longer than an owner command's ID, and two jobs can share a slot.
+const runId = sql<string>`encode(sha256(convert_to(json_build_array(plugin_id, kind, name, run_key)::text, 'UTF8')), 'hex')`;
+export type IdentifiedHostRun = PluginHostRun & { id: string };
 export type PluginHostRunKind = PluginHostRun["kind"];
 
 /** One tool as the plugin's MCP server listed it. */
@@ -278,18 +281,57 @@ export class PluginHostStore {
       .executeTakeFirst();
   }
 
+  /** The activation and removal paths lock the plugin for writing. Hold it through both
+   * mirrors so a late report cannot update the next build or resurrect a removed plugin. */
+  async acceptReport(
+    pluginId: string,
+    build: string,
+    report: PluginHostReport,
+    updates: readonly PluginHostRunUpdate[],
+    earlierOnly = false,
+  ): Promise<UserId | undefined> {
+    return this.database.transaction().execute(async (tx) => {
+      const active = await tx
+        .selectFrom("plugins as plugin")
+        .innerJoin("pluginVersions as version", (join) =>
+          join
+            .onRef("version.pluginId", "=", "plugin.id")
+            .onRef("version.version", "=", "plugin.activeVersion"),
+        )
+        .select(["plugin.ownerId", sql<string | null>`version.host->>'build'`.as("build")])
+        .where("plugin.id", "=", pluginId)
+        .where("plugin.deleting", "=", false)
+        .forShare("plugin")
+        .executeTakeFirst();
+      if (active?.build !== build) return;
+      const store = new PluginHostStore(tx);
+      await store.report(pluginId, report, earlierOnly);
+      await store.recordRuns(pluginId, updates);
+      return active.ownerId;
+    });
+  }
+
   /** Mirrors what the plugin reported about itself: when it next wakes, and why it cannot start. */
-  async report(pluginId: string, report: PluginHostReport): Promise<void> {
+  async report(pluginId: string, report: PluginHostReport, earlierOnly = false): Promise<void> {
     const values = {
       nextWakeAt: report.nextWakeAt,
       failure: report.failure && jsonValue(report.failure),
       parked: jsonValue(report.parked),
       updatedAt: new Date(),
     };
+    // Only a wake sees the whole schedule. A concurrent foreground report
+    // can bring that alarm forward but cannot postpone or cancel it.
+    const nextWakeAt = earlierOnly
+      ? sql<Date | null>`least(plugin_host_state.next_wake_at, excluded.next_wake_at)`
+      : sql<Date | null>`excluded.next_wake_at`;
     await this.database
       .insertInto("pluginHostState")
       .values({ pluginId, ...values })
-      .onConflict((conflict) => conflict.column("pluginId").doUpdateSet(values))
+      .onConflict((conflict) =>
+        conflict.column("pluginId").doUpdateSet({ ...values, nextWakeAt })
+          .where(sql<boolean>`(plugin_host_state.next_wake_at, plugin_host_state.failure, plugin_host_state.parked)
+          is distinct from (${nextWakeAt}, excluded.failure, excluded.parked)`),
+      )
       .execute();
   }
 
@@ -301,7 +343,7 @@ export class PluginHostStore {
       .executeTakeFirst();
   }
 
-  #wakeable() {
+  #wakeable(except: readonly string[]) {
     return this.database
       .selectFrom("pluginHostState as state")
       .innerJoin("plugins as plugin", "plugin.id", "state.pluginId")
@@ -311,21 +353,31 @@ export class PluginHostStore {
           .onRef("version.version", "=", "plugin.activeVersion"),
       )
       .where("plugin.deleting", "=", false)
+      .leftJoin("pluginAgentSettings as settings", (join) =>
+        join
+          .onRef("settings.ownerUserId", "=", "plugin.ownerId")
+          .onRef("settings.pluginId", "=", "plugin.id"),
+      )
+      .where("settings.access", "is distinct from", "off")
+      .$if(except.length > 0, (query) => query.where("state.pluginId", "not in", except))
       .where("version.host", "is not", null)
       .where("state.nextWakeAt", "is not", null);
   }
 
   /** The earliest time any active host plugin is due, or null when none is. */
-  async nextWakeAt(): Promise<Date | null> {
-    const row = await this.#wakeable()
+  async nextWakeAt(except: readonly string[] = []): Promise<Date | null> {
+    const row = await this.#wakeable(except)
       .select((eb) => eb.fn.min("state.nextWakeAt").as("at"))
       .executeTakeFirst();
     return row?.at ?? null;
   }
 
   /** The active host plugins due at `now`, earliest first. */
-  due(now: Date): Promise<{ pluginId: string; ownerId: UserId; nextWakeAt: Date }[]> {
-    return this.#wakeable()
+  due(
+    now: Date,
+    except: readonly string[] = [],
+  ): Promise<{ pluginId: string; ownerId: UserId; nextWakeAt: Date }[]> {
+    return this.#wakeable(except)
       .select(["state.pluginId", "plugin.ownerId", "state.nextWakeAt"])
       .where("state.nextWakeAt", "<=", now)
       .orderBy("state.nextWakeAt")
@@ -341,7 +393,7 @@ export class PluginHostStore {
   async recordRuns(pluginId: string, updates: readonly PluginHostRunUpdate[]): Promise<void> {
     const runs = foldRuns(updates);
     if (!runs.length) return;
-    await this.database.transaction().execute(async (tx) => {
+    const write = async (tx: Kysely<DatabaseSchema>) => {
       for (const run of runs) {
         const key = { pluginId, kind: run.kind, name: run.name, runKey: run.runKey };
         if (!run.last) {
@@ -385,7 +437,34 @@ export class PluginHostStore {
           )
           .execute();
       }
-    });
+    };
+    return this.database.isTransaction
+      ? write(this.database)
+      : this.database.transaction().execute(write);
+  }
+
+  run(pluginId: string, id: string) {
+    return this.database
+      .selectFrom("pluginHostRuns")
+      .selectAll()
+      .select(runId.as("id"))
+      .where("pluginId", "=", pluginId)
+      .where(runId, "=", id)
+      .executeTakeFirst();
+  }
+
+  /** One live or retrying slot per job, independent of the history page being viewed. */
+  activeJobs(pluginId: string) {
+    return this.database
+      .selectFrom("pluginHostRuns")
+      .distinctOn("name")
+      .select(["name", "status", "error", "wakeAt", runId.as("id")])
+      .where("pluginId", "=", pluginId)
+      .where("kind", "=", "scheduled")
+      .where("status", "not in", pluginHostEndedRunStatuses)
+      .orderBy("name")
+      .orderBy("updatedAt", "desc")
+      .execute();
   }
 
   /** A page of a plugin's runs of one kind, optionally of one job or workflow, latest change first. */
@@ -396,14 +475,17 @@ export class PluginHostStore {
       readonly name?: string;
       readonly limit: number;
       readonly cursor?: PluginHostRunCursor;
+      readonly ids?: readonly string[];
     },
-  ): Promise<{ items: PluginHostRun[]; nextCursor: PluginHostRunCursor | null }> {
+  ): Promise<{ items: IdentifiedHostRun[]; nextCursor: PluginHostRunCursor | null }> {
     const limit = Math.max(1, Math.min(100, Math.trunc(input.limit)));
     const rows = await this.database
       .selectFrom("pluginHostRuns")
       .selectAll()
       .where("pluginId", "=", pluginId)
       .where("kind", "=", input.kind)
+      .select(runId.as("id"))
+      .$if(input.ids !== undefined, (query) => query.where(runId, "in", input.ids!))
       .$if(input.name !== undefined, (query) => query.where("name", "=", input.name!))
       .$if(input.cursor !== undefined, (query) =>
         query.where(

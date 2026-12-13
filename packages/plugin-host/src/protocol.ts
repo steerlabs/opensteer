@@ -241,8 +241,8 @@ const route = <I extends z.ZodType, O extends z.ZodType>(input: I, output: O) =>
 });
 const named = z.object({ build });
 /** Health is GET. The other control routes are POST. All non-control paths including
- * /mcp carry an unmodified HTTP body and the four routing headers above. The activate
- * context names the Home's background grant, reused by alarms until the next activation. */
+ * /mcp carry an unmodified HTTP body and the four routing headers above. Alarms
+ * request a new background grant for the build selected by activation. */
 export const routes = {
   "/__host/health": route(z.undefined(), ok.extend({ workerdVersion: z.string() })),
   "/__host/compile": route(compile, compiled),
@@ -252,6 +252,7 @@ export const routes = {
   ),
   "/__host/activate": route(named, ok),
   "/__host/wake": route(z.undefined(), ok),
+  "/__host/stop-wake": route(z.undefined(), ok),
   "/__host/account-event": route(
     named.extend({ event }),
     z.discriminatedUnion("ok", [
@@ -265,7 +266,7 @@ export const routes = {
       named.extend({ action: z.enum(["cancel", "rerun"]), run }),
       named.extend({ action: z.literal("runJob"), run: z.object({ name }) }),
     ]),
-    result(z.object({ run, action: z.enum(["cancelled", "restarted", "started"]) })),
+    result(z.object({ run, action: z.enum(["cancelled", "cancelling", "restarted", "started"]) })),
   ),
   "/__host/query": route(query, queryResult),
   "/__host/remove": route(z.undefined(), ok),
@@ -403,6 +404,15 @@ export type CredentialGrant = z.infer<typeof credentialGrant>;
  * links on every callback. Account selectors in the payload grant no authority. */
 export const stamp = z.object({ plugin: name, build, invocation: name });
 export type Stamp = z.infer<typeof stamp>;
+/** Only the trusted object asks for a wake, before it runs any plugin code.
+ * The activation stamp identifies the build, not authority to use an old grant. */
+export const wakeControl = route(
+  stamp.extend({ phase: z.enum(["begin", "end"]), source: z.enum(["wake", "alarm", "queued"]) }),
+  z.object({ invocation: name.nullable() }),
+);
+export type WakeRequest = z.infer<typeof wakeControl.input>;
+export type WakeAnswer = z.infer<typeof wakeControl.output>;
+
 export const callbacks = {
   "/capabilities/accounts/token": route(
     stamp.extend({ account, use: z.object({ caller: name.nullable(), invocation: name }) }),
