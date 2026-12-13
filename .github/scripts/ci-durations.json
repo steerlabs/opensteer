@@ -2160,6 +2160,7 @@
     "tests/plugin-framework.integration.test.ts": 17211,
     "tests/plugin-host-accounts.integration.test.ts": 18028,
     "tests/plugin-host-background.integration.test.ts": 66629,
+    "tests/plugin-host-publish.integration.test.ts": 302530,
     "tests/plugin-host.integration.test.ts": 88581,
     "tests/plugin-oauth.integration.test.ts": 43603,
     "tests/plugin-runtime.integration.test.ts": 13781,
