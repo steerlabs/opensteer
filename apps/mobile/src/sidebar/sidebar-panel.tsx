@@ -284,13 +284,13 @@ function useFooterIdentity(
 }
 
 /**
- * Below this width the places to go step down a size and New task is a disc rather than a
- * labelled capsule, so a narrow phone or a docked column keeps them whole.
+ * Below this width the places to go step down a size, so a narrow phone or a docked column keeps
+ * them whole.
  */
 const compactWidth = 340;
 
-/** The foot's controls: New task's capsule and the glass capsule beside it. */
-const footHeight = 48;
+/** New task's capsule at the head and the glass capsule at the foot. */
+const capsuleHeight = 48;
 
 /** A place to go's row: a large label with room to breathe, or a step down where it is narrow. */
 const placeHeight = { compact: 48, regular: 56 } as const;
@@ -301,10 +301,13 @@ const controlGutter = space[16];
 /** How far the list stands from the side, before a row's own inset. */
 const listGutter = space[8];
 
+/** How far New task's pill steps in from the list's edge to stand on the controls' gutter. */
+const newTaskInset = controlGutter - listGutter;
+
 /**
  * Beside iPhone Duo's vertical bar UIKit stands the status items at the head of that column and
  * the screen's own bar items, Menu first, under them. The drawer's Close takes the Menu's place
- * there, with New task under it.
+ * there.
  */
 const railHead = 172;
 
@@ -312,16 +315,16 @@ const railHead = 172;
 const drawerFadeTint = "rgba(8, 8, 8, 0.9)";
 
 /**
- * The sidebar, where the person's tasks are: the places to go besides Home
+ * The sidebar, where the person's tasks are: New task above the places to go
  * (Tabs and the external agents), the open tasks under "Recent", and round
- * controls that float over them — Close at the top trailing corner, New task
- * and a glass capsule of Search and the person at the foot. Home is a new
- * task's composer, so New task is the way back to it. As the drawer it has no
- * ground of its own: it stands on the glass the drawer lays over the screen,
- * its parts arriving on it as the drawer comes (`Arrive`, `Lift`), and a tap
- * on any of that ground closes it. Beside iPhone Duo's vertical bar the
- * controls stand in that bar's column instead. Docked as a column it is part
- * of the screen, on the page's ground, with nothing to close.
+ * controls that float over them — Close at the top trailing corner level with
+ * New task, and a glass capsule of Search and the person at the foot. Home is
+ * a new task's composer, so New task is the way back to it. As the drawer it
+ * has no ground of its own: it stands on the glass the drawer lays over the
+ * screen, its parts arriving on it as the drawer comes (`Arrive`, `Lift`), and
+ * a tap on any of that ground closes it. Beside iPhone Duo's vertical bar the
+ * floating controls stand in that bar's column instead. Docked as a column it
+ * is part of the screen, on the page's ground, with nothing to close.
  *
  * Recent is every open task — working, with anything asking the reader first,
  * then ready — until the Host moves it to Done, then Done's line and
@@ -392,17 +395,17 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const compact = props.width < compactWidth;
   const still = useSharedValue(1);
   const progress = props.progress ?? still;
-  // Stagger the first five open-task rows (orders 3..7); row 6+ share one arrival worklet at
-  // `deepest`, keeping every row a direct sibling at the same tree depth across reorders.
-  const rowArrive0 = useArriveStyle(progress, 3);
-  const rowArrive1 = useArriveStyle(progress, 4);
-  const rowArrive2 = useArriveStyle(progress, 5);
-  const rowArrive3 = useArriveStyle(progress, 6);
-  const rowArrive4 = useArriveStyle(progress, 7);
+  // Stagger the first four open-task rows (orders 4..7); rows from index 4 share one arrival
+  // worklet at `deepest`, keeping every row a direct sibling at the same tree depth across
+  // reorders.
+  const rowArrive0 = useArriveStyle(progress, 4);
+  const rowArrive1 = useArriveStyle(progress, 5);
+  const rowArrive2 = useArriveStyle(progress, 6);
+  const rowArrive3 = useArriveStyle(progress, 7);
   const deepestArrive = useArriveStyle(progress, arrival.deepest);
   const rowArrives = useMemo(
-    () => [rowArrive0, rowArrive1, rowArrive2, rowArrive3, rowArrive4, deepestArrive],
-    [deepestArrive, rowArrive0, rowArrive1, rowArrive2, rowArrive3, rowArrive4],
+    () => [rowArrive0, rowArrive1, rowArrive2, rowArrive3, deepestArrive],
+    [deepestArrive, rowArrive0, rowArrive1, rowArrive2, rowArrive3],
   );
   const warmTask = useCallback(
     (threadId: string) => hostClient?.warmThreadCheckpoint?.(threadId),
@@ -551,8 +554,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const bottom = rail
     ? Math.max(deriveComposerBottomInset(insets.bottom, duoBarInset), props.clearanceBottom)
     : sidebarBottom(insets.bottom, props.clearanceBottom, Platform.OS === "ios");
-  const rowHeight = compact ? placeHeight.compact : placeHeight.regular;
-  const footRoom = rail ? space[16] : footHeight + space[24];
+  const footRoom = rail ? space[16] : capsuleHeight + space[24];
   const taskRows = useWorkspaceSidebar({
     hostClient: visible ? hostClient : null,
     docked,
@@ -564,6 +566,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     bottom: bottom + footRoom,
   });
   const closeEnd = (rtl ? sideLeft : sideRight) + controlGutter;
+  const closeClearance = controlGutter - listGutter + touchTarget + space[8];
   const fadeTint = docked ? color.background : drawerFadeTint;
 
   const close = docked ? null : (
@@ -571,12 +574,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       <RoundButton icon="xmark" label="Close" onPress={actions.close} />
     </GlassSurface>
   );
-  const newTask =
-    deploymentId === null ? null : rail || compact ? (
-      <RoundButton accent icon="square.and.pencil" label="New task" onPress={actions.onHome} />
-    ) : (
-      <NewTaskCapsule onPress={actions.onHome} />
-    );
   const person =
     deploymentId === null ? null : (
       <PersonButton
@@ -660,18 +657,11 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
   const doneRows = model?.done?.rows;
   const blocks = useMemo<SidebarBlocks>(
     () => ({
-      // The places to go besides a new task, which New task at the foot opens.
+      // The places to go besides a new task, which New task above opens.
       tabs:
         deploymentId === null ? null : (
           <View style={styles.places}>
-            <Arrive
-              order={0}
-              progress={progress}
-              // Clear of Close, which stands level with it.
-              style={
-                docked || rail ? undefined : { paddingEnd: closeEnd - listGutter + touchTarget }
-              }
-            >
+            <Arrive order={1} progress={progress}>
               {hostClient === null ? (
                 <DestinationRow
                   accessibilityHint="Opens Tabs"
@@ -690,7 +680,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                 />
               )}
             </Arrive>
-            <Arrive order={1} progress={progress}>
+            <Arrive order={2} progress={progress}>
               {hostClient === null ? (
                 <DestinationRow
                   accessibilityHint={agentsHint}
@@ -721,18 +711,18 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         return (
           <View>
             {saved ? (
-              <Arrive order={2} progress={progress} style={styles.saved}>
+              <Arrive order={3} progress={progress} style={styles.saved}>
                 <SavedTasks tasks={savedTasks.content} capturedAt={savedTasks.capturedAt} />
               </Arrive>
             ) : null}
             {waitingModel ? (
-              <Arrive order={2} progress={progress} style={styles.loading}>
+              <Arrive order={3} progress={progress} style={styles.loading}>
                 <PlaceholderRows />
               </Arrive>
             ) : null}
             {loaded === null ? null : (
               <>
-                <Arrive order={2} progress={progress}>
+                <Arrive order={3} progress={progress}>
                   <View accessibilityRole="header" style={styles.recentHead}>
                     <AppText
                       maxFontSizeMultiplier={controlFontScaleLimit}
@@ -744,7 +734,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
                   </View>
                 </Arrive>
                 {rows.length === 0 ? (
-                  <Arrive order={3} progress={progress}>
+                  <Arrive order={4} progress={progress}>
                     <AppText role="secondary" style={styles.empty} tone="muted">
                       {doneCount === 0 && !loaded.list.hasMore
                         ? "Ask your agent for something and it shows up here while it works."
@@ -820,7 +810,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
         const task = open ?? done;
         if (task === undefined) return null;
         return (
-          <Arrive order={3} progress={progress}>
+          <Arrive order={4} progress={progress}>
             {taskRow(
               title === undefined ? task : { ...task, title },
               open === undefined ? "done" : "open",
@@ -833,11 +823,9 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
     }),
     [
       actions,
-      closeEnd,
       compact,
       deploymentId,
       destination,
-      docked,
       doneCount,
       doneRows,
       earlierFailed,
@@ -847,7 +835,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
       loadingEarlier,
       movedCount,
       progress,
-      rail,
       rowArrives,
       savedTasks,
       shown,
@@ -906,6 +893,16 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
           <Text accessibilityRole="header" ref={heading} style={styles.heading}>
             Opensteer
           </Text>
+          {deploymentId === null ? null : (
+            <Arrive
+              order={0}
+              progress={progress}
+              // Clear of Close, which stands level with it.
+              style={[styles.newTaskRow, !docked && !rail && { paddingEnd: closeClearance }]}
+            >
+              <NewTaskCapsule onPress={actions.onHome} />
+            </Arrive>
+          )}
           <SidebarBlocksContext value={blocks}>
             <WorkspaceRows value={taskRows}>
               {tree === null || scope === null ? (
@@ -942,8 +939,7 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
 
       {rail ? (
         <>
-          {/* Close and New task at the head of the vertical bar's column, where the screen's
-              own Menu stood. */}
+          {/* Close at the head of the vertical bar's column, where the screen's own Menu stood. */}
           <Lift
             from="top"
             progress={progress}
@@ -954,7 +950,6 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             ]}
           >
             {close}
-            {newTask}
           </Lift>
           <Lift
             from="bottom"
@@ -974,20 +969,15 @@ export const SidebarPanel = memo(function SidebarPanel(props: {
             <Lift
               from="top"
               progress={progress}
-              style={[styles.close, { end: closeEnd, top: top + (rowHeight - touchTarget) / 2 }]}
+              style={[
+                styles.close,
+                { end: closeEnd, top: top + (capsuleHeight - touchTarget) / 2 },
+              ]}
             >
               {close}
             </Lift>
           )}
-          <Lift
-            from="bottom"
-            progress={progress}
-            style={[
-              styles.foot,
-              { bottom, left: sideLeft + controlGutter, right: sideRight + controlGutter },
-            ]}
-          >
-            {newTask ?? <View />}
+          <Lift from="bottom" progress={progress} style={[styles.foot, { bottom, end: closeEnd }]}>
             {capsule}
           </Lift>
         </>
@@ -1050,8 +1040,8 @@ function Lift(props: {
 }
 
 /**
- * New task: the drawer's one accent control, a capsule with its words. Its glyph stands on the
- * same line as the places' glyphs above it.
+ * New task: the drawer's one accent control, a capsule with its words above Tabs. Its glyph stands
+ * on the same line as the places' glyphs below it.
  */
 function NewTaskCapsule(props: { readonly onPress: () => void }): ReactNode {
   return (
@@ -1375,36 +1365,22 @@ function DestinationRow(props: {
   );
 }
 
-/**
- * A round control: Close and Search on glass, or New task in the accent where it is a disc — the
- * drawer's one action that matters.
- */
+/** A round control on glass: Close, Search or Settings. */
 function RoundButton(props: {
-  readonly accent?: boolean;
   readonly hint?: string;
   readonly icon: SymbolName;
   readonly label: string;
   readonly onPress: () => void;
 }): ReactNode {
-  const accent = props.accent === true;
   return (
     <Pressable
       accessibilityHint={props.hint}
       accessibilityLabel={props.label}
       accessibilityRole="button"
       onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.round,
-        accent && styles.accent,
-        pressed && (accent ? styles.accentPressed : styles.roundPressed),
-      ]}
+      style={({ pressed }) => [styles.round, pressed && styles.roundPressed]}
     >
-      <Symbol
-        name={props.icon}
-        size={19}
-        tint={accent ? color.inkOnEmber : color.text}
-        weight={accent ? "semibold" : "medium"}
-      />
+      <Symbol name={props.icon} size={19} tint={color.text} weight="medium" />
     </Pressable>
   );
 }
@@ -1416,13 +1392,13 @@ const styles = StyleSheet.create({
   capsule: {
     alignItems: "center",
     flexDirection: "row",
-    height: footHeight,
-    paddingHorizontal: (footHeight - touchTarget) / 2,
+    height: capsuleHeight,
+    paddingHorizontal: (capsuleHeight - touchTarget) / 2,
   },
   capsuleRail: {
     alignItems: "center",
-    paddingVertical: (footHeight - touchTarget) / 2,
-    width: footHeight,
+    paddingVertical: (capsuleHeight - touchTarget) / 2,
+    width: capsuleHeight,
   },
   close: { position: "absolute" },
   content: { flexGrow: 1 },
@@ -1458,14 +1434,7 @@ const styles = StyleSheet.create({
     paddingStart: plainTaskTextInset,
     paddingTop: space[4],
   },
-  foot: {
-    alignItems: "center",
-    flexDirection: "row",
-    gap: space[8],
-    justifyContent: "space-between",
-    minHeight: footHeight,
-    position: "absolute",
-  },
+  foot: { position: "absolute" },
   ground: { flexGrow: 1 },
   // Read by a screen reader as the drawer's heading; the places below it are what a person sees.
   heading: {
@@ -1501,18 +1470,23 @@ const styles = StyleSheet.create({
   },
   movedPressed: { backgroundColor: color.emberLine },
   movedText: { color: color.ember, fontVariant: ["tabular-nums"], fontWeight: "600" },
-  // Its glyph on the places' line: the list's gutter and a row's inset, less the controls' gutter
-  // and the accent's rim.
+  // Pill edge mirrors the controls' gutter; its glyph still lands on plainTaskTextInset.
   newTask: {
     alignItems: "center",
     cursor: "pointer",
     flexDirection: "row",
     flexShrink: 1,
     gap: space[8],
-    height: footHeight,
+    height: capsuleHeight,
+    maxWidth: "100%",
     minWidth: 0,
     paddingEnd: space[20],
-    paddingStart: listGutter + plainTaskTextInset - controlGutter - controlBorderWidth,
+    paddingStart: plainTaskTextInset - newTaskInset - controlBorderWidth,
+  },
+  newTaskRow: {
+    alignItems: "flex-start",
+    marginBottom: space[12],
+    paddingStart: newTaskInset,
   },
   newTaskWords: { color: color.inkOnEmber, flexShrink: 1 },
   // No ground of its own: it stands on the glass over the screen.
@@ -1545,7 +1519,7 @@ const styles = StyleSheet.create({
   places: { minWidth: 0 },
   pressed: { ...material.quiet },
   railFoot: { alignItems: "center", position: "absolute" },
-  railHead: { alignItems: "center", gap: space[14], position: "absolute" },
+  railHead: { alignItems: "center", position: "absolute" },
   recentHead: {
     paddingBottom: space[6],
     paddingStart: plainTaskTextInset,

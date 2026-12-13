@@ -18,12 +18,12 @@ import {
 /*
  * The drawer laid out by React Native's own layout engine, across the whole window of a 4.7-, 6.1-
  * and 6.7-inch phone and over iPhone Duo's screen beside its vertical bar, and docked as a column
- * at its narrowest and widest, at the default and the largest text size. What can go wrong: a
- * place's large label is cut or breaks inside a word; Close covers a place; the places' glyphs,
- * "Recent" and the rows start on different lines; Close and the capsule end on different lines;
- * New task and the capsule cover each other, shrink below a touch target or sit in the home
- * indicator's zone; beside the vertical bar the controls leave its column or the list runs into
- * it.
+ * at its narrowest and widest, at the default and the largest text size. What can go wrong: New
+ * task or a place's large label is cut or breaks inside a word; Close covers New task or a place;
+ * New task's glyph, the places' glyphs, "Recent" and the rows start on different lines; Close and
+ * the capsule end on different lines; New task sits below Tabs or overlaps it; controls shrink
+ * below a touch target or sit in the home indicator's zone; beside the vertical bar the floating
+ * controls leave its column or the list runs into it.
  */
 
 const geometry = vi.hoisted(() => ({
@@ -138,7 +138,7 @@ vi.mock("@opensteer/client/host", async (load) => ({
 }));
 
 const { SidebarPanel } = await import("./sidebar-panel.js");
-const { View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
+const { I18nManager, View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -146,6 +146,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.replaceChildren();
   layoutWindow.fontScale = 1;
+  I18nManager.isRTL = false;
 });
 
 interface Stage {
@@ -153,6 +154,7 @@ interface Stage {
   readonly docked: boolean;
   /** Beside iPhone Duo's vertical bar. */
   readonly rail?: boolean;
+  readonly rtl?: boolean;
   readonly window: { readonly height: number; readonly width: number };
   /** The panel's width, as the shell gives it. */
   readonly width: number;
@@ -161,9 +163,16 @@ interface Stage {
 
 /*
  * The shell gives the drawer the whole window; over iPhone Duo's screen the vertical bar's column
- * is the drawer's own right edge, 84 points of it.
+ * is the drawer's own right or left edge, 84 points of it.
  */
 const stages: readonly Stage[] = [
+  {
+    name: "the drawer on the smallest phone",
+    docked: false,
+    window: { height: 568, width: 320 },
+    width: 320,
+    insets: { bottom: 0, left: 0, right: 0, top: 20 },
+  },
   {
     name: "the drawer on a 4.7-inch phone",
     docked: false,
@@ -179,11 +188,26 @@ const stages: readonly Stage[] = [
     insets: { bottom: 34, left: 0, right: 0, top: 59 },
   },
   {
+    name: "the drawer on a 6.1-inch phone in RTL",
+    docked: false,
+    rtl: true,
+    window: { height: 852, width: 393 },
+    width: 393,
+    insets: { bottom: 34, left: 0, right: 0, top: 59 },
+  },
+  {
     name: "the drawer on a 6.7-inch phone",
     docked: false,
     window: { height: 932, width: 430 },
     width: 430,
     insets: { bottom: 34, left: 0, right: 0, top: 59 },
+  },
+  {
+    name: "the drawer in landscape with side safe-area insets",
+    docked: false,
+    window: { height: 393, width: 852 },
+    width: 852,
+    insets: { bottom: 21, left: 59, right: 59, top: 0 },
   },
   {
     name: "the drawer over iPhone Duo's screen",
@@ -192,6 +216,14 @@ const stages: readonly Stage[] = [
     window: { height: 678, width: 466 },
     width: 466,
     insets: { bottom: 20, left: 0, right: 84, top: 0 },
+  },
+  {
+    name: "the drawer over iPhone Duo's screen with its vertical bar on the left",
+    docked: false,
+    rail: true,
+    window: { height: 678, width: 466 },
+    width: 466,
+    insets: { bottom: 20, left: 84, right: 0, top: 0 },
   },
   {
     name: "the narrowest docked column",
@@ -221,9 +253,14 @@ function host(): MockHostClient {
   return client;
 }
 
-async function draw(stage: Stage, fontScale: number) {
+async function draw(
+  stage: Stage,
+  fontScale: number,
+  options: { readonly deploymentId?: string | null } = {},
+) {
   geometry.insets = stage.insets;
-  geometry.host = host();
+  geometry.host = options.deploymentId === null ? null : host();
+  I18nManager.isRTL = stage.rtl === true;
   Object.assign(layoutWindow, stage.window, { fontScale });
   const container = document.createElement("div");
   document.body.append(container);
@@ -250,7 +287,7 @@ async function draw(stage: Stage, fontScale: number) {
           }}
           clearanceBottom={0}
           clearanceTop={0}
-          deploymentId="dep_1"
+          deploymentId={options.deploymentId === undefined ? "dep_1" : options.deploymentId}
           destination="Tabs"
           docked={stage.docked}
           rail={stage.rail === true}
@@ -287,7 +324,9 @@ function glyph(place: Element): Element {
 /** The glass capsule at the foot: the one that holds Search, or Settings without a Home. */
 function capsuleOf(container: Element): Element {
   const found = [...container.querySelectorAll('[data-testid="glass"]')].filter(
-    (glass) => glass.querySelector('[aria-label="Search tasks"]') !== null,
+    (glass) =>
+      glass.querySelector('[aria-label="Search tasks"]') !== null ||
+      glass.querySelector('[aria-label="Settings"]') !== null,
   );
   if (found.length !== 1) throw new Error(`${found.length} capsules`);
   return found[0]!;
@@ -300,22 +339,29 @@ describe("the drawer's layout", () => {
         const { container, frames } = await draw(stage, fontScale);
         const panel: Rect = { height: stage.window.height, width: stage.width, x: 0, y: 0 };
         const rail = stage.rail === true;
-        const listEnd = stage.width - (rail ? stage.insets.right : 0);
+        const rtl = stage.rtl === true;
+        const barOnRight = stage.insets.right >= stage.insets.left;
+        const listStart = rail && !barOnRight ? stage.insets.left : 0;
+        const listEnd = stage.width - (rail && barOnRight ? stage.insets.right : 0);
+        const lead = (frame: Rect) => (rtl ? frame.x + frame.width : frame.x);
+        const trail = (frame: Rect) => (rtl ? frame.x : frame.x + frame.width);
+        const newTaskWords = textElement(container, "New task");
         const places = ["Tabs", "External agents"].map((words) => textElement(container, words));
-        // A place's label is whole: it may take a second line between its words, never inside one.
-        const placeWords = new Set(places.map((place) => place.textContent));
+        // New task and every place's label stay whole: places may wrap between words, never inside one.
+        const headWords = new Set([newTaskWords, ...places].map((node) => node.textContent));
         expect(
           textFaults(frames, { column: stage.width }).filter((fault) =>
-            [...placeWords].some(
+            [...headWords].some(
               (words) => fault.endsWith(`in "${words}"`) || fault.startsWith(`"${words}" is cut`),
             ),
           ),
         ).toEqual([]);
+        expect(frames.cut(newTaskWords), "New task").toBe(false);
         for (const place of places) {
           expect(frames.cut(place), place.textContent ?? "").toBe(false);
-          expect(frames.frame(place).x + frames.frame(place).width).toBeLessThanOrEqual(
-            listEnd + 0.5,
-          );
+          const frame = frames.frame(place);
+          expect(frame.x).toBeGreaterThanOrEqual(listStart - 0.5);
+          expect(frame.x + frame.width).toBeLessThanOrEqual(listEnd + 0.5);
         }
         // Every task is a full row, inside the list's column.
         const tasks = [...container.querySelectorAll('[role="button"]')].filter((element) =>
@@ -327,15 +373,33 @@ describe("the drawer's layout", () => {
         for (const task of tasks) {
           const frame = frames.frame(task);
           expect(frame.height).toBeGreaterThanOrEqual(48);
+          expect(frame.x).toBeGreaterThanOrEqual(listStart - 0.5);
           expect(frame.x + frame.width).toBeLessThanOrEqual(listEnd + 0.5);
         }
-        // One leading edge: the places' glyphs, "Recent" and where a row's own content starts.
-        const edge = frames.frame(glyph(places[0]!)).x;
-        for (const place of places) expect(frames.frame(glyph(place)).x).toBeCloseTo(edge, 0);
-        expect(frames.frame(textElement(container, "Recent")).x).toBeCloseTo(edge, 0);
-        expect(frames.frame(tasks[0]!).x + plainTaskTextInset).toBeCloseTo(edge, 0);
+        // One leading edge: New task's glyph, the places' glyphs, "Recent" and where a row's own
+        // content starts.
+        const edge = lead(frames.frame(glyph(places[0]!)));
+        for (const place of places) expect(lead(frames.frame(glyph(place)))).toBeCloseTo(edge, 0);
+        expect(lead(frames.frame(textElement(container, "Recent")))).toBeCloseTo(edge, 0);
+        const firstTask = frames.frame(tasks[0]!);
+        expect(
+          rtl
+            ? firstTask.x + firstTask.width - plainTaskTextInset
+            : firstTask.x + plainTaskTextInset,
+        ).toBeCloseTo(edge, 0);
 
         const newTask = labelled(container, /^New task$/u);
+        const newTaskFrame = frames.frame(newTask);
+        const tabsRow = frames.frame(places[0]!.closest('[role="button"]')!);
+        const pencil = frames.frame(
+          newTask.querySelector('[data-testid="symbol:square.and.pencil"]')!,
+        );
+        // New task stands above Tabs, inside the list's column, with its glyph on the leading edge.
+        expect(newTaskFrame.y + newTaskFrame.height).toBeLessThanOrEqual(tabsRow.y + 0.5);
+        expect(newTaskFrame.x).toBeGreaterThanOrEqual(listStart - 0.5);
+        expect(newTaskFrame.x + newTaskFrame.width).toBeLessThanOrEqual(listEnd + 0.5);
+        expect(lead(pencil)).toBeCloseTo(edge, 0);
+
         const search = labelled(container, /^Search tasks$/u);
         const person = labelled(container, /^Alexandra/u);
         const capsule = frames.frame(capsuleOf(container));
@@ -346,7 +410,7 @@ describe("the drawer's layout", () => {
           for (const place of places)
             expect(overlaps(frame, frames.frame(place)), "a control covers a place").toBe(false);
         }
-        expect(overlaps(frames.frame(newTask), capsule), "New task covers the capsule").toBe(false);
+        expect(overlaps(newTaskFrame, capsule), "New task covers the capsule").toBe(false);
         // Every empty point is the ground that closes the drawer: from its top edge, across its
         // whole width, down past the last row into the room at its foot.
         const ground = frames.frame(container.querySelector('[data-testid="sidebar-ground"]')!);
@@ -367,33 +431,44 @@ describe("the drawer's layout", () => {
         }
         const close = frames.frame(labelled(container, /^Close$/u));
         expect(Math.min(close.width, close.height)).toBe(44);
+        expect(overlaps(close, newTaskFrame), "Close covers New task").toBe(false);
         for (const place of places)
           expect(overlaps(close, frames.frame(place)), "Close covers a place").toBe(false);
         if (rail) {
-          // Close and New task at the head of the bar's column, the capsule at its foot.
+          // Close at the head of the bar's column, the capsule at its foot.
+          const barWidth = Math.max(stage.insets.left, stage.insets.right);
           const column: Rect = {
             height: stage.window.height,
-            width: stage.insets.right,
-            x: stage.width - stage.insets.right,
+            width: barWidth,
+            x: barOnRight ? stage.width - barWidth : 0,
             y: 0,
           };
-          for (const frame of [close, frames.frame(newTask), capsule])
+          for (const frame of [close, capsule])
             expect(inside(frame, column), "a control left the bar's column").toBe(true);
-          expect(close.y + close.height).toBeLessThanOrEqual(frames.frame(newTask).y + 0.5);
-          expect(frames.frame(newTask).y).toBeLessThan(stage.window.height / 2);
+          expect(close.y).toBeLessThan(stage.window.height / 2);
           expect(capsule.y).toBeGreaterThan(stage.window.height / 2);
           expect(close.x + close.width / 2).toBeCloseTo(capsule.x + capsule.width / 2, 0);
           return;
         }
-        // One trailing edge: Close and the capsule. Close stands level with the first place.
-        expect(close.x + close.width).toBeCloseTo(capsule.x + capsule.width, 0);
-        const first = frames.frame(places[0]!.closest('[role="button"]')!);
-        expect(close.y + close.height / 2).toBeCloseTo(first.y + first.height / 2, -1);
+        // One trailing edge: Close and the capsule. Close stands level with New task.
+        expect(trail(close)).toBeCloseTo(trail(capsule), 0);
+        expect(close.y + close.height / 2).toBeCloseTo(newTaskFrame.y + newTaskFrame.height / 2, 0);
         expect(capsule.height).toBe(48);
-        // New task's glyph stands on the places' leading edge.
-        const pencil = frames.frame(
-          newTask.querySelector('[data-testid="symbol:square.and.pencil"]')!,
-        );
-        expect(pencil.x).toBeCloseTo(edge, 0);
       });
+
+  it("keeps Close and Settings aligned and clear when no Opensteer is selected", async () => {
+    const phone = stages.find((stage) => stage.name === "the drawer on a 6.1-inch phone")!;
+    const { container, frames } = await draw(phone, 1, { deploymentId: null });
+    const panel: Rect = { height: phone.window.height, width: phone.width, x: 0, y: 0 };
+    expect(container.querySelector('[aria-label="New task"]')).toBeNull();
+    const close = frames.frame(labelled(container, /^Close$/u));
+    const capsule = frames.frame(capsuleOf(container));
+    expect(inside(close, panel)).toBe(true);
+    expect(inside(capsule, panel)).toBe(true);
+    expect(overlaps(close, capsule)).toBe(false);
+    expect(close.x + close.width).toBeCloseTo(capsule.x + capsule.width, 0);
+    expect(capsule.y + capsule.height).toBeLessThanOrEqual(
+      phone.window.height - Math.min(phone.insets.bottom, 20) + 0.5,
+    );
+  });
 });

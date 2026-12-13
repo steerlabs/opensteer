@@ -549,7 +549,11 @@ function once(container: Element, window: { width: number; height: number }) {
   root.setHeight(window.height);
   const tops = [...container.children].flatMap(build);
   tops.forEach((laid, index) => root.insertChild(laid.node, index));
-  root.calculateLayout(window.width, window.height, Direction.LTR);
+  root.calculateLayout(
+    window.width,
+    window.height,
+    layoutReactNative.I18nManager.isRTL ? Direction.RTL : Direction.LTR,
+  );
   const absolute = new Map<Element, Rect>();
   const clip = new Map<Element, Rect | null>();
   const texts = new Map<Element, Laid>();

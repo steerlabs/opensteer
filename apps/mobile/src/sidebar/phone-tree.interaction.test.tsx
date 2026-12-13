@@ -666,6 +666,12 @@ describe("the sidebar drawn from a phone interface's tree", () => {
         open.filter((id) => id !== firstOpen.threadId && id !== secondOpen.threadId),
       ),
     );
+    // Even without a Tabs block, New task stays at the head ahead of the tree's first task.
+    const newTask = control(container, /^New task$/u);
+    const firstRow = container.querySelector("[data-task]")!;
+    expect(
+      newTask.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("draws a task the drawer holds as its live row, and one it does not as a plain row that opens it", async () => {
