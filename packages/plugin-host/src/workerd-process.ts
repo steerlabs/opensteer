@@ -1,15 +1,16 @@
-import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { constants } from "node:os";
-import { createInterface } from "node:readline";
-import type { Duplex } from "node:stream";
-import {
-  processSupervisorExecutableVariable,
-  supervisedExitCode,
-  writeProcessControl,
-} from "@opensteer/shared/processControl";
+import { isAbsolute } from "node:path";
+import { spawnSupervised } from "@opensteer/harness/process-supervisor";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 
-/** The native supervisor owns the group (on Windows, the Job) and reaps it
- * on control EOF, including when the Home or a test runner is killed. */
+const installationError =
+  "The plugin host needs Opensteer's process supervisor. Reinstall Opensteer or set " +
+  processSupervisorExecutableVariable +
+  " to the supervisor's absolute path and restart the Home.";
+
+/** workerd's PID belongs in the directory record, and its unexpected signal
+ * determines whether automatic restart is safe. Neither is the supervisor's. */
 export function spawnWorkerd(
   binary: string,
   args: string[],
@@ -17,54 +18,45 @@ export function spawnWorkerd(
   env: NodeJS.ProcessEnv,
   deadline: AbortSignal,
 ) {
-  const executable = process.env[processSupervisorExecutableVariable];
-  if (!executable) throw new Error("Missing process supervisor for the plugin host");
-  const child = spawn(executable, ["--report-pid", "--", binary, ...args], {
-    cwd,
-    env,
-    detached: process.platform !== "win32",
-    windowsHide: true,
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  const control = child.stdio[3] as Duplex;
+  const supervisor = process.env[processSupervisorExecutableVariable];
+  if (!supervisor || !isAbsolute(supervisor) || !existsSync(supervisor))
+    throw new Error(installationError);
   const started = Promise.withResolvers<number>();
+  const processTree = spawnSupervised({
+    executable: binary,
+    args,
+    cwd,
+    environment: Object.fromEntries(
+      Object.entries(env).filter((pair): pair is [string, string] => pair[1] !== undefined),
+    ),
+    privateEnvironment: true,
+    onTargetStarted: started.resolve,
+    stdin: "closed",
+    output: "raw",
+  });
   const timedOut = () => started.reject(deadline.reason);
   if (deadline.aborted) timedOut();
   else deadline.addEventListener("abort", timedOut, { once: true });
-  let signal: NodeJS.Signals | undefined;
-  const lines = createInterface({ input: control });
-  lines.on("line", (line) => {
-    const pid = /^target-started ([1-9][0-9]*)$/u.exec(line);
-    if (pid) started.resolve(Number(pid[1]));
-    const stopped = /^target-signalled (\d+)$/u.exec(line);
-    if (stopped)
-      signal = (Object.keys(constants.signals) as NodeJS.Signals[]).find(
-        (name) => constants.signals[name] === Number(stopped[1]),
+  const exited = processTree.exited.then(
+    ({ code, signal, targetSignal }) => {
+      started.reject(new Error(installationError));
+      const killed = (Object.keys(constants.signals) as NodeJS.Signals[]).find(
+        (name) => constants.signals[name] === targetSignal,
       );
-  });
-  lines.on("error", started.reject);
-  control.on("error", started.reject);
-  child.on("error", started.reject);
-  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    // close follows the signal report, including when it and exit arrive in one turn.
-    child.once("close", (code, killed) => {
-      started.reject(new Error("The supervisor could not start workerd"));
-      resolve({
-        code: signal ? null : supervisedExitCode(code, process.platform),
-        signal: signal ?? killed,
-      });
-    });
-  });
-  const kill = (signal: NodeJS.Signals = "SIGTERM") => {
-    void writeProcessControl(control, signal === "SIGTERM" ? "graceful" : "force").catch(() =>
-      control.destroy(),
-    );
-  };
+      return { code: killed ? null : code, signal: killed ?? signal };
+    },
+    (cause: unknown) => {
+      started.reject(new Error(installationError, { cause }));
+      return { code: null, signal: null };
+    },
+  );
   return {
     pid: started.promise.finally(() => deadline.removeEventListener("abort", timedOut)),
-    stdout: child.stdout!,
-    stderr: child.stderr!,
+    stdout: processTree.child.stdout,
+    stderr: processTree.child.stderr,
     exited,
-    kill,
+    kill: (signal: NodeJS.Signals = "SIGTERM") => {
+      void processTree.terminate(signal === "SIGTERM" ? 5000 : 0);
+    },
   };
 }

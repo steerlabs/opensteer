@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { takeExclusiveLock } from "../engine-ownership.js";
 import { HostInvocations } from "./host-capabilities.js";
 import { memoryCapabilities } from "./host-capabilities.test-support.js";
@@ -103,6 +104,25 @@ describe("PluginHostProcess", () => {
       expect(() => supervisor({ credentialKey })).toThrow(/credential key/iu);
     },
   );
+  it.each([undefined, join(tmpdir(), "missing-supervisor")])(
+    "explains how to restore a missing process supervisor",
+    async (path) => {
+      await host.close();
+      host = supervisor({ launcher: launch.launchWorkerd });
+      vi.stubEnv(processSupervisorExecutableVariable, path);
+      try {
+        await expect(host.lease()).rejects.toMatchObject({
+          kind: "not-started",
+          message: expect.stringMatching(
+            /Reinstall Opensteer or set OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE/,
+          ),
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it("starts nothing until a request needs it, then launches once for concurrent requests", async () => {
     expect(host.state()).toEqual({ status: "idle", generation: 0 });
     await vi.advanceTimersByTimeAsync(120_000);

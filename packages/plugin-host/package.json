@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@cloudflare/worker-bundler": "0.2.4",
+    "@opensteer/harness": "workspace:*",
     "@opensteer/plugin-engine-app-data": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
     "@opensteer/plugin-framework": "workspace:*",

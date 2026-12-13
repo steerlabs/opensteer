@@ -505,6 +505,7 @@ export class PluginHostProcess {
   #exited(running: Running, generation: number, exit: HostExit) {
     clearInterval(running.watchdog);
     if (this.#running === running) this.#running = undefined;
+    const record = this.#record;
     this.#record = null;
     const killed = exit.signal === "SIGKILL";
     const idle = this.#idleStop === running.child;
@@ -512,9 +513,17 @@ export class PluginHostProcess {
     const error = hostInterrupted("The plugin host stopped before it answered.");
     for (const lease of running.leases) lease.abort(error);
     running.leases.clear();
-    this.#cleaning = Promise.all([stopHostTree(running.child.pid), running.server.close()])
-      .then(() => this.#ownership.forget())
-      .catch(() => {});
+    // A normal supervisor exit already proves the tree drained. If the
+    // supervisor itself died, verify ownership before signalling any PID.
+    this.#cleaning = Promise.all([
+      exit.signal && record
+        ? this.#ownership.clearOrphan(record.namespace, record.machineId ?? null)
+        : this.#ownership.forget(),
+      running.server.close(),
+    ]).then(
+      () => {},
+      () => {},
+    );
     if (this.#closed.signal.aborted) return;
     const healthy = Date.now() - running.healthySince >= healthyAfterMs;
     if (idle || this.#stopping) {

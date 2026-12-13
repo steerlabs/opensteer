@@ -3167,6 +3167,9 @@ importers:
       '@cloudflare/worker-bundler':
         specifier: 0.2.4
         version: 0.2.4(patch_hash=1bf67aea08f50763f4c1a6540249b15f87f695618e9846bde5ec7dc4203166fc)
+      '@opensteer/harness':
+        specifier: workspace:*
+        version: link:../harness
       '@opensteer/plugin-engine-app-data':
         specifier: workspace:*
         version: link:../plugin-engine/app-data
