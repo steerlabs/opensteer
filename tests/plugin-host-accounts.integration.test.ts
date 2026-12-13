@@ -38,7 +38,7 @@ import {
   pluginCredential,
   pluginCredentialKey,
   rejectedCredential,
-} from "../packages/plugin-host/src/credentials/credential-handles.js";
+} from "../packages/plugin-credentials/src/credential-handles.js";
 import type { CredentialGrant } from "../packages/plugin-host/src/protocol.js";
 
 const ownerContext = { caller: "personal", mode: "automatic" as const };

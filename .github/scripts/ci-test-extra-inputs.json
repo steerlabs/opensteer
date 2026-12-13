@@ -5,7 +5,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ],
   "tests/plugin-engine.integration.test.ts": [
@@ -14,7 +14,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ],
   "tests/plugin-features.integration.test.ts": [
@@ -23,7 +23,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ],
   "tests/plugin-oauth.integration.test.ts": [
@@ -33,7 +33,7 @@
     "experiments/google-connectors/google-drive-mcp",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ],
   "tests/plugin-runtime.integration.test.ts": [
@@ -42,7 +42,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source",
     "apps/desktop/scripts/build-personal-runtime.ts",
     "apps/desktop/scripts/personal-runtime-layout.ts"
@@ -53,7 +53,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ],
   "tests/plugin-service.integration.test.ts": [
@@ -62,7 +62,7 @@
     "apps/host/tsup.config.ts",
     "scripts/plugin-engine",
     "packages/plugin-engine",
-    "packages/plugin-host/src/credentials",
+    "packages/plugin-credentials",
     "packages/plugin-source"
   ]
 }

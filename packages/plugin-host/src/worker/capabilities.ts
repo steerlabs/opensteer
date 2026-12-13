@@ -10,7 +10,7 @@ import {
   pluginCredential,
   pluginCredentialKey,
   rejectedCredential,
-} from "../credentials/credential-handles.ts";
+} from "@opensteer/plugin-credentials";
 import {
   callbacks,
   type Callback,

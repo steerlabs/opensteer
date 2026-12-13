@@ -4,7 +4,7 @@ import {
   type FirstPartyOAuthClientId,
   type OAuthTokenServer,
 } from "../contracts/oauth.ts";
-import { intersectCredentialHosts } from "@opensteer/plugin-host/credentials";
+import { intersectCredentialHosts } from "@opensteer/plugin-credentials";
 
 /** An automatic sign-in must identify one operator client. The owner can still use their own. */
 export function selectFirstPartyOAuthClient(

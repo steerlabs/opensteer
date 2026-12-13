@@ -34,7 +34,7 @@ import {
   pluginCredential,
   pluginCredentialKey,
   rejectedCredential,
-} from "../packages/plugin-host/src/credentials/credential-handles.js";
+} from "../packages/plugin-credentials/src/credential-handles.js";
 
 type File = { readonly path: string; readonly content: string };
 

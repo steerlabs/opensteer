@@ -11,7 +11,7 @@ import {
   sealAccounts,
   unsealedAccounts,
   type CredentialOutbound,
-} from "../src/credentials/credential-handles.ts";
+} from "../src/credential-handles.ts";
 
 const value = "fake-service-key-123";
 const grant = {
