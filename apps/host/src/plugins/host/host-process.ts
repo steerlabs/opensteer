@@ -72,8 +72,8 @@ export interface HostLease {
   check(signal?: AbortSignal): Promise<void>;
   /** The host answered the request: it was not what stalled the host. */
   answered(): void;
-  /** Plugin code may run on in this host outside any request (`headers.lingering`), or this
-   * request ended without the host's answer: stop the host once nothing is in flight. */
+  /** The host said plugin code may run on in it outside any request (`headers.lingering`), or
+   * gave this request no answer in time: stop the host once nothing is in flight. */
   codeLingers(): void;
   release(): void;
 }
@@ -365,7 +365,7 @@ export class PluginHostProcess {
       const deadline = AbortSignal.timeout(probeMs);
       const until = AbortSignal.any([exited, this.#closed.signal, deadline]);
       try {
-        await waitForHost(running.child.url, running.token, until);
+        if (await waitForHost(running.child.url, running.token, until)) running.lingering = true;
         running.released = 0;
         return;
       } catch (cause) {

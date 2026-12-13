@@ -324,6 +324,63 @@ describe("the plugin host under the Home's supervisor", () => {
     expect(host.state()).toMatchObject({ status: "ready", generation: generation + 1 });
   });
 
+  it("keeps the host for a plugin whose own answer breaks on every call", async () => {
+    const { generation, pid } = host.state();
+    const report = memory.handlers["/report"];
+    try {
+      for (let call = 0; call < 3; call++) {
+        // Its invocation ends with its report, not at a deadline that would leave code running.
+        const reported = Promise.withResolvers<void>();
+        memory.handlers["/report"] = (...args) => {
+          reported.resolve();
+          return report(...args);
+        };
+        await request("stateless", "u1", [], async (call) => {
+          const response = await client.serve("stateless", call, {
+            path: "/broken",
+            method: "GET",
+          });
+          await expect(response.text()).rejects.toMatchObject({
+            kind: "interrupted",
+            message: expect.stringContaining("The plugin's answer was cut short."),
+          });
+          // Its grant is held until then, so the Home accepts the report.
+          await reported.promise;
+        });
+      }
+    } finally {
+      memory.handlers["/report"] = report;
+    }
+    // Each cut starts a health probe, which the next request waits for: the same host answers.
+    expect(await labels()).toContain("kept");
+    expect(host.state()).toMatchObject({ status: "ready", generation, pid });
+  });
+
+  it("learns from the health probe of code a call cut at its deadline left running, and stops when quiet", async () => {
+    const { generation } = host.state();
+    const answer = request("stateless", "u1", [], async (call) =>
+      (
+        await client.serve(
+          "stateless",
+          call,
+          { path: "/stream?hold", method: "GET" },
+          { timeoutMs: 1_000 },
+        )
+      ).text(),
+    );
+    await expect(answer).rejects.toMatchObject({
+      kind: "interrupted",
+      message: expect.stringContaining("The plugin's answer was cut short."),
+    });
+    // The cut answer could not say it; the probe it started reads it from the health answer.
+    expect(await labels()).toContain("streamed-1");
+    expect(states.slice(-3)).toEqual([
+      { status: "idle", generation },
+      { status: "starting", generation: generation + 1 },
+      expect.objectContaining({ status: "ready", generation: generation + 1 }),
+    ]);
+  });
+
   it("reports a call in flight as interrupted when the host is killed, and the next call works", async () => {
     const pid = host.state().pid!;
     // The stream's first chunk proves the call is inside the plugin; the rest comes later.

@@ -832,7 +832,9 @@ test("the Home's stop of a call that ignores it is answered once the call ends a
   }
 });
 
-test("a build whose description never comes is stopped at the prepare deadline, and the next prepare is admitted", async () => {
+test("a build whose description never comes is stopped at the prepare deadline, its answer says its code may run on, and the next prepare is admitted", async () => {
+  // A fresh process, in which no plugin code was left yet.
+  await home.worker.restart();
   const plugin = "undescribed";
   const build = await home.stageModule(
     plugin,
@@ -849,6 +851,7 @@ test("a build whose description never comes is stopped at the prepare deadline, 
     );
   for (const response of [await prepare(), await prepare()]) {
     expect(response.status).toBe(500);
+    expect(response.headers.get(headers.lingering)).toBe("1");
     expect(await response.text()).toContain("The plugin did not describe itself in time.");
   }
 });

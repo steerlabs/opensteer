@@ -475,6 +475,7 @@ export class PluginHostClient {
     };
     for (let attempt = 1; ; attempt += 1) {
       const lease = await this.#host.lease(signal).catch(beforeSend);
+      let answered = false;
       const settle = (
         error: unknown,
         detail = "The connection to the plugin host broke.",
@@ -482,8 +483,9 @@ export class PluginHostClient {
         if (exchange.signal?.aborted) return exchange.signal.reason;
         if (lease.lost.aborted) return lease.lost.reason;
         if (!cancelled.signal.aborted) {
-          // Its plugin code may still be running, now outside any request.
-          lease.codeLingers();
+          // A cut answer is the worker's own, which says when it left plugin code running (here
+          // or in the probe's health answer). A host that gave no answer in time may have.
+          if (!answered || timeout.aborted) lease.codeLingers();
           void lease.check().catch(() => {});
         }
         if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
@@ -505,6 +507,7 @@ export class PluginHostClient {
           lease.lost,
         );
         lease.answered();
+        answered = true;
         if (response.headers.has(headers.lingering)) lease.codeLingers();
         // A caller may abandon a backpressured body without another pull.
         // Cancellation and the deadline must release that lease on their own.

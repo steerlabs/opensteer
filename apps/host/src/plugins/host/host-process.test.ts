@@ -216,7 +216,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("forgives earlier failures after a healthy minute", async () => {
-    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(false);
     await host.lease();
     last().exit({ code: 1, signal: null });
     await vi.advanceTimersByTimeAsync(250);
@@ -231,7 +231,7 @@ describe("PluginHostProcess", () => {
 
   it("shares a health check after a broken connection and keeps the healthy host", async () => {
     const first = await host.lease();
-    const checked = Promise.withResolvers<void>();
+    const checked = Promise.withResolvers<boolean>();
     const check = vi.spyOn(launch, "waitForHost").mockReturnValue(checked.promise);
     const one = first.check();
     const two = first.check();
@@ -242,7 +242,7 @@ describe("PluginHostProcess", () => {
     await expect(waiting).rejects.toThrow("cancelled while checking");
     expect(check).toHaveBeenCalledOnce();
     expect(first.lost.aborted).toBe(false);
-    checked.resolve();
+    checked.resolve(false);
     await Promise.all([one, two]);
     expect((await next).token).toBe(first.token);
     expect(launches).toHaveLength(1);
@@ -291,6 +291,7 @@ describe("PluginHostProcess", () => {
         signal.addEventListener("abort", () => resolve(), { once: true }),
       );
       signal.throwIfAborted();
+      return false;
     });
   }
 
@@ -300,7 +301,7 @@ describe("PluginHostProcess", () => {
     void first.check().catch(() => {});
     await vi.advanceTimersByTimeAsync(44_000);
     expect(first.lost.aborted).toBe(false);
-    check.mockResolvedValueOnce(undefined);
+    check.mockResolvedValueOnce(false);
     await vi.advanceTimersByTimeAsync(16_000);
     expect(check.mock.calls.length).toBeGreaterThanOrEqual(4);
     expect(last().signals).toEqual([]);
@@ -463,7 +464,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("stops when idle, but not with a request in flight, recent activity or a wake due soon", async () => {
-    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(false);
     const lease = await host.lease();
     const child = last();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
@@ -491,7 +492,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("checks for idleness every minute on its own", async () => {
-    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(false);
     (await host.lease()).release();
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 60_000);
     expect(last().signals).toEqual(["SIGTERM"]);
@@ -499,7 +500,7 @@ describe("PluginHostProcess", () => {
   });
 
   it("stops a host where plugin code may run on as soon as nothing is in flight, and starts it clean", async () => {
-    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(false);
     // A wake due now keeps an idle host running.
     wakeAt = Date.now();
     const ended = await host.lease();
@@ -519,6 +520,15 @@ describe("PluginHostProcess", () => {
     expect(last().signals).toEqual([]);
     expect(await host.stopIfIdle()).toBe(false);
     expect(launches).toHaveLength(2);
+  });
+
+  it("learns from a health answer that plugin code runs on, and stops the host once quiet", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(true);
+    const held = await host.lease();
+    await held.check();
+    expect(last().signals).toEqual([]);
+    held.release();
+    expect(last().signals).toEqual(["SIGTERM"]);
   });
 
   it("reports a system that cannot run workerd as unavailable", async () => {

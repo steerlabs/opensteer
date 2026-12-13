@@ -39,10 +39,12 @@ function host(...urls: string[]) {
   const events: string[] = [];
   const leases: AbortController[] = [];
   const check = vi.fn<HostLease["check"]>(async () => {});
+  const codeLingers = vi.fn<HostLease["codeLingers"]>();
   return {
     events,
     leases,
     check,
+    codeLingers,
     lease(): Promise<HostLease> {
       const url = urls[leases.length];
       if (url === undefined) throw new Error("No host left");
@@ -55,7 +57,7 @@ function host(...urls: string[]) {
         lost: lost.signal,
         check,
         answered: () => {},
-        codeLingers: () => {},
+        codeLingers,
         release: () => events.push(`release ${index}${lost.signal.aborted ? " after loss" : ""}`),
       });
     },
@@ -247,6 +249,8 @@ describe("the plugin host client", () => {
     await expect(sent).rejects.toMatchObject({ kind: "interrupted" });
     expect(fake.events).toEqual(["lease 1", "release 1"]);
     expect(fake.check).toHaveBeenCalledOnce();
+    // The host gave no answer: plugin code may run on in it.
+    expect(fake.codeLingers).toHaveBeenCalledOnce();
   });
 
   it.each(["content-length", "chunked"])(
@@ -286,6 +290,8 @@ describe("the plugin host client", () => {
       await expect(answer.text()).rejects.toMatchObject({ kind: "interrupted" });
       expect(fake.events).toEqual(["lease 1", "release 1"]);
       expect(fake.check).toHaveBeenCalledOnce();
+      // The worker cut its own answer; its health answer says whether it left code running.
+      expect(fake.codeLingers).not.toHaveBeenCalled();
     },
   );
 
@@ -314,12 +320,22 @@ describe("the plugin host client", () => {
     });
     expect(answer.headers.has(headers.framed)).toBe(false);
     if (whole) await expect(answer.text()).resolves.toBe("abcdef");
-    else
+    else {
       await expect(answer.text()).rejects.toMatchObject({
         kind: "interrupted",
         message: expect.stringContaining("The plugin's answer was cut short."),
       });
+      // A cut is the worker's own answer: the probe it starts reads whether code runs on.
+      expect(fake.check).toHaveBeenCalledOnce();
+    }
+    expect(fake.codeLingers).not.toHaveBeenCalled();
     expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
+
+  it("marks the host when an answer says plugin code runs on in it", async () => {
+    const fake = host(await serve(200, healthy, { [headers.lingering]: "1" }));
+    await new PluginHostClient(fake).health();
+    expect(fake.codeLingers).toHaveBeenCalledOnce();
   });
 
   it("does not send a streamed body twice", async () => {

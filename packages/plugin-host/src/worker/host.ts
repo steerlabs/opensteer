@@ -58,9 +58,11 @@ interface Exports {
 }
 const accepted = () => Response.json({ ok: true });
 const failure = (message: string, status = 400) =>
-  Response.json(
-    { ok: false, error: message },
-    { status, headers: status < 500 ? { [headers.refused]: "1" } : {} },
+  lingering(
+    Response.json(
+      { ok: false, error: message },
+      { status, headers: status < 500 ? { [headers.refused]: "1" } : {} },
+    ),
   );
 
 async function readBuild(env: Env, id: string) {

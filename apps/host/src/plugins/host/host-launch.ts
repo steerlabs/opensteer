@@ -10,7 +10,7 @@ import { isAbsolute } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnSupervised } from "@opensteer/harness/process-supervisor";
-import { routes } from "@opensteer/plugin-host/protocol";
+import { headers, routes } from "@opensteer/plugin-host/protocol";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { hostFetch } from "./host-transport.js";
@@ -107,12 +107,14 @@ function announcedPort(control: Readable, signal: AbortSignal): Promise<number> 
   });
 }
 
+/** Resolves once the host answers its health check: true when it says plugin code may run on in
+ * it outside any request (`headers.lingering`). */
 export async function waitForHost(url: string, token: string, signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
     // A probe often connects while the child is exiting. Use the same dedicated
     // socket as a request so its errors and cancellation stay with this probe.
-    const ok = await hostFetch(
+    const lingering = await hostFetch(
       `${url}/__host/health`,
       { method: "GET", headers: { authorization: `Bearer ${token}` } },
       signal,
@@ -120,12 +122,13 @@ export async function waitForHost(url: string, token: string, signal: AbortSigna
       .then(async (response) => {
         if (!response.ok) {
           await response.body?.cancel();
-          return false;
+          return undefined;
         }
-        return routes["/__host/health"].output.safeParse(await response.json()).success;
+        const healthy = routes["/__host/health"].output.safeParse(await response.json()).success;
+        return healthy ? response.headers.has(headers.lingering) : undefined;
       })
-      .catch(() => false);
-    if (ok) return;
+      .catch(() => undefined);
+    if (lingering !== undefined) return lingering;
     await delay(pollMs, undefined, { signal });
   }
 }

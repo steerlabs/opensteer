@@ -1,7 +1,8 @@
 /**
  * A fixture for the stateless runtime: SQL through the host's bridge (values, transactions,
  * savepoints, thousands of statements in one call), a streamed response that uses the database
- * after its headers went out, and a workflow that sleeps on the durable clock.
+ * after its headers went out, one that breaks after its first chunk, and a workflow that sleeps on
+ * the durable clock.
  */
 import { Changes } from "apps";
 import { Duration, Effect, Layer, Schema, Stream } from "effect";
@@ -222,6 +223,19 @@ const Routes = Layer.mergeAll(
         }>`SELECT count(*) AS n FROM steps WHERE run = 'many'`;
         return { count: count!.n, ms: Date.now() - started };
       }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/broken",
+    Effect.sync(() =>
+      HttpServerResponse.stream(
+        Stream.concat(
+          Stream.make(encoder.encode("first\n")),
+          Stream.die(new Error("The plugin's own answer broke.")),
+        ),
+        { contentType: "text/plain" },
+      ),
     ),
   ),
   HttpRouter.add(
