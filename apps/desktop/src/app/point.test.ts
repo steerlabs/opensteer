@@ -205,7 +205,7 @@ it("asks specifically about highlighted text before sharing it with a custom Hom
   await point.pick();
   expect(ask).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      message: "Share this selected text with your Home’s custom interface?",
+      message: "Share this selected text with your custom interface?",
       detail: "This interface can read the selected text as soon as you share it.",
     }),
   );
