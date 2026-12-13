@@ -125,8 +125,7 @@ import WebKit
   var nextGeneration = 0
   weak var admission: (any PhoneBrowserAdmission)?
   let hosts = NSMapTable<NSString, PhoneBrowserHostView>.strongToWeakObjects()
-  private var coveredHolder: UIView?
-  private var cover: UIView?
+  private var coveredWindow: UIWindow?
   private var lifecycle: [NSObjectProtocol] = []
   private var lifecycleUnsubscribe: (() -> Void)?
 
@@ -243,20 +242,26 @@ import WebKit
   }
 
   func holder() throws -> UIView {
-    if let coveredHolder, coveredHolder.window != nil { return coveredHolder }
-    let window = try window()
-    guard let parent = window.rootViewController?.view else { throw BrowserRefusal.notActionable }
-    let holder = UIView(frame: parent.bounds)
-    holder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    holder.isUserInteractionEnabled = false
-    parent.insertSubview(holder, at: 0)
-    let cover = UIView(frame: holder.bounds)
-    cover.backgroundColor = .black
-    cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    holder.addSubview(cover)
-    self.cover = cover
-    coveredHolder = holder
-    return holder
+    let active = try window()
+    if let coveredWindow {
+      if coveredWindow.frame.size != active.bounds.size {
+        coveredWindow.frame = CGRect(origin: .zero, size: active.bounds.size)
+      }
+      if coveredWindow.overrideUserInterfaceStyle != active.overrideUserInterfaceStyle {
+        coveredWindow.overrideUserInterfaceStyle = active.overrideUserInterfaceStyle
+      }
+      return coveredWindow
+    }
+    // Keep covered and qualification WKWebViews in an off-scene hidden window so
+    // focusing fields or inserting trusted text never summons the system keyboard
+    // over the active app window. Leave `isUserInteractionEnabled` enabled and omit
+    // a rootViewController: WebKit requires both for first-responder text insertion,
+    // while the detached hidden window stays invisible and non-interactive.
+    let background = UIWindow(frame: CGRect(origin: .zero, size: active.bounds.size))
+    background.overrideUserInterfaceStyle = active.overrideUserInterfaceStyle
+    background.isHidden = true
+    coveredWindow = background
+    return background
   }
 
   func makeView(_ tab: PhoneBrowserTab, configuration supplied: WKWebViewConfiguration? = nil) throws -> WKWebView {
@@ -600,6 +605,7 @@ import WebKit
     tab.mountedInteractive = false
     tab.mountedHostId = nil
     if let old = view.superview as? PhoneBrowserHostView { old.tabId = nil }
+    view.endEditing(true)
     try holder().insertSubview(view, at: 0)
     view.isUserInteractionEnabled = false
   }
@@ -700,7 +706,12 @@ import WebKit
     let size = tab.webView?.bounds.size ?? .zero
     let offset = tab.webView?.scrollView.contentOffset ?? .zero
     let inset = tab.webView?.scrollView.adjustedContentInset ?? .zero
-    let keyboard = tab.webView.map { $0.convert(keyboardFrame, from: nil).intersection($0.bounds) } ?? .zero
+    let keyboard: CGRect
+    if let view = tab.webView, view.window != nil, view.window !== coveredWindow {
+      keyboard = view.convert(keyboardFrame, from: nil).intersection(view.bounds)
+    } else {
+      keyboard = .zero
+    }
     var result: [String: Any] = ["tabId": tab.id,
       "viewport": ["width": tab.visualViewport["width"] ?? size.width, "height": tab.visualViewport["height"] ?? size.height],
       "nativeViewport": ["width": Double(size.width), "height": Double(size.height)],

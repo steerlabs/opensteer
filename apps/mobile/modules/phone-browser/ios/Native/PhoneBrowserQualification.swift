@@ -1,6 +1,10 @@
 import UIKit
 import WebKit
 
+private final class QualificationResponderView: UIView {
+  override var canBecomeFirstResponder: Bool { true }
+}
+
 @available(iOS 17, *)
 @MainActor extension PhoneBrowserPool {
   func qualify(epoch: Int) async -> [String: Any] {
@@ -126,13 +130,17 @@ import WebKit
       view.endEditing(true)
       _ = try await invoke("act", ["type": "dom.act", "kind": "focus", "locator": ["by": "css", "value": "#button"]])
       do {
-        let person = UITextField(frame: CGRect(x: 0, y: 0, width: 150, height: 40))
-        person.text = "person"
-        window.addSubview(person)
+        let appWindow = try self.window()
+        try protectResponder(view, window: appWindow)
+        // Use a non-text responder in the active app window so responder protection
+        // is verified end-to-end without flashing a UITextField or the system keyboard.
+        let person = QualificationResponderView(frame: .zero)
+        person.isUserInteractionEnabled = false
+        appWindow.addSubview(person)
         defer { person.resignFirstResponder(); person.removeFromSuperview() }
         guard person.becomeFirstResponder() else { throw BrowserRefusal.notActionable }
         _ = try await invoke("act", ["type": "dom.act", "kind": "click", "locator": ["by": "css", "value": "#focusButton"]])
-        guard person.isFirstResponder, person.text == "person" else { throw BrowserRefusal.forbidden }
+        guard person.isFirstResponder else { throw BrowserRefusal.forbidden }
         do { try await text("text.insert", value: "must-refuse"); throw BrowserRefusal.forbidden }
         catch BrowserRefusal.notActionable {}
         guard person.isFirstResponder else { throw BrowserRefusal.forbidden }
