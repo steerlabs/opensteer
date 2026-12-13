@@ -4,6 +4,7 @@ import { lockPersonalSyncState, withPersonalReadTransaction } from "./personal-t
 import { publishThreadCard } from "./message-visibility.js";
 import { transcriptPreview } from "./transcript-store.js";
 import { TabStore } from "./tab-store.js";
+import { PluginHostStore } from "./plugin-host-store.js";
 import {
   PluginHostingStore,
   isShareablePage,
@@ -913,6 +914,7 @@ export class PluginStore {
       const revokedAccess = isShareablePage(input.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id, "local");
+      if (input.host) await new PluginHostStore(tx).activated(plugin.id);
       if (placement && input.stagedServer)
         await servers.replaceTools(tx, placement, input.server?.transportId ?? plugin.id, {
           tools: input.stagedServer.tools,
@@ -1008,6 +1010,7 @@ export class PluginStore {
       const revokedAccess = isShareablePage(version.pageSource)
         ? []
         : await revokePluginAccess(tx, plugin.id, "local");
+      if (version.host) await new PluginHostStore(tx).activated(plugin.id);
       if (prior && sameServer)
         await carryPluginServerCatalogue(tx, prior, {
           version: version.version,

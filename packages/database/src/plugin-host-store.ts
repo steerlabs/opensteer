@@ -290,6 +290,18 @@ export class PluginHostStore {
     updates: readonly PluginHostRunUpdate[],
     earlierOnly = false,
   ): Promise<UserId | undefined> {
+    return this.#underActiveBuild(pluginId, build, async (store) => {
+      await store.report(pluginId, report, earlierOnly);
+      await store.recordRuns(pluginId, updates);
+    });
+  }
+
+  /** Runs `write` while `build` is the plugin's active build, holding the plugin shared. */
+  #underActiveBuild(
+    pluginId: string,
+    build: string,
+    write: (store: PluginHostStore) => Promise<unknown>,
+  ): Promise<UserId | undefined> {
     return this.database.transaction().execute(async (tx) => {
       const active = await tx
         .selectFrom("plugins as plugin")
@@ -304,11 +316,68 @@ export class PluginHostStore {
         .forShare("plugin")
         .executeTakeFirst();
       if (active?.build !== build) return;
-      const store = new PluginHostStore(tx);
-      await store.report(pluginId, report, earlierOnly);
-      await store.recordRuns(pluginId, updates);
+      await write(new PluginHostStore(tx));
       return active.ownerId;
     });
+  }
+
+  /**
+   * A version with host code became active, in the transaction that made it so: its first wake
+   * is due now, and nothing reported for the build before, or the stop of its background work,
+   * carries over. A crash right after the commit still leaves a wake, which starts the host.
+   */
+  async activated(pluginId: string): Promise<void> {
+    const values = {
+      nextWakeAt: new Date(),
+      failure: null,
+      parked: jsonValue([]),
+      backgroundStopped: null,
+      updatedAt: new Date(),
+    };
+    await this.database
+      .insertInto("pluginHostState")
+      .values({ pluginId, ...values })
+      .onConflict((conflict) => conflict.column("pluginId").doUpdateSet(values))
+      .execute();
+  }
+
+  /** Brings the plugin's next wake to `at` or earlier while `build` is active. */
+  async wakeBy(pluginId: string, build: string, at: Date): Promise<boolean> {
+    const owner = await this.#underActiveBuild(pluginId, build, (store) =>
+      store.database
+        .insertInto("pluginHostState")
+        .values({ pluginId, nextWakeAt: at, parked: jsonValue([]), updatedAt: new Date() })
+        .onConflict((conflict) =>
+          conflict
+            .column("pluginId")
+            .doUpdateSet({
+              nextWakeAt: sql<Date>`least(plugin_host_state.next_wake_at, excluded.next_wake_at)`,
+              updatedAt: (eb) => eb.ref("excluded.updatedAt"),
+            })
+            .where(
+              sql<boolean>`plugin_host_state.next_wake_at is null or plugin_host_state.next_wake_at > excluded.next_wake_at`,
+            ),
+        )
+        .execute(),
+    );
+    return owner !== undefined;
+  }
+
+  /** Stops waking the plugin's background work while `build` is active, saying why. Its next
+   * activation starts it again. */
+  stopBackground(pluginId: string, build: string, reason: string): Promise<UserId | undefined> {
+    return this.#underActiveBuild(pluginId, build, (store) =>
+      store.database
+        .insertInto("pluginHostState")
+        .values({ pluginId, parked: jsonValue([]), backgroundStopped: reason, updatedAt: new Date() })
+        .onConflict((conflict) =>
+          conflict.column("pluginId").doUpdateSet({
+            backgroundStopped: reason,
+            updatedAt: (eb) => eb.ref("excluded.updatedAt"),
+          }),
+        )
+        .execute(),
+    );
   }
 
   /** Mirrors what the plugin reported about itself: when it next wakes, and why it cannot start. */
@@ -361,6 +430,7 @@ export class PluginHostStore {
       .where("settings.access", "is distinct from", "off")
       .$if(except.length > 0, (query) => query.where("state.pluginId", "not in", except))
       .where("version.host", "is not", null)
+      .where("state.backgroundStopped", "is", null)
       .where("state.nextWakeAt", "is not", null);
   }
 

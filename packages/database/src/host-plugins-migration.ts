@@ -13,9 +13,10 @@ export const hostPluginsMigrationName = "0203_host_plugins";
  *   accounts (`sandbox.accountsOnly`), which runs no code.
  * - `plugin_host_builds` keeps each build's description once, by digest: several versions can
  *   share one build. `plugin_host_tools` is the active build's listing of tools, rewritten whole.
- * - `plugin_host_state` mirrors when the host next wakes a plugin, so the Home can wake a stopped
- *   host, and what the plugin last reported about starting; `plugin_host_runs` mirrors its
- *   scheduled and workflow runs, keyed by run within its job or workflow.
+ * - `plugin_host_state` keeps when the Home next wakes a plugin, as the plugin last reported it,
+ *   what it reported about starting, and why the Home stopped waking it, if it did;
+ *   `plugin_host_runs` mirrors its scheduled and workflow runs, keyed by run within its job or
+ *   workflow.
  * - `plugin_executions.runner` says which side runs an execution; a host one carries its call in
  *   `host_call`, the only state kept between its rounds.
  * - `plugin_host_settings` holds the values the Home generated for a plugin, sealed.
@@ -60,6 +61,7 @@ export async function applyHostPlugins(database: Kysely<unknown>): Promise<void>
       next_wake_at timestamptz,
       failure jsonb,
       parked jsonb not null default '[]'::jsonb,
+      background_stopped text,
       updated_at timestamptz not null default now()
     );
     create index plugin_host_state_next_wake on plugin_host_state(next_wake_at)

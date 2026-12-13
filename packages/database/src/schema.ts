@@ -2625,6 +2625,8 @@ export interface DatabaseSchema {
     nextWakeAt: NullableTimestamp;
     failure: JsonColumn<PluginHostStartFailure | null>;
     parked: JsonColumn<readonly PluginHostParkedRuns[]>;
+    /** Why the Home stopped waking its background work until its next activation. */
+    backgroundStopped: Generated<string | null>;
     updatedAt: Timestamp;
   };
   /** A host plugin's scheduled and workflow runs, as it reported them. */

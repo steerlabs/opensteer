@@ -1,6 +1,7 @@
 import type { UserId } from "@opensteer/core";
 import type { Kysely } from "kysely";
 import { expect } from "vitest";
+import { commitPersonalMutation } from "./personal-mutation.js";
 import { PluginAgentStore } from "./plugin-agent-store.js";
 import {
   PluginHostStore,
@@ -237,7 +238,10 @@ describeStore("plugins of the host format", (it) => {
     const due = await publishHost(f.database, userId, { key: "due", build: digest("1") });
     const later = await publishHost(f.database, userId, { key: "later", build: digest("1") });
     const removed = await publishHost(f.database, userId, { key: "removed", build: digest("1") });
-    expect(await host.nextWakeAt()).toBeNull();
+    // Each commit recorded its version's first wake, due at once.
+    expect((await host.due(new Date())).map(({ pluginId }) => pluginId).sort()).toEqual(
+      [due, later, removed].map(({ pluginId }) => pluginId).sort(),
+    );
 
     const failure = {
       reason: "missing-setting",
@@ -272,6 +276,48 @@ describeStore("plugins of the host format", (it) => {
     ]);
     await host.report(due.pluginId, { nextWakeAt: null, failure: null, parked: [] });
     expect(await host.nextWakeAt()).toEqual(at(20));
+  });
+
+  it("records a version's first wake in the commit that makes it active, which also ends a stop of its background work", async ({
+    storeFixture: f,
+  }) => {
+    const { userId } = await f.createRunFixture("host-first-wake");
+    const host = new PluginHostStore(f.database);
+    const plugins = new PluginStore(f.database);
+    const before = new Date();
+    // Nothing runs after the commit, as when the Home stops right after it.
+    const { pluginId } = await publishHost(f.database, userId, { key: "v1", build: digest("1") });
+    const [first] = await host.due(new Date());
+    expect(first).toMatchObject({ pluginId, ownerId: userId });
+    expect(first!.nextWakeAt.getTime()).toBeGreaterThanOrEqual(before.getTime());
+
+    // A wake asked for while another ran only ever brings the next one earlier.
+    await host.report(pluginId, { nextWakeAt: at(30), failure: null, parked: [] });
+    expect(await host.wakeBy(pluginId, digest("1"), at(40))).toBe(true);
+    expect(await host.state(pluginId)).toMatchObject({ nextWakeAt: at(30) });
+    expect(await host.wakeBy(pluginId, digest("1"), at(20))).toBe(true);
+    expect(await host.state(pluginId)).toMatchObject({ nextWakeAt: at(20) });
+    expect(await host.wakeBy(pluginId, digest("2"), at(10))).toBe(false);
+    expect(await host.state(pluginId)).toMatchObject({ nextWakeAt: at(20) });
+
+    // Stopped background work is not due, and says why, until the next version commits.
+    expect(await host.stopBackground(pluginId, digest("2"), "Stopped")).toBeUndefined();
+    expect(await host.stopBackground(pluginId, digest("1"), "Stopped")).toBe(userId);
+    expect(await host.state(pluginId)).toMatchObject({ backgroundStopped: "Stopped" });
+    expect(await host.due(at(59))).toEqual([]);
+    expect(await host.nextWakeAt()).toBeNull();
+    await new PluginHostStore(f.database).recordBuild(digest("2"), { contractVersion: 2 });
+    await publishHost(f.database, userId, { pluginId, key: "v2", build: digest("2") });
+    expect(await host.state(pluginId)).toMatchObject({ backgroundStopped: null, failure: null });
+    expect((await host.due(new Date())).map((row) => row.pluginId)).toEqual([pluginId]);
+
+    // Activating an earlier version records its first wake the same way.
+    expect(await host.stopBackground(pluginId, digest("2"), "Stopped")).toBe(userId);
+    await commitPersonalMutation(f.database, (tx) =>
+      plugins.activateVersion(tx, { ownerId: userId, pluginId, version: 1, expectedVersion: 2 }),
+    );
+    expect(await host.state(pluginId)).toMatchObject({ backgroundStopped: null });
+    expect((await host.due(new Date())).map((row) => row.pluginId)).toEqual([pluginId]);
   });
 
   it("records runs as reported, keyed within their job or workflow, and pages and retires them", async ({
