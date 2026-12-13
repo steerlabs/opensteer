@@ -175,7 +175,9 @@ export function createPluginHost(options: PluginHostServicesOptions) {
       if (!app) return { tools: [], skills: [], schedules: [], workflows: [] };
       const [listed, skills, background] = await Promise.all([
         store.tools(owner, [pluginId]),
-        hostSkillSummaries(tools, app, ownerContext),
+        app.startFailure || process.state().status === "unavailable"
+          ? []
+          : hostSkillSummaries(tools, app, ownerContext),
         hostBackgroundDetail(tools, owner, pluginId),
       ]);
       return {

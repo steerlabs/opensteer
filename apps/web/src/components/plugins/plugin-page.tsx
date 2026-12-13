@@ -152,7 +152,11 @@ function PluginContent({
           action={<RenamePlugin key={plugin.name} plugin={plugin} reload={reload} />}
         />
       </div>
-      {plugin.status === "not-built" ? (
+      {plugin.status === "unavailable" ? (
+        <p className="notice notice--error" role="status">
+          The plugin host is unavailable. Try again when it is running.
+        </p>
+      ) : plugin.status === "not-built" ? (
         <p className="notice notice--error" role="status">
           This plugin has no working version. Its last build failed, so agents can't use it. Ask
           your agent to fix it, or roll back to an earlier version below.

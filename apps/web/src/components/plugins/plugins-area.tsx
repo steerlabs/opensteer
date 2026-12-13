@@ -242,7 +242,13 @@ function InstalledRow({ plugin }: { readonly plugin: PluginSummaryView }) {
         </span>
       </span>
       {plugin.status !== "ready" ? (
-        <span className="btn btn--small">{plugin.status === "not-built" ? "Fix" : "Connect"}</span>
+        <span className="btn btn--small">
+          {plugin.status === "unavailable"
+            ? "Unavailable"
+            : plugin.status === "not-built"
+              ? "Fix"
+              : "Connect"}
+        </span>
       ) : (
         <Icon name="chevron-right" />
       )}

@@ -114,6 +114,7 @@ export interface PluginInventoryItem {
   readonly sandbox: boolean;
   /** Whether the active version's code runs on the plugin host. */
   readonly host: boolean;
+  readonly hostStartFailed?: boolean;
   readonly pages: boolean;
   readonly server: boolean;
   readonly transportId: string | null;
@@ -150,6 +151,7 @@ export interface PluginInventoryPage {
 }
 
 export interface PluginCommitReceipt {
+  readonly warnings?: readonly string[];
   readonly pluginId: string;
   readonly version: number;
   readonly activationGeneration: number;
@@ -187,6 +189,7 @@ export type PluginReservation =
 export type PluginAdmission = (tx: Transaction<DatabaseSchema>) => Promise<void>;
 
 export interface PluginCommitInput extends PluginParts {
+  readonly warnings?: readonly string[];
   readonly ownerId: UserId;
   readonly pluginId: string;
   readonly nextVersion: number;
@@ -826,6 +829,11 @@ export class PluginStore {
       await lockCardThreads(tx, input.pluginId, input.threadId);
       const plugin = await lockPlugin(tx, input.ownerId, input.pluginId, { draft: true });
       if (plugin.latestVersion + 1 !== input.nextVersion) throw versionChanged();
+      if (input.host && plugin.namespace && input.namespace && input.namespace !== plugin.namespace)
+        throw new OpensteerError({
+          code: "conflict",
+          message: "A new version must keep its plugin's namespace.",
+        });
       if (!plugin.activeVersion && plugin.creationKey !== draftKey(input)) throw versionChanged();
       const version = plugin.latestVersion + 1;
       if (input.defaultPlugin) await recordDefaultPlugin(tx, plugin, version, input.defaultPlugin);
@@ -925,6 +933,7 @@ export class PluginStore {
         retiredServer,
         revokedAccess,
         ...(input.command ? { command: input.command } : {}),
+        ...(input.warnings?.length ? { warnings: input.warnings } : {}),
       };
       await tx
         .updateTable("pluginVersions")
@@ -1076,6 +1085,10 @@ export class PluginStore {
           .onRef("settings.pluginId", "=", "plugin.id")
           .onRef("settings.ownerUserId", "=", "plugin.ownerId"),
       )
+      .leftJoin("pluginHostState as hostState", "hostState.pluginId", "plugin.id")
+      .leftJoin("pluginHostBuilds as hostBuild", (join) =>
+        join.on(sql<boolean>`host_build.digest = version.host->>'build' `),
+      )
       .leftJoin("pluginHostedDeployments as hosted", "hosted.pluginId", "plugin.id")
       .select([
         "plugin.id",
@@ -1092,6 +1105,9 @@ export class PluginStore {
       .select([
         sql<boolean>`version.sandbox is not null`.as("sandbox"),
         sql<boolean>`version.host is not null`.as("host"),
+        sql<boolean>`host_state.failure is not null or host_build.description->>'startFailure' is not null`.as(
+          "hostStartFailed",
+        ),
         sql<boolean>`version.pages is not null`.as("pages"),
         sql<boolean>`version.server is not null`.as("server"),
         sql<string | null>`version.server->>'transportId'`.as("transportId"),

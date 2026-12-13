@@ -50,7 +50,7 @@ export async function freeHostNamespace(
   owner: UserId,
   pluginId: string,
   name: string,
-): Promise<string> {
+) {
   // Temporary bridge until both formats share a namespace registry.
   const {
     rows: [schema],
@@ -77,5 +77,5 @@ export async function freeHostNamespace(
     new Set(taken),
     new Set(reserved.flatMap(({ namespace }) => (namespace ? [namespace] : []))),
   );
-  return pluginNamespace(appSlug(chosen));
+  return { namespace: pluginNamespace(appSlug(chosen)), accountName: chosen };
 }

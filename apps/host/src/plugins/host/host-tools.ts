@@ -66,6 +66,7 @@ export interface HostPlugin {
   ownerId: UserId;
   slots: Description["accounts"];
   mcp: boolean;
+  startFailure?: string;
 }
 
 export interface HostTool extends Listed {
@@ -141,6 +142,7 @@ export class HostTools {
       .innerJoin("pluginVersions as v", (join) =>
         join.onRef("v.pluginId", "=", "p.id").onRef("v.version", "=", "p.activeVersion"),
       )
+      .leftJoin("pluginHostState as s", "s.pluginId", "p.id")
       .leftJoin("pluginHostBuilds as b", (join) =>
         join.on(sql<boolean>`b.digest = v.host->>'build'`),
       )
@@ -153,6 +155,7 @@ export class HostTools {
         "p.activationGeneration",
         "v.host",
         "b.description",
+        "s.failure",
       ])
       .where("p.ownerId", "=", owner)
       .where("p.deleting", "=", false)
@@ -162,6 +165,7 @@ export class HostTools {
       .execute();
     return rows.map((row): HostPlugin => {
       const record = description.safeParse(row.description).data;
+      const failure = row.failure ?? record?.startFailure;
       return {
         id: row.id,
         ownerId: owner,
@@ -172,6 +176,7 @@ export class HostTools {
         host: row.host,
         slots: record?.accounts ?? [],
         mcp: record?.mcp !== null,
+        ...(failure ? { startFailure: failure.message } : {}),
       };
     });
   }
@@ -362,6 +367,7 @@ export class HostTools {
       const off = setting === "off";
       let blocked = pluginToolReason({ tool: "", write: false, setting, outsideGrant: false });
       const state = this.options.process.state();
+      if (!off && app.startFailure) blocked = unavailable(app.startFailure);
       if (!off && state.status === "unavailable")
         blocked = unavailable(state.reason ?? "The plugin host is unavailable.");
       let entries = saved.filter((t) => t.pluginId === app.id && t.build === app.host.build);

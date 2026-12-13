@@ -125,9 +125,9 @@ const pluginIconRef = PluginIconRefSchema.nullable().optional();
 
 /**
  * `needs-account`: a required link is missing or an existing link needs review.
- * `not-built`: no version is active, usually because its build failed.
+ * `not-built`: a build failed or could not start. An unavailable host can recover without a new build.
  */
-export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built"]);
+export const PluginStatusSchema = z.enum(["ready", "needs-account", "not-built", "unavailable"]);
 export type PluginStatus = z.infer<typeof PluginStatusSchema>;
 
 export const PluginAccountReadinessSchema = z.enum([
@@ -958,6 +958,7 @@ export const PluginCommandResultSchema = z.discriminatedUnion("type", [
     type: z.literal("plugins.publish"),
     pluginId: PluginIdSchema,
     version: z.number().int().positive(),
+    warnings: z.array(text(1_000)).max(50).optional(),
   }),
   z.object({
     type: z.literal("plugins.install"),

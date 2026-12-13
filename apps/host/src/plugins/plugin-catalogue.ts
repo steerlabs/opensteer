@@ -39,6 +39,7 @@ import type { PluginHosting } from "./plugin-hosting.js";
 import type { PluginService } from "./plugin-service.js";
 
 export interface PluginCatalogueOptions {
+  readonly hostUnavailable?: () => boolean;
   readonly plugins: Pick<PluginStore, "inventoryPage" | "get" | "versions">;
   /** What each computer last said about its servers; memory only, no query per row. */
   readonly server: Pick<ServerPart, "online" | "observed">;
@@ -265,7 +266,12 @@ export class PluginCatalogue {
         author: item.author,
         access: item.access,
         activeVersion: String(item.version),
-        status: "ready",
+        status:
+          item.host && this.#options.hostUnavailable?.()
+            ? "unavailable"
+            : item.host && item.hostStartFailed
+              ? "not-built"
+              : "ready",
         accounts: { required: 0, linked: 0 },
         version: item.version,
         hasPage: item.pageSource !== null,
@@ -351,6 +357,13 @@ const personal: PluginCaller = { caller: "personal", mode: "automatic" };
 const notFound = () =>
   new OpensteerError({ code: "not_found", message: "That item is unavailable." });
 
+/** An accounts-only app cannot override the host's identity or start failure. */
+function hostIdentity({ host, summary }: CatalogueRow) {
+  if (!host) return {};
+  const { name, slug, status } = summary;
+  return { name, slug, ...(status === "ready" ? {} : { status }) };
+}
+
 /** One page of installed plugins, with the engine's account status for this page's rows. */
 export async function installedPage(
   sources: PluginScreenSources,
@@ -388,6 +401,7 @@ export async function installedPage(
               installed,
               settings.find((entry) => entry.pluginId === row.summary.id),
             ),
+            ...hostIdentity(row),
           }
         : row.summary;
     }),
@@ -520,7 +534,7 @@ export async function pluginScreen(
       signal,
     );
     return pluginReads["plugins.get"].output.parse({
-      plugin: { ...row.summary, ...host.summary },
+      plugin: { ...row.summary, ...host.summary, ...hostIdentity(row) },
       ...host.view,
       ...parts,
       page: page(host.access),

@@ -4437,7 +4437,12 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const catalogue = new PluginCatalogue({ plugins: pluginStore, server: servers, hosting });
+    const catalogue = new PluginCatalogue({
+      plugins: pluginStore,
+      server: servers,
+      hosting,
+      hostUnavailable: () => hostServices.process.state().status === "unavailable",
+    });
     pluginTabPages = catalogue;
     const pluginPages = new PluginPages({
       catalogue,

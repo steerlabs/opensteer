@@ -238,6 +238,51 @@ test("a plugin without accounts publishes as one version and lists like any othe
   expect(await hostStore().settings(pluginId)).toEqual([setting]);
 });
 
+test("a publication and its replay return the compiler warnings", async () => {
+  const files = plugin("outside-range");
+  files[0] = {
+    path: "package.json",
+    content: JSON.stringify({ name: "outside-range", dependencies: { apps: "^99.0.0" } }),
+  };
+  const options = { idempotencyKey: randomUUID(), folder: "outside-range" };
+  const first = await publish("Outside range", files, options);
+  expect(first).toMatchObject({
+    ok: true,
+    data: { warnings: [expect.stringContaining("outside the requested ^99.0.0")] },
+  });
+  expect(await publish("Outside range", files, options)).toEqual(first);
+});
+
+test("the plugin's list and detail reflect host availability and start failures", async () => {
+  const { pluginId } = await published("Availability", plugin("availability"));
+  const assertStatus = async (status: string) => {
+    expect(await api()["plugins.installed.list"]({ pluginId })).toMatchObject({
+      ok: true,
+      data: { plugins: [{ id: pluginId, status }] },
+    });
+    expect(await api()["plugins.get"]({ pluginId })).toMatchObject({
+      ok: true,
+      data: { plugin: { id: pluginId, status } },
+    });
+  };
+  const state = vi
+    .spyOn(runtime().pluginHost.process, "state")
+    .mockReturnValue({ status: "unavailable", generation: 1 });
+  try {
+    await assertStatus("unavailable");
+  } finally {
+    state.mockRestore();
+  }
+  const report = { nextWakeAt: null, parked: [] };
+  await hostStore().report(pluginId, {
+    ...report,
+    failure: { reason: "start-failed", message: "could not start", settings: [], at: Date.now() },
+  });
+  await assertStatus("not-built");
+  await hostStore().report(pluginId, { ...report, failure: null });
+  await assertStatus("ready");
+});
+
 test("an API-key account links through the existing command and reaches both sides", async () => {
   const name = "Host bank";
   const { pluginId } = await published(name, plugin("host-bank", bankAccounts()));
@@ -328,7 +373,18 @@ test("a later version's migrations run forward only, and a rollback keeps the ne
 test("a version from before the plugin declared accounts cannot be restored", async () => {
   const name = "Late accounts";
   const { pluginId } = await published(name, plugin("late-accounts"));
-  await published(name, plugin("late-accounts", bankAccounts()), { pluginId });
+  await published("Another display name", plugin("late-accounts", bankAccounts()), { pluginId });
+  const [installed] = await runtime().plugins.installed({ plugins: [pluginId] }, personal);
+  expect(installed?.plugin.slug).toBe("late-accounts");
+  expect(
+    (
+      await db()
+        .selectFrom("plugins")
+        .select("namespace")
+        .where("id", "=", pluginId)
+        .executeTakeFirstOrThrow()
+    ).namespace,
+  ).toBe("late-accounts");
   const back = await command({ type: "plugins.version.activate", pluginId, version: 1 });
   expect(back.ok ? back.data : back.error).toMatchObject({
     code: "bad_request",

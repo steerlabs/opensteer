@@ -1992,6 +1992,8 @@ export interface PluginStaticPages {
 
 /** The build a version runs on the plugin host, and the source it was built from. */
 export interface PluginHostCode {
+  /** The exact name that produced the namespace, including any collision suffix. */
+  readonly accountName?: string;
   /** SHA-256 hex of the bundle: the build's name in `plugin_host_builds` and on disk. */
   readonly build: string;
   /** SHA-256 hex of the source snapshot the bundle was built from. */

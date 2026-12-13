@@ -204,7 +204,7 @@ export class PluginPublisher {
     context: PublisherContext,
     command: Publish,
     home?: HomeSandbox,
-  ): Promise<{ pluginId: string; version: number }> {
+  ): Promise<{ pluginId: string; version: number; warnings?: string[] }> {
     const { sandbox, pages, server } = command.parts;
     if (server?.kind === "start" && !server.page && !server.mcpPath)
       throw invalidPublication("The HTTP server must serve pages, declare an MCP path, or both.");
@@ -711,17 +711,22 @@ export class PluginPublisher {
     },
   ): Promise<PluginCommitReceipt> {
     const { owner } = context;
-    const { built, commit } = input;
-    const keepsAccounts = Boolean(
-      command.pluginId && (await this.#plugins.get(owner, command.pluginId))?.version?.sandbox,
-    );
+    const { built } = input;
+    const warnings = built.warnings
+      .map((w) => w.trim().slice(0, 1000))
+      .filter(Boolean)
+      .slice(0, 50);
+    const commit = { ...input.commit, warnings };
+    const previous = command.pluginId ? await this.#plugins.get(owner, command.pluginId) : null;
+    const keepsAccounts = Boolean(previous?.version?.sandbox);
+    const accountName = previous?.version?.host?.accountName;
     if (built.description.accounts.length || keepsAccounts) {
       // Temporary bridge until accounts move into the Home: the engine stays the one account
       // service, holding this plugin's accounts as an engine plugin of the same id with no code.
       const installed = await this.#install(context, command, {
         source: { kind: "files", files: accountDeclarationSource(built.description) },
         homeSource: input.homeSource,
-        name: command.name,
+        name: accountName ?? command.name,
         commit: { ...commit, host: built.code },
         ...(input.serverTools ? { serverTools: input.serverTools } : {}),
         readmit: input.readmit,
@@ -737,21 +742,17 @@ export class PluginPublisher {
     }
     return commitPersonalMutation(this.#options.database, async (tx) => {
       // The engine has no app for this plugin to name its tools by: the Home gives it its address.
-      const held = await tx
-        .selectFrom("plugins")
-        .select("namespace")
-        .where("id", "=", commit.pluginId)
-        .executeTakeFirst();
+      const held = previous?.namespace
+        ? { namespace: previous.namespace, accountName: accountName ?? previous.name }
+        : await freeHostNamespace(tx, owner, commit.pluginId, commit.name);
       return this.#plugins.commitVersion(tx, {
         ...commit,
         ...(commit.binding && context.widens && !context.authority
           ? { binding: { ...commit.binding, widens: context.widens } }
           : {}),
-        ...(held?.namespace
-          ? {}
-          : { namespace: await freeHostNamespace(tx, owner, commit.pluginId, commit.name) }),
+        namespace: held.namespace,
         sandbox: null,
-        host: built.code,
+        host: { ...built.code, accountName: held.accountName },
         pageSource: commit.pageSource ?? null,
         admit: input.admit,
       });
@@ -815,7 +816,11 @@ export class PluginPublisher {
     this.#options.changed(context.owner, { pluginIds: [pluginId], viewPluginIds: [pluginId] });
     // The host runs the version the registry has active, whichever publish made it so.
     await this.#options.host?.activate(context.owner, pluginId);
-    return { pluginId, version: receipt.version };
+    return {
+      pluginId,
+      version: receipt.version,
+      ...(receipt.warnings?.length ? { warnings: [...receipt.warnings] } : {}),
+    };
   }
 
   /**
