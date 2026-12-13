@@ -17,6 +17,9 @@ import {
 } from "../apps/host/src/plugins/parts/server-runner.test-support.js";
 import { PluginHostError } from "../apps/host/src/plugins/host/host-error.js";
 
+// A publication starts a real Runner and may build and activate in both plugin processes.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+
 type File = { readonly path: string; readonly content: string };
 const personal = { caller: "personal", mode: "automatic" } as const;
 
