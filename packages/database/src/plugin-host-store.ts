@@ -385,6 +385,19 @@ export class PluginHostStore {
     );
   }
 
+  /** Wakes the plugin's background work again, now, while `build` is active: the person activated
+   * the version already active. */
+  resumeBackground(pluginId: string, build: string): Promise<UserId | undefined> {
+    return this.#underActiveBuild(pluginId, build, (store) =>
+      store.database
+        .updateTable("pluginHostState")
+        .set({ backgroundStopped: null, nextWakeAt: new Date(), updatedAt: new Date() })
+        .where("pluginId", "=", pluginId)
+        .where("backgroundStopped", "is not", null)
+        .execute(),
+    );
+  }
+
   /** Mirrors what the plugin reported about itself: when it next wakes, and why it cannot start. */
   async report(pluginId: string, report: PluginHostReport, earlierOnly = false): Promise<void> {
     const values = {

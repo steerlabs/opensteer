@@ -5,17 +5,18 @@ import type { HostCapabilityHandlers, HostInvocation } from "./host-capabilities
 import type { PluginHostProcess, PluginHostState } from "./host-process.js";
 import { isWake, recordHostReport, type BackgroundNotices } from "./host-reports.js";
 import { type HostPlugin, type HostTools } from "./host-tools.js";
-import { PluginHostError } from "./host-error.js";
 import { HostWakeTimer } from "./host-wake-timer.js";
 
 const personal = { caller: pluginOwnerId, mode: "automatic" } as const;
 
-/** Consecutive watchdog kills during a plugin's wakes after which its wakes stop. */
+/** Watchdog kills while a plugin's wake was the host's only request, in a row, after which its
+ * wakes stop. */
 export const backgroundKillLimit = 3;
 export const killedMessage =
-  "Background work stopped: the plugin host stopped answering during this plugin's background " +
-  `work ${backgroundKillLimit} times in a row. It starts again when the plugin is published or ` +
-  "a version is activated.";
+  "Background work stopped: the plugin host stopped answering " +
+  `${backgroundKillLimit} times in a row while this plugin's background work was the only thing ` +
+  "it was doing, so its code likely blocks without yielding. Fix it and publish it, or activate " +
+  "its current version to start its background work again.";
 
 const returned = new Set(["completed", "failed", "retrying", "sleeping", "waiting", "cancelled"]);
 
@@ -38,6 +39,7 @@ export async function issueBackground(tools: HostTools, app: HostPlugin) {
 /** One wake the Home sent and has not seen settle. */
 interface Waking {
   readonly build: string;
+  readonly sentAt: number;
   /** Settles once the Home's request for the wake has settled and its grant is released. */
   readonly ended: Promise<void>;
   /** The earliest next wake another invocation asked for while this one ran. */
@@ -58,9 +60,12 @@ export class HostBackground {
   readonly #waking = new Map<string, Waking>();
   /** Watchdog kills of the host while each plugin's wake ran, since one of its runs returned. */
   readonly #kills = new Map<string, number>();
-  /** Wakes whose request the host's end cut short, by plugin, until the host's next state says
-   * why it ended: a killed host can close the connection before its exit is seen. */
-  readonly #cut = new Map<string, string>();
+  /** Each plugin's last wake that ended, until the host's next state: a killed host can close the
+   * connection before its exit is seen. */
+  readonly #ended = new Map<string, { build: string; sentAt: number; endedAt: number }>();
+  /** Plugins whose wake was running when the host stalled beside other requests. Their next wake
+   * runs alone, so that a stall during it points at them; one that completes clears them. */
+  readonly #suspects = new Set<string>();
   #closed = false;
   constructor(options: {
     tools: HostTools;
@@ -81,6 +86,7 @@ export class HostBackground {
       idle: () => process.state().status === "idle",
       warm: (signal) => client.health(signal),
       wake: ({ pluginId, ownerId }, signal) => this.wake(pluginId, ownerId, signal),
+      alone: (plugin) => this.#suspects.has(plugin),
     });
   }
 
@@ -95,7 +101,7 @@ export class HostBackground {
 
   /**
    * Wakes the plugin's background work when it may run, and settles once that wake has ended:
-   * false when it may not run now. A wake already running is joined, not repeated.
+   * false when it may not run now. The clock sends one wake per plugin at a time.
    */
   async wake(plugin: string, owner: UserId, signal?: AbortSignal): Promise<boolean> {
     const { authority, client, store, onError } = this.#tools.options;
@@ -112,28 +118,24 @@ export class HostBackground {
       throw error;
     });
     if (!issued) return false;
-    const running = this.#waking.get(plugin);
-    if (running) {
-      issued.release();
-      await running.ended;
-      return true;
-    }
     const ended = Promise.withResolvers<void>();
-    const waking: Waking = { build: app.host.build, ended: ended.promise, earliest: null };
+    const waking: Waking = {
+      build: app.host.build,
+      sentAt: Date.now(),
+      ended: ended.promise,
+      earliest: null,
+    };
     this.#waking.set(plugin, waking);
     try {
       // Stop can arrive while authorization or account selection is waiting.
       if (signal?.aborted || authority.options.computerStopped?.()) return false;
       await client.wake(plugin, app.host.build, issued.invocation.id);
-      this.#cut.delete(plugin);
+      this.#suspects.delete(plugin);
       return true;
-    } catch (error) {
-      if (error instanceof PluginHostError && error.kind === "interrupted")
-        this.#cut.set(plugin, app.host.build);
-      throw error;
     } finally {
       issued.release();
       this.#waking.delete(plugin);
+      this.#ended.set(plugin, { build: waking.build, sentAt: waking.sentAt, endedAt: Date.now() });
       ended.resolve();
       // A runner's report replaces the plugin's next wake; work queued meanwhile must not be lost.
       if (waking.earliest !== null)
@@ -155,8 +157,20 @@ export class HostBackground {
       throw error;
     }
     this.#kills.delete(plugin);
+    this.#suspects.delete(plugin);
     await this.#timer.refresh(plugin);
     return activated;
+  }
+
+  /** The person activated the version already active: background work the watchdog stopped
+   * starts again, and so does its count. */
+  async resume(plugin: string, build: string) {
+    const { store, onError } = this.#tools.options;
+    this.#kills.delete(plugin);
+    this.#suspects.delete(plugin);
+    const owner = await store.resumeBackground(plugin, build);
+    if (owner) this.#notices.pluginChanged(owner, { pluginIds: [plugin] });
+    await this.#timer.refresh(plugin).catch(onError);
   }
 
   async changed(plugin: string) {
@@ -206,26 +220,44 @@ export class HostBackground {
     return { ok: true as const };
   };
 
-  /** The watchdog killed a host that stopped answering. Every plugin whose wake was running
-   * counts one kill; their wakes fail and back off, and enough kills in a row stop them. */
+  /**
+   * The watchdog killed a host that stopped answering. Only wakes sent before the stall began and
+   * still running then can have caused it. workerd runs every plugin on one thread, so a stall
+   * names a plugin only when its wake was the host's only request: that counts one kill, and
+   * enough in a row stop its background work. Otherwise the wakes running then are suspects, and
+   * each one's next wake runs alone.
+   */
   hostChanged(state: PluginHostState) {
-    const cut = new Map(this.#cut);
-    this.#cut.clear();
-    if (!state.unresponsive) return;
-    for (const [plugin, { build }] of this.#waking) cut.set(plugin, build);
-    for (const [plugin, build] of cut) {
-      const kills = (this.#kills.get(plugin) ?? 0) + 1;
-      this.#kills.set(plugin, kills);
-      if (kills < backgroundKillLimit) continue;
-      this.#kills.delete(plugin);
-      void this.#tools.options.store
-        .stopBackground(plugin, build, killedMessage)
-        .then((stopped) => {
-          if (stopped) this.#notices.pluginChanged(stopped, { pluginIds: [plugin] });
-          return this.#timer.refresh();
-        })
-        .catch((error: unknown) => this.#tools.options.onError(error));
+    const ended = new Map(this.#ended);
+    this.#ended.clear();
+    const stall = state.unresponsive;
+    if (!stall) return;
+    const running = new Map<string, string>();
+    for (const [plugin, { build, sentAt }] of this.#waking)
+      if (sentAt < stall.since) running.set(plugin, build);
+    for (const [plugin, { build, sentAt, endedAt }] of ended)
+      if (sentAt < stall.since && endedAt >= stall.since) running.set(plugin, build);
+    const [only] = running;
+    if (!only || running.size > 1 || stall.requests !== 1) {
+      for (const plugin of running.keys()) this.#suspects.add(plugin);
+      return;
     }
+    const [plugin, build] = only;
+    const kills = (this.#kills.get(plugin) ?? 0) + 1;
+    this.#kills.set(plugin, kills);
+    if (kills < backgroundKillLimit) {
+      this.#suspects.add(plugin);
+      return;
+    }
+    this.#kills.delete(plugin);
+    this.#suspects.delete(plugin);
+    void this.#tools.options.store
+      .stopBackground(plugin, build, killedMessage)
+      .then((stopped) => {
+        if (stopped) this.#notices.pluginChanged(stopped, { pluginIds: [plugin] });
+        return this.#timer.refresh();
+      })
+      .catch((error: unknown) => this.#tools.options.onError(error));
   }
 
   /** Stops the plugin's running wake and waits until the Home's request for it has ended. */

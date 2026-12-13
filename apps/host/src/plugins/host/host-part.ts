@@ -56,7 +56,10 @@ export interface HostPartOptions {
   readonly plugins: Pick<PluginStore, "get" | "inventoryPage" | "versions">;
   readonly settings: Pick<HostSettings, "generate">;
   readonly grants: Pick<HostGrants, "issue">;
-  readonly background: Pick<import("./host-background.js").HostBackground, "activated" | "changed">;
+  readonly background: Pick<
+    import("./host-background.js").HostBackground,
+    "activated" | "changed" | "resume"
+  >;
   /** The plugin engine, which keeps every plugin's linked accounts. */
   readonly engine: Engine;
   /**
@@ -219,6 +222,15 @@ export class HostPart {
         for (const link of links.filter(({ current }) => current))
           await this.#event(owner, pluginId, code.build, description, links, "deploy", link);
       await this.#options.listing.refresh(owner, pluginId).catch(this.#options.onError);
+    });
+  }
+
+  /** The person activated the version already active: background work the watchdog stopped
+   * starts again. */
+  resume(owner: UserId, pluginId: string): Promise<void> {
+    return this.#queue.run(pluginId, async () => {
+      const active = await this.#active(owner, pluginId);
+      if (active) await this.#options.background.resume(pluginId, active.code.build);
     });
   }
 

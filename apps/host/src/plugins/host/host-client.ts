@@ -496,6 +496,7 @@ export class PluginHostClient {
           signal,
           lease.lost,
         );
+        lease.answered();
         // A caller may abandon a backpressured body without another pull.
         // Cancellation and the deadline must release that lease on their own.
         if (signal.aborted) lease.release();

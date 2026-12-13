@@ -15,6 +15,7 @@ import {
   pluginFixture,
   runnerHome,
 } from "../apps/host/src/plugins/parts/server-runner.test-support.js";
+import { killedMessage } from "../apps/host/src/plugins/host/host-background.js";
 import { PluginHostError } from "../apps/host/src/plugins/host/host-error.js";
 
 type File = { readonly path: string; readonly content: string };
@@ -397,6 +398,15 @@ test("a version from before the plugin declared accounts cannot be restored", as
   // A version that drops every account keeps the engine's declaration, now empty.
   const v3 = await published(name, plugin("late-accounts"), { pluginId });
   expect((await version(pluginId, v3.version))?.sandbox).toMatchObject({ accountsOnly: true });
+});
+
+test("activating the version already active starts background work the watchdog stopped", async () => {
+  const { pluginId } = await published("resumed", plugin("resumed"));
+  const { build } = z.object({ build: z.string() }).parse((await version(pluginId, 1))?.host);
+  expect(await hostStore().stopBackground(pluginId, build, killedMessage)).toBe(owner());
+  const again = await command({ type: "plugins.version.activate", pluginId, version: 1 });
+  expect(again.ok ? again.data : again.error).toEqual({ type: "plugins.version.activate" });
+  expect(await hostStore().state(pluginId)).toMatchObject({ backgroundStopped: null });
 });
 
 test("export gives each version's stored source back", async () => {

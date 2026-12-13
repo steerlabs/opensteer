@@ -47,8 +47,18 @@ export type PluginHostState = {
   readonly reason?: string;
   readonly unavailable?: Omit<PluginEngineUnavailability, "detail">;
   /** The host stopped answering, so the watchdog killed it. */
-  readonly unresponsive?: true;
+  readonly unresponsive?: Stall;
 };
+
+/** When a host the watchdog killed stopped answering, as far as the Home can tell. */
+export interface Stall {
+  /** When the first of the probes it missed began (epoch ms): it was stalled by then. */
+  readonly since: number;
+  /** The Home's requests that could have stalled it: those it held then, and those it left
+   * unanswered after the host last answered a probe. A plugin's wake is the only cause the Home
+   * can name when it was the only one. */
+  readonly requests: number;
+}
 
 /** One request's hold on the running host. Released, it lets the host stop when idle. */
 export interface HostLease {
@@ -59,6 +69,8 @@ export interface HostLease {
   readonly lost: AbortSignal;
   /** After a broken connection, hold new leases until the host answers or exits. */
   check(signal?: AbortSignal): Promise<void>;
+  /** The host answered the request: it was not what stalled the host. */
+  answered(): void;
   release(): void;
 }
 
@@ -95,7 +107,8 @@ export interface PluginHostProcessOptions {
 const idleCheckMs = 60_000;
 /** A mirrored wake due sooner than this keeps the host running. */
 const keepForMs = 120_000;
-const healthyAfterMs = 60_000;
+/** Health probes a host may miss in a row before the watchdog kills it. */
+const missedProbes = 4;
 const stopGraceMs = 10_000;
 
 /** Where the worker's modules are: the package's build output from source, else beside the Home. */
@@ -125,9 +138,11 @@ interface Running {
   readonly leases: Set<AbortController>;
   readonly healthySince: number;
   readonly killsBefore: number | undefined;
+  /** Requests released unanswered since the host last answered a probe. */
+  released: number;
   checking?: Promise<void>;
   watchdog?: NodeJS.Timeout;
-  unresponsive?: boolean;
+  unresponsive?: Stall;
 }
 
 /** Cancelling one waiter leaves the shared start, stop or health check running. */
@@ -182,6 +197,10 @@ export class PluginHostProcess {
     return this.#directory;
   }
 
+  get #probeMs() {
+    return this.#options.probeMs ?? 15_000;
+  }
+
   state(): PluginHostState {
     return { ...this.#state };
   }
@@ -224,7 +243,8 @@ export class PluginHostProcess {
 
   /**
    * Stops the host when nothing needs it: no request or capability call in flight, `idleMs`
-   * since the last activity, and no plugin's wake due within two minutes. Resolves true when the host is not running afterwards.
+   * since the last activity, and no plugin's wake due within two minutes. Resolves true when the
+   * host is not running afterwards.
    */
   async stopIfIdle(): Promise<boolean> {
     const running = this.#running;
@@ -278,15 +298,20 @@ export class PluginHostProcess {
     running.leases.add(lost);
     this.#touch();
     let released = false;
+    let answered = false;
     return {
       url: running.child.url,
       token: running.token,
       lost: lost.signal,
       check: (signal) => waitFor(this.#check(running), signal),
+      answered: () => {
+        answered = true;
+      },
       release: () => {
         if (released) return;
         released = true;
         running.leases.delete(lost);
+        if (!answered) running.released++;
         this.#touch();
       },
     };
@@ -311,13 +336,17 @@ export class PluginHostProcess {
   async #probe(running: Running, exited: AbortSignal) {
     // A busy host can miss several probes. Require four in a row without a
     // reply, and discard the evidence if the Home's own timer ran late.
-    const probeMs = this.#options.probeMs ?? 15_000;
-    for (let missed = 0; missed < 4; missed++) {
+    const probeMs = this.#probeMs;
+    // The probe's own lease is not a request.
+    const stall = { since: Date.now(), requests: running.leases.size - 1 + running.released };
+    for (let missed = 0; missed < missedProbes; missed++) {
       const started = performance.now();
       const deadline = AbortSignal.timeout(probeMs);
       const until = AbortSignal.any([exited, this.#closed.signal, deadline]);
       try {
-        return await waitForHost(running.child.url, running.token, until);
+        await waitForHost(running.child.url, running.token, until);
+        running.released = 0;
+        return;
       } catch (cause) {
         if (exited.aborted || this.#running !== running || this.#stopping) return;
         this.#closed.signal.throwIfAborted();
@@ -331,7 +360,7 @@ export class PluginHostProcess {
     }
     // A synchronous loop blocks every isolate, including health.
     // Wait for proof of exit before the replacement can acquire the store.
-    running.unresponsive = true;
+    running.unresponsive = stall;
     running.child.kill("SIGKILL");
     await running.child.exited;
   }
@@ -478,12 +507,13 @@ export class PluginHostProcess {
       leases: new Set(),
       healthySince: Date.now(),
       killsBefore,
+      released: 0,
     };
     this.#running = running;
     // A synchronous loop can wedge workerd while no Home request is waiting on it.
     running.watchdog = setInterval(() => {
       if (!this.#stopping) void this.#check(running).catch(() => {});
-    }, this.#options.probeMs ?? 15_000).unref();
+    }, this.#probeMs).unref();
     void child.exited.then((exit) => this.#exited(running, generation, exit));
     if (this.#closed.signal.aborted) {
       await this.#stop(running);
@@ -516,7 +546,8 @@ export class PluginHostProcess {
       () => {},
     );
     if (this.#closed.signal.aborted) return;
-    const healthy = Date.now() - running.healthySince >= healthyAfterMs;
+    // A host that outlived a whole watchdog cycle did not fail at its start.
+    const healthy = Date.now() - running.healthySince >= missedProbes * this.#probeMs;
     if (idle || this.#stopping) {
       if (healthy) this.#failures = 0;
       this.#set({ status: "idle", generation });
@@ -539,10 +570,10 @@ export class PluginHostProcess {
     killsBefore: number | undefined,
     killedRunning: boolean,
     healthy: boolean,
-    unresponsive = false,
+    unresponsive?: Stall,
   ) {
     if (this.#closed.signal.aborted) return;
-    const flag = unresponsive ? { unresponsive: true as const } : {};
+    const flag = unresponsive ? { unresponsive } : {};
     // A SIGKILL may be an OOM kill: with no proof of headroom, another start can put the whole
     // Home back under the same pressure. It is said to be memory only on the kernel's own record.
     if (killedRunning || exit?.signal === "SIGKILL") {

@@ -117,6 +117,9 @@ function part(options: {
       changed: async (id) => {
         calls.push("end background " + id);
       },
+      resume: async (id) => {
+        calls.push("resume background " + id);
+      },
     },
     engine: { installed, unlinkAccount, accountList: vi.fn() } as never,
     listing: {

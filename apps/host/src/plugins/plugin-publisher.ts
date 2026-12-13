@@ -91,7 +91,7 @@ export interface PluginPublisherOptions {
     Partial<Pick<ServerPart, "assertServerSupported">>;
   readonly hosting: Pick<PluginHosting, "endVisits" | "removed">;
   /** Plugins whose code runs on the plugin host; a Home without it publishes none. */
-  readonly host?: Pick<HostPart, "build" | "prepare" | "activate" | "remove">;
+  readonly host?: Pick<HostPart, "build" | "prepare" | "activate" | "remove" | "resume">;
   readonly connections?: Pick<AgentConnectionStore, "preparePluginBinding">;
   /** The plugins this Home ships, which install by their catalog ID once removed. */
   readonly defaultPlugins?: readonly DefaultPlugin[];
@@ -495,7 +495,11 @@ export class PluginPublisher {
         return { current, target: target.version };
       })(),
     );
-    if (target.version === current.version!.version) return { warnings: [] };
+    if (target.version === current.version!.version) {
+      // The only change it can make: background work the watchdog stopped starts again.
+      if (target.host) await this.#options.host?.resume(owner, pluginId);
+      return { warnings: [] };
+    }
     const [from, to] = [codeFormat(current.version!), codeFormat(target)];
     if (from && to && from !== to) throw formatChanged();
     if (from && !to) throw sandboxStays();

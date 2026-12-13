@@ -318,6 +318,14 @@ describeStore("plugins of the host format", (it) => {
     );
     expect(await host.state(pluginId)).toMatchObject({ backgroundStopped: null });
     expect((await host.due(new Date())).map((row) => row.pluginId)).toEqual([pluginId]);
+
+    // Activating the version already active starts stopped background work again, now.
+    expect(await host.stopBackground(pluginId, digest("1"), "Stopped")).toBe(userId);
+    expect(await host.due(new Date())).toEqual([]);
+    expect(await host.resumeBackground(pluginId, digest("2"))).toBeUndefined();
+    expect(await host.resumeBackground(pluginId, digest("1"))).toBe(userId);
+    expect(await host.state(pluginId)).toMatchObject({ backgroundStopped: null });
+    expect((await host.due(new Date())).map((row) => row.pluginId)).toEqual([pluginId]);
   });
 
   it("records runs as reported, keyed within their job or workflow, and pages and retires them", async ({

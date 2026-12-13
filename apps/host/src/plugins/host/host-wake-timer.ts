@@ -5,7 +5,7 @@ type Due = Awaited<ReturnType<WakeStore["due"]>>[number];
 
 const leadMs = 15_000;
 /** Consecutive failed wakes of one plugin push its next wake back: 5 s, 10 s, … 5 minutes. */
-export const wakeRetryMs = (failures: number) => Math.min(300_000, 5_000 * 2 ** (failures - 1));
+const wakeRetryMs = (failures: number) => Math.min(300_000, 5_000 * 2 ** (failures - 1));
 const retryMs = wakeRetryMs(1);
 
 /** The only clock for plugin background work. The plugin decides when it is next due (its
@@ -18,12 +18,16 @@ export class HostWakeTimer {
     warm: (signal: AbortSignal) => Promise<unknown>;
     /** Wakes the plugin; false when it may not run now. Settles when the wake has ended. */
     wake: (due: Due, signal: AbortSignal) => Promise<boolean>;
+    /** Whether the plugin's next wake must run with no other wake beside it. */
+    alone: (plugin: string) => boolean;
     onError: (error: unknown) => void;
   };
   readonly #deferred = new Map<string, number>();
   /** Wakes in flight. `settled`: a report or a reset already decided what comes next. */
   readonly #sending = new Map<string, { settled: boolean }>();
   readonly #failures = new Map<string, number>();
+  /** Set while a wake that must run alone waits for the others to end, or runs. */
+  #held = false;
   #warmed: number | undefined;
   #generation = 0;
   #timer: NodeJS.Timeout | undefined;
@@ -52,6 +56,7 @@ export class HostWakeTimer {
     this.#next = null;
     this.#deferred.clear();
     this.#failures.clear();
+    this.#held = false;
     this.#warmed = undefined;
   }
 
@@ -95,6 +100,9 @@ export class HostWakeTimer {
     if (!signal) return;
     const generation = ++this.#generation;
     clearTimeout(this.#timer);
+    // The end of the last wake in flight refreshes again.
+    if (this.#held && this.#sending.size > 0) return;
+    this.#held = false;
     try {
       const next = await this.options.store.nextWakeAt(this.#excluded());
       if (generation !== this.#generation) return;
@@ -134,9 +142,13 @@ export class HostWakeTimer {
     if (at <= now) {
       const due = await this.options.store.due(new Date(now), this.#excluded());
       if (signal.aborted) return;
-      for (const item of due) {
+      const ready = due.filter(
+        ({ pluginId }) => !this.#sending.has(pluginId) && !this.#deferred.has(pluginId),
+      );
+      const alone = ready.find(({ pluginId }) => this.options.alone(pluginId));
+      if (alone) this.#held = true;
+      for (const item of alone ? (this.#sending.size ? [] : [alone]) : ready) {
         const id = item.pluginId;
-        if (this.#sending.has(id) || this.#deferred.has(id)) continue;
         const sending = { settled: false };
         this.#sending.set(id, sending);
         void this.options

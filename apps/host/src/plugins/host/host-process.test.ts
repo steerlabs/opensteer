@@ -327,9 +327,31 @@ describe("PluginHostProcess", () => {
     expect(child.signals).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     expect(child.signals).toEqual(["SIGKILL"]);
-    expect(host.state()).toMatchObject({ status: "restarting", unresponsive: true });
+    expect(host.state()).toMatchObject({ status: "restarting", unresponsive: { requests: 1 } });
     await vi.advanceTimersByTimeAsync(250);
     expect((await host.lease()).token).not.toBe(old.token);
+  });
+
+  it("records when a killed host stopped answering, and the requests it had since it last answered", async () => {
+    const held = await host.lease();
+    (await host.lease()).release();
+    // A request the host answered did not stall it.
+    const done = await host.lease();
+    done.answered();
+    done.release();
+    const launched = Date.now();
+    stalledProbe();
+    await vi.advanceTimersByTimeAsync(15_000);
+    // Taken while the probe waits: it waits too, so it cannot have stalled the host.
+    const late = host.lease();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(host.state()).toMatchObject({
+      status: "restarting",
+      unresponsive: { since: launched + 15_000, requests: 2 },
+    });
+    expect(held.lost.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await late).token).not.toBe(held.token);
   });
 
   it("does not infer an exit from a failed health check", async () => {

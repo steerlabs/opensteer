@@ -21,6 +21,7 @@ function setup(rows: Record<string, number>) {
     return true;
   });
   const onError = vi.fn();
+  const alone = new Set<string>();
   const timer: HostWakeTimer = new HostWakeTimer({
     store: {
       nextWakeAt: async (except) => {
@@ -34,10 +35,11 @@ function setup(rows: Record<string, number>) {
     },
     idle: () => true,
     wake: ({ pluginId }) => wake(pluginId),
+    alone: (plugin) => alone.has(plugin),
     warm,
     onError,
   });
-  return { timer, enabled, warm, wake, onError };
+  return { timer, enabled, warm, wake, onError, alone };
 }
 
 it("warms once for the earliest wake and replaces it when an earlier report comes in", async () => {
@@ -152,4 +154,36 @@ it("backs off consecutive refused wakes exponentially until a successful report"
   await timer.reported("bad", null, true, false);
   await vi.advanceTimersByTimeAsync(1);
   expect(timer.nextWakeAt).toBe(Date.now() + 4999);
+});
+
+it("wakes a plugin that must run alone only once the wakes in flight end, and none beside it", async () => {
+  const { timer, wake, alone, enabled } = setup({ first: 0, suspect: 0, other: 0 });
+  const ends = new Map<string, () => void>();
+  wake.mockImplementation((id) => {
+    enabled.delete(id);
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    ends.set(id, () => {
+      enabled.set(id, Date.now());
+      void timer.reported(id, Date.now(), true, false).then(() => resolve(true));
+    });
+    return promise;
+  });
+  await timer.start();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wake.mock.calls.flat().sort()).toEqual(["first", "other", "suspect"]);
+  alone.add("suspect");
+  ends.get("suspect")!();
+  ends.get("other")!();
+  await vi.advanceTimersByTimeAsync(60_000);
+  // Due again, but "first" is still running.
+  expect(wake).toHaveBeenCalledTimes(3);
+  ends.get("first")!();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(wake.mock.calls.slice(3).flat()).toEqual(["suspect"]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(wake).toHaveBeenCalledTimes(4);
+  alone.delete("suspect");
+  ends.get("suspect")!();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(wake.mock.calls.slice(4).flat().sort()).toEqual(["first", "other", "suspect"]);
 });

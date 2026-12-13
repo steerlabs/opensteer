@@ -258,16 +258,19 @@ export async function hostFixture(
   });
   let home = await start();
   await ownTestDatabaseProducer(clone.url, async () => ({ close: () => home.close() }));
-  const source = {
-    files: options.files ?? (await files()),
-    packageJson: { name: "notes", dependencies: { apps: "^2.0.0" } },
-  };
-  const compiled = await home.client.compile(source);
-  if (!compiled.ok) throw new Error(compiled.error);
-  const { digest: build, bundle, bytes } = compiled;
-  await home.builds.putBuild(build, bundle);
-  const sourceDigest = await home.builds.putSource(source);
-  async function publish(namespace: string, pluginId?: string) {
+  async function compile(files: Record<string, string>) {
+    const source = { files, packageJson: { name: "notes", dependencies: { apps: "^2.0.0" } } };
+    const compiled = await home.client.compile(source);
+    if (!compiled.ok) throw new Error(compiled.error);
+    const { digest: build, bundle, bytes } = compiled;
+    await home.builds.putBuild(build, bundle);
+    return { build, bytes, sourceDigest: await home.builds.putSource(source) };
+  }
+  const main = await compile(options.files ?? (await files()));
+  const { build } = main;
+  /** Publishes the fixture's code, or `files` instead, as a new plugin or a version of one. */
+  async function publish(namespace: string, pluginId?: string, files?: Record<string, string>) {
+    const { build, bytes, sourceDigest } = files ? await compile(files) : main;
     const input = {
       ownerId: owner,
       name: namespace,
