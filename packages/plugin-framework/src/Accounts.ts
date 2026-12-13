@@ -1,6 +1,7 @@
 /**
  * Linked accounts. Opensteer is a broker: it stores the grant, refreshes it and
- * hands the app a fresh, real token. Whose account is always said explicitly.
+ * hands the app a fresh token that works only during the call that obtained it.
+ * Whose account is always said explicitly.
  *
  * ```ts
  * export const accounts = Accounts.declare({
@@ -756,8 +757,9 @@ export interface HookHandlers<R> {
  * page. A failing `onLink` is retried a few times, then shown there too.
  *
  * Unlinking stops Opensteer handing out new tokens for the account. A token
- * already handed to the app stays usable until the provider expires it:
- * unlinking does not revoke it at the provider.
+ * already handed to the app works only during the call that obtained it, so no
+ * later call can use the account. Unlinking does not revoke the grant at the
+ * provider.
  */
 export const hooks = <R>(
   _accounts: Declared<Record<string, Slot>, Record<string, Slot>>,

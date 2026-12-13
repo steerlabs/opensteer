@@ -769,9 +769,10 @@ export interface AccountRef {
 }
 
 /**
- * A fresh, real credential. `token` is what goes in `authorization: Bearer`:
- * the OAuth access token, or the one secret of an API-key method. `fields` are
- * every value the account holds (several for a method with more than one field).
+ * A fresh credential, which works only during the call that obtained it.
+ * `token` is what goes in `authorization: Bearer`: the OAuth access token, or
+ * the one secret of an API-key method. `fields` are every value the account
+ * holds (several for a method with more than one field).
  */
 export interface AccountCredential {
   /** The provider's `auth` key the member signed in with, e.g. `"oauth"` or `"key"`. */
