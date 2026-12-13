@@ -185,14 +185,45 @@ function pluginFiles(
 
 // A fresh worker has neither a database bridge nor capability bindings. Explicitly
 // null outbound also denies fetch during module evaluation and Layer construction.
-export async function describe(loader: WorkerLoader, modules: Record<string, string>) {
+/**
+ * The plugin's description of itself, from a fresh isolate. Plugin code that does not answer
+ * by `signal` (its top level or `describe()` waiting forever) has its isolate aborted.
+ */
+export async function describe(
+  loader: WorkerLoader,
+  modules: Record<string, string>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
   const code = loader.load({
     compatibilityDate,
-    mainModule: "app.js",
-    modules,
+    mainModule: "describe.js",
+    modules: {
+      ...modules,
+      "describe.js": `export { default } from "./app.js";
+        import { WorkerEntrypoint, abortIsolate } from "cloudflare:workers";
+        export class Retire extends WorkerEntrypoint {
+          retire() { abortIsolate("The plugin did not describe itself in time"); }
+        }`,
+    },
     globalOutbound: null,
   });
-  const raw = await (code.getEntrypoint() as unknown as AppEntrypoint).describe();
+  const expired = Promise.withResolvers<never>();
+  const expire = () => {
+    expired.reject(new Error("The plugin did not describe itself in time."));
+    const retiring = code.getEntrypoint("Retire") as unknown as { retire(): Promise<void> };
+    void retiring.retire().catch(() => {});
+  };
+  signal.addEventListener("abort", expire, { once: true });
+  let raw: unknown;
+  try {
+    raw = await Promise.race([
+      (code.getEntrypoint() as unknown as AppEntrypoint).describe(),
+      expired.promise,
+    ]);
+  } finally {
+    signal.removeEventListener("abort", expire);
+  }
   boundedJson(raw, 1024 * 1024);
   const parsed = description.safeParse(raw);
   if (!parsed.success)
@@ -280,7 +311,7 @@ async function build(env: Env, input: Compile, signal: AbortSignal): Promise<Com
   const bundle = JSON.stringify({ modules, migrations });
   const bytes = encoder.encode(bundle).length;
   if (bytes > codeLimit) throw new Error("Plugin bundle exceeds 64 MiB.");
-  const described = await describe(env.LOADER, modules);
+  const described = await describe(env.LOADER, modules, signal);
   return {
     ok: true,
     bundle,

@@ -78,10 +78,11 @@ export class Dispatch extends WorkerEntrypoint<Env, DispatchProps> {
   get #exports() {
     return (this.ctx as unknown as { exports: Exports }).exports;
   }
-  async inspect(build: string) {
+  /** The build's description and migrations; its code must describe itself within `ms`. */
+  async inspect(build: string, ms: number) {
     const code = await readBuild(this.env, build);
     return {
-      description: await describe(this.env.LOADER, code.modules),
+      description: await describe(this.env.LOADER, code.modules, AbortSignal.timeout(ms)),
       migrations: code.migrations,
     };
   }
@@ -259,6 +260,9 @@ interface Running extends Call {
 
 export class PluginHost extends DurableObject<Env> {
   #calls = new Map<string, Running>();
+  /** Isolates an invocation outlived its deadline in: they take no new invocation, and are retired
+   * once no invocation runs in them. */
+  #tainted = new Set<string>();
   #waking: Promise<void> | undefined;
   #wakeStop: AbortController | undefined;
   #preparing = false;
@@ -327,11 +331,24 @@ export class PluginHost extends DurableObject<Env> {
     return { entry, release, isolate: name };
   }
 
-  /** Plugin code past its deadline may never return, even to a stop. Retire its isolate and
-   * settle every invocation running there: their RPCs can stay pending after the abort. */
+  /** Retire an isolate now and settle every invocation running there: their RPCs can stay
+   * pending after the abort. */
   #retire({ plugin, build }: Stamp, isolate: string) {
+    this.#tainted.delete(isolate);
     for (const call of this.#calls.values()) if (call.isolate === isolate) call.expire();
     this.ctx.waitUntil(retire(this.#exports.Eviction, plugin, build, isolate));
+  }
+
+  /**
+   * Plugin code past its deadline may never return, even to a stop. The invocation ends now; its
+   * isolate takes no new invocation and is retired once the others running there end. A drain
+   * retires it at once, since every invocation there is ending anyway.
+   */
+  #timedOut(stamp: Stamp, isolate: string, key: string) {
+    if (this.#lifetime.signal.aborted) return this.#retire(stamp, isolate);
+    discard(stamp.plugin, stamp.build, isolate);
+    this.#tainted.add(isolate);
+    this.#calls.get(key)?.expire();
   }
 
   async #take(stamp: Stamp, source: Source, bridge: Invocation, entry: AppEntrypoint) {
@@ -396,7 +413,10 @@ export class PluginHost extends DurableObject<Env> {
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       clearTimeout(deadline);
-      deadline = setTimeout(() => this.#retire(stamp, isolate), Math.max(0, endsAt - Date.now()));
+      deadline = setTimeout(
+        () => this.#timedOut(stamp, isolate, key),
+        Math.max(0, endsAt - Date.now()),
+      );
     };
     const bridge = openInvocation(this.#db(), {
       ...(source === "migrate" ? { onTransactionAborted: () => this.#retire(stamp, isolate) } : {}),
@@ -445,6 +465,11 @@ export class PluginHost extends DurableObject<Env> {
       request.signal.removeEventListener("abort", stop);
       stopped?.removeEventListener("abort", stop);
       this.#calls.delete(key);
+      if (
+        this.#tainted.has(isolate) &&
+        !Array.from(this.#calls.values()).some((call) => call.isolate === isolate)
+      )
+        this.#retire(stamp, isolate);
       bridge.end(signal.aborted ? (signal.reason as Error).message : "call complete");
       resolve();
     };
@@ -522,7 +547,14 @@ export class PluginHost extends DurableObject<Env> {
     if (this.#preparing) return failure("A build is being prepared.", 409);
     this.#preparing = true;
     try {
-      const { description, migrations: next } = await this.#exports.Dispatch.inspect(stamp.build);
+      // Plugin code runs in describe() too, under the deadline a migration has.
+      const endsBy = request.headers.has(headers.context) ? callContext(request).endsBy : undefined;
+      const ms =
+        Math.min(endsBy ?? Infinity, Date.now() + limits.invocationMs.migrate) - Date.now();
+      const { description, migrations: next } = await this.#exports.Dispatch.inspect(
+        stamp.build,
+        Math.max(0, ms),
+      );
       const known = this.ctx.storage.kv.get<Migration[]>("applied") ?? [];
       const latest = Math.max(0, ...known.map((m) => m.id));
       for (const m of next) {

@@ -681,6 +681,76 @@ test("a held tool that honours stop receives a typed removal result while its pr
   }
 });
 
+/** Each answer waits on its own path, which the test may hold, and names the isolate it ran in. */
+const isolateBuild = `
+  import { WorkerEntrypoint } from "cloudflare:workers";
+  let isolate;
+  export default class extends WorkerEntrypoint {
+    async wake(db) {}
+    async serve(request, db) {
+      isolate ??= crypto.randomUUID();
+      await fetch("https://api.bank.example" + new URL(request.url).pathname);
+      await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+        status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
+      return Response.json({ isolate });
+    }
+  }`;
+
+test("an invocation past its deadline ends alone, and no new invocation joins the isolate it ran in", async () => {
+  const plugin = "deadline";
+  await home.control(
+    "/__host/activate",
+    { build: await home.stageModule(plugin, isolateBuild) },
+    { plugin },
+  );
+  const held = new Map<string, PromiseWithResolvers<() => void>>();
+  const hold = (path: string) => {
+    if (!held.has(path)) held.set(path, Promise.withResolvers());
+    return held.get(path)!;
+  };
+  home.registry = (url, res) => {
+    if (url.pathname === "/fresh") res.end();
+    else hold(url.pathname).resolve(() => res.end());
+  };
+  const isolate = async (response: Response | Promise<Response>) =>
+    ((await home.decode(await response)) as { isolate: string }).isolate;
+  try {
+    const running = home.request("/slow", {}, { plugin });
+    await hold("/slow").promise;
+    const hang = await home.request("/hang", {}, { plugin, endsBy: Date.now() + 1_000 });
+    expect(hang.status).toBe(410);
+    expect(invocationEnded.parse(await hang.json()).error.reason).toBe("TimedOut");
+    const fresh = await isolate(home.request("/fresh", {}, { plugin }));
+    // The other invocation in that isolate was within its time: it goes on and answers.
+    (await hold("/slow").promise)();
+    expect(await isolate(running)).not.toBe(fresh);
+  } finally {
+    for (const { promise } of held.values()) (await promise)();
+    delete home.registry;
+  }
+});
+
+test("a build whose description never comes is stopped at the prepare deadline, and the next prepare is admitted", async () => {
+  const plugin = "undescribed";
+  const build = await home.stageModule(
+    plugin,
+    `import { WorkerEntrypoint } from "cloudflare:workers";
+    export default class extends WorkerEntrypoint {
+      describe() { return new Promise((resolve) => setTimeout(resolve, 1e9)); }
+    }`,
+  );
+  const prepare = () =>
+    home.request(
+      "/__host/prepare",
+      { method: "POST", body: JSON.stringify({ build }) },
+      { plugin, endsBy: Date.now() + 1_000 },
+    );
+  for (const response of [await prepare(), await prepare()]) {
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain("The plugin did not describe itself in time.");
+  }
+});
+
 test("refuses removal during prepare and preserves the migration", async () => {
   const plugin = "preparing";
   const { digest: build } = await home.stage(plugin, {
