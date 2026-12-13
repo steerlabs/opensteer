@@ -1,6 +1,7 @@
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { freePort } from "@opensteer/shared/test-support/loopbackPort";
+import { frame, headers, lastFrame } from "@opensteer/plugin-host/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PluginHostClient } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
@@ -270,6 +271,39 @@ describe("the plugin host client", () => {
       expect(fake.check).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    ["whole", true],
+    ["ended cleanly before its end frame", false],
+  ])("reads a framed body %s", async (_, whole) => {
+    const bytes = Buffer.concat([
+      frame(new TextEncoder().encode("abc")),
+      frame(new TextEncoder().encode("def")),
+      ...(whole ? [lastFrame] : []),
+    ]);
+    const fake = host(
+      await listen((request, response) => {
+        request.resume();
+        response.setHeader(headers.framed, "1");
+        // Split across writes so that a frame and its length arrive in pieces.
+        response.write(bytes.subarray(0, 2));
+        response.write(bytes.subarray(2, 9));
+        response.end(bytes.subarray(9));
+      }),
+    );
+    const answer = await new PluginHostClient(fake).serve("p", call, {
+      path: "/read",
+      method: "GET",
+    });
+    expect(answer.headers.has(headers.framed)).toBe(false);
+    if (whole) await expect(answer.text()).resolves.toBe("abcdef");
+    else
+      await expect(answer.text()).rejects.toMatchObject({
+        kind: "interrupted",
+        message: expect.stringContaining("The plugin's answer was cut short."),
+      });
+    expect(fake.events).toEqual(["lease 1", "release 1"]);
+  });
 
   it("does not send a streamed body twice", async () => {
     const fake = host(`http://127.0.0.1:${await freePort()}`);

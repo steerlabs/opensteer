@@ -343,7 +343,7 @@ const heldBuild = `
     }
     async serve(request, db) {
       const path = new URL(request.url).pathname;
-      if (path === "/stream" || path === "/reporting") {
+      if (path === "/stream" || path === "/stream-open" || path === "/reporting") {
         const held = db.dup();
         this.ctx.waitUntil(held.stopped().then(() => this.report(held)).finally(() => held[Symbol.dispose]()));
         return new Response(new ReadableStream({
@@ -355,7 +355,7 @@ const heldBuild = `
               controller.close();
             }
           }
-        }), { headers: { "Content-Length": "2" } });
+        }), path === "/stream-open" ? {} : { headers: { "Content-Length": "2" } });
       }
       await this.env.OPENSTEER.files.write("/data", new Uint8Array([1]));
       await notify("serving");
@@ -445,6 +445,9 @@ test.each(["PluginRemoved", "BuildReplaced"])(
       const stream = await home.request("/stream", {}, { plugin });
       const reader = stream.body!.getReader();
       expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+      // workerd ends a chunked body cleanly even when it fails: only its frames show the cut.
+      const open = (await home.request("/stream-open", {}, { plugin })).body!.getReader();
+      expect((await open.read()).value).toEqual(new Uint8Array([1]));
       if (reason === "PluginRemoved") {
         const remove = () => home.control("/__host/remove", undefined, { plugin });
         expect(await Promise.all([remove(), remove()])).toEqual([{ ok: true }, { ok: true }]);
@@ -472,6 +475,7 @@ test.each(["PluginRemoved", "BuildReplaced"])(
       }
       await expect(reader.read()).rejects.toThrow();
       await expect(reporting.read()).rejects.toThrow();
+      await expect(open.read()).rejects.toThrow("The plugin's answer was cut short.");
       // Work the runner queued before the stop reached the Home as a hint; nothing after it did.
       expect(
         home.calls

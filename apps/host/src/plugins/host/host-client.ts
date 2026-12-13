@@ -9,6 +9,7 @@ import {
   invocationEnded,
   limits,
   routes,
+  unframe,
   type CallContext,
   type Compile,
   type Input,
@@ -230,12 +231,16 @@ export class PluginHostClient {
       maximumBytes: 0,
       signal: options.signal,
     });
-    const upstream = response.body;
-    if (!upstream) {
+    if (!response.body) {
       release();
       return response;
     }
-    const reader = upstream.getReader();
+    const answered = new Headers(response.headers);
+    answered.delete(headers.framed);
+    const cut = new Error("The plugin's answer ended before its end frame.");
+    const reader = (
+      response.headers.has(headers.framed) ? unframe(response.body, () => cut) : response.body
+    ).getReader();
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
@@ -245,7 +250,9 @@ export class PluginHostClient {
             controller.close();
           } else controller.enqueue(value);
         } catch (error) {
-          controller.error(settle(error));
+          controller.error(
+            settle(error, error === cut ? "The plugin's answer was cut short." : undefined),
+          );
           release();
         }
       },
@@ -258,7 +265,7 @@ export class PluginHostClient {
     return new Response(body, {
       status: response.status,
       statusText: response.statusText,
-      headers: response.headers,
+      headers: answered,
     });
   }
 
@@ -439,12 +446,15 @@ export class PluginHostClient {
     };
     for (let attempt = 1; ; attempt += 1) {
       const lease = await this.#host.lease(signal).catch(beforeSend);
-      const settle = (error: unknown): unknown => {
+      const settle = (
+        error: unknown,
+        detail = "The connection to the plugin host broke.",
+      ): unknown => {
         if (exchange.signal?.aborted) return exchange.signal.reason;
         if (lease.lost.aborted) return lease.lost.reason;
         if (!cancelled.signal.aborted) void lease.check().catch(() => {});
         if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
-        return hostInterrupted("The connection to the plugin host broke.", error);
+        return hostInterrupted(detail, error);
       };
       try {
         const response = await hostFetch(

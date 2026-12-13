@@ -12,7 +12,76 @@ export const headers = {
   build: "x-opensteer-plugin-build",
   caller: "x-opensteer-plugin-caller",
   context: "x-opensteer-plugin-context",
+  framed: "x-opensteer-plugin-framed",
 } as const;
+
+/**
+ * A body of unknown length crosses from the worker to the Home in frames: a 4-byte big-endian
+ * length, then that many bytes, and a zero length to end it. workerd ends a chunked response
+ * cleanly even when its body stream fails, so only the end frame tells the Home the body is whole.
+ */
+export function frame(bytes: Uint8Array) {
+  const framed = new Uint8Array(4 + bytes.byteLength);
+  new DataView(framed.buffer).setUint32(0, bytes.byteLength);
+  framed.set(bytes, 4);
+  return framed;
+}
+export const lastFrame = new Uint8Array(4);
+
+/** The body inside `frame`d bytes. It fails with `cut()` when the frames end before the end frame. */
+export function unframe(framed: ReadableStream<Uint8Array>, cut: () => Error) {
+  const reader = framed.getReader();
+  // The bytes received and not yet passed on, kept as they arrived.
+  const chunks: Uint8Array[] = [];
+  let held = 0;
+  let ended = false;
+  const take = (size: number) => {
+    const bytes = new Uint8Array(size);
+    for (let at = 0; at < size;) {
+      const chunk = chunks[0]!;
+      const part = chunk.subarray(0, size - at);
+      bytes.set(part, at);
+      at += part.byteLength;
+      if (part.byteLength === chunk.byteLength) chunks.shift();
+      else chunks[0] = chunk.subarray(part.byteLength);
+    }
+    held -= size;
+    return bytes;
+  };
+  const fail = () => {
+    void reader.cancel().catch(() => {});
+    return cut();
+  };
+  // The length of the frame being received, once its 4 bytes are here.
+  let size: number | undefined;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      for (;;) {
+        if (ended && held) throw fail();
+        if (size === undefined && held >= 4) {
+          size = new DataView(take(4).buffer).getUint32(0);
+          if (size === 0) ended = true;
+        }
+        if (size && held >= size) {
+          controller.enqueue(take(size));
+          size = undefined;
+          return;
+        }
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!ended) throw cut();
+          controller.close();
+          return;
+        }
+        if (value.byteLength) {
+          chunks.push(value);
+          held += value.byteLength;
+        }
+      }
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+}
 
 const name = z.string().min(1).max(1024);
 const count = z.int().nonnegative();

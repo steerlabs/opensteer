@@ -10,7 +10,9 @@ import {
 import {
   build,
   context,
+  frame,
   headers,
+  lastFrame,
   limits,
   routes,
   type InvocationEnded,
@@ -163,13 +165,27 @@ export class Dispatch extends WorkerEntrypoint<Env, DispatchProps> {
   }
 }
 
-// With a declared length HTTP clients can detect a truncated response, but
-// they consider the last byte EOF. Keep the last chunk until the host has
-// accepted the report, just as we delay EOF for an unknown-length body.
+/**
+ * Carries the plugin's body to the Home so that a cut body never reads as complete. A declared
+ * length lets the Home detect truncation, but it takes the last byte as EOF: keep that byte until
+ * the host has accepted the report, just as the end frame of a framed body waits for it. Any other
+ * body is framed (`frame`), because workerd ends a chunked response cleanly even when its body
+ * fails. `cut` fails the body at once, even while a write waits for the Home to read.
+ */
 function responsePipe(headers: Headers) {
   let left = Number(headers.get("content-length"));
-  if (!Number.isSafeInteger(left) || left <= 0 || headers.has("content-encoding"))
-    return new TransformStream<Uint8Array, Uint8Array>();
+  if (!Number.isSafeInteger(left) || left <= 0 || headers.has("content-encoding")) {
+    let body!: TransformStreamDefaultController<Uint8Array>;
+    const framed = new TransformStream<Uint8Array, Uint8Array>({
+      start: (controller) => void (body = controller),
+      transform: (chunk, controller) => {
+        if (chunk.byteLength) controller.enqueue(frame(chunk));
+      },
+      flush: (controller) => controller.enqueue(lastFrame),
+    });
+    const { readable, writable } = framed;
+    return { readable, writable, framed: true, cut: (reason: unknown) => body.error(reason) };
+  }
   const exact = new FixedLengthStream(left);
   const writer = exact.writable.getWriter();
   let last: Uint8Array | undefined;
@@ -191,7 +207,12 @@ function responsePipe(headers: Headers) {
     },
     abort: (reason) => writer.abort(reason),
   });
-  return { readable: exact.readable, writable };
+  return {
+    readable: exact.readable,
+    writable,
+    framed: false,
+    cut: (reason: unknown) => void writer.abort(reason).catch(() => {}),
+  };
 }
 
 class PreparationInterrupted extends Error {
@@ -427,7 +448,7 @@ export class PluginHost extends DurableObject<Env> {
       if (result instanceof Response && result.body) {
         // serve() reports only after pipeTo has drained. Stream straight through
         // and keep the invocation live through both the body and its report.
-        const { readable, writable } = responsePipe(result.headers);
+        const { readable, writable, framed, cut } = responsePipe(result.headers);
         const pipe = new AbortController();
         const body = result.body.pipeTo(writable, {
           preventClose: true,
@@ -439,12 +460,12 @@ export class PluginHost extends DurableObject<Env> {
             .then(
               // The pipe may already have drained when shutdown interrupts
               // the report. It must not turn that interruption into EOF.
-              () => (signal.aborted ? writable.abort(signal.reason) : writable.close()),
+              () => (signal.aborted ? cut(signal.reason) : writable.close()),
               async (error) => {
                 stop();
+                cut(error);
                 pipe.abort(error);
                 await bounded(Promise.allSettled([body, report])).catch(() => {});
-                await writable.abort(error).catch(() => undefined);
               },
             )
             .finally(end),
@@ -453,6 +474,11 @@ export class PluginHost extends DurableObject<Env> {
         const responseHeaders = new Headers(result.headers);
         responseHeaders.delete("content-length");
         responseHeaders.delete(headers.refused);
+        // A framed body carries the plugin's own bytes: workerd must not encode the frames.
+        if (framed) {
+          responseHeaders.delete("content-encoding");
+          responseHeaders.set(headers.framed, "1");
+        }
         return new Response(readable, {
           status: result.status,
           statusText: result.statusText,

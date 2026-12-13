@@ -15,6 +15,7 @@ import {
   type Output,
   type Route,
   type Stamp,
+  unframe,
 } from "../src/protocol.ts";
 import { Workerd } from "./workerd.ts";
 
@@ -279,7 +280,15 @@ export class Home {
         endsBy: options.endsBy,
       }),
     );
-    return this.worker.request(path, { ...init, headers: h });
+    const response = await this.worker.request(path, { ...init, headers: h });
+    if (!response.body || !response.headers.has(headers.framed)) return response;
+    // The plugin's body, as the Home reads it from its frames.
+    const own = new Headers(response.headers);
+    own.delete(headers.framed);
+    return new Response(
+      unframe(response.body, () => new Error("The plugin's answer was cut short.")),
+      { status: response.status, statusText: response.statusText, headers: own },
+    );
   }
 
   async control<R extends Route>(
