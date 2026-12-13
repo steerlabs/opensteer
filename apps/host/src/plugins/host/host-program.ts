@@ -69,11 +69,11 @@ export class HostProgram {
         code: "resource_exhausted",
         message: "Too many live plugin programs.",
       });
-    const url = hostWorkerUrl("host-program-worker", import.meta.url);
-    this.#worker = new Worker(url, {
-      workerData: { code, names },
+    // From source, Node strips the worker's types itself: it and the interpreter it loads are
+    // erasable TypeScript, and a loader would slow every one of the interpreter's modules.
+    this.#worker = new Worker(hostWorkerUrl("host-program-worker", import.meta.url), {
+      workerData: { code, names, maxToolCalls: defaultMcpLimits.maxToolCalls },
       resourceLimits: { maxOldGenerationSizeMb: 128 },
-      ...(url.pathname.endsWith(".ts") ? { execArgv: ["--import", "tsx"] } : {}),
     });
     HostProgram.#live++;
     this.#left = timeoutMs;
