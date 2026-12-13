@@ -1711,14 +1711,11 @@ function useScreenReaderEnabled(): boolean {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
     let mounted = true;
-    const read = AccessibilityInfo.isScreenReaderEnabled?.();
-    if (read && typeof read.then === "function") {
-      void read
-        .then((value) => {
-          if (mounted) setEnabled(value);
-        })
-        .catch(() => undefined);
-    }
+    void Promise.resolve(AccessibilityInfo.isScreenReaderEnabled?.())
+      .then((value) => {
+        if (mounted && typeof value === "boolean") setEnabled(value);
+      })
+      .catch(() => undefined);
     const subscription = AccessibilityInfo.addEventListener?.("screenReaderChanged", (value) =>
       setEnabled(value),
     );
