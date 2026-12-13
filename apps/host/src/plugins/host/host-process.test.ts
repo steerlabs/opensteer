@@ -531,6 +531,31 @@ describe("PluginHostProcess", () => {
     expect(last().signals).toEqual(["SIGTERM"]);
   });
 
+  it("takes no new request on a host where plugin code has run on for an idle period without a quiet moment", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(false);
+    const busy = await host.lease();
+    busy.codeLingers();
+    // Within the idle period new work still goes to the marked host.
+    await vi.advanceTimersByTimeAsync(299_000);
+    const early = await host.lease();
+    expect(early.token).toBe(busy.token);
+    early.release();
+    await vi.advanceTimersByTimeAsync(1_000);
+    let handed = false;
+    const late = host.lease().then((lease) => {
+      handed = true;
+      return lease;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(handed).toBe(false);
+    expect(last().signals).toEqual([]);
+    // What is in flight ends; the host stops and the waiting request starts the next one.
+    busy.release();
+    expect(last().signals).toEqual(["SIGTERM"]);
+    expect((await late).token).not.toBe(busy.token);
+    expect(launches).toHaveLength(2);
+  });
+
   it("reports a system that cannot run workerd as unavailable", async () => {
     await host.close();
     host = supervisor({

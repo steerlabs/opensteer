@@ -144,8 +144,9 @@ interface Running {
   readonly killsBefore: number | undefined;
   /** Requests released unanswered since the host last answered a probe. */
   released: number;
-  /** Plugin code may run on here outside any request. Only stopping the process ends it. */
-  lingering?: true;
+  /** Since when plugin code may run on here outside any request (epoch ms). Only stopping the
+   * process ends it. */
+  lingeringSince?: number;
   checking?: Promise<void>;
   watchdog?: NodeJS.Timeout;
   unresponsive?: Stall;
@@ -235,7 +236,15 @@ export class PluginHostProcess {
         await waitFor(pending, until);
         continue;
       }
-      if (this.#state.status === "ready" && running) return this.#lease(running);
+      if (this.#state.status === "ready" && running) {
+        const since = running.lingeringSince;
+        if (since === undefined || Date.now() - since < this.#idleMs) return this.#lease(running);
+        // Plugin code has run on here for a whole idle period without a moment when nothing was in
+        // flight. Take no new work, so that what is in flight ends by its deadlines and it stops.
+        void this.stopIfIdle().catch(() => {});
+        if (!this.#stopping) await waitFor(this.#changed.promise, until);
+        continue;
+      }
       if (this.#state.status === "unavailable")
         throw new PluginHostError(
           "not-started",
@@ -251,7 +260,9 @@ export class PluginHostProcess {
    * Stops the host when nothing needs it: no request or capability call in flight, `idleMs`
    * since the last activity, and no plugin's wake due within two minutes. Where plugin code may
    * run on outside any request, nothing in flight is enough: then it is called as soon as the last
-   * request or capability call ends. Resolves true when the host is not running afterwards.
+   * request or capability call ends, and once that has not happened for `idleMs` the host takes
+   * no new request until it has stopped (`lease`). Resolves true when the host is not running
+   * afterwards.
    */
   async stopIfIdle(): Promise<boolean> {
     const running = this.#running;
@@ -295,12 +306,13 @@ export class PluginHostProcess {
 
   /** A request or capability call ended: a host with code lingering stops if nothing else runs. */
   #settled(running: Running | undefined) {
-    if (running?.lingering && this.#running === running) void this.stopIfIdle().catch(() => {});
+    if (running?.lingeringSince !== undefined && this.#running === running)
+      void this.stopIfIdle().catch(() => {});
   }
 
   #quiet(running: Running) {
     if (running.leases.size > 0 || this.#capabilityCalls > 0) return false;
-    if (running.lingering) return true;
+    if (running.lingeringSince !== undefined) return true;
     if (Date.now() - this.#lastActivity < this.#idleMs) return false;
     const wake = this.#options.nextWakeAt?.() ?? null;
     return wake === null || wake - Date.now() >= (this.#options.keepForMs ?? keepForMs);
@@ -321,7 +333,7 @@ export class PluginHostProcess {
         answered = true;
       },
       codeLingers: () => {
-        running.lingering = true;
+        running.lingeringSince ??= Date.now();
       },
       release: () => {
         if (released) return;
@@ -358,14 +370,16 @@ export class PluginHostProcess {
     // The probe's own lease is not a request.
     const stall = {
       since: Date.now(),
-      requests: running.leases.size - 1 + running.released + (running.lingering ? 1 : 0),
+      requests:
+        running.leases.size - 1 + running.released + (running.lingeringSince === undefined ? 0 : 1),
     };
     for (let missed = 0; missed < missedProbes; missed++) {
       const started = performance.now();
       const deadline = AbortSignal.timeout(probeMs);
       const until = AbortSignal.any([exited, this.#closed.signal, deadline]);
       try {
-        if (await waitForHost(running.child.url, running.token, until)) running.lingering = true;
+        if (await waitForHost(running.child.url, running.token, until))
+          running.lingeringSince ??= Date.now();
         running.released = 0;
         return;
       } catch (cause) {
