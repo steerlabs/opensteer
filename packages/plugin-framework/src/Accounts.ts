@@ -27,10 +27,8 @@ import {
   HttpClient,
   HttpClientError,
   HttpClientRequest,
-  HttpServerRequest,
 } from "effect/http";
 import * as AccountIdentity from "./internal/account-identity.ts";
-import { CALL_HEADER } from "./contract.ts";
 import type {
   AccountCredential,
   AccountDeclaration,
@@ -42,7 +40,7 @@ import type {
   ContractError,
   HostCapabilities,
 } from "./contract.ts";
-import { Host, HostInvocation } from "./internal/host.ts";
+import { Host, currentInvocation } from "./internal/host.ts";
 import { remember } from "./internal/secrets.ts";
 import type { Check, Identity, Many, Provider } from "./Provider.ts";
 import * as Session from "./Session.ts";
@@ -234,28 +232,6 @@ const fromError = (ref: AccountRef, error: ContractError): AccountError => {
         });
 };
 
-/** The user the app is acting for: the caller of the current request, if any. */
-const requestInvocation = Effect.map(
-  Effect.serviceOption(HttpServerRequest.HttpServerRequest),
-  Option.match({
-    onNone: () => null,
-    onSome: (request) => {
-      const header = request.headers[CALL_HEADER];
-      if (header === undefined) return null;
-      try {
-        const parsed = JSON.parse(header) as { readonly invocation?: unknown };
-        return typeof parsed.invocation === "string" ? parsed.invocation : null;
-      } catch {
-        return null;
-      }
-    },
-  }),
-);
-
-const invocation = Effect.flatMap(Effect.service(HostInvocation), (hosted) =>
-  hosted === null ? requestInvocation : Effect.succeed(hosted),
-);
-
 const caller = Effect.map(
   Effect.option(Session.current),
   Option.match({
@@ -333,7 +309,7 @@ const makeAccount = (
       return redacted(value);
     };
     const resolve = Effect.gen(function* () {
-      const use = { caller: yield* caller, invocation: yield* invocation };
+      const use = { caller: yield* caller, invocation: yield* currentInvocation };
       if (use.invocation !== null) {
         const now = yield* Clock.currentTimeMillis;
         const current = yield* Ref.get(held);

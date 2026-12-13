@@ -1,4 +1,5 @@
 import { Effect, Fiber } from "effect";
+import { currentInvocation } from "./host.ts";
 
 interface Running {
   readonly fiber: Fiber.Fiber<unknown, unknown>;
@@ -15,6 +16,9 @@ interface Running {
  *   services; every request for the key while it runs waits for the same answer, success or
  *   failure. Callers must put everything the answer depends on (the member, their account, the
  *   capabilities sent) in the key.
+ * - Only requests of the same invocation share work. The work runs with its first request's
+ *   services, and the host seals the credentials those carry for that invocation alone: another
+ *   invocation's request waiting on it would fail once the first invocation ended.
  * - A waiter that is interrupted (its caller went away) stops only its own wait: the others
  *   still get the answer. Once nobody waits, the work is interrupted, so nothing runs on after
  *   every request for it has ended.
@@ -28,9 +32,10 @@ export interface SharedWork {
 
 export const make = (): SharedWork => {
   const running = new Map<string, Running>();
-  const run = <A, E, R>(key: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  const run = <A, E, R>(asked: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        const key = JSON.stringify([yield* currentInvocation, asked]);
         let entry = running.get(key);
         if (entry === undefined) {
           const fiber = yield* Effect.forkDetach(work);
