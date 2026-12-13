@@ -362,6 +362,14 @@ export function nativeBuildRecipeInputs(root: string, kind: NativeHelperKind): R
       path: path.join(root, "apps/desktop/scripts/build-swift-products.ts"),
     },
     { name: "cache-recipe", path: path.join(root, "apps/desktop/scripts/native-build-cache.ts") },
+    ...(kind === "computer-use"
+      ? [
+          {
+            name: "locked-use-authorization-plugin",
+            path: path.join(root, "apps/desktop/native/computer-use/LockedUseAuthorizationPlugin"),
+          },
+        ]
+      : []),
   ];
 }
 
@@ -371,6 +379,7 @@ export async function nativeReleaseInputs(
   root: string,
   kind: NativeHelperKind,
   architectures: readonly string[],
+  extraSettings: Readonly<Record<string, string>> = {},
   run: (executable: string, args: readonly string[]) => Promise<string> = (executable, args) =>
     runBounded(executable, args, {
       cwd: root,
@@ -452,6 +461,7 @@ export async function nativeReleaseInputs(
     trust: "release",
     host: process.arch,
     cppFlags: environment.CPPFLAGS ?? "",
+    ...extraSettings,
   });
 }
 

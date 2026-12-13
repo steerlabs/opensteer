@@ -98,6 +98,8 @@ export const desktopBridgeChannels = {
   tailscaleShare: "opensteer.desktop.tailscale.share",
 
   getComputerUsePermissions: "opensteer.desktop.computer-use.permissions.get",
+  getComputerUseLockedUse: "opensteer.desktop.computer-use.locked-use.get",
+  setComputerUseLockedUse: "opensteer.desktop.computer-use.locked-use.set",
   requestComputerUsePermissions: "opensteer.desktop.computer-use.permissions.request",
   openComputerUsePermissionsPanel: "opensteer.desktop.computer-use.permissions.panel.open",
   closeComputerUsePermissionsPanel: "opensteer.desktop.computer-use.permissions.panel.close",

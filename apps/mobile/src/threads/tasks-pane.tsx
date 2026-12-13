@@ -15,7 +15,7 @@ import {
   type HostClient,
   type TaskRow,
 } from "@opensteer/client/host";
-import { useClientConnection, useHostSnapshot } from "@opensteer/client/react";
+import { useClientConnection, useHostSnapshot, useVoiceOn } from "@opensteer/client/react";
 import {
   useCallback,
   useEffect,
@@ -82,13 +82,27 @@ export function TasksPane(props: {
   readonly query: string;
 }): ReactNode {
   const publish = useWorkspaceItems();
-  const reportTasks = useCallback(
-    ({ viewableItems }: { viewableItems: readonly { item: TasksRow }[] }) => {
+  const onCall = useVoiceOn();
+  const onCallRef = useRef(onCall);
+  onCallRef.current = onCall;
+  const lastViewable = useRef<readonly { item: TasksRow }[]>([]);
+  const publishTasks = useCallback(
+    (viewableItems: readonly { item: TasksRow }[]) => {
       publish(
         viewableItems.flatMap(({ item }) => (item.kind === "task" ? [item.row.threadId] : [])),
       );
     },
     [publish],
+  );
+  useEffect(() => {
+    if (onCall) publishTasks(lastViewable.current);
+  }, [onCall, publishTasks]);
+  const reportTasks = useCallback(
+    ({ viewableItems }: { viewableItems: readonly { item: TasksRow }[] }) => {
+      lastViewable.current = viewableItems;
+      if (onCallRef.current) publishTasks(viewableItems);
+    },
+    [publishTasks],
   );
   const { hostClient, query } = props;
   const doneOnly = props.done === true;

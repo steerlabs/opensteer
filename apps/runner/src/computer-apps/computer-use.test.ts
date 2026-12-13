@@ -885,6 +885,19 @@ describe("computer use over the desktop bridge", () => {
     expect(methodsOf(bridge)).toEqual(["permissions.get"]);
   });
 
+  it("forwards the Host's explicit Run eligibility only on the initial open", async () => {
+    const fixture = await setup();
+    await fixture.handle({ ...observeFrame("observe"), allowLockedUse: true });
+    await fixture.settled(1);
+    expect(paramsOf(fixture.bridge, "session.open")).toEqual({
+      allowLockedUse: true,
+      runId,
+      sessionId,
+      threadTitle,
+    });
+    expect(paramsOf(fixture.bridge, "session.observe")).not.toHaveProperty("allowLockedUse");
+  });
+
   it("maps every operation to the helper method it belongs to", async () => {
     const fixture = await setup();
     // One at a time: the operations are a sequence a Host performs, and firing
@@ -920,10 +933,10 @@ describe("computer use over the desktop bridge", () => {
       query: "note",
     });
     expect(paramsOf(fixture.bridge, "app.resolve")).toEqual({ app: "Notes" });
-    // Opening names only the session and the Thread's title. The app and the
-    // access travel with every observe and act, from the frame rather than
+    // Opening binds the authenticated Run, session and Thread title. The app
+    // and access travel with every observe and act, from the frame rather than
     // from anything a model wrote.
-    expect(paramsOf(fixture.bridge, "session.open")).toEqual({ sessionId, threadTitle });
+    expect(paramsOf(fixture.bridge, "session.open")).toEqual({ runId, sessionId, threadTitle });
     expect(paramsOf(fixture.bridge, "session.observe")).toEqual({
       app: { access: "read-write", identity: notes },
       includeScreenshot: false,
@@ -1686,6 +1699,7 @@ describe("computer use over the desktop bridge", () => {
     teardown.push(() => prepared?.close?.());
     expect(prepared?.descriptor).toMatchObject({ macWindowVideoVersion: 1, platform: "darwin" });
     expect(prepared?.descriptor).toHaveProperty("macOwnerInputVersion", 2);
+    expect(prepared?.descriptor).toHaveProperty("macSessionVersion", 1);
     await prepared?.close?.();
     const standalone = await prepareIntegrationsModule({
       dataDirectory: "/tmp/opensteer-capture-descriptor",
@@ -1693,7 +1707,71 @@ describe("computer use over the desktop bridge", () => {
     });
     expect(standalone?.descriptor).not.toHaveProperty("macWindowVideoVersion");
     expect(standalone?.descriptor).not.toHaveProperty("macOwnerInputVersion");
+    expect(standalone?.descriptor).not.toHaveProperty("macSessionVersion");
     await standalone?.close?.();
+  });
+
+  it("publishes rapid session changes on the negotiated stream without inspecting providers again", async () => {
+    const f = await setup({ withProvider: true, macSessionVersion: 1 });
+    await eventually(() => expect(statuses(f.events)).toHaveLength(1));
+    const original = statuses(f.events)[0]!.apps[0]!;
+    for (const state of ["interactive", "locked", "locked", "interactive"])
+      f.bridge.emit({ kind: "event", event: "mac.session", state });
+    await eventually(() => expect(statuses(f.events)).toHaveLength(4));
+    expect(statuses(f.events).map((status) => status.apps[0])).toEqual([
+      original,
+      { ...original, macSession: "interactive" },
+      { ...original, macSession: "locked" },
+      { ...original, macSession: "interactive" },
+    ]);
+    expect(methodsOf(f.bridge)).toEqual(["permissions.get"]);
+    expect(computerUseEvents(f.events)).toEqual([]);
+    const next = f.openStream();
+    await eventually(() => expect(statuses(next)).toHaveLength(1));
+    expect(statuses(next)[0]!.apps[0]).not.toHaveProperty("macSession");
+    f.bridge.emit({ kind: "event", event: "mac.session", state: "inactive" });
+    await eventually(() => expect(statuses(next).at(-1)?.apps[0]?.macSession).toBe("inactive"));
+    expect(statuses(f.events)).toHaveLength(4);
+    f.bridge.dropSockets();
+    await eventually(() => expect(f.computerUse!.macSession()).toBeUndefined());
+    await eventually(() => expect(statuses(next).at(-1)?.apps[0]).not.toHaveProperty("macSession"));
+  });
+
+  it("forwards a final action receipt before the session end when both arrive together", async () => {
+    const f = await setup({ macSessionVersion: 1 });
+    const partial = {
+      performed: ['Clicked "Save"'],
+      error: { code: "no-session", message: "Session closed." },
+    };
+    f.bridge.answer("session.act", (request, socket) => {
+      socket.send(JSON.stringify({ kind: "event", event: "mac.session", state: "locked" }));
+      socket.send(JSON.stringify({ kind: "response", id: request.id, result: partial }));
+      socket.send(
+        JSON.stringify({
+          kind: "event",
+          event: "session.stopped",
+          params: { reason: "app-quit", sessionId },
+        }),
+      );
+      return "hold";
+    });
+    await f.handle(actFrame("interrupted"));
+    await f.settled(1);
+    await eventually(() => expect(computerUseEvents(f.events)).toHaveLength(1));
+    const result = resultFor(f.events, "interrupted")!;
+    expect(result.result).toEqual({ kind: "ok", value: partial });
+    expect(f.events.indexOf(result)).toBeLessThan(
+      f.events.indexOf(computerUseEvents(f.events)[0]!),
+    );
+  });
+
+  it("does not send session fields to a legacy Host", async () => {
+    const f = await setup({ withProvider: true });
+    await eventually(() => expect(statuses(f.events)).toHaveLength(1));
+    f.bridge.emit({ kind: "event", event: "mac.session", state: "locked" });
+    await eventually(() => expect(f.computerUse!.macSession()).toBe("locked"));
+    expect(statuses(f.events)).toHaveLength(1);
+    expect(statuses(f.events)[0]!.apps[0]).not.toHaveProperty("macSession");
   });
 
   it("reports the Mac's grants on the status cadence and refuses an invoke of the app", async () => {
@@ -1920,6 +1998,7 @@ async function setup(
     readonly graceMs?: number;
     readonly passwords?: boolean;
     readonly withProvider?: boolean;
+    readonly macSessionVersion?: 1;
     readonly probe?: FakeBridgeResponder;
   } = {},
 ): Promise<{
@@ -1973,6 +2052,7 @@ async function setup(
     handler.attach({
       browserAttachPublicKeys: undefined,
       ...(options.passwords ? { loginText: 1 as const, passwordSignIn: 2 as const } : {}),
+      ...(options.macSessionVersion ? { macSessionVersion: options.macSessionVersion } : {}),
       fence,
       send: vi.fn(async (payload: Buffer | string) => {
         received.push(IntegrationsModuleEventSchema.parse(JSON.parse(payload.toString())));

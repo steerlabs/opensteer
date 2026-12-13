@@ -72,7 +72,9 @@ enum AppLaunch {
     } catch let error as HelperError where error.code == .appNotRunning {}
     try check()
     let frontBefore = await frontmost()
+    try check()
     try await launch()
+    try check()
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
       try check()
@@ -80,6 +82,7 @@ enum AppLaunch {
         let pid = try running()
         if windowReady(pid) {
           let front = await frontmost()
+          try check()
           return Result(
             processIdentifier: pid, launched: true,
             broughtForward: front == pid && frontBefore != pid)

@@ -12,7 +12,6 @@ import {
   type BrowserSurfaceId,
   type BrowserTabRecord,
 } from "@opensteer/protocol/browser";
-import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { lastResortOnly } from "./page-ownership.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -205,6 +204,8 @@ export interface TabRecord {
    * person is told, as after a browser restart. Cleared when the tab next sleeps.
    */
   reopenedAt?: number;
+  faviconHash?: string | null;
+  faviconHashSource?: string | null;
   /**
    * Z4: a wake began and its page has not been seen to finish loading. Set when the wake begins,
    * before any caller can give up; ended by the tab's next finished load at its address (its
@@ -869,12 +870,23 @@ export class SurfaceLedger {
     const record = this.records.get(id);
     if (!record?.announced) return undefined;
     const url = record.url;
+    let icon: string | null = null;
+    if (record.favicon) {
+      if (record.faviconHashSource !== record.favicon) {
+        record.faviconHashSource = record.favicon;
+        record.faviconHash = createHash("sha256").update(record.favicon).digest("base64url");
+      }
+      icon = record.faviconHash ?? null;
+    } else if (record.faviconHashSource !== null) {
+      record.faviconHashSource = null;
+      record.faviconHash = null;
+    }
     return {
       id,
       state: surfaceState(record),
       title: record.title.slice(0, 256),
       url: url.length <= browserPersonalTabUrlMaxLength ? url : "opensteer:unavailable-url",
-      icon: record.favicon ? createHash("sha256").update(record.favicon).digest("base64url") : null,
+      icon,
       order: record.order,
       openerId: record.openerId,
       ...(record.creatorAttachmentId ? { creatorAttachmentId: record.creatorAttachmentId } : {}),
@@ -2259,8 +2271,7 @@ export class SurfaceLedger {
               this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
           }
         }
-        await this.initializeDocument(record);
-        await this.refreshNavigation(record);
+        await Promise.all([this.initializeDocument(record), this.refreshNavigation(record)]);
         if (this.closed || this.records.get(id) !== record || page.isClosed()) return;
         await record.sizeLock.run(async () => {
           if (
@@ -2290,7 +2301,22 @@ export class SurfaceLedger {
         )
           return;
         record.live.scriptTargets?.start();
-        if (record.announced) void this.refresh(id).catch(() => undefined);
+        if (record.announced && !record.live.restoring) {
+          const url = surfaceAddress(record);
+          if (url !== record.url) {
+            record.url = url;
+            this.emit({
+              change: "updated",
+              surface: this.toSurface(record),
+              type: "changed",
+            });
+          }
+          record.live.faviconReader?.refresh(
+            record.documentId,
+            normalizeUrl(record.live.committedUrl),
+          );
+          record.live.titleReader?.sample();
+        }
       };
       // Hold an active lease while initializing so TabSleeper cannot race this incarnation.
       const initialized = waking ? runInitialization() : record.lease.use(runInitialization);
@@ -2571,7 +2597,7 @@ export class SurfaceLedger {
       agent: agent ? resolveAgentSize(person, agent) : null,
     };
     const same = live.applied && sameMetrics(live.applied, next);
-    const unchanged = same && canonicalJson(live.appliedGeometry) === canonicalJson(geometry);
+    const unchanged = same && samePageGeometry(live.appliedGeometry, geometry);
     // An unchanged viewport can still change native placement when its holder changes.
     if (unchanged && !(personWrite && live.page.applyGeometry)) {
       personWrite?.commit();
@@ -2790,20 +2816,7 @@ export class SurfaceLedger {
       live.committedUrl !== committedUrl
     )
       return;
-    const frame = z
-      .object({
-        frameTree: z.object({
-          frame: z.object({
-            id: z.string(),
-            loaderId: z.string(),
-            url: z.string(),
-            urlFragment: z.string().optional(),
-            unreachableUrl: z.string().optional(),
-            parentId: z.string().optional(),
-          }),
-        }),
-      })
-      .parse(snapshot).frameTree.frame;
+    const frame = frameTreeSchema.parse(snapshot).frameTree.frame;
     if (frame.id !== live.targetId || frame.parentId)
       throw new BrowserRuntimeError(
         "conflict",
@@ -2829,12 +2842,9 @@ export class SurfaceLedger {
     if (live.page.navigationState) {
       navigation = live.page.navigationState();
     } else {
-      const history = z
-        .object({
-          currentIndex: z.number().int().nonnegative(),
-          entries: z.array(z.object({ id: z.number().int() })),
-        })
-        .parse(await live.cdp.send("Page.getNavigationHistory"));
+      const history = navigationHistorySchema.parse(
+        await live.cdp.send("Page.getNavigationHistory"),
+      );
       if (
         this.closed ||
         this.records.get(record.id) !== record ||
@@ -2993,8 +3003,60 @@ function parseDialog(value: unknown): Omit<BrowserDialog, "id" | "surfaceId"> | 
   return { message: record.message.slice(0, 10_000), type: record.type };
 }
 
+const frameTreeSchema = z.object({
+  frameTree: z.object({
+    frame: z.object({
+      id: z.string(),
+      loaderId: z.string(),
+      url: z.string(),
+      urlFragment: z.string().optional(),
+      unreachableUrl: z.string().optional(),
+      parentId: z.string().optional(),
+    }),
+  }),
+});
+
+const navigationHistorySchema = z.object({
+  currentIndex: z.number().int().nonnegative(),
+  entries: z.array(z.object({ id: z.number().int() })),
+});
+
+function sameValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null)
+    return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let index = 0; index < left.length; index++)
+      if (!sameValue(left[index], right[index])) return false;
+    return true;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  let leftKeys = 0;
+  for (const key in leftObj) {
+    const value = leftObj[key];
+    if (value === undefined) continue;
+    leftKeys++;
+    if (!sameValue(value, rightObj[key])) return false;
+  }
+  let rightKeys = 0;
+  for (const key in rightObj) {
+    if (rightObj[key] !== undefined) rightKeys++;
+  }
+  return leftKeys === rightKeys;
+}
+
 function sameMetrics(left: CdpParameters, right: CdpParameters): boolean {
-  return canonicalJson(left) === canonicalJson(right);
+  return sameValue(left, right);
+}
+
+function samePageGeometry(left: PageGeometry | null, right: PageGeometry): boolean {
+  if (!left) return false;
+  if (left.person.width !== right.person.width || left.person.height !== right.person.height)
+    return false;
+  if (left.agent === null || right.agent === null) return left.agent === right.agent;
+  return sameValue(left.agent, right.agent);
 }
 
 function normalizeTitle(value: string): string {

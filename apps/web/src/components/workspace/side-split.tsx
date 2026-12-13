@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { followSeamPointer, SeamGrip } from "../pane-resize-handle.js";
+import {
+  clearSeamBox,
+  followSeamPointer,
+  measureSeamBox,
+  SeamGrip,
+} from "../pane-resize-handle.js";
 
 const tabsHeightKey = "opensteer.sidebar-tabs-height";
 
@@ -33,7 +38,7 @@ function readTabsHeight(): number | null {
 }
 
 /** How far the line can move, read from the layout as it stands. */
-interface Reach {
+interface Bounds {
   /** The sections' container, which carries `--side-tabs-height`. */
   readonly lists: HTMLElement;
   /** Where the line stands: Tabs' height. */
@@ -41,6 +46,11 @@ interface Reach {
   /** Tabs' least height, its floor, and its most: what the pane above's floor leaves. */
   readonly least: number;
   readonly most: number;
+  readonly aboveFloor: number;
+  readonly room: number;
+}
+
+interface Reach extends Bounds {
   /** One tab row and the gap after it: a key's step. */
   readonly row: number;
 }
@@ -54,6 +64,7 @@ interface Reach {
 export function SideSplit({ onCommit }: { readonly onCommit: (height: number | null) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
+  const observedRoom = useRef<number | null>(null);
   const commit = useRef(onCommit);
   commit.current = onCommit;
 
@@ -61,11 +72,14 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
   const finish = useCallback(() => {
     const current = drag.current;
     drag.current = null;
-    ref.current?.removeAttribute("data-resizing");
+    if (ref.current) {
+      ref.current.removeAttribute("data-resizing");
+      clearSeamBox(ref.current);
+    }
     document.documentElement.classList.remove("is-resizing-split");
     if (!current) return;
     cancelAnimationFrame(current.frame);
-    if (ref.current) follow(ref.current, current);
+    if (ref.current) follow(ref.current, current, observedRoom.current);
     ref.current?.removeAttribute("data-edge");
     // Once it has moved Tabs, what it shows is kept, even back where it started: a window
     // that holds Tabs under the height kept is no start to return to.
@@ -78,23 +92,44 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
     const above = divider?.previousElementSibling;
     const tabs = divider?.nextElementSibling;
     if (!divider || !(above instanceof HTMLElement) || !(tabs instanceof HTMLElement)) return;
+    let aboveHeight = above.getBoundingClientRect().height;
+    let tabsHeight = tabs.getBoundingClientRect().height;
+    let lastPercent = -1;
     const describe = () => {
-      const height = tabs.getBoundingClientRect().height;
-      const room = above.getBoundingClientRect().height + height;
-      const percent = room > 0 ? Math.round((height / room) * 100) : 0;
+      const room = aboveHeight + tabsHeight;
+      observedRoom.current = room > 0 ? room : null;
+      const percent = room > 0 ? Math.round((tabsHeight / room) * 100) : 0;
+      if (percent === lastPercent) return;
+      lastPercent = percent;
       divider.setAttribute("aria-valuenow", String(percent));
       divider.setAttribute("aria-valuetext", `Tabs ${percent}%`);
     };
     describe();
     if (typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(describe);
+    const resize = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const blockSize = entry.borderBoxSize?.[0]?.blockSize;
+        const height =
+          blockSize !== undefined && blockSize > 0
+            ? blockSize
+            : entry.contentRect.height > 0
+              ? entry.contentRect.height
+              : (entry.target as HTMLElement).getBoundingClientRect().height;
+        if (entry.target === above) aboveHeight = height;
+        else if (entry.target === tabs) tabsHeight = height;
+      }
+      describe();
+    });
     resize.observe(above);
     resize.observe(tabs);
-    return () => resize.disconnect();
+    return () => {
+      resize.disconnect();
+      observedRoom.current = null;
+    };
   }, []);
   // Reached for, it says whether it can move; a line that cannot never lights.
   const probe = (divider: HTMLDivElement) =>
-    divider.toggleAttribute("data-fixed", reachOf(divider) === null);
+    divider.toggleAttribute("data-fixed", boundsOf(divider) === null);
 
   return (
     <div
@@ -110,44 +145,60 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
         const height = reach ? keyedHeight(reach, event.key) : null;
         if (!reach || height === null) return;
         event.preventDefault();
-        place(reach, height);
+        place(reach.lists, height);
         onCommit(height);
       }}
       onLostPointerCapture={finish}
       onPointerCancel={finish}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
-        const reach = reachOf(event.currentTarget);
-        if (!reach) return;
+        const bounds = boundsOf(event.currentTarget);
+        if (!bounds) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         event.currentTarget.setAttribute("data-resizing", "");
+        measureSeamBox(event.currentTarget, "x");
         followSeamPointer(event.currentTarget, event, "x");
         document.documentElement.classList.add("is-resizing-split");
         drag.current = {
-          anchor: reach.start + event.clientY,
+          aboveFloor: bounds.aboveFloor,
+          anchor: bounds.start + event.clientY,
+          clientX: event.clientX,
           frame: 0,
-          latest: reach.start,
+          latest: bounds.start,
+          least: bounds.least,
+          lists: bounds.lists,
           moved: false,
           pointerId: event.pointerId,
+          room: bounds.room,
+          strained: false,
           y: event.clientY,
         };
       }}
       onPointerEnter={(event) => {
         probe(event.currentTarget);
+        measureSeamBox(event.currentTarget, "x");
         followSeamPointer(event.currentTarget, event, "x");
       }}
+      onPointerLeave={(event) => {
+        if (!drag.current) clearSeamBox(event.currentTarget);
+      }}
       onPointerMove={(event) => {
-        followSeamPointer(event.currentTarget, event, "x");
         const current = drag.current;
-        if (current?.pointerId !== event.pointerId) return;
+        if (current?.pointerId !== event.pointerId) {
+          followSeamPointer(event.currentTarget, event, "x");
+          return;
+        }
+        current.clientX = event.clientX;
         current.y = event.clientY;
-        // The lists follow the pointer at most once a frame.
+        // The lists and seam pill follow the pointer at most once a frame.
         const divider = event.currentTarget;
         if (current.frame === 0)
           current.frame = requestAnimationFrame(() => {
             current.frame = 0;
-            if (drag.current === current) follow(divider, current);
+            if (drag.current !== current) return;
+            followSeamPointer(divider, { clientX: current.clientX, clientY: 0 }, "x");
+            follow(divider, current, observedRoom.current);
           });
       }}
       onPointerUp={(event) => {
@@ -166,36 +217,47 @@ export function SideSplit({ onCommit }: { readonly onCommit: (height: number | n
 /** A held line and the height it keeps now. */
 interface Drag {
   readonly pointerId: number;
+  readonly lists: HTMLElement;
+  readonly least: number;
+  readonly aboveFloor: number;
+  readonly room: number;
   /** Tabs' height where the line was pressed, plus the pointer's height then. */
   readonly anchor: number;
+  clientX: number;
   frame: number;
   latest: number;
   /** Whether it has moved Tabs. */
   moved: boolean;
+  strained: boolean;
   y: number;
 }
 
 /** Gives Tabs the height the pointer asks for, within its reach (which the window may change). */
-function follow(divider: HTMLElement, drag: Drag): void {
-  const reach = reachOf(divider);
-  if (!reach) return;
+function follow(divider: HTMLElement, drag: Drag, liveRoom: number | null): void {
+  const room = liveRoom !== null && liveRoom > 0 ? liveRoom : drag.room;
+  const least = drag.least;
+  const most = Math.max(least, room - drag.aboveFloor);
+  if (most - least < 1) return;
   const asked = drag.anchor - drag.y;
   // Pulled past where Tabs can go, the pill strains: the floors hold, so nothing gives.
-  if (asked < reach.least - 1 || asked > reach.most + 1)
-    divider.setAttribute("data-edge", "strain");
-  else divider.removeAttribute("data-edge");
-  const height = within(reach, asked);
-  if (height === reach.start) return;
-  place(reach, height);
+  const strained = asked < least - 1 || asked > most + 1;
+  if (strained !== drag.strained) {
+    drag.strained = strained;
+    if (strained) divider.setAttribute("data-edge", "strain");
+    else divider.removeAttribute("data-edge");
+  }
+  const height = Math.min(most, Math.max(least, asked));
+  if (height === drag.latest) return;
+  place(drag.lists, height);
   drag.latest = height;
   drag.moved = true;
 }
 
-function place(reach: Reach, height: number): void {
-  reach.lists.style.setProperty("--side-tabs-height", `${height}px`);
+function place(lists: HTMLElement, height: number): void {
+  lists.style.setProperty("--side-tabs-height", `${height}px`);
 }
 
-function within({ least, most }: Reach, height: number): number {
+function within({ least, most }: Bounds, height: number): number {
   return Math.min(most, Math.max(least, height));
 }
 
@@ -216,19 +278,28 @@ function keyedHeight(reach: Reach, key: string): number | null {
 }
 
 /** Null when Tabs can neither grow nor shrink: the two floors take all the room. */
-function reachOf(divider: HTMLElement): Reach | null {
+function boundsOf(divider: HTMLElement): Bounds | null {
   const lists = divider.parentElement;
   const above = divider.previousElementSibling;
   const tabs = divider.nextElementSibling;
   if (!lists || !(above instanceof HTMLElement) || !(tabs instanceof HTMLElement)) return null;
-  const list = tabs.querySelector<HTMLElement>(".side-list");
-  if (!list) return null;
   const start = tabs.getBoundingClientRect().height;
   const room = above.getBoundingClientRect().height + start;
   const least = floorOf(tabs);
-  const most = Math.max(least, room - floorOf(above));
+  const aboveFloor = floorOf(above);
+  const most = Math.max(least, room - aboveFloor);
   if (most - least < 1) return null;
-  return { lists, start, least, most, row: rowOf(list) };
+  return { lists, start, least, most, aboveFloor, room };
+}
+
+/** Bounds plus keyboard row step; only read on keyboard navigation. */
+function reachOf(divider: HTMLElement): Reach | null {
+  const bounds = boundsOf(divider);
+  if (!bounds) return null;
+  const tabs = divider.nextElementSibling;
+  const list = tabs instanceof HTMLElement ? tabs.querySelector<HTMLElement>(".side-list") : null;
+  if (!list) return null;
+  return { ...bounds, row: rowOf(list) };
 }
 
 /** The first drawn row's height and the gap after it. */

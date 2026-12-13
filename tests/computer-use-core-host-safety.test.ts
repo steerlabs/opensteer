@@ -53,20 +53,41 @@ it("rejects live effects in support except the exact host-safe wrappers", () => 
 
 const globalInputPost =
   /\bCGEventTapPostEvent\b|\btapPostEvent\b|\bCGEventPost\b|\.post\s*\(\s*tap\s*:|CGEvent\.post\s*\(/;
+
+// These are OS-session control events (lock-screen unlock trigger and relock
+// fallback), not agent input delivery. Keep the exception exact: adding a call,
+// duplicating one, or changing its spelling must fail this gate. Ordinary app
+// input remains strictly process-addressed.
+const expectedSystemInputPosts = [
+  "ComputerUseCore/Session/LockedUseGuardianProcess.swift: event.post(tap: .cgSessionEventTap)",
+  "ComputerUseCore/Session/LockedUseUnlockTrigger.swift: mouseDown.post(tap: .cgSessionEventTap)",
+  "ComputerUseCore/Session/LockedUseUnlockTrigger.swift: mouseUp.post(tap: .cgSessionEventTap)",
+  "ComputerUseCore/Session/LockedUseUnlockTrigger.swift: keyDown.post(tap: .cgSessionEventTap)",
+  "ComputerUseCore/Session/LockedUseUnlockTrigger.swift: keyUp.post(tap: .cgSessionEventTap)",
+  "LockedUseGuardian/main.swift: event.post(tap: .cgSessionEventTap)",
+].sort();
+
 it("addresses agent input only to the target process (Invariant 4)", () => {
   const sources = path.resolve(root, "../Sources");
+  const observedSystemInputPosts: string[] = [];
   const violations = readdirSync(sources, { recursive: true })
     .map(String)
     .filter((file) => file.endsWith(".swift"))
-    .filter((file) =>
-      globalInputPost.test(
-        readFileSync(path.join(sources, file), "utf8")
-          .split("\n")
-          .filter((line) => !line.trimStart().startsWith("//"))
-          .join("\n"),
-      ),
-    );
+    .filter((file) => {
+      const remaining = readFileSync(path.join(sources, file), "utf8")
+        .split("\n")
+        .filter((line) => !line.trimStart().startsWith("//"))
+        .map((line) => {
+          const entry = `${file}: ${line.trim()}`;
+          if (!expectedSystemInputPosts.includes(entry)) return line;
+          observedSystemInputPosts.push(entry);
+          return "";
+        })
+        .join("\n");
+      return globalInputPost.test(remaining);
+    });
   expect(violations).toEqual([]);
+  expect(observedSystemInputPosts.sort()).toEqual(expectedSystemInputPosts);
 });
 it.each([
   "CGEventPost(.cghidEventTap, event)",

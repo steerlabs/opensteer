@@ -22,6 +22,7 @@ const RESOLUTION_RUNGS = [
 ] as const;
 
 const CLEAR_MS = 40;
+const INITIAL_CREDIT_BYTES = 128 * 1_024;
 
 export interface RatePlan {
   readonly bitrateBps: number;
@@ -323,9 +324,8 @@ export class MediaLinkEstimator {
     return min;
   }
 
-  creditBytes(nowMs: number, ceilingBytes: number): number {
-    const bw = this.bandwidthBytesPerMs();
-    if (bw === null) return Math.min(ceilingBytes, 128 * 1_024);
+  creditBytes(nowMs: number, ceilingBytes: number, bw = this.bandwidthBytesPerMs()): number {
+    if (bw === null) return Math.min(ceilingBytes, INITIAL_CREDIT_BYTES);
     const rate = Math.min(bw, 2 * (this.#latest ?? bw));
     return Math.min(ceilingBytes, Math.max(64 * 1_024, rate * (2 * this.baseRttMs(nowMs) + 100)));
   }

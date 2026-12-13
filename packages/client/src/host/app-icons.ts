@@ -10,7 +10,8 @@ function canReadAppIcons(machine: MachineSummary): boolean {
     machine.selfRunnerId !== null &&
     !machine.phoneDisplay &&
     (machine.computerUse?.state === "ready" ||
-      machine.computerUse?.state === "permission-required") &&
+      machine.computerUse?.state === "permission-required" ||
+      machine.computerUse?.macSession !== undefined) &&
     machine.apps?.some(
       (app) =>
         app.definitionId === "macos-app" &&

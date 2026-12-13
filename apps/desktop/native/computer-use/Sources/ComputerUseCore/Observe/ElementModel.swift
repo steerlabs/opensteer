@@ -46,6 +46,10 @@ public struct ElementAttributes: Sendable, Equatable {
 /// tests hand the walker a plain in-memory tree.
 public protocol ElementNode: AnyObject {
   func readAttributes() -> ElementAttributes
+  /// Reads attributes during a walk, returning `nil` when this node and its
+  /// entire subtree must be skipped (for example, a child window outside the
+  /// observation's allowed window set).
+  func readAttributesIfAllowed() -> ElementAttributes?
   func readChildren() -> [any ElementNode]
   /// The element this node reads, compared by identity, so a subtree already
   /// walked as its own root is not walked again inside its parent.
@@ -55,6 +59,7 @@ public protocol ElementNode: AnyObject {
 }
 
 extension ElementNode {
+  public func readAttributesIfAllowed() -> ElementAttributes? { readAttributes() }
   public var elementIdentity: AnyHashable { ObjectIdentifier(self) }
   public func limitWait(to seconds: TimeInterval) {}
 }
@@ -162,7 +167,7 @@ public enum ElementTreeWalker {
     ) {
       guard treeDepth < depthLimit, visits < visitLimit, mayRead(node) else { return }
       visits += 1
-      let attributes = node.readAttributes()
+      guard let attributes = node.readAttributesIfAllowed() else { return }
 
       if let frame = attributes.frame, frame.width > 0, frame.height > 0 {
         // Outside the screenshot, or behind another of the app's windows:

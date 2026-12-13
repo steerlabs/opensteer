@@ -851,7 +851,7 @@ export class ComputerAppApprovalService {
         );
       if (
         !isPhoneDisplayDefinitionId(definitionId) &&
-        (machine.state === "offline" || machine.state === "unavailable")
+        (machine.state === "offline" || (machine.state === "unavailable" && !machine.macSession))
       )
         return {
           apps: [],

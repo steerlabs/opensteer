@@ -1063,7 +1063,7 @@ describe("a Home's own UI", () => {
     }
   });
 
-  it("is given the whole bridge: what Opensteer's own UI may ask, it may ask", async () => {
+  it("can use the desktop bridge for ordinary device settings", async () => {
     const access = { ...accessOperationMocks(), snapshot, subscribe: vi.fn(() => () => undefined) };
     const homeUi = servedHome();
     const relaunchApp = vi.fn();
@@ -1126,15 +1126,46 @@ describe("a Home's own UI", () => {
     }
   });
 
-  it("is answered on every channel as Opensteer's own UI is", async () => {
-    // No handler refuses a Home's own UI on its own: asked the same thing with nothing to act
-    // on, each channel says to it what it says to Opensteer's own UI.
+  it("only allows the built-in settings to change the login policy", async () => {
+    const setLockedUse = vi.fn(async () => ({ state: "disabled" as const, detail: null }));
+    const handlers = registerWith(passwordsPort(), { setLockedUse }, undefined, {
+      homeUi: servedHome(),
+    });
+    const home = ipcEvent(`${homeOrigin}/settings/general`);
+    const stock = ipcEvent("app://opensteer/settings/general");
+    try {
+      expect(
+        await handlers.invoke(desktopBridgeChannels.getComputerUseLockedUse, home, envelope),
+      ).toMatchObject({ state: "unavailable" });
+      for (const enabled of [true, false]) {
+        const request = { ...envelope, input: { enabled } };
+        await expect(
+          handlers.invoke(desktopBridgeChannels.setComputerUseLockedUse, home, request),
+        ).rejects.toThrow("built-in Opensteer settings");
+      }
+      expect(setLockedUse).not.toHaveBeenCalled();
+      await handlers.invoke(desktopBridgeChannels.setComputerUseLockedUse, stock, {
+        ...envelope,
+        input: { enabled: false },
+      });
+      expect(setLockedUse).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      handlers.unregister();
+    }
+  });
+
+  it("preserves channel parity outside the local login policy", async () => {
     const answers = async (url: string) => {
       const handlers = registerWith(passwordsPort(), {}, undefined, { homeUi: servedHome() });
       const event = ipcEvent(url);
       const said = new Map<string, unknown>();
       try {
         for (const [name, channel] of Object.entries(desktopBridgeChannels)) {
+          if (
+            channel === desktopBridgeChannels.getComputerUseLockedUse ||
+            channel === desktopBridgeChannels.setComputerUseLockedUse
+          )
+            continue;
           const outcome = await settle(() => handlers.invoke(channel, event, envelope));
           said.set(name, outcome instanceof Error ? outcome.message : outcome);
         }

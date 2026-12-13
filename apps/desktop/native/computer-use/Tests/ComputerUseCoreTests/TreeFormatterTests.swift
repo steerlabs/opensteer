@@ -20,6 +20,19 @@ final class TreeFormatterTests: XCTestCase {
     )
   }
 
+  func testMissingBatchedRoleStillChecksWindowAndPrunesUnknownSubtrees() {
+    func role(_ batched: String?, fallback: String?, windowID: CGWindowID?) -> String? {
+      AXElementNode.allowedRole(
+        batched, allowedWindows: [1], fallback: fallback, windowID: windowID)
+    }
+    XCTAssertNil(role(nil, fallback: "AXSheet", windowID: 2))
+    XCTAssertNil(role(nil, fallback: "AXSheet", windowID: nil))
+    XCTAssertNil(role(nil, fallback: nil, windowID: 1))
+    XCTAssertNil(role("AXUnknown", fallback: "AXUnknown", windowID: 1))
+    XCTAssertEqual(role(nil, fallback: "AXSheet", windowID: 1), "AXSheet")
+    XCTAssertEqual(role(nil, fallback: "AXGroup", windowID: nil), "AXGroup")
+  }
+
   func testOneLinePerElementInTheDocumentedShape() {
     let root = FakeElementNode.node(
       "AXWindow",

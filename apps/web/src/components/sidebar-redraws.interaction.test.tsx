@@ -3,7 +3,16 @@ import { countRenders } from "./render-count.test-support.js";
 import { act } from "react";
 import { expect, it } from "vitest";
 import { placeList } from "@opensteer/client/host";
-import { client, mount, settle } from "./workspace/workspace.interaction.test-support.js";
+import {
+  client,
+  click,
+  element,
+  goTo,
+  isMockPage,
+  mount,
+  settle,
+  tabSearch,
+} from "./workspace/workspace.interaction.test-support.js";
 
 function drawn(
   counts: ReadonlyMap<string, ReadonlyMap<string, number>>,
@@ -66,4 +75,31 @@ it("a streamed reply redraws only its own task's row and the tabs it is in", asy
     ),
     "tab rows the task is not in",
   ).toEqual([]);
+});
+
+it("updates memoized TaskRowItem link hrefs when switching tabs or toggling Talk and Work", async () => {
+  const [first, second] = placeList(client.getSnapshot()).filter(isMockPage);
+  expect(first && second, "two pages to switch between").toBeTruthy();
+  await mount(`/${tabSearch(first!)}`);
+  const taskLink = () => element<HTMLAnchorElement>(".side-task .side-task__main");
+  const initialHref = taskLink().getAttribute("href") ?? "";
+  expect(initialHref).toContain(`panel=browser`);
+  expect(initialHref).toContain(`tab=${first!.key}`);
+
+  await click(element(`.side-tab[data-place-key="${second!.key}"] .side-tab__main`));
+  const secondHref = taskLink().getAttribute("href") ?? "";
+  expect(secondHref).toContain(`tab=${second!.key}`);
+  expect(secondHref).not.toContain(`tab=${first!.key}`);
+
+  // Leaving Work mode (Talk only) clears the place query from every TaskRowItem href.
+  await act(async () => goTo!("/"));
+  const talkHref = taskLink().getAttribute("href") ?? "";
+  expect(talkHref).not.toContain("panel=browser");
+  expect(talkHref).not.toContain("tab=");
+
+  // Re-entering Work mode restores the active tab query on every TaskRowItem href.
+  await click(element(`.side-tab[data-place-key="${first!.key}"] .side-tab__main`));
+  const backToWorkHref = taskLink().getAttribute("href") ?? "";
+  expect(backToWorkHref).toContain(`panel=browser`);
+  expect(backToWorkHref).toContain(`tab=${first!.key}`);
 });

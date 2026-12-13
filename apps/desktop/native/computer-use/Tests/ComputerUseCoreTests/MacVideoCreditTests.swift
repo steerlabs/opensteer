@@ -1,7 +1,66 @@
+import ApplicationServices
 import XCTest
 @testable import ComputerUseCore
 
 final class MacVideoCreditTests: XCTestCase {
+  @MainActor
+  func testWarmDemandRetiresTheCaptureAndDefersRecoveryUntilVisible() async {
+    let binding = await Task { @WorkActor in
+      MacVideoBinding(OwnerViewWindow.Binding(target: CaptureTarget(observationId: "fixture",
+        app: AppIdentity(bundleId: "fixture", displayName: "Fixture", teamId: nil),
+        process: ProcessStamp.of(getpid())!, windowID: 1,
+        publicWindowId: "win_00000000-0000-4000-8000-000000000042"),
+        element: AXUIElementCreateApplication(getpid())))
+    }.value
+    let producer = MacWindowVideoProducer(id: "stream", binding: binding,
+      operations: SerialTaskChain(), authority: { true }, systemProtection: { nil }, onState: { _ in })
+    defer { producer.stop() }
+    let original = producer.generation
+    producer.setVisible(false)
+    let warm = producer.generation
+    XCTAssertGreaterThan(warm, original)
+    XCTAssertFalse(producer.inputVisible)
+    XCTAssertFalse(producer.needsResume)
+    producer.setVisible(false)
+    XCTAssertEqual(producer.generation, warm)
+    producer.setVisible(true)
+    XCTAssertTrue(producer.needsResume)
+    XCTAssertFalse(producer.hasFrame)
+    XCTAssertNil(producer.inputMap)
+  }
+
+  func testResizeComparesEvenRenderDimensionsAfterNativeAndCropLimits() {
+    let raster = MacVideoRaster(source: CGSize(width: 800, height: 600), cropLongSide: 800, nativeScale: 2)
+    XCTAssertTrue(raster.dimensions(maxLongSide: 1920) == (1600, 1200))
+    XCTAssertTrue(raster.dimensions(maxLongSide: 2560) == (1600, 1200))
+    XCTAssertTrue(raster.dimensions(maxLongSide: 1281) == (1280, 960))
+    XCTAssertTrue(raster.dimensions(maxLongSide: 1279) == (1278, 958))
+    let clipped = MacVideoRaster(source: CGSize(width: 640, height: 600), cropLongSide: 800, nativeScale: 2)
+    XCTAssertTrue(clipped.dimensions(maxLongSide: 1280) == (1024, 960))
+  }
+
+  func testLostReferenceFencesAlreadySubmittedDeltasUntilKeyDelivery() {
+    var credit = MacVideoCredit()
+    XCTAssertEqual(credit.admit(now: 0), .submit(key: true))
+    XCTAssertTrue(credit.reserve(sequence: 1, bytes: MacVideoCredit.maxOutstandingBytes - 10, now: 0))
+    credit.publishedKey()
+    credit.returned()
+    XCTAssertEqual(credit.admit(now: 0), .submit(key: false))
+    XCTAssertEqual(credit.admit(now: 0), .submit(key: false))
+    XCTAssertFalse(credit.reserve(sequence: 2, bytes: 11, now: 0))
+    XCTAssertFalse(credit.hasKey)
+    credit.returned()
+    XCTAssertEqual(credit.admit(now: 0), .submit(key: true))
+    XCTAssertFalse(credit.hasKey, "An older delta can return before the new IDR")
+    XCTAssertNotNil(credit.acknowledge(1))
+    XCTAssertTrue(credit.reserve(sequence: 3, bytes: 10, now: 0))
+    credit.publishedKey()
+    XCTAssertTrue(credit.hasKey)
+    credit.reset()
+    XCTAssertFalse(credit.hasKey)
+    XCTAssertTrue(credit.needsKey)
+  }
+
   func testFinalStaticSampleWaitsForBothEncoderAndPeerCredit() {
     var credit = MacVideoCredit()
     var samples = MacVideoPendingSample<Int>()
@@ -60,10 +119,10 @@ final class MacVideoCreditTests: XCTestCase {
     XCTAssertNil(samples.take())
     samples.hold()
     XCTAssertTrue(samples.schedule())
-    samples.clear(keepingCurrent: true) // Warming keeps a refresh source, never a pending retry.
-    XCTAssertEqual(samples.current, 2)
+    samples.clear() // Warming retires pixels and the pending retry.
+    XCTAssertNil(samples.current)
     XCTAssertNil(samples.take())
-    samples.hold()
+    samples.replace(2); samples.hold()
     XCTAssertTrue(samples.schedule())
     samples.clear() // A geometry/source change retires the buffer as well.
     XCTAssertNil(samples.current)

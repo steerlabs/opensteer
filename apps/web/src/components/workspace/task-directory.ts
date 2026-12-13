@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef } from "react";
 import {
   sameTaskListSource,
   sameTaskMark,
+  sameTaskRow,
   taskAttention,
   taskList,
   threadMark,
@@ -31,6 +32,69 @@ export function conversationAt(pathname: string): string | null {
   return taskAt(pathname);
 }
 
+function sameRows(left: readonly TaskRow[], right: readonly TaskRow[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    if (!sameTaskRow(left[index]!, right[index]!)) return false;
+  }
+  return true;
+}
+
+function sameTaskList(left: TaskList, right: TaskList): boolean {
+  return (
+    left === right ||
+    (left.running === right.running &&
+      left.hasMore === right.hasMore &&
+      sameRows(left.working, right.working) &&
+      sameRows(left.ready, right.ready) &&
+      sameRows(left.done, right.done))
+  );
+}
+
+function sameAttention(left: readonly TaskAttention[], right: readonly TaskAttention[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.threadId !== b.threadId || a.requestId !== b.requestId || a.title !== b.title)
+      return false;
+  }
+  return true;
+}
+
+function sameRecordKeys(
+  left: Readonly<Record<string, unknown>>,
+  right: Readonly<Record<string, unknown>>,
+): boolean {
+  if (left === right) return true;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+  }
+  return true;
+}
+
+function sameTaskDirectory(left: TaskDirectory, right: TaskDirectory): boolean {
+  const a = left.snapshot;
+  const b = right.snapshot;
+  return (
+    a.threads === b.threads &&
+    a.tasks === b.tasks &&
+    a.activeTasks === b.activeTasks &&
+    a.doneTasks === b.doneTasks &&
+    a.quietTasksAvailable === b.quietTasksAvailable &&
+    a.taskMarksAvailable === b.taskMarksAvailable &&
+    a.voiceThreadId === b.voiceThreadId &&
+    sameRecordKeys(a.assignments, b.assignments) &&
+    sameTaskList(left.list, right.list) &&
+    sameAttention(left.attention, right.attention)
+  );
+}
+
 /** The task list, read once for every mark and row that names a task. */
 export function useTaskDirectory(
   hostClient: HostClient,
@@ -39,24 +103,11 @@ export function useTaskDirectory(
   const snapshot = useTaskSnapshot(hostClient);
   // A snapshot that changed nothing a mark or row says (a tab's catalog, say)
   // keeps the same directory, so the rows that read it do not re-render.
-  const previous = useRef<{ readonly key: string; readonly value: TaskDirectory } | null>(null);
+  const previous = useRef<TaskDirectory | null>(null);
   return useMemo(() => {
-    const value = taskDirectory(snapshot, openThreadId, previous.current?.value.list);
-    const key = JSON.stringify([
-      value.list,
-      value.attention,
-      snapshot.threads,
-      snapshot.tasks,
-      snapshot.activeTasks,
-      snapshot.doneTasks,
-      snapshot.quietTasksAvailable,
-      snapshot.taskMarksAvailable,
-      // Which tasks Voice started (`ownCursor`) is read from its delegations.
-      snapshot.voiceThreadId,
-      Object.keys(snapshot.assignments),
-    ]);
-    if (previous.current?.key === key) return previous.current.value;
-    previous.current = { key, value };
+    const value = taskDirectory(snapshot, openThreadId, previous.current?.list);
+    if (previous.current && sameTaskDirectory(previous.current, value)) return previous.current;
+    previous.current = value;
     return value;
   }, [snapshot, openThreadId]);
 }

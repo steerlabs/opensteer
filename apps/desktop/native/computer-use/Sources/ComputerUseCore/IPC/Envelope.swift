@@ -1,4 +1,5 @@
 import Foundation
+import LockedUseCore
 
 /// `{id, method, params, timeoutMs?}` — every message the peer sends.
 public struct RequestEnvelope: Decodable, Sendable {
@@ -60,6 +61,10 @@ public struct RequestEnvelope: Decodable, Sendable {
 public struct ResponseEnvelope: Encodable {
   public struct ErrorBody: Encodable {
     public let code: HelperErrorCode
+    /// True only when this failed request left native secure cleanup retained.
+    public let cleanupPending: Bool?
+    /// Exact original graphical login for fail-closed successor cleanup.
+    public let lockedUseConsole: LockedUseConsoleSession?
     public let message: String
   }
 
@@ -75,11 +80,16 @@ public struct ResponseEnvelope: Encodable {
     ResponseEnvelope(id: id, result: AnyEncodable(result), error: nil)
   }
 
-  public static func failure(id: JSONValue, error: HelperError) -> ResponseEnvelope {
+  public static func failure(
+    id: JSONValue, error: HelperError, cleanupPending: Bool = false,
+    lockedUseConsole: LockedUseConsoleSession? = nil
+  ) -> ResponseEnvelope {
     ResponseEnvelope(
       id: id,
       result: nil,
-      error: ErrorBody(code: error.code, message: error.message)
+      error: ErrorBody(
+        code: error.code, cleanupPending: cleanupPending ? true : nil,
+        lockedUseConsole: cleanupPending ? lockedUseConsole : nil, message: error.message)
     )
   }
 
@@ -114,6 +124,20 @@ public enum SessionStoppedReason: String, Encodable, Sendable {
 }
 
 public struct SessionStoppedParams: Encodable, Sendable {
+  /// True only when the ended session still has a native secure cleanup.
+  public let cleanupPending: Bool?
+  /// Exact original graphical login for fail-closed successor cleanup.
+  public let lockedUseConsole: LockedUseConsoleSession?
   public let reason: SessionStoppedReason
   public let sessionId: String
+
+  public init(
+    reason: SessionStoppedReason, sessionId: String, cleanupPending: Bool = false,
+    lockedUseConsole: LockedUseConsoleSession? = nil
+  ) {
+    self.cleanupPending = cleanupPending ? true : nil
+    self.lockedUseConsole = cleanupPending ? lockedUseConsole : nil
+    self.reason = reason
+    self.sessionId = sessionId
+  }
 }

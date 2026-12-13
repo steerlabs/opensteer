@@ -13,6 +13,32 @@ const resultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("opaque") }),
   z.object({ kind: z.literal("miss") }),
 ]);
+const isolatedWorldSchema = z.object({ executionContextId: z.number().int() });
+const responseBodySchema = z.object({
+  body: z.string().max(Math.ceil(sourceLimit / 3) * 4),
+  base64Encoded: z.boolean(),
+});
+const bindingEventSchema = z.object({
+  name: z.string(),
+  executionContextId: z.number(),
+  payload: z.string(),
+});
+const requestWillBeSentSchema = z.object({
+  requestId: z.string(),
+  frameId: z.string().optional(),
+  initiator: z.object({
+    stack: z.object({ callFrames: z.array(z.object({ url: z.string() })) }).optional(),
+  }),
+});
+const responseReceivedSchema = z.object({
+  requestId: z.string(),
+  response: z.object({ status: z.number(), mimeType: z.string() }),
+});
+const dataReceivedSchema = z.object({
+  requestId: z.string(),
+  dataLength: z.number().nonnegative(),
+});
+const loadingTerminalSchema = z.object({ requestId: z.string() });
 interface IconDocument {
   id: string;
   url: string;
@@ -271,7 +297,7 @@ export class PageFavicon {
     });
     await this.#initialized;
     if (document.contextId !== null || this.#document !== document || this.#closed) return;
-    const world = z.object({ executionContextId: z.number().int() }).parse(
+    const world = isolatedWorldSchema.parse(
       await this.#cdp.send("Page.createIsolatedWorld", {
         frameId: this.#frameId,
         worldName,
@@ -330,9 +356,9 @@ export class PageFavicon {
       request.status !== 200
     )
       return null;
-    const body = z
-      .object({ body: z.string().max(Math.ceil(sourceLimit / 3) * 4), base64Encoded: z.boolean() })
-      .parse(await this.#cdp.send("Network.getResponseBody", { requestId: request.id }));
+    const body = responseBodySchema.parse(
+      await this.#cdp.send("Network.getResponseBody", { requestId: request.id }),
+    );
     const bytes = Buffer.from(body.body, body.base64Encoded ? "base64" : "utf8");
     if (bytes.length > sourceLimit) return null;
     const svg =
@@ -349,16 +375,15 @@ export class PageFavicon {
   }
 
   readonly #onBinding = (value: unknown): void => {
-    const event = z
-      .object({ name: z.string(), executionContextId: z.number(), payload: z.string() })
-      .safeParse(value);
     if (
-      !event.success ||
-      event.data.name !== this.#binding ||
-      event.data.executionContextId !== this.#document?.contextId ||
-      this.#closed
+      this.#closed ||
+      typeof value !== "object" ||
+      value === null ||
+      (value as { name?: unknown }).name !== this.#binding
     )
       return;
+    const event = bindingEventSchema.safeParse(value);
+    if (!event.success || event.data.executionContextId !== this.#document?.contextId) return;
     if (event.data.payload === "changed") {
       this.#revision++;
       this.#lastKey = this.#attemptKey = null;
@@ -369,24 +394,17 @@ export class PageFavicon {
     this.#pump();
   };
   readonly #onRequest = (value: unknown): void => {
-    if (!this.#request) return;
-    const event = z
-      .object({
-        requestId: z.string(),
-        frameId: z.string().optional(),
-        initiator: z.object({
-          stack: z.object({ callFrames: z.array(z.object({ url: z.string() })) }).optional(),
-        }),
-      })
-      .safeParse(value);
     const request = this.#request;
     if (
-      !event.success ||
       !request ||
-      event.data.frameId !== this.#frameId ||
-      request.document !== this.#document
+      request.document !== this.#document ||
+      typeof value !== "object" ||
+      value === null ||
+      (value as { frameId?: unknown }).frameId !== this.#frameId
     )
       return;
+    const event = requestWillBeSentSchema.safeParse(value);
+    if (!event.success) return;
     if (event.data.requestId === request.id) return; // Redirects retain ownership.
     if (
       event.data.initiator.stack?.callFrames.some((frame) => frame.url === request.document.marker)
@@ -399,27 +417,34 @@ export class PageFavicon {
     }
   };
   readonly #onResponse = (value: unknown): void => {
-    if (!this.#request) return;
-    const event = z
-      .object({
-        requestId: z.string(),
-        response: z.object({ status: z.number(), mimeType: z.string() }),
-      })
-      .safeParse(value);
-    if (event.success && event.data.requestId === this.#request?.id) {
-      this.#request.status = event.data.response.status;
-      this.#request.mime = event.data.response.mimeType;
+    const request = this.#request;
+    if (
+      !request?.id ||
+      typeof value !== "object" ||
+      value === null ||
+      (value as { requestId?: unknown }).requestId !== request.id
+    )
+      return;
+    const event = responseReceivedSchema.safeParse(value);
+    if (event.success) {
+      request.status = event.data.response.status;
+      request.mime = event.data.response.mimeType;
     }
   };
   readonly #onData = (value: unknown): void => {
-    if (!this.#request) return;
-    const event = z
-      .object({ requestId: z.string(), dataLength: z.number().nonnegative() })
-      .safeParse(value);
-    if (!event.success || event.data.requestId !== this.#request?.id) return;
-    this.#request.bytes += event.data.dataLength;
-    if (this.#request.bytes > sourceLimit && !this.#rpc && !this.#dialog)
-      void this.#abort(this.#request.document).catch(() => undefined);
+    const request = this.#request;
+    if (
+      !request?.id ||
+      typeof value !== "object" ||
+      value === null ||
+      (value as { requestId?: unknown }).requestId !== request.id
+    )
+      return;
+    const event = dataReceivedSchema.safeParse(value);
+    if (!event.success) return;
+    request.bytes += event.data.dataLength;
+    if (request.bytes > sourceLimit && !this.#rpc && !this.#dialog)
+      void this.#abort(request.document).catch(() => undefined);
   };
   readonly #onFinished = (value: unknown): void => {
     this.#finish(value, true);
@@ -428,10 +453,16 @@ export class PageFavicon {
     this.#finish(value, false);
   };
   #finish(value: unknown, success: boolean): void {
-    if (!this.#request) return;
-    const event = z.object({ requestId: z.string() }).safeParse(value);
-    if (event.success && event.data.requestId === this.#request?.id)
-      this.#request.terminal.resolve(success);
+    const request = this.#request;
+    if (
+      !request?.id ||
+      typeof value !== "object" ||
+      value === null ||
+      (value as { requestId?: unknown }).requestId !== request.id
+    )
+      return;
+    const event = loadingTerminalSchema.safeParse(value);
+    if (event.success) request.terminal.resolve(success);
   }
 }
 

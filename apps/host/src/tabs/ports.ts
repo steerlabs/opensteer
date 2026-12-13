@@ -1,4 +1,6 @@
 import type {
+  BrowserProfileId,
+  BrowserSessionId,
   ComputerAppIdentity,
   ComputerViewTarget,
   RunnerId,
@@ -115,11 +117,13 @@ export interface PageTabsPort {
     typed?: boolean,
     onRollback?: (rollback: () => void) => void,
   ): Promise<TabWrite>;
-  admitted?(row: TabWrite): Promise<void>;
+  /** A generation-checked row may be reused for the session it was just checked against. */
+  admitted?(row: TabWrite | TabRecord, sessionId?: BrowserSessionId): Promise<void>;
   states?(
     ownerId: UserId,
     rows: TabRecord[],
     database: TabDatabase,
+    profiles?: ReadonlyMap<BrowserProfileId, { archivedAt: Date | null }>,
   ): Promise<Map<TabId, NativeTabTargetState>>;
   state(ownerId: UserId, row: TabRecord, database: TabDatabase): Promise<NativeTabTargetState>;
   activate(

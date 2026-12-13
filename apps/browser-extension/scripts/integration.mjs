@@ -1025,10 +1025,15 @@ try {
     worker.evaluate(() => {
       const original = chrome.cookies.getAll;
       globalThis.__readStarted = false;
+      const gate = new Promise((resolve) => {
+        globalThis.__releaseRead = () => {
+          chrome.cookies.getAll = original;
+          resolve();
+        };
+      });
       chrome.cookies.getAll = async function (details) {
         globalThis.__readStarted = true;
-        await new Promise((resolve) => (globalThis.__releaseRead = resolve));
-        chrome.cookies.getAll = original;
+        await gate;
         return original.call(chrome.cookies, details);
       };
     });

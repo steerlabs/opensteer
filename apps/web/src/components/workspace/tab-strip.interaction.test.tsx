@@ -110,6 +110,28 @@ describe("the tab strip", () => {
     expect(shown()).toBe(second!.key);
     expect(document.querySelector(".popover--all-tabs")).toBeNull();
   });
+
+  it("scrolls an unfolding active tab into view when its unfold animation ends", async () => {
+    putAway();
+    const [first, second] = pages();
+    await mount(`/${tabSearch(first!)}`);
+    const scrollIntoView = vi.fn();
+    const activeTab = stripTab(first!.key);
+    const inactiveTab = stripTab(second!.key);
+    activeTab.scrollIntoView = scrollIntoView;
+    inactiveTab.scrollIntoView = scrollIntoView;
+
+    // Inactive tab animationend must not hijack scroll.
+    inactiveTab.dispatchEvent(new Event("animationend", { bubbles: true }));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // Active tab animationend scrolls the fully unfolded tab into view.
+    activeTab.dispatchEvent(new Event("animationend", { bubbles: true }));
+    expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({
+      block: "nearest",
+      inline: "nearest",
+    });
+  });
 });
 
 describe("an ask, announced once", () => {

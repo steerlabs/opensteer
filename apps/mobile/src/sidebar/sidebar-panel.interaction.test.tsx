@@ -378,6 +378,145 @@ it("keeps task rows mounted when the drawer opens and closes", async () => {
   expect(tasks().every((row, index) => row === held[index])).toBe(true);
 });
 
+it("keeps task rows mounted without remounting when reordering across index 5 and 6", async () => {
+  const client = hostWaiting(0);
+  const base = client.getSnapshot();
+  const templateEntry = base.tasks!.entries[0]!;
+  const makeEntry = (index: number, updatedAt: string) => {
+    const id = `thr_00000000-0000-4000-8000-0000000000${String(index + 10).padStart(2, "0")}`;
+    return {
+      ...templateEntry,
+      thread: {
+        ...templateEntry.thread,
+        askedAt: updatedAt,
+        id,
+        title: `Task ${index}`,
+        updatedAt,
+        createdAt: updatedAt,
+        status: "idle" as const,
+        doneAt: null,
+        listed: true,
+      },
+    };
+  };
+  const baseTime = Date.parse("2026-10-10T12:00:00Z");
+  const initialEntries = Array.from({ length: 8 }, (_, index) =>
+    makeEntry(index, new Date(baseTime - index * 60_000).toISOString()),
+  );
+  let snapshot = {
+    ...base,
+    activeTasks: [],
+    runQueue: [],
+    tasks: { ...base.tasks!, entries: initialEntries },
+    threads: initialEntries.map((entry) => entry.thread),
+  };
+  vi.spyOn(client, "getSnapshot").mockImplementation(() => snapshot);
+  const listeners = new Set<() => void>();
+  vi.spyOn(client, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  });
+
+  harness.rows = [
+    {
+      deploymentId: "dep_1",
+      kindLabel: "Mac",
+      name: "Studio Mac",
+      signIn: null,
+      status: "connected",
+    },
+  ];
+  harness.host = client;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const scroll = { offset: 0 };
+  const shelves = { list: null };
+  await act(async () =>
+    root.render(
+      <SidebarPanel
+        actions={actions()}
+        clearanceBottom={0}
+        clearanceTop={0}
+        deploymentId="dep_1"
+        destination={null}
+        docked={false}
+        scroll={scroll}
+        selectedThreadId={null}
+        shelves={shelves}
+        viewedThreadId={null}
+        visible
+        width={340}
+      />,
+    ),
+  );
+
+  const byThread = () =>
+    new Map(
+      [...container.querySelectorAll<HTMLElement>("[data-task]")].map((node) => [
+        node.dataset["thread"]!,
+        node,
+      ]),
+    );
+  const order = () =>
+    [...container.querySelectorAll<HTMLElement>("[data-task]")].map(
+      (node) => node.textContent ?? "",
+    );
+
+  expect(order()).toEqual([
+    "Task 0",
+    "Task 1",
+    "Task 2",
+    "Task 3",
+    "Task 4",
+    "Task 5",
+    "Task 6",
+    "Task 7",
+  ]);
+  const before = byThread();
+  const row5Id = initialEntries[5]!.thread.id;
+  const row6Id = initialEntries[6]!.thread.id;
+  // Every task row shares the exact same parent container (same React tree depth).
+  const listParent = before.get(initialEntries[0]!.thread.id)!.parentElement!.parentElement;
+  for (const node of before.values()) {
+    expect(node.parentElement!.parentElement).toBe(listParent);
+  }
+
+  // Reorder Task 6 above Task 5 (crossing index 6 -> 5 and 5 -> 6).
+  const swapped = [...initialEntries];
+  swapped[5] = makeEntry(6, new Date(baseTime - 5 * 60_000).toISOString());
+  swapped[6] = makeEntry(5, new Date(baseTime - 6 * 60_000).toISOString());
+  snapshot = {
+    ...snapshot,
+    tasks: { ...snapshot.tasks!, entries: swapped },
+    threads: swapped.map((entry) => entry.thread),
+  };
+  await act(async () => {
+    for (const listener of listeners) listener();
+  });
+
+  expect(order()).toEqual([
+    "Task 0",
+    "Task 1",
+    "Task 2",
+    "Task 3",
+    "Task 4",
+    "Task 6",
+    "Task 5",
+    "Task 7",
+  ]);
+  const after = byThread();
+  // Crossing the 5 <-> 6 boundary must preserve the exact mounted row instances.
+  expect(after.get(row5Id)).toBe(before.get(row5Id));
+  expect(after.get(row6Id)).toBe(before.get(row6Id));
+  for (const [id, node] of before) {
+    expect(after.get(id)).toBe(node);
+  }
+});
+
 function labelOf(button: Element): string {
   return button.getAttribute("aria-label") ?? button.textContent ?? "";
 }

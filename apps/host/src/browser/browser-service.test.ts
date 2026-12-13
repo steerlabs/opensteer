@@ -7777,13 +7777,15 @@ it("writes an untitled page again when its load ends, so the tab's last title do
   await memory.add(initial);
   vi.spyOn(repository, "listBrowserSessionViewers").mockResolvedValue({ userIds: [ownerId] });
   await service.pageTabs.admitted!(initial);
-  const writes = vi.spyOn(memory.store, "updatePage");
+  const writes = vi.spyOn(memory.store, "updatePages");
   const address = "https://example.com/untitled";
   const written = () =>
-    writes.mock.calls.map(([, , , , descriptor]) => ({
-      title: descriptor.title,
-      loading: descriptor.loading ?? false,
-    }));
+    writes.mock.calls
+      .flatMap(([, batch]) => batch)
+      .map(({ descriptor }) => ({
+        title: descriptor.title,
+        loading: descriptor.loading ?? false,
+      }));
   runtime.publishTabs({
     surfaces: [{ id: initial.id, active: true, title: "", url: address, loading: true }],
   });
@@ -9633,6 +9635,21 @@ function memoryTabs() {
       layout: { revision: 1, items: [] },
     }),
     open: add,
+    updatePages: async (_owner: UserId, updates: Parameters<TabStore["updatePages"]>[1]) => {
+      const unmatched = new Set<string>();
+      for (const { binding, generation, descriptor } of updates) {
+        const row = rows.get(binding.surfaceId);
+        if (
+          !row ||
+          row.closedAt ||
+          row.generation !== generation ||
+          row.pageBinding?.sessionId !== binding.sessionId
+        )
+          unmatched.add(binding.surfaceId);
+        else Object.assign(row, descriptor);
+      }
+      return { unmatched };
+    },
     updatePage: async (
       _owner: UserId,
       id: string,

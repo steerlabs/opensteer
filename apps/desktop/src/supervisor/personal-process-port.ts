@@ -248,6 +248,17 @@ const ProcessSupervisorReleaseSchema = z.strictObject({
   schemaVersion: z.literal(1),
 });
 
+interface CachedSupervisorDigest {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly sha256: string;
+}
+
+const supervisorBinaryDigestCache = new Map<string, CachedSupervisorDigest>();
+
 /**
  * Verifies the app-signed process-supervisor resource again at runtime before
  * Electron starts any Personal service. There is no PATH or source-tree lookup.
@@ -271,19 +282,55 @@ export function readPersonalProcessSupervisorRelease(
   );
   const manifestPath = path.join(directory, "release.json");
   const manifestBytes = realRegularFile(manifestPath, "Personal process-supervisor manifest");
-  const executableBytes = realRegularFile(
-    executable,
-    "Personal process-supervisor executable",
-    operatingSystem !== "win32",
-  );
   const manifest = ProcessSupervisorReleaseSchema.parse(JSON.parse(manifestBytes.toString("utf8")));
   if (manifest.operatingSystem !== operatingSystem || manifest.architecture !== architecture) {
     throw new Error("Personal process supervisor does not match this computer.");
   }
-  if (createHash("sha256").update(executableBytes).digest("hex") !== manifest.binarySha256) {
+  const executableSha256 = readSupervisorBinarySha256(executable, operatingSystem !== "win32");
+  if (executableSha256 !== manifest.binarySha256) {
     throw new Error("Personal process supervisor does not match its release manifest.");
   }
   return executable;
+}
+
+function readSupervisorBinarySha256(executable: string, requireExecutableBit: boolean): string {
+  const stat = lstatSync(executable);
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw new Error("Personal process-supervisor executable must be a real regular file.");
+  }
+  if (requireExecutableBit && (stat.mode & 0o111) === 0) {
+    throw new Error("Personal process-supervisor executable is not executable.");
+  }
+  const cached = supervisorBinaryDigestCache.get(executable);
+  if (
+    cached &&
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs
+  ) {
+    return cached.sha256;
+  }
+  const bytes = realRegularFile(
+    executable,
+    "Personal process-supervisor executable",
+    requireExecutableBit,
+  );
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (supervisorBinaryDigestCache.size >= 16) {
+    const oldest = supervisorBinaryDigestCache.keys().next().value;
+    if (oldest !== undefined) supervisorBinaryDigestCache.delete(oldest);
+  }
+  supervisorBinaryDigestCache.set(executable, {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    sha256,
+  });
+  return sha256;
 }
 
 /** The same containment owner for connectors as for Personal services. */
@@ -493,7 +540,9 @@ export class BoundedPersonalLog {
   readonly #onLine: (line: string) => void;
   #discardingLine = false;
   #pending = "";
-  #text = "";
+  #chunks: Buffer[] = [];
+  #head = 0;
+  #totalBytes = 0;
 
   constructor(
     maximumBytes = 128 * 1_024,
@@ -515,7 +564,11 @@ export class BoundedPersonalLog {
   }
 
   get text(): string {
-    return this.#text;
+    if (this.#totalBytes === 0) return "";
+    const active = this.#head === 0 ? this.#chunks : this.#chunks.slice(this.#head);
+    return active.length === 1
+      ? active[0]!.toString("utf8")
+      : Buffer.concat(active, this.#totalBytes).toString("utf8");
   }
 
   attach(stream: NodeJS.ReadableStream | null): void {
@@ -559,13 +612,34 @@ export class BoundedPersonalLog {
 
   #commit(line: string): void {
     const safe = redact(line, this.#sensitiveValues).slice(0, 2_000);
-    const candidate = this.#text ? `${this.#text}\n${safe}` : safe;
-    let bytes = Buffer.from(candidate, "utf8");
-    if (bytes.byteLength > this.#maximumBytes) {
-      bytes = bytes.subarray(bytes.byteLength - this.#maximumBytes);
-      while (bytes.byteLength > 0 && (bytes[0]! & 0xc0) === 0x80) bytes = bytes.subarray(1);
+    if (!safe && this.#totalBytes === 0) return this.#onLine(safe);
+    const chunk = Buffer.from(this.#totalBytes > 0 ? `\n${safe}` : safe, "utf8");
+    this.#chunks.push(chunk);
+    this.#totalBytes += chunk.byteLength;
+    while (this.#totalBytes > this.#maximumBytes && this.#head < this.#chunks.length) {
+      const first = this.#chunks[this.#head]!;
+      const excess = this.#totalBytes - this.#maximumBytes;
+      if (first.byteLength <= excess) {
+        this.#totalBytes -= first.byteLength;
+        this.#head += 1;
+      } else {
+        let trimmed = first.subarray(excess);
+        while (trimmed.byteLength > 0 && (trimmed[0]! & 0xc0) === 0x80) {
+          trimmed = trimmed.subarray(1);
+        }
+        this.#totalBytes -= first.byteLength - trimmed.byteLength;
+        if (trimmed.byteLength === 0) {
+          this.#head += 1;
+        } else {
+          this.#chunks[this.#head] = trimmed;
+        }
+        break;
+      }
     }
-    this.#text = bytes.toString("utf8");
+    if (this.#head > 64 && this.#head * 2 >= this.#chunks.length) {
+      this.#chunks = this.#chunks.slice(this.#head);
+      this.#head = 0;
+    }
     this.#onLine(safe);
   }
 }
@@ -625,7 +699,7 @@ export class RotatingPersonalLog {
   }
 
   append(stream: "stdout" | "stderr", line: string): void {
-    if (!routineHttpLog(line)) this.#lifecycle?.append(stream, line);
+    if (this.#lifecycle && !routineHttpLog(line)) this.#lifecycle.append(stream, line);
     if (this.#closed || this.#descriptor === undefined) return;
     const entry = Buffer.from(`${new Date().toISOString()} ${stream} ${line}\n`, "utf8");
     if (entry.byteLength > 256 * 1_024) return;
@@ -678,10 +752,14 @@ export class RotatingPersonalLog {
 }
 
 function routineHttpLog(line: string): boolean {
-  if (!line.startsWith("{")) return false;
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith("{")) return false;
+  if (!trimmed.includes("incoming request") && !trimmed.includes("request completed")) {
+    return false;
+  }
   let value: unknown;
   try {
-    value = JSON.parse(line);
+    value = JSON.parse(trimmed);
   } catch {
     return false;
   }

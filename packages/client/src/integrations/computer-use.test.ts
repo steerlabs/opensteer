@@ -8,6 +8,11 @@ import type { IntegrationConnectionSummary } from "@opensteer/integration-core/m
 import type { IntegrationDefinitionSummary } from "@opensteer/integration-core/adapter";
 import type { ComputerUseSessionSummary, MachineSummary } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
+import {
+  computerReadiness,
+  newOwnerViewReadiness,
+  ownerViewComputerReadiness,
+} from "./computer-reasons.js";
 import { computerAppRows } from "./computer-apps.js";
 import { DeviceMachineSummarySchema, MachineSummarySchema } from "@opensteer/protocol";
 import { mockDeviceMachine } from "../mock/mock-device-machine.js";
@@ -606,6 +611,48 @@ describe("the block's presentation", () => {
 });
 
 describe("a list of Macs", () => {
+  it("distinguishes task readiness from opening or watching a personal window", () => {
+    const target = machine({
+      computerUse: report("ready", { macSession: "locked-available", ownerViewVersion: 3 }),
+    });
+    expect(computerReadiness({ machine: target, phone: false, supported: true })).toBeNull();
+    expect(newOwnerViewReadiness(target, false)).toBe("locked");
+    expect(ownerViewComputerReadiness(target, false)).toBe("locked");
+    expect(newOwnerViewReadiness({ ...target, status: "offline" }, false)).toBe("offline");
+    expect(
+      newOwnerViewReadiness(
+        machine({
+          computerUse: report("ready", {
+            macSession: "interactive",
+            ownerViewVersion: 3,
+          }),
+        }),
+        false,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["locked", "locked", "Locked"],
+    ["inactive", "paused", "Inactive"],
+    ["unknown", "connecting", "Connecting…"],
+  ] as const)(
+    "reports a %s session without suggesting setup or disabling phone access",
+    (macSession, reason, label) => {
+      const target = machine({ computerUse: report("unavailable", { macSession }) });
+      expect(computerUseMachineLine(target, true)).toBe(label);
+      expect(computerReadiness({ machine: target, phone: false, supported: true })).toBe(reason);
+      expect(computerReadiness({ machine: target, phone: true, supported: true })).toBeNull();
+      expect(
+        computerReadiness({
+          machine: { ...target, status: "offline" },
+          phone: false,
+          supported: true,
+        }),
+      ).toBe("offline");
+    },
+  );
+
   it("says each Mac's state, what is live, and otherwise its policy", () => {
     expect(computerUseMachineLine(machine({ computerUse: report("ready") }), true)).toBe(
       "Ask for each app",

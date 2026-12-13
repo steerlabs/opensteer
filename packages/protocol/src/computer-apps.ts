@@ -1,4 +1,5 @@
 import {
+  MacSessionStateSchema,
   ComputerUseWindowResolveParamsSchema,
   ComputerUseWindowResolveResultSchema,
 } from "./computer-use.js";
@@ -135,6 +136,8 @@ export const ComputerAppOperationStatusSchema = z.strictObject({
 export type ComputerAppOperationStatus = z.infer<typeof ComputerAppOperationStatusSchema>;
 
 export const ComputerAppStatusEntrySchema = z.strictObject({
+  /** Only for the macos-app entry on negotiated desktop streams. */
+  macSession: MacSessionStateSchema.optional(),
   definitionId: IntegrationDefinitionIdSchema,
   operations: z.array(ComputerAppOperationStatusSchema).max(64),
 });
@@ -323,6 +326,8 @@ export const HostIntegrationsComputerUseSchema = z
     ...routedDeviceFields,
     access: IntegrationAccessSchema.nullable(),
     app: ComputerAppIdentitySchema.nullable(),
+    /** Only the Host can distinguish Run claims from a binding's bookkeeping ID. */
+    allowLockedUse: z.literal(true).optional(),
     definitionId: PhoneDisplayDefinitionIdSchema.optional(),
     operation: ComputerUseOperationSchema,
     params: JsonObjectSchema,

@@ -898,20 +898,33 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   }
 
   const publishRows = useWorkspaceItems(threadId, inView && !voiceThread);
-  const onVisibleItems = useCallback(
-    ({ viewableItems }: { viewableItems: readonly { item: TranscriptItem }[] }) => {
+  const onCallRef = useRef(onCall);
+  onCallRef.current = onCall;
+  const lastViewable = useRef<readonly { item: TranscriptItem }[]>([]);
+  const publishViewable = useCallback(
+    (viewableItems: readonly { item: TranscriptItem }[]) => {
       publishRows(
         viewableItems.flatMap(({ item }) =>
           item.kind === "group" ? transcriptReferences(item.group) : [],
         ),
       );
+    },
+    [publishRows],
+  );
+  useEffect(() => {
+    if (onCall) publishViewable(lastViewable.current);
+  }, [onCall, publishViewable]);
+  const onVisibleItems = useCallback(
+    ({ viewableItems }: { viewableItems: readonly { item: TranscriptItem }[] }) => {
+      lastViewable.current = viewableItems;
+      if (onCallRef.current) publishViewable(viewableItems);
       const first = viewableItems[0]?.item.key;
       const position = above.current;
       if (position.first === first) return;
       position.first = first;
       position.count = rowsAbove(position.rows, first);
     },
-    [publishRows],
+    [publishViewable],
   );
   const loadEarlier = useCallback(async () => {
     if (paging.current || !canLoadEarlier) return;
@@ -995,11 +1008,13 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     });
   }, [connectionLabel, headerTitle, onHeader, task, icon, markColor, voiceThread]);
 
-  // The reader's choices survive rows leaving the list's mounted window.
-  const [openRows, setOpenRows] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const toggleRow = useCallback((rowKey: string, open: boolean) => {
-    setOpenRows((choices) => new Map(choices).set(rowKey, !open));
-  }, []);
+  // The reader's choices survive rows leaving the list's mounted window, and
+  // subscribing per row means toggling one redraws only that row.
+  const [openRows] = useState(() => new OpenRowsStore());
+  const toggleRow = useCallback(
+    (rowKey: string, open: boolean) => openRows.toggle(rowKey, open),
+    [openRows],
+  );
   const openStep = useCallback(
     (entryId: string) => navigation.navigate("ThreadStep", { deploymentId, entryId, threadId }),
     [deploymentId, navigation, threadId],
@@ -1033,14 +1048,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
         });
       }
       const { openKey } = place;
-      if (openKey !== null) {
-        setOpenRows((open) =>
-          open.get(openKey) === true ? open : new Map(open).set(openKey, true),
-        );
-      }
+      if (openKey !== null) openRows.set(openKey, true);
       if (place.activityKey !== null) openActivity(place.activityKey, entryId);
     },
-    [follow, heldHead, openActivity],
+    [follow, heldHead, openActivity, openRows],
   );
   useEffect(() => {
     if (anchorMessageId === null || anchor === null || anchorShown.current === anchorMessageId) {
@@ -1194,48 +1205,41 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       item.kind === "working" ? (
         <WorkingIndicator indicator={item.indicator} live={live} />
       ) : (
-        <>
-          {/* Rows open the files messages carry through this Thread's own client. */}
-          <TranscriptHostClientContext value={hostClient}>
-            <TranscriptGroupRow
-              activityKey={item.activityKey}
-              continued={item.continued}
-              conversation={conversational}
-              onOpenActivity={conversational ? openActivity : undefined}
-              onOpenReplyUnderWay={conversational ? openLatestActivity : undefined}
-              onReply={conversational && !voiceThread ? replyWith : undefined}
-              live={live}
-              group={item.group}
-              open={openRows.get(item.group.key) ?? null}
-              onToggleOpen={toggleRow}
-              reveal={anchorMessageId ?? receiptId}
-              highlightRequestId={requestId}
-              onOpenStep={openStep}
-              onOpenThread={openSource}
-              spacingTop={item.spacingTop}
-              time={item.time}
-              viewerUserId={viewerUserId}
-              voiceThread={voiceThread}
-            />
-          </TranscriptHostClientContext>
-          {item.outcome === null ? null : (
-            <TaskOutcomeLine onOpenThread={openSource} outcome={item.outcome} />
-          )}
-        </>
+        <TranscriptRowItem
+          activityKey={item.activityKey}
+          continued={item.continued}
+          conversational={conversational}
+          group={item.group}
+          highlightRequestId={requestId}
+          live={live}
+          onOpenActivity={conversational ? openActivity : undefined}
+          onOpenReplyUnderWay={conversational ? openLatestActivity : undefined}
+          onOpenSource={openSource}
+          onOpenStep={openStep}
+          onReply={conversational && !voiceThread ? replyWith : undefined}
+          onToggleOpen={toggleRow}
+          openRows={openRows}
+          outcome={item.outcome}
+          reveal={anchorMessageId ?? receiptId}
+          spacingTop={item.spacingTop}
+          time={item.time}
+          viewerUserId={viewerUserId}
+          voiceThread={voiceThread}
+        />
       ),
     [
       anchorMessageId,
       conversational,
-      hostClient,
       live,
       openActivity,
       openLatestActivity,
+      openRows,
       openSource,
       openStep,
-      openRows,
+      receiptId,
       replyWith,
       requestId,
-      receiptId,
+      toggleRow,
       viewerUserId,
       voiceThread,
     ],
@@ -1366,21 +1370,19 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
       thread !== null &&
       !conversational &&
       (waiting !== null || editing.edit !== null || local.afterQueue.length > 0) ? (
-        <TranscriptHostClientContext value={hostClient}>
-          <WaitingInputs
-            canRespond={canRespond && !editingReply}
-            editing={editingReply ? { ...editing, edit: null } : editing}
-            hostClient={hostClient}
-            items={waiting ?? noWaiting}
-            local={local.afterQueue}
-            onOpenThread={props.onOpenThread}
-            paused={inputQueue?.paused ?? false}
-            resumable={held && canRespond && endedMessage === null}
-            threadId={threadId}
-            transcript={withOutbox}
-            viewerUserId={viewerUserId}
-          />
-        </TranscriptHostClientContext>
+        <WaitingInputs
+          canRespond={canRespond && !editingReply}
+          editing={editingReply ? { ...editing, edit: null } : editing}
+          hostClient={hostClient}
+          items={waiting ?? noWaiting}
+          local={local.afterQueue}
+          onOpenThread={props.onOpenThread}
+          paused={inputQueue?.paused ?? false}
+          resumable={held && canRespond && endedMessage === null}
+          threadId={threadId}
+          transcript={withOutbox}
+          viewerUserId={viewerUserId}
+        />
       ) : null,
     [
       thread,
@@ -1684,6 +1686,16 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
     [besidePage, hasWaiting, lookupLoading, voiceThread],
   );
 
+  const onAnchorReleased = props.onAnchorReleased;
+  const onJumpToLatest = useCallback(() => {
+    releasePlace();
+    anchored.current = null;
+    anchorShown.current = null;
+    onAnchorReleased?.();
+    follow(true);
+    scrollToLatest(true);
+  }, [follow, onAnchorReleased, releasePlace, scrollToLatest]);
+
   if (thread === null) {
     // Gone is a fact about the task; anything else not loaded yet is the
     // connection's to explain, and the gate does, or the read is under way. Its way
@@ -1725,51 +1737,54 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const headerClearance = props.headerClearance ?? (companion === null ? headerHeight : 0);
   const transcript = (clearance: number): ReactNode => (
     <View onTouchStart={composerMenu.held ? composerMenu.settle : undefined} style={styles.body}>
-      <MessageDeliveryContext value={deliveryControls}>
-        <ScrollEdgeSurface enabled={companion === null}>
-          <TranscriptList
-            automaticallyAdjustsScrollIndicatorInsets={false}
-            contentInsetAdjustmentBehavior="never"
-            clearance={clearance}
-            column={column}
-            contentTop={
-              headerClearance +
-              pageInset +
-              space[12] +
-              (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
-            }
-            indicatorTop={headerClearance + pageInset}
-            paddingLeft={sides.paddingLeft}
-            paddingRight={sides.paddingRight}
-            data={items}
-            keyboardDismissMode="interactive"
-            keyboardShouldPersistTaps="handled"
-            keyExtractor={transcriptItemKey}
-            ListFooterComponent={listFooter}
-            ListEmptyComponent={listEmpty}
-            ListHeaderComponent={listHeader}
-            // Paging upward inserts entries above what is being read; this is
-            // what keeps the reader's place instead of jumping them to the top.
-            maintainVisibleContentPosition={transcriptPosition}
-            onContentSizeChange={onContentSizeChange}
-            onLayout={onListLayout}
-            onMomentumScrollBegin={onMomentumScrollBegin}
-            onMomentumScrollEnd={onMomentumScrollEnd}
-            onScroll={handleScroll}
-            onViewableItemsChanged={onVisibleItems}
-            onScrollBeginDrag={onScrollBeginDrag}
-            onScrollEndDrag={onEndDrag}
-            onScrollToIndexFailed={onScrollToIndexFailed}
-            onTouchCancel={onEndDrag}
-            listRef={listRef}
-            renderItem={renderItem}
-            renderScrollComponent={renderScroll}
-            // The pill and the load-earlier trigger both read scroll position, so
-            // the list reports it every frame rather than every fourth one.
-            scrollEventThrottle={16}
-          />
-        </ScrollEdgeSurface>
-      </MessageDeliveryContext>
+      {/* Rows and footer open the files messages carry through this Thread's own client. */}
+      <TranscriptHostClientContext value={hostClient}>
+        <MessageDeliveryContext value={deliveryControls}>
+          <ScrollEdgeSurface enabled={companion === null}>
+            <TranscriptList
+              automaticallyAdjustsScrollIndicatorInsets={false}
+              contentInsetAdjustmentBehavior="never"
+              clearance={clearance}
+              column={column}
+              contentTop={
+                headerClearance +
+                pageInset +
+                space[12] +
+                (companion === null && snapshot.connectionInterrupted ? pillRowClearance : 0)
+              }
+              indicatorTop={headerClearance + pageInset}
+              paddingLeft={sides.paddingLeft}
+              paddingRight={sides.paddingRight}
+              data={items}
+              keyboardDismissMode="interactive"
+              keyboardShouldPersistTaps="handled"
+              keyExtractor={transcriptItemKey}
+              ListFooterComponent={listFooter}
+              ListEmptyComponent={listEmpty}
+              ListHeaderComponent={listHeader}
+              // Paging upward inserts entries above what is being read; this is
+              // what keeps the reader's place instead of jumping them to the top.
+              maintainVisibleContentPosition={transcriptPosition}
+              onContentSizeChange={onContentSizeChange}
+              onLayout={onListLayout}
+              onMomentumScrollBegin={onMomentumScrollBegin}
+              onMomentumScrollEnd={onMomentumScrollEnd}
+              onScroll={handleScroll}
+              onViewableItemsChanged={onVisibleItems}
+              onScrollBeginDrag={onScrollBeginDrag}
+              onScrollEndDrag={onEndDrag}
+              onScrollToIndexFailed={onScrollToIndexFailed}
+              onTouchCancel={onEndDrag}
+              listRef={listRef}
+              renderItem={renderItem}
+              renderScrollComponent={renderScroll}
+              // The pill and the load-earlier trigger both read scroll position, so
+              // the list reports it every frame rather than every fourth one.
+              scrollEventThrottle={16}
+            />
+          </ScrollEdgeSurface>
+        </MessageDeliveryContext>
+      </TranscriptHostClientContext>
       {snapshot.user === null ? null : (
         <RunPageSlot
           active={focused}
@@ -1790,14 +1805,7 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
           atTail={atTail}
           clearance={clearance}
           jumpToMac={jumpToMac}
-          onJumpToLatest={() => {
-            releasePlace();
-            anchored.current = null;
-            anchorShown.current = null;
-            props.onAnchorReleased?.();
-            follow(true);
-            scrollToLatest(true);
-          }}
+          onJumpToLatest={onJumpToLatest}
           pendingMessages={pendingMessages}
         />
       </OverDock>
@@ -2045,6 +2053,95 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   );
 });
 
+class OpenRowsStore {
+  private readonly values = new Map<string, boolean>();
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  get(key: string): boolean | null {
+    return this.values.get(key) ?? null;
+  }
+
+  set(key: string, next: boolean): void {
+    if (this.values.get(key) === next) return;
+    this.values.set(key, next);
+    const set = this.listeners.get(key);
+    if (!set) return;
+    for (const listener of set) listener();
+  }
+
+  toggle(key: string, open: boolean): void {
+    this.set(key, !open);
+  }
+
+  subscribe(key: string, listener: () => void): () => void {
+    let set = this.listeners.get(key);
+    if (!set) this.listeners.set(key, (set = new Set()));
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.listeners.delete(key);
+    };
+  }
+}
+
+const TranscriptRowItem = memo(function TranscriptRowItem(props: {
+  readonly activityKey: string | null;
+  readonly continued: boolean;
+  readonly conversational: boolean;
+  readonly group: TranscriptGroup;
+  readonly highlightRequestId: string | null;
+  readonly live: boolean;
+  readonly onOpenActivity: ((turnKey: string, messageId?: string) => void) | undefined;
+  readonly onOpenReplyUnderWay: (() => void) | undefined;
+  readonly onOpenSource: (sourceThreadId: string) => void;
+  readonly onOpenStep: (entryId: string) => void;
+  readonly onReply: ((message: MessageEntry) => void) | undefined;
+  readonly onToggleOpen: (rowKey: string, open: boolean) => void;
+  readonly openRows: OpenRowsStore;
+  readonly outcome: TaskOutcome | null;
+  readonly reveal: string | null;
+  readonly spacingTop: number;
+  readonly time: string | null;
+  readonly viewerUserId: string | null;
+  readonly voiceThread: boolean;
+}): ReactNode {
+  const { group, openRows } = props;
+  const rowKey = group.key;
+  const subscribe = useCallback(
+    (listener: () => void) => openRows.subscribe(rowKey, listener),
+    [openRows, rowKey],
+  );
+  const getSnapshot = useCallback(() => openRows.get(rowKey), [openRows, rowKey]);
+  const open = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return (
+    <>
+      <TranscriptGroupRow
+        activityKey={props.activityKey}
+        continued={props.continued}
+        conversation={props.conversational}
+        onOpenActivity={props.onOpenActivity}
+        onOpenReplyUnderWay={props.onOpenReplyUnderWay}
+        onReply={props.onReply}
+        live={props.live}
+        group={group}
+        open={open}
+        onToggleOpen={props.onToggleOpen}
+        reveal={props.reveal}
+        highlightRequestId={props.highlightRequestId}
+        onOpenStep={props.onOpenStep}
+        onOpenThread={props.onOpenSource}
+        spacingTop={props.spacingTop}
+        time={props.time}
+        viewerUserId={props.viewerUserId}
+        voiceThread={props.voiceThread}
+      />
+      {props.outcome === null ? null : (
+        <TaskOutcomeLine onOpenThread={props.onOpenSource} outcome={props.outcome} />
+      )}
+    </>
+  );
+});
+
 const TranscriptList = memo(function TranscriptList({
   clearance,
   column,
@@ -2063,15 +2160,26 @@ const TranscriptList = memo(function TranscriptList({
   paddingLeft: number;
   paddingRight: number;
 }): ReactNode {
+  const contentContainerStyle = useMemo(
+    () => [
+      column,
+      { paddingLeft, paddingRight, paddingBottom: clearance + space[16], paddingTop: contentTop },
+    ],
+    [clearance, column, contentTop, paddingLeft, paddingRight],
+  );
+  const scrollIndicatorInsets = useMemo(
+    () => ({ bottom: clearance, top: indicatorTop }),
+    [clearance, indicatorTop],
+  );
   return (
     <FlatList
       {...props}
-      contentContainerStyle={[
-        column,
-        { paddingLeft, paddingRight, paddingBottom: clearance + space[16], paddingTop: contentTop },
-      ]}
+      contentContainerStyle={contentContainerStyle}
+      initialNumToRender={10}
+      maxToRenderPerBatch={8}
       ref={listRef}
-      scrollIndicatorInsets={{ bottom: clearance, top: indicatorTop }}
+      scrollIndicatorInsets={scrollIndicatorInsets}
+      windowSize={7}
     />
   );
 });

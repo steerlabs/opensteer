@@ -91,6 +91,29 @@ function connect(
   };
 }
 
+it("encodes a notice only once for its attached viewers, scoped to one broadcast", async () => {
+  const hub = new RealtimeHub();
+  const user = createId("user");
+  const frames: string[] = [];
+  const send = async (_: HostToClientMessage, encoded?: () => string) => {
+    frames.push(encoded!());
+  };
+  await Promise.all(
+    [user, user, createId("user")].map((id) => connect(hub, id, undefined, send).attach()),
+  );
+  const toJSON = vi.fn(() => ({ type: "host.connections-changed" }));
+  const notice = { type: "host.connections-changed" as const, toJSON };
+  hub.sendToUsers([user], notice);
+  expect(frames).toEqual([
+    '{"type":"host.connections-changed"}',
+    '{"type":"host.connections-changed"}',
+  ]);
+  expect(toJSON).toHaveBeenCalledTimes(1);
+  hub.broadcast(notice);
+  expect(frames).toHaveLength(5);
+  expect(toJSON).toHaveBeenCalledTimes(2);
+});
+
 it("ends every socket and pending read from one session before sending later notices", async () => {
   const hub = new RealtimeHub();
   const userId = createId("user");

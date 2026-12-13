@@ -12,8 +12,7 @@
  *   keyframe request; a viewer's first frame is always a keyframe.
  * - The picture deadline: a stream that owes its viewers a picture for 3.5 s
  *   tells them `failed` / `no-picture` until the next keyframe.
- * - Bounded warm linger after last viewer leaves so returning within 20s gets
- *   a picture without cold-starting capture.
+ * - A brief low-cadence linger lets viewers switch back without a cold start.
  */
 
 import type { UserId } from "@opensteer/core";
@@ -28,6 +27,7 @@ import {
   MediaWireVersionError,
   ViewerStreamPacer,
   decodeMediaRecord,
+  defaultViewerPacingLimits,
   encodeAckRecord,
   encodeControlRecord,
   encodeKeyReqRecord,
@@ -79,7 +79,8 @@ export function endsMediaProducer(code: number): boolean {
   );
 }
 
-const defaultWarmLingerMs = 20_000;
+const defaultWarmLingerMs = 15_000;
+const warmBrowserFps = 1;
 const defaultMaxWarmPerProducer = 4;
 /** A picture owed this long is reported to every viewer as `failed` / `no-picture`. */
 const pictureDeadlineMs = 3_500;
@@ -238,6 +239,8 @@ interface ViewerConnection {
   readonly subscriptions: Map<number, ViewerSubscription>;
   readonly pendingRequests: Map<string, MediaSubscribeBody>;
   readonly aliases: Map<string, ViewerAlias>;
+  /** One large key still being written to this shared socket. */
+  writingKey?: { readonly stream: number; readonly excess: number } | undefined;
   ping: { readonly payload: string; readonly atMs: number } | null;
   pingedAtMs: number;
   closed: boolean;
@@ -868,6 +871,8 @@ export class MediaHub {
         this.#teardownStream(stream, "producer-lost", true);
         continue;
       }
+      if (stream.still && now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
+      if (stream.subscribers.size === 0) continue;
       if (
         stream.producerStarted &&
         stream.pictureOwedSinceMs !== null &&
@@ -911,7 +916,6 @@ export class MediaHub {
       if (stream.keyRequestDueAtMs !== null && now >= stream.keyRequestDueAtMs) {
         this.#sendKeyRequest(stream, now);
       }
-      if (stream.still && now - stream.stillAtMs >= stillIntervalMs) this.#keepStill(stream, now);
       this.#reconcileRate(stream, now);
     }
   }
@@ -988,7 +992,12 @@ export class MediaHub {
         stream.reason = undefined;
         this.#publishState(stream, "live");
       }
-      if (!native && header.codec === MediaCodec.JPEG && this.#options.onPoster) {
+      if (
+        !native &&
+        stream.subscribers.size > 0 &&
+        header.codec === MediaCodec.JPEG &&
+        this.#options.onPoster
+      ) {
         stream.still = {
           // Use copyExact (not Buffer.prototype.slice, which returns a shared view on Node Buffers)
           // so a retained JPEG still never pins a socket's receive slab.
@@ -1025,7 +1034,7 @@ export class MediaHub {
       const congested = this.#congested(sub);
       if (sub.pacer.admit(frame, now, congested)) {
         sub.delivered = true;
-        this.#sendBinary(sub.viewer.socket, raw);
+        this.#sendBinary(sub.viewer.socket, raw, key ? sub : undefined);
       } else if (sub.pacer.readyForKey && !congested) {
         wantsKeyframe = true;
       }
@@ -1088,7 +1097,7 @@ export class MediaHub {
   #advanceEpoch(stream: MediaStreamEntry, epoch: number, now: number): void {
     stream.epoch = epoch;
     stream.lastSequence = 0;
-    stream.pictureOwedSinceMs ??= now;
+    if (stream.subscribers.size > 0) stream.pictureOwedSinceMs ??= now;
     for (const sub of stream.subscribers) {
       sub.pacer.onEpochChanged(epoch);
       sub.pacer.invalidateToKey();
@@ -1119,7 +1128,7 @@ export class MediaHub {
     } else {
       if (epoch <= stream.withheldThrough || (epoch === stream.epoch && stream.state === "live"))
         return;
-      stream.pictureOwedSinceMs ??= now;
+      if (stream.subscribers.size > 0) stream.pictureOwedSinceMs ??= now;
     }
     stream.reason = reason;
     this.#publishState(stream, state, epoch);
@@ -1544,10 +1553,15 @@ export class MediaHub {
     stream.pictureOwedSinceMs = null;
     stream.keyRequestDueAtMs = null;
     stream.rateDownscale = null;
+    stream.firstPictureDeadlineMs = null;
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
     // deadline, and never told `failed` for the one before.
     if (stream.target.kind === "browser" && stream.state === "failed") stream.state = "starting";
     if (stream.warmPolicy === "provider") return;
+    if (stream.target.kind === "browser") {
+      stream.maxFps = warmBrowserFps;
+      this.#sendRate(stream);
+    }
     stream.warmExpiresAtMs = this.#now() + this.#warmLingerMs;
     const warm = Array.from(this.#streamsByHandle.values())
       .filter((s) => s.producerId === stream.producerId && s.warmExpiresAtMs !== null)
@@ -1782,9 +1796,29 @@ export class MediaHub {
     for (const sub of stream.subscribers) this.#sendBinary(sub.viewer.socket, record);
   }
 
-  /** The viewer's socket already queues about `maxQueuedMs` of this stream. */
+  /** bufferedAmount covers the whole socket, once per stream regardless of aliases. */
   #congested(sub: ViewerSubscription): boolean {
-    return sub.viewer.socket.bufferedAmount > (sub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
+    const { viewer } = sub;
+    const queued = viewer.socket.bufferedAmount;
+    if (!queued) return false;
+    if (viewer.subscriptions.size === 1)
+      return queued > (sub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
+
+    let total = 0;
+    let control = 0;
+    for (const active of viewer.subscriptions.values()) {
+      const { stream } = active;
+      if (!stream.producerStarted || stream.state === "protected" || stream.state === "asleep")
+        continue;
+      total += stream.maxBitrateBps;
+      if (hasControlAlias(active)) control += stream.maxBitrateBps;
+    }
+    // Reserve half the control streams' share for interactive work. Bound the
+    // aggregate even if a viewer has subscribed to many simultaneous streams.
+    const share = control && !hasControlAlias(sub) ? 1 - control / (2 * total) : 1;
+    const budget = (Math.min(total, MEDIA_MAX_BITRATE_BPS) / 8_000) * maxQueuedMs * share;
+    const key = viewer.writingKey;
+    return queued > budget + (key && key.stream !== sub.stream.handle ? key.excess : 0);
   }
 
   /**
@@ -1899,7 +1933,8 @@ export class MediaHub {
 
     const nextCap = this.#targetBitrate(stream);
 
-    let changed = false;
+    let changed = stream.maxFps !== defaultMaxFps;
+    stream.maxFps = defaultMaxFps;
     const decreasing = nextCap < stream.maxBitrateBps;
     if (
       nextCap !== stream.maxBitrateBps &&
@@ -1931,7 +1966,11 @@ export class MediaHub {
       }
     }
 
-    if (!changed || stream.producerId === null) return;
+    if (changed) this.#sendRate(stream);
+  }
+
+  #sendRate(stream: MediaStreamEntry): void {
+    if (stream.producerId === null) return;
     this.#producers.get(stream.producerId)?.sink.send(
       encodeRateRecord({
         stream: stream.handle,
@@ -1955,9 +1994,23 @@ export class MediaHub {
     }
   }
 
-  #sendBinary(socket: WebSocket, bytes: Uint8Array): void {
+  #sendBinary(socket: WebSocket, bytes: Uint8Array, keySub?: ViewerSubscription): void {
     if (socket.readyState !== socket.OPEN) return;
+    // Charge the normal share of one large key to the aggregate. Its bounded
+    // excess belongs to the sending stream only, until the socket write drains.
+    let writingKey: ViewerConnection["writingKey"];
+    if (keySub && !keySub.viewer.writingKey) {
+      const excess = bytes.byteLength - (keySub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
+      if (excess > 0) {
+        writingKey = {
+          stream: keySub.stream.handle,
+          excess: Math.min(excess, defaultViewerPacingLimits.maxCreditBytes),
+        };
+        keySub.viewer.writingKey = writingKey;
+      }
+    }
     socket.send(bytes, { binary: true }, (error) => {
+      if (keySub && writingKey) keySub.viewer.writingKey = undefined;
       if (error && socket.readyState === socket.OPEN) {
         socket.close(mediaCloseCodes.tryAgain, "Media send failed");
       }

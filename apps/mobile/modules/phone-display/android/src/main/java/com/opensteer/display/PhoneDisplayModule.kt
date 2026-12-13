@@ -105,12 +105,17 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
   @Volatile private var pictureHeight = 0
   private var initialized = false
   private var announced = false
+  private var drainScheduled = false
   private val drain = object : Runnable {
     override fun run() {
+      drainScheduled = false
       val decoder = codec ?: return
-      try { drainOutput(decoder) } catch (_: Exception) { recover() }
-      if (codec != null) worker.postDelayed(this, 10)
+      if (output.isEmpty()) return
+      try { drainOutput(decoder); scheduleDrain() } catch (_: Exception) { recover() }
     }
+  }
+  private fun scheduleDrain() {
+    if (output.isNotEmpty() && !drainScheduled) drainScheduled = worker.postDelayed(drain, 10)
   }
   init {
     addView(surface); addView(cover)
@@ -162,6 +167,7 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
     codec = null
     output.clear()
     worker.removeCallbacks(drain)
+    drainScheduled = false
   }
   /** [read] runs on the decoder thread, so base64 is decoded only for a frame the codec can take. */
   fun decode(frame: FrameMetadata, promise: Promise, read: () -> ByteArray) {
@@ -196,7 +202,6 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
               format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             decoder.configure(format, surface.holder.surface, null, 0)
             decoder.start(); codec = decoder
-            worker.post(drain)
           } catch (error: Exception) { decoder.release(); throw error }
         }
         val decoder = requireNotNull(codec)
@@ -219,6 +224,7 @@ class PhoneDisplayView(context: Context, appContext: AppContext) : ExpoView(cont
         fence.enqueued(key, number)
         admitted = true
         drainOutput(decoder)
+        scheduleDrain()
         promise.resolve(true)
       } catch (_: Exception) { recover(); promise.resolve(false) }
       finally { if (!admitted && wanted == epoch && stamp == revision) fence.lost(number); pending.decrementAndGet() }

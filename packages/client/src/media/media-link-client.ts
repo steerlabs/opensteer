@@ -113,6 +113,8 @@ export interface MediaLinkClientOptions {
   /** The largest picture this device decodes, sent as `SUBSCRIBE.maxLongSide`. */
   readonly maxLongSide: number;
   readonly autoReconnect?: boolean;
+  /** Keep an idle media WebSocket warm briefly across tab switches / New Tab searches. */
+  readonly idleDisconnectMs?: number;
 }
 
 /**
@@ -229,6 +231,7 @@ export class MediaLinkClient {
   readonly #connect: BinaryMediaTransportFactory;
   readonly #maxLongSide: number;
   readonly #autoReconnect: boolean;
+  readonly #idleDisconnectMs: number;
   readonly #channelsByKey = new Map<string, SharedStreamChannel>();
   readonly #channelsByRequest = new Map<string, SharedStreamChannel>();
   readonly #handles = new Map<number, StreamHandle>();
@@ -237,6 +240,7 @@ export class MediaLinkClient {
   #nextId = 1;
   #reconnectAttempts = 0;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
   #paused = false;
   #disposed = false;
   #updateRequired = false;
@@ -245,6 +249,7 @@ export class MediaLinkClient {
     this.#connect = connect;
     this.#maxLongSide = Math.round(options.maxLongSide);
     this.#autoReconnect = options.autoReconnect ?? true;
+    this.#idleDisconnectMs = Math.max(0, Math.round(options.idleDisconnectMs ?? 0));
   }
 
   get subscriptionCount(): number {
@@ -259,6 +264,7 @@ export class MediaLinkClient {
     if (this.#disposed) {
       throw new Error("MediaLinkClient is disposed.");
     }
+    this.#clearIdleTimer();
     const key = mediaTargetKey(request.target);
     let channel = this.#channelsByKey.get(key);
     const createdChannel = !channel;
@@ -378,7 +384,7 @@ export class MediaLinkClient {
         if (this.#canSend()) this.#sendUnsubscribe(channel);
         this.#detach(channel);
         if (this.#channelsByKey.size === 0) {
-          this.#disconnectIdle();
+          this.#scheduleIdleDisconnect();
         }
       },
     };
@@ -410,12 +416,13 @@ export class MediaLinkClient {
 
   /** Forces an immediate reconnect (e.g. after network change or tab wake). */
   reconnect(): void {
-    if (this.#disposed || this.#updateRequired || this.#paused || this.#channelsByKey.size === 0)
-      return;
+    if (this.#disposed || this.#updateRequired || this.#paused) return;
+    if (this.#channelsByKey.size === 0) return this.#disconnectIdle();
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
     }
+    this.#clearIdleTimer();
     this.#reconnectAttempts = 0;
     this.#transport?.close(1000, "Reconnect requested");
     this.#transport = null;
@@ -443,6 +450,7 @@ export class MediaLinkClient {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
     }
+    this.#clearIdleTimer();
     this.#reconnectAttempts = 0;
     if (this.#transport === null) {
       this.#ensureConnected();
@@ -456,6 +464,7 @@ export class MediaLinkClient {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;
     }
+    this.#clearIdleTimer();
     this.#transport?.close(1000, "Client disposed");
     this.#transport = null;
     for (const ch of this.#channelsByKey.values()) {
@@ -505,6 +514,7 @@ export class MediaLinkClient {
       },
       onClose: (code) => {
         if (this.#transport !== transport) return;
+        this.#clearIdleTimer();
         this.#transport = null;
         if (code === updateRequiredCloseCode) {
           this.#requireUpdate();
@@ -968,7 +978,33 @@ export class MediaLinkClient {
     }
   }
 
+  #clearIdleTimer(): void {
+    if (this.#idleTimer !== null) {
+      clearTimeout(this.#idleTimer);
+      this.#idleTimer = null;
+    }
+  }
+
+  #scheduleIdleDisconnect(): void {
+    if (
+      this.#idleDisconnectMs <= 0 ||
+      this.#disposed ||
+      this.#paused ||
+      this.#updateRequired ||
+      !this.#transport
+    ) {
+      this.#disconnectIdle();
+      return;
+    }
+    this.#clearIdleTimer();
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = null;
+      if (this.#channelsByKey.size === 0) this.#disconnectIdle();
+    }, this.#idleDisconnectMs);
+  }
+
   #disconnectIdle(): void {
+    this.#clearIdleTimer();
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);
       this.#reconnectTimer = null;

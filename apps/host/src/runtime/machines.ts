@@ -5,6 +5,7 @@ import {
   type DeviceFacts,
 } from "@opensteer/core";
 import {
+  macSessionProblem,
   RunnerModuleNameSchema,
   deviceKind,
   deviceAccess,
@@ -290,13 +291,16 @@ function projectComputerUse(
     };
   }
   if (entry.operations.length > 0 && entry.operations.every(({ state }) => state === "ready")) {
+    const macSession = connected ? entry.macSession : undefined;
+    const detail = macSessionProblem(macSession);
     return {
-      detail: null,
+      ...(macSession ? { macSession } : {}),
+      detail,
       permissions: { accessibility: "granted", screenRecording: "granted" },
       sessions: [...sessions],
       displayStreamSupported,
       appApproval,
-      state: "ready",
+      state: !connected || detail ? "unavailable" : "ready",
     };
   }
   // Each operation names the grant it is missing first, and when only one is
@@ -353,7 +357,9 @@ export function projectMachines(input: MachineProjectionInput): readonly Machine
     machines.push({
       access: input.access.get(runner.id) ?? null,
       allowedModules: [...runner.allowedModules],
-      apps: apps?.map((app) => ({ ...app })) ?? null,
+      // The live session belongs to computerUse. Keep generic app status
+      // about provider operations and avoid exposing a second presence field.
+      apps: apps?.map(({ macSession: _session, ...app }) => app) ?? null,
       ...(asleepSince ? { asleepSince } : {}),
       ...(agentsStoppedSince ? { agentsStoppedSince } : {}),
       // Policy remains visible to the owner while the Mac is offline and has

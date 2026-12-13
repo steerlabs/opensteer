@@ -905,31 +905,30 @@
    traces its mark's own outline, so it reads as that mark at work and never
    as a control. The arc travels and the outline stays put, so a tile's ring
    keeps its corners. Its steady pace lives for minutes beside other work. */
-@property --working-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0turn;
-}
 .working-ring {
   position: absolute;
   inset: -3.5px;
   padding: 1.5px;
   border-radius: 50%;
-  background:
-    conic-gradient(
-      from var(--working-angle),
-      transparent 35%,
-      color-mix(in srgb, var(--working-hue) 25%, transparent) 60%,
-      var(--working-hue)
-    ),
-    var(--line);
+  overflow: hidden;
+  background: var(--line);
   mask:
     linear-gradient(var(--mask-ink) 0 0) content-box,
     linear-gradient(var(--mask-ink) 0 0);
   mask-composite: exclude;
   pointer-events: none;
-  animation: working-turn 1.8s linear infinite;
   --working-hue: var(--ember);
+}
+.working-ring::before {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: conic-gradient(
+    transparent 35%,
+    color-mix(in srgb, var(--working-hue) 25%, transparent) 60%,
+    var(--working-hue)
+  );
+  animation: working-turn 1.8s linear infinite;
 }
 /* Around a task's tile: the tile's corner, widened by the ring's offset. */
 .task-mark--16 + .working-ring {
@@ -943,13 +942,16 @@
 }
 @keyframes working-turn {
   to {
-    --working-angle: 1turn;
+    transform: rotate(360deg);
   }
 }
 /* The work stopped: the arc closes and fades over the mark's linger. */
 .working-ring[data-settling] {
   background: var(--working-hue);
   animation: working-settle 2s ease-out forwards;
+}
+.working-ring[data-settling]::before {
+  display: none;
 }
 @keyframes working-settle {
   from {
@@ -962,7 +964,9 @@
 @media (prefers-reduced-motion: reduce) {
   .working-ring:not([data-settling]) {
     background: color-mix(in srgb, var(--working-hue) 70%, transparent);
-    animation: none;
+  }
+  .working-ring:not([data-settling])::before {
+    display: none;
   }
 }
 
@@ -1193,9 +1197,14 @@
   transition-delay: 90ms;
 }
 
-.is-resizing-split,
-.is-resizing-split * {
+.is-resizing-split {
   cursor: row-resize !important;
+  user-select: none !important;
+}
+
+.is-resizing-split
+  :is(.sidebar__header, .sidebar__footer, .side-section, .app-shell__main, iframe, webview) {
+  pointer-events: none !important;
   user-select: none !important;
 }
 
@@ -5115,11 +5124,9 @@ html[data-tab-sorting] * {
   padding: var(--space-14) var(--space-18);
   border: 1px solid var(--rim-plate);
   border-radius: var(--radius-md);
-  background: var(--sheen) var(--fill-glass);
+  background: var(--sheen) var(--surface-elevated);
   box-shadow: var(--edge-plate), var(--lift-float);
   transform: translate(-50%, -50%);
-  -webkit-backdrop-filter: var(--blur-glass);
-  backdrop-filter: var(--blur-glass);
 }
 
 .native-app-cursors {

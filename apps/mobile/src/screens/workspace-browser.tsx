@@ -15,6 +15,7 @@ import {
   listedRowThreadId,
   tabSuccessor,
   tabWakingWords,
+  type BrowserSessionSummary,
   type HostClient,
   type TabStrip,
   type HostSnapshot,
@@ -23,7 +24,6 @@ import {
   useBrowserPopupFollow,
   useBrowserSleep,
   useHostSelector,
-  useHostSnapshot,
   usePlugin,
   usePlaceAgents,
   useTab,
@@ -208,13 +208,33 @@ function useArrivalSettled(arrival: TabRoute["arrival"]): void {
   }, [fromCard, zoom]);
 }
 
+const selectAuthorizedUserId = (snapshot: HostSnapshot): string | null =>
+  snapshot.session === "authenticated" ? (snapshot.user?.id ?? null) : null;
+
+const selectHasBrowserSessions = (snapshot: HostSnapshot): boolean =>
+  snapshot.browserSessions.length > 0;
+
+function sameDeviceElsewhere(
+  left: ReturnType<typeof deviceElsewhere>,
+  right: ReturnType<typeof deviceElsewhere>,
+): boolean {
+  return (
+    left === right ||
+    (left !== null &&
+      right !== null &&
+      left.glyph === right.glyph &&
+      left.id === right.id &&
+      left.name === right.name &&
+      left.online === right.online)
+  );
+}
+
 function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabRoute }): ReactNode {
-  const { snapshot } = useHostSnapshot(props.hostClient);
+  const userId = useHostSelector(props.hostClient, selectAuthorizedUserId);
   const navigation = useNavigation();
   const presence = useScreenPresence();
-  const authorized = snapshot.session === "authenticated" && snapshot.user !== null;
   // No reader yet, so nothing of theirs to show: the gate is the one explanation.
-  if (!authorized)
+  if (userId === null)
     return (
       <Screen>
         <ConnectionRouteGate
@@ -228,11 +248,10 @@ function Surfaces(props: { readonly hostClient: HostClient; readonly route: TabR
   // Nothing one person was shown is ever shown to another.
   return (
     <SurfacesForUser
-      key={snapshot.user?.id}
+      key={userId}
       presence={presence}
       hostClient={props.hostClient}
       route={props.route}
-      snapshot={snapshot}
     />
   );
 }
@@ -241,17 +260,14 @@ function SurfacesForUser(props: {
   readonly presence: PagePresence;
   readonly hostClient: HostClient;
   readonly route: TabRoute;
-  readonly snapshot: HostSnapshot;
 }): ReactNode {
-  const { snapshot } = props;
-  const connected = canRespondToRequests(snapshot);
+  const connected = useHostSelector(props.hostClient, canRespondToRequests);
   return (
     <TabSurface
       connected={connected}
       hostClient={props.hostClient}
       presence={props.presence}
       route={props.route}
-      snapshot={snapshot}
     />
   );
 }
@@ -261,7 +277,6 @@ interface TabSurfaceProps {
   readonly connected: boolean;
   readonly hostClient: HostClient;
   readonly route: TabRoute;
-  readonly snapshot: HostSnapshot;
 }
 
 /**
@@ -553,7 +568,7 @@ function Focused(
     readonly viewer: TabViewer;
   },
 ): ReactNode {
-  const { hostClient, route, snapshot, tab, viewer } = props;
+  const { hostClient, route, tab, viewer } = props;
   const { deploymentId } = route;
   const navigation = useNavigation();
   const headerHeight = useHeaderHeight();
@@ -940,7 +955,6 @@ function Focused(
         onViewing={setPage}
         pair={pair}
         sessionId={viewer.sessionId}
-        snapshot={snapshot}
         tabId={route.tabId}
       />
     ) : null;
@@ -1110,14 +1124,9 @@ const PlaceTabsButton = memo(function PlaceTabsButton(props: {
  * Whether a browser tab is drawn as a page now: listed awake, with a page, by
  * a running browser.
  */
-function browserShowsPage(
-  snapshot: HostSnapshot,
-  tab: Tab | undefined,
-  sessionId: string,
-): boolean {
-  const session = snapshot.browserSessions.find(({ id }) => id === sessionId);
+function browserShowsPage(session: BrowserSessionSummary | null, tab: Tab | undefined): boolean {
   return (
-    session !== undefined &&
+    session !== null &&
     session.state !== "closed" &&
     session.state !== "failed" &&
     !(session.state === "ready" && tab?.state !== "open")
@@ -1151,19 +1160,23 @@ function BrowserTab(props: {
   /** What the page's bar adds while a Thread is beside it. */
   readonly pair: PagePairChrome | null;
   readonly sessionId: string;
-  readonly snapshot: HostSnapshot;
   readonly tabId: TabId;
 }): ReactNode {
-  const { hostClient, snapshot, tabId } = props;
+  const { hostClient, tabId } = props;
   const phoneManager = usePhoneBrowserManager();
   const localStanding = usePhoneTabPresentation(phoneManager, tabId);
   const local = phoneManager?.localPresentation(props.deploymentId, tabId) ?? null;
   const navigation = useNavigation();
   const sessionId = local?.sessionId ?? props.sessionId;
 
-  const session = snapshot.browserSessions.find(({ id }) => id === sessionId) ?? null;
+  const selectSession = useCallback(
+    (snapshot: HostSnapshot) => snapshot.browserSessions.find(({ id }) => id === sessionId) ?? null,
+    [sessionId],
+  );
+  const session = useHostSelector(hostClient, selectSession);
+  const hasBrowserSessions = useHostSelector(hostClient, selectHasBrowserSessions);
   const listed = useTab(hostClient, tabId);
-  const live = session !== null && browserShowsPage(snapshot, listed, sessionId);
+  const live = browserShowsPage(session, listed);
   // Paused after a long time offline: this phone's own view is gone, but the page keeps its place
   // with the calm cover that says so and Try again, rather than falling back to Opening…. A live
   // session the Host still streams (an agent's tab) is shown instead of the cover; a session the
@@ -1173,10 +1186,12 @@ function BrowserTab(props: {
     local === null &&
     !(live && props.connected) &&
     localStanding?.offlineStanding === "offline-expired";
-  const elsewhere =
-    session === null
-      ? null
-      : deviceElsewhere(snapshot.machines, session.placement.runnerId, props.hereId);
+  const runnerId = session?.placement.runnerId ?? null;
+  const selectElsewhere = useCallback(
+    (snapshot: HostSnapshot) => deviceElsewhere(snapshot.machines, runnerId, props.hereId),
+    [props.hereId, runnerId],
+  );
+  const elsewhere = useHostSelector(hostClient, selectElsewhere, sameDeviceElsewhere);
   const { deploymentId } = props;
   const device: PageDevice | null =
     elsewhere === null
@@ -1209,7 +1224,7 @@ function BrowserTab(props: {
   // The browser it was opened in is gone while the tab stays listed: the Host
   // restored it elsewhere, so ask once where it is now.
   const asked = useRef<string | null>(null);
-  const vanished = session === null && local === null && snapshot.browserSessions.length > 0;
+  const vanished = session === null && local === null && hasBrowserSessions;
   const { onReactivate } = props;
   useEffect(() => {
     if (!vanished || asked.current === sessionId) return;

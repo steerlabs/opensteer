@@ -4,12 +4,16 @@ import type { BrowserSurfaceId } from "@opensteer/core";
 import type { BrowserFrameRect } from "@opensteer/shared/browserPresentation";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import { useEffect, useRef } from "react";
+import { useOptionalWorkspace } from "../components/workspace/workspace-context.js";
 import { applyBrowserFrameLayout, mediaSnapshotToFrameView } from "./browser-frame-layout.js";
 import type {
   MediaSurfaceAttachment,
   ViewerSurfaceSnapshot,
   WebMediaViewerClient,
 } from "./media-viewer-client.js";
+
+/** Coalesces remote stream resolution changes during active drag/window resize. */
+const resizeDebounceMs = 120;
 
 /**
  * Mounts an off-main-thread `OffscreenCanvas` directly inside its parent element, for any media
@@ -42,6 +46,7 @@ export function MediaStreamCanvas({
   readonly target: MediaSubscribeTarget;
   readonly zoomScale?: number;
 }) {
+  const layoutPhase = useOptionalWorkspace()?.layout ?? null;
   const anchorRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const reportedZoom = useRef(zoomScale);
@@ -90,6 +95,13 @@ export function MediaStreamCanvas({
     };
     let attachment: MediaSurfaceAttachment | undefined;
     let reportedSide = readViewLongSide();
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearResizeTimer = () => {
+      if (resizeTimer !== null) {
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+    };
     const reportSize = () => {
       if (!attachment) return;
       const side = readViewLongSide();
@@ -97,7 +109,17 @@ export function MediaStreamCanvas({
       reportedSide = side;
       attachment.resize(side);
     };
-    reportSizeRef.current = reportSize;
+    const scheduleReportSize = () => {
+      clearResizeTimer();
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        reportSize();
+      }, resizeDebounceMs);
+    };
+    reportSizeRef.current = () => {
+      clearResizeTimer();
+      reportSize();
+    };
 
     // Starts hidden where visibility is observable: the first report subscribes an on-screen surface.
     const observer =
@@ -119,6 +141,7 @@ export function MediaStreamCanvas({
         );
         latestFrame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
         layout();
+        clearResizeTimer();
         reportSize();
         onStateRef.current(snapshot, latestFrame);
       },
@@ -127,11 +150,25 @@ export function MediaStreamCanvas({
     reportSize();
     observer?.observe(parent);
 
+    // During drag/window resize, CSS scales the existing canvas at 120fps immediately while
+    // remote resolution requests coalesce onto a trailing debounce (flushed immediately on settle).
     const handleResize = () => {
       layout();
-      reportSize();
+      scheduleReportSize();
     };
     const stopResize = observeResize([parent], handleResize);
+
+    let wasDragging = layoutPhase?.get() === "dragging";
+    const stopPhase =
+      layoutPhase?.subscribe(() => {
+        const dragging = layoutPhase.get() === "dragging";
+        if (wasDragging && !dragging) {
+          clearResizeTimer();
+          layout();
+          reportSize();
+        }
+        wasDragging = dragging;
+      }) ?? (() => undefined);
 
     let dprQuery: MediaQueryList | null = null;
     const watchDpr = () => {
@@ -142,11 +179,15 @@ export function MediaStreamCanvas({
     };
     const onDprChange = () => {
       watchDpr();
-      handleResize();
+      layout();
+      clearResizeTimer();
+      reportSize();
     };
     watchDpr();
 
     return () => {
+      clearResizeTimer();
+      stopPhase();
       stopResize();
       observer?.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
@@ -158,7 +199,7 @@ export function MediaStreamCanvas({
       canvas.remove();
       if (canvasRef.current === canvas) canvasRef.current = null;
     };
-  }, [allowUpscale, ariaLabel, mediaViewer, mode, role, targetKey]);
+  }, [allowUpscale, ariaLabel, layoutPhase, mediaViewer, mode, role, targetKey]);
 
   useEffect(() => {
     if (zoomScale === reportedZoom.current) return;

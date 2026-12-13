@@ -225,6 +225,7 @@ export class VoiceController {
   readonly #timers;
   readonly #listeners = new Set<() => void>();
   readonly #levels = new Set<(level: VoiceLevels) => void>();
+  readonly #metering = new Set<(active: boolean) => void>();
   readonly #shown = new Set<() => void>();
   readonly #unsubscribe: () => void;
   #session: VoiceSession | null = null;
@@ -246,11 +247,24 @@ export class VoiceController {
     };
   };
   subscribeLevel = (listener: (levels: VoiceLevels) => void): (() => void) => {
+    const wasEmpty = this.#levels.size === 0;
     this.#levels.add(listener);
+    if (wasEmpty && this.#levels.size > 0) this.#notifyMetering(true);
     return () => {
-      this.#levels.delete(listener);
+      if (!this.#levels.delete(listener)) return;
+      if (this.#levels.size === 0) this.#notifyMetering(false);
     };
   };
+  #subscribeMetering = (setActive: (active: boolean) => void): (() => void) => {
+    this.#metering.add(setActive);
+    setActive(this.#levels.size > 0);
+    return () => {
+      this.#metering.delete(setActive);
+    };
+  };
+  #notifyMetering(active: boolean): void {
+    for (const notify of this.#metering) notify(active);
+  }
   /** Fires each time the call's agent changed the screen, for a moment of acknowledgement. */
   subscribeShown = (listener: () => void): (() => void) => {
     this.#shown.add(listener);
@@ -401,6 +415,7 @@ export class VoiceController {
         origin: this.#input.hostClient.messageOrigin?.(),
         workspace: this.#input.hostClient.workspaceAvailable,
         media,
+        subscribeMetering: this.#subscribeMetering,
         createId: () => session.id,
       });
       const call = await provider.open({
@@ -558,13 +573,60 @@ export class VoiceController {
     );
   }
 
+  #availability:
+    | {
+        inventory: VoiceInventory;
+        threads: HostSnapshot["threads"];
+        threadId: HostSnapshot["voiceThreadId"];
+        selection: HostSnapshot["threads"][number] | undefined;
+        histories: NonNullable<HostSnapshot["personalSettings"]>["voiceHistories"];
+        accessMode: HostSnapshot["executionPreferences"]["accessMode"];
+        available: boolean;
+      }
+    | undefined;
+
   #available(): boolean {
     const snapshot = this.#input.hostClient.getSnapshot();
-    return (
-      snapshot.voiceAvailable === true &&
-      this.#input.media !== null &&
-      voiceAccount(snapshot) !== null
-    );
+    if (!snapshot.voiceAvailable || !this.#input.media) {
+      this.#availability = undefined;
+      return false;
+    }
+    const { threads, voiceThreadId: threadId, environments, harnesses } = snapshot;
+    const histories = snapshot.personalSettings?.voiceHistories;
+    const accessMode = snapshot.executionPreferences.accessMode;
+    const previous = this.#availability;
+    const selection =
+      previous && previous.threads === threads && previous.threadId === threadId
+        ? previous.selection
+        : threadId
+          ? threads.find((thread) => thread.id === threadId)
+          : undefined;
+    if (
+      previous &&
+      previous.inventory.environments === environments &&
+      previous.inventory.harnesses === harnesses &&
+      previous.threadId === threadId &&
+      previous.histories === histories &&
+      previous.accessMode === accessMode &&
+      previous.selection?.environmentId === selection?.environmentId &&
+      previous.selection?.harnessInstanceId === selection?.harnessInstanceId &&
+      previous.selection?.accessMode === selection?.accessMode
+    ) {
+      previous.threads = threads;
+      previous.selection = selection;
+      return previous.available;
+    }
+    const available = voiceAccount(snapshot) !== null;
+    this.#availability = {
+      inventory: { environments, harnesses },
+      threads,
+      threadId,
+      selection,
+      histories,
+      accessMode,
+      available,
+    };
+    return available;
   }
   #publish(patch: Partial<VoiceSnapshot>): void {
     if (

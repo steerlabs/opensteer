@@ -59,13 +59,18 @@ const native = vi.hoisted(() => ({
   announced: [] as string[],
 }));
 vi.mock("../ui/pane.js", () => ({ usePaneGeometry: () => native.geometry }));
-vi.mock("react-native-reanimated", () => ({
-  default: {
-    View: (props: { children?: ReactNode; testID?: string }) => (
-      <div data-testid={props.testID}>{props.children}</div>
-    ),
-  },
-}));
+vi.mock("react-native-reanimated", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  return {
+    default: {
+      View: (props: { children?: ReactNode; style?: unknown; testID?: string }) => (
+        <div data-testid={props.testID}>{props.children}</div>
+      ),
+    },
+    useAnimatedStyle: (worklet: () => object) => worklet(),
+    useSharedValue: <T,>(initial: T) => React.useState(() => ({ value: initial }))[0],
+  };
+});
 vi.mock("../ui/motion.js", () => ({ appear: undefined, dim: undefined, exit: undefined }));
 vi.mock("../ui/last-picture-chip.js", () => ({
   LastPictureChip: ({ label }: { label?: string }) => <span>{label ?? "Last picture"}</span>,

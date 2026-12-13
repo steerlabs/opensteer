@@ -31,8 +31,9 @@ import {
 } from "@opensteer/protocol";
 import { encodeBase64Url } from "@opensteer/shared/base64url";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, AppState, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import { useAppForeground } from "../ui/foreground.js";
 import { LastPictureChip } from "../ui/last-picture-chip.js";
 import { dim, exit } from "../ui/motion.js";
 import {
@@ -154,10 +155,14 @@ export function ComputerDisplay({
   const tabsInMore = useTabsInMore(sharedWidth);
   const { reserve } = banner;
   const lift = useAnimatedStyle(() => ({ bottom: reserve.value }));
-  const phoneDisplay = useHostSelector(hostClient, (snapshot) => {
-    const machine = snapshot.machines.find(({ id }) => id === machineId);
-    return phone && machine ? (machine.phoneDisplay ?? null) : null;
-  });
+  const selectPhoneDisplay = useCallback(
+    (snapshot: HostSnapshot) => {
+      const machine = snapshot.machines.find(({ id }) => id === machineId);
+      return phone && machine ? (machine.phoneDisplay ?? null) : null;
+    },
+    [machineId, phone],
+  );
+  const phoneDisplay = useHostSelector(hostClient, selectPhoneDisplay);
   const navigation = phoneViewerNavigation(phoneDisplay);
   const kind = reference.kind;
   const sessionId = reference.kind === "task-session" ? reference.sessionId : "";
@@ -182,7 +187,7 @@ export function ComputerDisplay({
   const decodingPicture = useRef<DisplayPicture | null>(null);
   const decoder = useRef<NativeDecoder | null>(null);
   const [binary] = useState(() => phone && phoneDisplayBinary());
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  const foreground = useAppForeground();
   const [words, setWords] = useState<string | null>("Connecting…");
   const [phoneShown, setShown] = useState(false);
   const drawn = useRef(phoneShown);
@@ -266,27 +271,9 @@ export function ComputerDisplay({
       resetDecoder(++epoch.current);
     }
   }, [hostClient, pictureKey, authorityKey, phone, resetDecoder]);
-  useLayoutEffect(
-    () =>
-      phone
-        ? hostClient.subscribe(() => {
-            if (
-              computerDisplayAuthorityKey(hostClient.getSnapshot(), source, machineId) ===
-              authorityKey
-            )
-              return;
-            setPicture(null);
-            decodingPicture.current = null;
-            setShown(false);
-            resetDecoder(++epoch.current);
-          })
-        : undefined,
-    [hostClient, source, machineId, authorityKey, phone, resetDecoder],
-  );
   useVisibleOwnerRetention(hostClient, source, active && foreground && scope !== null);
-  const updateName = useHostSelector(
-    hostClient,
-    (snapshot) =>
+  const selectUpdateName = useCallback(
+    (snapshot: HostSnapshot) =>
       snapshot.machines.find(
         (machine) =>
           (machine.status === "needs-update" ||
@@ -295,13 +282,9 @@ export function ComputerDisplay({
           (machine.id === machineId ||
             machine.computerUse?.sessions.some((session) => session.sessionId === sessionId)),
       )?.detail ?? null,
+    [machineId, sessionId],
   );
-  useEffect(() => {
-    const listener = AppState.addEventListener("change", (state) =>
-      setForeground(state === "active"),
-    );
-    return () => listener.remove();
-  }, []);
+  const updateName = useHostSelector(hostClient, selectUpdateName);
   useLayoutEffect(() => {
     // Until the Run place's owner hands over its stream, nothing drawn means nothing to fence.
     if (attached === null && !drawn.current) return;
@@ -358,7 +341,8 @@ export function ComputerDisplay({
     let connection = -1;
     let generation = -1;
     let submitting = 0;
-    const queued: { frame: DisplayFrame; epoch: number }[] = [];
+    const queued: ({ frame: DisplayFrame; epoch: number } | undefined)[] = [];
+    let queueHead = 0;
     let bytes = 0;
     let awaitingKey = false;
     const pending = new Set<DisplayFrame>();
@@ -376,6 +360,7 @@ export function ComputerDisplay({
       for (const frame of pending) frame.done();
       pending.clear();
       queued.length = 0;
+      queueHead = 0;
       bytes = 0;
     };
     const phoneChanged = () => {
@@ -408,8 +393,18 @@ export function ComputerDisplay({
     const submit = () => {
       // Invocation order is decode order. Replies may settle out of order;
       // DisplayStreams returns credit only after all earlier frames are done.
-      while (!disposed && submitting < 4 && queued.length > 0) {
-        const { frame, epoch: current } = queued.shift()!;
+      while (!disposed && submitting < 4 && queueHead < queued.length) {
+        const entry = queued[queueHead]!;
+        queued[queueHead] = undefined;
+        queueHead++;
+        if (queueHead === queued.length) {
+          queued.length = 0;
+          queueHead = 0;
+        } else if (queueHead >= 64 && queueHead * 2 >= queued.length) {
+          queued.splice(0, queueHead);
+          queueHead = 0;
+        }
+        const { frame, epoch: current } = entry;
         if (current !== epoch.current) continue;
         submitting++;
         const native = decoderFunctions(decoder.current);
@@ -472,9 +467,12 @@ export function ComputerDisplay({
         frame.done();
         return;
       }
+      const replayWindow =
+        (frame as DisplayFrame & { readonly replayWindow?: boolean }).replayWindow ??
+        frame.replayed;
       if (
         pending.size >=
-          (frame.replayed
+          (replayWindow
             ? 600
             : state.display?.displayWindow === 1
               ? displayViewerWindowFrames

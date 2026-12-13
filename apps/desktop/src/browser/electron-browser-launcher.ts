@@ -1467,7 +1467,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   }>();
   #capture: PageCapture | null = null;
   #captureRevision = 0;
-  #captureKey: string | null = null;
+  #captureKey: {
+    readonly width: number;
+    readonly height: number;
+    readonly rasterScale: number;
+    readonly geometry: PageGeometry;
+  } | null = null;
   readonly #captureListeners = new Set<() => void>();
   readonly capture = {
     read: (): PageCapture | null => this.#capture,
@@ -1538,7 +1543,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   #contextMenuCandidate: "person" | "agent" | null = null;
   #fullscreen = false;
   #geometry: PageGeometry;
-  #metricsOverride: string | null = null;
+  #metricsOverride: CdpParameters | null = null;
   #boundsRevision = 0;
   #metricsBoundsRevision = 0;
   #fenceRequired = false;
@@ -1967,12 +1972,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   async applyGeometry(geometry: PageGeometry, deferPlacement = false): Promise<void> {
     const previous = this.#geometry;
     this.#geometry = geometry;
-    if (
-      deferPlacement &&
-      JSON.stringify(geometry) === JSON.stringify(previous) &&
-      this.#placementCurrent()
-    )
-      return;
+    if (deferPlacement && samePageGeometry(geometry, previous) && this.#placementCurrent()) return;
     this.#reconcileFailures = 0;
     try {
       await this.#applyPlacement(true);
@@ -2031,9 +2031,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       (!this.#mount || this.#mount.attached === !next.parked) &&
       this.#appliedSurfaceRevision === this.#surfaceRevision &&
       current.parked === next.parked &&
-      JSON.stringify(current.bounds) === JSON.stringify(next.bounds) &&
-      JSON.stringify(current.crop) === JSON.stringify(next.crop) &&
-      JSON.stringify(current.emulation) === JSON.stringify(next.emulation)
+      sameWindowRect(current.bounds, next.bounds) &&
+      sameCrop(current.crop, next.crop) &&
+      sameCdpParameters(current.emulation, next.emulation)
     );
   }
 
@@ -2390,11 +2390,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     } else if (this.#awaitingRendererMetrics && !placement.parked) {
       const bounds = placement.bounds;
       const actual = this.view.getBounds();
-      const desiredEmulation = placement.emulation ? JSON.stringify(placement.emulation) : null;
       if (
         actual.width === bounds.width &&
         actual.height === bounds.height &&
-        desiredEmulation === this.#metricsOverride
+        sameCdpParameters(placement.emulation, this.#metricsOverride)
       ) {
         this.#desiredPlacement = placement;
         if (actual.x !== bounds.x || actual.y !== bounds.y) this.view.setBounds(bounds);
@@ -2420,7 +2419,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     if (
       previous.bounds.width !== next.bounds.width ||
       previous.bounds.height !== next.bounds.height ||
-      JSON.stringify(previous.emulation) !== JSON.stringify(next.emulation)
+      !sameCdpParameters(previous.emulation, next.emulation)
     )
       this.#invalidateAppliedSurface();
     void this.#reconcile().catch(() => undefined);
@@ -2477,7 +2476,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     if (
       width === next.bounds.width &&
       height === next.bounds.height &&
-      JSON.stringify(next.emulation) === JSON.stringify(this.#desiredPlacement.emulation)
+      sameCdpParameters(next.emulation, this.#desiredPlacement.emulation)
     ) {
       this.view.setBounds(next.bounds);
       this.#desiredPlacement = next;
@@ -2737,11 +2736,12 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           placement = this.#placement();
         }
         const bounds = placement.bounds;
-        if (JSON.stringify(placement) !== JSON.stringify(this.#desiredPlacement)) {
+        if (!samePlacement(placement, this.#desiredPlacement)) {
           const resized = previous.width !== bounds.width || previous.height !== bounds.height;
-          const metricsChanged =
-            JSON.stringify(placement.emulation) !==
-            JSON.stringify(this.#desiredPlacement.emulation);
+          const metricsChanged = !sameCdpParameters(
+            placement.emulation,
+            this.#desiredPlacement.emulation,
+          );
           this.#desiredPlacement = placement;
           if (resized) this.#boundsRevision += 1;
           if (resized || metricsChanged) this.#invalidateAppliedSurface();
@@ -2808,7 +2808,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
             if (metrics) {
               // A timed-out command can apply later. A subsequent non-emulated
               // placement must still ask Chromium to clear it.
-              this.#metricsOverride = JSON.stringify(metrics);
+              this.#metricsOverride = metrics;
               await wait(
                 () => cdp.send("Emulation.setDeviceMetricsOverride", { ...metrics }),
                 signal,
@@ -2843,10 +2843,21 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
           }
           this.#appliedSurfaceRevision = revision;
           const rasterScale = this.#displayScale();
-          const key = JSON.stringify([bounds.width, bounds.height, rasterScale, this.#geometry]);
-          if (key !== this.#captureKey) {
+          const prevKey = this.#captureKey;
+          if (
+            prevKey === null ||
+            prevKey.width !== bounds.width ||
+            prevKey.height !== bounds.height ||
+            prevKey.rasterScale !== rasterScale ||
+            !samePageGeometry(prevKey.geometry, this.#geometry)
+          ) {
             this.#captureRevision += 1;
-            this.#captureKey = key;
+            this.#captureKey = {
+              width: bounds.width,
+              height: bounds.height,
+              rasterScale,
+              geometry: this.#geometry,
+            };
           }
           this.#capture = {
             width: bounds.width,
@@ -5732,4 +5743,67 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+function sameWindowRect(left: WindowRect, right: WindowRect): boolean {
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
+function sameCrop(left: NativePlacement["crop"], right: NativePlacement["crop"]): boolean {
+  return left.right === right.right && left.bottom === right.bottom;
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameJsonValue(left[index], right[index])) return false;
+    }
+    return true;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj);
+  const rightKeys = Object.keys(rightObj);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!sameJsonValue(leftObj[key], rightObj[key])) return false;
+  }
+  return true;
+}
+
+function sameCdpParameters(left: CdpParameters | null, right: CdpParameters | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return sameJsonValue(left, right);
+}
+
+function samePageGeometry(left: PageGeometry, right: PageGeometry): boolean {
+  return (
+    left.person.width === right.person.width &&
+    left.person.height === right.person.height &&
+    sameCdpParameters(left.agent, right.agent)
+  );
+}
+
+function samePlacement(left: NativePlacement, right: NativePlacement): boolean {
+  return (
+    left.parked === right.parked &&
+    left.overflowParked === right.overflowParked &&
+    sameWindowRect(left.bounds, right.bounds) &&
+    sameCrop(left.crop, right.crop) &&
+    sameCdpParameters(left.emulation, right.emulation)
+  );
 }

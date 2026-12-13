@@ -12,7 +12,7 @@ export interface TabsClientPort {
   dispatch(command: TabCommand, signal?: AbortSignal): Promise<TabCommandResult>;
   readonly store: TabStore;
   /** The page session the Host bound for this device's view of a tab. */
-  activated?(tab: Tab, viewer: TabViewer, wake: boolean): void;
+  activated?(tab: Tab, viewer: TabViewer, wake: boolean, source: "open" | "activate"): void;
 }
 
 /**
@@ -35,33 +35,52 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     if (result.type !== command.type) throw new Error(`Unexpected ${command.type} result.`);
     return result as ResultOf<Command["type"]>;
   }
+  // An open may not name its tab until it answers. Remember conflicting activations
+  // only for the lifetime of each pending open, even if the activation already finished.
+  const pendingOpens = new Set<Set<TabId>>();
+  async function open(command: Extract<TabsCommand, { type: "tab.open" | "tab.reopen" }>) {
+    const superseded = new Set<TabId>();
+    pendingOpens.add(superseded);
+    try {
+      const result = await send(command);
+      const tab = result.tab as Tab;
+      const current = port.store.applyCommand({ layout: result.layout, tabs: [tab] });
+      if (
+        current &&
+        result.viewer &&
+        !superseded.has(tab.tabId) &&
+        port.store.get(tab.tabId) === tab
+      )
+        port.activated?.(tab, result.viewer, false, "open");
+      return tab;
+    } finally {
+      pendingOpens.delete(superseded);
+    }
+  }
   return {
-    async openTab(target, options) {
-      const result = await send({
+    openTab(target, options) {
+      return open({
         type: "tab.open",
         target,
         ...(options?.typed && target.kind === "page" ? { typed: true as const } : {}),
       });
-      port.store.applyCommand({ layout: result.layout, tabs: [result.tab as Tab] });
-      return result.tab as Tab;
     },
     async closeTabs(tabIds) {
       const { type: _type, layout, ...result } = await send({ type: "tab.close", tabIds });
       port.store.applyCommand({ layout });
       return result;
     },
-    async reopenTab(tabId?: TabId) {
-      const result = await send({ type: "tab.reopen", ...(tabId ? { tabId } : {}) });
-      port.store.applyCommand({ layout: result.layout, tabs: [result.tab as Tab] });
-      return result.tab as Tab;
+    reopenTab(tabId?: TabId) {
+      return open({ type: "tab.reopen", ...(tabId ? { tabId } : {}) });
     },
     async activateTab(tabId, options) {
+      for (const superseded of pendingOpens) superseded.add(tabId);
       const request = ++activation;
       activations.set(tabId, request);
       try {
         const result = await send({ type: "tab.activate", tabId }, options?.signal);
         if (activations.get(tabId) === request)
-          port.activated?.(result.tab as Tab, result.viewer, options?.wake === true);
+          port.activated?.(result.tab as Tab, result.viewer, options?.wake === true, "activate");
         options?.answered?.(result.tab as Tab);
         return result.viewer;
       } finally {

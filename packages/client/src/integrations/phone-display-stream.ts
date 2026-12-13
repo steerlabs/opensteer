@@ -79,6 +79,8 @@ export interface DisplayFrame {
    * frames after it decode, but never show it, so catching up plays nothing stale.
    */
   readonly replayed: boolean;
+  /** Includes the visible tail frame when admitting a cached decode chain. */
+  readonly replayWindow?: boolean;
   /**
    * The decoder took this frame off its submission queue, or the view dropped it. The Host
    * gets the frame's credit back once every view is done; repeats are ignored.
@@ -228,6 +230,7 @@ type Received =
       readonly header: DisplayViewerFrameHeader;
       readonly payload: Uint8Array;
       readonly replayed: boolean;
+      readonly replayWindow: boolean;
     };
 
 /**
@@ -831,7 +834,7 @@ export class DisplayStreams {
   #deliver(
     entry: Entry,
     connection: Connection,
-    { header, payload, replayed }: Extract<Received, { kind: "frame" }>,
+    { header, payload, replayed, replayWindow }: Extract<Received, { kind: "frame" }>,
   ): void {
     const credit: Credit = { sequence: header.sequence, holders: new Set() };
     connection.credits.push(credit);
@@ -842,6 +845,7 @@ export class DisplayStreams {
         header,
         payload,
         replayed,
+        replayWindow,
         done: () => {
           if (credit.holders.delete(lease)) this.#acknowledge(entry, connection);
         },
@@ -1061,8 +1065,10 @@ function read(connection: Connection, data: unknown): Received {
   connection.sequence = header.sequence;
   connection.generation = header.generation;
   const replayed = connection.replayThrough !== null && header.sequence < connection.replayThrough;
+  const replayWindow =
+    connection.replayThrough !== null && header.sequence <= connection.replayThrough;
   if (!replayed) connection.replayThrough = null;
-  return { kind: "frame", header, payload, replayed };
+  return { kind: "frame", header, payload, replayed, replayWindow };
 }
 
 function stopKeyframeRequests(connection: Connection): void {

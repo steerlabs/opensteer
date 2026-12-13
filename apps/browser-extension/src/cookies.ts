@@ -55,17 +55,18 @@ export async function readSiteCookies(site: string): Promise<SiteCookies> {
   const domain = browserSiteDomain(site);
   let found: ChromeCookie[];
   try {
-    found = [
-      ...(await chrome.cookies.getAll({ domain })),
-      ...(await chrome.cookies.getAll({
+    const [unpartitioned, sameSitePartitioned, crossSitePartitioned] = await Promise.all([
+      chrome.cookies.getAll({ domain }),
+      chrome.cookies.getAll({
         domain,
         partitionKey: { hasCrossSiteAncestor: false, topLevelSite: site },
-      })),
-      ...(await chrome.cookies.getAll({
+      }),
+      chrome.cookies.getAll({
         domain,
         partitionKey: { hasCrossSiteAncestor: true, topLevelSite: site },
-      })),
-    ];
+      }),
+    ]);
+    found = [...unpartitioned, ...sameSitePartitioned, ...crossSitePartitioned];
   } catch {
     return { status: "unsupported" };
   }

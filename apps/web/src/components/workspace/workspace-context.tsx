@@ -203,9 +203,11 @@ export function WorkspaceProvider({
 }) {
   const { pathname, search } = useLocation();
   const selection = useMemo(() => placeSelection(new URLSearchParams(search)), [search]);
-  const selectionKey = JSON.stringify(selection);
+  const selectionKey =
+    selection.kind === "place" ? `place:${selection.destination.tabId}` : selection.kind;
   // Stable while the address names the same thing, so the middle does not
   // re-render because a conversation's path changed.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableSelection = useMemo(() => selection, [selectionKey]);
   const drawer = useMediaQuery(drawerQuery);
   const phone = useMediaQuery("(max-width: 700px)");
@@ -224,13 +226,13 @@ export function WorkspaceProvider({
   const layout = useMemo(() => new LayoutPhaseStore(), []);
   const startPage = useMemo(() => new StartPageHandle(), []);
   const sidebar = useMemo(() => new SidebarHandle(toggleSidebar), [toggleSidebar]);
-  const openWebLink = useCallback(
-    (address: string) => {
-      if (suppliedOpenWebLink) suppliedOpenWebLink(address);
-      else nav.showLauncher({ address });
-    },
-    [nav, suppliedOpenWebLink],
-  );
+  const openWebLinkRef = useRef({ nav, suppliedOpenWebLink });
+  openWebLinkRef.current = { nav, suppliedOpenWebLink };
+  const openWebLink = useCallback((address: string) => {
+    const { nav: currentNav, suppliedOpenWebLink: supplied } = openWebLinkRef.current;
+    if (supplied) supplied(address);
+    else currentNav.showLauncher({ address });
+  }, []);
   const value = useMemo<WorkspaceState>(
     () => ({
       dock,
@@ -301,12 +303,21 @@ export class HighlightStore {
     if (
       next.threadId === this.#value.threadId &&
       next.placeKey === this.#value.placeKey &&
-      next.threadIds.join() === this.#value.threadIds.join()
+      sameThreadIds(next.threadIds, this.#value.threadIds)
     )
       return;
     this.#value = next;
     for (const listener of this.#listeners) listener();
   };
+}
+
+function sameThreadIds(left: readonly string[], right: readonly string[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
 }
 
 /** Whether the row is lit by the pointer elsewhere; re-renders only when that answer changes. */

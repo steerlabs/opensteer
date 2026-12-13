@@ -154,7 +154,8 @@ export class ViewerStreamPacer {
    */
   admit(frame: PacedFrame, nowMs: number, congested: boolean): boolean {
     if (this.#waitingForKey && !frame.key) return false;
-    if (congested || !this.#hasCredit(frame.bytes, nowMs, frame.key)) {
+    const bandwidth = congested ? null : this.#link.bandwidthBytesPerMs();
+    if (congested || !this.#hasCredit(frame.bytes, nowMs, frame.key, bandwidth)) {
       const oldest = this.#outstanding.values().next().value;
       if (oldest) this.#link.stalled(nowMs, oldest.sentAtMs);
       this.#waitingForKey = true;
@@ -165,7 +166,6 @@ export class ViewerStreamPacer {
     this.#keyframePending = false;
     this.#stuckSinceMs = null;
     const budgetMs = this.#creditAgeBudgetMs(nowMs);
-    const bandwidth = this.#link.bandwidthBytesPerMs();
     let departAtMs = nowMs;
     if (frame.key) {
       if (
@@ -274,14 +274,19 @@ export class ViewerStreamPacer {
    * the credit once: a keyframe larger than the credit then never forces the skip that would
    * ask for another, while one the link cannot carry in time still counts in full.
    */
-  #hasCredit(bytes: number, nowMs: number, key: boolean): boolean {
+  #hasCredit(bytes: number, nowMs: number, key: boolean, bandwidth: number | null): boolean {
     const oldest = this.#outstanding.values().next().value;
     if (!oldest) return true;
     if (this.#outstanding.size >= this.#limits.maxOutstandingFrames) return false;
     const budgetMs = this.#creditAgeBudgetMs(nowMs);
     if (nowMs - oldest.departAtMs > budgetMs) return false;
-    const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes);
-    const bandwidth = this.#link.bandwidthBytesPerMs();
+    const creditBytes = this.#link.creditBytes(nowMs, this.#limits.maxCreditBytes, bandwidth);
+    // Before the first bandwidth sample, let one opening key overdraw without
+    // consuming the following deltas' bounded window. Never extend credit for a
+    // second key or for multiple keys whose combined bytes exceed the window.
+    if (bandwidth === null && !key && oldest.key && oldest.bytes > creditBytes) {
+      return this.#bytesInFlight - oldest.bytes + bytes <= creditBytes;
+    }
     const charged =
       bandwidth !== null && this.#keyBytesInFlight <= bandwidth * budgetMs
         ? this.#bytesInFlight - this.#keyBytesInFlight

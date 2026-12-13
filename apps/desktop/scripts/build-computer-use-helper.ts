@@ -37,6 +37,27 @@ const entitlementsPath = path.join(packageDirectory, "dist", "entitlements.plist
 const bundleIdentifier = "com.opensteer.computer-use";
 const productName = "Opensteer Computer Use";
 const minimumSystemVersion = "14.0";
+const lockedUseMinimumSystemVersion = "14.4";
+const guardianProduct = "LockedUseGuardian";
+const guardianName = "Opensteer Locked Use Guardian";
+const guardianIdentifier = "com.opensteer.computer-use.guardian";
+const installerProduct = "LockedUseInstaller";
+const installerName = "Opensteer Locked Use Installer";
+const installerIdentifier = "com.opensteer.computer-use.locked-use-installer";
+const installerToolProduct = "LockedUseInstallerTool";
+const installerToolName = "OpensteerLockedUseInstallerTool";
+const installerToolIdentifier = "com.opensteer.computer-use.locked-use-installer-tool";
+const authorizationPluginProduct = "LockedUseAuthorizationPlugin";
+const authorizationPluginName = "OpensteerLockedUseAuthorizationPlugin";
+const authorizationPluginIdentifier = "com.opensteer.computer-use.authorization-plugin";
+const authorizationPluginBundleName = `${authorizationPluginName}.bundle`;
+const compilerProducts = [
+  "ComputerUseHelper",
+  guardianProduct,
+  installerProduct,
+  installerToolProduct,
+  authorizationPluginProduct,
+] as const;
 const releaseArchitectures = ["arm64", "x86_64"] as const;
 
 const require = createRequire(import.meta.url);
@@ -71,27 +92,80 @@ async function main(): Promise<void> {
   );
   if (process.argv.includes("--requirement-only")) return;
 
-  const architectures = release ? releaseArchitectures : [arch() === "x64" ? "x86_64" : "arm64"];
-  const build = async () => ({
-    ComputerUseHelper: path.join(await buildSwift(release), "ComputerUseHelper"),
-  });
+  const architectures: readonly (typeof releaseArchitectures)[number][] = release
+    ? releaseArchitectures
+    : [arch() === "x64" ? "x86_64" : "arm64"];
+  const build = async () => {
+    const swiftDirectory = await buildSwift(release);
+    return {
+      ComputerUseHelper: path.join(swiftDirectory, "ComputerUseHelper"),
+      [guardianProduct]: path.join(swiftDirectory, guardianProduct),
+      [installerProduct]: path.join(swiftDirectory, installerProduct),
+      [installerToolProduct]: path.join(swiftDirectory, installerToolProduct),
+      [authorizationPluginProduct]: await buildAuthorizationPlugin(
+        architectures,
+        mode.mode === "signed" ? mode.signing.teamId : "AAAAAAAAAA",
+      ),
+    };
+  };
   const packageAndVerify = async (products: Readonly<Record<string, string>>) => {
     const executable = products.ComputerUseHelper;
-    if (!executable) throw Error("Computer use compiler product missing");
+    const guardian = products[guardianProduct];
+    const installer = products[installerProduct];
+    const installerTool = products[installerToolProduct];
+    const authorizationPlugin = products[authorizationPluginProduct];
+    if (!executable || !guardian || !installer || !installerTool || !authorizationPlugin)
+      throw Error("Computer use compiler product missing");
 
     try {
       await rm(staging, { force: true, recursive: true });
       const contents = path.join(staging, "Contents");
       await mkdir(path.join(contents, "MacOS"), { mode: 0o755, recursive: true });
       await mkdir(path.join(contents, "Resources"), { mode: 0o755, recursive: true });
+      const helpers = path.join(contents, "Helpers");
+      await mkdir(helpers, { mode: 0o755, recursive: true });
 
       await writeFile(path.join(contents, "PkgInfo"), "APPL????", { mode: 0o644 });
       await writeFile(path.join(contents, "Info.plist"), infoPlist(version), { mode: 0o644 });
       await copyExecutable(executable, path.join(contents, "MacOS", productName));
       await writeAppIcon(path.join(contents, "Resources", "AppIcon.icns"));
 
-      await sign(staging, identity);
+      const guardianApp = path.join(helpers, `${guardianName}.app`);
+      await packageNestedApp({
+        app: guardianApp,
+        executable: guardian,
+        executableName: guardianName,
+        identifier: guardianIdentifier,
+        version,
+      });
+
+      const installerApp = path.join(helpers, `${installerName}.app`);
+      await packageNestedApp({
+        app: installerApp,
+        executable: installer,
+        executableName: installerName,
+        identifier: installerIdentifier,
+        version,
+      });
+      const installerResources = path.join(installerApp, "Contents", "Resources");
+      const toolDestination = path.join(installerResources, installerToolName);
+      await copyExecutable(installerTool, toolDestination);
+      const pluginBundle = path.join(installerResources, authorizationPluginBundleName);
+      await packageAuthorizationPlugin(pluginBundle, authorizationPlugin, version);
+
+      // Every nested identity is sealed before its parent. The installer app
+      // signature therefore protects the exact privileged tool and plug-in it
+      // presents, and the outer helper signature protects both nested apps.
+      await signCode(toolDestination, installerToolIdentifier, identity);
+      await signCode(pluginBundle, authorizationPluginIdentifier, identity);
+      await signCode(installerApp, installerIdentifier, identity);
+      await signCode(guardianApp, guardianIdentifier, identity);
+      await signCode(staging, bundleIdentifier, identity, true);
+      for (const signed of [toolDestination, pluginBundle, installerApp, guardianApp]) {
+        await run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", signed]);
+      }
       await run("/usr/bin/codesign", ["--verify", "--strict", "--verbose=2", staging]);
+      await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", "--verbose=2", staging]);
 
       await rm(output, { force: true, recursive: true });
       await mkdir(path.dirname(output), { mode: 0o755, recursive: true });
@@ -104,10 +178,13 @@ async function main(): Promise<void> {
   if (identity)
     await nativeBuildProducts({
       kind: "computer-use",
-      names: ["ComputerUseHelper"],
+      names: compilerProducts,
       sourceRevision: process.env.OPENSTEER_SOURCE_REVISION ?? "",
       cacheDirectory: process.env.OPENSTEER_NATIVE_BUILD_CACHE_DIRECTORY,
-      inputs: () => nativeReleaseInputs(repositoryRoot, "computer-use", architectures),
+      inputs: () =>
+        nativeReleaseInputs(repositoryRoot, "computer-use", architectures, {
+          authorizationPluginTeamId: mode.mode === "signed" ? mode.signing.teamId : "AAAAAAAAAA",
+        }),
       build,
       verify: (files) => verifyNativeProducts(files, architectures),
       packageAndVerify,
@@ -128,11 +205,54 @@ async function main(): Promise<void> {
 async function buildSwift(release: boolean): Promise<string> {
   return buildSwiftProducts(
     packageDirectory,
-    ["ComputerUseHelper"],
+    ["ComputerUseHelper", guardianProduct, installerProduct, installerToolProduct],
     release ? releaseArchitectures : [arch() === "x64" ? "x86_64" : "arm64"],
     "release",
     !release ? ["-Xswiftc", "-DOPENSTEER_DEV_TRUST"] : [],
   );
+}
+
+async function buildAuthorizationPlugin(
+  architectures: readonly (typeof releaseArchitectures)[number][],
+  teamId: string,
+): Promise<string> {
+  if (!/^[A-Z0-9]{10}$/u.test(teamId)) throw Error("Invalid Locked Use plug-in team id.");
+  const directory = path.join(packageDirectory, ".build", "locked-use-authorization-plugin");
+  await rm(directory, { recursive: true, force: true });
+  await mkdir(directory, { recursive: true, mode: 0o755 });
+  const source = path.join(
+    packageDirectory,
+    "LockedUseAuthorizationPlugin",
+    "AuthorizationPlugin.c",
+  );
+  const slices: string[] = [];
+  for (const architecture of architectures) {
+    const output = path.join(directory, architecture);
+    await run("/usr/bin/xcrun", [
+      "clang",
+      "-arch",
+      architecture,
+      `-mmacosx-version-min=${lockedUseMinimumSystemVersion}`,
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-bundle",
+      "-framework",
+      "CoreFoundation",
+      "-framework",
+      "Security",
+      `-DOPENSTEER_TEAM_ID=${JSON.stringify(teamId)}`,
+      source,
+      "-o",
+      output,
+    ]);
+    slices.push(output);
+  }
+  const universal = path.join(directory, authorizationPluginProduct);
+  if (slices.length === 1) await copyExecutable(slices[0]!, universal);
+  else await run("/usr/bin/lipo", ["-create", ...slices, "-output", universal]);
+  return universal;
 }
 
 function signingIdentity(arguments_: readonly string[]): string | undefined {
@@ -149,6 +269,36 @@ function signingIdentity(arguments_: readonly string[]): string | undefined {
 async function copyExecutable(source: string, destination: string): Promise<void> {
   const bytes = await readFile(source);
   await writeFile(destination, bytes, { mode: 0o755 });
+}
+
+async function packageNestedApp(options: {
+  readonly app: string;
+  readonly executable: string;
+  readonly executableName: string;
+  readonly identifier: string;
+  readonly version: string;
+}): Promise<void> {
+  const contents = path.join(options.app, "Contents");
+  await mkdir(path.join(contents, "MacOS"), { mode: 0o755, recursive: true });
+  await mkdir(path.join(contents, "Resources"), { mode: 0o755, recursive: true });
+  await writeFile(path.join(contents, "PkgInfo"), "APPL????", { mode: 0o644 });
+  await writeFile(
+    path.join(contents, "Info.plist"),
+    nestedAppInfoPlist(options.executableName, options.identifier, options.version),
+    { mode: 0o644 },
+  );
+  await copyExecutable(options.executable, path.join(contents, "MacOS", options.executableName));
+}
+
+async function packageAuthorizationPlugin(
+  bundle: string,
+  executable: string,
+  version: string,
+): Promise<void> {
+  const contents = path.join(bundle, "Contents");
+  await mkdir(path.join(contents, "MacOS"), { mode: 0o755, recursive: true });
+  await writeFile(path.join(contents, "Info.plist"), pluginInfoPlist(version), { mode: 0o644 });
+  await copyExecutable(executable, path.join(contents, "MacOS", authorizationPluginName));
 }
 
 function infoPlist(version: string): string {
@@ -198,6 +348,44 @@ function infoPlist(version: string): string {
   return plist(body);
 }
 
+function nestedAppInfoPlist(name: string, identifier: string, version: string): string {
+  return plist(
+    [
+      ["CFBundleDevelopmentRegion", "en"],
+      ["CFBundleDisplayName", name],
+      ["CFBundleExecutable", name],
+      ["CFBundleIdentifier", identifier],
+      ["CFBundleInfoDictionaryVersion", "6.0"],
+      ["CFBundleName", name],
+      ["CFBundlePackageType", "APPL"],
+      ["CFBundleShortVersionString", version],
+      ["CFBundleVersion", version],
+      ["LSMinimumSystemVersion", lockedUseMinimumSystemVersion],
+    ]
+      .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${value}</string>`)
+      .concat(["\t<key>LSUIElement</key>\n\t<true/>"])
+      .join("\n"),
+  );
+}
+
+function pluginInfoPlist(version: string): string {
+  return plist(
+    [
+      ["CFBundleDevelopmentRegion", "en"],
+      ["CFBundleExecutable", authorizationPluginName],
+      ["CFBundleIdentifier", authorizationPluginIdentifier],
+      ["CFBundleInfoDictionaryVersion", "6.0"],
+      ["CFBundleName", authorizationPluginName],
+      ["CFBundlePackageType", "BNDL"],
+      ["CFBundleShortVersionString", version],
+      ["CFBundleVersion", version],
+      ["LSMinimumSystemVersion", lockedUseMinimumSystemVersion],
+    ]
+      .map(([key, value]) => `\t<key>${key}</key>\n\t<string>${value}</string>`)
+      .join("\n"),
+  );
+}
+
 /** A property list document around one dictionary's entries. */
 function plist(body: string): string {
   return (
@@ -220,11 +408,17 @@ const hardenedRuntimeEntitlements = [
   "com.apple.security.personal-information.calendars",
 ] as const;
 
-async function sign(bundle: string, identity: string | undefined): Promise<void> {
-  if (identity) {
-    await mkdir(path.dirname(entitlementsPath), { mode: 0o755, recursive: true });
+async function signCode(
+  target: string,
+  identifier: string,
+  identity: string | undefined,
+  useHelperEntitlements = false,
+): Promise<void> {
+  const entitlements = identity && useHelperEntitlements ? entitlementsPath : null;
+  if (entitlements) {
+    await mkdir(path.dirname(entitlements), { mode: 0o755, recursive: true });
     await writeFile(
-      entitlementsPath,
+      entitlements,
       plist(hardenedRuntimeEntitlements.map((key) => `\t<key>${key}</key>\n\t<true/>`).join("\n")),
       { encoding: "utf8", mode: 0o644 },
     );
@@ -234,12 +428,11 @@ async function sign(bundle: string, identity: string | undefined): Promise<void>
     ...signingKeychainArguments(),
     "--sign",
     identity ?? "-",
-    ...(identity
-      ? ["--timestamp", "--options", "runtime", "--entitlements", entitlementsPath]
-      : []),
+    ...(identity ? ["--timestamp", "--options", "runtime"] : []),
+    ...(entitlements ? ["--entitlements", entitlements] : []),
     "--identifier",
-    bundleIdentifier,
-    bundle,
+    identifier,
+    target,
   ]);
 }
 

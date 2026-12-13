@@ -4,6 +4,7 @@ import type { DeviceService } from "./device-service.js";
 import { describe, expect, it } from "vitest";
 import {
   computerAppDiscovery,
+  computerMachineProblem,
   phoneDiscovery,
   type PhoneDiscoveryFacts,
 } from "./computer-use-discovery.js";
@@ -18,6 +19,32 @@ const phone: PhoneDiscoveryFacts = {
   heldByAnotherRun: false,
 };
 describe("computer access", () => {
+  it("reports a temporary lock after connectivity, version and grant checks", () => {
+    const machine = { name: "Studio", state: "unavailable", macSession: "locked" as const };
+    expect(computerMachineProblem(machine)?.blocked.message).toContain("locked");
+    expect(computerMachineProblem({ ...machine, state: "offline" })?.blocked.code).toBe(
+      "computer_offline",
+    );
+    expect(computerMachineProblem({ ...machine, computerUseVersion: 1 })?.blocked.code).toBe(
+      "update_required",
+    );
+    expect(computerMachineProblem({ ...machine, state: "permission-required" })?.blocked.code).toBe(
+      "permission_required",
+    );
+    expect(
+      computerAppDiscovery({
+        machine: { ...machine, appApproval: "ask" },
+        app: "Notes",
+        computerId: "mac",
+        approval: { status: "blocked", access: "read" },
+        pendingOnMac: false,
+        pendingPersonalGrant: false,
+        heldByAnotherRun: false,
+        callable: false,
+      }),
+    ).toMatchObject({ blocked: { code: "blocked_by_owner" } });
+  });
+
   it("ignores this Run's holding and reports a different Run's holding", async () => {
     const run = { runId: "run_this" } as Parameters<DeviceService["computerAccess"]>[1];
     let holdingRun = "run_this";

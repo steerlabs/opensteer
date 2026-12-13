@@ -25,7 +25,7 @@ import {
   type MediaViewState,
 } from "./media-link-client.js";
 
-function harness() {
+function harness(options?: { readonly idleDisconnectMs?: number }) {
   const sent: MediaRecord[] = [];
   let callbacks: BinaryMediaTransportCallbacks | null = null;
   let readyState: BinaryMediaTransport["readyState"] = "connecting";
@@ -45,7 +45,7 @@ function harness() {
         },
       };
     },
-    { maxLongSide: 4096 },
+    { maxLongSide: 4096, ...options },
   );
   return {
     client,
@@ -963,6 +963,65 @@ describe("MediaLinkClient", () => {
           body: expect.objectContaining({ mode: "control" }),
         }),
       ]);
+    });
+
+    it("discards an idle socket on forced reconnect and dials on the next subscription", () => {
+      const h = harness({ idleDisconnectMs: 15_000 });
+      const subscribe = () =>
+        h.client.subscribe({
+          target: tabTarget("tab_idle"),
+          mode: "control",
+          viewLongSide: 1200,
+          callbacks: {},
+        });
+      const first = subscribe();
+      h.open();
+      first.unsubscribe();
+      h.client.reconnect();
+      expect(h.connects).toBe(1);
+      const second = subscribe();
+      expect(h.connects).toBe(2);
+      h.open();
+      expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+      second.unsubscribe();
+      h.client.pause();
+    });
+
+    it("keeps an idle transport warm during idleDisconnectMs across quick tab switches", () => {
+      const h = harness({ idleDisconnectMs: 15_000 });
+      const first = h.client.subscribe({
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_1" },
+        mode: "control",
+        viewLongSide: 1200,
+        callbacks: {},
+      });
+      h.open();
+      expect(h.connects).toBe(1);
+      first.unsubscribe();
+
+      // Re-subscribing within the idle window reuses the warm socket (0 reconnects).
+      vi.advanceTimersByTime(5_000);
+      const second = h.client.subscribe({
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_2" },
+        mode: "control",
+        viewLongSide: 1200,
+        callbacks: {},
+      });
+      expect(h.connects).toBe(1);
+      expect(h.of(MediaRecordType.SUBSCRIBE)).toHaveLength(2);
+
+      // Letting the full idle window elapse closes the socket cleanly.
+      second.unsubscribe();
+      vi.advanceTimersByTime(15_000);
+      const third = h.client.subscribe({
+        target: { kind: "browser", sessionId: "bsn_1", surfaceId: "tab_3" },
+        mode: "control",
+        viewLongSide: 1200,
+        callbacks: {},
+      });
+      expect(h.connects).toBe(2);
+      third.unsubscribe();
+      h.client.pause();
     });
   });
 });

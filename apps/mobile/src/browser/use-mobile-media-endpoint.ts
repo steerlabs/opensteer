@@ -1,6 +1,6 @@
 import { hostApiVersion } from "@opensteer/deployment-authority";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { useAppForeground } from "../ui/foreground.js";
 import {
   getMobileMediaHost,
   mediaWebSocketUrlForOrigin,
@@ -110,15 +110,19 @@ export function useMobileMediaEndpoint(
     const timer = setInterval(() => {
       fetchLatest(binding);
     }, proactiveAuthRefreshMs);
-    const appStateSub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") fetchLatest(binding);
-    });
 
     return () => {
       clearInterval(timer);
-      appStateSub.remove();
     };
   }, [binding, enabled, fetchLatest]);
+
+  const foreground = useAppForeground();
+  const wasForegroundRef = useRef(foreground);
+  useEffect(() => {
+    const resumed = foreground && !wasForegroundRef.current;
+    wasForegroundRef.current = foreground;
+    if (resumed && binding && enabled) fetchLatest(binding);
+  }, [binding, enabled, fetchLatest, foreground]);
 
   const refreshAuth = useCallback(() => {
     const target = activeBindingRef.current;

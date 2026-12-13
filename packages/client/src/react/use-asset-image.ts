@@ -33,22 +33,39 @@ export function useAssetImage(
     (listener: () => void) => client?.subscribe(listener) ?? (() => {}),
     [client],
   );
-  const readOwner = useCallback(() => {
-    const snapshot = client?.getSnapshot();
-    return JSON.stringify([
-      snapshot?.deploymentId,
-      snapshot?.user?.id,
-      snapshot?.sessionId,
-      snapshot?.session,
-      snapshot?.agentImagesAvailable,
-    ]);
+  const readOwner = useMemo(() => {
+    let held:
+      | {
+          deploymentId: string | null | undefined;
+          userId: string | undefined;
+          sessionId: string | null | undefined;
+          session: string | undefined;
+          images: boolean | undefined;
+        }
+      | undefined;
+    return () => {
+      const snapshot = client?.getSnapshot();
+      if (
+        !held ||
+        held.deploymentId !== snapshot?.deploymentId ||
+        held.userId !== snapshot?.user?.id ||
+        held.sessionId !== snapshot?.sessionId ||
+        held.session !== snapshot?.session ||
+        held.images !== snapshot?.agentImagesAvailable
+      )
+        held = {
+          deploymentId: snapshot?.deploymentId,
+          userId: snapshot?.user?.id,
+          sessionId: snapshot?.sessionId,
+          session: snapshot?.session,
+          images: snapshot?.agentImagesAvailable,
+        };
+      return held;
+    };
   }, [client]);
   const owner = useSyncExternalStore(subscribeOwner, readOwner, readOwner);
-  const snapshot = client?.getSnapshot();
   const deploymentId =
-    snapshot?.agentImagesAvailable === true && snapshot.session === "authenticated"
-      ? snapshot.deploymentId
-      : null;
+    owner.images && owner.session === "authenticated" ? (owner.deploymentId ?? null) : null;
   const store = client?.assetUrls;
   const enabled = options.enabled !== false && context?.enabled !== false;
   const kind = typeof source === "string" ? "path" : source.kind;
@@ -69,9 +86,9 @@ export function useAssetImage(
           : { kind, attachmentId: AttachmentIdSchema.parse(identity) },
     [kind, identity],
   );
-  const stateKey = JSON.stringify([owner, threadId, kind, identity, variant, enabled]);
+  const stateKey = useMemo(() => ({}), [owner, threadId, fileSource, variant, enabled]);
   const [state, setState] = useState<{
-    key: string;
+    key: typeof stateKey;
     image: AssetImage | null;
     failed: boolean;
     updateRequired: boolean;

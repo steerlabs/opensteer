@@ -81,3 +81,16 @@ test("a line-mode shelf piece stays on one horizontal row and clips its text", (
   expect(baseText).toMatch(/overflow:\s*hidden/u);
   expect(lineText).toMatch(/flex-direction:\s*row/u);
 });
+
+test("pane and split resize styles lock cursor and disable pointer-events across shell containers", () => {
+  const shell = readFileSync(fileURLToPath(new URL("shell.css", import.meta.url)), "utf8");
+  const workspace = readFileSync(fileURLToPath(new URL("workspace.css", import.meta.url)), "utf8");
+  expect(shell).toMatch(/\.is-resizing-pane\s*\{[^}]*cursor:\s*col-resize\s*!important/u);
+  expect(shell).toMatch(
+    /\.is-resizing-pane\s+:is\(\.sidebar,\s*\.app-shell__main,\s*iframe,\s*webview\)\s*\{[^}]*pointer-events:\s*none/u,
+  );
+  expect(workspace).toMatch(/\.is-resizing-split\s*\{[^}]*cursor:\s*row-resize\s*!important/u);
+  expect(workspace).toMatch(
+    /\.is-resizing-split\s+:is\(\.sidebar__header,\s*\.sidebar__footer,\s*\.side-section,\s*\.app-shell__main,\s*iframe,\s*webview\)\s*\{[^}]*pointer-events:\s*none\s*!important/u,
+  );
+});

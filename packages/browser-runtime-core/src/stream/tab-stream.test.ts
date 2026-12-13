@@ -974,6 +974,47 @@ describe("TabStream CDP JPEG producer", () => {
   const frames = (records: MediaRecord[]) =>
     records.flatMap((record) => (record.type === MediaRecordType.FRAME ? [record] : []));
 
+  it("backpressures a warm cast and releases it immediately when a viewer returns", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    const budget = { maxLongSide: 1920, maxBitrateBps: 4_000_000, maxFps: 60 };
+    const acknowledgements = () =>
+      cdp.commands.filter((command) => command === "Page.screencastFrameAck");
+    cdp.stream.start(budget);
+    await vi.advanceTimersByTimeAsync(0);
+    cdp.stream.updateBudget({ maxFps: 1 });
+    cdp.frame(jpegOf(800, 600));
+    cdp.ack(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(acknowledgements()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(acknowledgements()).toHaveLength(1);
+    cdp.frame(jpegOf(800, 600), 2);
+    cdp.ack(2);
+    cdp.stream.updateBudget(budget);
+    expect(acknowledgements()).toHaveLength(2);
+    expect(cdp.settings).toHaveLength(1);
+    await cdp.stream.close();
+  });
+
+  it("starts one cast per startup or resize and nudges again only after 150 ms", async () => {
+    vi.useFakeTimers();
+    const cdp = cdpHarness();
+    cdp.stream.start({ maxLongSide: 1920, maxBitrateBps: 2_000_000, maxFps: 30 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cdp.settings).toHaveLength(1);
+    cdp.frame(jpegOf(800, 600));
+    cdp.resize(1024, 768);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(cdp.settings).toHaveLength(2);
+    expect(cdp.settings[1]).toMatchObject({ maxWidth: 1024, maxHeight: 768 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cdp.settings).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(cdp.captureViewport).toHaveBeenCalledOnce();
+    await cdp.stream.close();
+  });
+
   it("changes cast quality only after crossing each bitrate tier's hysteresis band", async () => {
     vi.useFakeTimers();
     const cdp = cdpHarness();

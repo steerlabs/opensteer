@@ -348,11 +348,24 @@ describe("profile extension lifecycle", () => {
     });
   });
 
+  it("keeps empty profiles lazy without preloads, windows, observers, or store.json writes", async () => {
+    const { session, raw } = fakeSession();
+    const profile = open(session);
+    await profile.ready();
+    expect(raw.getPreloadScripts()).toEqual([]);
+    expect(raw.registerPreloadScript).not.toHaveBeenCalled();
+    expect(appEvents.listenerCount("web-contents-created")).toBe(0);
+    await expect(readFile(path.join(directory, "Extensions", "store.json"))).rejects.toThrow();
+    await profile.close();
+  });
+
   it("unregisters only its two preloads and tears down all profile observers on close", async () => {
     const { session, raw } = fakeSession();
     raw.registerPreloadScript({ id: "unrelated", type: "frame", filePath: "/unrelated.cjs" });
+    const folder = path.join(directory, "unpacked");
+    await writeManifest(folder, "1.0");
     const profile = open(session);
-    await profile.ready();
+    await profile.loadUnpacked(folder);
     expect(raw.getPreloadScripts().map((script) => script.id)).toEqual([
       "unrelated",
       "opensteer-chrome-extension-api",
@@ -374,6 +387,13 @@ describe("profile extension lifecycle", () => {
 
   it("can close before startup and reopen the same session without waiting on itself", async () => {
     const { session, raw } = fakeSession();
+    const folder = path.join(directory, "unpacked");
+    await writeManifest(folder, "1.0");
+    const extensions = path.join(directory, "Extensions");
+    await mkdir(extensions, { mode: 0o700 });
+    await writeFile(path.join(extensions, "unpacked.json"), JSON.stringify([folder]), {
+      mode: 0o600,
+    });
     const initial = open(session);
     const closing = initial.close();
     const next = open(session);
@@ -385,6 +405,13 @@ describe("profile extension lifecycle", () => {
 
   it("unwinds preloads and observers if runtime attachment fails partway through", async () => {
     const { session, raw } = fakeSession();
+    const folder = path.join(directory, "unpacked");
+    await writeManifest(folder, "1.0");
+    const extensions = path.join(directory, "Extensions");
+    await mkdir(extensions, { mode: 0o700 });
+    await writeFile(path.join(extensions, "unpacked.json"), JSON.stringify([folder]), {
+      mode: 0o600,
+    });
     const isolated = fakeSession();
     isolated.raw.registerPreloadScript.mockImplementationOnce(() => {
       throw new Error("Store preload registration failed.");
