@@ -148,6 +148,7 @@ COPY packages/integration-catalog/package.json ./packages/integration-catalog/pa
 COPY packages/integration-core/package.json ./packages/integration-core/package.json
 COPY packages/media/package.json ./packages/media/package.json
 COPY packages/messaging-module/package.json ./packages/messaging-module/package.json
+COPY packages/mobile-selectable-text/package.json ./packages/mobile-selectable-text/package.json
 COPY packages/orchestration/package.json ./packages/orchestration/package.json
 COPY packages/protocol/package.json ./packages/protocol/package.json
 COPY packages/runner-auth/package.json ./packages/runner-auth/package.json
@@ -314,6 +315,7 @@ COPY packages/integration-catalog/package.json ./packages/integration-catalog/pa
 COPY packages/integration-core/package.json ./packages/integration-core/package.json
 COPY packages/media/package.json ./packages/media/package.json
 COPY packages/messaging-module/package.json ./packages/messaging-module/package.json
+COPY packages/mobile-selectable-text/package.json ./packages/mobile-selectable-text/package.json
 COPY packages/orchestration/package.json ./packages/orchestration/package.json
 COPY packages/protocol/package.json ./packages/protocol/package.json
 COPY packages/runner-auth/package.json ./packages/runner-auth/package.json

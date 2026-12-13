@@ -14,9 +14,17 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "react-native": "./index.ts",
+  "exports": {
+    ".": "./index.ts"
+  },
   "peerDependencies": {
     "react": "*",
     "react-native": "*"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "react": "catalog:",
+    "react-native": "0.88.0"
   },
   "codegenConfig": {
     "name": "OpensteerSelectableTextSpec",

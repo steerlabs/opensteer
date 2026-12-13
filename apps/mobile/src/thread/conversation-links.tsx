@@ -59,6 +59,39 @@ export function ConversationLinksProvider(props: {
         url,
       });
     };
+    let cachedMenuKey = "";
+    let cachedMachines: unknown = null;
+    let cachedHomes: unknown = null;
+    let cachedEnvironments: unknown = null;
+    let cachedThreads: unknown = null;
+    const menuSignature = (): string => {
+      const snapshot = hostClient.getSnapshot();
+      if (
+        snapshot.machines === cachedMachines &&
+        snapshot.browserProfileHomes === cachedHomes &&
+        snapshot.environments === cachedEnvironments &&
+        snapshot.threads === cachedThreads
+      ) {
+        return cachedMenuKey;
+      }
+      cachedMachines = snapshot.machines;
+      cachedHomes = snapshot.browserProfileHomes;
+      cachedEnvironments = snapshot.environments;
+      cachedThreads = snapshot.threads;
+      const { hold } = linkPlaces(snapshot, {
+        conversationRunnerId:
+          threadId === undefined ? null : conversationComputerId(snapshot, threadId),
+        hereId,
+        url: "https://example.invalid",
+      });
+      cachedMenuKey = hold
+        .map(
+          (place) =>
+            `${place.id}\u001f${place.here ? "1" : "0"}\u001f${place.name}\u001f${place.glyph}`,
+        )
+        .join("\u001e");
+      return cachedMenuKey;
+    };
     /**
      * A reply link shows its opening screen over this conversation; anything it can't open goes to
      * the system's browser instead.
@@ -132,6 +165,16 @@ export function ConversationLinksProvider(props: {
           const place = places(url).hold.find((candidate) => `open:${candidate.id}` === id);
           if (place) openOn(url, place);
         }
+      },
+      menuKey: menuSignature,
+      subscribeMenu: (listener) => {
+        let current = menuSignature();
+        return hostClient.subscribe(() => {
+          const next = menuSignature();
+          if (next === current) return;
+          current = next;
+          listener();
+        });
       },
     };
   }, [deploymentId, hereId, hostClient, navigation, onOpen, references, threadId]);

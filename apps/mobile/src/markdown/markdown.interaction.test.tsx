@@ -185,12 +185,17 @@ describe("Markdown on a phone", () => {
     expect(bold(words)).toEqual(["a"]);
   });
 
-  it("enables native streaming mode while a reply streams", () => {
-    const words = draw(<Markdown streaming text={"Done.\n\nThis is **partial"} />);
+  it("enables native streaming mode and hides incomplete link tails while a reply streams", () => {
+    const words = draw(<Markdown streaming text={"Done.\n\nSee [the report](opensteer:thr_123"} />);
     const root = words.querySelector<HTMLElement>("[data-enriched-markdown]");
     expect(root?.dataset["streaming"]).toBe("true");
-    expect(bold(words)).toEqual(["partial"]);
-    expect(words.textContent).not.toContain("**");
+    expect(root?.dataset["streamingConfig"]).toBeTruthy();
+    expect(root?.dataset["markdown"]).not.toContain("opensteer:thr_123");
+
+    const settled = draw(<Markdown text="Done." />);
+    expect(
+      settled.querySelector<HTMLElement>("[data-enriched-markdown]")?.dataset["streaming"],
+    ).toBe("false");
   });
 
   it("keeps a heading distinct from the body written straight under it", () => {

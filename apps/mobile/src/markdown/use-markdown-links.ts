@@ -46,12 +46,14 @@ interface ResolvedChip {
  * present in a Markdown message, respecting `ReferenceVisibility` so folded
  * messages don't trigger look-ups until revealed.
  */
+function noop(): void {}
+
 function useResolvedChips(
   links: readonly PreparedLink[],
   visible: boolean,
 ): ReadonlyMap<string, ResolvedChip> {
   const navigation = useReferenceNavigation();
-  const client = navigation?.context.kind === "personal" ? navigation.context.client : null;
+  const client = navigation?.context.client ?? null;
 
   const classified = useMemo(() => {
     const entries: {
@@ -295,6 +297,29 @@ export function useMarkdownLinks(
     [conversationLinks, labels],
   );
 
+  const hasWebLinks = useMemo(
+    () =>
+      links.some((link) => {
+        const kind = classifyHref(link.url).kind;
+        return kind === "web" || kind === "mail";
+      }),
+    [links],
+  );
+  const subscribeMenu = useCallback(
+    (onStoreChange: () => void) => {
+      if (Platform.OS !== "ios" || !hasWebLinks || conversationLinks?.subscribeMenu === undefined) {
+        return noop;
+      }
+      return conversationLinks.subscribeMenu(onStoreChange);
+    },
+    [conversationLinks, hasWebLinks],
+  );
+  const menuKey = useSyncExternalStore(
+    subscribeMenu,
+    () => (Platform.OS === "ios" && hasWebLinks ? (conversationLinks?.menuKey?.() ?? "") : ""),
+    () => "",
+  );
+
   const linkContextMenuItems = useMemo<Record<string, LinkContextMenuItem[]> | undefined>(() => {
     if (Platform.OS !== "ios" || conversationLinks === null || links.length === 0) return undefined;
     const menus: Record<string, LinkContextMenuItem[]> = {};
@@ -310,7 +335,7 @@ export function useMarkdownLinks(
       count += 1;
     }
     return count > 0 ? menus : undefined;
-  }, [conversationLinks, links, menuFor, performMenuAction]);
+  }, [conversationLinks, links, menuFor, menuKey, performMenuAction]);
 
   return {
     linkContextMenuItems,

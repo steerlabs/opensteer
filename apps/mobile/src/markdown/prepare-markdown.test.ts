@@ -77,7 +77,7 @@ describe("prepareMarkdown", () => {
     expect(disallowed.links).toEqual([]);
   });
 
-  it("never modifies links or images inside fenced code blocks or inline code", () => {
+  it("never modifies links or images inside fenced code blocks, indented code, or inline code", () => {
     const input = [
       "Inline `![img](https://a.co/x.png)` and `[bad](javascript:alert(1))`.",
       "",
@@ -85,10 +85,55 @@ describe("prepareMarkdown", () => {
       "![img](https://a.co/x.png)",
       "[bad](javascript:alert(1))",
       "```",
+      "",
+      "    ![a chart](https://example.com/chart.png)",
+      "    [bad](javascript:alert(1))",
+      "",
+      "\t![tabbed](https://example.com/tab.png)",
     ].join("\n");
     const result = prepareMarkdown(input, defaults);
     expect(result.markdown).toBe(input);
     expect(result.links).toEqual([]);
+  });
+
+  it("preserves indented and fenced code inside lists and blockquotes while rewriting paragraph continuations", () => {
+    const quotedAndListed = [
+      ">     ![quoted-code](https://a.co/q.png)",
+      ">",
+      "> ```md",
+      "> ![quoted-fence](https://a.co/qf.png)",
+      "> ```",
+      "",
+      "- item",
+      "",
+      "      ![list-code](https://a.co/l.png)",
+      "",
+      "  ```md",
+      "  ![list-fence](https://a.co/lf.png)",
+      "  ```",
+    ].join("\n");
+    expect(prepareMarkdown(quotedAndListed, defaults)).toEqual({
+      links: [],
+      markdown: quotedAndListed,
+    });
+
+    // CommonMark indented code cannot interrupt a paragraph; 4 spaces on line 2 is prose.
+    const continuation = prepareMarkdown("Hello\n    ![a chart](https://a.co/chart.png)", defaults);
+    expect(continuation.markdown).toBe("Hello\n    a chart");
+    expect(continuation.links).toEqual([]);
+  });
+
+  it("strips disallowed angle-bracket autolinks and collapses removed definitions cleanly", () => {
+    const autolink = prepareMarkdown("Never run <javascript:alert(1)>.", defaults);
+    expect(autolink.markdown).toBe("Never run javascript:alert(1).");
+    expect(autolink.links).toEqual([]);
+
+    const midDef = prepareMarkdown(
+      "Para 1 [docs][ref]\n\n[ref]: https://a.co/x\n\nPara 2",
+      defaults,
+    );
+    expect(midDef.markdown).toBe("Para 1 [docs](https://a.co/x)\n\nPara 2");
+    expect(midDef.links).toEqual([{ label: "docs", url: "https://a.co/x" }]);
   });
 
   it("strips remote images nested inside links", () => {

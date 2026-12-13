@@ -1079,7 +1079,7 @@ importers:
         version: link:../../packages/media
       '@opensteer/mobile-selectable-text':
         specifier: workspace:*
-        version: link:modules/selectable-text
+        version: link:../../packages/mobile-selectable-text
       '@opensteer/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -1258,8 +1258,6 @@ importers:
       yoga-layout:
         specifier: 3.2.1
         version: 3.2.1
-
-  apps/mobile/modules/selectable-text: {}
 
   apps/pool-agent:
     dependencies:
@@ -2588,6 +2586,18 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.12(@types/node@26.2.0)(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.11)(yaml@2.9.1)
+
+  packages/mobile-selectable-text:
+    devDependencies:
+      '@types/react':
+        specifier: ~19.3.0
+        version: 19.3.0
+      react:
+        specifier: 'catalog:'
+        version: 19.3.0
+      react-native:
+        specifier: 0.88.0
+        version: 0.88.0(@babel/core@7.29.7)(@react-native/metro-config@0.88.0(@babel/core@7.29.7))(@types/react@19.3.0)(react@19.3.0)
 
   packages/orchestration:
     dependencies:

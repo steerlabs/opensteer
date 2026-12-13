@@ -1,4 +1,4 @@
-import { parseMarkdown } from "@opensteer/shared/markdownParser";
+import { markdownSourceTree } from "@opensteer/shared/markdownParser";
 import type { PhrasingContent, RootContent } from "mdast";
 import { useEffect, type ReactNode } from "react";
 import type {
@@ -68,16 +68,16 @@ function matchContextMenu(url: string, menus: EnrichedMarkdownTextProps["linkCon
 }
 
 /**
- * Faithful DOM stand-in for native `EnrichedMarkdownText` in Vitest happy-dom tests.
- * Exercises `prepareMarkdown`, `renderers`, `onLinksChange`, `linkPillContent`,
- * `linkVariants`, `linkContextMenuItems`, `onLinkPress`, and `onLinkLongPress`.
+ * DOM stand-in for native `EnrichedMarkdownText` in Vitest happy-dom tests.
+ * Uses plain CommonMark/GFM parsing (`markdownSourceTree`, without legacy
+ * `repairStrong` or `personMarkdownTree` transforms) to exercise Opensteer's
+ * `prepareMarkdown`, `renderers`, `onLinksChange`, `linkPillContent`,
+ * `linkVariants`, `linkContextMenuItems`, `onLinkPress`, `onLinkLongPress`,
+ * and native configuration props (`streaming`, `flavor`, `md4cFlags`).
  */
 export function MockEnrichedMarkdownText(props: EnrichedMarkdownTextProps): ReactNode {
   const markdown = props.markdown ?? "";
-  const tree = parseMarkdown(markdown, {
-    profile: props.md4cFlags?.hardSoftBreaks ? "person" : "assistant",
-    streaming: props.streaming === true,
-  });
+  const tree = markdownSourceTree(markdown);
 
   const occurrences: MarkdownLinkOccurrence[] = [];
   collectLinks(tree.children, occurrences);
@@ -249,6 +249,9 @@ export function MockEnrichedMarkdownText(props: EnrichedMarkdownTextProps): Reac
         typeof props.selectionHandleColor === "string" ? props.selectionHandleColor : undefined
       }
       data-streaming={props.streaming === true ? "true" : "false"}
+      data-streaming-config={
+        props.streamingConfig ? JSON.stringify(props.streamingConfig) : undefined
+      }
     >
       {renderBlocks(tree.children)}
     </div>

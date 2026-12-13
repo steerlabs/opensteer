@@ -24,6 +24,13 @@ export interface ConversationLinks {
   /** What holding the link offers; empty where a hold keeps doing what it did. */
   readonly menu: (link: HeldLink) => readonly LinkAction[];
   readonly act: (link: HeldLink, id: string) => void;
+  /**
+   * Notifies when the places `menu` offers change, so platforms that pre-build
+   * native link menus ahead of a hold refresh without re-rendering on streaming.
+   */
+  readonly subscribeMenu?: ((listener: () => void) => () => void) | undefined;
+  /** Stable signature of the current computer menu choices for `useSyncExternalStore`. */
+  readonly menuKey?: (() => string) | undefined;
 }
 
 export const ConversationLinksContext = createContext<ConversationLinks | null>(null);

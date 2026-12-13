@@ -13,8 +13,8 @@
   },
   "include": [
     "index.ts",
-    "modules/selectable-text/**/*.ts",
-    "modules/selectable-text/**/*.tsx",
+    "../../packages/mobile-selectable-text/**/*.ts",
+    "../../packages/mobile-selectable-text/**/*.tsx",
     "src/**/*.ts",
     "src/**/*.tsx",
     "test-support/**/*.ts",
