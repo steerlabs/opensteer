@@ -1,6 +1,7 @@
 import { act, failureWords, refusalReason } from "../use-action.js";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DeviceIdSchema, type BrowserSurfaceId } from "@opensteer/core";
+import { ViewerPoint } from "../point/viewer-point.js";
 import {
   displayPictureWords,
   mediaPictureRetry,
@@ -78,6 +79,7 @@ export function OwnerView({
   const { localMachine, nav } = useWorkspace();
   const toast = useToast();
   const toolbarRef = useToastToolbar();
+  const stageRef = useRef<HTMLDivElement>(null);
   const requestClose = useTabCloser();
   const select = useCallback(
     (snapshot: HostSnapshot) => {
@@ -339,6 +341,9 @@ export function OwnerView({
         ) : null}
         {marks}
         <span className="computer-watch__spacer" />
+        {place && shown && !state ? (
+          <ViewerPoint key={viewId} stage={stageRef} place={place} />
+        ) : null}
         {task ? (
           <ComputerStopButton
             hostClient={hostClient}
@@ -362,6 +367,7 @@ export function OwnerView({
       </header>
       <div
         className={zoomed && shown ? "owner-view__stage is-zoomed" : "owner-view__stage"}
+        ref={stageRef}
         onKeyDown={(event) => {
           if (event.key === "Escape" && zoomed) {
             event.preventDefault();

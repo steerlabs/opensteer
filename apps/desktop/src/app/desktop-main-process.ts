@@ -78,6 +78,12 @@ export class DesktopMainProcess {
       });
   }
 
+  /** Warm the signed-in renderer without covering what the person is picking. */
+  async prepareWindow(): Promise<void> {
+    if (!this.#started || this.#stopPromise || this.#windowHidden) return;
+    await this.#openWindow({ show: false });
+  }
+
   async activate(): Promise<void> {
     if (!this.#started || this.#stopPromise || this.#windowHidden) return;
     const loaded = this.#openWindow({ show: true });

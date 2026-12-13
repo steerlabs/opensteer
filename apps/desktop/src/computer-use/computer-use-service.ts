@@ -343,6 +343,12 @@ export class ComputerUseService {
     return (await this.#request("permissions.get", {})).permissions;
   }
 
+  /** A person at this Mac initiated the pick. No agent session is opened. */
+  async pickPoint() {
+    this.#assertSupported();
+    return (await this.#request("point.pick", {}, { deadline: this.#now() + 90_000 })).crop;
+  }
+
   /**
    * Requests the single grant the person chose. Only somebody at this keyboard
    * reaches it; no Runner does.

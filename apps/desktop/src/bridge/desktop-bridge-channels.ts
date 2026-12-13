@@ -44,6 +44,8 @@ export const desktopBridgeChannels = {
   deploymentUpdateCancel: "opensteer.desktop.deployment-updates.cancel",
   workspaceTabCommand: "opensteer.desktop.workspace.tab-command",
   appLink: "opensteer.desktop.app-link.open",
+  pointSubscription: "opensteer.desktop.point.subscription",
+  pointPicked: "opensteer.desktop.point.picked",
   browserNavigationAvailable: "opensteer.desktop.browser.navigationAvailable",
   browserIsLocal: "opensteer.desktop.browser.browserIsLocal",
   browserPresent: "opensteer.desktop.browser.browserPresent",

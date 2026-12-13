@@ -14,6 +14,7 @@ import {
 } from "./methods/personal-data-reset.js";
 import {
   DesktopIntegrationAuthorizationSubscriptionSchema,
+  DesktopPointSubscriptionSchema,
   DesktopFinishIntegrationAuthorizationInputSchema,
 } from "@opensteer/protocol/desktop";
 import {
@@ -273,6 +274,14 @@ export function registerDesktopBridge(options: DesktopBridgeOptions): () => void
     assertAuthorizedRenderer(context, event, envelope);
     const input = DesktopOpenStandardUiInputSchema.parse(envelope.input ?? {});
     await options.openStandardUi?.(input.path);
+  });
+  register(desktopBridgeChannels.pointSubscription, (event, envelope) => {
+    const caller = assertAuthorizedRenderer(context, event, envelope);
+    if (!options.isWorkspaceContents?.(event.sender))
+      throw new Error("Only the workspace may receive a selection.");
+    const input = DesktopPointSubscriptionSchema.parse(envelope.input);
+    bindHomeDeployment(caller, input.deploymentId);
+    options.pointSubscription?.(event.sender, input);
   });
   register(desktopBridgeChannels.dismissMcpAuthorization, (event, envelope) => {
     assertAuthorizedRenderer(context, event, envelope);

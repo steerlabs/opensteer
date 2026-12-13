@@ -39,6 +39,7 @@ import {
 } from "@opensteer/core";
 import type { DeploymentId } from "@opensteer/core";
 import { z } from "zod";
+import { PointCropSchema } from "./point.js";
 import {
   CloudComputerIdSchema,
   CloudComputerListResponseSchema,
@@ -2276,7 +2277,26 @@ export const DesktopOpenStandardUiInputSchema = z.strictObject({
 });
 export type DesktopOpenStandardUiInput = z.infer<typeof DesktopOpenStandardUiInputSchema>;
 
+export const DesktopPointSubscriptionSchema = z.strictObject({
+  deploymentId: DeploymentIdSchema,
+  generation: z.uuid(),
+  action: z.enum(["listen", "release", "show"]),
+});
+export type DesktopPointSubscription = z.infer<typeof DesktopPointSubscriptionSchema>;
+export const DesktopPointEventSchema = z.strictObject({
+  generation: z.uuid(),
+  crop: PointCropSchema.nullable(),
+  panel: z.uuid().optional(),
+  inWorkspace: z.boolean(),
+});
+export type DesktopPointEvent = z.infer<typeof DesktopPointEventSchema>;
+
 export interface OpensteerDesktopBridge {
+  /** Subscribe for this login. Only a native menu or shortcut can initiate a pick. */
+  onPoint?(
+    deploymentId: DeploymentId,
+    listener: (event: DesktopPointEvent, showWorkspace: () => void) => void,
+  ): () => void;
   readonly clipboard?: { writeText(text: string): Promise<void> };
   readonly passkeys?: {
     available(): Promise<boolean>;

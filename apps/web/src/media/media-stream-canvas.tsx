@@ -113,6 +113,10 @@ export function MediaStreamCanvas({
       viewLongSide: reportedSide,
       visible: observer === null,
       onState: (snapshot) => {
+        canvas.toggleAttribute(
+          "data-point-frame",
+          snapshot.picture === "frame" && !snapshot.stale && snapshot.phase !== "protected",
+        );
         latestFrame = surfaceId === null ? null : mediaSnapshotToFrameView(surfaceId, snapshot);
         layout();
         reportSize();

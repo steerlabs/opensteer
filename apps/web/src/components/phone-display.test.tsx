@@ -106,6 +106,7 @@ Object.assign(globalThis, {
   },
 });
 vi.mock("./workspace/workspace-context.js", () => ({
+  useOptionalWorkspace: () => null,
   useWorkspace: () => ({
     localMachine: null,
     nav: {},
@@ -549,6 +550,7 @@ describe("live phone Watch", () => {
   it("takes the picture off screen when the phone protects it", async () => {
     show();
     await until(shown);
+    expect(canvas().hasAttribute("data-point-frame")).toBe(true);
     sockets[0]!.deliver({
       type: "display.state",
       state: "protected",
@@ -558,6 +560,7 @@ describe("live phone Watch", () => {
       height: 780,
     });
     await until(() => !shown());
+    expect(document.querySelector("canvas[data-point-frame]")).toBeNull();
     // The words the person's own view of the phone says too.
     expect(document.querySelector('[role="status"]')?.textContent).toBe("Pixel 7 is paused.");
     expect(document.querySelector(".phone-display__picture--hidden canvas")).not.toBeNull();
@@ -1081,8 +1084,10 @@ describe("Mac owner viewer", () => {
 
   it("takes a protected picture off screen and says why, with no Open again", async () => {
     await macOwner();
+    expect(document.querySelector("canvas[data-point-frame]")).not.toBeNull();
     act(() => macPictures.state({ phase: "protected", stale: true, reason: "minimized" }));
     expect(macShown()).toBe(false);
+    expect(document.querySelector("canvas[data-point-frame]")).toBeNull();
     expect(macStatus().words).toMatch(/ is minimized on /u);
     expect(macStatus().openAgain).toBe(false);
     act(() => macPictures.draw(macPicture));

@@ -845,6 +845,13 @@
         "screenRecording" : "granted"
       }
     },
+    "point.pick" : {
+      "crop" : {
+        "bundleId" : "com.apple.Notes",
+        "jpeg" : "/9j/2Q==",
+        "label" : "Notes"
+      }
+    },
     "session.act" : {
       "error" : null,
       "performed" : [

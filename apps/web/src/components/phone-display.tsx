@@ -797,6 +797,7 @@ export function ComputerDisplayScreen({
   const canvas = (
     <Surface
       aria-hidden
+      data-point-frame={!mac && shown ? "" : undefined}
       className={[
         "computer-watch__frame",
         "phone-display__canvas",
