@@ -11,7 +11,9 @@ import {
   build,
   context,
   frame,
+  frameBytes,
   headers,
+  hostHeader,
   lastFrame,
   limits,
   routes,
@@ -180,7 +182,8 @@ function responsePipe(headers: Headers) {
     const framed = new TransformStream<Uint8Array, Uint8Array>({
       start: (controller) => void (body = controller),
       transform: (chunk, controller) => {
-        if (chunk.byteLength) controller.enqueue(frame(chunk));
+        for (let at = 0; at < chunk.byteLength; at += frameBytes)
+          controller.enqueue(frame(chunk.subarray(at, at + frameBytes)));
       },
       flush: (controller) => controller.enqueue(lastFrame),
     });
@@ -225,6 +228,14 @@ function responsePipe(headers: Headers) {
       void writer.abort(reason).catch(() => {});
     },
   };
+}
+
+/** The headers of the plugin's answer without any in the host's namespace: those are the host's
+ * alone, and the Home reads them as its word. */
+function pluginHeaders(response: Response) {
+  const own = new Headers(response.headers);
+  for (const name of Array.from(own.keys())) if (hostHeader(name)) own.delete(name);
+  return own;
 }
 
 class PreparationInterrupted extends Error {
@@ -518,9 +529,8 @@ export class PluginHost extends DurableObject<Env> {
             .finally(end),
         );
         signal.throwIfAborted();
-        const responseHeaders = new Headers(result.headers);
+        const responseHeaders = pluginHeaders(result);
         responseHeaders.delete("content-length");
-        responseHeaders.delete(headers.refused);
         // A framed body carries the plugin's own bytes: workerd must not encode the frames.
         if (framed) {
           responseHeaders.delete("content-encoding");
@@ -534,6 +544,12 @@ export class PluginHost extends DurableObject<Env> {
       }
       await bounded(report);
       signal.throwIfAborted();
+      if (result instanceof Response)
+        return new Response(null, {
+          status: result.status,
+          statusText: result.statusText,
+          headers: pluginHeaders(result),
+        }) as T;
       return result;
     } catch (error) {
       signal.throwIfAborted();
@@ -671,6 +687,7 @@ export class PluginHost extends DurableObject<Env> {
       const { reason, message } = error;
       return Response.json({ ok: false, error: { reason, message } } satisfies InvocationEnded, {
         status: 410,
+        headers: { [headers.ended]: "1" },
       });
     }
   }

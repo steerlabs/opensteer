@@ -6,6 +6,11 @@ import { CONTRACT_VERSION, EVENTS_PER_ANSWER } from "@opensteer/plugin-framework
 /** The worker's own date, which each plugin it loads runs at too. */
 export const compatibilityDate = "2026-07-30";
 
+/** Every header in this namespace is the host's word: the worker removes any that plugin code
+ * set on its answer, and the Home removes any a caller set on a request. */
+export function hostHeader(name: string) {
+  return name.toLowerCase().startsWith("x-opensteer-plugin");
+}
 export const headers = {
   refused: "x-opensteer-plugin-refused",
   plugin: "x-opensteer-plugin",
@@ -13,13 +18,17 @@ export const headers = {
   caller: "x-opensteer-plugin-caller",
   context: "x-opensteer-plugin-context",
   framed: "x-opensteer-plugin-framed",
+  /** On the worker's 410: the host ended the invocation (`invocationEnded`). */
+  ended: "x-opensteer-plugin-ended",
 } as const;
 
 /**
  * A body of unknown length crosses from the worker to the Home in frames: a 4-byte big-endian
  * length, then that many bytes, and a zero length to end it. workerd ends a chunked response
  * cleanly even when its body stream fails, so only the end frame tells the Home the body is whole.
+ * A frame holds at most `frameBytes`: the worker splits a longer chunk.
  */
+export const frameBytes = 64 * 1024;
 export function frame(bytes: Uint8Array) {
   const framed = new Uint8Array(4 + bytes.byteLength);
   new DataView(framed.buffer).setUint32(0, bytes.byteLength);
@@ -28,7 +37,8 @@ export function frame(bytes: Uint8Array) {
 }
 export const lastFrame = new Uint8Array(4);
 
-/** The body inside `frame`d bytes. It fails with `cut()` when the frames end before the end frame. */
+/** The body inside `frame`d bytes. It fails with `cut()` when the frames end before the end frame,
+ * or at a frame longer than `frameBytes`, so it never holds more than one frame. */
 export function unframe(framed: ReadableStream<Uint8Array>, cut: () => Error) {
   const reader = framed.getReader();
   // The bytes received and not yet passed on, kept as they arrived.
@@ -60,6 +70,7 @@ export function unframe(framed: ReadableStream<Uint8Array>, cut: () => Error) {
         if (ended && held) throw fail();
         if (size === undefined && held >= 4) {
           size = new DataView(take(4).buffer).getUint32(0);
+          if (size > frameBytes) throw fail();
           if (size === 0) ended = true;
         }
         if (size && held >= size) {

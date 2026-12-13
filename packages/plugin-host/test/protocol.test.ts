@@ -1,0 +1,36 @@
+import { expect, test } from "vitest";
+import { frame, frameBytes, lastFrame, unframe } from "../src/protocol.ts";
+
+/** A body that hands out `chunks` one read at a time and counts the bytes read from it. */
+function upstream(chunks: Uint8Array[]) {
+  const read = { bytes: 0 };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const chunk = chunks.shift();
+        if (!chunk) return controller.close();
+        read.bytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { body, read };
+}
+
+test("reads frames of up to frameBytes", async () => {
+  const bytes = new Uint8Array(frameBytes).fill(7);
+  const { body } = upstream([frame(bytes), frame(bytes.subarray(1)), lastFrame]);
+  const read = new Uint8Array(await new Response(unframe(body, () => new Error())).arrayBuffer());
+  expect(read).toEqual(new Uint8Array(2 * frameBytes - 1).fill(7));
+});
+
+test("refuses a frame longer than frameBytes as soon as its length arrives", async () => {
+  const length = new Uint8Array(4);
+  new DataView(length.buffer).setUint32(0, 0xffffffff);
+  const filler = Array.from({ length: 64 }, () => new Uint8Array(frameBytes));
+  const { body, read } = upstream([length, ...filler]);
+  const cut = new Error("cut");
+  await expect(new Response(unframe(body, () => cut)).arrayBuffer()).rejects.toBe(cut);
+  expect(read.bytes).toBe(4);
+});

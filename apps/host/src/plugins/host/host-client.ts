@@ -6,6 +6,7 @@
  */
 import {
   headers,
+  hostHeader,
   invocationEnded,
   limits,
   routes,
@@ -60,8 +61,9 @@ export const mcpResponse = z.object({
   result: z.record(z.string(), z.unknown()).optional(),
 });
 
-function checkInterruption(status: number, body: unknown) {
-  if (status !== 410) return;
+/** The worker ended the invocation: only its own 410 carries `headers.ended`, never a plugin's. */
+function checkInterruption(response: Response, body: unknown) {
+  if (response.status !== 410 || !response.headers.has(headers.ended)) return;
   const ended = invocationEnded.safeParse(body);
   if (ended.success) throw hostInterrupted(ended.data.error.message);
 }
@@ -213,8 +215,7 @@ export class PluginHostClient {
     // Only the Home names the plugin, caller and call; the worker strips identity of its own.
     const own = new Headers();
     for (const [name, value] of new Headers(request.headers))
-      if (name !== "authorization" && !name.startsWith("x-opensteer-plugin"))
-        own.append(name, value);
+      if (name !== "authorization" && !hostHeader(name)) own.append(name, value);
     const ms = Math.min(options.timeoutMs ?? limits.invocationMs.call, limits.invocationMs.call);
     own.set(headers.build, call.build);
     own.set(
@@ -364,7 +365,7 @@ export class PluginHostClient {
     } catch {
       // The status still distinguishes a pre-dispatch refusal from a broken plugin.
     }
-    checkInterruption(response.status, body);
+    checkInterruption(response, body);
     if (response.ok && body !== undefined) return body;
     if (!response.ok) {
       const answer = mcpResponse.safeParse(body);
@@ -425,7 +426,7 @@ export class PluginHostClient {
         let message = text.slice(0, 2_000);
         try {
           const parsed = JSON.parse(text) as { error?: unknown };
-          checkInterruption(response.status, parsed);
+          checkInterruption(response, parsed);
           if (typeof parsed.error === "string") message = parsed.error;
         } catch (error) {
           if (error instanceof PluginHostError) throw error;

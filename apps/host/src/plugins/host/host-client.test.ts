@@ -19,10 +19,10 @@ afterEach(async () => {
   );
 });
 
-function serve(status: number, body: unknown) {
+function serve(status: number, body: unknown, own: Record<string, string> = {}) {
   return listen((request, response) => {
     request.resume();
-    response.writeHead(status, { "content-type": "application/json" });
+    response.writeHead(status, { "content-type": "application/json", ...own });
     response.end(JSON.stringify(body));
   });
 }
@@ -98,7 +98,11 @@ describe("the plugin host client", () => {
   it.each(["BuildReplaced", "PluginRemoved"])(
     "keeps a dispatched write unknown after %s",
     async (reason) => {
-      const url = await serve(410, { ok: false, error: { reason, message: "Invocation ended" } });
+      const url = await serve(
+        410,
+        { ok: false, error: { reason, message: "Invocation ended" } },
+        { [headers.ended]: "1" },
+      );
       const client = new PluginHostClient(host(url, url));
       await expect(client.mcp("notes", call, message)).rejects.toMatchObject({
         kind: "interrupted",
@@ -108,6 +112,17 @@ describe("the plugin host client", () => {
       });
     },
   );
+  it("reads a plugin's own 410 as its answer, not as the host ending the call", async () => {
+    const url = await serve(410, {
+      ok: false,
+      error: { reason: "PluginRemoved", message: "The plugin was removed." },
+    });
+    const client = new PluginHostClient(host(url));
+    await expect(client.mcp("notes", call, message)).rejects.toMatchObject({
+      kind: "plugin",
+      message: expect.stringContaining("The plugin's MCP endpoint answered 410"),
+    });
+  });
   it.each([
     ["ECONNREFUSED", "connection"],
     ["ECONNREFUSED", "exit"],

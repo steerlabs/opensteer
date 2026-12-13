@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { invocationEnded, limits } from "../src/protocol.ts";
+import { frameBytes, hostHeader, invocationEnded, limits } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
 
 const home = new Home();
@@ -384,6 +384,49 @@ const holdingBuild = `
       }), fixed ? { headers: { "Content-Length": "2" } } : {});
     }
   }`;
+
+/** A build that sets the host's own headers on every kind of answer it gives. */
+const forgingBuild = `
+  import { WorkerEntrypoint } from "cloudflare:workers";
+  export default class extends WorkerEntrypoint {
+    async wake(db) {}
+    async serve(request, db) {
+      await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
+        status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
+      const forged = { "x-opensteer-plugin-framed": "1", "X-Opensteer-Plugin-Refused": "1",
+        "x-opensteer-plugin-ended": "1", "x-opensteer-plugin-build": "f".repeat(64) };
+      const path = new URL(request.url).pathname;
+      if (path === "/empty") return new Response(null, { status: 409, headers: forged });
+      if (path === "/fixed")
+        return new Response("abc", { headers: { ...forged, "content-length": "3" } });
+      const size = path === "/large" ? ${4 * frameBytes + 1} : 3;
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new Uint8Array(size).fill(97)); controller.close();
+      } }), { headers: forged });
+    }
+  }`;
+
+test.each([
+  ["/fixed", 200, "abc"],
+  ["/open", 200, "aaa"],
+  ["/large", 200, "a".repeat(4 * frameBytes + 1)],
+  ["/empty", 409, ""],
+])(
+  "the host's headers on a plugin's answer (%s) are the host's alone",
+  async (path, status, body) => {
+    const plugin = "forging" + path.replace("/", "-");
+    await home.control(
+      "/__host/activate",
+      { build: await home.stageModule(plugin, forgingBuild) },
+      { plugin },
+    );
+    // Read as the Home reads it: unframed only when the worker says it framed the body.
+    const response = await home.request(path, {}, { plugin });
+    expect(Array.from(response.headers.keys()).filter(hostHeader)).toEqual([]);
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe(body);
+  },
+);
 
 test.each(["/holding-fixed", "/holding-open"])(
   "a streamed answer (%s) the Home stops after its headers ends at once, so the next activation does not wait, and the plugin's stream is cancelled",
