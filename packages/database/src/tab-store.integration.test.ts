@@ -404,13 +404,19 @@ integration("workspace tabs", () => {
     expect(tabMutationMeta(opened).insertedPage).toEqual(await tabs.get(ownerId, tabId));
     expect(opened.layout).toEqual({ revision: 1, items: [{ kind: "tab", tabId }] });
     expect(await sequence()).toBe(before + 1);
-    await tabs.close(ownerId, [tabId], "close");
+    const closed = await tabs.close(ownerId, [tabId], "close");
     const replay = await tabs.open({ ...page, title: "Later" }, "explicit", undefined, intent, 0);
     expect(replay).toEqual(opened);
     expect(tabMutationMeta(replay).insertedPage).toBeUndefined();
     expect(tabMutationMeta(replay).currentLayout?.items).toEqual([]);
     await expect(tabs.open(page, "late", undefined, intent, 0)).rejects.toMatchObject({
       code: "conflict",
+    });
+    await expect(
+      tabs.open(page, "current", undefined, intent, closed.layout.revision),
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(tabs.open(page, "descriptor", undefined, intent)).rejects.toMatchObject({
+      code: "not_found",
     });
     await expect(
       tabs.open(page, "explicit", undefined, { ...intent, url: "https://other.test/" }),

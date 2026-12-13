@@ -681,10 +681,21 @@ export class TabStore {
         const held =
           rows.find((row) => row.id === input.id) ??
           (await this.singleton(input.ownerId, input, tx));
+        // A Guest close removes the row, but the same membership fence applies during acquisition.
+        const closedGuest =
+          !held &&
+          input.kind === "page" &&
+          !input.profileId &&
+          (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id);
+        if (
+          (held?.closedAt || closedGuest) &&
+          membershipRevision !== undefined &&
+          membershipRevision !== layout.revision
+        )
+          failure("conflict", "This tab was closed while its target was being acquired.");
+        if (closedGuest) failure("not_found", "This Guest tab has closed.");
         if (held) {
           if (held.closedAt) {
-            if (membershipRevision !== undefined && membershipRevision !== layout.revision)
-              failure("conflict", "This tab was closed while its target was being acquired.");
             await tx
               .updateTable("personalTabs")
               .set({
@@ -699,13 +710,6 @@ export class TabStore {
           }
           return [held.id];
         }
-        // A stale runtime descriptor can race a close between its read and this lock.
-        if (
-          input.kind === "page" &&
-          !input.profileId &&
-          (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id)
-        )
-          failure("not_found", "This Guest tab has closed.");
         const values = {
           id: input.id,
           ownerId: input.ownerId,
