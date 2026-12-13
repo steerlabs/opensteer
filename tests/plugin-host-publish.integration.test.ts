@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import { PluginHostStore } from "../packages/database/src/index.js";
 import {
@@ -142,11 +142,13 @@ async function version(pluginId: string, number: number) {
     .executeTakeFirst();
 }
 
-/** Observe a real wake the Home sends, including the end of its account grant. */
+/** Observe a real wake the Home sends, including the end of its account grant. The clock is
+ * stopped meanwhile, which ends a wake it may be sending, so this wake runs alone. */
 async function background(pluginId: string, number: number) {
   const code = (await version(pluginId, number))?.host;
   if (!code) throw new Error("Not a host version");
   const { background, grants } = runtime().pluginHost;
+  await background.agentWork(true);
   const issued = vi.spyOn(grants, "issue");
   try {
     await background.wake(pluginId, owner());
@@ -163,6 +165,7 @@ async function background(pluginId: string, number: number) {
     throw error;
   } finally {
     issued.mockRestore();
+    await background.agentWork(false);
   }
 }
 
@@ -518,8 +521,13 @@ test("removing a plugin deletes its data, links and state, and is safe to repeat
 test("a removal cut short finishes when the host next starts", async () => {
   const name = "Host interrupted removal";
   const { pluginId } = await published(name, plugin("host-interrupted"));
-  // The version's first wake is due at once; let it end before the host may go idle.
-  await runtime().pluginHost.background.wake(pluginId, owner());
+  // The version's first wake is due at once: stop the clock, which ends that wake, so that the
+  // host may go idle.
+  const { background } = runtime().pluginHost;
+  expect(await background.agentWork(true)).toBe(true);
+  onTestFinished(async () => {
+    await background.agentWork(false);
+  });
   const part = runtime().pluginHost.part;
   vi.spyOn(part, "remove").mockRejectedValueOnce(new Error("The Home stopped"));
   const removed = await command({ type: "plugins.remove", pluginId });

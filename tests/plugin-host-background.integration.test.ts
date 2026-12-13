@@ -149,9 +149,11 @@ test("a sleeping workflow resumes from its own state when Home restarts an idle 
     (e) =>
       !!e.report.batch?.runs?.some((r) => r.run.kind === "workflow" && r.status === "completed"),
   );
-  // Join any running wake before asking the supervisor to release its last lease.
-  await f.home.background.wake(plugin, f.owner);
+  // Stop the clock, which ends the wake it may be sending, so the host has nothing in flight; the
+  // clock started again wakes the plugin, which starts the host.
+  expect(await f.home.background.agentWork(true)).toBe(true);
   expect(await f.home.process.stopIfIdle()).toBe(true);
+  await f.home.background.agentWork(false);
   await done;
   expect(f.home.process.state().generation).toBeGreaterThan(generation);
   expect(await steps(id)).toEqual(["before", "after"]);
@@ -363,8 +365,14 @@ test("Stop is provable while idle without launching the host, and blocks a wake 
 }, 30_000);
 
 test("the Home wakes no Off or removed plugin while another plugin runs", async () => {
+  // Its first wake runs with the clock stopped, so no wake the clock sends runs beside it.
+  await f.home.background.agentWork(true);
   const id = await f.publish("clockoff");
-  await f.home.background.wake(id, f.owner);
+  try {
+    expect(await f.home.background.wake(id, f.owner)).toBe(true);
+  } finally {
+    await f.home.background.agentWork(false);
+  }
   await f.home.records.setAccess(f.owner, id, "off");
   await f.home.background.changed(id);
   const off = await steps("tick", id);
