@@ -9,7 +9,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostCredentialSecret, hostWorkerArtifact } from "@opensteer/plugin-host/worker-artifact";
+import { hostWorkerArtifact } from "@opensteer/plugin-host/worker-artifact";
 import {
   replacePrivateFileAtomically,
   securePrivateDirectory,
@@ -63,7 +63,7 @@ export interface HostLease {
 export interface PluginHostProcessOptions {
   /** The Home's data directory; the host keeps everything under `plugins/host` in it. */
   readonly dataDirectory: string;
-  /** The Home's credential key, from which the host's handle secret is derived. */
+  /** The host's derived handle key, or a random key for a disposable draft. */
   readonly credentialKey: Uint8Array;
   /** The Home's own origin: plugin code may never reach it. */
   readonly selfOrigin: string;
@@ -171,9 +171,9 @@ export class PluginHostProcess {
     this.#directory = join(options.dataDirectory, "plugins", "host");
     this.#ownership = new HostDirectory(this.#directory);
     this.#idleMs = options.idleMs ?? 300_000;
-    this.#credentialSecret = hostCredentialSecret(
-      Buffer.from(options.credentialKey).toString("hex"),
-    );
+    if (options.credentialKey.length !== 32 || !options.credentialKey.some(Boolean))
+      throw new Error("Invalid plugin host credential key");
+    this.#credentialSecret = Buffer.from(options.credentialKey).toString("hex");
   }
 
   /** The host's own directory: `<data>/plugins/host`. */

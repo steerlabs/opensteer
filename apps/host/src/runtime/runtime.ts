@@ -2897,7 +2897,6 @@ export async function createHostRuntime(
     const hostServices = createPluginHost({
       database,
       dataDirectory,
-      credentialKey,
       selfOrigin: config.canonicalOrigin.origin,
       ...(options.pluginEngine?.npmRegistry === undefined
         ? {}

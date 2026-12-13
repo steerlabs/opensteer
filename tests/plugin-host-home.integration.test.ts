@@ -5,7 +5,7 @@
  * the host reaches in place of the internet; nothing here reaches past the Home's commands and
  * tool handlers but to look at what they left behind.
  */
-import { randomUUID } from "node:crypto";
+import { createHmac, hkdfSync, randomUUID } from "node:crypto";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -27,6 +27,15 @@ import {
   pluginFixture,
   runnerHome,
 } from "../apps/host/src/plugins/parts/server-runner.test-support.js";
+
+import { hostSecretVariables } from "../apps/host/src/plugins/host/host-config.js";
+import { loadOrCreateCredentialKey } from "../apps/host/src/identity/credential-service.js";
+import { hostCredentialSecret } from "../packages/plugin-host/src/worker-artifact.js";
+import {
+  pluginCredential,
+  pluginCredentialKey,
+  rejectedCredential,
+} from "../packages/plugin-host/src/credentials/credential-handles.js";
 
 type File = { readonly path: string; readonly content: string };
 
@@ -300,6 +309,63 @@ async function rowsHolding(text: string) {
   }
   return holding;
 }
+
+test("two Homes seal under their own root, separate from engine and public keys", async () => {
+  async function keys() {
+    const lifetime = fileFixtures();
+    let secret: string | undefined;
+    try {
+      const other = await runnerHome(lifetime, {
+        pluginHost: {
+          launcher: (input) => {
+            secret = input.env[hostSecretVariables.CREDENTIAL_SECRET];
+            return launchWorkerd(input);
+          },
+        },
+      });
+      (await other.host.runtime.pluginHost.process.lease()).release();
+      const root = await loadOrCreateCredentialKey({
+        dataDirectory: other.host.config.dataDirectory,
+      });
+      const engine = Buffer.from(
+        hkdfSync("sha256", root, "", "opensteer/plugin-engine/credentials/v1", 32),
+      ).toString("hex");
+      root.fill(0);
+      if (!secret) throw new Error("Missing handle secret");
+      expect(secret).toBe(hostCredentialSecret(engine));
+      return {
+        key: await pluginCredentialKey(secret),
+        engine: await pluginCredentialKey(
+          createHmac("sha256", engine).update("pluginEngine credential handles").digest("hex"),
+        ),
+      };
+    } finally {
+      await lifetime.close();
+    }
+  }
+  const one = await keys();
+  const two = await keys();
+  const known = await pluginCredentialKey(hostCredentialSecret("00".repeat(32)));
+  for (const [own, other] of [
+    [one, two],
+    [two, one],
+  ] as const) {
+    const { token } = await pluginCredential(own.key, "payments", {
+      accountId: "bank",
+      generation: 1,
+      label: "Bank",
+      method: "key",
+      provider: "bank",
+      fields: { key: randomUUID() },
+      primary: "key",
+      hosts: ["api.bank.example"],
+    });
+    expect(await rejectedCredential(own.key, "payments", token)).toBeDefined();
+    for (const wrong of [other.key, own.engine, known]) {
+      expect(await rejectedCredential(wrong, "payments", token)).toBeUndefined();
+    }
+  }
+}, 120_000);
 
 test("a host plugin's journey through a real Home, beside a plugin of the other format", async () => {
   // The person publishes the plugin from a folder and links their key with the existing command.

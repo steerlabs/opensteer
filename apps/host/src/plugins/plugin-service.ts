@@ -4,6 +4,7 @@ import { firstToGoUnderMemoryPressure, memoryKills } from "./memory-pressure.js"
 import { PluginSkillCache } from "./plugin-skill-cache.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { hostCredentialSecret } from "@opensteer/plugin-host/worker-artifact";
 import { hkdfSync, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -253,6 +254,12 @@ export class PluginService {
       ...(options.npmRegistry === undefined ? {} : { npmRegistry: options.npmRegistry }),
       ...(options.selfOrigin === undefined ? {} : { selfOrigin: options.selfOrigin }),
     };
+  }
+  /** Only the domain-separated handle key crosses into the plugin host. */
+  hostHandleKey(): Uint8Array {
+    if (/^0+$/u.test(this.#config.secret))
+      throw new Error("The engine credential key has been cleared");
+    return Buffer.from(hostCredentialSecret(this.#config.secret), "hex");
   }
   webhookOrigin(): Promise<string | undefined> {
     return this.#options.webhookOrigin?.() ?? Promise.resolve(undefined);

@@ -97,6 +97,12 @@ afterEach(async () => {
 });
 
 describe("PluginHostProcess", () => {
+  it.each([new Uint8Array(), new Uint8Array(32), new Uint8Array(31).fill(1)])(
+    "refuses unusable handle keys",
+    (credentialKey) => {
+      expect(() => supervisor({ credentialKey })).toThrow(/credential key/iu);
+    },
+  );
   it("starts nothing until a request needs it, then launches once for concurrent requests", async () => {
     expect(host.state()).toEqual({ status: "idle", generation: 0 });
     await vi.advanceTimersByTimeAsync(120_000);
