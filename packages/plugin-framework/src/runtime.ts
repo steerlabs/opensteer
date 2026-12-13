@@ -1469,7 +1469,7 @@ class Invocation {
     );
   }
 
-  /** `migrate()`: the app's `migrations/`, each in its own transaction. */
+  /** `migrate()`: the app's pending `migrations/`, all in one transaction. */
   async migrate(): Promise<MigrateResult> {
     const migrations = this.settings.build.migrations;
     const applied = await this.sql(
