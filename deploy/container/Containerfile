@@ -215,7 +215,9 @@ RUN pnpm --filter @opensteer/home-provisioner build && \
 
 FROM sources AS runner-build
 COPY apps/runner ./apps/runner
-RUN pnpm --filter @opensteer/runner build && \
+# The plugins skill ships its offline kit; it is built beside the skill, not into the bundle.
+RUN pnpm --filter @opensteer/runner build:plugin-kit && \
+    pnpm --filter @opensteer/runner build && \
     pnpm --filter @opensteer/runner deploy --legacy --prod /output/runner && \
     node scripts/verify-deployed-package.cjs apps/runner/package.json /output/runner/package.json && \
     find /output/runner -depth -name '*claude-agent-sdk-*' -exec rm -rf {} +
