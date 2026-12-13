@@ -2,7 +2,7 @@ import { createApp, InMemoryFileSystem, installDependencies } from "@cloudflare/
 import { entrySource } from "@opensteer/plugin-framework/entry";
 import type { AppEntrypoint } from "@opensteer/plugin-framework/contract";
 import { servedSourceFile } from "../../../plugin-framework/src/internal/source-rule.ts";
-import { withoutUrlSecrets } from "@opensteer/plugin-engine-utils/url-policy";
+import { runBuild } from "./compile-slot.ts";
 import type { Plugin } from "esbuild";
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
@@ -21,7 +21,7 @@ const vendor: {
 } = JSON.parse(vendorText);
 const entry = "__plugin_entry.ts";
 const encoder = new TextEncoder();
-const { sourceBytes: sourceLimit, bundleBytes: codeLimit, compileMs: buildMs } = limits;
+const { sourceBytes: sourceLimit, bundleBytes: codeLimit } = limits;
 const manifest = z.array(
   z.object({ id: z.int().positive(), file: z.string(), digest: z.string().length(64) }),
 );
@@ -217,7 +217,7 @@ export async function describe(loader: WorkerLoader, modules: Record<string, str
   return value;
 }
 
-async function build(env: Env, input: Compile): Promise<Compiled> {
+async function build(env: Env, input: Compile, signal: AbortSignal): Promise<Compiled> {
   const { files, binary } = sources(input);
   const migrations = await migrationFiles(files);
   const { install, warnings } = dependencies(input.packageJson);
@@ -232,8 +232,13 @@ async function build(env: Env, input: Compile): Promise<Compiled> {
   if (Object.keys(install).length) {
     const installed = await installDependencies(fs, {
       registry: env.NPM_REGISTRY.replace(/\/$/u, "") || "https://registry.npmjs.org",
-      publicFetch: (url, init) => env.PUBLIC_FETCH.fetch(url, init),
+      publicFetch: (url, init) =>
+        env.PUBLIC_FETCH.fetch(url, {
+          ...init,
+          signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal,
+        }),
     });
+    signal.throwIfAborted();
     if (installed.warnings.length) throw new Error(installed.warnings.join("\n"));
   }
   const imports = new Set<string>();
@@ -256,6 +261,7 @@ async function build(env: Env, input: Compile): Promise<Compiled> {
     minify: true,
     __dangerouslyUseEsBuildPluginsDoNotUseOrYouWillBeFired: [pluginFiles(fs, imports, binary)],
   });
+  signal.throwIfAborted();
   const module = built.modules[built.mainModule];
   if (typeof module !== "string" || Object.keys(built.modules).length !== 1)
     throw new Error("Expected a single plugin module.");
@@ -285,28 +291,13 @@ async function build(env: Env, input: Compile): Promise<Compiled> {
   };
 }
 
-let busy = false;
-export async function compilePlugin(env: Env, request: Request): Promise<Compiled> {
-  if (busy) return { ok: false, error: "Another plugin is building. Retry when it finishes." };
-  busy = true;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      request.json().then((body) => build(env, compile.parse(body))),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Build exceeded 180 seconds.")), buildMs);
-      }),
-    ]);
-  } catch (error) {
-    return {
-      ok: false,
-      error: withoutUrlSecrets(error instanceof Error ? error.message : String(error)).slice(
-        0,
-        4000,
-      ),
-    };
-  } finally {
-    clearTimeout(timer);
-    busy = false;
-  }
+export function compilePlugin(env: Env, request: Request, ctx: ExecutionContext) {
+  return runBuild(
+    async (signal) => {
+      const input = compile.parse(await request.json());
+      signal.throwIfAborted();
+      return build(env, input, AbortSignal.any([signal, request.signal]));
+    },
+    (work) => ctx.waitUntil(work),
+  );
 }

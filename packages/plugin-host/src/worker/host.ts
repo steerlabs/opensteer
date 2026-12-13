@@ -692,7 +692,7 @@ export class PluginHost extends DurableObject<Env> {
 }
 
 export default {
-  async fetch(request: Request, env: Env) {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     if (request.headers.get("authorization") !== "Bearer " + env.HOST_TOKEN)
       return failure("Unauthorized", 401);
     const path = new URL(request.url).pathname;
@@ -702,7 +702,7 @@ export default {
         : failure("Expected GET", 405);
     if (path === "/__host/compile")
       return request.method === "POST"
-        ? Response.json(await compilePlugin(env, request))
+        ? Response.json(await compilePlugin(env, request, ctx))
         : failure("Expected POST", 405);
     const plugin = request.headers.get(headers.plugin);
     if (!plugin || plugin.length > 1024) return failure("Missing or invalid plugin");
