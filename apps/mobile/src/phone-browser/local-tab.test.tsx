@@ -12,14 +12,8 @@ import type {
 import type { PagePresence } from "../ui/page-presence.js";
 import { LocalPhoneTab } from "./local-tab.js";
 
-const feed = vi.hoisted(() => ({
-  value: { admitted: true } as { admitted: boolean; error?: unknown },
-}));
 const previews = vi.hoisted(() => ({ remembered: [] as unknown[], bound: [] as unknown[] }));
 
-vi.mock("../browser/browser-stream.js", () => ({
-  useBrowserFeedState: () => feed.value,
-}));
 vi.mock("@opensteer/client/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@opensteer/client/host")>()),
   rememberLocalTabPreview: (_client: unknown, tabId: string, shot: unknown) =>
@@ -34,13 +28,13 @@ vi.mock("./tab-host.js", () => ({
 }));
 
 // The real tab host, for its own re-presentation: its native view and screen chrome stand in here.
-const nativeHost = vi.hoisted(() => ({ ready: null as (() => void) | null }));
+const nativeHost = vi.hoisted(() => ({ focused: true, ready: null as (() => void) | null }));
 vi.mock("react-native", () => ({
   BackHandler: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "native-host" }));
 vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => nativeHost.focused,
   useNavigation: () => ({ setOptions: () => undefined }),
 }));
 vi.mock("react-native-reanimated", () => ({
@@ -79,6 +73,14 @@ function presentation(patch: Partial<PhoneTabPresentation> = {}): PhoneTabPresen
     url: "https://example.com/",
     loading: false,
     navigationFailed: false,
+    navigationError: null,
+    pendingUrl: null,
+    progress: null,
+    residency: "live",
+    security: "https",
+    isGuest: false,
+    profileId: "profile",
+    history: null,
     canGoBack: false,
     canGoForward: false,
     documentId: "document",
@@ -157,10 +159,11 @@ function fixture(
   } as unknown as HostClient;
   const container = document.createElement("div");
   const root = createRoot(container);
-  const render = (presence: PagePresence) =>
+  const render = (presence: PagePresence, connected = true) =>
     act(() =>
       root.render(
         <LocalPhoneTab
+          connected={connected}
           presence={presence}
           deploymentId="deployment"
           hostClient={hostClient}
@@ -176,6 +179,7 @@ function fixture(
       for (const listener of listeners) listener();
     });
   return {
+    hostClient,
     activateTab,
     captureLocalPreview,
     /** Lets a held capture finish encoding. */
@@ -195,7 +199,7 @@ function fixture(
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  feed.value = { admitted: true };
+  nativeHost.focused = true;
   previews.remembered.length = 0;
   previews.bound.length = 0;
 });
@@ -203,7 +207,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("the page never opens its own tab: the screen's viewer is the one Open, so nothing races it", () => {
+test("the native page retains metadata without asking the Host to activate it", () => {
   const f = fixture();
   try {
     f.render(front);
@@ -225,28 +229,31 @@ test("the page never opens its own tab: the screen's viewer is the one Open, so 
   expect(f.intents.count).toBe(0);
 });
 
-test("once drawn, the page stays through a brief loss of the Host's admission and leaves only with the app", () => {
+test("the native view stays mounted from first paint through lost admission and background", () => {
   const f = fixture();
   try {
-    feed.value = { admitted: false };
+    const retain = vi.spyOn(f.hostClient, "retainBrowserViewer").mockImplementationOnce(() => {
+      throw new Error("stale Host binding");
+    });
     f.render(front);
-    expect(f.container.textContent).toBe("Opening…");
-    feed.value = { admitted: true };
-    f.render(front);
+    expect(retain).toHaveBeenCalledOnce();
     expect(f.container.textContent).toBe("Presented session");
-    // The Host's socket reconnects: the admission drops for a moment, and the page stays.
-    feed.value = { admitted: false };
+    f.render(front, false);
+    expect(f.viewers.open).toBe(0);
     f.render(front);
+    expect(f.viewers.open).toBe(1);
     expect(f.container.textContent).toBe("Presented session");
     f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
     expect(f.container.textContent).toBe("Presented session");
-    // The app leaving takes it; coming back waits for the Host's admission again.
+    const original = f.container.firstChild;
     f.render(background);
-    expect(f.container.textContent).toBe("Opening…");
+    expect(f.container.textContent).toBe("Presented session");
+    expect(f.container.firstChild).toBe(original);
     expect(f.viewers.open).toBe(0);
     f.present({});
     f.render(front);
-    expect(f.container.textContent).toBe("Opening…");
+    expect(f.container.firstChild).toBe(original);
+    expect(f.container.textContent).toBe("Presented session");
     expect(f.activateTab).not.toHaveBeenCalled();
   } finally {
     act(() => f.root.unmount());
@@ -256,9 +263,9 @@ test("once drawn, the page stays through a brief loss of the Host's admission an
 test("offline and covered by this phone, the page is drawn without waiting on the Host", () => {
   const f = fixture();
   try {
-    feed.value = { admitted: false };
     f.present({ offlineStanding: "offline-covered", offlineStandingUntil: 60_000 });
-    f.render(front);
+    f.render(front, false);
+    expect(f.viewers.retained).toEqual([]);
     expect(f.container.textContent).toBe("Presented session");
     expect(f.activateTab).not.toHaveBeenCalled();
   } finally {
@@ -424,10 +431,11 @@ test("an already-ready tab host presents a replacement session it adopts without
     await vi.importActual<typeof import("./tab-host.js")>("./tab-host.js");
   const presentTab = vi.fn(async () => undefined);
   const hideTab = vi.fn(async () => undefined);
+  let page = presentation();
   const manager = {
     presentTab,
     hideTab,
-    getTabPresentation: () => null,
+    getTabPresentation: () => page,
     subscribeTab: () => () => undefined,
     goBack: async () => undefined,
   } as unknown as PhoneBrowserManager;
@@ -457,6 +465,16 @@ test("an already-ready tab host presents a replacement session it adopts without
     // The same admission again presents nothing more.
     await act(async () => render({ ...replacement }));
     expect(presentTab).toHaveBeenCalledTimes(2);
+    for (const mount of [true, false]) {
+      nativeHost.focused = false;
+      await act(async () => render(replacement));
+      page = presentation({ mount });
+      nativeHost.focused = true;
+      await act(async () => render(replacement));
+      // A retained page needs no extra mount unless a popup took its visible slot.
+      expect(presentTab).toHaveBeenCalledTimes(mount ? 2 : 3);
+      expect(hideTab).not.toHaveBeenCalled();
+    }
     expect(onError).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());

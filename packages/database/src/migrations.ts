@@ -123,6 +123,11 @@ import {
 export { browserSourceReconnectMigrationName } from "./browser-source-reconnect-migration.js";
 import { uiRestoreMigrationName, applyUiRestore } from "./ui-restore-migration.js";
 export { uiRestoreMigrationName } from "./ui-restore-migration.js";
+import {
+  guestTabTombstonesMigrationName,
+  applyGuestTabTombstones,
+} from "./guest-tab-tombstones-migration.js";
+export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1582,6 +1587,7 @@ export function migrationProvider(options?: {
               [hostPluginsMigrationName]: { up: applyHostPlugins },
               [browserSourceReconnectMigrationName]: { up: applyBrowserSourceReconnect },
               [uiRestoreMigrationName]: { up: applyUiRestore },
+              [guestTabTombstonesMigrationName]: { up: applyGuestTabTombstones },
             }
           : {}),
       };

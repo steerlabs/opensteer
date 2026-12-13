@@ -3274,6 +3274,8 @@ export async function createHostServer(
       case "tab.group.update":
       case "tab.group.delete":
       case "tab.group.close":
+      case "tab.registerLocal":
+      case "tab.syncLocal":
         return dependencies.tabs.executeCommand(userId, command, readmit);
       case "browser.session.dismiss":
         await dependencies.browser.dismissUnconfirmedSession(

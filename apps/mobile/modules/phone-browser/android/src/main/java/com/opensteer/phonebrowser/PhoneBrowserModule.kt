@@ -60,6 +60,7 @@ class PhoneBrowserModule : Module() {
     AsyncFunction("listProfiles") { input: DeploymentRecord, promise: Promise -> work(promise) { list(input) } }
     AsyncFunction("eraseProfile") { input: ProfileRecord, promise: Promise -> work(promise) { erase(input) } }
     AsyncFunction("eraseDeployment") { input: DeploymentRecord, promise: Promise -> work(promise) { eraseDeployment(input) } }
+    AsyncFunction("createLocalTab") { input: CreateTabRecord, promise: Promise -> work(promise, { owner -> owner.pool.main.post { owner.publishReady(input.tabId) } }) { create(input, local = true) } }
     AsyncFunction("createTab") { input: CreateTabRecord, promise: Promise -> work(promise, { owner -> owner.pool.main.post { owner.publishReady(input.tabId) } }) { create(input) } }
     AsyncFunction("destroyTab") { input: TabRef, promise: Promise -> work(promise) { destroy(input) } }
     AsyncFunction("suspendTab") { input: SuspendRecord, promise: Promise -> work(promise) { suspend(input) } }

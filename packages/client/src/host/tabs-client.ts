@@ -44,6 +44,7 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
     try {
       const result = await send(command);
       const tab = result.tab as Tab;
+      port.store.clearLocalClosed(tab.tabId);
       const current = port.store.applyCommand({ layout: result.layout, tabs: [tab] });
       if (
         current &&
@@ -108,6 +109,25 @@ export function createTabsClient(port: TabsClientPort): TabsClient {
       const { type: _type, layout, ...result } = await send({ type: "tab.group.close", groupId });
       port.store.applyCommand({ layout });
       return result;
+    },
+    async registerLocalTab(input) {
+      const { type: _type, ...result } = await send({ type: "tab.registerLocal", ...input });
+      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] });
+      return result;
+    },
+    async syncLocalTabs(input) {
+      const { type: _type, ...result } = await send({ type: "tab.syncLocal", ...input });
+      port.store.applyLocalSync({ ...result, tabs: result.tabs as Tab[] }, input.closedTabIds);
+      return result;
+    },
+    upsertLocalTab(tab, options) {
+      port.store.upsertLocalTab(tab, options);
+    },
+    patchLocalTab(tabId, patch) {
+      port.store.patchLocalTab(tabId, patch);
+    },
+    markLocalClosed(tabId) {
+      port.store.markLocalClosed(tabId);
     },
   };
 }

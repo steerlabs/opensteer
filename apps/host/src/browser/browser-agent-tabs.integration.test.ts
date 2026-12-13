@@ -94,11 +94,18 @@ integration("page tab adapter", () => {
       .where("id", "=", f.runnerId)
       .execute();
     const tabs = new TabStore(database as unknown as Kysely<DatabaseSchema>);
-    const launcher = new FakeIsolatingLauncher();
+    const launcher = Object.assign(new FakeIsolatingLauncher(), {
+      localProfiles: {
+        engine: "chromium" as const,
+        createFiles: async () => undefined,
+        release: async () => "released" as const,
+      },
+    });
     const runtime = new BrowserRuntime({
       runtimeId: "tabs-test",
       launcher,
-      sessionFilesRoot: root,
+      localProfiles: { root: join(root, "profiles") },
+      sessionFilesRoot: join(root, "session-files"),
       ticketVerifier: {
         verify: async (token) =>
           BrowserAttachTicketClaimsSchema.parse(
@@ -106,6 +113,7 @@ integration("page tab adapter", () => {
           ),
       },
     });
+    await runtime.prepare();
     const connections: RuntimeConnection[] = [],
       errors: unknown[] = [];
     const browser = new BrowserService({
@@ -113,6 +121,11 @@ integration("page tab adapter", () => {
       hostOrigin: new URL("http://127.0.0.1"),
       personal: true,
       repository: personalBrowserRepository(store),
+      localProfiles: new BrowserLocalProfiles({
+        deploymentId: f.deploymentId,
+        baseUrl: new URL("http://127.0.0.1"),
+        repository: store,
+      }),
       tabs,
       tabPlaces: { write: async () => false, notice: () => {} },
       signer: new BrowserAttachTicketSigner({
@@ -138,6 +151,7 @@ integration("page tab adapter", () => {
             ? {
                 runtimeId: "tabs-test",
                 placementKey: "test",
+                localProfileStorage: runtime.localProfileStorage!,
                 cdpBoundary: true,
                 sharedControl: true,
                 surfaceState: 1,
@@ -173,9 +187,15 @@ integration("page tab adapter", () => {
       bindingGeneration: f.bindingGeneration,
     };
     const actor = { kind: "run", claims } as const;
+    const savedProfile = await store.createBrowserProfile({
+      name: "Agent Saved Profile",
+      ownerId: f.userId,
+      homeRunnerId: f.runnerId,
+      idempotencyKey: "agent-tabs-profile",
+    });
     const descriptor = await browser.pageTabs.open(
       actor,
-      { kind: "page", url: "https://example.com/saved", guest: true },
+      { kind: "page", url: "https://example.com/saved", profileId: savedProfile.id },
       "page",
     );
     const initialContext = [...launcher.browsersByPartition.values()].at(-1)!
@@ -243,7 +263,7 @@ integration("page tab adapter", () => {
     );
     const siblingWrite = await browser.pageTabs.open(
       actor,
-      { kind: "page", url: "https://example.com/sibling", guest: true },
+      { kind: "page", url: "https://example.com/sibling", profileId: savedProfile.id },
       "sibling",
     );
     await tabs.open(siblingWrite, "sibling");
@@ -335,7 +355,11 @@ integration("page tab adapter", () => {
     // The first session, the reopened tab's, and one restore for each tab.
     expect(connections).toHaveLength(4);
     const context = restoredContext;
-    const opener = context.pages()[0] as FakePage;
+    // The profile shares its context across sessions, including retained and closed pages.
+    const presentation = runtime.presentSurface(restored.sessionId, row.id);
+    const opener = presentation?.page;
+    presentation?.release();
+    if (!(opener instanceof FakePage)) throw new Error("Restored page missing");
     opener.navigate("https://example.com/after-sibling", "A after sibling restoration");
     context.addPage(
       new FakePage({ opener, title: "Popup after sibling", url: "https://example.com/popup" }),

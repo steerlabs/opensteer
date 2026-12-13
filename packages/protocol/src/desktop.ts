@@ -15,6 +15,10 @@ import { HostCapabilitySchema } from "@opensteer/deployment-authority";
 import { ComputerViewRefSchema } from "./computer-view.js";
 import { ComputerAppIdentitySchema, PresenceProofSchema } from "@opensteer/core";
 import {
+  BrowserNavigationErrorSchema,
+  BrowserProfileIdSchema,
+  BrowserTabHistorySchema,
+  PageOpenUrlSchema,
   AccountSignInProviderSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
@@ -1874,16 +1878,66 @@ export const DesktopBrowserPresentResultSchema = z.strictObject({
 });
 export type DesktopBrowserPresentResult = z.infer<typeof DesktopBrowserPresentResultSchema>;
 
-export const DesktopBrowserPresentationUpdateInputSchema = z.strictObject({
-  presentationId: DesktopBrowserPresentationIdSchema,
-  rect: DesktopWindowRectSchema.optional(),
-  surfaceId: BrowserSurfaceIdSchema.optional(),
+/** Local command channel. A command can only address the currently placed revision. */
+export const DesktopBrowserLocalCommandSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("tab.requestClose") }),
+  z.strictObject({ type: z.literal("navigation.go"), url: PageOpenUrlSchema }),
+  z.strictObject({ type: z.literal("navigation.back") }),
+  z.strictObject({ type: z.literal("navigation.forward") }),
+  z.strictObject({
+    type: z.literal("navigation.goToHistory"),
+    index: z.number().int().nonnegative().safe(),
+  }),
+  z.strictObject({ type: z.literal("navigation.reload"), ignoreCache: z.boolean().optional() }),
+  z.strictObject({ type: z.literal("navigation.stop") }),
+  z.strictObject({ type: z.literal("zoom.set"), factor: z.number().min(0.25).max(5) }),
+  z.strictObject({ type: z.literal("zoom.reset") }),
+]);
+export type DesktopBrowserLocalCommand = z.infer<typeof DesktopBrowserLocalCommandSchema>;
+
+/** A local page has an identity before it has a window placement or a Host viewer. */
+export const DesktopLocalPageOpenSchema = z.strictObject({
+  type: z.literal("open"),
+  deploymentId: DeploymentIdSchema,
+  runnerId: RunnerIdSchema,
+  tabId: BrowserSurfaceIdSchema.refine(
+    (id) => id.startsWith("bsf_") && z.uuid().safeParse(id.slice(4)).success,
+  ),
+  profileId: BrowserProfileIdSchema.nullable(),
+  url: PageOpenUrlSchema,
 });
+export type DesktopLocalPageOpen = z.infer<typeof DesktopLocalPageOpenSchema>;
+const DesktopLocalPageCommandSchema = z.discriminatedUnion("type", [
+  DesktopLocalPageOpenSchema,
+  z.strictObject({
+    type: z.enum(["requestClose", "discard"]),
+    sessionId: BrowserSessionIdSchema,
+    tabId: BrowserSurfaceIdSchema,
+  }),
+]);
+
+export const DesktopBrowserPresentationUpdateInputSchema = z.union([
+  z.strictObject({ localPage: DesktopLocalPageCommandSchema, local: z.never().optional() }),
+  z.strictObject({
+    local: z
+      .strictObject({
+        revision: DesktopBrowserPresentationRevisionSchema,
+        surfaceId: BrowserSurfaceIdSchema,
+        command: DesktopBrowserLocalCommandSchema,
+      })
+      .optional(),
+    presentationId: DesktopBrowserPresentationIdSchema,
+    rect: DesktopWindowRectSchema.optional(),
+    surfaceId: BrowserSurfaceIdSchema.optional(),
+  }),
+]);
 export type DesktopBrowserPresentationUpdateInput = z.infer<
   typeof DesktopBrowserPresentationUpdateInputSchema
 >;
 
 export const DesktopBrowserPresentationUpdateResultSchema = z.strictObject({
+  sessionId: BrowserSessionIdSchema.optional(),
+  closed: z.boolean().optional(),
   revision: DesktopBrowserPresentationRevisionSchema,
 });
 export type DesktopBrowserPresentationUpdateResult = z.infer<
@@ -1921,6 +1975,48 @@ export type DesktopForwardedKey = z.infer<typeof DesktopForwardedKeySchema>;
 
 export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
+    type: z.literal("local-tab-ended"),
+    tabId: BrowserSurfaceIdSchema,
+    sessionId: BrowserSessionIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("local-tab"),
+    openerTabId: BrowserSurfaceIdSchema.optional(),
+    background: z.boolean().optional(),
+    tabId: BrowserSurfaceIdSchema,
+    sessionId: BrowserSessionIdSchema,
+    url: z.string().max(16_384),
+    title: z.string().max(1_024),
+    loading: z.boolean(),
+    pendingUrl: z.string().max(16_384).nullable(),
+    progress: z.number().min(0).max(1).nullish(),
+    navigationError: BrowserNavigationErrorSchema.nullable(),
+    history: BrowserTabHistorySchema.nullish(),
+  }),
+  z.strictObject({
+    type: z.literal("close-requested"),
+    presentationId: DesktopBrowserPresentationIdSchema,
+    revision: DesktopBrowserPresentationRevisionSchema,
+    surfaceId: BrowserSurfaceIdSchema,
+  }),
+  z.strictObject({
+    type: z.literal("navigation"),
+    presentationId: DesktopBrowserPresentationIdSchema,
+    revision: DesktopBrowserPresentationRevisionSchema,
+    sessionId: BrowserSessionIdSchema,
+    surfaceId: BrowserSurfaceIdSchema,
+    url: z.string().max(16_384),
+    pendingUrl: z.string().max(16_384).nullable(),
+    loading: z.boolean(),
+    progress: z.number().min(0).max(1).nullable(),
+    navigationError: BrowserNavigationErrorSchema.nullable(),
+    history: BrowserTabHistorySchema.nullish(),
+    canGoBack: z.boolean(),
+    canGoForward: z.boolean(),
+    zoomFactor: z.number().finite().positive(),
+  }),
+  z.strictObject({
+    zoomFactor: z.number().finite().positive().optional(),
     /** The app view's zoom factor: one of the renderer's CSS pixels spans this many window DIPs. */
     appZoomFactor: z.number().finite().positive(),
     bounds: DesktopWindowRectSchema,

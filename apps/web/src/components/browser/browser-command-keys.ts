@@ -12,6 +12,7 @@ interface BrowserCommandKeys {
   native: boolean;
   loading: boolean;
   hardReload: boolean;
+  zoom?: ((direction: -1 | 0 | 1) => void) | undefined;
   canGoBack: boolean | undefined;
   canGoForward: boolean | undefined;
   stageRef: RefObject<HTMLDivElement | null>;
@@ -59,7 +60,10 @@ export function useBrowserCommandKeys(options: BrowserCommandKeys): void {
         });
       const command = (event.metaKey || event.ctrlKey) && !event.altKey;
       const key = event.key.toLowerCase();
-      if (desktop && command && !event.shiftKey && key === "l") {
+      if (state.zoom && command && ["=", "+", "-", "0"].includes(key)) {
+        consume();
+        state.zoom(key === "0" ? 0 : key === "-" ? -1 : 1);
+      } else if (desktop && command && !event.shiftKey && key === "l") {
         consume();
         if (state.finding) state.stopFind();
         state.setFinding(false);

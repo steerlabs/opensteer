@@ -14,7 +14,9 @@ export function parseNavigationInput(value: string): NavigationInput {
     const address = navigationUrl(`http://[${ipv6[1]}]${ipv6[2] ?? ""}`);
     if (address.kind === "url") return address;
   }
-  const explicitPort = /^(?:\[[^\]]+\]|[^/:\s]+):\d+(?:[/?#]|$)/u.test(trimmed);
+  const portMatch = /^(?:\[[^\]]+\]|[^/:\s]+):(\d+)(?:[/?#]|$)/u.exec(trimmed);
+  const explicitPort = portMatch !== null;
+  const isHttpsPort = portMatch?.[1] === "443";
   const hasScheme = /^[a-z][a-z0-9+.-]*:/iu.test(trimmed) && !explicitPort;
   if (hasScheme) return navigationUrl(trimmed);
   if (/\s/u.test(trimmed)) return { kind: "search", query: trimmed };
@@ -26,10 +28,21 @@ export function parseNavigationInput(value: string): NavigationInput {
   }
   const host = url.hostname;
   const localhost = host === "localhost" || host.endsWith(".localhost");
-  const ip = host.startsWith("[") || parse(host).isIp;
-  const knownTld = host.includes(".") && parse(host).isIcann;
-  if (!localhost && !ip && !explicitPort && !knownTld) return { kind: "search", query: trimmed };
-  return navigationUrl(`${localhost || ip || explicitPort ? "http" : "https"}://${trimmed}`);
+  const localNetwork =
+    !host.startsWith(".") &&
+    !host.includes("..") &&
+    (host.endsWith(".local") || host.endsWith(".internal"));
+  const parsedHost = host.startsWith("[") ? null : parse(host);
+  const ip = parsedHost === null || parsedHost.isIp;
+  const knownTld = host.includes(".") && (parsedHost?.isIcann ?? false);
+  if (!localhost && !localNetwork && !ip && !explicitPort && !knownTld)
+    return { kind: "search", query: trimmed };
+  const scheme = isHttpsPort
+    ? "https"
+    : localhost || localNetwork || ip || explicitPort
+      ? "http"
+      : "https";
+  return navigationUrl(`${scheme}://${trimmed}`);
 }
 
 function navigationUrl(value: string): NavigationInput {

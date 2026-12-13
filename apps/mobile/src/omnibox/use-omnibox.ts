@@ -31,7 +31,7 @@ import {
   useStartPagePlugins,
 } from "@opensteer/client/react";
 import type { ClientReadState } from "@opensteer/client/reads";
-import type { TabId, TabTarget } from "@opensteer/core";
+import { DeviceIdSchema, type TabId, type TabTarget } from "@opensteer/core";
 import type { ApprovedComputerApp, PluginSummaryView } from "@opensteer/protocol";
 import * as Haptics from "expo-haptics";
 import {
@@ -43,6 +43,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { openOnPhone, useLocalBrowserRunner } from "../browser/local-tabs.js";
 import { preconnectRemotePageMedia } from "../browser/preconnect-remote-page-media.js";
 import { useHereDeviceId } from "../computers/here-device.js";
 import type { ActionLineValue } from "../ui/action-line.js";
@@ -94,6 +95,7 @@ export interface StartPageSources {
   readonly approvedAppsFresh: boolean;
   readonly browserProfileHomes: HostSnapshot["browserProfileHomes"];
   readonly browsing: boolean;
+  readonly localRunner: string | null;
   readonly connected: boolean;
   readonly hereId: string | null;
   readonly machines: HostSnapshot["machines"];
@@ -116,7 +118,8 @@ export function useStartPageSources(
   deploymentId: string,
   active: boolean,
 ): StartPageSources {
-  const browsing = useHostSelector(hostClient, selectBrowsing);
+  const localRunner = useLocalBrowserRunner(hostClient);
+  const browsing = useHostSelector(hostClient, selectBrowsing) || localRunner !== null;
   const machines = useHostSelectorWhen(hostClient, active, selectMachines, noMachines);
   const browserProfiles = useHostSelectorWhen(
     hostClient,
@@ -179,6 +182,7 @@ export function useStartPageSources(
     approvedApps,
     approvedAppsFresh,
     browserProfileHomes,
+    localRunner,
     browsing,
     connected,
     hereId,
@@ -303,6 +307,7 @@ export interface TabOpener {
  */
 export function useTabOpener(config: {
   readonly actionKey: string;
+  readonly viewport?: { width: number; height: number } | undefined;
   readonly choice: BrowserIdentityChoice;
   readonly hostClient: HostClient;
   readonly index: Pick<StartPageIndex, "profiles">;
@@ -310,7 +315,7 @@ export function useTabOpener(config: {
   readonly onShow: (tabId: TabId) => void;
   readonly sources: Pick<
     StartPageSources,
-    "browserProfileHomes" | "browsing" | "hereId" | "machines"
+    "browserProfileHomes" | "browsing" | "hereId" | "machines" | "localRunner"
   >;
   /** Scopes unavailable warnings to the identity + query that produced them. */
   readonly warningScope?: string;
@@ -389,6 +394,16 @@ export function useTabOpener(config: {
           : input;
       if (target === cancelledOpen || target === null) return;
       if (token !== generationRef.current || !latestIsCurrentRef.current()) return;
+      const local = openOnPhone(
+        hostClient,
+        target,
+        config.viewport ? { viewport: config.viewport } : {},
+      );
+      if (local) {
+        latestOnShowRef.current(local.tabId);
+        await raceCancellation(local.opened, token);
+        return;
+      }
       preconnectRemotePageMedia(hostClient, target, {
         localMachineId: hereIdRef.current,
       });
@@ -459,6 +474,13 @@ export function useTabOpener(config: {
       // refusal line instead of an uncaught exception.
       void openResolvedTarget(
         () => {
+          if (sources.localRunner && identity.kind === "guest")
+            return {
+              kind: "page",
+              guest: true,
+              computerId: DeviceIdSchema.parse(sources.localRunner),
+              url,
+            };
           const input = newTabTarget(
             { browserProfileHomes: sources.browserProfileHomes, machines: sources.machines },
             identity,
@@ -478,6 +500,7 @@ export function useTabOpener(config: {
       index,
       openResolvedTarget,
       sources.browserProfileHomes,
+      sources.localRunner,
       sources.browsing,
       sources.hereId,
       sources.machines,
@@ -553,6 +576,7 @@ export interface Omnibox {
  */
 export function useOmnibox(config: {
   readonly actionKey: string;
+  readonly viewport?: { width: number; height: number } | undefined;
   readonly active: boolean;
   readonly deploymentId: string;
   readonly guest?: boolean;
@@ -581,7 +605,7 @@ export function useOmnibox(config: {
   const { choice, pick } = useBrowseChoice(hostClient, { active, guest: guest === true });
   const profileId = choice.kind === "profile" ? choice.profileId : null;
   const history = useHistoryWhile(hostClient, active && sources.browsing);
-  const index = useMemo(
+  const catalog = useMemo(
     () =>
       active
         ? startPageIndex({
@@ -603,6 +627,24 @@ export function useOmnibox(config: {
       sources.snapshot,
     ],
   );
+  // Local pages remain available when the Host cannot see this phone's placement.
+  const index = useMemo(() => {
+    const { localRunner, snapshot } = sources;
+    if (!active || !localRunner) return catalog;
+    const localProfiles = new Set(
+      snapshot.browserProfiles
+        .filter((item) => item.homeRunnerId === localRunner)
+        .map((item) => item.id),
+    );
+    return {
+      ...catalog,
+      profiles: catalog.profiles.map((profile) =>
+        profile.identity.kind === "guest" || localProfiles.has(profile.identity.profileId)
+          ? { ...profile, available: true, away: null }
+          : profile,
+      ),
+    };
+  }, [active, catalog, sources.localRunner, sources.snapshot]);
   const profiles = useMemo(
     () =>
       active && sources.browsing
@@ -614,6 +656,7 @@ export function useOmnibox(config: {
     profiles.find((profile) => sameIdentity(profile.identity, choice)) ?? profiles[0] ?? null;
   const choiceKey = choice.kind === "guest" ? "guest" : `profile:${choice.profileId}`;
   const opener = useTabOpener({
+    viewport: config.viewport,
     actionKey,
     choice,
     hostClient,

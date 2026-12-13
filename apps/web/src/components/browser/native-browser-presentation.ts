@@ -1,6 +1,8 @@
+import type { BrowserNavigationError, BrowserTabHistory } from "@opensteer/core";
 import { BrowserSessionIdSchema, type BrowserSurfaceId } from "@opensteer/core";
 import type { HostClient } from "@opensteer/client/host";
 import type {
+  DesktopBrowserLocalCommand,
   DesktopBrowserPresentationEvent,
   DesktopBrowserPresentationTarget,
   DesktopWindowRect,
@@ -23,13 +25,77 @@ import {
 export type BrowserHandoff = "pending" | "admitted" | "terminal";
 
 export type NativeBrowserPlacement = Extract<DesktopBrowserPresentationEvent, { type: "placed" }>;
+export type NativeBrowserNavigation = Extract<
+  DesktopBrowserPresentationEvent,
+  { type: "navigation" }
+>;
 export interface NativePlacementStore {
   readonly get: () => NativeBrowserPlacement | null;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+export interface NativeProgressStore {
+  readonly get: () => number | null;
   readonly subscribe: (listener: () => void) => () => void;
 }
 type FindResult = Extract<DesktopBrowserPresentationEvent, { type: "find" }>;
 
 const placementSettleMs = 150;
+
+function sameNavigationError(
+  left: BrowserNavigationError | null,
+  right: BrowserNavigationError | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.code === right.code &&
+    left.failedUrl === right.failedUrl &&
+    left.detail === right.detail
+  );
+}
+
+function sameTabHistory(
+  left: BrowserTabHistory | null | undefined,
+  right: BrowserTabHistory | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left.index !== right.index || left.entries.length !== right.entries.length) return false;
+  for (let i = 0; i < left.entries.length; i++) {
+    const a = left.entries[i]!;
+    const b = right.entries[i]!;
+    if (a.index !== b.index || a.url !== b.url || a.title !== b.title) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether two `navigation` events carry the same React-chrome-visible fields outside
+ * continuous `progress` ticks. Pure `progress` updates flow through `progressStore`
+ * directly into the progress bar leaf without re-rendering the view or toolbar.
+ */
+function sameNavigationChrome(
+  left: NativeBrowserNavigation | null,
+  right: NativeBrowserNavigation | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.presentationId === right.presentationId &&
+    left.revision === right.revision &&
+    left.sessionId === right.sessionId &&
+    left.surfaceId === right.surfaceId &&
+    left.url === right.url &&
+    left.pendingUrl === right.pendingUrl &&
+    left.loading === right.loading &&
+    left.canGoBack === right.canGoBack &&
+    left.canGoForward === right.canGoForward &&
+    left.zoomFactor === right.zoomFactor &&
+    sameNavigationError(left.navigationError, right.navigationError) &&
+    sameTabHistory(left.history, right.history)
+  );
+}
 
 function sameRect(left: DesktopWindowRect | null, right: DesktopWindowRect): boolean {
   return (
@@ -57,6 +123,7 @@ function samePlacementState(
     left.sessionId !== right.sessionId ||
     left.surfaceId !== right.surfaceId ||
     left.appZoomFactor !== right.appZoomFactor ||
+    left.zoomFactor !== right.zoomFactor ||
     left.glass !== right.glass ||
     (left.parked === true) !== (right.parked === true) ||
     left.croppedBottom !== right.croppedBottom ||
@@ -107,15 +174,12 @@ export function useBrowserPresentationMode(
     let current = true;
     void bridge
       .isLocal({ sessionId: BrowserSessionIdSchema.parse(sessionId) })
-      .then(async (local) => {
-        const capable = local
-          ? ((await hostClient.browserTargetControlAvailable?.()) ?? null)
-          : false;
-        if (current && capable !== null)
+      .then((local) => {
+        if (current)
           setResult({
             hostClient,
             sessionId,
-            mode: capable ? "native" : "streamed",
+            mode: local ? "native" : "streamed",
             error: null,
           });
       })
@@ -140,7 +204,6 @@ export function useBrowserPresentationMode(
 export function useNativeBrowserPresentation({
   active,
   handoff,
-  admissionId,
   sessionId,
   surfaceId,
   stageRef,
@@ -148,7 +211,6 @@ export function useNativeBrowserPresentation({
 }: {
   readonly active: boolean;
   readonly handoff: BrowserHandoff;
-  readonly admissionId: string | undefined;
   readonly sessionId: string;
   readonly surfaceId: BrowserSurfaceId;
   readonly stageRef: RefObject<HTMLDivElement | null>;
@@ -156,6 +218,7 @@ export function useNativeBrowserPresentation({
 }) {
   const bridge = desktopBridge()?.browserPresentation;
   const target = useRef<DesktopBrowserPresentationTarget | null>(null);
+  const [navigation, setNavigation] = useState<NativeBrowserNavigation | null>(null);
   const [placement, setPlacement] = useState<NativeBrowserPlacement | null>(null);
   const latestPlacement = useRef<NativeBrowserPlacement | null>(null);
   const placementListeners = useRef(new Set<() => void>());
@@ -171,17 +234,30 @@ export function useNativeBrowserPresentation({
     }),
     [],
   );
+  const latestProgress = useRef<number | null>(null);
+  const progressListeners = useRef(new Set<() => void>());
+  const progressStore = useMemo<NativeProgressStore>(
+    () => ({
+      get: () => latestProgress.current,
+      subscribe: (listener) => {
+        progressListeners.current.add(listener);
+        return () => {
+          progressListeners.current.delete(listener);
+        };
+      },
+    }),
+    [],
+  );
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [findResult, setFindResult] = useState<FindResult | null>(null);
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
-  const desired = useRef({ active, handoff, admissionId, sessionId, surfaceId, generation: 0 });
+  const desired = useRef({ active, handoff, sessionId, surfaceId, generation: 0 });
   const previous = desired.current;
   desired.current = {
     active,
     handoff,
-    admissionId,
     sessionId,
     surfaceId,
     generation:
@@ -189,7 +265,6 @@ export function useNativeBrowserPresentation({
       Number(
         previous.active !== active ||
           previous.handoff !== handoff ||
-          previous.admissionId !== admissionId ||
           previous.sessionId !== sessionId ||
           previous.surfaceId !== surfaceId,
       ),
@@ -216,12 +291,23 @@ export function useNativeBrowserPresentation({
     let blockedGeneration: number | null = null;
     let pendingEvents: DesktopBrowserPresentationEvent[] = [];
     let committedPlacement: NativeBrowserPlacement | null = null;
+    let committedNavigation: NativeBrowserNavigation | null = null;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     const clearSettleTimer = () => {
       if (settleTimer !== null) {
         clearTimeout(settleTimer);
         settleTimer = null;
       }
+    };
+    const publishProgress = (next: number | null) => {
+      if (latestProgress.current === next) return;
+      latestProgress.current = next;
+      for (const listener of progressListeners.current) listener();
+    };
+    const commitNavigation = (next: NativeBrowserNavigation | null) => {
+      committedNavigation = next;
+      publishProgress(next?.progress ?? null);
+      setNavigation(next);
     };
     const publishPlacement = (next: NativeBrowserPlacement | null) => {
       if (latestPlacement.current === next) return;
@@ -235,7 +321,13 @@ export function useNativeBrowserPresentation({
       setPlacement(next);
     };
     const event = (event: DesktopBrowserPresentationEvent, buffer = true) => {
-      if (event.type === "key" || event.type === "window-focus") return;
+      if (
+        event.type === "key" ||
+        event.type === "window-focus" ||
+        event.type === "local-tab" ||
+        event.type === "local-tab-ended"
+      )
+        return;
       if (busy && buffer && event.type !== "ended") {
         pendingEvents.push(event);
         return;
@@ -252,7 +344,24 @@ export function useNativeBrowserPresentation({
       if (event.type !== "ended" && showingGeneration !== desired.current.generation) return;
       if ("revision" in event && event.revision < current.revision) return;
       if ("revision" in event) target.current = { ...current, revision: event.revision };
-      if (event.type === "placed") {
+      if (event.type === "navigation") {
+        if (event.sessionId === showingSession && event.surfaceId === showingSurface) {
+          const merged =
+            event.history === undefined &&
+            committedNavigation &&
+            committedNavigation.sessionId === event.sessionId &&
+            committedNavigation.surfaceId === event.surfaceId &&
+            committedNavigation.history !== undefined
+              ? { ...event, history: committedNavigation.history }
+              : event;
+          if (!sameNavigationChrome(committedNavigation, merged)) {
+            commitNavigation(merged);
+          } else {
+            publishProgress(merged.progress);
+          }
+          if (merged.navigationError) finishPending();
+        }
+      } else if (event.type === "placed") {
         if (!samePlacementState(committedPlacement, event)) {
           commitPlacement(event);
         } else {
@@ -282,8 +391,8 @@ export function useNativeBrowserPresentation({
       else if (event.type === "fullscreen") setFullscreen(event.active);
       else if (event.type === "ended") {
         finishPending();
-        // A released view can mount again when the browser watcher supplies a
-        // fresh admission. Layout changes alone must not retry a closed socket.
+        // Only an explicit new selection can revive an ended presentation.
+        commitNavigation(null);
         blockedGeneration = showingGeneration;
         target.current = null;
         commitPlacement(null);
@@ -306,6 +415,7 @@ export function useNativeBrowserPresentation({
       const current = target.current;
       target.current = null;
       commitPlacement(null);
+      commitNavigation(null);
       setFullscreen(false);
       setFindResult(null);
       nativeBrowserPresented(null);
@@ -347,6 +457,12 @@ export function useNativeBrowserPresentation({
       const box = element.getBoundingClientRect();
       const rect: DesktopWindowRect = { x: box.x, y: box.y, width: box.width, height: box.height };
       if (!rect.width || !rect.height) {
+        if (
+          document.visibilityState === "hidden" &&
+          showingSession === next.sessionId &&
+          showingSurface === next.surfaceId
+        )
+          return;
         release();
         return;
       }
@@ -432,7 +548,11 @@ export function useNativeBrowserPresentation({
     };
     const queueLayout = () => queue(false);
     const visibility = () => {
-      if (document.visibilityState !== "hidden" || !frame) return;
+      if (document.visibilityState !== "hidden") {
+        queue(true);
+        return;
+      }
+      if (!frame) return;
       cancelAnimationFrame(frame);
       frame = 0;
       queued = false;
@@ -482,11 +602,33 @@ export function useNativeBrowserPresentation({
   }, [active, bridge, stageRef]);
   useLayoutEffect(() => {
     schedule.current(true);
-  }, [handoff, admissionId, sessionId, surfaceId]);
+  }, [handoff, sessionId, surfaceId]);
   const focusPage = useCallback(() => {
     if (bridge && target.current) void bridge.focusPage(target.current).catch(() => undefined);
   }, [bridge]);
+  const command = useCallback(
+    async (command: DesktopBrowserLocalCommand) => {
+      const current = target.current;
+      if (
+        !bridge ||
+        !current ||
+        desired.current.surfaceId !== surfaceId ||
+        desired.current.sessionId !== sessionId
+      )
+        throw new Error("The local page is no longer selected.");
+      return bridge.update({
+        presentationId: current.presentationId,
+        local: { revision: current.revision, surfaceId, command },
+      });
+    },
+    [bridge, sessionId, surfaceId],
+  );
   return {
+    navigation:
+      active && navigation?.sessionId === sessionId && navigation.surfaceId === surfaceId
+        ? navigation
+        : null,
+    command,
     bridge,
     error: active ? error : null,
     findResult,
@@ -494,6 +636,7 @@ export function useNativeBrowserPresentation({
     fullscreen,
     placement,
     placementStore,
+    progressStore,
     target,
   };
 }

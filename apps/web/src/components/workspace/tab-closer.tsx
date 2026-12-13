@@ -3,11 +3,18 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import type { TabId } from "@opensteer/core";
+import { BrowserSessionIdSchema, type BrowserSessionId, type TabId } from "@opensteer/core";
+import type {
+  DesktopBrowserLocalCommand,
+  DesktopBrowserPresentationUpdateResult,
+} from "@opensteer/protocol/desktop";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { closeLocalTab, localOpening, reconcileClose } from "./navigation.js";
 import {
   createClientAction,
   type ActionOutcome,
@@ -22,13 +29,19 @@ import { actionLine } from "../use-action.js";
 /**
  * Closing removes tabs from the person's list and ends a page tab's page, as a
  * regular browser does, whoever opened it; it never quits an app, stops a
- * phone, stops an agent's task or stops a server, so it asks nothing first. Nothing here changes what the middle shows: when the tab
+ * phone, stops an agent's task or stops a server. Native pages get the same
+ * chance to cancel a close from any gesture. When the tab
  * there leaves the list, its neighbour takes it ([succession](./place-succession.ts)).
  *
  * A close that didn't happen leaves the tab in the list, so its outcome is
  * said on that tab's row, whichever control asked: never a toast.
  */
+type CloseGuard = (
+  command: DesktopBrowserLocalCommand,
+) => Promise<DesktopBrowserPresentationUpdateResult>;
 interface TabCloser {
+  readonly guards: Map<TabId, CloseGuard>;
+  remember(tabId: TabId, sessionId: BrowserSessionId): void;
   close(tabIds: readonly TabId[]): void;
   outcome(tabId: TabId): ClientAction<TabId, void> | null;
   subscribe(tabId: TabId, listener: () => void): () => void;
@@ -44,6 +57,20 @@ function useCloser(): TabCloser {
 export function useTabCloser(): (place: Pick<PlaceItem, "key">) => void {
   const closer = useCloser();
   return useCallback((place) => closer.close([place.key]), [closer]);
+}
+
+/** The selected native page supplies its revision-fenced command to every close gesture. */
+export function useTabCloseGuard(tabId: TabId, guard: CloseGuard | null, sessionId?: string) {
+  const closer = useCloser();
+  useLayoutEffect(() => {
+    if (!guard) return;
+    closer.guards.set(tabId, guard);
+    const session = BrowserSessionIdSchema.safeParse(sessionId);
+    if (session.success) closer.remember(tabId, session.data);
+    return () => {
+      if (closer.guards.get(tabId) === guard) closer.guards.delete(tabId);
+    };
+  }, [closer, guard, sessionId, tabId]);
 }
 
 const idle = { key: "", running: false, outcome: null, issue: null } as const;
@@ -123,10 +150,68 @@ function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void 
       return classifyClientFailure(error).code === "not_found" ? false : null;
     }
   };
+  const guards = new Map<TabId, CloseGuard>();
+  const background = new Map<TabId, { sessionId: BrowserSessionId; dispose(): void }>();
+  const confirming = new Set<TabId>();
+  const confirm = async (
+    id: TabId,
+    guard: CloseGuard | undefined,
+    opening: ReturnType<typeof localOpening>,
+  ) => {
+    const snapshot = hostClient.getSnapshot();
+    if (opening?.ready) await opening.ready.catch(() => undefined);
+    if (!snapshot.tabs.get(id)) return;
+    if (guard) {
+      if (!(await guard({ type: "tab.requestClose" })).closed) return;
+    } else {
+      const sessionId = opening?.sessionId ?? background.get(id)?.sessionId;
+      if (sessionId) {
+        const result = await desktopBridge()?.browserPresentation?.update({
+          localPage: { type: "requestClose", tabId: id, sessionId },
+        });
+        if (!result?.closed) return;
+      }
+    }
+    if (opening) return closeLocalTab(hostClient, id);
+    if (!snapshot.tabs.get(id)) return;
+    hostClient.markLocalClosed(id);
+    reconcileClose(
+      hostClient,
+      { deploymentId: snapshot.deploymentId, userId: snapshot.user?.id ?? null },
+      async () => {
+        const result = await hostClient.closeTabs([id]);
+        const refusal = result.failed.find((row) => row.tabId === id);
+        if (refusal && refusal.error.code !== "not_found")
+          throw tabCloseRefused(refusal.error.code);
+      },
+    );
+  };
   return {
+    guards,
+    remember(id, sessionId) {
+      if (background.get(id)?.sessionId === sessionId) return;
+      background.get(id)?.dispose();
+      const { tabs } = hostClient.getSnapshot();
+      const dispose = tabs.subscribeTab(id, () => {
+        if (tabs.get(id)) return;
+        dispose();
+        background.delete(id);
+      });
+      background.set(id, { sessionId, dispose });
+    },
     close(tabIds) {
-      if (!tabIds.length) return;
-      const ids = [...new Set(tabIds)];
+      const ids = [...new Set(tabIds)].filter((id) => {
+        if (confirming.has(id)) return false;
+        const guard = guards.get(id);
+        const opening = localOpening(hostClient, id);
+        if (!guard && !opening?.ready && !background.has(id)) return true;
+        confirming.add(id);
+        void confirm(id, guard, opening)
+          .catch(() => undefined)
+          .finally(() => confirming.delete(id));
+        return false;
+      });
+      if (!ids.length) return;
       let batch: ReturnType<HostClient["closeTabs"]> | undefined;
       const rows = ids.map((tabId) => {
         const action = createClientAction<TabId, void>(hostClient, {
@@ -183,6 +268,8 @@ function createTabCloser(hostClient: HostClient): TabCloser & { dispose(): void 
     },
     dispose() {
       for (const action of new Set(latest.values())) action.dispose();
+      for (const entry of background.values()) entry.dispose();
+      background.clear();
       latest.clear();
       listeners.clear();
     },

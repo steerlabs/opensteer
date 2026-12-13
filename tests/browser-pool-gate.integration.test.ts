@@ -2352,13 +2352,13 @@ it("ends the page of a tab the person closes, by the route the web app's close c
   site.listen(0, "127.0.0.1");
   await once(site, "listening");
   const address = `http://127.0.0.1:${(site.address() as AddressInfo).port}/reopen-me`;
-  const j = await journey("person-close-page");
+  const j = await journey("person-close-page", { profile: true });
   try {
     const home = await j.startHome();
-    const { sessionId, tabId } = await home.service.openTab(
-      j.task.userId,
-      j.command("person-close"),
-    );
+    const { sessionId, tabId } = await home.service.openTab(j.task.userId, {
+      ...j.command("person-close"),
+      identity: { kind: "profile", profileId: j.profile!.id },
+    });
     const page = await j.draft();
     await page.cdp.send("Page.navigate", { url: address });
     await vi.waitFor(
@@ -2398,6 +2398,13 @@ it("ends the page of a tab the person closes, by the route the web app's close c
     expect(home.coordinator.reattaching(sessionId)).toBe(false);
     expect(await listBrowserPoolDocumentLosses(j.database, j.task.userId, tabId)).toEqual([]);
     // Reopened, the tab loads its address again, as the web app's reopen and activate do.
+    const retained = await j.tabs.get(j.task.userId, tabId, true);
+    expect(retained).toMatchObject({
+      profileId: j.profile!.id,
+      pageBinding: null,
+      url: address,
+      closedAt: expect.any(Date),
+    });
     await j.tabs.reopen(j.task.userId, tabId, "person-reopen");
     const reopened = await j.tabs.get(j.task.userId, tabId);
     expect(reopened?.closedAt).toBeNull();
@@ -5506,7 +5513,7 @@ it("V8 & V9 (Sol Round 6): tab_open hides ungranted profiles with identical read
 });
 
 /** A person's page tab on the pool, at an address of its own, and the web app's close route. */
-async function personPage(name: string, options: { profile?: boolean } = {}) {
+async function personPage(name: string, options: { profile?: boolean; savedTab?: boolean } = {}) {
   const site = createServer((request, response) => {
     response.writeHead(200, { "content-type": "text/html" });
     response.end(`<!doctype html><title>${request.url}</title>`);
@@ -5515,9 +5522,14 @@ async function personPage(name: string, options: { profile?: boolean } = {}) {
   await once(site, "listening");
   const origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
   const address = `${origin}/person-page`;
-  const j = await journey(name, options.profile ? { profile: true } : {});
+  const j = await journey(name, options.profile || options.savedTab ? { profile: true } : {});
   const home = await j.startHome();
-  const { sessionId, tabId } = await home.service.openTab(j.task.userId, j.command(name));
+  const { sessionId, tabId } = await home.service.openTab(j.task.userId, {
+    ...j.command(name),
+    ...(options.savedTab
+      ? { identity: { kind: "profile" as const, profileId: j.profile!.id } }
+      : {}),
+  });
   const page = await j.draft();
   await page.cdp.send("Page.navigate", { url: address });
   await vi.waitFor(
@@ -5620,7 +5632,7 @@ it("ends a closed tab's pooled page whatever it shows: a navigation while the cl
 });
 
 it("never reuses a closed tab's pooled page: close, reopen and close again end both pages", async () => {
-  const t = await personPage("person-close-reopen-close");
+  const t = await personPage("person-close-reopen-close", { savedTab: true });
   try {
     const firstEnded = t.ended(t.page.page);
     // The first page's close waits before its frames: the tab is reopened meanwhile.
@@ -5753,6 +5765,10 @@ it("closes, at the wake, a parked session whose last tab the person closed: an o
     expect(await t.home.coordinator.tryPark()).toBe("parked");
     // Closed while parked: its page closes at the next wake.
     expect((await t.tabs.close(t.person, [t.tabId], "close-parked")).closed).toEqual([t.tabId]);
+    expect(await t.j.tabs.get(t.j.task.userId, t.tabId, true)).toBeNull();
+    await expect(t.j.tabs.reopen(t.j.task.userId, t.tabId, "guest-undo")).rejects.toMatchObject({
+      code: "not_found",
+    });
     await t.home.service.openTab(t.j.task.userId, t.j.command("wake"));
     await vi.waitFor(async () => expect((await t.j.row(t.sessionId))?.state).toBe("closed"), {
       timeout: 18_000,
@@ -5795,7 +5811,7 @@ it("ends, after a Home restart, the page of a tab closed just before it: the one
 });
 
 it("loads a tab closed and reopened while parked in a new page at the wake, and ends the old one", async () => {
-  const t = await personPage("person-close-parked-reopen");
+  const t = await personPage("person-close-parked-reopen", { savedTab: true });
   try {
     await vi.waitFor(() => expect(t.home.coordinator.gate.held).toBe(0));
     expect(await t.home.coordinator.tryPark()).toBe("parked");

@@ -2,12 +2,54 @@ import { z } from "zod";
 
 import {
   AgentConnectionIdSchema,
+  BrowserHistoryItemSchema,
+  BrowserHistoryItemViewSchema,
+  BrowserNavigationErrorKindSchema,
+  BrowserNavigationErrorSchema,
+  BrowserNavigationErrorViewSchema,
+  BrowserSecurityStateSchema,
   BrowserSurfaceIdSchema,
+  BrowserTabHistorySchema,
+  BrowserTabHistoryViewSchema,
+  BrowserTabResidencySchema,
   RunnerIdSchema,
   ThreadIdSchema,
+  browserHistoryMenuMaxEntries,
+  classifyNavigationError,
+  createLocalTabId,
+  deriveBrowserSecurityState,
+  type BrowserHistoryItem,
+  type BrowserNavigationError,
+  type BrowserNavigationErrorKind,
+  type BrowserSecurityState,
+  type BrowserTabHistory,
+  type BrowserTabResidency,
+  type ClassifyNavigationErrorInput,
 } from "@opensteer/core";
 
 import { keyedStreamSchema } from "./keyed-stream.js";
+export {
+  BrowserHistoryItemSchema,
+  BrowserHistoryItemViewSchema,
+  BrowserNavigationErrorKindSchema,
+  BrowserNavigationErrorSchema,
+  BrowserNavigationErrorViewSchema,
+  BrowserSecurityStateSchema,
+  BrowserTabHistorySchema,
+  BrowserTabHistoryViewSchema,
+  BrowserTabResidencySchema,
+  browserHistoryMenuMaxEntries,
+  classifyNavigationError,
+  createLocalTabId,
+  deriveBrowserSecurityState,
+  type BrowserHistoryItem,
+  type BrowserNavigationError,
+  type BrowserNavigationErrorKind,
+  type BrowserSecurityState,
+  type BrowserTabHistory,
+  type BrowserTabResidency,
+  type ClassifyNavigationErrorInput,
+};
 export const browserPersonalTabUrlMaxLength = 16_384;
 
 export const browserFaviconMaxBytes = 16 * 1_024;
@@ -53,7 +95,32 @@ export const BrowserSessionOpenerSchema = z.discriminatedUnion("kind", [
 ]);
 
 export const BrowserIconKeySchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-export const BrowserTabRecordSchema = z.strictObject({
+const browserTabNavigationFields = {
+  pendingUrl: z.string().max(browserPersonalTabUrlMaxLength).nullable().optional(),
+  progress: z.number().min(0).max(1).nullable().optional(),
+  navigationError: BrowserNavigationErrorSchema.nullable().optional(),
+  residency: BrowserTabResidencySchema.optional(),
+  security: BrowserSecurityStateSchema.optional(),
+  history: BrowserTabHistorySchema.optional(),
+} as const;
+
+function checkNavigationErrorConsistency(
+  value: {
+    readonly navigationFailed: boolean;
+    readonly navigationError?: BrowserNavigationError | null | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.navigationError != null && !value.navigationFailed) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["navigationFailed"],
+      message: "navigationFailed must be true when navigationError is present.",
+    });
+  }
+}
+
+const BrowserTabRecordBaseSchema = z.strictObject({
   id: BrowserSurfaceIdSchema,
   state: z.enum(["live", "suspended"]),
   title: z.string().max(256),
@@ -66,6 +133,7 @@ export const BrowserTabRecordSchema = z.strictObject({
   geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   loading: z.boolean(),
   navigationFailed: z.boolean(),
+  ...browserTabNavigationFields,
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
   sizedByAgent: z.boolean(),
@@ -78,6 +146,9 @@ export const BrowserTabRecordSchema = z.strictObject({
    */
   reopenedAt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
 });
+export const BrowserTabRecordSchema = BrowserTabRecordBaseSchema.superRefine(
+  checkNavigationErrorConsistency,
+);
 export type BrowserTabRecord = z.infer<typeof BrowserTabRecordSchema>;
 export const BrowserTabStreamMetaSchema = z.strictObject({
   activeId: BrowserSurfaceIdSchema.nullable(),
@@ -92,14 +163,16 @@ export const BrowserSavedTabStreamSchema = keyedStreamSchema(
   z.strictObject({ id: BrowserSurfaceIdSchema }),
   z.strictObject({}),
 );
-export const BrowserViewerSurfaceSchema = BrowserTabRecordSchema.omit({
+export const BrowserViewerSurfaceSchema = BrowserTabRecordBaseSchema.omit({
   icon: true,
   order: true,
   openerId: true,
   creatorAttachmentId: true,
   sizeHolder: true,
-}).extend({
-  favicon: BrowserFaviconSchema.nullable(),
-  sizeOwner: z.enum(["none", "self", "other"]).optional(),
-});
+})
+  .extend({
+    favicon: BrowserFaviconSchema.nullable(),
+    sizeOwner: z.enum(["none", "self", "other"]).optional(),
+  })
+  .superRefine(checkNavigationErrorConsistency);
 export type BrowserViewerSurface = z.infer<typeof BrowserViewerSurfaceSchema>;

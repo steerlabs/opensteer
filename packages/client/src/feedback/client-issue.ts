@@ -156,6 +156,7 @@ const rejectionReasons: Readonly<Record<string, string>> = {
   "draft-unverified": "The draft may have changed or been discarded. Edit to recover your message.",
   "browser-session-closed": "This tab is closed.",
   "browser-tab-closed": "This tab is closed.",
+  "browser-tab-open-failed": "Couldn’t open this page. Try again.",
   // Only a page that took no input at all for minutes fills its lane: the rest is delivered.
   "browser-input-overload": "The page isn't responding.",
   "browser-capture-limit": "Too many pages are being watched.",

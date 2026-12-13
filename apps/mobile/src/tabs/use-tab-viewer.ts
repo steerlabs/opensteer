@@ -29,7 +29,7 @@ export type TabViewerState =
   | { readonly status: "ready"; readonly viewer: TabViewer }
   | { readonly status: "failed"; readonly error: string };
 
-/** How long each calm wait lasts before the ask is made again; past the last, it is said as failed. */
+/** Reattach with bounded backoff while this viewer is in front. */
 export const tabViewerWaitsMs: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000];
 
 /** Refusals that only say the device or its link is away for now, never that the tab cannot open. */
@@ -37,6 +37,9 @@ const transientCodes = new Set([
   "runner_offline",
   "runner-unavailable",
   "transport-disconnected",
+  "transport-unreachable",
+  "transport-timed-out",
+  "outcome-unknown",
   "primary-lost",
   "target-suspended",
 ]);
@@ -44,16 +47,18 @@ const transientCodes = new Set([
 /** Whether a failed Open only waits on the connection or the device coming back. */
 export function tabOpenWaits(error: unknown): boolean {
   const failure = classifyClientFailure(error);
-  if (failure.kind === "cancelled") return false;
-  // An Open that may have happened is never asked again on its own: each ask carries a fresh
-  // idempotency key, so it is said honestly and the tab list reconciles it.
-  if (
-    failure.outcomeUnknown === true ||
-    failure.reason === "outcome-unknown" ||
-    failure.code === "outcome-unknown"
-  )
-    return false;
+  // Activation reconciles an existing tab ID. Only the first ask may spend a wake intent.
+  if (failure.kind === "cancelled" || failure.outcomeUnknown) return true;
   if (transientCodes.has(failure.code) || transientCodes.has(failure.reason)) return true;
+  if (
+    failure.kind === "service" &&
+    error &&
+    typeof error === "object" &&
+    "status" in error &&
+    typeof error.status === "number" &&
+    error.status >= 500
+  )
+    return true;
   return (failure.kind === "service" || failure.kind === "transport") && failure.retryable;
 }
 
@@ -102,8 +107,6 @@ export function useTabViewer(
   const queuedRetryTabs = useRef(new Set<TabId>());
   /** Calm waits spent on this tab since its last answer. */
   const waits = useRef(0);
-  /** Tabs whose last activation ended with an uncertain outcome: never auto-rerun on foreground/reconnect. */
-  const unconfirmedTabs = useRef(new Map<TabId, string>());
   const activeTabId = useRef(tabId);
   activeTabId.current = tabId;
   const mounted = useRef(true);
@@ -152,14 +155,11 @@ export function useTabViewer(
           answer.state.viewer.kind === "page" &&
           answer.state.viewer.sessionId !== fastPage.sessionId))
     );
-  const unconfirmedError = unconfirmedTabs.current.get(tabId);
   const state: TabViewerState = answerCurrent
     ? answer.state
     : fastPage
       ? ({ status: "ready", viewer: fastPage } as const)
-      : unconfirmedError !== undefined
-        ? ({ status: "failed", error: unconfirmedError } as const)
-        : ({ status: "activating" } as const);
+      : { status: "activating" };
   const current = state.status === "ready" ? state.viewer : null;
   const view = current?.kind === "window" || current?.kind === "phone" ? current.view : null;
   useOwnerViewRemoval(hostClient, view?.viewId ?? "", view?.generation ?? 0, reconnect.removed);
@@ -167,13 +167,9 @@ export function useTabViewer(
     waits.current = 0;
   }, [hostClient, tabId]);
   useEffect(() => {
-    if (fastPage) unconfirmedTabs.current.delete(tabId);
-  }, [fastPage, tabId]);
-  useEffect(() => {
     if (
       !live ||
       fastPage ||
-      unconfirmedTabs.current.has(tabId) ||
       reconnect.getSnapshot() !== "idle" ||
       (!available && tried.current === attempt)
     )
@@ -204,7 +200,6 @@ export function useTabViewer(
         (viewer) => {
           pendingTabs.current.delete(tabId);
           queuedRetryTabs.current.delete(tabId);
-          unconfirmedTabs.current.delete(tabId);
           if (mounted.current) setForcedTab((prev) => (prev === tabId ? null : prev));
           // An answer for a tab no longer here wakes nothing.
           const source = phoneSource(viewer);
@@ -224,28 +219,25 @@ export function useTabViewer(
         (error: unknown) => {
           pendingTabs.current.delete(tabId);
           const retryQueued = queuedRetryTabs.current.delete(tabId);
-          if (mounted.current) setForcedTab((prev) => (prev === tabId ? null : prev));
-          const failure = classifyClientFailure(error);
-          const uncertain =
-            failure.outcomeUnknown === true ||
-            failure.reason === "outcome-unknown" ||
-            failure.code === "outcome-unknown";
-          const words = failureWords(error, tabActionSpecs.open, "This tab could not open.") ?? "";
-          if (uncertain) unconfirmedTabs.current.set(tabId, words);
+          // A stale binding is still stale if reattachment failed. Only a successful
+          // activation above may let the cached viewer satisfy this forced retry.
           if (!mounted.current || activeTabId.current !== tabId) return;
           inflight.current = false;
-          if (retryQueued && !uncertain && enabledNow.current) {
+          if (retryQueued && enabledNow.current) {
             waits.current = 0;
             setAttempt((value) => value + 1);
             return;
           }
           // The phone or its link is only away for now: wait calmly and ask again on our own.
-          if (tabOpenWaits(error) && waits.current < tabViewerWaitsMs.length) {
-            waits.current++;
+          if (tabOpenWaits(error)) {
+            waits.current = Math.min(waits.current + 1, tabViewerWaitsMs.length);
             setAnswer({ state: { status: "waiting" }, tabId });
             return;
           }
           waits.current = 0;
+          const words =
+            failureWords(error, tabActionSpecs.open, "This tab could not open.") ||
+            "This tab could not open.";
           setAnswer({ state: { error: words, status: "failed" }, tabId });
         },
       );
@@ -271,7 +263,7 @@ export function useTabViewer(
   useEffect(() => {
     const was = link.current;
     link.current = { available, connected };
-    if (waitingAnswer === null || !connected || !available) return;
+    if (waitingAnswer === null || !live || !available) return;
     const delay =
       !was.available && available
         ? 0
@@ -280,7 +272,7 @@ export function useTabViewer(
       if (!inflight.current) setAttempt((value) => value + 1);
     }, delay);
     return () => clearTimeout(timer);
-  }, [available, connected, waitingAnswer]);
+  }, [available, connected, live, waitingAnswer]);
   // V8: what follows an answer is decided by the answer and the tab's row, not by timing. A tab
   // that slept under the shown view is asked for once more (a new ask; it keeps what is shown and
   // spends no Open); a tab the answer itself found asleep shows its status with Try again.
@@ -309,7 +301,6 @@ export function useTabViewer(
     hostClient.invalidatePageBinding?.(tabId, boundPageSession ?? undefined);
     setForcedTab(tabId);
     waits.current = 0;
-    unconfirmedTabs.current.delete(tabId);
     setAnswer(null);
     setAttempt((value) => value + 1);
   }, [boundPageSession, hostClient, intent, reconnect.reset, tabId]);

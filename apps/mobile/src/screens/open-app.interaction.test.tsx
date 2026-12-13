@@ -19,6 +19,9 @@ import { BrowserProfileIdSchema, WindowIdSchema, type Tab } from "@opensteer/cor
 import type { PluginSummaryView } from "@opensteer/protocol";
 import { createBrowsingChoiceStorage } from "../client/browsing-choice-storage.js";
 import { typeInto } from "../../test-support/tab-screen-mocks.js";
+import { bindLocalTabs } from "../browser/local-tabs.js";
+import { FakePhoneBrowserNative } from "../phone-browser/fake-native.test-support.js";
+import { PhoneBrowserManager } from "../phone-browser/manager.js";
 import { OpenAppScreen } from "./open-app.js";
 
 vi.mock("expo-haptics", () => ({
@@ -912,6 +915,7 @@ it.each(["computer-view-limit", "locked-screen"])(
 );
 
 it.each([
+  ["browser-tab-open-failed", "Couldn’t open this page. Try again."],
   [
     "browser-pool-refused",
     "Your Cloud Computer’s browser can’t start right now. Your tabs and sign-ins are kept.",
@@ -925,25 +929,22 @@ it.each([
     "browser-pool-unreachable",
     "Your Cloud Computer’s browser couldn’t be reached. Try again in a moment.",
   ],
-])(
-  "shows the Cloud Computer pool reason (%s) when opening a site fails",
-  async (reason, expectedText) => {
-    const w = await setup();
-    w.open.mockRejectedValue(
-      new HostClientRequestError({
-        code: "conflict",
-        message: expectedText,
-        reason,
-        status: 409,
-      }),
-    );
-    await w.render();
-    await type("example.com");
-    await submit();
-    expect(container.textContent).toContain(expectedText);
-    expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
-  },
-);
+])("shows the browser refusal (%s) when opening a site fails", async (reason, expectedText) => {
+  const w = await setup();
+  w.open.mockRejectedValue(
+    new HostClientRequestError({
+      code: "conflict",
+      message: expectedText,
+      reason,
+      status: 409,
+    }),
+  );
+  await w.render();
+  await type("example.com");
+  await submit();
+  expect(container.textContent).toContain(expectedText);
+  expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
+});
 
 it("opens what is typed as a site, or else as a search, with the chosen profile", async () => {
   const w = await setup();
@@ -1319,6 +1320,71 @@ it("does not prematurely retain a browser viewer when opening a page tab", async
   const tab = await openedTab(w.open);
   expect(w.host.tabViewer(tab.tabId)?.kind).toBe("page");
   expect(retainBrowserViewer).not.toHaveBeenCalled();
+});
+
+it("submits krillion.com as Guest offline before native creation settles and keeps its DNS failure in the tab", async () => {
+  const w = await setup({ guest: true });
+  w.snapshot.connection = "connecting";
+  w.snapshot.network = "offline";
+  w.snapshot.browserAvailable = false;
+  const native = new FakePhoneBrowserNative();
+  const manager = new PhoneBrowserManager({
+    deploymentId: "deployment",
+    runnerId: "rnr_00000000-0000-4000-8000-00000000000a",
+    uuid: () => crypto.randomUUID(),
+    native,
+  });
+  await manager.initialize();
+  const gate = Promise.withResolvers<void>();
+  const create = native.createLocalTab.bind(native);
+  const url = "https://krillion.com/";
+  const navigationError = { kind: "dns", code: "-1003", failedUrl: url } as const;
+  const creating = vi.spyOn(native, "createLocalTab").mockImplementation(async (input) => {
+    await gate.promise;
+    const metadata = await create(input);
+    return { ...metadata, navigationError, navigationFailed: true };
+  });
+  const sync = vi.spyOn(w.host, "syncLocalTabs");
+  const detach = bindLocalTabs(w.host, "deployment", manager);
+  try {
+    await w.render();
+    await type("krillion.com");
+    await submit();
+    expect(creating).toHaveBeenCalledOnce();
+    const tabId = creating.mock.calls[0]![0].tabId;
+    expect(tabId).toMatch(/^bsf_/);
+    expect(creating.mock.calls[0]![0]).toMatchObject({
+      url,
+      viewport: { width: 393, height: 852 },
+    });
+    expect(w.snapshot.tabs.get(tabId)).toMatchObject({ profile: null, url, loading: true });
+    expect(w.snapshot.tabs.strip.ordered).toContain(tabId);
+    expect(state.dispatch.mock.calls).toEqual([
+      [
+        {
+          type: "REPLACE",
+          payload: {
+            name: "WorkspaceBrowser",
+            params: {
+              arrival: "new-tab",
+              deploymentId: "deployment",
+              tabId,
+            },
+          },
+        },
+      ],
+    ]);
+    expect(manager.getTabPresentation(tabId)).toBeNull();
+    await act(async () => gate.resolve());
+    expect(w.snapshot.tabs.get(tabId)).toMatchObject({ navigationError, loading: false, url });
+    expect(w.open).not.toHaveBeenCalled();
+    expect(sync).not.toHaveBeenCalled();
+    expect(state.goBack).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("The new tab can’t be shown right now.");
+  } finally {
+    await act(async () => detach());
+    await manager.dispose();
+  }
 });
 
 it("switches to an already-open tab on Return when its exact address is typed", async () => {

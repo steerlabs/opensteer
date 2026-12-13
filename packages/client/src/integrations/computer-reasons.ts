@@ -331,6 +331,8 @@ export function computerReasonWords(
       return "Opensteer restarted, so this view closed.";
     case "computer-view-limit":
       return "Too many views are open. Close one and try again.";
+    case "browser-tab-open-failed":
+      return "Couldn’t open this page. Try again.";
     default:
       return `${names.phone ? names.machine : names.target} can’t be shown right now.`;
   }

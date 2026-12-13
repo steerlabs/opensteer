@@ -39,11 +39,12 @@ internal enum class TabState { LIVE, RETAINED, DISCARDED }
 internal object RetainedTabAdoption {
   fun require(epoch: Int, allocationEpoch: Int, state: TabState, session: String, generation: Int,
     previousSession: String, previousGeneration: Int, store: String, requestedStore: String?, guestOwner: String?,
-    adoptLive: Boolean = false) {
-    val allowLive = adoptLive && requestedStore != null && guestOwner == null
+    adoptLive: Boolean = false, localGuestViewer: Boolean = false) {
+    val localGuest = localGuestViewer && requestedStore == null && guestOwner?.startsWith("local-") == true
+    val allowLive = adoptLive && (localGuest || (requestedStore != null && guestOwner == null))
     val validEpoch = if (allowLive) epoch >= allocationEpoch else epoch > allocationEpoch
     if (!validEpoch || (state == TabState.LIVE && !allowLive) || session != previousSession || generation != previousGeneration ||
-      (if (requestedStore == null) guestOwner != previousSession else requestedStore != store || guestOwner != null)) throw BrowserFailure("forbidden")
+      (if (requestedStore == null) !localGuest && guestOwner != previousSession else requestedStore != store || guestOwner != null)) throw BrowserFailure("forbidden")
   }
 }
 
@@ -84,6 +85,11 @@ internal class PoolLedger(private val liveLimit: Int = 2, private val retainedLi
   private val states = linkedMapOf<String, TabState>()
   private val retained = linkedSetOf<String>()
   fun state(tabId: String) = states[tabId] ?: throw BrowserFailure("target-closed")
+  // Reserve without borrowing either live slot. Commit to the LRU only after construction.
+  fun reserve(tabId: String) {
+    if (states.containsKey(tabId)) throw BrowserFailure("tab-exists")
+    states[tabId] = TabState.DISCARDED
+  }
   fun create(tabId: String) {
     if (states.containsKey(tabId)) throw BrowserFailure("tab-exists")
     if (states.values.count { it == TabState.LIVE } >= liveLimit) throw BrowserFailure("target-suspended")
@@ -215,4 +221,125 @@ internal object DownloadCookies {
     fun port(uri: java.net.URI) = if (uri.port >= 0) uri.port else if (uri.scheme.equals("https",true)) 443 else 80
     source.scheme?.lowercase() in setOf("http","https") && source.scheme.equals(target.scheme,true) && source.host != null && source.host.equals(target.host,true) && port(source) == port(target)
   } catch (_: Exception) { false }
+}
+
+/**
+ * Throttles and deduplicates rapid WebChromeClient progress ticks so intermediate updates stay
+ * quiet on the RN bridge (~55ms cadence) while 0%, 100%, and first ticks emit immediately.
+ */
+internal class ProgressCoalescer(private val minIntervalMs: Long = 55L) {
+  sealed class Decision {
+    data class Emit(val value: Double) : Decision()
+    data class Delayed(val delayMs: Long) : Decision()
+    object Drop : Decision()
+  }
+
+  private var lastPercent: Int? = null
+  private var lastEmittedAtMs: Long? = null
+
+  fun reset() {
+    lastPercent = null
+    lastEmittedAtMs = null
+  }
+
+  fun evaluate(rawPercent: Int, nowMs: Long): Decision {
+    val percent = rawPercent.coerceIn(0, 100)
+    if (percent == lastPercent) return Decision.Drop
+    val boundary = percent == 0 || percent == 100
+    val previousAt = lastEmittedAtMs
+    if (previousAt == null || boundary || nowMs - previousAt >= minIntervalMs) {
+      lastPercent = percent
+      lastEmittedAtMs = nowMs
+      return Decision.Emit(percent / 100.0)
+    }
+    return Decision.Delayed((minIntervalMs - (nowMs - previousAt)).coerceAtLeast(1L))
+  }
+
+  fun flush(rawPercent: Int, nowMs: Long): Double? {
+    val percent = rawPercent.coerceIn(0, 100)
+    if (percent == lastPercent) return null
+    lastPercent = percent
+    lastEmittedAtMs = nowMs
+    return percent / 100.0
+  }
+}
+
+internal data class HistoryEntryKey(val index: Int, val url: String, val title: String)
+
+internal data class HistorySnapshotKey(val index: Int, val entries: List<HistoryEntryKey>)
+
+internal data class TabMetadataFingerprint(
+  val generation: Int,
+  val documentId: String,
+  val geometryRevision: Long,
+  val captureRevision: Long,
+  val title: String,
+  val url: String,
+  val loading: Boolean,
+  val navigationError: Map<String, String>?,
+  val pendingUrl: String?,
+  val progressPercent: Int?,
+  val historyVersion: Int,
+  val residency: String,
+  val canGoBack: Boolean,
+  val canGoForward: Boolean,
+  val width: Int,
+  val height: Int,
+)
+
+/** A terminal callback is valid only for the still-pending main-frame attempt. */
+internal class BrowserNavigation {
+  var attempt = 0L
+    private set
+  var pending: String? = null
+    private set
+  var error: Map<String, String>? = null
+    private set
+  val failedUrl get() = error?.get("failedUrl")
+
+  fun begin(url: String): Long {
+    pending = url
+    error = null
+    return ++attempt
+  }
+  fun matches(url: String): Boolean {
+    val requested = pending ?: return false
+    if (requested == url) return true
+    // WebView adds "/" to a bare origin. Slashes inside a path are significant.
+    return url == "$requested/" && requested.substringAfter("://").none { it in "/?#" }
+  }
+  fun finish(version: Long, url: String): Boolean {
+    if (attempt != version || !matches(url)) return false
+    pending = null
+    return true
+  }
+  fun stop() { attempt++; pending = null }
+  fun fail(version: Long, url: String, code: Int, detail: String): Boolean {
+    if (!finish(version, url)) return false
+    // Some WebView providers send Chromium's cancellation as an unknown error.
+    if ("ERR_ABORTED" in detail) return true
+    val kind = when {
+      "ERR_INTERNET_DISCONNECTED" in detail || "ERR_NETWORK_CHANGED" in detail ||
+        "ERR_ADDRESS_UNREACHABLE" in detail -> "offline"
+      code == -2 -> "dns"
+      code == -6 -> "connection-refused"
+      code == -8 -> "timeout"
+      code == -7 -> "offline"
+      code == -11 || "ERR_CERT_" in detail || "ERR_SSL_" in detail -> "tls"
+      code == -10 || code == -16 -> "blocked"
+      else -> "unknown"
+    }
+    error = mapOf("kind" to kind, "code" to code.toString(), "failedUrl" to url.take(16384), "detail" to detail.take(1000))
+    return true
+  }
+  fun crash(url: String) {
+    stop()
+    error = mapOf("kind" to "crashed", "code" to "RENDER_PROCESS_GONE", "failedUrl" to url.take(16384))
+  }
+  companion object {
+    fun historyWindow(index: Int, count: Int): IntRange {
+      val start = (index - 25).coerceAtMost(count - 50).coerceAtLeast(0)
+      return start until minOf(count, start + 50)
+    }
+  }
 }

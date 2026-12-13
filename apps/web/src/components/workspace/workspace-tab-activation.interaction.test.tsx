@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { expect, it, vi, type MockInstance } from "vitest";
+import { TabTargetSchema } from "@opensteer/core";
 import { placeList } from "@opensteer/client/host";
 import type { MockHostClient } from "@opensteer/client/mock";
+import { beginLocalPage, localOpening, registerOpening, finishLocalOpening } from "./navigation.js";
 import { click, client, element, goTo, mount } from "./workspace.interaction.test-support.js";
 
 it("links a stopped plugin tab to its settings", async () => {
@@ -245,3 +247,61 @@ it("lets an activation's late answer end only its own Opening, never a newer one
   await vi.waitFor(() => expect(element(".owner-view").textContent).not.toContain("Opening"));
   expect(activate.mock.calls.filter(([id]) => id === windowKey)).toHaveLength(2);
 });
+
+it.each(["guest", "profile"])(
+  "projects a local %s tab before registration, then retries the same ID",
+  async (choice) => {
+    await mount("/");
+    vi.stubGlobal("opensteerDesktop", { browserPresentation: {} });
+    const snapshot = client.getSnapshot();
+    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+    const here = machine.id;
+    const url = "https://instant.test/";
+    const target = TabTargetSchema.parse(
+      choice === "guest"
+        ? { kind: "page", guest: true, computerId: machine.id, url }
+        : { kind: "page", profileId: profile.id, url },
+    );
+    const opened = vi.spyOn(client, "openTab");
+    const deferred = Promise.withResolvers<Awaited<ReturnType<typeof client.registerLocalTab>>>();
+    const register = vi.spyOn(client, "registerLocalTab").mockReturnValueOnce(deferred.promise);
+    expect(beginLocalPage(client, target, "another-machine")).toBeNull();
+    let id!: NonNullable<ReturnType<typeof beginLocalPage>>;
+    await act(async () => {
+      id = beginLocalPage(client, target, here)!;
+      expect(id).toMatch(/^bsf_/);
+      expect(client.getSnapshot().tabs.get(id)).toMatchObject({
+        pendingUrl: url,
+        loading: true,
+        progress: 0.15,
+        residency: "starting",
+        url,
+      });
+      await goTo!(`/?panel=browser&tab=${id}`);
+    });
+    expect(
+      element<HTMLInputElement>('.browser-view input[aria-label="Search or enter address"]').value,
+    ).toBe(url);
+    expect(element('.browser-toolbar [role="progressbar"]').getAttribute("aria-valuenow")).toBe(
+      "15",
+    );
+    const first = registerOpening(client, id);
+    expect(register).toHaveBeenCalledOnce();
+    await act(async () => {
+      deferred.reject(new Error("Connection lost."));
+      await expect(first).rejects.toThrow("Connection lost");
+    });
+    await act(async () => {
+      await registerOpening(client, id);
+    });
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(register.mock.calls.map(([input]) => input.tabId)).toEqual([id, id]);
+    expect(opened).not.toHaveBeenCalled();
+    expect(client.getSnapshot().tabs.get(id)?.url).toBe(url);
+    const opening = localOpening(client, id)!;
+    opening.nextUrl = "https://edited.test/";
+    expect(finishLocalOpening(client, id)).toBe(opening.nextUrl);
+    expect(localOpening(client, id)).toBeUndefined();
+  },
+);

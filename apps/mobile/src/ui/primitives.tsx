@@ -39,7 +39,7 @@ import { AddressSentence } from "./address-text.js";
 import { useCopy } from "./copy-mark.js";
 import { useAppForeground } from "./foreground.js";
 import { useReduceMotion } from "./reduce-motion.js";
-import type { SentencePart } from "./sentence-parts.js";
+import { plainSentence, type SentencePart } from "./sentence-parts.js";
 
 /**
  * The pieces every screen is built from.
@@ -256,15 +256,19 @@ export function SecondaryButton(props: {
   readonly busy?: boolean;
   readonly compact?: boolean;
   readonly disabled?: boolean;
-  readonly label: string;
+  /** Its words; one that holds an address comes as parts (`sentence-parts.ts`). */
+  readonly label: string | readonly SentencePart[];
   readonly onPress: () => void;
   /** Red for an act that takes something away, so the colour is the warning. */
   readonly tone?: "default" | "danger";
 }): ReactNode {
   const danger = props.tone === "danger";
+  const accessibilityLabel =
+    props.accessibilityLabel ??
+    (typeof props.label === "string" ? undefined : plainSentence(props.label));
   return (
     <Pressable
-      accessibilityLabel={props.accessibilityLabel}
+      accessibilityLabel={accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ busy: props.busy ?? false, disabled: props.disabled ?? false }}
       disabled={props.disabled === true || props.busy === true}
@@ -279,7 +283,7 @@ export function SecondaryButton(props: {
     >
       {props.busy === true ? (
         <ActivityIndicator color={danger ? color.red : color.ember} />
-      ) : (
+      ) : typeof props.label === "string" ? (
         // A label a person reads whole: it wraps inside the button, which grows to hold it.
         <Text
           maxFontSizeMultiplier={controlFontScaleLimit}
@@ -291,6 +295,16 @@ export function SecondaryButton(props: {
         >
           {props.label}
         </Text>
+      ) : (
+        <AddressSentence
+          maxFontSizeMultiplier={controlFontScaleLimit}
+          parts={props.label}
+          role={props.compact === true ? "secondaryMedium" : "action"}
+          style={[
+            styles.centredLabel,
+            danger ? styles.secondaryButtonDangerLabel : styles.secondaryButtonLabel,
+          ]}
+        />
       )}
     </Pressable>
   );

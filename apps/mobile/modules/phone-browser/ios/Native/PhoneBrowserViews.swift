@@ -47,6 +47,12 @@ private final class KeyboardObserverBag: @unchecked Sendable {
   }
 }
 
+private struct ScrollSample: Equatable {
+  let y: Int
+  let end: Int
+  let person: Bool
+}
+
 final class PhoneBrowserHostView: ExpoView {
   let onReady = EventDispatcher()
   let onPageScroll = EventDispatcher()
@@ -63,7 +69,7 @@ final class PhoneBrowserHostView: ExpoView {
   private weak var page: WKWebView?
   private var loadingObservation: NSKeyValueObservation?
   private var scrollObservation: NSKeyValueObservation?
-  private var lastScroll: [String: AnyHashable]?
+  private var lastScroll: ScrollSample?
   private var refreshing = false
   private var insetsPending = false
   private lazy var refresh: UIRefreshControl = {
@@ -228,10 +234,10 @@ final class PhoneBrowserHostView: ExpoView {
     let isRefreshing = refreshing || refresh.isRefreshing
     UIView.performWithoutAnimation {
       if #available(iOS 26, *) {
-        web.obscuredContentInsets = next
+        if web.obscuredContentInsets != next { web.obscuredContentInsets = next }
       } else {
-        scroll.contentInset = next
-        scroll.verticalScrollIndicatorInsets = next
+        if scroll.contentInset != next { scroll.contentInset = next }
+        if scroll.verticalScrollIndicatorInsets != next { scroll.verticalScrollIndicatorInsets = next }
       }
       let nextTop = Double(web.effectiveContentInsets.top)
       if let pinnedOffset = ObscuredInsetPin.offset(
@@ -320,7 +326,7 @@ final class PhoneBrowserHostView: ExpoView {
     let y = Double(scroll.contentOffset.y + inset.top)
     let end = Double(max(0, scroll.contentSize.height + inset.top + inset.bottom - scroll.bounds.height))
     let person = scroll.isTracking || scroll.isDecelerating
-    let sample: [String: AnyHashable] = ["y": y.rounded(), "end": end.rounded(), "person": person]
+    let sample = ScrollSample(y: Int(y.rounded()), end: Int(end.rounded()), person: person)
     if sample == lastScroll { return }
     lastScroll = sample
     onPageScroll(["y": y, "end": end, "person": person])
@@ -338,8 +344,9 @@ final class PhoneBrowserHostView: ExpoView {
     input.tabId = tabId
     input.kind = "reload"
     do {
-      _ = try PhoneBrowserPool.shared.navigate(input)
-      refreshing = true
+      let result = try PhoneBrowserPool.shared.navigate(input)
+      refreshing = result["submitted"] as? Bool == true
+      if !refreshing { refresh.endRefreshing() }
     } catch { refresh.endRefreshing() }
   }
 

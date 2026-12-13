@@ -15,11 +15,14 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
+import { useOptionalShell } from "../app-shell.js";
 import { DeviceIdSchema } from "@opensteer/core";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
 import { observeResize } from "@opensteer/shared/resizeObserver";
 import {
   approvedAppItemKey,
   everyProfile,
+  machineSelfRunnerId,
   newTabTarget,
   pageOpenTarget,
   profileAwayWords,
@@ -73,6 +76,7 @@ import { useToastToolbar } from "../toast.js";
 import { TaskMark, WorkingRing } from "./task-mark.js";
 import { ProfileAvatar } from "./identity.js";
 import {
+  beginLocalPage,
   destinationPlaceKey,
   placeSelection,
   startPageOrigin,
@@ -141,12 +145,17 @@ export function openWorkspaceWebLink(
     lastChoice: lastBrowsingChoice(scope),
   });
   rememberBrowsingChoice(scope, choice);
-  const show = nav.beginPlaceOperation({ address: url });
   const target = pageOpenTarget(
     replyLinkTarget(snapshot, choice, hereId, url),
     url,
     snapshot.machines,
   );
+  const local = beginLocalPage(hostClient, target, hereId);
+  if (local) {
+    nav.beginPlaceOperation()({ kind: "tab", tabId: local });
+    return;
+  }
+  const show = nav.beginPlaceOperation({ address: url });
   const release = preconnectPage(hostClient, target, hereId);
   void hostClient.openTab(target, { typed: true }).then(
     (tab) => {
@@ -165,17 +174,45 @@ export function openWorkspaceWebLink(
 /* ---- New tab ---- */
 
 /**
- * ⌘T and every `+`: the start page, focused, with nothing opened anywhere
- * until the person chooses. On the start page already, its field takes the
- * keyboard again.
+ * On this desktop, start a blank local page in the chosen identity and focus
+ * its address. Other placements keep the start page and its device picker.
  */
 export function useNewTab() {
   const { nav, selection, startPage } = useWorkspace();
+  const client = useOptionalShell()?.hostClient;
+  const here = useHereId();
   return useCallback(() => {
+    if (client && here && desktopBridge()?.browserPresentation?.update) {
+      const snapshot = client.getSnapshot();
+      const choice = startPageChoice({
+        sourcePlace:
+          selection.kind === "place"
+            ? (placeList(snapshot).find((place) => place.key === selection.destination.tabId) ??
+              null)
+            : null,
+        lastChoice: lastBrowsingChoice({
+          deploymentId: snapshot.deploymentId,
+          userId: snapshot.user?.id ?? null,
+        }),
+      });
+      const machine = snapshot.machines.find((candidate) => candidate.id === here);
+      const runnerId = machine && machineSelfRunnerId(machine);
+      if (runnerId) {
+        const page = pageOpenTarget(
+          choice.kind === "guest"
+            ? { identity: choice, placement: { kind: "runner", runnerId } }
+            : { identity: choice },
+          "about:blank",
+          snapshot.machines,
+        );
+        const tabId = beginLocalPage(client, page, here);
+        if (tabId) return nav.showPlace({ kind: "tab", tabId });
+      }
+    }
     // The middle may show the app a task's agent is using in the launcher's place: then a new one.
     if (selection.kind === "launcher" && startPage.focus()) return;
     nav.showLauncher();
-  }, [nav, selection, startPage]);
+  }, [client, here, nav, selection, startPage]);
 }
 
 /* ---- The start page ---- */
@@ -441,18 +478,36 @@ export const StartPage = memo(function StartPage({
   const profilesFresh =
     connected && scopeKey !== null && snapshot.loadedResources.includes("browser-profile");
 
-  const index = useMemo(
-    () =>
-      startPageIndex({
-        snapshot,
-        places,
-        approvedApps: approvedApps ?? noApprovedApps,
-        plugins,
-        localMachineId,
-        choice,
+  const here = snapshot.machines.find((machine) => machine.id === localMachineId);
+  const localRunner =
+    scopeKey && here && desktopBridge()?.browserPresentation ? machineSelfRunnerId(here) : null;
+  const index = useMemo(() => {
+    const index = startPageIndex({
+      snapshot,
+      places,
+      approvedApps: approvedApps ?? noApprovedApps,
+      plugins,
+      localMachineId,
+      choice,
+    });
+    if (!localRunner) return index;
+    // Local placement remains available while this computer reconnects to the Host.
+    const localProfiles = new Set(
+      snapshot.browserProfiles
+        .filter((profile) => profile.homeRunnerId === localRunner)
+        .map((profile) => profile.id),
+    );
+    return {
+      ...index,
+      profiles: index.profiles.map((profile) => {
+        const local =
+          profile.identity.kind === "guest" || localProfiles.has(profile.identity.profileId);
+        return local && (profile.presentation.kind === "guest" || profile.presentation.available)
+          ? { ...profile, available: true, away: null }
+          : profile;
       }),
-    [approvedApps, choice, localMachineId, places, plugins, snapshot],
-  );
+    };
+  }, [approvedApps, choice, localMachineId, places, plugins, snapshot, localRunner]);
   const historyRevision = useSyncExternalStore(
     hostClient.browserHistory.subscribe,
     hostClient.browserHistory.getRevision,
@@ -630,11 +685,18 @@ export const StartPage = memo(function StartPage({
           : pageOpenTarget(
               placement
                 ? { ...action.target, placement }
-                : newTabTarget(hostClient.getSnapshot(), action.target.identity, localMachineId),
+                : localRunner && action.target.identity.kind === "guest"
+                  ? { ...action.target, placement: { kind: "runner", runnerId: localRunner } }
+                  : newTabTarget(hostClient.getSnapshot(), action.target.identity, localMachineId),
               action.kind === "open-url" ? action.url : webSearchUrl(action.query),
               hostClient.getSnapshot().machines,
             );
       if (action.kind !== "open-tab") rememberBrowsingChoice(scope, choice);
+      const local = beginLocalPage(hostClient, target, localMachineId);
+      if (local) {
+        show({ kind: "tab", tabId: local });
+        return;
+      }
       cancelPreconnect.current = preconnectPage(hostClient, target, localMachineId);
       const tab =
         action.kind === "open-tab"

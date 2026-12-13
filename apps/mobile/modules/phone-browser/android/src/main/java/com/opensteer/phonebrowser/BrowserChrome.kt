@@ -21,7 +21,7 @@ internal class BrowserChrome(
   private val activity: () -> Activity?,
   private val files: SessionFiles,
   private val emit: (Map<String, Any?>) -> Unit,
-  private val popup: (NativeTab, Message) -> Boolean
+  private val popup: (NativeTab, Message, Boolean) -> Boolean
 ) {
   private data class Dialog(val id: String, val tab: NativeTab, val page: PageDialog, var completion: (Boolean, String?) -> Unit, var default: String? = null, var pipe: String? = null, var ui: AlertDialog? = null)
   private data class Chooser(val id: String, val tab: NativeTab, val page: PageChooser, val callback: ValueCallback<Array<Uri>>, val params: WebChromeClient.FileChooserParams)
@@ -33,15 +33,46 @@ internal class BrowserChrome(
 
   fun install(tab: NativeTab, browser: WebView) {
     browser.webChromeClient = object : WebChromeClient() {
-      override fun onReceivedTitle(view: WebView, title: String?) { if (view !== tab.view) return; tab.title = if (view.url == tab.bootstrap) "" else (title ?: "").take(10000); pool.changed(tab) }
-      override fun onProgressChanged(view: WebView, progress: Int) { if (view !== tab.view) return; tab.loading = progress < 100; pool.changed(tab) }
+      override fun onReceivedTitle(view: WebView, title: String?) {
+        if (view !== tab.view) return
+        val next = if (view.url == tab.bootstrap) "" else (title ?: "").take(10000)
+        if (next == tab.title) return
+        tab.title = next
+        if (tab.history != null) pool.updateHistory(tab)
+        pool.changed(tab)
+      }
+      override fun onProgressChanged(view: WebView, progress: Int) {
+        if (view !== tab.view || !tab.loading || tab.failed) return
+        tab.latestRawProgress = progress
+        when (val decision = tab.progressCoalescer.evaluate(progress, SystemClock.uptimeMillis())) {
+          is ProgressCoalescer.Decision.Drop -> return
+          is ProgressCoalescer.Decision.Emit -> {
+            tab.progressRunnable?.let(pool.main::removeCallbacks)
+            tab.progressRunnable = null
+            tab.progress = decision.value
+            pool.changed(tab)
+          }
+          is ProgressCoalescer.Decision.Delayed -> {
+            if (tab.progressRunnable != null) return
+            val flush = Runnable {
+              tab.progressRunnable = null
+              if (tab.view !== view || !tab.loading || tab.failed) return@Runnable
+              val next = tab.progressCoalescer.flush(tab.latestRawProgress, SystemClock.uptimeMillis()) ?: return@Runnable
+              tab.progress = next
+              pool.changed(tab)
+            }
+            tab.progressRunnable = flush
+            pool.main.postDelayed(flush, decision.delayMs)
+          }
+        }
+      }
       override fun onPermissionRequest(request: PermissionRequest) = request.deny()
       override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) = callback.invoke(origin, false, false)
       override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult) = dialog(tab, view, "alert", message, result)
       override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult) = dialog(tab, view, "confirm", message, result)
       override fun onJsPrompt(view: WebView, url: String, message: String, defaultValue: String, result: JsPromptResult) = dialog(tab, view, "prompt", message, result, defaultValue)
       override fun onJsBeforeUnload(view: WebView, url: String, message: String, result: JsResult) = dialog(tab, view, "beforeunload", message, result)
-      override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean = view === tab.view && popup(tab, resultMsg)
+      override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean = view === tab.view && popup(tab, resultMsg, isUserGesture)
       override fun onCloseWindow(window: WebView) {
         if (window === tab.view) tab.pageClose.close(pool.ref(tab), { pool.destroyNow(tab.id) }, emit)
       }

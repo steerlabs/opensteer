@@ -40,7 +40,6 @@ internal class PhoneLifecycle(initialPhase: PhoneLifecyclePhase = PhoneLifecycle
 
 internal object BrowserFenceDisposition {
   private val fullSuspendReasons = setOf(
-    "background",
     "disposed",
     "leaving",
     "deployment-removed",

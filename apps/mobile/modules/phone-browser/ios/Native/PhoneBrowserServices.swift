@@ -77,9 +77,17 @@ final class PhoneBrowserServices: IphoneBrowserServices, @unchecked Sendable {
 
 @available(iOS 17, *)
 @MainActor extension PhoneBrowserServices: PhoneBrowserAdmission {
-  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int) throws {
+  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int, guestSurfaceId: String?) throws {
     let authority = try IphoneBrowserTransport.shared.allocationPermit(permit, epoch: epoch)
     if let sessionId, authority.claims["sessionId"] as? String != sessionId { throw BrowserRefusal.forbidden }
+    if let guestSurfaceId {
+      guard !permit.hasPrefix("action:"),
+        authority.claims["creationOrigin"] as? String == "person",
+        authority.claims["actor"] as? String == "person",
+        authority.claims["access"] as? String == "read-write",
+        authority.claims["tabRestoreVersion"] as? Int == 1,
+        authority.claims["initialSurfaceId"] as? String == guestSurfaceId else { throw BrowserRefusal.forbidden }
+    }
     if let binding {
       guard let identity = authority.claims["identity"] as? [String: Any], identity["kind"] as? String == "profile-local",
         let expected = identity["binding"] as? NSDictionary, expected == binding as NSDictionary else { throw BrowserRefusal.forbidden }

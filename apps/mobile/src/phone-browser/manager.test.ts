@@ -7,7 +7,10 @@ import {
   type BrowserClientMessage,
 } from "@opensteer/protocol/browser";
 import { BrowserRelayToHostMessageSchema } from "@opensteer/protocol/browser-relay";
-import { sameRunnerAuxiliaryFence } from "@opensteer/protocol/runner-auxiliary";
+import {
+  RunnerAuxiliaryFrameFenceSchema,
+  sameRunnerAuxiliaryFence,
+} from "@opensteer/protocol/runner-auxiliary";
 import { RunnerBrowserModuleSchema, RunnerDescriptorSchema } from "@opensteer/protocol";
 import {
   transitionReplayLedger,
@@ -18,20 +21,24 @@ import { FakeClock, FakePhoneBrowserNative } from "./fake-native.test-support.js
 import { PhoneBrowserError, type PhoneRelayCommand } from "./native-port.js";
 import { phoneBrowserDescriptor, phoneBrowserRunnerDescriptor } from "./descriptor.js";
 import { setup, uuid } from "./manager.test-support.js";
-import { OFFLINE_STANDING_TTL_MS, PhoneBrowserManager } from "./manager.js";
+import { PhoneBrowserManager } from "./manager.js";
+import { maxClosedTabsPerSession, maxRetiredConnections } from "./state.js";
+import { BrowserSurfaceIdSchema, classifyNavigationError, createId } from "@opensteer/core";
+import { LocalTabDescriptorSchema } from "@opensteer/protocol/tabs";
 
 describe("phone browser manager", () => {
-  test("uses the actor claim to decide whether a person may mount or keep a tab offline", async () => {
+  test("a person can present a held profile independently of remote actor or transport", async () => {
     const fixture = await setup("ios", { creationOrigin: "person", actor: "agent" });
     expect(fixture.presentation()).toMatchObject({ mount: false, offlineStanding: "online" });
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-    await expect(fixture.present()).rejects.toMatchObject({ code: "forbidden" });
+    await fixture.present();
     await fixture.disconnect();
     expect(fixture.presentation()).toMatchObject({
-      mount: false,
-      offlineStanding: "online",
+      mount: true,
+      offlineStanding: "offline-covered",
     });
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
+    expect(
+      fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
+    ).toMatchObject({ sessionId: fixture.sessionId });
   });
 
   test("remounts a visible tab when the same host becomes ready again", async () => {
@@ -142,7 +149,7 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       mount: false,
       live: false,
-      offlineStanding: "online",
+      offlineStanding: "offline-covered",
       offlineStandingUntil: null,
     });
 
@@ -220,10 +227,6 @@ describe("phone browser manager", () => {
         metadata: { documentId },
       });
       const admission = fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId);
-      if (actor === "agent") {
-        expect(admission).toBeNull();
-        return;
-      }
       expect(admission).toMatchObject({ sessionId });
       await fixture.manager.presentTab(admission!, "native-host-1");
       expect(tab).toMatchObject({
@@ -441,11 +444,11 @@ describe("phone browser manager", () => {
       );
     },
   );
-  test("native resume accepts the new connection and restores a retained tab", async () => {
+  test("native resume keeps the mounted tab until replacement session adoption", async () => {
     const fixture = await setup();
     await fixture.present();
     await fixture.native.transition("background");
-    expect(fixture.presentation().state).toBe("retained");
+    expect(fixture.presentation().state).toBe("live-visible");
     await fixture.native.transition("active");
     const sessionId = `bsn_${uuid()}`;
     await fixture.reconnect({ sessionId });
@@ -523,16 +526,18 @@ describe("phone browser manager", () => {
     expect(fixture.presentation().mount).toBe(true);
     expect(fixture.native.tabs.get("guest")).toBe(guestView);
     await fixture.native.transition("background");
-    expect(fixture.manager.getTabPresentation("guest")).toBeNull();
-    expect(fixture.native.tabs.has("guest")).toBe(false);
+    expect(fixture.manager.getTabPresentation("guest")?.isGuest).toBe(true);
+    expect(fixture.native.tabs.get("guest")).toBe(guestView);
     expect(fixture.presentation()).toMatchObject({
-      state: "retained",
-      mount: false,
-      offlineStanding: "offline-expired",
+      state: "live-visible",
+      mount: true,
+      offlineStanding: "offline-covered",
       offlineStandingUntil: null,
     });
     expect(fixture.native.tabs.get(fixture.surfaceId)).toBe(personView);
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
+    expect(
+      fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
+    ).not.toBeNull();
     expect(fixture.clock.pendingTimers).toBe(0);
   });
 
@@ -595,7 +600,7 @@ describe("phone browser manager", () => {
     expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
   });
 
-  test("local navigation and answer-once dialogs submit immediately during bounded offline cover", async () => {
+  test("local navigation and answer-once dialogs submit immediately while offline", async () => {
     const fixture = await setup();
     await fixture.present();
     const tab = fixture.native.tabs.get(fixture.surfaceId)!;
@@ -618,17 +623,16 @@ describe("phone browser manager", () => {
     });
     await fixture.native.emit({ ...fixture.reference(), type: "dialog", dialog });
     await fixture.disconnect();
-    const deadline = fixture.clock.now() + OFFLINE_STANDING_TTL_MS;
     expect(fixture.presentation()).toMatchObject({
       mount: true,
       dialog,
       offlineStanding: "offline-covered",
-      offlineStandingUntil: deadline,
+      offlineStandingUntil: null,
     });
     expect(
       fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
     ).toMatchObject({ sessionId: fixture.sessionId });
-    expect(fixture.clock.pendingTimers).toBe(1);
+    expect(fixture.clock.pendingTimers).toBe(0);
 
     const answer = Promise.withResolvers<void>();
     const nativeRespond = fixture.native.respondDialog.bind(fixture.native);
@@ -689,62 +693,51 @@ describe("phone browser manager", () => {
 
     await fixture.connect();
     await fixture.disconnect();
-    expect(fixture.presentation().offlineStandingUntil).toBe(deadline);
-    fixture.clock.advance(OFFLINE_STANDING_TTL_MS - 1);
+    fixture.clock.advance(24 * 60 * 60_000);
     await fixture.manager.reload(fixture.surfaceId);
-    fixture.clock.advance(1);
-    expect(fixture.presentation()).toMatchObject({
-      mount: false,
-      offlineStanding: "offline-expired",
-      offlineStandingUntil: null,
-    });
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-    await expect(fixture.manager.stop(fixture.surfaceId)).rejects.toMatchObject({
-      code: "target-suspended",
-    });
-    await vi.waitFor(() => expect(fixture.presentation().state).toBe("retained"));
-    expect(fixture.presentation().offlineStanding).toBe("offline-expired");
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-    expect(tab).toMatchObject({ state: "retained", mounted: false });
+    expect(tab).toMatchObject({ state: "live", mounted: true });
     expect(fixture.clock.pendingTimers).toBe(0);
   });
 
-  test("offline cover expires and parks the native tab during an interruption", async () => {
+  test("offline admission survives extended interruptions while input waits for active", async () => {
     const fixture = await setup("android");
     await fixture.present();
     await fixture.native.transition("interrupted");
-    fixture.clock.advance(OFFLINE_STANDING_TTL_MS);
-
-    expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-    await vi.waitFor(() =>
-      expect(fixture.native.tabs.get(fixture.surfaceId)).toMatchObject({
-        state: "retained",
-        mounted: false,
-      }),
-    );
+    fixture.clock.advance(24 * 60 * 60_000);
+    expect(
+      fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId),
+    ).not.toBeNull();
+    expect(fixture.native.tabs.get(fixture.surfaceId)).toMatchObject({
+      state: "live",
+      mounted: true,
+    });
+    await expect(fixture.manager.reload(fixture.surfaceId)).rejects.toMatchObject({
+      code: "target-suspended",
+    });
+    await fixture.native.transition("active");
+    await fixture.manager.reload(fixture.surfaceId);
     expect(fixture.clock.pendingTimers).toBe(0);
   });
 
   test.each([{ creationOrigin: "agent" }, { access: "read" }])(
-    "does not derive local standing from %j",
+    "a remote %j channel does not gate local interaction",
     async (claims) => {
       const fixture = await setup("ios", claims);
       expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(true);
-      expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
-      expect(fixture.presentation().offlineStanding).toBe("online");
-      await expect(fixture.present()).rejects.toMatchObject({ code: "forbidden" });
       await fixture.disconnect();
+      await fixture.present();
+      expect(fixture.presentation().mount).toBe(true);
       expect(fixture.clock.pendingTimers).toBe(0);
     },
   );
 
   test.each(["dispose", "eraseDeployment", "eraseProfile"] as const)(
-    "%s synchronously revokes local standing and cancels offline cover",
+    "%s synchronously revokes local standing while offline",
     async (operation) => {
       const fixture = await setup();
       await fixture.present();
       await fixture.disconnect();
-      expect(fixture.clock.pendingTimers).toBe(1);
+      expect(fixture.clock.pendingTimers).toBe(0);
       if (operation === "eraseProfile") await fixture.connect();
       const { channelId: _channelId, ...envelope } = fixture.currentEnvelope();
       const deleting =
@@ -1525,7 +1518,7 @@ describe("phone browser manager", () => {
     expect(fixture.native.calls.filter(({ method }) => method === "createTab")).toHaveLength(2);
   });
 
-  test("a Guest has no retained lineage after native backgrounding", async () => {
+  test("human Guest stays mounted in background and clears on explicit close", async () => {
     const fixture = await setup("ios", { identity: { kind: "fresh" } });
     await fixture.manager.presentTab(
       fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)!,
@@ -1540,6 +1533,10 @@ describe("phone browser manager", () => {
     await fixture.native.transition("interrupted");
     expect(fixture.presentation().mount).toBe(true);
     await fixture.native.transition("background");
+    expect(fixture.presentation().mount).toBe(true);
+    await fixture.native.transition("active");
+    await fixture.manager.reload(fixture.surfaceId);
+    await fixture.manager.closeLocalTab(fixture.surfaceId);
     expect(fixture.manager.getTabPresentation(fixture.surfaceId)).toBeNull();
     expect(fixture.native.tabs.size).toBe(0);
     expect(fixture.manager.localPresentation(fixture.deploymentId, fixture.surfaceId)).toBeNull();
@@ -1606,22 +1603,33 @@ describe("phone browser manager", () => {
     expect(
       [...fixture.native.tabs.values()].filter((tab) => tab.state === "retained"),
     ).toHaveLength(4);
-    expect(fixture.presentation("background-0").state).toBe("discarded");
+    expect(fixture.presentation("background-0").state).toBe("retained");
+    expect(fixture.presentation("second").mount).toBe(true);
   });
 
-  test("renderer loss suspends only exact native generations; resume receives a fresh document", async () => {
+  test("renderer loss marks only the exact generation crashed and keeps Reload available", async () => {
     const fixture = await setup();
     await fixture.present();
-    const before = fixture.presentation().documentId;
-    fixture.native.tabs.get(fixture.surfaceId)!.state = "discarded";
+    const before = fixture.reference();
     await fixture.native.emit({
       type: "rendererGone",
-      epoch: fixture.native.epoch,
-      tabs: [fixture.reference()],
+      epoch: before.epoch,
+      tabs: [{ ...before, generation: before.generation + 1 }],
     });
-    expect(fixture.presentation().state).toBe("discarded");
-    await fixture.present();
-    expect(fixture.presentation().documentId).not.toBe(before);
+    expect(fixture.presentation().residency).toBe("live");
+    await fixture.native.emit({ type: "rendererGone", epoch: before.epoch, tabs: [before] });
+    expect(fixture.presentation()).toMatchObject({
+      state: "live-visible",
+      mount: true,
+      residency: "crashed",
+      navigationFailed: true,
+      navigationError: { kind: "crashed", code: "WEBCONTENT_TERMINATED" },
+    });
+    await fixture.manager.reload(fixture.surfaceId);
+    expect(fixture.native.calls.at(-1)).toMatchObject({
+      method: "navigate",
+      input: { kind: "reload" },
+    });
   });
 
   test("keeps the iOS tab visible under offline cover while its renderer reloads", async () => {
@@ -2170,7 +2178,8 @@ describe("phone browser manager", () => {
     const epoch = fixture.native.epoch;
     await fixture.relay({ ...envelope, type: "capability.revoke", requestId: uuid() });
     expect(fixture.native.epoch).toBeGreaterThan(epoch);
-    expect(fixture.presentation().state).toBe("retained");
+    expect(fixture.presentation().state).toBe("live-visible");
+    expect(fixture.manager.hasLiveSession(fixture.sessionId)).toBe(false);
     expect(fixture.native.output.at(-1)).toMatchObject({ type: "capability.revoked" });
     await fixture.relay({
       ...fixture.fence,
@@ -2340,9 +2349,8 @@ describe("phone browser manager", () => {
     release.resolve();
     await fixture.native.transition("active");
     await fixture.reconnect();
-    expect(fixture.presentation().state).toBe("retained");
-    await fixture.present();
     expect(fixture.presentation().state).toBe("live-visible");
+    expect(fixture.native.tabs.get(fixture.surfaceId)).toMatchObject({ mounted: true, loads: 1 });
     expect(fixture.native.submitted).toEqual([]);
     expect(fixture.native.replay.entries).toHaveLength(2);
   });
@@ -2409,7 +2417,7 @@ describe("phone browser manager", () => {
     expect(fixture.presentation()).toMatchObject({
       state: "live-visible",
       offlineStanding: "offline-covered",
-      offlineStandingUntil: fixture.clock.now() + OFFLINE_STANDING_TTL_MS,
+      offlineStandingUntil: null,
     });
     expect(fixture.native.authorizations.size).toBe(0);
     for (const vector of fences.comparisons)
@@ -2855,4 +2863,807 @@ test("P5 (S3): phone browser refuses text-naming input.text edits with non-empty
     error: { reason: "unsupported-operation" },
   });
   expect(applied).toBe(0);
+});
+
+describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) => {
+  test("opens on a cold offline start and keeps a failure delivered before allocation resolves", async () => {
+    const clock = new FakeClock();
+    const native = new FakePhoneBrowserNative(platform, clock.now);
+    const deploymentId = "dep_" + uuid();
+    const manager = new PhoneBrowserManager({
+      native,
+      clock,
+      uuid,
+      deploymentId,
+      runnerId: fences.fence.runnerId,
+    });
+    try {
+      await manager.initialize();
+      const url = "https://krillion.com/";
+      const allocate = native.createLocalTab.bind(native);
+      vi.spyOn(native, "createLocalTab").mockImplementationOnce(async (input) => {
+        const initial = await allocate(input);
+        const metadata = {
+          ...initial,
+          revision: initial.revision + 1,
+          navigationError: classifyNavigationError({
+            platform,
+            code: platform === "ios" ? -1003 : -2,
+            failedUrl: url,
+          }),
+        };
+        await native.emit({
+          type: "navigationFailed",
+          epoch: native.epoch,
+          sessionId: input.sessionId,
+          tabId: input.tabId,
+          generation: metadata.generation,
+          navigationId: uuid(),
+          metadata,
+        });
+        return initial;
+      });
+      const page = await manager.openLocalTab({ identity: { kind: "guest" }, url });
+      expect(page).toMatchObject({
+        url,
+        navigationFailed: true,
+        security: "error",
+        navigationError: { kind: "dns" },
+        pendingUrl: null,
+        progress: null,
+        loading: false,
+      });
+      await manager.presentTab(manager.localPresentation(deploymentId, page.surfaceId)!, "host");
+      expect(manager.getTabPresentation(page.surfaceId)?.mount).toBe(true);
+      expect(native.output).toEqual([]);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  test("keeps a mounted device profile in place on its first verified Host attachment", async () => {
+    const f = await setup(platform);
+    const { surfaceId } = await f.manager.openLocalTab({
+      identity: { kind: "profile", profileId: f.binding.profileId },
+    });
+    const local = f.manager.localPresentation(f.deploymentId, surfaceId)!;
+    await f.manager.presentTab(local, "phone");
+    const view = f.native.tabs.get(surfaceId)!;
+    view.form = "draft";
+    const sessionId = "bsn_" + uuid();
+    await f.attach({ sessionId, initialSurfaceId: surfaceId });
+    expect(f.manager.localPresentation(f.deploymentId, surfaceId)).toMatchObject({ sessionId });
+    expect(view).toMatchObject({ mounted: true, form: "draft", loads: 1 });
+    expect(f.manager.listLocalTabs()).toMatchObject([{ surfaceId, mount: true }]);
+    expect(f.native.calls.filter((c) => c.method === "createTab").at(-1)?.input).toMatchObject({
+      allocationPermit: expect.any(String),
+      restoreFrom: { sessionId: local.sessionId },
+    });
+    await f.disconnect();
+    expect(f.manager.getTabPresentation(surfaceId)?.mount).toBe(true);
+  });
+
+  test.each([true, false])(
+    "an owner viewer borrows the exact phone Guest without reloading (mounted %s)",
+    async (mounted) => {
+      const f = await setup(platform);
+      const identity = { kind: "guest", ownerId: "host-person" } as const;
+      const url = "https://guest.test/form";
+      const { surfaceId } = await f.manager.openLocalTab({ identity, url });
+      const local = f.manager.localPresentation(f.deploymentId, surfaceId)!;
+      const context = f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId;
+      if (mounted) await f.manager.presentTab(local, "phone");
+      const view = f.native.tabs.get(surfaceId)!;
+      view.form = "unfinished";
+      const generation = view.metadata.generation;
+      const sessionId = "bsn_" + uuid();
+      const claims = {
+        identity: { kind: "fresh" },
+        sessionId,
+        actor: "person",
+        creationOrigin: "person",
+        initialSurfaceId: surfaceId,
+        initialNavigation: { operationKey: sessionId, url },
+      };
+      await f.attach(claims);
+      expect(f.manager.localPresentation(f.deploymentId, surfaceId)).toMatchObject({ sessionId });
+      expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+      const create = f.native.calls.findLast(({ method }) => method === "createTab")!.input;
+      expect(create).toMatchObject({
+        sessionId,
+        tabId: surfaceId,
+        storeHandle: null,
+        adoptLive: true,
+        restoreFrom: { sessionId: local.sessionId, generation },
+      });
+      expect(create).not.toHaveProperty("url");
+      expect(f.native.tabs.get(surfaceId)).toBe(view);
+      expect(view).toMatchObject({ mounted, loads: 1, form: "unfinished" });
+      expect(f.manager.getLocalSyncSnapshot().tabs).toMatchObject([
+        { tabId: surfaceId, guestContextId: context },
+      ]);
+      if (!mounted) {
+        await f.client({
+          type: "cdp.command",
+          requestId: uuid(),
+          command: { method: "Opensteer.resumeTab", parameters: { surfaceId } },
+        });
+        expect(f.manager.getTabPresentation(surfaceId)?.state).toBe("live-covered");
+      }
+      await f.client({ type: "stream.subscribe", surfaceId });
+      await f.client({
+        type: "media.start",
+        surfaceId,
+        stream: 7,
+        maxLongSide: 720,
+        maxFps: 30,
+        maxBitrateBps: 2_500_000,
+      });
+      expect(f.native.media.get(7)).toMatchObject({
+        sessionId,
+        tabId: surfaceId,
+        channelId: f.channelId(),
+      });
+      const second = await f.manager.openLocalTab({ identity });
+      expect(f.manager.localPresentation(f.deploymentId, second.surfaceId)?.sessionId).toBe(
+        local.sessionId,
+      );
+      expect(f.manager.getLocalSyncSnapshot().tabs.map((tab) => tab.guestContextId)).toEqual([
+        context,
+        context,
+      ]);
+      await f.client({
+        type: "agent.attach",
+        sessionId,
+        attachmentId: uuid(),
+        actorToken: uuid(),
+        backend: platform === "ios" ? "actions" : "cdp",
+      });
+      expect(f.lastServer()).toMatchObject({
+        type: "browser.error",
+        error: { reason: "forbidden" },
+      });
+      expect(f.native.actionAttachments.size).toBe(0);
+      await f.attach({ ...claims, reattach: true, actor: "agent" });
+      expect(f.native.output.at(-1)).toMatchObject({
+        type: "browser.command-error",
+        error: { reason: "forbidden" },
+      });
+      await f.reconnect({ ...claims, reattach: true });
+      expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+      expect(f.native.tabs.get(surfaceId)).toBe(view);
+      expect(view).toMatchObject({ loads: 1, form: "unfinished" });
+    },
+  );
+
+  test("rejects agent, wrong-owner and unscoped tickets before borrowing a phone Guest", async () => {
+    const f = await setup(platform);
+    const { surfaceId } = await f.manager.openLocalTab({
+      identity: { kind: "guest", ownerId: "host-person" },
+    });
+    const view = f.native.tabs.get(surfaceId)!;
+    const previous = view.sessionId;
+    const create = vi.spyOn(f.native, "createTab");
+    for (const patch of [
+      { creationOrigin: "agent" },
+      { actor: "agent" },
+      { actor: undefined },
+      { subject: "other-person" },
+      { access: "read" },
+      { tabRestoreVersion: undefined },
+    ]) {
+      await f.attach({
+        identity: { kind: "fresh" },
+        sessionId: "bsn_" + uuid(),
+        actor: "person",
+        initialSurfaceId: surfaceId,
+        ...patch,
+      });
+      expect(f.native.output.at(-1)).toMatchObject({
+        type: "browser.command-error",
+        error: { reason: "forbidden" },
+      });
+    }
+    expect(create).not.toHaveBeenCalled();
+    // A different initial surface starts in its own store and cannot adopt
+    // the person's tab through a later Host open command.
+    const sessionId = "bsn_" + uuid();
+    await f.attach({
+      sessionId,
+      initialSurfaceId: "different-guest",
+      identity: { kind: "fresh" },
+      actor: "agent",
+      creationOrigin: "agent",
+    });
+    expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+    await f.client({
+      type: "cdp.command",
+      requestId: uuid(),
+      command: {
+        method: "Opensteer.openTab",
+        parameters: { surfaceId, idempotencyKey: uuid(), url: "https://example.test/" },
+      },
+    });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]![0]).not.toHaveProperty("restoreFrom");
+    expect(f.native.tabs.get(surfaceId)).toBe(view);
+    expect(view.sessionId).toBe(previous);
+  });
+
+  test("an immediate new Guest after closing the last tab gets a fresh session", async () => {
+    const f = await setup(platform);
+    const identity = { kind: "guest" } as const;
+    const first = await f.manager.openLocalTab({ identity });
+    const admission = f.manager.localPresentation(f.deploymentId, first.surfaceId)!;
+    const closing = f.manager.closeLocalTab(first.surfaceId);
+    const next = await f.manager.openLocalTab({ identity });
+    expect(f.manager.localPresentation(f.deploymentId, next.surfaceId)?.sessionId).not.toBe(
+      admission.sessionId,
+    );
+    await closing;
+  });
+
+  test("progress stays local, commit syncs once and a later crash keeps the retry destination", async () => {
+    const f = await setup(platform);
+    const url = "https://page.example/";
+    const page = await f.manager.openLocalTab({ identity: { kind: "guest" }, url });
+    const tabId = page.surfaceId;
+    const admission = f.manager.localPresentation(f.deploymentId, tabId)!;
+    const native = f.native.tabs.get(tabId)!;
+    const ref = {
+      epoch: f.native.epoch,
+      sessionId: admission.sessionId,
+      tabId,
+      generation: page.nativeGeneration,
+    };
+    const sync = vi.fn();
+    f.manager.onLocalSyncNeeded(sync);
+    for (const progress of [0.1, 0.5, 0.97]) {
+      native.metadata = { ...native.metadata, revision: native.metadata.revision + 1, progress };
+      await f.native.emit({ ...ref, type: "tabChanged", metadata: native.metadata });
+      expect(f.manager.getTabPresentation(tabId)).toMatchObject({ pendingUrl: url, progress });
+    }
+    expect(sync).not.toHaveBeenCalled();
+    native.metadata = {
+      ...native.metadata,
+      revision: native.metadata.revision + 1,
+      documentId: uuid(),
+      loading: false,
+      pendingUrl: null,
+      progress: null,
+    };
+    await f.native.emit({
+      ...ref,
+      type: "navigationCommitted",
+      navigationId: uuid(),
+      metadata: native.metadata,
+    });
+    expect(sync).toHaveBeenCalledOnce();
+    expect(f.manager.getLocalSyncSnapshot().tabs[0]).toMatchObject({
+      url,
+      progress: null,
+      pendingUrl: null,
+    });
+    const pendingUrl = "https://new.example/";
+    native.metadata = {
+      ...native.metadata,
+      revision: native.metadata.revision + 1,
+      loading: true,
+      pendingUrl,
+      progress: 0.1,
+    };
+    await f.native.emit({ ...ref, type: "tabChanged", metadata: native.metadata });
+    await f.native.emit({ epoch: f.native.epoch, type: "rendererGone", tabs: [ref] });
+    expect(f.manager.getTabPresentation(tabId)).toMatchObject({
+      url: pendingUrl,
+      progress: null,
+      pendingUrl: null,
+      residency: "crashed",
+      navigationFailed: true,
+      navigationError: {
+        kind: "crashed",
+        failedUrl: pendingUrl,
+        code: platform === "ios" ? "WEBCONTENT_TERMINATED" : "RENDER_PROCESS_GONE",
+      },
+    });
+  });
+
+  test("opens without Host traffic, shares only the named human Guest context and wipes on last close", async () => {
+    const f = await setup(platform, { identity: { kind: "fresh" }, creationOrigin: "agent" });
+    await f.disconnect();
+    const before = f.native.output.length;
+    const notify = vi.fn();
+    const unsubscribe = f.manager.onLocalSyncNeeded(notify);
+    const identity = { kind: "guest", guestContextId: "personal" } as const;
+    const [one, two, other] = await Promise.all(
+      [identity, identity, { ...identity, guestContextId: "other" }].map((identity) =>
+        f.manager.openLocalTab({ identity, url: "https://example.org/" }),
+      ),
+    );
+    const first = one!.surfaceId;
+    expect(first).toMatch(/^bsf_/);
+    expect(f.manager.listLocalTabs()).toHaveLength(3);
+    expect(notify).toHaveBeenCalledTimes(1);
+    const admission = f.manager.localPresentation(f.deploymentId, first)!;
+    expect(admission.sessionId).not.toBe(f.sessionId);
+    expect(f.manager.localPresentation(f.deploymentId, two!.surfaceId)?.sessionId).toBe(
+      admission.sessionId,
+    );
+    expect(f.manager.localPresentation(f.deploymentId, other!.surfaceId)?.sessionId).not.toBe(
+      admission.sessionId,
+    );
+    expect(
+      f.manager
+        .getLocalSyncSnapshot()
+        .tabs.map((tab) => LocalTabDescriptorSchema.parse(tab).guestContextId),
+    ).toEqual(["personal", "personal", "other"]);
+    await f.manager.presentTab(admission, "phone");
+    const view = f.native.tabs.get(first)!;
+    view.form = "draft";
+    await f.native.transition("background");
+    expect(f.native.tabs.has(f.surfaceId)).toBe(false);
+    expect(view.mounted).toBe(true);
+    await f.native.transition("active");
+    expect(f.manager.localPresentation(f.deploymentId, first)).toEqual(admission);
+    expect(view).toMatchObject({ form: "draft", mounted: true, loads: 1 });
+    const closing = f.manager.closeLocalTab(first);
+    expect(f.manager.getTabPresentation(first)).toBeNull();
+    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([first]);
+    await closing;
+    const finished = () =>
+      f.native.calls.filter(
+        (call) =>
+          call.method === "finishSessionFiles" &&
+          (call.input as { sessionId: string }).sessionId === admission.sessionId,
+      );
+    expect(finished()).toHaveLength(0);
+    const snapshot = f.manager.getLocalSyncSnapshot();
+    await f.manager.applyHostClosedTabs([BrowserSurfaceIdSchema.parse(two!.surfaceId)]);
+    expect(finished()).toHaveLength(1);
+    expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([first]);
+    await f.manager.closeLocalTab(other!.surfaceId);
+    f.manager.acknowledgeLocalClosures(snapshot.closedTabIds);
+    expect(f.manager.getLocalSyncSnapshot()).toEqual({
+      tabs: [],
+      closedTabIds: [other!.surfaceId],
+    });
+    unsubscribe();
+    const next = await f.manager.openLocalTab({ identity });
+    expect(f.manager.localPresentation(f.deploymentId, next.surfaceId)?.sessionId).not.toBe(
+      admission.sessionId,
+    );
+    expect(f.native.output).toHaveLength(before);
+    expect(
+      f.native.calls
+        .filter((call) => call.method === "createLocalTab")
+        .every((call) => !Object.hasOwn(call.input as object, "allocationPermit")),
+    ).toBe(true);
+  });
+
+  test.each([
+    ["dns", -1003, -2],
+    ["tls", -1200, -11],
+    ["offline", -1009, -7],
+  ] as const)(
+    "%s on first load keeps a mountable tab, synchronizes failure and retries the failed URL",
+    async (kind, ios, android) => {
+      const f = await setup(platform);
+      await f.disconnect();
+      const url = "https://krillion.com/";
+      const page = await f.manager.openLocalTab({
+        identity: { kind: "profile", profileId: f.binding.profileId },
+        url,
+      });
+      expect(page).toMatchObject({
+        documentId: "",
+        loading: true,
+        progress: 0,
+        pendingUrl: url,
+        isGuest: false,
+        profileId: f.binding.profileId,
+      });
+      const tabId = page.surfaceId;
+      const admission = f.manager.localPresentation(f.deploymentId, tabId)!;
+      const native = f.native.tabs.get(tabId)!;
+      const ref = {
+        epoch: f.native.epoch,
+        sessionId: admission.sessionId,
+        tabId,
+        generation: page.nativeGeneration,
+      };
+      const error = classifyNavigationError({
+        platform,
+        code: platform === "ios" ? ios : android,
+        description: kind,
+        failedUrl: url,
+      });
+      const listener = vi.fn();
+      f.manager.onLocalSyncNeeded(listener);
+      native.metadata = {
+        ...native.metadata,
+        url: "about:blank",
+        revision: 2,
+        navigationError: error,
+      };
+      await f.native.emit({
+        ...ref,
+        type: "navigationFailed",
+        navigationId: uuid(),
+        metadata: native.metadata,
+      });
+      expect(listener).toHaveBeenCalledOnce();
+      await f.manager.presentTab(admission, "phone");
+      expect(f.manager.getTabPresentation(tabId)).toMatchObject({
+        url,
+        security: "error",
+        navigationFailed: true,
+        navigationError: { kind, failedUrl: url },
+        loading: false,
+        progress: null,
+        pendingUrl: null,
+        mount: true,
+      });
+      expect(
+        LocalTabDescriptorSchema.parse(f.manager.getLocalSyncSnapshot().tabs[0]).navigationError,
+      ).toEqual(error);
+      await f.manager.reload(tabId);
+      expect(f.native.requests).toEqual([url, url]);
+      expect(f.native.tabs.get(tabId)).toBe(native);
+    },
+  );
+  test("offline local opens cannot provision a profile from caller-supplied bindings", async () => {
+    const f = await setup(platform);
+    await f.disconnect();
+    const binding = { ...f.binding, profileId: createId("browserProfile"), bindingId: uuid() };
+    const create = vi.spyOn(f.native, "createLocalTab");
+    await expect(
+      f.manager.openLocalTab({
+        identity: { kind: "profile", profileId: binding.profileId, binding },
+      }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  test("a host close during native allocation wins and a revoked binding cannot be reopened", async () => {
+    const f = await setup(platform);
+    const id = BrowserSurfaceIdSchema.parse("bsf_" + uuid());
+    const identity = {
+      kind: "profile",
+      profileId: f.binding.profileId,
+      binding: f.binding,
+    } as const;
+    const opening = f.manager.openLocalTab({ identity, tabId: id });
+    await f.manager.applyHostClosedTabs([id]);
+    await expect(opening).rejects.toMatchObject({ code: "target-closed" });
+    expect(f.native.tabs.has(id)).toBe(false);
+    const page = await f.manager.openLocalTab({ identity });
+    const { channelId: _, ...envelope } = f.currentEnvelope();
+    await f.relay({
+      ...envelope,
+      type: "browser.profile.delete",
+      requestId: uuid(),
+      binding: f.binding,
+      deletionId: uuid(),
+    });
+    expect(f.manager.localPresentation(f.deploymentId, page.surfaceId)).toBeNull();
+    await expect(f.manager.openLocalTab({ identity })).rejects.toMatchObject({ code: "forbidden" });
+  });
+  test("does not attribute failures, cancellations or old callbacks to a newer committed page", async () => {
+    const f = await setup(platform);
+    await f.present();
+    const ref = f.reference();
+    const original = f.native.tabs.get(f.surfaceId)!.metadata;
+    const failed = {
+      ...original,
+      revision: 2,
+      navigationError: classifyNavigationError({
+        failedUrl: "https://bad.invalid/",
+        code: -1003,
+        platform: "ios",
+      }),
+    };
+    const id = uuid();
+    await f.native.emit({
+      ...ref,
+      type: "navigationCommitted",
+      metadata: failed,
+      navigationId: id,
+    });
+    expect(f.presentation().navigationFailed).toBe(true);
+    expect(f.server().some((message) => message.type === "navigation.committed")).toBe(false);
+    const newer = { ...original, documentId: uuid(), revision: 3, url: "https://good.example/" };
+    await f.native.emit({
+      ...ref,
+      type: "navigationCommitted",
+      metadata: newer,
+      navigationId: uuid(),
+    });
+    await f.native.emit({ ...ref, type: "navigationFailed", metadata: failed, navigationId: id });
+    await f.native.emit({
+      ...ref,
+      type: "navigationFailed",
+      metadata: {
+        ...failed,
+        revision: 4,
+        navigationError: { ...failed.navigationError, code: "-999" },
+      },
+      navigationId: uuid(),
+    });
+    expect(f.presentation()).toMatchObject({
+      url: newer.url,
+      documentId: newer.documentId,
+      navigationFailed: false,
+      navigationError: null,
+      security: "https",
+    });
+    expect(f.server().filter((message) => message.type === "navigation.committed")).toHaveLength(1);
+  });
+  test("jumps to absolute history positions from both local and remote controls", async () => {
+    const f = await setup(platform);
+    await f.present();
+    const history = {
+      index: 29,
+      entries: [28, 29, 30].map((index) => ({
+        index,
+        title: String(index),
+        url: "https://example.org/" + index,
+      })),
+    };
+    const metadata = {
+      ...f.native.tabs.get(f.surfaceId)!.metadata,
+      history,
+      revision: 2,
+      canGoBack: true,
+      canGoForward: true,
+    };
+    await f.native.emit({ ...f.reference(), type: "tabChanged", metadata });
+    expect(f.presentation().history).toEqual(history);
+    await f.manager.goToHistory(f.surfaceId, 28);
+    await f.client({ type: "navigation.goToHistory", surfaceId: f.surfaceId, index: 30 });
+    expect(f.native.calls.filter((c) => c.method === "navigate").map((c) => c.input)).toMatchObject(
+      [
+        { kind: "goToHistory", historyIndex: 28 },
+        { kind: "goToHistory", historyIndex: 30, channelId: f.channelId() },
+      ],
+    );
+    await expect(f.manager.goToHistory(f.surfaceId, -1)).rejects.toMatchObject({
+      code: "not-actionable",
+    });
+  });
+  test("follows person popups immediately while a remote viewer holds the other live slot", async () => {
+    const f = await setup(platform);
+    await f.client({
+      type: "cdp.command",
+      requestId: uuid(),
+      command: { method: "Opensteer.resumeTab", parameters: { surfaceId: f.surfaceId } },
+    });
+    expect(f.presentation().state).toBe("live-covered");
+    const page = await f.manager.openLocalTab({ identity: { kind: "guest" } });
+    const openerId = page.surfaceId;
+    const admission = f.manager.localPresentation(f.deploymentId, openerId)!;
+    await f.manager.presentTab(admission, "phone");
+    const follow = vi.fn();
+    f.manager.onLocalPopupOpened(follow);
+    for (const generation of [500, 501, 502]) {
+      const tabId = "bsf_" + uuid();
+      const opener = f.native.tabs.get(openerId)!;
+      const metadata = {
+        ...opener.metadata,
+        generation,
+        residency: "retained" as const,
+        pendingUrl: "https://popup.example/" + generation,
+      };
+      f.native.tabs.set(tabId, { ...opener, metadata, mounted: false, state: "retained" });
+      const pending = f.native.emit({
+        type: "popup",
+        openerId,
+        openerTabId: openerId,
+        tabId,
+        metadata,
+        isPersonOwned: generation !== 502,
+        epoch: f.native.epoch,
+        generation,
+        sessionId: admission.sessionId,
+      });
+      if (generation !== 502)
+        expect(follow).toHaveBeenLastCalledWith({
+          openerTabId: openerId,
+          tabId,
+          url: metadata.pendingUrl,
+        });
+      await pending;
+      expect(f.manager.getTabPresentation(tabId)).toMatchObject({ mount: false, isGuest: true });
+      expect(
+        f.manager.getLocalSyncSnapshot().tabs.find((tab) => tab.tabId === tabId)?.openerTabId,
+      ).toBe(openerId);
+    }
+    expect(follow).toHaveBeenCalledTimes(2);
+    expect(f.presentation().state).toBe("live-covered");
+    expect(f.manager.getTabPresentation(openerId)?.mount).toBe(true);
+  });
+
+  test("preserves history when native omits unchanged history on tabChanged and clears on explicit null", async () => {
+    const f = await setup(platform);
+    await f.disconnect();
+    const { surfaceId: tabId } = await f.manager.openLocalTab({
+      identity: { kind: "guest" },
+      url: "https://example.test/",
+    });
+    const native = f.native.tabs.get(tabId)!;
+    const ref = {
+      epoch: f.native.epoch,
+      sessionId: native.sessionId,
+      tabId,
+      generation: native.metadata.generation,
+    };
+    const history = {
+      index: 1,
+      entries: [
+        { index: 0, url: "https://start.test/", title: "Start" },
+        { index: 1, url: "https://example.test/", title: "Example" },
+      ],
+    };
+    native.metadata = {
+      ...native.metadata,
+      revision: native.metadata.revision + 1,
+      loading: true,
+      progress: 0.2,
+      history,
+    };
+    await f.native.emit({
+      ...ref,
+      type: "navigationCommitted",
+      navigationId: uuid(),
+      metadata: native.metadata,
+    });
+    expect(f.manager.getTabPresentation(tabId)?.history).toEqual(history);
+
+    // Native omits `history` on progress-only tabChanged ticks: manager preserves existing history
+    // and never triggers local Host sync.
+    const sync = vi.fn();
+    const stopSync = f.manager.onLocalSyncNeeded(sync);
+    const { history: _omitted, ...withoutHistory } = native.metadata;
+    await f.native.emit({
+      ...ref,
+      type: "tabChanged",
+      metadata: { ...withoutHistory, revision: native.metadata.revision + 1, progress: 0.65 },
+    });
+    expect(f.manager.getTabPresentation(tabId)?.history).toEqual(history);
+    expect(f.manager.getTabPresentation(tabId)?.progress).toBe(0.65);
+    expect(sync).not.toHaveBeenCalled();
+
+    // Explicit `history: null` clears history cleanly.
+    await f.native.emit({
+      ...ref,
+      type: "tabChanged",
+      metadata: {
+        ...native.metadata,
+        revision: native.metadata.revision + 2,
+        history: null,
+      },
+    });
+    expect(f.manager.getTabPresentation(tabId)?.history).toBeNull();
+    stopSync();
+  });
+
+  test("prunes #tabTurns on close/eviction and caps session.closed and #retiredConnections in long sessions", async () => {
+    const f = await setup(platform);
+    await f.disconnect();
+
+    // 1. #tabTurns pruning on close and on memory-pressure eviction (discard).
+    const profileIdentity = { kind: "profile" as const, profileId: f.binding.profileId };
+    const anchor = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://anchor.test/",
+    });
+    const toClose = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://close-me.test/",
+    });
+    const closeAdmission = f.manager.localPresentation(f.deploymentId, toClose.surfaceId)!;
+    await f.manager.presentTab(closeAdmission, "host-1");
+    await f.manager.hideTab(toClose.surfaceId);
+    expect(f.manager.getResourceStats().tabTurns).toBe(1);
+    await f.manager.closeLocalTab(toClose.surfaceId);
+    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toClose.surfaceId)]);
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+
+    const toEvict = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://evict-me.test/",
+    });
+    const evictAdmission = f.manager.localPresentation(f.deploymentId, toEvict.surfaceId)!;
+    await f.manager.presentTab(evictAdmission, "host-1");
+    await f.manager.hideTab(toEvict.surfaceId);
+    expect(f.manager.getResourceStats().tabTurns).toBe(1);
+    await f.native.emit({ type: "memoryPressure", epoch: f.native.epoch, level: "warning" });
+    expect(f.manager.getTabPresentation(toEvict.surfaceId)?.state).toBe("discarded");
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+    await f.manager.closeLocalTab(toEvict.surfaceId);
+    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toEvict.surfaceId)]);
+
+    // 2. session.closed stays FIFO-bounded while keeping anchor tab open in a multi-day profile session.
+    const closedIds: ReturnType<typeof BrowserSurfaceIdSchema.parse>[] = [];
+    for (let index = 0; index < maxClosedTabsPerSession + 8; index += 1) {
+      const opened = await f.manager.openLocalTab({
+        identity: profileIdentity,
+        url: `https://page-${index}.test/`,
+      });
+      const id = BrowserSurfaceIdSchema.parse(opened.surfaceId);
+      closedIds.push(id);
+      await f.manager.closeLocalTab(id);
+      f.manager.acknowledgeLocalClosures([id]);
+    }
+    expect(f.manager.getTabPresentation(anchor.surfaceId)).not.toBeNull();
+    expect(f.manager.getResourceStats().maxSessionClosed).toBe(maxClosedTabsPerSession);
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+
+    // Most recently closed ID is still protected against reuse / duplicate events.
+    const recentClosedId = closedIds.at(-1)!;
+    await expect(
+      f.manager.openLocalTab({
+        tabId: recentClosedId,
+        identity: profileIdentity,
+        url: "https://recent.test/",
+      }),
+    ).rejects.toMatchObject({ code: "target-closed" });
+
+    // Oldest closed ID was FIFO-evicted from session.closed.
+    const oldestClosedId = closedIds[0]!;
+    const reopened = await f.manager.openLocalTab({
+      tabId: oldestClosedId,
+      identity: profileIdentity,
+      url: "https://reopened.test/",
+    });
+    expect(reopened.surfaceId).toBe(oldestClosedId);
+    await f.manager.closeLocalTab(oldestClosedId);
+    f.manager.acknowledgeLocalClosures([oldestClosedId]);
+
+    // 3. #retiredConnections stays FIFO-bounded across repeated reconnects while still blocking recent replays.
+    const fencesUsed: (typeof f.fence)[] = [];
+    for (let index = 0; index < maxRetiredConnections + 6; index += 1) {
+      const nextFence = RunnerAuxiliaryFrameFenceSchema.parse({
+        ...f.fence,
+        connectionId: `rcn_${uuid()}`,
+        connectionGeneration: index + 2,
+      });
+      fencesUsed.push(nextFence);
+      await f.native.emit({
+        type: "connection",
+        state: "online",
+        epoch: f.native.epoch,
+        fence: nextFence,
+        leaseDeadline: f.clock.now() + 60_000,
+      });
+      await f.native.emit({
+        type: "connection",
+        state: "offline",
+        epoch: f.native.epoch,
+        reason: "disconnect",
+        parked: false,
+      });
+    }
+    expect(f.manager.getResourceStats().retiredConnections).toBe(maxRetiredConnections);
+
+    // Replaying a recently retired connection fence is still blocked.
+    const relaysBefore = f.native.output.length;
+    await f.native.emit({
+      type: "connection",
+      state: "online",
+      epoch: f.native.epoch,
+      fence: fencesUsed.at(-1)!,
+      leaseDeadline: f.clock.now() + 60_000,
+    });
+    expect(f.native.output.length).toBe(relaysBefore);
+
+    // The oldest retired fence was FIFO-evicted past maxRetiredConnections.
+    await f.native.emit({
+      type: "connection",
+      state: "online",
+      epoch: f.native.epoch,
+      fence: fencesUsed[0]!,
+      leaseDeadline: f.clock.now() + 60_000,
+    });
+    expect(f.native.output.length).toBeGreaterThan(relaysBefore);
+  });
 });

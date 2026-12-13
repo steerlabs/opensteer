@@ -3,7 +3,7 @@ import { BrowserSurfaceIdSchema } from "../packages/core/src/index.js";
 import { runtimeBrowserCommand } from "./browser-sessions.test-support.js";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { browserInventory } from "./browser-sessions.test-support.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -76,6 +76,48 @@ function holdAdmittedTabOpen(
 }
 
 run("Browser Sessions through a whole deployment", () => {
+  it("keeps a closed local Guest out of the strip when an offline device syncs after Host restart", async () => {
+    const stack = await deployment(undefined);
+    const owner = await browserFixtureOwner(stack);
+    const { id: runnerId } = await stack.host.store.database
+      .selectFrom("runners")
+      .select("id")
+      .where("revokedAt", "is", null)
+      .executeTakeFirstOrThrow();
+    const tabId = createId("tab");
+    const sync = () =>
+      stack.api["commands.dispatch"]({
+        type: "tab.syncLocal",
+        idempotencyKey: randomUUID(),
+        runnerId,
+        tabs: [{ tabId, profileId: null, url: "https://guest.test/private", title: "Private" }],
+      });
+    expect(await sync()).toMatchObject({ ok: true, data: { tabs: [{ tabId }], closeTabIds: [] } });
+    expect(
+      await stack.api["commands.dispatch"]({
+        type: "tab.close",
+        idempotencyKey: randomUUID(),
+        tabIds: [tabId],
+      }),
+    ).toMatchObject({ ok: true, data: { closed: [tabId], failed: [] } });
+
+    await stack.restartHost();
+    expect(await sync()).toMatchObject({
+      ok: true,
+      data: { tabs: [], closeTabIds: [tabId], layout: { items: [] } },
+    });
+    const db = stack.host.store.database;
+    expect(await db.selectFrom("personalTabs").select("id").execute()).toEqual([]);
+    expect(await db.selectFrom("guestTabTombstones").selectAll().execute()).toEqual([
+      {
+        tabIdHash: createHash("sha256")
+          .update(owner.id + ":" + tabId)
+          .digest("hex"),
+        expiresAt: expect.any(Date),
+      },
+    ]);
+  });
+
   it.each(["close-before-admission", "admitted-before-close", "open-before-close"] as const)(
     "verifies the explicit %s tab interleaving without losing or resurrecting durable rows",
     async (order) => {
@@ -168,9 +210,8 @@ run("Browser Sessions through a whole deployment", () => {
           },
         });
         expect(record?.state).toBe("closed");
-        expect(rows).toHaveLength(1);
-        expect(rows[0]!.id).toBe(initial.tabs[0]!.id);
-        expect(rows[0]!.closedAt).not.toBeNull();
+        // The last Guest page and any rejected open leave no tab row, including for Undo.
+        expect(rows).toEqual([]);
         expect(binding?.outcome.kind).toBe(
           order === "close-before-admission" ? undefined : "failed",
         );

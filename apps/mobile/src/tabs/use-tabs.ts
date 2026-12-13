@@ -1,8 +1,22 @@
-import type { HostClient } from "@opensteer/client/host";
+import type { HostClient, HostSnapshot } from "@opensteer/client/host";
 import { useTabStrip } from "@opensteer/client/react";
-import { tabWorkOwner } from "@opensteer/core";
+import { tabWorkOwner, type Tab } from "@opensteer/core";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { listedTabCount, tabListSpans } from "./tab-entries.js";
+
+const spanResults = [
+  { showComputer: false, showProfile: false },
+  { showComputer: false, showProfile: true },
+  { showComputer: true, showProfile: false },
+  { showComputer: true, showProfile: true },
+] as const;
+
+function* stripTabs(tabs: HostSnapshot["tabs"]): Iterable<Tab> {
+  for (const id of tabs.strip.ordered) {
+    const tab = tabs.get(id);
+    if (tab !== undefined) yield tab;
+  }
+}
 
 /** Whether rows name profiles and computers; changes only when the answer does. */
 export function useTabListSpans(hostClient: HostClient): {
@@ -10,13 +24,16 @@ export function useTabListSpans(hostClient: HostClient): {
   readonly showProfile: boolean;
 } {
   const tabs = hostClient.getSnapshot().tabs;
-  const read = () => {
-    const spans = tabListSpans(tabs.rows.values());
+  const read = useCallback(() => {
+    const spans = tabListSpans(stripTabs(tabs));
     return (Number(spans.showComputer) << 1) | Number(spans.showProfile);
-  };
-  const subscribe = useCallback((listener: () => void) => tabs.subscribe(listener), [tabs]);
+  }, [tabs]);
+  const subscribe = useCallback(
+    (listener: () => void) => tabs.subscribeStructure(listener),
+    [tabs],
+  );
   const bits = useSyncExternalStore(subscribe, read, read);
-  return { showComputer: (bits & 2) !== 0, showProfile: (bits & 1) !== 0 };
+  return spanResults[bits]!;
 }
 
 /**

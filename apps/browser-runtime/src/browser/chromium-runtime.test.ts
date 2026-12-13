@@ -171,6 +171,38 @@ it("adopts a frozen Chromium document, follows it, and edits its unsent draft", 
   expect(launch).toHaveBeenCalledTimes(1);
 });
 
+it("classifies an initial DNS failure on a newly opened Chromium tab", async () => {
+  const launcher = new PlaywrightChromiumLauncher({
+    chromiumSandbox: false,
+    executablePath,
+    headless: true,
+  });
+  const claims = validClaims({ creationOrigin: "person", actor: "person", navigationVersion: 1 });
+  const runtime = new BrowserRuntime({
+    launcher,
+    runtimeId: claims.runtimeId,
+    sessionFilesRoot: testSessionFilesRoot(),
+    ticketVerifier: new FakeTicketVerifier(claims),
+  });
+  cleanup.push(() => runtime.shutdown());
+  const sink = new FakeSink();
+  const attached = await runtime.attach("dns", sink);
+  cleanup.push(() => attached.close());
+  const url = "http://never-resolves-opensteer.invalid/start";
+  await attached.handle(JSON.stringify({ type: "surface.open", url }));
+  await vi.waitFor(
+    () => {
+      const row = [...sink.tabs.rows.values()].find((tab) => tab.url === url);
+      expect(row?.navigationError).toMatchObject({
+        kind: "dns",
+        code: "net::ERR_NAME_NOT_RESOLVED",
+        failedUrl: url,
+      });
+    },
+    { timeout: 10000 },
+  );
+});
+
 it("keeps the person's live page state through Stop and Resume", async () => {
   const launcher = new PlaywrightChromiumLauncher({
     chromiumSandbox: false,
@@ -2513,7 +2545,7 @@ for (const type of ["mousedown", "mouseup", "mousemove"]) {
       action: "down",
       code: "KeyC",
       key: "c",
-      modifiers: ["control"],
+      modifiers: ["primary"],
       surfaceId,
       type: "input.key",
     });

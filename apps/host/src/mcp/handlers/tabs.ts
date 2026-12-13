@@ -13,8 +13,11 @@ import { operationId } from "../operations.js";
 import { directResult as direct, requireDirectWork } from "./direct.js";
 import type { ToolCall } from "./types.js";
 
-/** The tab commands an agent sends through the door: all but bringing one to the person's view. */
-export type AgentTabCommand = Exclude<TabCommand, { readonly type: "tab.activate" }>;
+/** The tab commands an agent sends through the door: all but person-only view/local-sync commands. */
+export type AgentTabCommand = Exclude<
+  TabCommand,
+  { readonly type: "tab.activate" | "tab.registerLocal" | "tab.syncLocal" }
+>;
 
 function actor(caller: AgentCaller): TabActor {
   if (caller.kind === "run") return { kind: "run", claims: caller.claims };

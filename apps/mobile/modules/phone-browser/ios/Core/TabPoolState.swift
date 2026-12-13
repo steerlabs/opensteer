@@ -30,6 +30,13 @@ public struct TabPoolState: Sendable {
     tabs[tab] = .discarded
   }
 
+  /// A popup starts retained. Its opening never displaces the visible or the agent view.
+  public mutating func createPopup(_ tab: String) throws -> [String] {
+    guard retainedLimit > 0 else { throw BrowserRefusal.targetSuspended }
+    try create(tab)
+    return try suspend(tab)
+  }
+
   public mutating func activate(_ tab: String, covered isCovered: Bool) throws {
     guard tabs[tab] != nil else { throw BrowserRefusal.targetClosed }
     let occupied = isCovered ? covered : visible
@@ -80,7 +87,7 @@ public struct TabPoolState: Sendable {
   /// Synchronously suspends live tabs on a fence.
   /// When `exemptVisibleTab` is provided and matches the currently visible tab, that tab stays
   /// `.live` while every other `.live` tab is suspended to `.retained` (evicting oldest retained
-  /// tabs past `retainedLimit`). On background/teardown fences pass `nil` to suspend all live tabs.
+  /// tabs past `retainedLimit`). On teardown fences pass `nil` to suspend all live tabs.
   public mutating func applyFence(exemptVisibleTab: String? = nil) -> TabFencePlan {
     var suspended: [String] = []
     var evicted: [String] = []

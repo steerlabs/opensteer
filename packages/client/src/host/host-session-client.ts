@@ -694,6 +694,11 @@ export class HttpHostClient {
   readonly updateTabGroup = this.#tabsClient.updateTabGroup;
   readonly deleteTabGroup = this.#tabsClient.deleteTabGroup;
   readonly closeTabGroup = this.#tabsClient.closeTabGroup;
+  readonly registerLocalTab = this.#tabsClient.registerLocalTab;
+  readonly syncLocalTabs = this.#tabsClient.syncLocalTabs;
+  readonly upsertLocalTab = this.#tabsClient.upsertLocalTab;
+  readonly patchLocalTab = this.#tabsClient.patchLocalTab;
+  readonly markLocalClosed = this.#tabsClient.markLocalClosed;
   /** A person's own view of a window or phone, opened by activating its tab. */
   #acceptOwnerView(view: import("@opensteer/protocol").ComputerView, wake: boolean): void {
     this.#update({

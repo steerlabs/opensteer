@@ -1,3 +1,4 @@
+import type { HostClient } from "@opensteer/client/host";
 import { beforeEach, expect, test, vi } from "vitest";
 import { FakePhoneBrowserNative } from "./fake-native.test-support.js";
 import type { PhoneBrowserPlatform } from "./platform.js";
@@ -80,6 +81,27 @@ test("keeps the initializing and initialized manager across interruption and bac
   expect(state.initialize).toHaveBeenCalledOnce();
   expect(state.dispose).not.toHaveBeenCalled();
 });
+
+test.each(["deployment", null])(
+  "sign-out disposes the enrolled browser with snapshot deployment %s",
+  async (deploymentId) => {
+    const { attachPhoneBrowserHost, startPhoneBrowserRuntime } = await import("./runtime.js");
+    startPhoneBrowserRuntime(platformFixture().platform);
+    await vi.waitFor(() => expect(state.initialize).toHaveBeenCalledOnce());
+    await settle();
+    const hostClient = {
+      getSnapshot: () => ({ deploymentId, session: "authentication-required" }),
+      subscribe: () => () => {},
+    } as unknown as HostClient;
+    attachPhoneBrowserHost({ deploymentId: "deployment", hostClient });
+    expect(state.dispose).toHaveBeenCalledOnce();
+    state.change("background");
+    state.change("active");
+    await settle();
+    expect(state.initialize).toHaveBeenCalledOnce();
+    attachPhoneBrowserHost(null);
+  },
+);
 
 test("a changed enrollment revokes immediately and waits for disposal before qualifying the next", async () => {
   const initializing = Promise.withResolvers<void>();
