@@ -17,6 +17,20 @@ it("injects the size and theme bridge before an app's scripts while preserving i
     expect(document).toContain("e.source!==parent");
   }
 });
+it("gives every app a thin themed scrollbar in a layer the app's own CSS outranks", () => {
+  const document = prepareAppHtml("<p>Hi</p>", "dark");
+  const style = /<style data-opensteer-tokens>([\s\S]*?)<\/style>/u.exec(document)?.[1] ?? "";
+  // One layer holds every default, so nothing the app writes loses to one.
+  expect(style.startsWith("@layer opensteer{")).toBe(true);
+  expect(style.endsWith("}")).toBe(true);
+  expect(style).toContain('[data-theme="light"]{');
+  expect(style.match(/--os-scrollbar:/gu)).toHaveLength(2);
+  expect(style).toContain(":root,[data-theme]{scrollbar-color:var(--os-scrollbar) transparent}");
+  expect(style).toContain("*{scrollbar-width:thin}");
+  // Before the app's own styles, so a later layer of the app's ranks above it.
+  expect(document.indexOf("data-opensteer-tokens")).toBeLessThan(document.indexOf("<p>Hi</p>"));
+});
+
 it("bounds hostile or very tall height reports while ignoring unrelated messages", () => {
   expect(appContentHeight({ type: "opensteer-app:size", height: 12_345.2 })).toBe(12_346);
   expect(appContentHeight({ type: "opensteer-app:size", height: 1e9 })).toBe(100_000);
