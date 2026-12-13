@@ -471,9 +471,9 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
         expect(container.querySelector('[data-testid="tabs-closed-toast"]')).toBeNull();
 
         const closeButton = container.querySelector<HTMLElement>(
-          '[aria-label="Close Coffee shortlist"]',
+          '[aria-label="Close Friday dinner"]',
         );
-        expect(closeButton, "expected Close button for Coffee shortlist").not.toBeNull();
+        expect(closeButton, "expected Close button for Friday dinner").not.toBeNull();
         await act(async () => {
           closeButton!.click();
           await Promise.resolve();
@@ -541,10 +541,8 @@ describe("Tabs bottom omnibox layout across panes and text sizes", () => {
 
     // Closing a tab floats the toast strictly clear of the physical right rail without shifting bar or grid.
     const gridRest = frames.frame(byTestId(container, "tabs-grid"));
-    const closeButton = container.querySelector<HTMLElement>(
-      '[aria-label="Close Coffee shortlist"]',
-    );
-    expect(closeButton, "expected Close button for Coffee shortlist").not.toBeNull();
+    const closeButton = container.querySelector<HTMLElement>('[aria-label="Close Friday dinner"]');
+    expect(closeButton, "expected Close button for Friday dinner").not.toBeNull();
     await act(async () => {
       closeButton!.click();
       await Promise.resolve();
