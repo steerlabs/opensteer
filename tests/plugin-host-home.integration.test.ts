@@ -30,7 +30,6 @@ import {
 
 import { hostSecretVariables } from "../apps/host/src/plugins/host/host-config.js";
 import { loadOrCreateCredentialKey } from "../apps/host/src/identity/credential-service.js";
-import { hostCredentialSecret } from "../packages/plugin-host/src/worker-artifact.js";
 import {
   pluginCredential,
   pluginCredentialKey,
@@ -311,6 +310,11 @@ async function rowsHolding(text: string) {
   return holding;
 }
 
+const hostSecret = (root: Uint8Array) =>
+  Buffer.from(hkdfSync("sha256", root, "", "opensteer/plugin-host/credentials/v1", 32)).toString(
+    "hex",
+  );
+
 test("two Homes seal under their own root, separate from engine and public keys", async () => {
   async function keys() {
     const lifetime = fileFixtures();
@@ -331,9 +335,10 @@ test("two Homes seal under their own root, separate from engine and public keys"
       const engine = Buffer.from(
         hkdfSync("sha256", root, "", "opensteer/plugin-engine/credentials/v1", 32),
       ).toString("hex");
+      const expected = hostSecret(root);
       root.fill(0);
       if (!secret) throw new Error("Missing handle secret");
-      expect(secret).toBe(hostCredentialSecret(engine));
+      expect(secret).toBe(expected);
       return {
         key: await pluginCredentialKey(secret),
         engine: await pluginCredentialKey(
@@ -346,7 +351,8 @@ test("two Homes seal under their own root, separate from engine and public keys"
   }
   const one = await keys();
   const two = await keys();
-  const known = await pluginCredentialKey(hostCredentialSecret("00".repeat(32)));
+  // What a Home would seal with if it derived the key after clearing its root.
+  const known = await pluginCredentialKey(hostSecret(new Uint8Array(32)));
   for (const [own, other] of [
     [one, two],
     [two, one],

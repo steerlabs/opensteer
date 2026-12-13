@@ -38,7 +38,7 @@ import { PluginExecutions } from "../apps/host/src/plugins/plugin-executions.js"
 import { PluginService } from "../apps/host/src/plugins/plugin-service.js";
 import { EngineHome } from "../apps/host/src/plugins/plugin-publish.test-support.js";
 import { hostMcp } from "../apps/host/src/plugins/host/host-mcp.js";
-import { createPluginHost } from "../apps/host/src/plugins/host/index.js";
+import { createPluginHost, hostHandleKey } from "../apps/host/src/plugins/host/index.js";
 import { pluginFixtureFiles, pluginFixtureRegistry } from "../scripts/plugin-engine/fixture.js";
 
 const files = async () => {
@@ -132,6 +132,7 @@ export async function hostFixture(
     const host = createPluginHost({
       database,
       dataDirectory: directory,
+      credentialKey: hostHandleKey(credentialKey),
       artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
       idleMs: 0,
       ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),

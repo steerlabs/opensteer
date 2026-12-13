@@ -97,8 +97,9 @@ afterEach(async () => {
 });
 
 describe("PluginHostProcess", () => {
-  it.each([new Uint8Array(), new Uint8Array(32), new Uint8Array(31).fill(1)])(
-    "refuses unusable handle keys",
+  // A cleared key is refused where it is derived; see hostHandleKey.
+  it.each([new Uint8Array(), new Uint8Array(31).fill(1)])(
+    "refuses handle keys of the wrong length",
     (credentialKey) => {
       expect(() => supervisor({ credentialKey })).toThrow(/credential key/iu);
     },

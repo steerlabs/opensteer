@@ -5,6 +5,7 @@
  * search, calls). A request or a due wake starts the host, so a Home
  * without new-format plugins never runs it.
  */
+import { hkdfSync } from "node:crypto";
 import type { AesGcmSecretVault } from "@opensteer/access";
 import type { UserId } from "@opensteer/core";
 import {
@@ -38,8 +39,22 @@ export { HostPart, type HostBuilt } from "./host-part.js";
 export { HostGrants, type HostGrant, type HostAccountSeam } from "./host-grants.js";
 export type { PluginHostState } from "./host-process.js";
 
+/**
+ * The key the plugin host seals credential handles with, derived from the Home's credential key
+ * while that key is still set. Its own label keeps it apart from every other key the Home derives
+ * from the same root, the engine's included.
+ */
+export function hostHandleKey(root: Uint8Array): Uint8Array {
+  // A cleared root would give every Home the same key.
+  if (root.length !== 32 || !root.some(Boolean))
+    throw new Error("The Home's credential key is missing or has been cleared");
+  return new Uint8Array(hkdfSync("sha256", root, "", "opensteer/plugin-host/credentials/v1", 32));
+}
+
 export interface PluginHostServicesOptions {
   readonly database: Kysely<DatabaseSchema>;
+  /** From `hostHandleKey`. */
+  readonly credentialKey: Uint8Array;
   /** The Home's data directory; the host keeps everything under `plugins/host` in it. */
   readonly dataDirectory: string;
   readonly npmRegistry?: string;
@@ -102,7 +117,7 @@ export function createPluginHost(options: PluginHostServicesOptions) {
 
   const process = new PluginHostProcess({
     dataDirectory: options.dataDirectory,
-    credentialKey: options.engine.hostHandleKey(),
+    credentialKey: options.credentialKey,
     ...(options.npmRegistry === undefined ? {} : { npmRegistry: options.npmRegistry }),
     ...(options.artifact === undefined ? {} : { artifact: options.artifact }),
     ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),

@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { hostCredentialSecret, hostWorkerArtifact } from "../src/worker-artifact.ts";
+import { hostWorkerArtifact } from "../src/worker-artifact.ts";
 import { buildHost } from "../scripts/build.mjs";
 
 const binary = (createRequire(import.meta.url)("workerd") as { default: string }).default;
@@ -26,7 +26,7 @@ async function close(server: Server) {
 }
 
 export class Workerd {
-  readonly #master = secret();
+  readonly #credentialSecret = secret();
   readonly #home: Server;
   readonly #provider: Server;
   #directory = "";
@@ -123,7 +123,7 @@ const host :Workerd.Worker = (
     (name="BUILDS",service="builds"), (name="HOME",service="home"),
     (name="PUBLIC_FETCH",service="provider"),
     (name="HOST_TOKEN",text="${this.token}"),(name="HOME_TOKEN",text="${this.#homeToken}"),
-    (name="CREDENTIAL_SECRET",text="${hostCredentialSecret(this.#master)}"),
+    (name="CREDENTIAL_SECRET",text="${this.#credentialSecret}"),
     (name="NPM_REGISTRY",text="https://packages.example.com")
   ]
 );`,

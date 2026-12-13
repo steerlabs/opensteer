@@ -79,6 +79,7 @@ import {
 } from "../plugins/plugin-owner-api.js";
 import {
   createPluginHost,
+  hostHandleKey,
   type PluginHostServices,
   type PluginHostServicesOptions,
 } from "../plugins/host/index.js";
@@ -2048,6 +2049,7 @@ export async function createHostRuntime(
       origin: config.canonicalOrigin.origin,
       ...options.pluginEngine,
     });
+    const pluginHostKey = hostHandleKey(credentialKey);
     credentialKey.fill(0);
     await credentials.initialize();
     const integrationAuthAttempts = new DefaultIntegrationAuthAttemptLifecycle({
@@ -2897,6 +2899,7 @@ export async function createHostRuntime(
     const hostServices = createPluginHost({
       database,
       dataDirectory,
+      credentialKey: pluginHostKey,
       ...(options.pluginEngine?.npmRegistry === undefined
         ? {}
         : { npmRegistry: options.pluginEngine.npmRegistry }),

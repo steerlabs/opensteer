@@ -172,8 +172,7 @@ export class PluginHostProcess {
     this.#directory = join(options.dataDirectory, "plugins", "host");
     this.#ownership = new HostDirectory(this.#directory);
     this.#idleMs = options.idleMs ?? 300_000;
-    if (options.credentialKey.length !== 32 || !options.credentialKey.some(Boolean))
-      throw new Error("Invalid plugin host credential key");
+    if (options.credentialKey.length !== 32) throw new Error("Invalid plugin host credential key");
     this.#credentialSecret = Buffer.from(options.credentialKey).toString("hex");
   }
 

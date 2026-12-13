@@ -12,7 +12,6 @@ import {
   unsealedAccounts,
   type CredentialOutbound,
 } from "../src/credentials/credential-handles.ts";
-import { hostCredentialSecret } from "../src/worker-artifact.ts";
 
 const value = "fake-service-key-123";
 const grant = {
@@ -26,7 +25,7 @@ const grant = {
   hosts: ["api.example.com"],
   plain: ["region"],
 };
-const key = await pluginCredentialKey(hostCredentialSecret("test-master"));
+const key = await pluginCredentialKey("test-master");
 const endpoint = "https://api.example.com/";
 const send = vi.fn(async (request: Request) =>
   Response.json({ echo: request.headers.get("authorization") }, { headers: { "x-echo": value } }),
