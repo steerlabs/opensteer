@@ -119,6 +119,8 @@ describe("worker native messaging auto-connect", () => {
   let answer: ((frame: Record<string, unknown>) => Promise<unknown>) | undefined;
 
   beforeEach(() => {
+    // A stopped worker loses its timers. A previous boot must never poll the next profile.
+    vi.useFakeTimers();
     vi.resetModules();
     stored = {};
     messageListener = null;
@@ -206,6 +208,7 @@ describe("worker native messaging auto-connect", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -289,6 +292,7 @@ describe("worker native messaging auto-connect", () => {
         };
       };
       for (const boot of [1, 2]) {
+        vi.clearAllTimers();
         vi.resetModules();
         await import("./worker.js");
         await vi.waitFor(async () => {
