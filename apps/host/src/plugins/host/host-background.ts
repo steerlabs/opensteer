@@ -101,7 +101,8 @@ export class HostBackground {
 
   /**
    * Wakes the plugin's background work when it may run, and settles once that wake has ended:
-   * false when it may not run now. The clock sends one wake per plugin at a time.
+   * false when it may not run now. The clock sends one wake per plugin at a time; a direct caller
+   * whose plugin is already waking joins that wake, because the host refuses a second one.
    */
   async wake(plugin: string, owner: UserId, signal?: AbortSignal): Promise<boolean> {
     const { authority, client, store, onError } = this.#tools.options;
@@ -118,6 +119,12 @@ export class HostBackground {
       throw error;
     });
     if (!issued) return false;
+    const running = this.#waking.get(plugin);
+    if (running) {
+      issued.release();
+      await running.ended;
+      return true;
+    }
     const ended = Promise.withResolvers<void>();
     const waking: Waking = {
       build: app.host.build,

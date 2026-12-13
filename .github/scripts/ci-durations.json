@@ -2171,7 +2171,7 @@
     "tests/plugin-host-background.integration.test.ts": 84920,
     "tests/plugin-host-home.integration.test.ts": 173189,
     "tests/plugin-host-publish.integration.test.ts": 207473,
-    "tests/plugin-host-watchdog.integration.test.ts": 95162,
+    "tests/plugin-host-watchdog.integration.test.ts": 121360,
     "tests/plugin-host.integration.test.ts": 173826,
     "tests/plugin-oauth.integration.test.ts": 43603,
     "tests/plugin-runtime.integration.test.ts": 13781,
