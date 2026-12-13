@@ -11,7 +11,7 @@ import { PluginStopCoordinator } from "../apps/host/src/plugins/plugin-stop-coor
 import { hasUnfinishedPluginWorkflows } from "../apps/host/src/plugins/engine-storage.js";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { CallbackInput } from "../packages/plugin-host/src/protocol.js";
 import { hostFixture } from "./plugin-host.test-support.js";
 
@@ -388,6 +388,27 @@ test("the Home wakes no Off or removed plugin while another plugin runs", async 
   await tick();
   expect(await steps("tick", id)).toEqual(removed);
   await f.home.client.remove(id);
+}, 30_000);
+
+test("a wake whose plugin or access changes before its grant is refused, not reported as an error", async () => {
+  const id = await f.publish("clockmoved");
+  const stale = await f.home.tools.plugins(f.owner);
+  await f.publish("clockmoved", id);
+  const plugins = vi.spyOn(f.home.tools, "plugins").mockResolvedValueOnce(stale);
+  expect(await f.home.background.wake(id, f.owner)).toBe(false);
+  plugins.mockRestore();
+  // Access ends after the wake's first check, before its grant asks again.
+  const { authority } = f.home.tools.options;
+  const authorize = authority.authorize.bind(authority);
+  let checked = false;
+  vi.spyOn(authority, "authorize").mockImplementation(async (request, ...rest) => {
+    if (request.plugin !== id || checked) return authorize(request, ...rest);
+    checked = true;
+    const answer = await authorize(request, ...rest);
+    await f.home.records.setAccess(f.owner, id, "off");
+    return answer;
+  });
+  expect(await f.home.background.wake(id, f.owner)).toBe(false);
 }, 30_000);
 
 test("pages run history by stable job and slot identities and sweeps only ended history", async () => {

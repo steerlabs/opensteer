@@ -1,4 +1,4 @@
-import type { UserId } from "@opensteer/core";
+import { OpensteerError, type UserId } from "@opensteer/core";
 import { PluginStore } from "@opensteer/database";
 import { pluginOwnerId } from "../engine-protocol.js";
 import type { HostCapabilityHandlers, HostInvocation } from "./host-capabilities.js";
@@ -18,6 +18,12 @@ export const killedMessage =
   "a version is activated.";
 
 const returned = new Set(["completed", "failed", "retrying", "sleeping", "waiting", "cancelled"]);
+
+const refused = (error: unknown) =>
+  error instanceof OpensteerError &&
+  (error.code === "forbidden" ||
+    error.reason === "context-changed" ||
+    error.reason === "computer-stopped");
 
 /** A runner acts as the plugin, with only the active build's current account links. */
 export async function issueBackground(tools: HostTools, app: HostPlugin) {
@@ -93,7 +99,12 @@ export class HostBackground {
     const app = (await this.#tools.plugins(owner)).find((a) => a.id === plugin);
     if (!app || !(await this.#allowed(plugin, signal))) return false;
     signal?.throwIfAborted();
-    const issued = await issueBackground(this.#tools, app);
+    // The plugin, its access or the computer can change before the grant: then it may not run now.
+    const issued = await issueBackground(this.#tools, app).catch((error: unknown) => {
+      if (refused(error)) return null;
+      throw error;
+    });
+    if (!issued) return false;
     const running = this.#waking.get(plugin);
     if (running) {
       issued.release();
