@@ -20,8 +20,12 @@ import { PluginHostClient, type HostCall } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
 
-// A stalled workerd must miss a full minute of probes before the supervisor restarts it.
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+// The supervisor builds and launches real workerd processes.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
+/** How long one health probe waits here: four missed probes, 12 s, replace a stalled workerd,
+ * well inside one test's time. */
+const probeMs = 3_000;
 
 const fixtures = resolve(import.meta.dirname, "../../../../../packages/plugin-host/test/fixtures");
 
@@ -62,6 +66,7 @@ function supervisor(dataDirectory: string, directoryWaitMs?: number) {
     handlers: memory.handlers,
     // Each test decides when the host is idle; nothing else is in flight between them.
     idleMs: 0,
+    probeMs,
     ...(directoryWaitMs === undefined ? {} : { directoryWaitMs }),
     onState: (state) => states.push(state),
   });
