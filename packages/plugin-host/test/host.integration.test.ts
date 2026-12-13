@@ -293,7 +293,7 @@ test("lists a per-call approval rule and answers it without making the provider 
 
 test("acknowledges accepted events so later calls do not repeat them", async () => {
   const plugin = "events";
-  await home.stage(plugin, {
+  const { digest: build } = await home.stage(plugin, {
     "index.ts": `
     import {McpServer} from "apps";
     import {Layer,Effect,Schema} from "effect";
@@ -304,7 +304,9 @@ test("acknowledges accepted events so later calls do not repeat them", async () 
     export const app=Layer.mergeAll(events,HttpRouter.add("POST","/emit",
       changed.emit({id:"123"}).pipe(Effect.as(HttpServerResponse.jsonUnsafe({ok:true})),Effect.orDie))); `,
   });
-  await home.install(plugin);
+  // The wake scheduled by install could acknowledge the released call's event.
+  await home.control("/__host/prepare", { build }, { plugin });
+  await home.control("/__host/activate", { build }, { plugin });
   expect(
     await home.decode(await home.request("/emit", { method: "POST" }, { plugin, user: alice })),
   ).toEqual({ ok: true });
