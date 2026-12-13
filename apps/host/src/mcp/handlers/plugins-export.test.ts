@@ -8,7 +8,7 @@ const stored = [
   { path: "package.json", content: '{"dependencies":{"apps":"^2.0.0"}}' },
 ];
 
-function exporter(hosted: typeof stored | undefined) {
+function exporter(hosted: typeof stored | undefined, allowed = true) {
   const order: string[] = [];
   const service = {
     export: vi.fn(async () => {
@@ -32,6 +32,7 @@ function exporter(hosted: typeof stored | undefined) {
     authority: {
       admit: () => ({ caller: "run", mode: "automatic" }),
       assert: vi.fn(async () => {
+        if (!allowed) throw new Error("denied");
         order.push("authorized");
       }),
     },
@@ -63,7 +64,7 @@ it("a host plugin exports the stored source of its version, authorized before it
     expect.any(Function),
     undefined,
   );
-  expect(order).toEqual(["host source", "authorized", "authorized", "written"]);
+  expect(order).toEqual(["authorized", "host source", "authorized", "written"]);
 });
 
 it("any other plugin exports through the engine as before", async () => {
@@ -74,5 +75,13 @@ it("any other plugin exports through the engine as before", async () => {
     kind: "files",
     files: [{ path: "index.ts", content: "engine" }],
   });
-  expect(order).toEqual(["host source", "engine export", "authorized", "written"]);
+  expect(order).toEqual(["authorized", "host source", "engine export", "authorized", "written"]);
+});
+
+it("a denied export makes no source lookup in either runtime", async () => {
+  const { run, service, exportFiles, order } = exporter(stored, false);
+  await expect(run(2)).rejects.toThrow("denied");
+  expect(order).toEqual([]);
+  expect(service.export).not.toHaveBeenCalled();
+  expect(exportFiles).not.toHaveBeenCalled();
 });
