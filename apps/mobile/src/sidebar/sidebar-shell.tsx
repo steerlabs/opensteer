@@ -53,7 +53,7 @@ import {
 import { color } from "../theme.js";
 import { useHostUserId, useSelectedHostClient } from "../ui/mobile-client-context.js";
 import { appear, exit } from "../ui/motion.js";
-import { Pane } from "../ui/pane.js";
+import { Pane, PaneClearance } from "../ui/pane.js";
 import { TabDockLayer } from "../shell/tab-dock.js";
 import { TabZoomLayer } from "../shell/tab-zoom.js";
 import { SidebarDrawer, type SidebarDrawerMethods } from "./sidebar-drawer.js";
@@ -261,14 +261,20 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     measured && shell.leadingRoom >= sidebarMinimumWidth
       ? Math.min(surfaceWidth, shell.leadingRoom)
       : surfaceWidth;
-  const drawerClearance = occlusionClearance(
-    {
-      height: props.bounds.height,
-      width: drawerWidth,
-      x: rtl ? props.bounds.width - drawerWidth : 0,
-      y: 0,
-    },
-    surfaceRegions(props.bounds, regions).occlusions,
+  // What the surface reserves over the drawer, handed to it as a pane's clearance is, so its head
+  // and foot reckon with it and the window's bar band together.
+  const drawerClearance = useMemo(
+    () =>
+      occlusionClearance(
+        {
+          height: props.bounds.height,
+          width: drawerWidth,
+          x: rtl ? props.bounds.width - drawerWidth : 0,
+          y: 0,
+        },
+        surfaceRegions(props.bounds, regions).occlusions,
+      ),
+    [drawerWidth, props.bounds, regions, rtl],
   );
 
   // A choice closes the drawer and the screen it changes closes it again: the
@@ -428,35 +434,32 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
     [props.navigation],
   );
 
-  const { bottom: drawerBottom, top: drawerTop } = drawerClearance;
   const renderDrawer = useCallback(
     (progress: SharedValue<number>) =>
       docked ? null : (
-        <SidebarPanel
-          actions={actions}
-          clearanceBottom={drawerBottom}
-          clearanceTop={drawerTop}
-          deploymentId={deploymentId}
-          destination={destination}
-          docked={false}
-          key={deploymentId}
-          progress={progress}
-          rail={verticalBar}
-          scroll={scrollMemory}
-          shelves={shelfMemory}
-          selectedThreadId={selectedThreadId}
-          viewedThreadId={viewedThreadId}
-          visible={visible}
-          width={drawerWidth}
-        />
+        <PaneClearance clearance={drawerClearance} key={deploymentId}>
+          <SidebarPanel
+            actions={actions}
+            deploymentId={deploymentId}
+            destination={destination}
+            docked={false}
+            progress={progress}
+            rail={verticalBar}
+            scroll={scrollMemory}
+            shelves={shelfMemory}
+            selectedThreadId={selectedThreadId}
+            viewedThreadId={viewedThreadId}
+            visible={visible}
+            width={drawerWidth}
+          />
+        </PaneClearance>
       ),
     [
       actions,
       deploymentId,
       destination,
       docked,
-      drawerBottom,
-      drawerTop,
+      drawerClearance,
       drawerWidth,
       scrollMemory,
       selectedThreadId,
@@ -490,8 +493,6 @@ function SidebarFrame(props: ShellProps & { readonly bounds: Size }): ReactNode 
             <Pane clearance={shell.sidebarClearance} style={styles.fill} testID="sidebar-column">
               <SidebarPanel
                 actions={actions}
-                clearanceBottom={shell.sidebarClearance.bottom}
-                clearanceTop={shell.sidebarClearance.top}
                 deploymentId={deploymentId}
                 destination={destination}
                 docked

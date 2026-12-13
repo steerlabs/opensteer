@@ -145,6 +145,7 @@ vi.mock("../screens/external-agent-mark.js", () => ({ ExternalAgentMark: () => n
 vi.mock("../ui/task-mark.js", () => ({ TaskMark: () => null }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
+  usePaneClearance: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
   useTopBand: () => ({ inBand: false, left: 0, right: 0, rowTop: 0, under: 0 }),
 }));
 vi.mock("../ui/retained-scroll.js", () => ({ useRetainedScroll: () => ({ ref: null }) }));
@@ -341,8 +342,6 @@ async function panel(
       root.render(
         <SidebarPanel
           actions={chosen}
-          clearanceBottom={0}
-          clearanceTop={0}
           deploymentId={options.deploymentId === undefined ? "dep_1" : options.deploymentId}
           destination={options.destination ?? null}
           docked={options.docked ?? false}
@@ -440,8 +439,6 @@ it("keeps task rows mounted without remounting when reordering across the stagge
     root.render(
       <SidebarPanel
         actions={actions()}
-        clearanceBottom={0}
-        clearanceTop={0}
         deploymentId="dep_1"
         destination={null}
         docked={false}

@@ -322,12 +322,15 @@ export function tapFloor(bottomInset: number, ios: boolean): number {
 
 /**
  * Where the sidebar's head starts. In iPhone Duo's top band it lines up with
- * UIKit's band row; everywhere else it clears the status bar or the screen's
- * corner, and always drops below any reported obstruction.
+ * UIKit's band row, which stands beside the status items and anything the
+ * surface reserves there: the band is derived with the pane's clearance and
+ * leaves the band when an obstruction reaches past it (`deriveTopBand`), so
+ * the head takes the band's sides exactly when it takes the band's row.
+ * Everywhere else it clears the status bar or the screen's corner, and drops
+ * below any reported obstruction.
  */
 export function sidebarTop(band: Pick<TopBand, "inBand" | "rowTop">, clearance: number): number {
-  const top = band.inBand ? band.rowTop : Math.max(band.rowTop, space[8]);
-  return Math.max(top, clearance);
+  return band.inBand ? band.rowTop : Math.max(band.rowTop, space[8], clearance);
 }
 
 /**

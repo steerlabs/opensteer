@@ -34,6 +34,7 @@ const geometry = vi.hoisted(() => ({
     readonly rowTop: number;
     readonly under: number;
   } | null,
+  clearance: { bottom: 0, left: 0, right: 0, top: 0 },
   host: null as unknown,
   insets: { bottom: 0, left: 0, right: 0, top: 0 },
 }));
@@ -98,6 +99,7 @@ vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null, RowSubtitle: ()
 vi.mock("../ui/sheet.js", () => ({ Sheet: () => null }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => geometry.insets,
+  usePaneClearance: () => geometry.clearance,
   useTopBand: () =>
     geometry.band ?? {
       inBand: false,
@@ -302,8 +304,6 @@ async function draw(
             onSettings: noop,
             onTabs: noop,
           }}
-          clearanceBottom={0}
-          clearanceTop={0}
           deploymentId={options.deploymentId === undefined ? "dep_1" : options.deploymentId}
           destination="Tabs"
           docked={stage.docked}
@@ -527,6 +527,34 @@ describe("the drawer's layout", () => {
       } finally {
         geometry.band = null;
       }
+    }
+  });
+
+  it("keeps the head in iPhone Duo's band beside the status cluster when the camera is reserved inside it", async () => {
+    const duoStage = {
+      docked: false,
+      insets: { bottom: 20, left: 0, right: 0, top: 82 },
+      name: "iPhone Duo unfolded drawer, camera reserved in the band",
+      width: 704,
+      window: { height: 1000, width: 704 },
+    };
+    const cluster = { height: 82, width: 122, x: 582, y: 0 };
+    // The camera's island, inside the band, reported as the drawer's top clearance. The band was
+    // derived with it and still holds, so the head stands in it and takes its sides: Close never
+    // drops under the band while still stepping in to clear the cluster.
+    geometry.band = { inBand: true, left: 0, right: 122, rowTop: 28, under: 82 };
+    geometry.clearance = { bottom: 0, left: 0, right: 0, top: 60 };
+    try {
+      const { container, frames } = await draw(duoStage, 1);
+      const close = frames.frame(labelled(container, /^Close$/u));
+      const newTask = frames.frame(labelled(container, /^New task$/u));
+      expect(close.y + close.height / 2, "Close stands in the band").toBeLessThan(82);
+      expect(overlaps(close, cluster), "Close overlaps the status cluster").toBe(false);
+      expect(newTask.y).toBeCloseTo(28, 0);
+      expect(close.y + close.height / 2).toBeCloseTo(newTask.y + newTask.height / 2, 0);
+    } finally {
+      geometry.band = null;
+      geometry.clearance = { bottom: 0, left: 0, right: 0, top: 0 };
     }
   });
 });
