@@ -58,7 +58,6 @@ function supervisor(dataDirectory: string, directoryWaitMs?: number) {
     dataDirectory,
     artifact,
     credentialKey: new Uint8Array(32).fill(9),
-    selfOrigin: "https://home.example.com",
     invocations,
     handlers: memory.handlers,
     // Each test decides when the host is idle; nothing else is in flight between them.

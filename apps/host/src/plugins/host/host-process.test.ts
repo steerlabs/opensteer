@@ -53,7 +53,6 @@ function supervisor(options: Partial<ConstructorParameters<typeof PluginHostProc
   return new PluginHostProcess({
     dataDirectory: directory,
     credentialKey: new Uint8Array(32).fill(7),
-    selfOrigin: "https://home.example.com",
     invocations: new HostInvocations(),
     handlers: memoryCapabilities().handlers,
     artifact: "/artifact",

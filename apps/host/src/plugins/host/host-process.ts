@@ -65,8 +65,6 @@ export interface PluginHostProcessOptions {
   readonly dataDirectory: string;
   /** The host's derived handle key, or a random key for a disposable draft. */
   readonly credentialKey: Uint8Array;
-  /** The Home's own origin: plugin code may never reach it. */
-  readonly selfOrigin: string;
   /** The npm registry builds resolve dependencies from; the public one when empty. */
   readonly npmRegistry?: string;
   readonly offline?: boolean;
@@ -436,7 +434,6 @@ export class PluginHostProcess {
           objects,
           builds,
           homePort: server.port,
-          selfOrigin: this.#options.selfOrigin,
           npmRegistry: this.#options.npmRegistry ?? "",
           offline: this.#options.offline === true,
         }),

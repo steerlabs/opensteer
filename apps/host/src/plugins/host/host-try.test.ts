@@ -9,11 +9,10 @@ const authority = {
   admit: () => ({ caller: "a", mode: "ask" as const }),
   authorize: async () => ({ allowed: true }),
 } satisfies Pick<PluginAuthority, "admit" | "authorize">;
-const selfOrigin = "https://home.example";
 
 test("a network allowance and a revoked caller are refused before reading the folder", async () => {
   const folder = vi.fn(async () => ({ files: [] }));
-  const draft = new HostTry({ selfOrigin, folder });
+  const draft = new HostTry({ folder });
   await expect(
     draft.run({ ...call, input: { ...call.input, allowNetwork: true } }, authority),
   ).rejects.toThrow(/Auto or Full/u);
@@ -26,7 +25,7 @@ test("a network allowance and a revoked caller are refused before reading the fo
 test("a caller gets one try at a time and a failed read releases it", async () => {
   const pending = Promise.withResolvers<never>();
   const folder = vi.fn(async () => ({ files: [] })).mockImplementationOnce(() => pending.promise);
-  const draft = new HostTry({ selfOrigin, folder });
+  const draft = new HostTry({ folder });
   const first = draft.run(call, authority);
   await expect(draft.run(call, authority)).rejects.toThrow(/already running/u);
   pending.reject(new Error("folder missing"));
@@ -46,7 +45,7 @@ test("classic code stays in its existing format", async () => {
       },
     ],
   });
-  const draft = new HostTry({ selfOrigin, folder });
+  const draft = new HostTry({ folder });
   expect(await draft.run(call, authority)).toMatchObject({
     build: { ok: false, errors: [expect.stringContaining("existing plugins")] },
   });
@@ -61,7 +60,7 @@ test("cancelling a try during a slow read frees the caller without starting work
       reading.resolve();
       return pending.promise;
     });
-  const draft = new HostTry({ selfOrigin, folder });
+  const draft = new HostTry({ folder });
   const controller = new AbortController();
   const first = draft.run({ ...call, signal: controller.signal }, authority);
   await reading.promise;

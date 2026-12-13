@@ -28,8 +28,6 @@ export interface HostConfigInput {
   readonly builds: string;
   /** The Home's capability server, on loopback. */
   readonly homePort: number;
-  /** The Home's own origin, which plugin code may never reach through its outbound. */
-  readonly selfOrigin: string;
   readonly npmRegistry: string;
   readonly offline?: boolean;
 }
@@ -51,8 +49,9 @@ function port(value: number) {
 }
 
 /**
- * The host listens on an ephemeral loopback port and announces it on workerd's control descriptor;
- * the Home reaches the internet for plugins only through `internet`, which public addresses only.
+ * The host listens on an ephemeral loopback port and announces it on workerd's control descriptor.
+ * Plugins reach the network only through `internet`, which connects to public addresses only: its
+ * name resolution never lands on loopback, private or link-local addresses, the Home's included.
  * `enable_request_signal` carries a Home caller's cancellation to the plugin's request.
  */
 export function hostConfig(input: HostConfigInput): string {
@@ -98,7 +97,6 @@ const host :Workerd.Worker = (
     ${secret("HOST_TOKEN")},
     ${secret("HOME_TOKEN")},
     ${secret("CREDENTIAL_SECRET")},
-    (name = "SELF_ORIGIN", text = ${capnpText(input.selfOrigin)}),
     (name = "NPM_REGISTRY", text = ${capnpText(input.npmRegistry)})
   ]
 );

@@ -42,8 +42,6 @@ export interface PluginHostServicesOptions {
   readonly database: Kysely<DatabaseSchema>;
   /** The Home's data directory; the host keeps everything under `plugins/host` in it. */
   readonly dataDirectory: string;
-  /** The Home's own origin, which plugin code may never reach. */
-  readonly selfOrigin: string;
   readonly npmRegistry?: string;
   /** The directory with the worker's modules; beside the Home's own module by default. */
   readonly artifact?: string;
@@ -105,7 +103,6 @@ export function createPluginHost(options: PluginHostServicesOptions) {
   const process = new PluginHostProcess({
     dataDirectory: options.dataDirectory,
     credentialKey: options.engine.hostHandleKey(),
-    selfOrigin: options.selfOrigin,
     ...(options.npmRegistry === undefined ? {} : { npmRegistry: options.npmRegistry }),
     ...(options.artifact === undefined ? {} : { artifact: options.artifact }),
     ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),

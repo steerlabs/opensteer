@@ -160,7 +160,6 @@ function capabilities(input: Call["input"]) {
 }
 
 export interface HostTryOptions {
-  readonly selfOrigin: string;
   readonly folder: (directory: string) => Promise<Pick<SandboxFiles, "files">>;
   readonly npmRegistry?: string;
 }
@@ -240,7 +239,6 @@ export class HostTry {
       invocations,
       handlers: grants.handlers(handlers),
       credentialKey: randomBytes(32),
-      selfOrigin: this.#options.selfOrigin,
       npmRegistry: this.#options.npmRegistry ?? "",
       offline: !input.allowNetwork,
     });

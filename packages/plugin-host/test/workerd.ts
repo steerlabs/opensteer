@@ -124,7 +124,6 @@ const host :Workerd.Worker = (
     (name="PUBLIC_FETCH",service="provider"),
     (name="HOST_TOKEN",text="${this.token}"),(name="HOME_TOKEN",text="${this.#homeToken}"),
     (name="CREDENTIAL_SECRET",text="${hostCredentialSecret(this.#master)}"),
-    (name="SELF_ORIGIN",text="https://home.example.com"),
     (name="NPM_REGISTRY",text="https://packages.example.com")
   ]
 );`,

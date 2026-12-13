@@ -13,7 +13,6 @@ const host = new PluginHostProcess({
   dataDirectory,
   artifact,
   credentialKey: new Uint8Array(32).fill(3),
-  selfOrigin: "https://home.example.com",
   invocations: new HostInvocations(),
   handlers: memoryCapabilities().handlers,
 });

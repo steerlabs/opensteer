@@ -8,7 +8,6 @@ export interface Env {
   HOST_TOKEN: string;
   HOME_TOKEN: string;
   CREDENTIAL_SECRET: string;
-  SELF_ORIGIN: string;
   NPM_REGISTRY: string;
 }
 export { compatibilityDate } from "../protocol.ts";

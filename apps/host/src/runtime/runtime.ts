@@ -2897,7 +2897,6 @@ export async function createHostRuntime(
     const hostServices = createPluginHost({
       database,
       dataDirectory,
-      selfOrigin: config.canonicalOrigin.origin,
       ...(options.pluginEngine?.npmRegistry === undefined
         ? {}
         : { npmRegistry: options.pluginEngine.npmRegistry }),
@@ -4510,7 +4509,6 @@ export async function createHostRuntime(
     });
     const pluginTools = new PluginToolHandlers({
       tryPlugin: new HostTry({
-        selfOrigin: config.canonicalOrigin.origin,
         folder: (directory) => sandboxPart.source(directory),
         ...(options.pluginEngine?.npmRegistry === undefined
           ? {}

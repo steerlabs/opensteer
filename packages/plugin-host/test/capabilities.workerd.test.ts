@@ -59,7 +59,7 @@ const moduleSource = `
         throw new Error("failed after scheduling");
       }else if(path==="/refuse"){
         output=[];
-        for(const url of ["https://127.0.0.1/","http://localhost/","https://home.example.com/"]){
+        for(const url of ["https://127.0.0.1/","http://localhost/","http://[::1]/"]){
           output.push((await fetch(url)).status);
         }
       }else output=++calls;
@@ -172,7 +172,8 @@ test("replaces identity headers and hides launch secrets before invoking plugin 
 const get = async (path: string, id = plugin) =>
   home.decode(await home.request(path, {}, { plugin: id }));
 
-test("rejects local and Home destinations before the public service", async () => {
+// The real host's public network also refuses these after name resolution; see hostConfig.
+test("rejects local destinations before the public service", async () => {
   expect(await get("/refuse")).toEqual([403, 403, 403]);
   expect(home.provider).toEqual([]);
 });

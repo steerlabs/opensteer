@@ -6,7 +6,6 @@ const input = {
   objects: "/data/plugins/host/objects",
   builds: "/data/plugins/host/builds",
   homePort: 41234,
-  selfOrigin: "https://home.example.com",
   npmRegistry: "",
 };
 
@@ -47,7 +46,6 @@ const host :Workerd.Worker = (
     (name = "HOST_TOKEN", fromEnvironment = "OPENSTEER_PLUGIN_HOST_TOKEN"),
     (name = "HOME_TOKEN", fromEnvironment = "OPENSTEER_PLUGIN_HOST_HOME_TOKEN"),
     (name = "CREDENTIAL_SECRET", fromEnvironment = "OPENSTEER_PLUGIN_HOST_CREDENTIAL_SECRET"),
-    (name = "SELF_ORIGIN", text = "https://home.example.com"),
     (name = "NPM_REGISTRY", text = "")
   ]
 );
@@ -66,7 +64,7 @@ const host :Workerd.Worker = (
     const text = hostConfig({
       ...input,
       objects: String.raw`C:\Users\a"b\objects`,
-      selfOrigin: 'https://x"), (name = "EVIL", text = "1',
+      npmRegistry: 'https://x"), (name = "EVIL", text = "1',
     });
     expect(text).toContain(String.raw`(path = "C:\\Users\\a\"b\\objects", writable = true)`);
     expect(text).toContain(String.raw`text = "https://x\"), (name = \"EVIL\", text = \"1"`);

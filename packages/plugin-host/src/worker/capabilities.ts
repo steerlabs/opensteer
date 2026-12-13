@@ -175,10 +175,16 @@ export class Capabilities extends WorkerEntrypoint<Env, Binding> {
   }
 }
 
+/**
+ * Every request plugin code makes. It carries only what plugin code wrote, never the Home's
+ * cookies or tokens. `PUBLIC_FETCH` connects only to public addresses, which workerd checks after
+ * resolving the name, so a Home on loopback or a private network is out of reach. A Home with a
+ * public address is reached as any anonymous client on the internet reaches it.
+ */
 export class Outbound extends WorkerEntrypoint<Env, { plugin: string }> {
   override async fetch(request: Request) {
     const url = new URL(request.url);
-    if (!["https:", "http:"].includes(url.protocol) || url.origin === this.env.SELF_ORIGIN)
+    if (!["https:", "http:"].includes(url.protocol))
       return new Response("Destination refused", { status: 403 });
     const { plugin } = this.ctx.props;
     const response = await credentialFetch(request, {

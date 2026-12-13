@@ -132,7 +132,6 @@ export async function hostFixture(
     const host = createPluginHost({
       database,
       dataDirectory: directory,
-      selfOrigin: "https://home.example.com",
       artifact: new URL("../apps/host/dist/plugin-host/", import.meta.url).pathname,
       idleMs: 0,
       ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
@@ -207,7 +206,6 @@ export async function hostFixture(
       executions,
       host: host.tools,
       tryPlugin: new HostTry({
-        selfOrigin: "https://home.example.com",
         folder: (path) => pluginSourceFiles(join(directory, path)),
       }),
       owner: () => {
