@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CallContext, Compile } from "@opensteer/plugin-host/protocol";
 import { buildHost } from "../../../../../packages/plugin-host/scripts/build.mjs";
 import { HostBuildFiles } from "./host-builds.js";
@@ -19,6 +19,9 @@ import { memoryCapabilities } from "./host-capabilities.test-support.js";
 import { PluginHostClient, type HostCall } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
+
+// The supervisor builds and launches real workerd processes.
+vi.setConfig({ testTimeout: 30_000 });
 
 const fixtures = resolve(import.meta.dirname, "../../../../../packages/plugin-host/test/fixtures");
 

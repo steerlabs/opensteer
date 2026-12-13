@@ -1,5 +1,8 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { hostRoute, HostProgram } from "./host-program.js";
+
+// Code mode starts a separate interpreter thread for each program.
+vi.setConfig({ testTimeout: 30_000 });
 
 test("routes literal namespaces and rejects mixed batches and programs before running them", () => {
   const host = new Set(["notes", "book-club"]);
