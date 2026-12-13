@@ -34,3 +34,15 @@ test("refuses a frame longer than frameBytes as soon as its length arrives", asy
   await expect(new Response(unframe(body, () => cut)).arrayBuffer()).rejects.toBe(cut);
   expect(read.bytes).toBe(4);
 });
+
+test("refuses bytes after the end frame, also in the read that ends the stream", async () => {
+  const whole = [frame(new Uint8Array([1, 2])), lastFrame];
+  for (const chunks of [
+    [new Uint8Array(Buffer.concat([...whole, new Uint8Array([9])]))],
+    [...whole, new Uint8Array([9])],
+  ]) {
+    const cut = new Error("cut");
+    const { body } = upstream(chunks);
+    await expect(new Response(unframe(body, () => cut)).arrayBuffer()).rejects.toBe(cut);
+  }
+});

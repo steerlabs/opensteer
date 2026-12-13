@@ -83,7 +83,7 @@ export function unframe(framed: ReadableStream<Uint8Array>, cut: () => Error) {
         }
         const { done, value } = await reader.read();
         if (done) {
-          if (!ended) throw cut();
+          if (!ended || held) throw cut();
           controller.close();
           return;
         }
