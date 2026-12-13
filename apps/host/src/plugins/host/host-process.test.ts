@@ -354,6 +354,18 @@ describe("PluginHostProcess", () => {
     expect((await late).token).not.toBe(held.token);
   });
 
+  it("counts plugin code the host left running as one more request when it stalls", async () => {
+    const wake = await host.lease();
+    const ended = await host.lease();
+    ended.answered();
+    ended.codeLingers();
+    ended.release();
+    stalledProbe();
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(host.state()).toMatchObject({ status: "restarting", unresponsive: { requests: 2 } });
+    expect(wake.lost.aborted).toBe(true);
+  });
+
   it("does not infer an exit from a failed health check", async () => {
     const first = await host.lease();
     vi.spyOn(launch, "waitForHost").mockRejectedValueOnce(new Error("unreachable"));
@@ -484,6 +496,29 @@ describe("PluginHostProcess", () => {
     await vi.advanceTimersByTimeAsync(5 * 60_000 + 60_000);
     expect(last().signals).toEqual(["SIGTERM"]);
     expect(lastState()).toMatchObject({ status: "idle" });
+  });
+
+  it("stops a host where plugin code may run on as soon as nothing is in flight, and starts it clean", async () => {
+    vi.spyOn(launch, "waitForHost").mockResolvedValue(undefined);
+    // A wake due now keeps an idle host running.
+    wakeAt = Date.now();
+    const ended = await host.lease();
+    const busy = await host.lease();
+    const child = last();
+    ended.codeLingers();
+    ended.release();
+    // A busy host is not interrupted.
+    expect(child.signals).toEqual([]);
+    expect(host.state()).toMatchObject({ status: "ready", generation: 1 });
+    busy.release();
+    expect(child.signals).toEqual(["SIGTERM"]);
+    // The next request starts it again as usual, and the new host carries no mark.
+    const next = await host.lease();
+    expect(host.state()).toMatchObject({ status: "ready", generation: 2 });
+    next.release();
+    expect(last().signals).toEqual([]);
+    expect(await host.stopIfIdle()).toBe(false);
+    expect(launches).toHaveLength(2);
   });
 
   it("reports a system that cannot run workerd as unavailable", async () => {

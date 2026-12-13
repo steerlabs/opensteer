@@ -55,6 +55,7 @@ function host(...urls: string[]) {
         lost: lost.signal,
         check,
         answered: () => {},
+        codeLingers: () => {},
         release: () => events.push(`release ${index}${lost.signal.aborted ? " after loss" : ""}`),
       });
     },

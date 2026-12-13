@@ -3,6 +3,7 @@ import { entrySource } from "@opensteer/plugin-framework/entry";
 import type { AppEntrypoint } from "@opensteer/plugin-framework/contract";
 import { servedSourceFile } from "../../../plugin-framework/src/internal/source-rule.ts";
 import { runBuild } from "./compile-slot.ts";
+import { leaveCode } from "./residency.ts";
 import type { Plugin } from "esbuild";
 import satisfies from "semver/functions/satisfies.js";
 import validRange from "semver/ranges/valid.js";
@@ -187,7 +188,8 @@ function pluginFiles(
 // null outbound also denies fetch during module evaluation and Layer construction.
 /**
  * The plugin's description of itself, from a fresh isolate. Plugin code that does not answer
- * by `signal` (its top level or `describe()` waiting forever) has its isolate aborted.
+ * by `signal` (its top level or `describe()` waiting forever) has its isolate aborted, and is
+ * left to run on without network until the process exits (`leaveCode`).
  */
 export async function describe(
   loader: WorkerLoader,
@@ -210,6 +212,7 @@ export async function describe(
   });
   const expired = Promise.withResolvers<never>();
   const expire = () => {
+    leaveCode();
     expired.reject(new Error("The plugin did not describe itself in time."));
     const retiring = code.getEntrypoint("Retire") as unknown as { retire(): Promise<void> };
     void retiring.retire().catch(() => {});

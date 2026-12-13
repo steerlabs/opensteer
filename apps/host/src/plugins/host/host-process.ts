@@ -55,8 +55,9 @@ export interface Stall {
   /** When the first of the probes it missed began (epoch ms): it was stalled by then. */
   readonly since: number;
   /** The Home's requests that could have stalled it: those it held then, and those it left
-   * unanswered after the host last answered a probe. A plugin's wake is the only cause the Home
-   * can name when it was the only one. */
+   * unanswered after the host last answered a probe. Plugin code the host said may run on outside
+   * any request counts as one more. A plugin's wake is the only cause the Home can name when it
+   * was the only one. */
   readonly requests: number;
 }
 
@@ -71,6 +72,9 @@ export interface HostLease {
   check(signal?: AbortSignal): Promise<void>;
   /** The host answered the request: it was not what stalled the host. */
   answered(): void;
+  /** Plugin code may run on in this host outside any request (`headers.lingering`), or this
+   * request ended without the host's answer: stop the host once nothing is in flight. */
+  codeLingers(): void;
   release(): void;
 }
 
@@ -140,6 +144,8 @@ interface Running {
   readonly killsBefore: number | undefined;
   /** Requests released unanswered since the host last answered a probe. */
   released: number;
+  /** Plugin code may run on here outside any request. Only stopping the process ends it. */
+  lingering?: true;
   checking?: Promise<void>;
   watchdog?: NodeJS.Timeout;
   unresponsive?: Stall;
@@ -243,8 +249,9 @@ export class PluginHostProcess {
 
   /**
    * Stops the host when nothing needs it: no request or capability call in flight, `idleMs`
-   * since the last activity, and no plugin's wake due within two minutes. Resolves true when the
-   * host is not running afterwards.
+   * since the last activity, and no plugin's wake due within two minutes. Where plugin code may
+   * run on outside any request, nothing in flight is enough: then it is called as soon as the last
+   * request or capability call ends. Resolves true when the host is not running afterwards.
    */
   async stopIfIdle(): Promise<boolean> {
     const running = this.#running;
@@ -286,8 +293,14 @@ export class PluginHostProcess {
     this.#lastActivity = Date.now();
   }
 
+  /** A request or capability call ended: a host with code lingering stops if nothing else runs. */
+  #settled(running: Running | undefined) {
+    if (running?.lingering && this.#running === running) void this.stopIfIdle().catch(() => {});
+  }
+
   #quiet(running: Running) {
     if (running.leases.size > 0 || this.#capabilityCalls > 0) return false;
+    if (running.lingering) return true;
     if (Date.now() - this.#lastActivity < this.#idleMs) return false;
     const wake = this.#options.nextWakeAt?.() ?? null;
     return wake === null || wake - Date.now() >= (this.#options.keepForMs ?? keepForMs);
@@ -307,12 +320,16 @@ export class PluginHostProcess {
       answered: () => {
         answered = true;
       },
+      codeLingers: () => {
+        running.lingering = true;
+      },
       release: () => {
         if (released) return;
         released = true;
         running.leases.delete(lost);
         if (!answered) running.released++;
         this.#touch();
+        this.#settled(running);
       },
     };
   }
@@ -329,6 +346,7 @@ export class PluginHostProcess {
     running.checking = this.#probe(running, probe.signal).finally(() => {
       delete running.checking;
       running.leases.delete(probe);
+      this.#settled(running);
     });
     return running.checking;
   }
@@ -338,7 +356,10 @@ export class PluginHostProcess {
     // reply, and discard the evidence if the Home's own timer ran late.
     const probeMs = this.#probeMs;
     // The probe's own lease is not a request.
-    const stall = { since: Date.now(), requests: running.leases.size - 1 + running.released };
+    const stall = {
+      since: Date.now(),
+      requests: running.leases.size - 1 + running.released + (running.lingering ? 1 : 0),
+    };
     for (let missed = 0; missed < missedProbes; missed++) {
       const started = performance.now();
       const deadline = AbortSignal.timeout(probeMs);
@@ -440,6 +461,7 @@ export class PluginHostProcess {
         return () => {
           this.#capabilityCalls -= 1;
           this.#touch();
+          this.#settled(this.#running);
         };
       },
       ...(this.#options.onCapabilityError ? { onError: this.#options.onCapabilityError } : {}),

@@ -20,6 +20,9 @@ export const headers = {
   framed: "x-opensteer-plugin-framed",
   /** On the worker's 410: the host ended the invocation (`invocationEnded`). */
   ended: "x-opensteer-plugin-ended",
+  /** On every answer once plugin code may run on in the worker's process outside any invocation:
+   * only the process exiting ends that code, so the Home stops it when nothing is in flight. */
+  lingering: "x-opensteer-plugin-lingering",
 } as const;
 
 /**
@@ -105,9 +108,11 @@ export const limits = {
   sourceBytes: 20 * 1024 * 1024,
   bundleBytes: 64 * 1024 * 1024,
   compileMs: 180_000,
-  /** How long one invocation of plugin code may run, by what started it. Past it the worker
-   * retires the plugin's isolate and the invocation ends interrupted, whether or not the plugin
-   * code honoured a stop. The Home waits a little longer for that answer. */
+  /** How long one invocation of plugin code may run, by what started it. Past it the invocation
+   * ends interrupted, whether or not the plugin code honoured a stop: from then on its database,
+   * capabilities, credentials and the Home refuse it. workerd cannot stop the code itself, which
+   * runs on without them until the host process exits. The Home waits a little longer for that
+   * answer. */
   invocationMs: {
     call: 5 * 60_000,
     migrate: 5 * 60_000,
@@ -129,7 +134,7 @@ export const context = z.object({
   approval: name.nullish(),
   build: build.optional(),
   firstResponseBy: time.optional(),
-  /** When the invocation ends (epoch ms): the worker retires plugin code still running then. */
+  /** When the invocation ends (epoch ms), whatever its plugin code is still doing. */
   endsBy: time.optional(),
   readsUnavailableParts: z.boolean().optional(),
   revision: z.string().optional(),

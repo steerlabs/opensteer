@@ -203,8 +203,10 @@ export class PluginHostClient {
    * Sends one HTTP request to the plugin and answers its response as it streams. The host stays
    * leased until the body is read or cancelled; the body fails with an `interrupted` error when
    * the host stops under it or the plugin's answer is cut short. Cancelling the body, or the
-   * caller's signal before the body is read, ends the invocation in the worker. Any status is the plugin's own answer. The worker ends the call at
-   * `timeoutMs` (at most `limits.invocationMs.call`), whatever its plugin code does.
+   * caller's signal before the body is read, ends the invocation in the worker. Any status is
+   * the plugin's own answer. The worker ends the call at `timeoutMs` (at most
+   * `limits.invocationMs.call`) whatever its plugin code does; code left running then can no
+   * longer reach the plugin's data, accounts or the Home.
    */
   async serve(
     plugin: string,
@@ -233,10 +235,11 @@ export class PluginHostClient {
     const abandon = () => {
       if (finished) return;
       finish();
+      // The worker answers once the call has ended, within the stop grace.
       void this.#route(
         "/__host/stop-call",
         { invocation: call.context.invocation },
-        { plugin, signal: undefined, timeoutMs: answerMs },
+        { plugin, signal: undefined, timeoutMs: limits.stopGraceMs + answerMs },
       ).catch(() => {});
     };
     options.signal?.addEventListener("abort", abandon, { once: true });
@@ -478,7 +481,11 @@ export class PluginHostClient {
       ): unknown => {
         if (exchange.signal?.aborted) return exchange.signal.reason;
         if (lease.lost.aborted) return lease.lost.reason;
-        if (!cancelled.signal.aborted) void lease.check().catch(() => {});
+        if (!cancelled.signal.aborted) {
+          // Its plugin code may still be running, now outside any request.
+          lease.codeLingers();
+          void lease.check().catch(() => {});
+        }
         if (timeout.aborted) return hostInterrupted("The plugin host did not answer in time.");
         return hostInterrupted(detail, error);
       };
@@ -498,6 +505,7 @@ export class PluginHostClient {
           lease.lost,
         );
         lease.answered();
+        if (response.headers.has(headers.lingering)) lease.codeLingers();
         // A caller may abandon a backpressured body without another pull.
         // Cancellation and the deadline must release that lease on their own.
         if (signal.aborted) lease.release();

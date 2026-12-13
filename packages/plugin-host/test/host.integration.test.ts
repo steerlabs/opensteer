@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { frameBytes, hostHeader, invocationEnded, limits } from "../src/protocol.ts";
+import { frameBytes, headers, hostHeader, invocationEnded, limits } from "../src/protocol.ts";
 import { Home, fixture } from "./home.ts";
 
 const home = new Home();
@@ -32,6 +32,9 @@ test("validates the launch bearer before routing", async () => {
   });
   expect((await home.worker.request("/mcp")).status).toBe(400);
   expect((await home.worker.request("/__host/compile")).status).toBe(405);
+  // No plugin code has run yet, so none can be running on.
+  const health = await home.request("/__host/health", { method: "GET" });
+  expect(health.headers.has(headers.lingering)).toBe(false);
 });
 
 test("installs the build from disk, describes its accounts and discovers MCP tools", async () => {
@@ -732,14 +735,22 @@ const isolateBuild = `
     async wake(db) {}
     async serve(request, db) {
       isolate ??= crypto.randomUUID();
-      await fetch("https://api.bank.example" + new URL(request.url).pathname);
+      const path = new URL(request.url).pathname;
+      await fetch("https://api.bank.example" + path);
+      if (path === "/hang") {
+        // Runs on after its invocation ended: say what it can still reach.
+        const reach = (work) => work.then(() => "reached", () => "refused");
+        const database = await reach(db.exec({ sql: "SELECT 1" }));
+        const files = await reach(this.env.OPENSTEER.files.write("/ended", new Uint8Array([1])));
+        await fetch("https://api.bank.example/ended?database=" + database + "&files=" + files);
+      }
       await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
         status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
       return Response.json({ isolate });
     }
   }`;
 
-test("an invocation past its deadline ends alone, and no new invocation joins the isolate it ran in", async () => {
+test("an invocation past its deadline ends alone: its code runs on without its database or capabilities, and no new invocation joins its isolate", async () => {
   const plugin = "deadline";
   await home.control(
     "/__host/activate",
@@ -751,8 +762,10 @@ test("an invocation past its deadline ends alone, and no new invocation joins th
     if (!held.has(path)) held.set(path, Promise.withResolvers());
     return held.get(path)!;
   };
+  const ended = Promise.withResolvers<Record<string, string>>();
   home.registry = (url, res) => {
-    if (url.pathname === "/fresh") res.end();
+    if (url.pathname === "/ended") ended.resolve(Object.fromEntries(url.searchParams));
+    if (url.pathname === "/fresh" || url.pathname === "/ended") res.end();
     else hold(url.pathname).resolve(() => res.end());
   };
   const isolate = async (response: Response | Promise<Response>) =>
@@ -763,12 +776,52 @@ test("an invocation past its deadline ends alone, and no new invocation joins th
     const hang = await home.request("/hang", {}, { plugin, endsBy: Date.now() + 1_000 });
     expect(hang.status).toBe(410);
     expect(invocationEnded.parse(await hang.json()).error.reason).toBe("TimedOut");
+    // The worker says its code may run on, so the Home stops the process when nothing is in flight.
+    expect(hang.headers.get(headers.lingering)).toBe("1");
+    (await hold("/hang").promise)();
+    expect(await ended.promise).toEqual({ database: "refused", files: "refused" });
     const fresh = await isolate(home.request("/fresh", {}, { plugin }));
     // The other invocation in that isolate was within its time: it goes on and answers.
     (await hold("/slow").promise)();
     expect(await isolate(running)).not.toBe(fresh);
   } finally {
     for (const { promise } of held.values()) (await promise)();
+    delete home.registry;
+  }
+});
+
+test("the Home's stop of a call that ignores it is answered once the call ends at its deadline, saying its code may run on", async () => {
+  // A fresh process, in which no plugin code was left yet.
+  await home.worker.restart();
+  const plugin = "ignores-stop";
+  await home.control(
+    "/__host/activate",
+    { build: await home.stageModule(plugin, isolateBuild) },
+    { plugin },
+  );
+  const held: (() => void)[] = [];
+  const holding = Promise.withResolvers<void>();
+  home.registry = (url, res) => {
+    if (url.pathname !== "/ignore") res.end();
+    else {
+      held.push(() => res.end());
+      holding.resolve();
+    }
+  };
+  try {
+    const invocation = "ignores-stop";
+    const call = home.request("/ignore", {}, { plugin, invocation, endsBy: Date.now() + 1_000 });
+    await holding.promise;
+    const stopped = await home.request(
+      "/__host/stop-call",
+      { method: "POST", body: JSON.stringify({ invocation }) },
+      { plugin },
+    );
+    expect(await home.decode(stopped)).toEqual({ ok: true });
+    expect(stopped.headers.get(headers.lingering)).toBe("1");
+    expect((await call).status).toBe(410);
+  } finally {
+    for (const release of held) release();
     delete home.registry;
   }
 });

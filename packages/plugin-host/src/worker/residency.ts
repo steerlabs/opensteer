@@ -10,6 +10,14 @@ interface Resident {
   active: number;
 }
 const workers = new Map<string, Resident>();
+/** Whether plugin code may run on in this process outside any invocation (`headers.lingering`). */
+let lingering = false;
+/** An isolate was given up on with code that may still run: one whose invocation passed its
+ * deadline, or one unloaded by a drain. workerd cannot stop that code; only the process can. */
+export function leaveCode() {
+  lingering = true;
+}
+export const codeLingers = () => lingering;
 
 export class Eviction extends WorkerEntrypoint<Env> {
   async retire(name: string) {
@@ -18,7 +26,7 @@ export class Eviction extends WorkerEntrypoint<Env> {
       throw new Error("Plugin already unloaded");
     });
     const entry = loaded.getEntrypoint("Retire") as unknown as { retire(): Promise<void> };
-    // abortIsolate stops the worker before the RPC can return.
+    // abortIsolate fails the RPC that asks for it.
     await entry.retire().catch(() => undefined);
   }
 }
@@ -39,6 +47,7 @@ export function forget(eviction: Pick<Eviction, "retire">, plugin: string) {
     workers.delete(key);
     unbind.push(eviction.retire(worker.name));
   }
+  if (unbind.length) leaveCode();
   return Promise.all(unbind);
 }
 
@@ -47,7 +56,12 @@ export function discard(plugin: string, build: string, name: string) {
   if (workers.get(key)?.name === name) workers.delete(key);
 }
 
-/** Ends one isolate now, whatever its code is doing; the next call loads a fresh one. */
+/**
+ * Unloads one isolate now: no call reaches it again and the next loads a fresh one. Its calls end,
+ * but code it already scheduled (timers, `waitUntil` work) runs on until the workerd process exits,
+ * without the database, capabilities or credentials of any invocation, which end with the
+ * invocation. The Home stops the process as soon as nothing is in flight after such an end.
+ */
 export function retire(
   eviction: Pick<Eviction, "retire">,
   plugin: string,
@@ -55,6 +69,7 @@ export function retire(
   name: string,
 ) {
   discard(plugin, build, name);
+  leaveCode();
   return eviction.retire(name);
 }
 export function acquire(

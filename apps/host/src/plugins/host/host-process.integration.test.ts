@@ -302,6 +302,28 @@ describe("the plugin host under the Home's supervisor", () => {
     expect(host.state()).toMatchObject({ status: "ready", generation: generation + 1 });
   });
 
+  it("after a removal that may leave plugin code running, stops workerd once nothing is in flight, and starts it clean", async () => {
+    builds.set("removed", builds.get("stateless")!);
+    await install("removed");
+    expect(await text("removed", "/items")).toMatchObject({ status: 200 });
+    const generation = host.state().generation;
+    const pid = host.state().pid!;
+    // A busy host is not interrupted to stop it.
+    const busy = await host.lease();
+    await client.remove("removed");
+    expect(host.state()).toMatchObject({ status: "ready", generation });
+    busy.release();
+    expect(await labels()).toEqual(["kept", "hang-interrupted"]);
+    expect(states.slice(-3)).toEqual([
+      { status: "idle", generation },
+      { status: "starting", generation: generation + 1 },
+      expect.objectContaining({ status: "ready", generation: generation + 1 }),
+    ]);
+    expect(alive(pid)).toBe(false);
+    // Starting set no mark: the new host stays up with nothing in flight.
+    expect(host.state()).toMatchObject({ status: "ready", generation: generation + 1 });
+  });
+
   it("reports a call in flight as interrupted when the host is killed, and the next call works", async () => {
     const pid = host.state().pid!;
     // The stream's first chunk proves the call is inside the plugin; the rest comes later.

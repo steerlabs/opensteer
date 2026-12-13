@@ -36,7 +36,15 @@ import {
 import { compilePlugin, describe, digest, archive, type Migration } from "./compiler.ts";
 import { compatibilityDate, type Env } from "./env.ts";
 export { Eviction } from "./residency.ts";
-import { acquire, discard, forget, retire, type Eviction } from "./residency.ts";
+import {
+  acquire,
+  codeLingers,
+  discard,
+  forget,
+  leaveCode,
+  retire,
+  type Eviction,
+} from "./residency.ts";
 import { Files } from "./files.ts";
 import { checkedReport } from "./report.ts";
 export { AppDatabase } from "./app-database.ts";
@@ -230,6 +238,12 @@ function responsePipe(headers: Headers) {
   };
 }
 
+/** Tells the Home, on an answer the worker made, that plugin code may run on in this process. */
+function lingering(response: Response) {
+  if (codeLingers()) response.headers.set(headers.lingering, "1");
+  return response;
+}
+
 /** The headers of the plugin's answer without any in the host's namespace: those are the host's
  * alone, and the Home reads them as its word. */
 function pluginHeaders(response: Response) {
@@ -251,7 +265,7 @@ class Interrupted extends Error {
         ? "The plugin was removed."
         : reason === "BuildReplaced"
           ? "The plugin build was replaced."
-          : "The plugin did not finish in time, so its code was stopped.",
+          : "The plugin did not finish in time, so its call was ended.",
     );
   }
 }
@@ -264,8 +278,9 @@ interface Running extends Call {
   readonly expire: () => void;
   /** Set once the invocation is asked to stop: its credential handles stop working at once. */
   stopped?: true;
-  /** Ends the invocation because the Home no longer wants its answer: stops the plugin code and
-   * fails a body already streaming. workerd cancels the plugin's own stream when it next writes. */
+  /** Ends the invocation because the Home no longer wants its answer: asks the plugin code to
+   * stop and fails a body already streaming. workerd cancels the plugin's own stream when it next
+   * writes. */
   abandon: () => void;
 }
 
@@ -351,11 +366,13 @@ export class PluginHost extends DurableObject<Env> {
   }
 
   /**
-   * Plugin code past its deadline may never return, even to a stop. The invocation ends now; its
-   * isolate takes no new invocation and is retired once the others running there end. A drain
-   * retires it at once, since every invocation there is ending anyway.
+   * Plugin code past its deadline may never return, even to a stop. The invocation ends now, and
+   * with it its database bridge, capabilities and credential handles; its isolate takes no new
+   * invocation and is retired once the others running there end. A drain retires it at once,
+   * since every invocation there is ending anyway. Retiring does not stop the code (`retire`).
    */
   #timedOut(stamp: Stamp, isolate: string, key: string) {
+    leaveCode();
     if (this.#lifetime.signal.aborted) return this.#retire(stamp, isolate);
     discard(stamp.plugin, stamp.build, isolate);
     this.#tainted.add(isolate);
@@ -395,8 +412,8 @@ export class PluginHost extends DurableObject<Env> {
   /**
    * One invocation of plugin code under the grant the Home issued. It ends by its deadline
    * (`limits.invocationMs`) whatever the plugin does: a stop asks the plugin to give up and
-   * brings the deadline to `limits.stopGraceMs` away, and past the deadline the isolate is
-   * retired and the invocation settles as interrupted.
+   * brings the deadline to `limits.stopGraceMs` away, and past the deadline the invocation
+   * settles as interrupted (`#timedOut`).
    */
   async #call<T>(
     stamp: Stamp,
@@ -681,14 +698,16 @@ export class PluginHost extends DurableObject<Env> {
 
   override async fetch(request: Request) {
     try {
-      return await this.#route(request);
+      return lingering(await this.#route(request));
     } catch (error) {
       if (!(error instanceof Interrupted)) throw error;
       const { reason, message } = error;
-      return Response.json({ ok: false, error: { reason, message } } satisfies InvocationEnded, {
-        status: 410,
-        headers: { [headers.ended]: "1" },
-      });
+      return lingering(
+        Response.json({ ok: false, error: { reason, message } } satisfies InvocationEnded, {
+          status: 410,
+          headers: { [headers.ended]: "1" },
+        }),
+      );
     }
   }
 
@@ -745,8 +764,12 @@ export class PluginHost extends DurableObject<Env> {
         return accepted();
       case "/__host/stop-call": {
         const { invocation } = routes[path].input.parse(body);
-        for (const call of this.#calls.values())
-          if (call.stamp.invocation === invocation) call.abandon();
+        const calls = Array.from(this.#calls.values()).filter(
+          (call) => call.stamp.invocation === invocation,
+        );
+        for (const call of calls) call.abandon();
+        // Answer once it has ended, so the answer says whether its code was left to run on.
+        await Promise.all(calls.map((call) => call.done));
         return accepted();
       }
       case "/__host/query":
@@ -816,11 +839,11 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === "/__host/health")
       return request.method === "GET"
-        ? Response.json({ ok: true, workerdVersion: WORKERD_VERSION })
+        ? lingering(Response.json({ ok: true, workerdVersion: WORKERD_VERSION }))
         : failure("Expected GET", 405);
     if (path === "/__host/compile")
       return request.method === "POST"
-        ? Response.json(await compilePlugin(env, request, ctx))
+        ? lingering(Response.json(await compilePlugin(env, request, ctx)))
         : failure("Expected POST", 405);
     const plugin = request.headers.get(headers.plugin);
     if (!plugin || plugin.length > 1024) return failure("Missing or invalid plugin");
