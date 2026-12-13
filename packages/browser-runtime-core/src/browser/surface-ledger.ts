@@ -1,4 +1,12 @@
 import {
+  browserHistoryMenuMaxEntries,
+  classifyNavigationError,
+  deriveBrowserSecurityState,
+  type BrowserNavigationError,
+  type BrowserTabHistory,
+  type BrowserTabResidency,
+} from "@opensteer/core";
+import {
   browserFrameFits,
   defaultBrowserViewport,
   type CdpParameters,
@@ -220,7 +228,11 @@ export interface LivePage {
   commitSequence: number;
   pendingNavigations: Map<string, NavigationBinding>;
   recentCommits: Map<string, NavigationCommit>;
-  navigation: { canGoBack: boolean; canGoForward: boolean } | null;
+  navigation: { canGoBack: boolean; canGoForward: boolean; history?: BrowserTabHistory } | null;
+  nativeAttempt: number;
+  pendingUrl: string | null;
+  progress: number | null;
+  navigationError: BrowserNavigationError | null;
   navigationRevision: number;
   navigationFailed: boolean;
   navigationAttempt: number;
@@ -590,6 +602,8 @@ export class SurfaceLedger {
       reason && !(options.lastResort && lastResortOnly(reason)) ? reason : null;
     let thaw: (() => Promise<void>) | undefined;
     if (this.closing) return refused("closing");
+    // Desktop owns the live page even when its relay session has no viewers.
+    if (live.page.localTab) return refused("native");
     const precheck = blocked(record);
     if (precheck) return refused(precheck);
     if (!record.lease.beginSleep()) return refused("operation");
@@ -740,7 +754,9 @@ export class SurfaceLedger {
             if (this.records.get(id) !== record || this.closing)
               throw new BrowserRuntimeError("not_found", "The browser tab closed.");
             if ((restore.engine === null || page.openedFresh) && isLive(record)) {
-              await this.navigateLive(record, restore.url);
+              // Creation and sizing are complete. The page can take Stop or another
+              // address while an agent requesting a loaded document still waits.
+              void this.navigateLive(record, restore.url).catch(() => undefined);
               record.reopenedAt = Date.now();
             }
             if (this.records.get(id) !== record || !record.live)
@@ -894,6 +910,7 @@ export class SurfaceLedger {
       geometryRevision: record.geometryRevision,
       loading: record.live?.loading ?? false,
       navigationFailed: record.live?.navigationFailed ?? false,
+      ...navigationFields(record),
       canGoBack: record.live?.navigation?.canGoBack ?? false,
       canGoForward: record.live?.navigation?.canGoForward ?? false,
       sizedByAgent: record.agentMetrics !== null,
@@ -913,8 +930,18 @@ export class SurfaceLedger {
   }
   private async navigateLive(record: SurfaceRecord, url: string, navigationId?: string) {
     const surfaceId = record.id;
-    const attempt = ++record.live.navigationAttempt;
-    this.setNavigationFailed(record, false);
+    const live = record.live;
+    const attempt = ++live.navigationAttempt;
+    const sequence = live.commitSequence;
+    const current = () =>
+      this.records.get(surfaceId) === record &&
+      record.live === live &&
+      attempt === live.navigationAttempt &&
+      sequence === live.commitSequence;
+    if (!live.page.nativeSurface) {
+      live.pendingUrl = attemptedAddress(url);
+      this.navigationChanged(record);
+    }
     const pending: NavigationBinding | undefined = navigationId
       ? {
           url,
@@ -940,10 +967,18 @@ export class SurfaceLedger {
               errorText: z.string().optional(),
               isDownload: z.boolean().optional(),
             })
-            .parse(await record.live.cdp.send("Page.navigate", { url }));
-      if (attempt === record.live.navigationAttempt)
-        this.setNavigationFailed(record, !!result.errorText);
-      if (!pending || !navigationId || record.live.pendingNavigations.get(navigationId) !== pending)
+            .parse((await record.live.cdp.send("Page.navigate", { url })) ?? {});
+      // Native commits, failures and cancellations are authoritative. The load
+      // promise can settle much later, even after this incarnation went to sleep.
+      if (!native && current() && (result.errorText || result.isDownload)) {
+        this.navigationRejected(record, url, result.errorText);
+      }
+      if (
+        record.live !== live ||
+        !pending ||
+        !navigationId ||
+        live.pendingNavigations.get(navigationId) !== pending
+      )
         return result;
       if (
         this.records.get(surfaceId) !== record ||
@@ -958,18 +993,60 @@ export class SurfaceLedger {
       this.matchNavigation(record, navigationId, pending);
       return result;
     } catch (error) {
-      if (navigationId) record.live.pendingNavigations.delete(navigationId);
-      if (attempt === record.live.navigationAttempt) this.setNavigationFailed(record, true);
+      if (navigationId) live.pendingNavigations.delete(navigationId);
+      if (current()) {
+        const code =
+          error && typeof error === "object" && "code" in error
+            ? String(error.code)
+            : String(error);
+        this.navigationRejected(record, url, code);
+      }
       throw error;
     }
   }
 
-  private setNavigationFailed(record: SurfaceRecord, failed: boolean): void {
-    if (this.records.get(record.id) !== record || record.live.navigationFailed === failed) return;
-    record.live.navigationFailed = failed;
-    if (failed) record.live.loading = false;
-    if (record.announced)
+  private navigationRejected(record: SurfaceRecord, url: string, code?: string): void {
+    const live = record.live;
+    live.pendingUrl = null;
+    live.progress = null;
+    live.loading = false;
+    if (code && code !== "-3" && !code.includes("ERR_ABORTED")) {
+      live.navigationFailed = true;
+      live.navigationError = classifyNavigationError({
+        code,
+        failedUrl: attemptedAddress(url) ?? "",
+        platform: "chromium",
+      });
+    }
+    this.navigationChanged(record);
+  }
+
+  private navigationChanged(record: SurfaceRecord): void {
+    if (
+      record.announced &&
+      record.lease.state !== "resuming" &&
+      this.records.get(record.id) === record
+    )
       this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+  }
+
+  async goToHistory(surfaceId: BrowserSurfaceId, index: number): Promise<void> {
+    const record = this.liveRecord(surfaceId);
+    if (!record) throw new BrowserRuntimeError("not_found", "The browser page closed.");
+    const { page, cdp } = record.live;
+    if (page.nativeSurface) {
+      if (await page.nativeSurface.goToHistory(index)) return;
+    } else {
+      const history = await cdp.send<{ entries?: Array<{ id?: number }> }>(
+        "Page.getNavigationHistory",
+      );
+      const entryId = history.entries?.[index]?.id;
+      if (Number.isInteger(entryId)) {
+        await cdp.send("Page.navigateToHistoryEntry", { entryId });
+        return;
+      }
+    }
+    throw new BrowserRuntimeError("conflict", "There is no browser history entry at that index.");
   }
 
   private matchNavigation(
@@ -1531,7 +1608,7 @@ export class SurfaceLedger {
       this.session,
       options.surfaceId ?? null,
       "open-failed",
-      (own, signal) => this.context.createPage({ own, signal }),
+      (own, signal) => this.context.createPage({ own, signal, surfaceId: options.surfaceId }),
     );
     try {
       page = await withTimeout(creation.page, 18_000, {
@@ -1629,6 +1706,13 @@ export class SurfaceLedger {
   ): Promise<void> {
     const record = this.records.get(surfaceId);
     if (!record) throw new BrowserRuntimeError("not_found", "The browser surface does not exist.");
+    if (reason === "person-closed" && record.live?.page.requestHumanClose) {
+      // A closing lease cannot be unsealed. Keep the binding usable until
+      // Chromium confirms the user did not cancel beforeunload.
+      if (!(await record.live.page.requestHumanClose()))
+        throw new BrowserRuntimeError("conflict", "The page was kept open.");
+      if (this.records.get(surfaceId) !== record) return;
+    }
     record.lease.close();
     // As a durable close: its place in any lineage ends now, not once the close is confirmed.
     this.releaseTarget?.(record.lastTargetId);
@@ -1976,6 +2060,10 @@ export class SurfaceLedger {
               navigationRevision: 0,
               navigationFailed: false,
               navigationAttempt: 0,
+              nativeAttempt: 0,
+              pendingUrl: null,
+              progress: null,
+              navigationError: null,
               loaderId: null,
               titleReader: null,
               pageScale: 1,
@@ -2018,7 +2106,9 @@ export class SurfaceLedger {
                   return;
                 const frame = parameters.frame;
                 if (!frame || typeof frame !== "object" || "parentId" in frame) return;
-                void this.refreshNavigation(record).catch(() => undefined);
+                void this.refreshNavigation(record, !record.live.page.nativeSurface).catch(
+                  () => undefined,
+                );
                 record.live.pageScale = 1;
                 record.documentId = randomUUID();
                 record.live.loaderId =
@@ -2030,6 +2120,14 @@ export class SurfaceLedger {
                 record.live.navigationFailed =
                   record.live.unreachableUrl !== null ||
                   record.live.committedUrl.startsWith("chrome-error://");
+                const failedUrl = record.live.unreachableUrl ?? record.live.pendingUrl;
+                record.live.pendingUrl = null;
+                if (!record.live.navigationFailed) record.live.navigationError = null;
+                else if (failedUrl && record.live.navigationError?.failedUrl !== failedUrl)
+                  record.live.navigationError = classifyNavigationError({
+                    failedUrl,
+                    platform: "chromium",
+                  });
                 record.live.faviconReader?.refresh(
                   record.documentId,
                   normalizeUrl(record.live.committedUrl),
@@ -2100,7 +2198,10 @@ export class SurfaceLedger {
                   typeof parameters.url !== "string"
                 )
                   return;
-                void this.refreshNavigation(record).catch(() => undefined);
+                void this.refreshNavigation(record, !record.live.page.nativeSurface).catch(
+                  () => undefined,
+                );
+                record.live.pendingUrl = null;
                 record.live.committedUrl = parameters.url;
                 record.live.unreachableUrl = null;
                 record.url = record.live.committedUrl;
@@ -2179,9 +2280,38 @@ export class SurfaceLedger {
         };
         if (native) {
           record.live.stopNativeSurface = native.onEvent((event) => {
-            if (this.records.get(id) !== record || record.live.page !== page) return;
+            if (this.records.get(id) !== record || record.live?.page !== page) return;
+            let navStateChanged = false;
+            if ("attemptId" in event) {
+              const live = record.live;
+              if (event.attemptId < live.nativeAttempt) return;
+              const sameAttempt = event.attemptId === live.nativeAttempt;
+              const errorSame = sameNavigationError(live.navigationError, event.navigationError);
+              const pendingSame = live.pendingUrl === event.pendingUrl;
+              // Skip backwards progress ticks within the same navigation attempt.
+              if (
+                event.type === "loadingChanged" &&
+                sameAttempt &&
+                pendingSame &&
+                errorSame &&
+                live.loading === event.loading &&
+                event.progress !== null &&
+                live.progress !== null &&
+                event.progress <= live.progress
+              ) {
+                return;
+              }
+              navStateChanged = !pendingSame || !errorSame || live.progress !== event.progress;
+              live.nativeAttempt = event.attemptId;
+              live.pendingUrl = event.pendingUrl;
+              live.progress = event.progress;
+              live.navigationError = event.navigationError;
+              live.navigationFailed = event.navigationError !== null;
+            }
             switch (event.type) {
               case "frameNavigated":
+                record.live.loading = event.progress !== null;
+                if (event.navigationError) delete record.wakeLoad;
                 record.live.onFrameNavigated({
                   frame: {
                     id: targetId,
@@ -2199,7 +2329,9 @@ export class SurfaceLedger {
                 });
                 break;
               case "loadingChanged":
-                this.loadingChanged(record, { frameId: targetId }, event.loading);
+                if (record.live.loading === event.loading) {
+                  if (navStateChanged) this.navigationChanged(record);
+                } else this.loadingChanged(record, { frameId: targetId }, event.loading);
                 break;
               case "titleChanged":
                 if (
@@ -2745,7 +2877,7 @@ export class SurfaceLedger {
     live.cdp.off("Page.javascriptDialogOpening", live.onDialogOpening);
     live.cdp.off("Page.javascriptDialogClosed", live.onDialogClosed);
     await Promise.all([live.faviconReader?.close(), live.scriptTargets?.close()]);
-    await live.cdp.detach().catch(() => undefined);
+    if (!live.page.localTab) await live.cdp.detach().catch(() => undefined);
   }
 
   /**
@@ -2768,10 +2900,9 @@ export class SurfaceLedger {
       delete record.wakeLoad;
     if (!loading) {
       this.touch(record.id);
-      void this.refreshNavigation(record).catch(() => undefined);
+      void this.refreshNavigation(record, !record.live.page.nativeSurface).catch(() => undefined);
     }
-    if (record.announced && this.records.get(record.id) === record)
-      this.emit({ change: "updated", surface: this.toSurface(record), type: "changed" });
+    this.navigationChanged(record);
   }
 
   private async initializeDocument(record: SurfaceRecord): Promise<void> {
@@ -2782,6 +2913,11 @@ export class SurfaceLedger {
     if (native) {
       const current = native.currentDocument();
       live.loading = current.loading;
+      live.nativeAttempt = current.attemptId;
+      live.progress = current.progress;
+      live.pendingUrl = current.pendingUrl;
+      live.navigationError = current.navigationError;
+      live.navigationFailed = current.navigationError !== null;
       if (
         (live.restoring && current.url !== "about:blank") ||
         current.url !== live.committedUrl ||
@@ -2834,13 +2970,14 @@ export class SurfaceLedger {
     else live.loaderId ??= frame.loaderId;
   }
 
-  private async refreshNavigation(record: SurfaceRecord): Promise<void> {
+  private async refreshNavigation(record: SurfaceRecord, publish = true): Promise<void> {
     const live = record.live;
-    if (this.navigationVersion !== 1) return;
+    if (this.navigationVersion !== 1 && !live.page.nativeSurface) return;
     const revision = ++live.navigationRevision;
-    let navigation: { readonly canGoBack: boolean; readonly canGoForward: boolean };
+    let navigation: NonNullable<LivePage["navigation"]>;
     if (live.page.navigationState) {
-      navigation = live.page.navigationState();
+      const history = live.page.nativeSurface?.history();
+      navigation = { ...live.page.navigationState(), ...(history ? { history } : {}) };
     } else {
       const history = navigationHistorySchema.parse(
         await live.cdp.send("Page.getNavigationHistory"),
@@ -2852,19 +2989,35 @@ export class SurfaceLedger {
         revision !== live.navigationRevision
       )
         return;
+      const first = Math.max(
+        0,
+        Math.min(
+          history.currentIndex - Math.floor(browserHistoryMenuMaxEntries / 2),
+          history.entries.length - browserHistoryMenuMaxEntries,
+        ),
+      );
+      const entries = history.entries
+        .slice(first, first + browserHistoryMenuMaxEntries)
+        .flatMap((entry, offset) =>
+          entry.url
+            ? [
+                {
+                  index: first + offset,
+                  url: normalizeUrl(attemptedAddress(entry.url) ?? ""),
+                  title: (entry.title ?? "").slice(0, 1024),
+                },
+              ]
+            : [],
+        );
       navigation = {
+        ...(entries.length ? { history: { index: history.currentIndex, entries } } : {}),
         canGoBack: history.currentIndex > 0,
         canGoForward: history.currentIndex + 1 < history.entries.length,
       };
     }
-    if (
-      record.live?.navigation?.canGoBack === navigation.canGoBack &&
-      record.live?.navigation?.canGoForward === navigation.canGoForward
-    )
-      return;
+    if (sameNavigationState(live.navigation, navigation)) return;
     live.navigation = navigation;
-    if (record.announced)
-      this.emit({ type: "changed", change: "updated", surface: this.toSurface(record) });
+    if (publish) this.navigationChanged(record);
   }
 
   private toSurface(record: TabRecord): BrowserSurface {
@@ -2872,6 +3025,7 @@ export class SurfaceLedger {
       state: surfaceState(record),
       active: record.id === this.activeId,
       ...record.live?.navigation,
+      ...navigationFields(record),
       ...(record.favicon === null ? {} : { favicon: record.favicon }),
       ...(record.live?.loading ? { loading: true } : {}),
       ...(record.live?.navigationFailed ? { navigationFailed: true } : {}),
@@ -3018,7 +3172,9 @@ const frameTreeSchema = z.object({
 
 const navigationHistorySchema = z.object({
   currentIndex: z.number().int().nonnegative(),
-  entries: z.array(z.object({ id: z.number().int() })),
+  entries: z.array(
+    z.object({ id: z.number().int(), url: z.string().optional(), title: z.string().optional() }),
+  ),
 });
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -3086,6 +3242,58 @@ function normalizeUrl(value: string): string {
 
 function isLive(record: TabRecord): record is SurfaceRecord {
   return record.live !== null;
+}
+
+function sameNavigationError(
+  left: BrowserNavigationError | null,
+  right: BrowserNavigationError | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.code === right.code &&
+    left.failedUrl === right.failedUrl &&
+    left.detail === right.detail
+  );
+}
+
+function sameNavigationState(left: LivePage["navigation"], right: LivePage["navigation"]): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left.canGoBack !== right.canGoBack || left.canGoForward !== right.canGoForward) return false;
+  const lh = left.history;
+  const rh = right.history;
+  if (lh === rh) return true;
+  if (!lh || !rh) return false;
+  if (lh.index !== rh.index || lh.entries.length !== rh.entries.length) return false;
+  for (let i = 0; i < lh.entries.length; i++) {
+    const a = lh.entries[i]!;
+    const b = rh.entries[i]!;
+    if (a.index !== b.index || a.url !== b.url || a.title !== b.title) return false;
+  }
+  return true;
+}
+
+function navigationFields(record: TabRecord) {
+  const live = record.live;
+  const navigationError = live?.navigationError ?? null;
+  const history = live?.navigation?.history;
+  const residency: BrowserTabResidency = !live
+    ? "sleeping"
+    : navigationError?.kind === "crashed"
+      ? "crashed"
+      : live.restoring
+        ? "starting"
+        : "live";
+  return {
+    residency,
+    pendingUrl: live?.pendingUrl ? normalizeUrl(live.pendingUrl) : null,
+    progress: live?.progress ?? null,
+    navigationError,
+    security: deriveBrowserSecurityState(record.url, navigationError),
+    ...(history ? { history } : {}),
+  };
 }
 
 function surfaceState(record: TabRecord): "live" | "suspended" {

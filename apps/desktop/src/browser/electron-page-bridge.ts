@@ -1,3 +1,9 @@
+import {
+  browserHistoryMenuMaxEntries,
+  classifyNavigationError,
+  type BrowserNavigationError,
+  type BrowserTabHistory,
+} from "@opensteer/core";
 import { BrowserFaviconSchema } from "@opensteer/protocol/browser";
 import { createBoundedResponseReader } from "@opensteer/shared/boundedJson";
 import type {
@@ -423,7 +429,9 @@ export class ElectronPageBridge {
       readonly isAllowedUrl: (url: string) => boolean;
       readonly onDialogState?: (dialog: unknown | null) => void;
     },
-  ): NativeBrowserSurface {
+  ): NativeBrowserSurface & {
+    loadInitialUrl(url: string, options?: Electron.LoadURLOptions): Promise<void>;
+  } {
     const slot = this.register(webContents);
     const listeners = new Set<(event: NativeSurfaceEvent) => void>();
     const emit = (event: NativeSurfaceEvent) => {
@@ -431,9 +439,16 @@ export class ElectronPageBridge {
     };
 
     let loaderId: string = randomUUID();
-    let pendingNavLoaderId: string | null = null;
+    let attemptId = 0;
+    let pending: { id: number; url: string; loader: string } | null = null;
+    let progress: number | null = null;
+    let navigationError: BrowserNavigationError | null = null;
+    let cachedHistory: BrowserTabHistory | undefined;
+    let cachedHistoryCount = -1;
     let unreachableUrl: string | null = null;
     let lastUrl = webContents.getURL() || "about:blank";
+    let lastTitle: string | undefined;
+    let lastTitleHref: string | undefined;
     let loading = false;
     let pendingNativeDialog: {
       readonly callback: (success: boolean, userInput?: string) => void;
@@ -507,66 +522,197 @@ export class ElectronPageBridge {
       }
     };
 
+    const invalidateHistory = () => {
+      cachedHistory = undefined;
+      cachedHistoryCount = -1;
+    };
+    const state = () => ({
+      attemptId,
+      progress,
+      pendingUrl: pending ? displayUrl(pending.url) : null,
+      navigationError,
+    });
+    const milestone = (next: number | null, changed = false) => {
+      if (!changed && (progress === next || (next !== null && (progress ?? 0) >= next))) return;
+      progress = next;
+      loading = next !== null;
+      emit({ type: "loadingChanged", loading, ...state() });
+    };
+    const begin = (url: string, initialProgress = 0.15) => {
+      pending = { id: ++attemptId, url, loader: randomUUID() };
+      milestone(initialProgress, true);
+      return pending;
+    };
+    const onStart = (details: Electron.WebContentsDidStartNavigationEventParams) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      if (!pending || !sameAddress(pending.url, details.url)) begin(details.url, 0.25);
+      else milestone(0.25);
+    };
+    const onRedirect = (details: Electron.WebContentsDidRedirectNavigationEventParams) => {
+      if (!details.isMainFrame || !pending || pending.url === details.url) return;
+      const previousDisplay = displayUrl(pending.url);
+      pending.url = details.url;
+      if (displayUrl(details.url) !== previousDisplay) milestone(progress, true);
+    };
     const onDidNavigate = (_event: unknown, url?: string) => {
-      const nextUrl =
-        typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
-      loaderId = pendingNavLoaderId ?? randomUUID();
-      pendingNavLoaderId = null;
+      const nextUrl = url || webContents.getURL() || "about:blank";
+      if (nextUrl.startsWith("chrome-error:")) return;
+      invalidateHistory();
+      loaderId = pending?.loader ?? randomUUID();
+      if (!pending) ++attemptId;
+      pending = null;
+      navigationError = null;
       unreachableUrl = null;
       lastUrl = nextUrl;
-      emit({ type: "frameNavigated", url: nextUrl, loaderId });
+      lastTitle = undefined;
+      lastTitleHref = undefined;
+      progress = loading ? Math.max(progress ?? 0, 0.55) : null;
+      emit({ type: "frameNavigated", url: nextUrl, loaderId, ...state() });
     };
-
     const onDidNavigateInPage = (_event: unknown, url?: string, isMainFrame?: boolean) => {
       if (isMainFrame === false) return;
-      const nextUrl =
-        typeof url === "string" && url.length > 0 ? url : webContents.getURL() || "about:blank";
+      const nextUrl = url || webContents.getURL() || "about:blank";
+      invalidateHistory();
       const fragment = isFragmentOnlyChange(lastUrl, nextUrl);
       lastUrl = nextUrl;
+      if (pending && sameAddress(pending.url, nextUrl)) {
+        pending = null;
+        milestone(null);
+      }
       emit({ type: "sameDocumentNavigation", url: nextUrl, fragment });
     };
-
-    const onDidStartLoading = () => {
-      loading = true;
-      emit({ type: "loadingChanged", loading: true });
+    const onDidStartLoading = () => milestone(0.15);
+    const onDomReady = () => {
+      if (loading && !pending) milestone(0.85);
     };
-
     const onDidStopLoading = () => {
-      loading = false;
-      emit({ type: "loadingChanged", loading: false });
+      const hadPending = pending !== null;
+      pending = null;
+      milestone(null, hadPending && progress === null);
     };
-
+    const fail = (error: BrowserNavigationError) => {
+      invalidateHistory();
+      loaderId = pending?.loader ?? randomUUID();
+      pending = null;
+      unreachableUrl = error.failedUrl;
+      navigationError = error;
+      lastUrl = "chrome-error://chromewebdata/";
+      lastTitle = undefined;
+      lastTitleHref = undefined;
+      progress = null;
+      loading = false;
+      emit({ type: "frameNavigated", url: lastUrl, loaderId, unreachableUrl, ...state() });
+    };
     const onDidFailLoad = (
       _event: unknown,
-      errorCode?: number,
-      _errorDescription?: string,
-      validatedURL?: string,
-      isMainFrame?: boolean,
+      errorCode: number,
+      errorDescription: string,
+      validatedURL: string,
+      isMainFrame: boolean,
     ) => {
-      if (isMainFrame === false || errorCode === -3) return;
-      const failedUrl =
-        typeof validatedURL === "string" && validatedURL.length > 0 ? validatedURL : null;
-      loaderId = pendingNavLoaderId ?? randomUUID();
-      pendingNavLoaderId = null;
-      unreachableUrl = failedUrl;
-      lastUrl = "chrome-error://chromewebdata/";
-      loading = false;
-      emit({
-        type: "frameNavigated",
-        url: "chrome-error://chromewebdata/",
-        loaderId,
-        unreachableUrl: failedUrl,
-      });
-      emit({ type: "loadingChanged", loading: false });
+      if (isMainFrame === false || errorCode === -3 || errorDescription === "ERR_ABORTED") return;
+      // did-fail-load may trail a superseding commit. Electron exposes the validated
+      // URL here, not the navigation handle. Redirects update the active URL above.
+      if (pending ? validatedURL && !sameAddress(pending.url, validatedURL) : attemptId > 0) return;
+      if (!pending) ++attemptId;
+      const failedUrl = displayUrl(validatedURL || pending?.url || lastUrl);
+      fail(
+        classifyNavigationError({
+          code: errorCode,
+          description: errorDescription,
+          failedUrl,
+          platform: "chromium",
+        }),
+      );
+    };
+    const onCrash = () => {
+      clearPendingDialog();
+      const failedUrl = displayUrl(pending?.url ?? unreachableUrl ?? lastUrl);
+      ++attemptId;
+      fail(classifyNavigationError({ code: "RENDERER_CRASHED", failedUrl, platform: "chromium" }));
+    };
+    const load = async (url: string, options?: Electron.LoadURLOptions) => {
+      const attempt = begin(url);
+      try {
+        if (options) await webContents.loadURL(url, options);
+        else await webContents.loadURL(url);
+        return { loaderId: attempt.loader };
+      } catch (error) {
+        const { code, errno, message } = asRecord(error);
+        const description =
+          typeof code === "string" ? code : typeof message === "string" ? message : "";
+        const numeric =
+          typeof errno === "number" ? errno : typeof code === "number" ? code : undefined;
+        const aborted =
+          numeric === -3 || code === "-3" || errno === "-3" || /\bERR_ABORTED\b/u.test(description);
+        if (pending?.id === attempt.id) {
+          if (aborted) onDidStopLoading();
+          else
+            fail(
+              classifyNavigationError({
+                code: numeric ?? description,
+                description,
+                failedUrl: displayUrl(attempt.url),
+                platform: "chromium",
+              }),
+            );
+        }
+        return { errorText: aborted ? "net::ERR_ABORTED" : description || "ERR_FAILED" };
+      }
+    };
+    const history = (): BrowserTabHistory | undefined => {
+      if (webContents.isDestroyed()) return;
+      const nav = webContents.navigationHistory;
+      if (!nav?.getActiveIndex) return;
+      const index = nav.getActiveIndex();
+      if (index < 0) return;
+      const hasLength = typeof nav.length === "function";
+      const count = hasLength ? nav.length() : -1;
+      if (
+        cachedHistory &&
+        cachedHistory.index === index &&
+        (!hasLength || cachedHistoryCount === count)
+      ) {
+        return cachedHistory;
+      }
+      const all = hasLength ? null : nav.getAllEntries();
+      const total = hasLength ? count : all!.length;
+      const first = Math.max(
+        0,
+        Math.min(
+          index - Math.floor(browserHistoryMenuMaxEntries / 2),
+          total - browserHistoryMenuMaxEntries,
+        ),
+      );
+      const entries = [];
+      for (let i = first; i < Math.min(first + browserHistoryMenuMaxEntries, total); i++) {
+        const item = all ? all[i] : nav.getEntryAtIndex(i);
+        if (!item) continue;
+        entries.push({
+          index: i,
+          title: item.title.slice(0, 1024),
+          url: displayUrl(i === index && unreachableUrl ? unreachableUrl : item.url),
+        });
+      }
+      cachedHistoryCount = total;
+      return (cachedHistory = { index, entries });
+    };
+
+    const emitTitle = (href: string, title: string) => {
+      if (lastTitle === title && lastTitleHref === href) return;
+      lastTitle = title;
+      lastTitleHref = href;
+      invalidateHistory();
+      emit({ type: "titleChanged", href, title });
     };
 
     const onPageTitleUpdated = (_event: unknown, title?: string, explicitSet?: boolean) => {
       if (explicitSet === false || typeof title !== "string") return;
-      emit({ type: "titleChanged", href: webContents.getURL() || "about:blank", title });
+      emitTitle(webContents.getURL() || "about:blank", title);
     };
 
     const onPreloadTitle = (href: string, title: string) => {
-      emit({ type: "titleChanged", href, title });
+      emitTitle(href, title);
     };
 
     const clearPendingDialog = () => {
@@ -587,9 +733,13 @@ export class ElectronPageBridge {
     webContents.on("did-navigate-in-page", onDidNavigateInPage);
     webContents.on("did-start-loading", onDidStartLoading);
     webContents.on("did-stop-loading", onDidStopLoading);
+    webContents.on("did-fail-provisional-load", onDidFailLoad);
     webContents.on("did-fail-load", onDidFailLoad);
     webContents.on("page-title-updated", onPageTitleUpdated);
-    webContents.on("render-process-gone", clearPendingDialog);
+    webContents.on("render-process-gone", onCrash);
+    webContents.on("did-start-navigation", onStart);
+    webContents.on("did-redirect-navigation", onRedirect);
+    webContents.on("dom-ready", onDomReady);
     slot.titleListeners.add(onPreloadTitle);
     slot.handleNativeDialog = async (accept: boolean, promptText?: string): Promise<boolean> => {
       if (!pendingNativeDialog) return false;
@@ -614,15 +764,20 @@ export class ElectronPageBridge {
         webContents.off("did-navigate-in-page", onDidNavigateInPage);
         webContents.off("did-start-loading", onDidStartLoading);
         webContents.off("did-stop-loading", onDidStopLoading);
+        webContents.off("did-fail-provisional-load", onDidFailLoad);
         webContents.off("did-fail-load", onDidFailLoad);
         webContents.off("page-title-updated", onPageTitleUpdated);
-        webContents.off("render-process-gone", clearPendingDialog);
+        webContents.off("render-process-gone", onCrash);
+        webContents.off("did-start-navigation", onStart);
+        webContents.off("did-redirect-navigation", onRedirect);
+        webContents.off("dom-ready", onDomReady);
       }
     });
 
     return {
       currentDocument: () => ({
-        url: webContents.isDestroyed() ? "about:blank" : webContents.getURL() || "about:blank",
+        url: lastUrl,
+        ...state(),
         loaderId,
         unreachableUrl,
         title: webContents.isDestroyed() ? "" : webContents.getTitle(),
@@ -633,36 +788,33 @@ export class ElectronPageBridge {
         if (!options.isAllowedUrl(url)) {
           throw new Error("Electron browser navigation scheme is not allowed.");
         }
-        const frameId = await options.targetId();
-        const current = webContents.getURL() || "about:blank";
-        const sameDoc = isFragmentOnlyChange(current, url);
-        const navLoaderId = sameDoc ? undefined : randomUUID();
-        if (navLoaderId) pendingNavLoaderId = navLoaderId;
-        try {
-          await webContents.loadURL(url);
-          if (pendingNavLoaderId === navLoaderId) pendingNavLoaderId = null;
-          return {
-            frameId,
-            ...(navLoaderId ? { loaderId: navLoaderId } : {}),
-          };
-        } catch (error) {
-          if (pendingNavLoaderId === navLoaderId) pendingNavLoaderId = null;
-          const code =
-            error && typeof error === "object" && "code" in error && typeof error.code === "string"
-              ? error.code
-              : null;
-          if (code && code.startsWith("ERR_")) {
-            return {
-              frameId,
-              ...(navLoaderId ? { loaderId: navLoaderId } : {}),
-              errorText: `net::${code}`,
-            };
-          }
-          throw error;
-        }
+        const sameDoc = isFragmentOnlyChange(lastUrl, url);
+        // Reserve the attempt synchronously so Stop can cancel while the target
+        // ID is resolving and an older request can never start after a newer one.
+        const [frameId, result] = await Promise.all([options.targetId(), load(url)]);
+        return { frameId, ...(sameDoc && !("errorText" in result) ? {} : result) };
+      },
+      loadInitialUrl: async (url, options) => {
+        const result = await load(url, options);
+        if ("errorText" in result) throw new Error(result.errorText);
+      },
+      history,
+      goToHistory: async (index) => {
+        if (
+          !Number.isSafeInteger(index) ||
+          !history()?.entries.some((item) => item.index === index)
+        )
+          return false;
+        invalidateHistory();
+        webContents.navigationHistory.goToIndex(index);
+        return true;
       },
       reload: async (ignoreCache = false) => {
         if (webContents.isDestroyed()) throw new Error("Electron browser page is closed.");
+        if (navigationError && options.isAllowedUrl(navigationError.failedUrl)) {
+          await load(navigationError.failedUrl);
+          return;
+        }
         if (ignoreCache && typeof webContents.reloadIgnoringCache === "function")
           webContents.reloadIgnoringCache();
         else if (typeof webContents.reload === "function") webContents.reload();
@@ -670,6 +822,7 @@ export class ElectronPageBridge {
       stopLoading: async () => {
         if (webContents.isDestroyed()) return;
         if (typeof webContents.stop === "function") webContents.stop();
+        onDidStopLoading();
       },
       goBack: async () => {
         if (webContents.isDestroyed()) return false;
@@ -1321,4 +1474,27 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+function displayUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) {
+      url.username = "";
+      url.password = "";
+      value = url.href;
+    }
+    return value.length > 16_384 ? "opensteer:unavailable-url" : value;
+  } catch {
+    return "opensteer:unavailable-url";
+  }
+}
+
+function sameAddress(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
 }

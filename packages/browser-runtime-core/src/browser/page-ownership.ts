@@ -888,6 +888,21 @@ export class PageOwnership {
 
   private request(entry: NativePage, reason: PageEndReason): void {
     if (entry.state === "absent" || this.gone(entry)) return;
+    // An attachment borrows a desktop tab. Completing that attachment ends
+    // only its ownership. Explicit tab closes and erasure still end Chromium.
+    if (
+      entry.state !== "closing" &&
+      entry.page.localTab &&
+      (reason === "session-ended" || reason === "open-failed")
+    ) {
+      entry.reason = reason;
+      entry.state = "closing";
+      entry.closingSince = Date.now();
+      this.pages.delete(entry.page);
+      this.confirm(entry, "context-end");
+      entry.page.localTab.release();
+      return;
+    }
     entry.reason ??= reason;
     clearTimeout(entry.admitTimer);
     if (entry.state !== "closing") {

@@ -233,6 +233,36 @@ describe("SurfaceLedger", () => {
       await ledger.close().catch(() => undefined);
     }
   });
+  it("binds a URL-only wake while the restored navigation is still pending", async () => {
+    const url = "https://slow-wake.test/";
+    const context = new FakeContext([new FakePage({ url })]);
+    const ledger = new SurfaceLedger(context);
+    const load = Promise.withResolvers<void>();
+    await ledger.start();
+    await flushMicrotasks();
+    const id = ledger.snapshot()[0]!.id;
+    try {
+      expect(await ledger.sleep(id, () => null)).toBe(true);
+      const create = context.createPage.bind(context);
+      const started = vi.fn(() => load.promise);
+      vi.spyOn(context, "createPage").mockImplementation(async (options) => {
+        const next = await create(options);
+        (next as FakePage).cdpSession.responses.set("Page.navigate", started);
+        return next;
+      });
+      const binding = await withTimeout(ledger.wake(id), 1000, {
+        timeoutError: () => new Error("Wake waited for the network"),
+      });
+      expect(binding.targetId).toBeTruthy();
+      expect(started).toHaveBeenCalledOnce();
+      expect(ledger.toRecord(id)).toMatchObject({ pendingUrl: url, state: "live" });
+    } finally {
+      load.resolve();
+      await ledger.closeOwnedPages();
+      await ledger.close();
+    }
+  });
+
   it("sleeps a lease without closing its record and wakes once with the same identity", async () => {
     const page = new FakePage({ url: "https://sleep.test/", title: "Keep me" });
     const context = new FakeContext([page]);
@@ -2027,6 +2057,95 @@ it("preserves a discovered non-blank popup as asleep instead of closing it when 
         (e) => e.type === "changed" && e.change === "closed" && e.surface.id === created.surface.id,
       ),
     ).toBe(false);
+  } finally {
+    await ledger.closeOwnedPages();
+    await ledger.close();
+  }
+});
+
+it("dedupes redundant and backwards native loadingChanged progress ticks without emitting extra navigation events", async () => {
+  type SurfaceListener = (event: {
+    type: "loadingChanged";
+    attemptId: number;
+    loading: boolean;
+    pendingUrl: string | null;
+    progress: number | null;
+    navigationError: null;
+  }) => void;
+  let listener: SurfaceListener | undefined;
+  let current = {
+    attemptId: 1,
+    url: "https://progress.test/",
+    loaderId: "loader-1",
+    unreachableUrl: null as string | null,
+    title: "Progress",
+    loading: false,
+    pendingUrl: null as string | null,
+    progress: null as number | null,
+    navigationError: null,
+  };
+  const page = new FakePage({ title: "Progress", url: "https://progress.test/" });
+  Object.assign(page, {
+    nativeSurface: {
+      currentDocument: () => current,
+      onEvent: (fn: SurfaceListener) => {
+        listener = fn;
+        return () => {
+          listener = undefined;
+        };
+      },
+      observeFavicon: () => ({
+        refresh: () => {},
+        dialog: () => {},
+        close: async () => {},
+      }),
+      history: () => ({
+        index: 0,
+        entries: [{ index: 0, url: "https://progress.test/", title: "Progress" }],
+      }),
+    },
+  });
+
+  const ledger = new SurfaceLedger(new FakeContext([page]));
+  await ledger.start();
+  const events: SurfaceLedgerEvent[] = [];
+  ledger.subscribe((event) => events.push(event));
+  const updatedSurfaces = () =>
+    events.flatMap((event) =>
+      event.type === "changed" && event.change === "updated" ? [event.surface] : [],
+    );
+
+  try {
+    const emitProgress = (loading: boolean, progress: number | null, pendingUrl: string | null) => {
+      current = { ...current, loading, progress, pendingUrl };
+      listener?.({
+        type: "loadingChanged",
+        attemptId: current.attemptId,
+        loading,
+        progress,
+        pendingUrl,
+        navigationError: null,
+      });
+    };
+
+    emitProgress(true, 0.25, "https://progress.test/next");
+    expect(updatedSurfaces()).toHaveLength(1);
+    expect(updatedSurfaces().at(-1)).toMatchObject({ progress: 0.25, loading: true });
+
+    // Duplicate progress and backwards progress within the same load are ignored completely.
+    emitProgress(true, 0.25, "https://progress.test/next");
+    emitProgress(true, 0.15, "https://progress.test/next");
+    expect(updatedSurfaces()).toHaveLength(1);
+
+    // Monotonic forward progress and completion each emit once cleanly.
+    emitProgress(true, 0.75, "https://progress.test/next");
+    expect(updatedSurfaces()).toHaveLength(2);
+    expect(updatedSurfaces().at(-1)).toMatchObject({ progress: 0.75, loading: true });
+
+    emitProgress(false, null, null);
+    expect(updatedSurfaces()).toHaveLength(3);
+    expect(updatedSurfaces().at(-1)?.progress).toBeNull();
+    expect(updatedSurfaces().at(-1)?.loading).toBeFalsy();
   } finally {
     await ledger.closeOwnedPages();
     await ledger.close();

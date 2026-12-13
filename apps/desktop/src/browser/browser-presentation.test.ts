@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { WebContents } from "electron";
 import type { NativePresentationSource, PresentedSurface } from "@opensteer/browser-runtime-core";
+import { createId, createLocalTabId } from "@opensteer/core";
+import { LocalDesktopPage } from "./local-desktop-page.js";
 import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/protocol";
 import type { ElectronAppWindow } from "../app/electron-window.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
@@ -26,6 +28,9 @@ const powerMonitorMock = vi.hoisted(() => {
     },
     emit(event: string) {
       for (const listener of listeners.get(event) ?? []) listener();
+    },
+    listenerCount(event: string) {
+      return listeners.get(event)?.size ?? 0;
     },
   };
 });
@@ -221,7 +226,7 @@ function fixture(
         };
       },
     },
-    onEvent: () => () => {},
+    onEvent: vi.fn<PresentedSurface["onEvent"]>(() => () => {}),
     release: vi.fn<PresentedSurface["release"]>(),
     follow: vi.fn<PresentedSurface["follow"]>(async () => undefined),
     adoptViewportHolder: vi.fn<PresentedSurface["adoptViewportHolder"]>(),
@@ -353,24 +358,226 @@ describe("a hidden window", () => {
 });
 
 describe("native presentation authority (retired A01–A07)", () => {
-  it("requires admitted control, rather than local membership, before exposing a page", async () => {
+  it.each(["sign-out", "switch"])(
+    "invalidates presentation and the previous session on %s",
+    async (reason) => {
+      const f = fixture();
+      type Access = Parameters<typeof f.manager.observeAccess>[0];
+      type Snapshot = ReturnType<Access["snapshot"]>;
+      const snapshot = (id: string, status: string) =>
+        ({
+          selectedDeploymentId: id,
+          deployments: [{ id, source: "account", status: "ready" }],
+          account: { status, subject: "person" },
+        }) as unknown as Snapshot;
+      let change!: (access: Snapshot) => void;
+      f.manager.observeAccess({
+        snapshot: () => snapshot("first", "signed-in"),
+        subscribe: (listener) => {
+          change = listener;
+          return () => {};
+        },
+      });
+      await f.manager.present(f.sender, f.request);
+      change(
+        reason === "sign-out" ? snapshot("first", "signed-out") : snapshot("second", "signed-in"),
+      );
+      expect(f.surface.release).toHaveBeenCalledOnce();
+      await expect(f.manager.present(f.sender, f.request)).rejects.toThrow();
+    },
+  );
+  it("keeps the crashed page recoverable and releases it when the profile closes its surface", async () => {
     const f = fixture();
-    expect(f.manager.isLocal(sessionId)).toBe(true);
-    await expect(f.manager.present(f.sender, f.request)).rejects.toThrow();
-    expect(f.source.presentSurface).not.toHaveBeenCalled();
-    f.socket("admitted");
-    await expect(f.manager.present(f.sender, f.request)).resolves.toHaveProperty("presentationId");
-  });
-  it("ends authority synchronously at the last owner socket and rejects stale handles", async () => {
-    const f = fixture();
-    f.socket("admitted");
-    f.socket("admitted", "other", 2);
     const target = await f.manager.present(f.sender, f.request);
-    f.socket("closed");
-    expect(f.native.unmount).toHaveBeenCalledOnce();
+    f.native.view.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    expect(f.surface.release).not.toHaveBeenCalled();
+    expect(await f.manager.present(f.sender, f.request)).toEqual(target);
+    f.surface.onEvent.mock.calls[0]![0]({ type: "closed" });
     expect(f.surface.release).toHaveBeenCalledOnce();
-    await expect(f.manager.update(f.sender, { ...target, rect })).rejects.toThrow();
-    await expect(f.manager.present(f.sender, f.request)).rejects.toThrow();
+    await expect(
+      f.manager.update(f.sender, { presentationId: target.presentationId, rect }),
+    ).rejects.toThrow();
+  });
+  it("zooms the current native page by keyboard and rejects stale renderer commands", async () => {
+    const f = fixture();
+    const setZoomFactor = vi.fn();
+    const contents = Object.assign(f.native.view.webContents, { setZoomFactor });
+    const { presentationId, revision } = await f.manager.present(f.sender, f.request);
+    for (const [key, factor] of [
+      ["=", 1.1],
+      ["-", 0.9],
+      ["0", 1],
+    ] as const) {
+      const event = { preventDefault: vi.fn() };
+      contents.emit("before-input-event", event, { type: "keyDown", meta: true, key });
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(setZoomFactor).toHaveBeenLastCalledWith(factor);
+    }
+    const local = { revision, surfaceId, command: { type: "zoom.set" as const, factor: 1.25 } };
+    await f.manager.update(f.sender, { presentationId, local });
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1.25);
+    await expect(
+      f.manager.update(f.sender, { presentationId, local: { ...local, revision: revision + 1 } }),
+    ).rejects.toThrow();
+    expect(setZoomFactor).toHaveBeenCalledTimes(4);
+  });
+  it("can reload a crashed page before first placement without a viewer", async () => {
+    const f = fixture();
+    f.native.mount.mockImplementationOnce(() => {});
+    const reload = vi.fn();
+    const requestHumanClose = vi.fn(async () => false);
+    const navigationError = {
+      kind: "crashed",
+      failedUrl: "https://crashed.test/",
+      code: "RENDERER_CRASHED",
+    };
+    Object.assign(f.native.view.webContents, {
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    });
+    Object.assign(f.surface.page, {
+      requestHumanClose,
+      nativeSurface: {
+        reload,
+        onEvent: () => () => {},
+        history: () => undefined,
+        currentDocument: () => ({
+          url: "chrome-error://chromewebdata/",
+          loading: false,
+          pendingUrl: null,
+          progress: null,
+          navigationError,
+        }),
+      },
+    });
+    const { presentationId, revision } = await f.manager.present(f.sender, f.request);
+    expect(f.contents.send).toHaveBeenCalledWith(
+      desktopBridgeChannels.browserPresentationEvent,
+      expect.objectContaining({
+        type: "navigation",
+        navigationError,
+        url: navigationError.failedUrl,
+      }),
+    );
+    await f.manager.update(f.sender, {
+      presentationId,
+      local: { surfaceId, revision, command: { type: "navigation.reload" } },
+    });
+    expect(reload).toHaveBeenCalledOnce();
+    const result = await f.manager.update(f.sender, {
+      presentationId,
+      local: { surfaceId, revision, command: { type: "tab.requestClose" } },
+    });
+    expect(result.closed).toBe(false);
+    expect(f.surface.release).not.toHaveBeenCalled();
+  });
+  it("opens on the enrolled computer while offline, and fences sign-out and renderer changes", async () => {
+    const f = fixture();
+    const input = {
+      type: "open" as const,
+      deploymentId: createId("deployment"),
+      runnerId: createId("runner"),
+      profileId: null,
+      tabId: createLocalTabId(),
+      url: "https://instant.test/",
+    };
+    type Snapshot = ReturnType<Parameters<typeof f.manager.observeAccess>[0]["snapshot"]>;
+    const snapshot = (status: string) =>
+      ({
+        selectedDeploymentId: input.deploymentId,
+        deployments: [{ id: input.deploymentId, source: "account", status: "offline" }],
+        account: { status, subject: "person" },
+      }) as unknown as Snapshot;
+    let change!: (value: Snapshot) => void;
+    f.manager.observeAccess({
+      snapshot: () => snapshot("signed-in"),
+      subscribe: (listener) => {
+        change = listener;
+        return () => {};
+      },
+    });
+    const close = vi.fn(async () => {});
+    const page = Object.assign(f.surface.page, { onClose: vi.fn(), offClose: vi.fn(), close });
+    const local = new LocalDesktopPage(
+      input.tabId,
+      page as unknown as PresentedSurface["page"],
+      f.source,
+    );
+    const openLocalPage = vi.fn(async () => local);
+    f.manager.registerSource(
+      { hasSession: () => false, presentSurface: () => null, openLocalPage },
+      {
+        deploymentId: input.deploymentId,
+        runnerId: async () => input.runnerId,
+      },
+    );
+    await expect(
+      f.manager.openLocalPage(f.sender, { ...input, runnerId: createId("runner") }),
+    ).rejects.toThrow();
+    await expect(
+      f.manager.openLocalPage(f.sender, { ...input, deploymentId: createId("deployment") }),
+    ).rejects.toThrow();
+    const stale = f.manager.openLocalPage(f.sender, input);
+    f.contents.emit("render-process-gone");
+    await expect(stale).rejects.toThrow();
+    expect(openLocalPage).not.toHaveBeenCalled();
+    const result = await f.manager.update(f.sender, { localPage: input });
+    expect(result.sessionId).toBe(local.sessionId);
+    const request = { sessionId: local.sessionId, surfaceId: input.tabId, rect };
+    await f.manager.present(f.sender, request);
+    await f.manager.present(f.sender, request);
+    expect(f.native.mount).toHaveBeenCalledOnce();
+    expect(f.source.presentSurface).not.toHaveBeenCalled();
+    change(snapshot("signed-out"));
+    expect(close).toHaveBeenCalledOnce();
+    await expect(f.manager.openLocalPage(f.sender, input)).rejects.toThrow();
+    await expect(f.manager.present(f.sender, request)).rejects.toThrow();
+  });
+
+  it("confirms background closes only for the page this window previously showed", async () => {
+    const f = fixture();
+    const requestHumanClose = vi.fn(async () => false);
+    Object.assign(f.surface.page, { requestHumanClose });
+    const localPage = { type: "requestClose" as const, sessionId, tabId: surfaceId };
+    await expect(f.manager.update(f.sender, { localPage })).rejects.toThrow();
+    const target = await f.manager.present(f.sender, f.request);
+    f.manager.release(f.sender, target);
+    expect(await f.manager.update(f.sender, { localPage })).toMatchObject({ closed: false });
+    requestHumanClose.mockResolvedValueOnce(true);
+    expect(await f.manager.update(f.sender, { localPage })).toMatchObject({ closed: true });
+    expect(requestHumanClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("presents a local page before the first viewer connects", async () => {
+    const f = fixture();
+    const target = await f.manager.present(f.sender, f.request);
+    f.socket("admitted");
+    expect(await f.manager.present(f.sender, f.request)).toEqual(target);
+    expect(f.native.mount).toHaveBeenCalledOnce();
+  });
+  it("keeps the native slot interactive across a hidden timeout and reconnect", async () => {
+    const f = fixture();
+    f.socket("admitted");
+    f.controlPresentation(surfaceId);
+    const target = await f.manager.present(f.sender, f.request);
+    f.socket("admitted", "background");
+    f.controlPresentation("other", "background", false);
+    vi.useFakeTimers();
+    try {
+      f.window.emit("hide");
+      vi.advanceTimersByTime(31_000);
+      f.socket("closed");
+    } finally {
+      vi.useRealTimers();
+    }
+    f.window.emit("show");
+    const key = { preventDefault: vi.fn() };
+    f.native.view.webContents.emit("before-input-event", key, { type: "keyDown", key: "a" });
+    expect(key.preventDefault).not.toHaveBeenCalled();
+    f.socket("closed", "background");
+    f.socket("admitted", "replacement");
+    expect(await f.manager.present(f.sender, f.request)).toEqual(target);
+    expect(f.native.unmount).not.toHaveBeenCalled();
+    expect(f.surface.release).not.toHaveBeenCalled();
   });
   it.each(["did-start-navigation", "render-process-gone", "destroyed"])(
     "releases on renderer %s and rejects the retired token",
@@ -570,7 +777,7 @@ it.each(["socket", "did-start-navigation", "render-process-gone", "destroyed"])(
     f.manager.setGlass(f.sender, { ...target, scene });
     expect(glass.update).toHaveBeenLastCalledWith(rect, scene, true);
     f.manager.acquireOverlay(f.sender, { overlayId: "00000000-0000-4000-8000-000000000001" });
-    if (reason === "socket") f.socket("closed");
+    if (reason === "socket") f.socket("closed", "control", 1, 4003);
     else f.contents.emit(reason, {}, "https://example.test", false, true);
     expect(f.native.unmount).toHaveBeenCalledOnce();
     expect(glass.update).toHaveBeenLastCalledWith(null, null, false);
@@ -705,7 +912,7 @@ it("switches to an unplaced page without exposing it or keeping the old page's g
   expect(f.window.contentView.children.at(-1)).toBe(next.view);
 });
 
-it("disposes a closing outgoing page during a switch without ending the incoming page", async () => {
+it("keeps a crashed outgoing page until the incoming page is placed", async () => {
   const f = fixture();
   f.socket("admitted");
   const target = await f.manager.present(f.sender, f.request);
@@ -733,9 +940,9 @@ it("disposes a closing outgoing page during a switch without ending the incoming
   } as unknown as PresentedSurface);
 
   await f.manager.update(f.sender, { presentationId: target.presentationId, surfaceId: nextId });
-  // Outgoing page closes before incoming page finishes placing.
+  // Renderer loss is recoverable until the switch actually commits.
   f.native.view.webContents.emit("render-process-gone");
-  expect(f.native.unmount).toHaveBeenCalledOnce();
+  expect(f.native.unmount).not.toHaveBeenCalled();
   expect(next.unmount).not.toHaveBeenCalled();
 
   const hostView = f.window.contentView;
@@ -747,6 +954,7 @@ it("disposes a closing outgoing page during a switch without ending the incoming
     parked: false,
   });
   expect(hostView.children.at(-1)).toBe(next.view);
+  expect(f.native.unmount).toHaveBeenCalledOnce();
   expect(next.unmount).not.toHaveBeenCalled();
 });
 
@@ -945,7 +1153,7 @@ it("attributes native page input only to the window's admitted presentation cons
   f.socket("closed");
   f.surface.passkeyInput.mockClear();
   f.input();
-  expect(f.surface.passkeyInput).not.toHaveBeenCalled();
+  expect(f.surface.passkeyInput).toHaveBeenCalledWith(null);
 });
 
 it("names the viewer behind a person's input to the page, however it reached the page", async () => {
@@ -962,7 +1170,7 @@ it("names the viewer behind a person's input to the page, however it reached the
   f.socket("closed");
   f.surface.viewerInput.mockClear();
   f.humanInput();
-  expect(f.surface.viewerInput).not.toHaveBeenCalled();
+  expect(f.surface.viewerInput).toHaveBeenCalledWith(null);
 });
 
 it.each(["release", "replacement", "failure", "zero-size"] as const)(
@@ -1540,7 +1748,7 @@ it("releases the outgoing page's local viewport hold when switching tabs", async
 
 it.each([
   [4003, "access-ended"],
-  [1006, "released"],
+  [4001, "access-ended"],
 ] as const)(
   "ends the native presentation with the reason for socket close %s",
   async (code, reason) => {
@@ -1558,12 +1766,115 @@ it.each([
     await expect(f.manager.present(f.sender, f.request)).rejects.toMatchObject({
       reason: "not-admitted",
     });
-
-    if (code === 1006) {
-      f.socket("admitted", "replacement");
-      const replacement = await f.manager.present(f.sender, f.request);
-      expect(replacement.presentationId).not.toBe(target.presentationId);
-      expect(f.native.mount).toHaveBeenCalledTimes(2);
-    }
   },
 );
+
+it("skips history reads on loadingChanged progress ticks, omits unchanged history, dedupes navigation IPC, and cleans up listeners", async () => {
+  const baselineLock = powerMonitorMock.listenerCount("lock-screen");
+  const baselineUnlock = powerMonitorMock.listenerCount("unlock-screen");
+  const f = fixture();
+  let currentUrl = "https://perf.test/";
+  let currentTitle = "Perf";
+  let currentLoading = true;
+  let currentPendingUrl: string | null = "https://perf.test/";
+  let currentProgress: number | null = 0.15;
+  let currentHistory = {
+    index: 0,
+    entries: [{ index: 0, url: "https://perf.test/", title: "Perf" }],
+  };
+  let emitSurfaceEvent: ((event: { type: string; [key: string]: unknown }) => void) | undefined;
+  const historySpy = vi.fn((): typeof currentHistory | undefined => currentHistory);
+  const offClose = vi.fn();
+  const onClose = vi.fn();
+
+  Object.assign(f.native.view.webContents, {
+    getURL: () => currentUrl,
+    getTitle: () => currentTitle,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+  });
+  Object.assign(f.surface.page, {
+    onClose,
+    offClose,
+    url: () => currentUrl,
+    title: () => currentTitle,
+    nativeSurface: {
+      onEvent: (listener: (event: { type: string; [key: string]: unknown }) => void) => {
+        emitSurfaceEvent = listener;
+        return () => {
+          emitSurfaceEvent = undefined;
+        };
+      },
+      history: historySpy,
+      currentDocument: () => ({
+        url: currentUrl,
+        loading: currentLoading,
+        pendingUrl: currentPendingUrl,
+        progress: currentProgress,
+        navigationError: null,
+      }),
+    },
+  });
+
+  f.socket("admitted");
+  const target = await f.manager.present(f.sender, f.request);
+  expect(historySpy).toHaveBeenCalledTimes(1);
+  const navEvents = () =>
+    f.contents.send.mock.calls
+      .map(([, event]) => event)
+      .filter((event) => event.type === "navigation");
+  expect(navEvents()).toHaveLength(1);
+  expect(navEvents()[0]).toMatchObject({
+    progress: 0.15,
+    history: currentHistory,
+  });
+
+  // Progress ticks via loadingChanged MUST NOT call history() and duplicate ticks emit 0 IPC.
+  f.contents.send.mockClear();
+  currentProgress = 0.45;
+  emitSurfaceEvent?.({ type: "loadingChanged", loading: true, progress: 0.45 });
+  emitSurfaceEvent?.({ type: "loadingChanged", loading: true, progress: 0.45 });
+  expect(historySpy).toHaveBeenCalledTimes(1);
+  expect(navEvents()).toHaveLength(1);
+  expect("history" in navEvents()[0]!).toBe(false);
+  expect(navEvents()[0]).toMatchObject({ progress: 0.45 });
+
+  // Title change with unchanged history emits ZERO navigation IPC (all fields identical).
+  f.contents.send.mockClear();
+  currentTitle = "Perf - Updated";
+  emitSurfaceEvent?.({ type: "titleChanged", title: currentTitle });
+  expect(historySpy).toHaveBeenCalledTimes(2);
+  expect(navEvents()).toHaveLength(0);
+
+  // Frame navigation with new history entry includes the updated history in IPC.
+  f.contents.send.mockClear();
+  currentUrl = "https://perf.test/next";
+  currentLoading = false;
+  currentPendingUrl = null;
+  currentProgress = null;
+  currentHistory = {
+    index: 1,
+    entries: [
+      { index: 0, url: "https://perf.test/", title: "Perf" },
+      { index: 1, url: "https://perf.test/next", title: "Perf - Updated" },
+    ],
+  };
+  emitSurfaceEvent?.({ type: "frameNavigated", url: currentUrl });
+  expect(historySpy).toHaveBeenCalledTimes(3);
+  expect(navEvents()).toHaveLength(1);
+  expect(navEvents()[0]).toMatchObject({
+    url: currentUrl,
+    history: currentHistory,
+  });
+
+  historySpy.mockReturnValue(undefined);
+  emitSurfaceEvent?.({ type: "frameNavigated", url: currentUrl });
+  expect(navEvents().at(-1)).toMatchObject({ history: null });
+
+  // Releasing parks the page in background; closing the window unsubscribes both offClose & powerMonitor!
+  f.manager.release(f.sender, target);
+  expect(onClose).toHaveBeenCalled();
+  f.window.emit("closed");
+  expect(offClose).toHaveBeenCalled();
+  expect(powerMonitorMock.listenerCount("lock-screen")).toBe(baselineLock);
+  expect(powerMonitorMock.listenerCount("unlock-screen")).toBe(baselineUnlock);
+});

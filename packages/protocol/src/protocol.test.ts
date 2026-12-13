@@ -1359,7 +1359,9 @@ describe("wire protocol", () => {
       canGoForward: false,
       sizedByAgent: false,
     };
-    expect(BrowserViewerSurfaceSchema.parse(viewerSurface).pendingUrl).toBe("https://next.example/");
+    expect(BrowserViewerSurfaceSchema.parse(viewerSurface).pendingUrl).toBe(
+      "https://next.example/",
+    );
     expect(
       BrowserViewerSurfaceSchema.safeParse({
         ...viewerSurface,
@@ -1394,9 +1396,10 @@ describe("wire protocol", () => {
       }).success,
     ).toBe(false);
 
-    expect(
-      BrowserClientMessageSchema.parse({ type: "navigation.goToHistory", index: 2 }),
-    ).toEqual({ type: "navigation.goToHistory", index: 2 });
+    expect(BrowserClientMessageSchema.parse({ type: "navigation.goToHistory", index: 2 })).toEqual({
+      type: "navigation.goToHistory",
+      index: 2,
+    });
     expect(
       TargetedBrowserClientMessageSchema.parse({
         type: "navigation.goToHistory",

@@ -26,6 +26,7 @@ import {
 export function browserPresentationHandlers(
   context: DesktopBridgeContext,
 ): ReadonlyArray<readonly [string, DesktopBridgeHandler]> {
+  context.options.browserPresentation?.observeAccess?.(context.options.access);
   const handler =
     <T>(
       schema: z.ZodType<T>,

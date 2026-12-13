@@ -244,8 +244,7 @@ export class MockTabCatalog {
     if (closedSet.size) this.close([...closedSet]);
     const now = new Date().toISOString();
     const machine =
-      source.machines.find((candidate) => candidate.id === input.runnerId) ??
-      source.machines[0];
+      source.machines.find((candidate) => candidate.id === input.runnerId) ?? source.machines[0];
     const computer = {
       computerId: machine?.id ?? input.runnerId,
       name: machine?.name ?? "This device",
@@ -265,8 +264,7 @@ export class MockTabCatalog {
       const profile = entry.profileId
         ? {
             profileId: entry.profileId,
-            name:
-              source.browserProfiles.find((p) => p.id === entry.profileId)?.name ?? "Profile",
+            name: source.browserProfiles.find((p) => p.id === entry.profileId)?.name ?? "Profile",
           }
         : null;
       const tab = TabSchema.parse({
@@ -316,7 +314,10 @@ export class MockTabCatalog {
     }
     if (changed) this.#revision++;
     return {
-      tabs: [...this.#rows.values(), ...[...this.#localPages.values()].filter((t) => !this.#rows.has(t.tabId))],
+      tabs: [
+        ...this.#rows.values(),
+        ...[...this.#localPages.values()].filter((t) => !this.#rows.has(t.tabId)),
+      ],
       layout: this.layout(),
       closeTabIds,
     };

@@ -45,15 +45,60 @@ interface LocalTabEntry {
 function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) {
+      if (!sameValue(a[index], b[index])) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    if (!(key in right) || !sameValue(left[key], right[key])) return false;
+  }
+  return true;
 }
 
 function sameTabFields(a: Tab, b: Tab): boolean {
+  if (a === b) return true;
   const keysA = Object.keys(a) as (keyof Tab)[];
-  const keysB = Object.keys(b) as (keyof Tab)[];
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (!sameValue(a[key], b[key])) return false;
+  if (keysA.length !== Object.keys(b).length) return false;
+  for (let index = 0; index < keysA.length; index++) {
+    const key = keysA[index]!;
+    if (!(key in b) || !sameValue(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+function sameTabLayout(a: TabLayout, b: TabLayout): boolean {
+  if (a === b) return true;
+  if (a.revision !== b.revision || a.items.length !== b.items.length) return false;
+  for (let index = 0; index < a.items.length; index++) {
+    const left = a.items[index]!;
+    const right = b.items[index]!;
+    if (left.kind !== right.kind) return false;
+    if (left.kind === "tab") {
+      if (right.kind !== "tab" || left.tabId !== right.tabId) return false;
+      continue;
+    }
+    if (right.kind !== "group") return false;
+    const lg = left.group;
+    const rg = right.group;
+    if (
+      lg !== rg &&
+      (lg.groupId !== rg.groupId ||
+        lg.name !== rg.name ||
+        lg.color !== rg.color ||
+        lg.collapsed !== rg.collapsed ||
+        lg.tabIds.length !== rg.tabIds.length ||
+        lg.tabIds.some((id, memberIndex) => id !== rg.tabIds[memberIndex]))
+    ) {
+      return false;
+    }
   }
   return true;
 }
@@ -107,7 +152,8 @@ export class TabStore implements TabsReadModel {
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
   /** Maps locally closed TabId -> whether Host's authoritative rows have already contained it. */
   readonly #localClosed = new Map<TabId, boolean>();
-  #rows: ReadonlyMap<TabId, Tab> = new Map();
+  #rows = new Map<TabId, Tab>();
+  #rowsSnapshot: ReadonlyMap<TabId, Tab> | undefined;
   #layout: TabLayout = emptyLayout;
   #complete = false;
   #syncing = true;
@@ -116,7 +162,8 @@ export class TabStore implements TabsReadModel {
   readonly #tabs = new Map<TabId, Set<Listener>>();
 
   get rows(): ReadonlyMap<TabId, Tab> {
-    return this.#rows;
+    // Only whole-map consumers pay for a snapshot. Per-tab reads stay constant time.
+    return (this.#rowsSnapshot ??= new Map(this.#rows));
   }
   get layout(): TabLayout {
     return this.#layout;
@@ -128,13 +175,13 @@ export class TabStore implements TabsReadModel {
     return this.#syncing;
   }
   #strip: TabStrip | null = null;
-  #stripOf: { layout: TabLayout; rows: ReadonlyMap<TabId, Tab> } | null = null;
+  #stripVersion = -1;
+  #structureVersion = 0;
   /** The layout as drawn: stable while only tab fields change. */
   get strip(): TabStrip {
-    if (this.#strip && this.#stripOf?.layout === this.#layout && this.#stripOf.rows === this.#rows)
-      return this.#strip;
+    if (this.#strip && this.#stripVersion === this.#structureVersion) return this.#strip;
     this.#strip = tabStrip(this.#layout, this.#rows, this.#strip ?? undefined);
-    this.#stripOf = { layout: this.#layout, rows: this.#rows };
+    this.#stripVersion = this.#structureVersion;
     return this.#strip;
   }
   get(tabId: string): Tab | undefined {
@@ -168,7 +215,7 @@ export class TabStore implements TabsReadModel {
    * the Host stream or command response confirms `tab.tabId`.
    */
   upsertLocalTab(tab: Tab, options?: LocalTabInsertOptions): void {
-    this.#localClosed.delete(tab.tabId);
+    const wasClosed = this.#localClosed.delete(tab.tabId);
     if (this.#authoritativeRows.has(tab.tabId)) {
       this.#localTabs.delete(tab.tabId);
       const patch: LocalTabPatch = {
@@ -184,11 +231,23 @@ export class TabStore implements TabsReadModel {
         ...(tab.security !== undefined ? { security: tab.security } : {}),
         ...(tab.history !== undefined ? { history: tab.history } : {}),
       };
+      if (!wasClosed && this.#rows.has(tab.tabId)) {
+        this.patchLocalTab(tab.tabId, patch);
+        return;
+      }
       this.#localPatches.set(tab.tabId, { ...this.#localPatches.get(tab.tabId), ...patch });
     } else {
       const previous = this.#localTabs.get(tab.tabId);
       const afterTabId =
         options?.afterTabId !== undefined ? options.afterTabId : previous?.afterTabId;
+      if (
+        !wasClosed &&
+        previous &&
+        previous.afterTabId === afterTabId &&
+        sameTabFields(previous.tab, tab)
+      ) {
+        return;
+      }
       this.#localTabs.set(tab.tabId, {
         tab,
         ...(afterTabId !== undefined ? { afterTabId } : {}),
@@ -200,22 +259,67 @@ export class TabStore implements TabsReadModel {
   /**
    * Updates local navigation/display fields (title, url, loading, progress, navigationError,
    * residency, security, history) at 0 ms without waiting for Host round-trips.
+   *
+   * Runs on an O(1) non-structural fast path: never triggers `#structure` listeners, never
+   * rebuilds `strip` or `layout`, and short-circuits completely on no-op patches.
    */
   patchLocalTab(tabId: TabId, patch: LocalTabPatch): void {
     if (this.#localClosed.has(tabId)) return;
     const provisional = this.#localTabs.get(tabId);
+    const authRow = this.#authoritativeRows.get(tabId);
+    if (!provisional && !authRow) return;
+    const current = this.#rows.get(tabId);
+    if (!current) return;
+
+    let changed = false;
+    let nextTab: Tab | null = null;
+    let nextPatch = this.#localPatches.get(tabId);
+    let patchMutated = false;
+
+    for (const key of Object.keys(patch) as (keyof LocalTabPatch)[]) {
+      const value = patch[key];
+      if (!sameValue(current[key], value)) {
+        changed = true;
+        nextTab ??= { ...current };
+        (nextTab as Record<string, unknown>)[key] = value;
+      }
+      // Keep the patch alongside provisional tabs too so when Host confirms an earlier snapshot,
+      // newer local navigation fields never flicker back to stale Host values.
+      if (authRow && sameValue(authRow[key], value)) {
+        if (nextPatch && key in nextPatch) {
+          if (!patchMutated) {
+            nextPatch = { ...nextPatch };
+            patchMutated = true;
+          }
+          delete (nextPatch as Record<string, unknown>)[key];
+        }
+      } else if (!nextPatch || !(key in nextPatch) || !sameValue(nextPatch[key], value)) {
+        if (!patchMutated) {
+          nextPatch = nextPatch ? { ...nextPatch } : {};
+          patchMutated = true;
+        }
+        (nextPatch as Record<string, unknown>)[key] = value;
+      }
+    }
+
+    if (patchMutated) {
+      if (nextPatch && Object.keys(nextPatch).length > 0) this.#localPatches.set(tabId, nextPatch);
+      else this.#localPatches.delete(tabId);
+    }
+
+    if (!changed || !nextTab) return;
+
     if (provisional) {
       this.#localTabs.set(tabId, {
         ...provisional,
         tab: { ...provisional.tab, ...patch },
       });
-    } else if (!this.#authoritativeRows.has(tabId)) {
-      return;
     }
-    // Keep the patch alongside provisional tabs too so when Host confirms an earlier snapshot,
-    // newer local navigation fields never flicker back to stale Host values.
-    this.#localPatches.set(tabId, { ...this.#localPatches.get(tabId), ...patch });
-    this.#publish();
+    this.#rows.set(tabId, nextTab);
+    this.#rowsSnapshot = undefined;
+    this.#revision++;
+    for (const listener of this.#tabs.get(tabId) ?? []) listener();
+    for (const listener of this.#listeners) listener();
   }
 
   /**
@@ -223,9 +327,12 @@ export class TabStore implements TabsReadModel {
    * Host close/sync finishes.
    */
   markLocalClosed(tabId: TabId): void {
-    this.#localTabs.delete(tabId);
-    this.#localPatches.delete(tabId);
-    this.#localClosed.set(tabId, this.#authoritativeRows.has(tabId));
+    const hadLocal = this.#localTabs.delete(tabId);
+    const hadPatch = this.#localPatches.delete(tabId);
+    const inAuth = this.#authoritativeRows.has(tabId);
+    const alreadyClosed = this.#localClosed.get(tabId);
+    if (alreadyClosed === inAuth && !hadLocal && !hadPatch) return;
+    this.#localClosed.set(tabId, inAuth);
     this.#publish();
   }
 
@@ -337,16 +444,23 @@ export class TabStore implements TabsReadModel {
     const streamLayout = this.#receiver.meta?.layout ?? emptyLayout;
     if (this.#ahead && this.#ahead.layout.revision <= streamLayout.revision) this.#ahead = null;
     const authoritativeLayout = this.#ahead?.layout ?? streamLayout;
-    let authoritativeRows: ReadonlyMap<TabId, Tab> = base;
+    const authoritativeRows = new Map(base);
     if (this.#ahead) {
-      const merged = new Map(base);
       const members = new Set(layoutTabIds(authoritativeLayout));
-      for (const id of layoutTabIds(streamLayout)) if (!members.has(id)) merged.delete(id);
+      for (const id of layoutTabIds(streamLayout))
+        if (!members.has(id)) authoritativeRows.delete(id);
       for (const [id, tab] of this.#ahead.rows)
-        if (members.has(id) && !base.has(id)) merged.set(id, tab);
-      authoritativeRows = merged;
+        if (members.has(id) && !base.has(id)) authoritativeRows.set(id, tab);
     }
-    this.#authoritativeRows = new Map(authoritativeRows);
+    // A reconnect can send only a prefix. Losing a known row here tells the native
+    // browser to destroy the page, even though the layout still contains it.
+    if (!this.#complete && this.#authoritativeRows.size) {
+      for (const id of layoutTabIds(authoritativeLayout)) {
+        const previous = this.#authoritativeRows.get(id);
+        if (previous && !authoritativeRows.has(id)) authoritativeRows.set(id, previous);
+      }
+    }
+    this.#authoritativeRows = authoritativeRows;
 
     // Reconcile local provisional overlay against authoritative Host state.
     for (const tabId of this.#localTabs.keys()) {
@@ -437,14 +551,15 @@ export class TabStore implements TabsReadModel {
     const touched: TabId[] = [];
     for (const [id, tab] of rows) if (previous.get(id) !== tab) touched.push(id);
     for (const id of previous.keys()) if (!rows.has(id)) touched.push(id);
-    const sameLayout =
-      this.#layout === layout ||
-      (this.#layout.revision === layout.revision &&
-        JSON.stringify(this.#layout) === JSON.stringify(layout));
+    const sameLayout = sameTabLayout(this.#layout, layout);
     // The receiver patches its map in place; selectors need a new map to see a change.
-    if (touched.length) this.#rows = new Map(rows);
+    if (touched.length) {
+      this.#rows = new Map(rows);
+      this.#rowsSnapshot = undefined;
+    }
     if (!sameLayout) this.#layout = layout;
     const structural = !sameLayout || touched.some((id) => previous.has(id) !== this.#rows.has(id));
+    if (structural) this.#structureVersion++;
     const status =
       this.#complete !== this.#status.complete || this.#syncing !== this.#status.syncing;
     this.#status = { complete: this.#complete, syncing: this.#syncing };

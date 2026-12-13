@@ -11,6 +11,7 @@ import {
   authorizeTabTarget,
   authorizeTabActor,
   canReadTab,
+  deniedTabRows,
   tabComputer,
   tabComputers,
   tabReadAuthority,
@@ -73,6 +74,7 @@ integration("production tab authority", () => {
         connected: false,
       }),
       canRead: canReadTab,
+      deniedRows: deniedTabRows,
       readAuthority: tabReadAuthority,
       writeAuthority: tabWriteAuthority,
       readableWork: async (_actor, owners) => new Set(owners.map(workOwnerKey)),
@@ -122,6 +124,73 @@ integration("production tab authority", () => {
       capture: () => capture!,
     };
   }
+  it("tells a device to discard a closed Guest when it retries a lost registration reply", async () => {
+    const t = await fixture();
+    try {
+      const input = {
+        tabId: TabIdSchema.parse(`bsf_${randomUUID()}`),
+        runnerId: t.run.runnerId,
+        profileId: null,
+        url: "https://guest.test/",
+        title: "Guest",
+      };
+      const ownerId = t.run.userId;
+      const register = () => t.service.registerLocal(ownerId, input, "same-registration");
+      expect((await register()).closeTabIds).toEqual([]);
+      await t.service.close({ kind: "person", ownerId }, [input.tabId], "remote-close");
+      expect(await register()).toMatchObject({ tabs: [], closeTabIds: [input.tabId] });
+      expect(await t.store.get(ownerId, input.tabId, true)).toBeNull();
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
+
+  it("keeps human Guest pages private even from connected work with full access", async () => {
+    const t = await fixture();
+    try {
+      await t.f.database
+        .updateTable("devices")
+        .set({ accessPolicy: sql`'{"browser":true,"apps":true,"files":true}'::jsonb` })
+        .where("id", "=", DeviceIdSchema.parse(t.run.runnerId))
+        .execute();
+      const id = await t.page(t.run.runnerId, "private");
+      const row = (await t.store.get(t.run.userId, id))!;
+      expect(await canReadTab(t.actor, row, t.f.database)).toBe(true);
+      const connections = new AgentConnectionStore(t.f.database);
+      const connection = await connections.create({
+        userId: t.run.userId,
+        label: "Connected agent",
+        clientName: "Connected agent",
+        accessMode: "full-access",
+        resource: "https://opensteer.test/mcp",
+        expiresAt: new Date(Date.now() + 3_600_000),
+        grant: { scope: "everything" },
+      });
+      await connections.connect(connection.id, { accessHash: randomUUID() });
+      await t.f.database
+        .updateTable("threads")
+        .set({ originConnectionId: connection.id })
+        .where("id", "=", t.run.threadId)
+        .execute();
+      await t.f.database
+        .updateTable("runs")
+        .set({ connectionId: connection.id })
+        .where("id", "=", t.run.runId)
+        .execute();
+      expect(await canReadTab(t.actor, row, t.f.database)).toBe(false);
+      expect(await t.service.close(t.actor, [id], "connected-close")).toMatchObject({
+        closed: [],
+        failed: [{ tabId: id, error: { code: "not_found" } }],
+      });
+      expect(
+        await t.service.close({ kind: "person", ownerId: t.run.userId }, [id], "human-close"),
+      ).toEqual({ closed: [id], failed: [] });
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
   it("keeps denied computer tabs and partial-group metadata secret, even when computers are offline", async () => {
     const t = await fixture();
     try {

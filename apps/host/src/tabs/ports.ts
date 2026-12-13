@@ -97,11 +97,7 @@ export interface TabServicePort {
     input: TabRegisterLocalInput,
     key: string,
   ): Promise<TabLocalSyncResult>;
-  syncLocal?(
-    ownerId: UserId,
-    input: TabSyncLocalInput,
-    key: string,
-  ): Promise<TabLocalSyncResult>;
+  syncLocal?(ownerId: UserId, input: TabSyncLocalInput, key: string): Promise<TabLocalSyncResult>;
   /** A tab command as the person by id, or as an agent's actor after the command door. */
   executeCommand(by: UserId | TabActor, command: TabCommand): Promise<TabCommandResult>;
   get(ownerId: UserId, tabId: TabId): Promise<Tab>;

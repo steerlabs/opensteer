@@ -1,17 +1,21 @@
 import {
   BrowserRuntime,
   type BrowserAttachment,
+  type AttachTicketVerifier,
   browserMemoryBudgetBytes,
   BrowserRuntimeServer,
   defaultAttachTicketReplayLedgerPath,
   Ed25519AttachTicketVerifier,
   sessionFilesRoot,
   type BrowserLoginAuthority,
-  type NativePresentationSource,
 } from "@opensteer/browser-runtime-core";
 import { encodeControlRecord, MediaRecordType, peekMediaRecord } from "@opensteer/media";
 import { securePrivateDirectory } from "@opensteer/shared/atomicPrivateFile";
 import { randomBytes } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { BrowserSurfaceId, LocalProfileBinding } from "@opensteer/protocol/browser";
+import type { DesktopLocalPageOpen } from "@opensteer/protocol/desktop";
+import type { DesktopPageSource } from "../browser/local-desktop-page.js";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBrowserGate } from "../browser/agent-browser-gate.js";
@@ -28,7 +32,7 @@ import { BoundedPersonalLog, RotatingPersonalLog } from "./personal-process-port
 
 export interface LocalBrowserRuntimeOptions {
   readonly downloads: Pick<DesktopDownloads, "accept"> & Partial<Pick<DesktopDownloads, "active">>;
-  readonly registerPresentationSource?: (source: NativePresentationSource) => () => void;
+  readonly registerPresentationSource?: (source: DesktopPageSource) => () => void;
   /** Absolute path of the bundled `browser-page-preload.cjs`. */
   readonly pagePolicyPreloadPath: string;
   readonly profileRoot: string;
@@ -48,24 +52,97 @@ export interface LocalBrowserRuntimeOptions {
   readonly mediaPortSink?: MediaPortAttachSink;
 }
 
-class GatedBrowserRuntime extends BrowserRuntime {
-  readonly #gate: AgentBrowserGate;
+// Carry only the verified root identity across the runtime's asynchronous
+// profile lane. Concurrent openings (including on a warm profile) never share it.
+export class DesktopBrowserRuntime extends BrowserRuntime {
+  readonly #gate: AgentBrowserGate | undefined;
+  readonly #launcher: ElectronBrowserLauncher;
+  readonly #erased = new Set<string>();
+  readonly #root: AsyncLocalStorage<{ id?: BrowserSurfaceId }>;
 
-  constructor(options: ConstructorParameters<typeof BrowserRuntime>[0], gate: AgentBrowserGate) {
-    super(options);
+  constructor(
+    options: ConstructorParameters<typeof BrowserRuntime>[0] & {
+      launcher: ElectronBrowserLauncher;
+    },
+    root: AsyncLocalStorage<{ id?: BrowserSurfaceId }>,
+    gate?: AgentBrowserGate,
+  ) {
+    const verifier = options.ticketVerifier;
+    const scoped: AttachTicketVerifier = {
+      verify: async (ticket, expectation) => {
+        const claims = await verifier.verify(ticket, expectation);
+        const scope = root.getStore();
+        if (scope && claims.tabRestoreVersion === 1 && claims.initialSurfaceId) {
+          // An agent can attach to a person's tab. An agent-created session
+          // must never acquire the human Guest partition or reuse its ID.
+          if (claims.creationOrigin === "person") scope.id = claims.initialSurfaceId;
+          else if (options.launcher.hasLocalPage(claims.initialSurfaceId))
+            throw new Error("This tab already belongs to a person.");
+        }
+        return claims;
+      },
+      close: async () => verifier.close?.(),
+    };
+    super({ ...options, ticketVerifier: scoped });
+    this.#root = root;
     this.#gate = gate;
+    this.#launcher = options.launcher;
+  }
+
+  override async shutdown(): Promise<void> {
+    // These pages exist even if no Runner has ever attached to them.
+    await Promise.all([this.#launcher.closeLocalPages(), super.shutdown()]);
+  }
+
+  override deleteLocalProfile(binding: LocalProfileBinding, deletionId: string) {
+    if (
+      binding.storageInstanceId === this.localProfileStorage?.storageInstanceId &&
+      binding.engine === "electron"
+    )
+      this.#erased.add(binding.profileId);
+    return super.deleteLocalProfile(binding, deletionId);
+  }
+
+  async openLocalPage(input: DesktopLocalPageOpen, current: () => boolean = () => true) {
+    const profileId = input.profileId;
+    const held =
+      profileId &&
+      (await this.localProfileInventory()).find((claim) => claim.binding.profileId === profileId);
+    if (profileId && (!held || held.phase !== "ready" || this.#erased.has(profileId)))
+      throw new Error("This profile is not available on this computer.");
+    const local = await this.#launcher.openLocalPage(
+      input,
+      this,
+      held ? held.binding : null,
+      () => current() && (!profileId || !this.#erased.has(profileId)),
+    );
+    if (profileId && this.#erased.has(profileId)) {
+      await local.page.close();
+      throw new Error("This profile has been deleted.");
+    }
+    return local;
   }
 
   override attach(
     ...[ticket, sink, options = {}]: Parameters<BrowserRuntime["attach"]>
   ): Promise<BrowserAttachment> {
-    return this.#gate.attach(ticket, () => super.attach(ticket, sink, options));
+    const run = () =>
+      this.#root.run({}, async () => {
+        const scope = this.#root.getStore()!;
+        try {
+          return await super.attach(ticket, sink, options);
+        } finally {
+          delete scope.id;
+        }
+      });
+    return this.#gate ? this.#gate.attach(ticket, run) : run();
   }
 
   override attachStandardCdp(
     ...[ticket, overload, signal]: Parameters<BrowserRuntime["attachStandardCdp"]>
   ): ReturnType<BrowserRuntime["attachStandardCdp"]> {
-    return this.#gate.attachStandard(() => super.attachStandardCdp(ticket, overload, signal));
+    const run = () => super.attachStandardCdp(ticket, overload, signal);
+    return this.#gate ? this.#gate.attachStandard(run) : run();
   }
 }
 
@@ -190,7 +267,9 @@ export async function startLocalBrowserRuntime(
       onDiagnostic: (diagnostic) => diagnostics.append(`${JSON.stringify(diagnostic)}\n`),
     });
     closeLauncher = () => mediaCapture?.release();
+    const root = new AsyncLocalStorage<{ id?: BrowserSurfaceId }>();
     const launcher = new ElectronBrowserLauncher({
+      initialSurface: () => root.getStore()?.id,
       downloads: options.downloads,
       localProfileRoot: profileRoot,
       pagePolicyPreloadPath: options.pagePolicyPreloadPath,
@@ -233,9 +312,11 @@ export async function startLocalBrowserRuntime(
         ? options.agentGate.verifier(ticketVerifier)
         : ticketVerifier,
     };
-    const runtime = options.agentGate
-      ? new GatedBrowserRuntime(runtimeOptions, options.agentGate)
-      : new BrowserRuntime(runtimeOptions);
+    const runtime = new DesktopBrowserRuntime(
+      { ...runtimeOptions, launcher },
+      root,
+      options.agentGate,
+    );
     runtimeRef = runtime;
     const server = new BrowserRuntimeServer({
       host: "127.0.0.1",

@@ -355,7 +355,11 @@ integration("page tab adapter", () => {
     // The first session, the reopened tab's, and one restore for each tab.
     expect(connections).toHaveLength(4);
     const context = restoredContext;
-    const opener = context.pages()[0] as FakePage;
+    // The profile shares its context across sessions, including retained and closed pages.
+    const presentation = runtime.presentSurface(restored.sessionId, row.id);
+    const opener = presentation?.page;
+    presentation?.release();
+    if (!(opener instanceof FakePage)) throw new Error("Restored page missing");
     opener.navigate("https://example.com/after-sibling", "A after sibling restoration");
     context.addPage(
       new FakePage({ opener, title: "Popup after sibling", url: "https://example.com/popup" }),

@@ -8,14 +8,16 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import type { ReactNode } from "react";
-import type { HostClient, PlaceItem } from "@opensteer/client/host";
+import type { HostClient, PlaceItem, PlaceListSource } from "@opensteer/client/host";
+import { placeOf } from "@opensteer/client/host";
 import { BrowserSurfaceIdSchema, type TabId, type WorkOwner } from "@opensteer/core";
 import {
   useHostSelector,
   useOwnerViewReconnect,
   usePlace,
   usePlaceActivity,
-  usePlaceList,
+  useTabRead,
+  useTabSource,
 } from "@opensteer/client/react";
 import { usePageVisible } from "../../ui-utils.js";
 import {
@@ -23,6 +25,9 @@ import {
   PlaceBrowserView,
   type BrowserChromeSignIn,
 } from "../browser/browser-view.js";
+import { BrowserToolbar } from "../browser/browser-chrome.js";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import { useHereId } from "../computers/here.js";
 import { Icon } from "../icon.js";
 import { useToastToolbar } from "../toast.js";
 import { SidebarRestoreButton, useSidebarPutAway } from "../sidebar-chrome.js";
@@ -35,6 +40,8 @@ import { TaskAppWatchPane } from "./task-app-watch.js";
 import { useWatchPlaceWait } from "./watch-follow.js";
 import {
   destinationPlaceKey,
+  localOpening,
+  registerOpening,
   startPageLink,
   startPageOpening,
   startPageOrigin,
@@ -96,6 +103,19 @@ export const PlaceStage = memo(function PlaceStage({
   );
 });
 
+function readPluginPlaces(source: PlaceListSource): readonly PlaceItem[] {
+  const plugins: PlaceItem[] = [];
+  for (const id of source.tabs.strip.ordered) {
+    const tab = source.tabs.get(id);
+    if (tab?.kind === "plugin") plugins.push(placeOf(tab, source.browserProfiles));
+  }
+  return plugins;
+}
+
+function samePluginPlaces(left: readonly PlaceItem[], right: readonly PlaceItem[]): boolean {
+  return left.length === right.length && left.every((place, index) => place === right[index]);
+}
+
 /** Kept in the order first shown, never the list's: moving an iframe reloads it. */
 function AppTabs({
   directory,
@@ -109,10 +129,11 @@ function AppTabs({
   readonly trailing: ReactNode;
 }) {
   const { selection } = useWorkspace();
-  const open = new Map(
-    usePlaceList(hostClient).flatMap((place) =>
-      place.kind === "plugin" ? [[place.key as string, place] as const] : [],
-    ),
+  const source = useTabSource(hostClient);
+  const pluginPlaces = useTabRead(source, readPluginPlaces, samePluginPlaces);
+  const open = useMemo(
+    () => new Map(pluginPlaces.map((place) => [place.key as string, place] as const)),
+    [pluginPlaces],
   );
   const selected =
     selection.kind === "place" && open.has(selection.destination.tabId)
@@ -176,7 +197,37 @@ function SelectedPlace({
   const viewer = useHostSelector(hostClient, () =>
     placeKey === null ? null : hostClient.tabViewer(placeKey),
   );
-  const pageSession = viewer?.kind === "page" ? viewer.sessionId : null;
+  const here = useHereId();
+  const opening = placeKey ? localOpening(hostClient, placeKey) : undefined;
+  const local =
+    !!opening ||
+    (!!desktopBridge()?.browserPresentation &&
+      live?.kind === "page" &&
+      !!here &&
+      live.tab.computer.computerId === here);
+  // A reconnect can temporarily remove this device's viewer. Retain only
+  // this exact local tab's binding, and only inside the same client.
+  const retained = useRef<{ client: HostClient; key: string; session: string } | null>(null);
+  if (
+    !local ||
+    retained.current?.client !== hostClient ||
+    retained.current.key !== placeKey ||
+    live?.tab.state === "asleep" ||
+    (live?.tab.state === "unavailable" && live.tab.unavailableCode !== "computer-offline")
+  )
+    retained.current = null;
+  if (
+    local &&
+    placeKey &&
+    viewer?.kind === "page" &&
+    live &&
+    (live.tab.state === "open" || live.tab.unavailableCode === "computer-offline")
+  )
+    retained.current = { client: hostClient, key: placeKey, session: viewer.sessionId };
+  const pageSession =
+    viewer?.kind === "page"
+      ? viewer.sessionId
+      : (opening?.sessionId ?? retained.current?.session ?? null);
   // The page view stays mounted from page to page, as a browser's does: while a newly selected
   // page activates, it holds the last page's picture and waits for this page's own binding.
   const lastPageSession = useRef<string | null>(null);
@@ -218,7 +269,10 @@ function SelectedPlace({
       ? ("ask-again" as const)
       : askOf
         ? tabAskStep(viewer, askOf.answer, live?.tab)
-        : tabViewerStands(viewer, tabState)
+        : tabViewerStands(viewer, tabState, {
+              local: local && tabState === "open",
+              residency: live?.tab.residency,
+            })
           ? ("show" as const)
           : ("ask-again" as const);
   // A tab still asleep after its answer is asked for again only by Try again. Nothing asks while
@@ -228,6 +282,7 @@ function SelectedPlace({
     pageVisible &&
     placeKey !== null &&
     !!kind &&
+    (!(local || opening) || hostConnected) &&
     kind !== "plugin" &&
     tabState !== "unavailable" &&
     (step === "ask-again" || (step === "asleep" && askOf?.retry !== retry));
@@ -247,12 +302,16 @@ function SelectedPlace({
         done: Promise<unknown>;
         answeredState: TabAsk["answeredState"];
       } = { tabId: placeKey, done: Promise.resolve(), answeredState: null };
-      asked.done = hostClient.activateTab(placeKey, {
-        wake: open.current.wake,
-        answered: (tab) => {
-          asked.answeredState = tab.state;
-        },
-      });
+      const wake = open.current.wake;
+      const activate = () =>
+        hostClient.activateTab(placeKey, {
+          wake,
+          answered: (tab) => {
+            asked.answeredState = tab.state;
+          },
+        });
+      const registration = registerOpening(hostClient, placeKey);
+      asked.done = registration ? registration.then(activate) : activate();
       const done = asked.done;
       open.current.wake = false;
       pending = pendingActivation.current = asked;
@@ -297,8 +356,9 @@ function SelectedPlace({
       cancelled = true;
     };
   }, [hostClient, needsActivation, placeKey, reconnect.getSnapshot, retry]);
-  const activationError =
-    activation?.tabId === placeKey && activation.state === "failed"
+  const activationError = opening?.failed
+    ? "This page could not open on this computer."
+    : activation?.tabId === placeKey && activation.state === "failed"
       ? (activation.message ?? null)
       : step === "asleep" && !(activation?.tabId === placeKey && activation.state === "activating")
         ? tabAsleepAfterAnswer
@@ -350,6 +410,59 @@ function SelectedPlace({
       />
     ) : null;
 
+  if (opening && place?.kind === "page" && !pageSession) {
+    const url = opening.nextUrl ?? opening.input.url;
+    const retryOpening = () => {
+      opening.retryOpen?.();
+      setRetry((value) => value + 1);
+    };
+    return (
+      <section aria-label={place.title} data-place-key={placeKey} className="place place--page">
+        <div className="browser-view" data-browser-tab={place.key}>
+          <BrowserToolbar
+            activeTab={{ active: true, id: place.key, title: place.title, url }}
+            leading={leading}
+            trailing={trailing}
+            compact={phone}
+            disabled
+            addressEnabled
+            localAddress
+            loading={!activationError}
+            progress={0.15}
+            syncing={!hostConnected}
+            omnibox={{
+              hostClient,
+              choice: place.tab.profile
+                ? { kind: "profile", profileId: place.tab.profile.profileId }
+                : { kind: "guest" },
+            }}
+            onBack={() => {}}
+            onForward={() => {}}
+            onReload={() => {}}
+            onNavigate={(next) => {
+              opening.nextUrl = next;
+              hostClient.patchLocalTab(place.key, { pendingUrl: next });
+              if (activationError) retryOpening();
+            }}
+          />
+          <div className="browser-stage">
+            <div className="place-state" role="status">
+              {activationError ? (
+                <>
+                  <p className="place-state__title">{activationError}</p>
+                  <button className="btn btn--small" type="button" onClick={retryOpening}>
+                    Try again
+                  </button>
+                </>
+              ) : (
+                <BrowserOpening address={url} />
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (nav.pendingPlace !== null) {
     return (
       <section aria-label="Opening tab" className="place place--page">
@@ -486,9 +599,14 @@ function SelectedPlace({
         <PlaceBrowserView
           activationError={activationError}
           awaitingBinding={pageSession === null}
+          localSessionId={opening?.sessionId}
           chromeSignIn={chromeSignIn}
           connected={hostConnected}
-          lastingReason={place.unavailableReason}
+          lastingReason={
+            local && place.tab.unavailableCode === "computer-offline" && pageSession
+              ? null
+              : place.unavailableReason
+          }
           onRetry={() => {
             open.current.wake = true;
             setRetry((value) => value + 1);

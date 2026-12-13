@@ -8,6 +8,7 @@ import {
   BrowserActionResponseSchema,
   BrowserActionBindingSchema,
   BrowserAgentActionSchema,
+  BrowserAgentErrorSchema,
   type BrowserAction,
   type BrowserActionResult,
 } from "@opensteer/protocol/browser-actions";
@@ -888,16 +889,17 @@ integration("session-scoped browser agent backends", () => {
       .receivedCommands()
       .filter((message) => message.type === "agent.action")
       .at(-1) as { requestId: string; attachmentId: string };
-    f.phone.sendServer({
-      type: "agent.error",
-      requestId: staleGeometryAction.requestId,
-      attachmentId: staleGeometryAction.attachmentId,
-      error: {
-        code: "stale-geometry",
-        message: "The tab geometry changed.",
-        retryable: true,
-      },
-    });
+    f.phone.sendServer(
+      BrowserAgentErrorSchema.parse({
+        type: "agent.error",
+        requestId: staleGeometryAction.requestId,
+        attachmentId: staleGeometryAction.attachmentId,
+        error: {
+          code: "stale-geometry",
+          message: "The tab geometry changed.",
+        },
+      }),
+    );
     expect(await staleGeometryPending).toMatchObject({ error: { code: "stale-geometry" } });
     expect(await f.act(socket, { type: "page.info" }, { surfaceId: "closed" })).toMatchObject({
       error: { code: "target-closed" },

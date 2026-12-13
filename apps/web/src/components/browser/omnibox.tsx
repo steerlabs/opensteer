@@ -57,6 +57,7 @@ export function useOmnibox(options: {
   readonly historyActive?: boolean;
   readonly pageValue?: string;
   readonly loading?: boolean;
+  readonly failure?: unknown;
   readonly includeApps?: boolean;
   readonly onChoose: (row: StartPageResult) => void;
   readonly onFocusPage: () => void;
@@ -167,7 +168,8 @@ export function useOmnibox(options: {
     const pending = submitted.current;
     if (pending) {
       if (options.loading) pending.loading = true;
-      if (pageValue === pending.url && !(pending.loading && !options.loading)) return;
+      if (!options.failure && pageValue === pending.url && !(pending.loading && !options.loading))
+        return;
       submitted.current = null;
     } else if (dirty) return;
     setRaw(pageValue);
@@ -176,7 +178,7 @@ export function useOmnibox(options: {
     setHighlight(null);
     setFrozen(null);
     setOpen(false);
-  }, [pageValue, options.loading]);
+  }, [pageValue, options.loading, options.failure]);
 
   useEffect(() => {
     const parsed = parseNavigationInput(raw);

@@ -292,50 +292,52 @@ type PooledBrowserAttachTicketClaims = z.infer<typeof PooledBrowserAttachTicketC
 export type RuntimeBrowserAttachTicketClaims = BrowserAttachTicketClaims &
   Partial<Pick<PooledBrowserAttachTicketClaims, "pool">>;
 
-export const BrowserSurfaceSchema = z.strictObject({
-  state: z.enum(["live", "suspended"]).optional(),
-  canGoBack: z.boolean().optional(),
-  canGoForward: z.boolean().optional(),
-  active: z.boolean(),
-  favicon: BrowserFaviconSchema.optional(),
-  id: BrowserSurfaceIdSchema,
-  /**
-   * An agent set this page's size, which it shows instead of the person's
-   * until the agent clears it or the person fits the page. Absent from an
-   * older Browser Runtime.
-   */
-  sizedByAgent: z.boolean().optional(),
-  /** Runtime → Host only. The viewer or native presentation following this page's size. */
-  sizeHolder: z.string().nullable().optional(),
-  /**
-   * The page's own document is loading: from its main frame starting a load
-   * until it stops, as a browser's tab spinner shows. A frame inside the page
-   * loading on its own is not the tab loading. Absent while it is not loading,
-   * and from an older Browser Runtime.
-   */
-  loading: z.boolean().optional(),
-  navigationFailed: z.boolean().optional(),
-  pendingUrl: z.string().max(browserPersonalTabUrlMaxLength).nullable().optional(),
-  progress: z.number().min(0).max(1).nullable().optional(),
-  navigationError: BrowserNavigationErrorSchema.nullable().optional(),
-  residency: BrowserTabResidencySchema.optional(),
-  security: BrowserSecurityStateSchema.optional(),
-  history: BrowserTabHistorySchema.optional(),
-  documentId: z.string().min(1).max(255).optional(),
-  geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  order: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  openerId: BrowserSurfaceIdSchema.nullable().optional(),
-  title: z.string().max(1_000),
-  url: z.string().max(16_384),
-}).superRefine((surface, context) => {
-  if (surface.navigationError != null && surface.navigationFailed === false) {
-    context.addIssue({
-      code: "custom",
-      path: ["navigationFailed"],
-      message: "navigationFailed must be true when navigationError is present.",
-    });
-  }
-});
+export const BrowserSurfaceSchema = z
+  .strictObject({
+    state: z.enum(["live", "suspended"]).optional(),
+    canGoBack: z.boolean().optional(),
+    canGoForward: z.boolean().optional(),
+    active: z.boolean(),
+    favicon: BrowserFaviconSchema.optional(),
+    id: BrowserSurfaceIdSchema,
+    /**
+     * An agent set this page's size, which it shows instead of the person's
+     * until the agent clears it or the person fits the page. Absent from an
+     * older Browser Runtime.
+     */
+    sizedByAgent: z.boolean().optional(),
+    /** Runtime → Host only. The viewer or native presentation following this page's size. */
+    sizeHolder: z.string().nullable().optional(),
+    /**
+     * The page's own document is loading: from its main frame starting a load
+     * until it stops, as a browser's tab spinner shows. A frame inside the page
+     * loading on its own is not the tab loading. Absent while it is not loading,
+     * and from an older Browser Runtime.
+     */
+    loading: z.boolean().optional(),
+    navigationFailed: z.boolean().optional(),
+    pendingUrl: z.string().max(browserPersonalTabUrlMaxLength).nullable().optional(),
+    progress: z.number().min(0).max(1).nullable().optional(),
+    navigationError: BrowserNavigationErrorSchema.nullable().optional(),
+    residency: BrowserTabResidencySchema.optional(),
+    security: BrowserSecurityStateSchema.optional(),
+    history: BrowserTabHistorySchema.optional(),
+    documentId: z.string().min(1).max(255).optional(),
+    geometryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    order: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    openerId: BrowserSurfaceIdSchema.nullable().optional(),
+    title: z.string().max(1_000),
+    url: z.string().max(16_384),
+  })
+  .superRefine((surface, context) => {
+    if (surface.navigationError != null && surface.navigationFailed === false) {
+      context.addIssue({
+        code: "custom",
+        path: ["navigationFailed"],
+        message: "navigationFailed must be true when navigationError is present.",
+      });
+    }
+  });
 export type BrowserSurface = z.infer<typeof BrowserSurfaceSchema>;
 
 export const BrowserSurfacesSchema = z

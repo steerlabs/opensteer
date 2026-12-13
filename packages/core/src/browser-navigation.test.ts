@@ -84,10 +84,18 @@ describe("browser navigation contracts", () => {
       classifyNavigationError({ code: -1001, failedUrl: "https://slow.example/", platform: "ios" }),
     ).toMatchObject({ kind: "timeout", code: "-1001" });
     expect(
-      classifyNavigationError({ code: -1004, failedUrl: "http://127.0.0.1:9999/", platform: "ios" }),
+      classifyNavigationError({
+        code: -1004,
+        failedUrl: "http://127.0.0.1:9999/",
+        platform: "ios",
+      }),
     ).toMatchObject({ kind: "connection-refused", code: "-1004" });
     expect(
-      classifyNavigationError({ code: -1202, failedUrl: "https://bad-cert.example/", platform: "ios" }),
+      classifyNavigationError({
+        code: -1202,
+        failedUrl: "https://bad-cert.example/",
+        platform: "ios",
+      }),
     ).toMatchObject({ kind: "tls", code: "-1202" });
     expect(
       classifyNavigationError({ code: 102, failedUrl: "https://policy.example/", platform: "ios" }),
@@ -110,7 +118,11 @@ describe("browser navigation contracts", () => {
       }),
     ).toMatchObject({ kind: "offline", code: "-2" });
     expect(
-      classifyNavigationError({ code: -8, failedUrl: "https://slow.example/", platform: "android" }),
+      classifyNavigationError({
+        code: -8,
+        failedUrl: "https://slow.example/",
+        platform: "android",
+      }),
     ).toMatchObject({ kind: "timeout", code: "-8" });
     expect(
       classifyNavigationError({

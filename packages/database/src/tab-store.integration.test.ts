@@ -8,7 +8,7 @@ import type { DatabaseSchema } from "./schema.js";
 import { personalFixtureOwner } from "./personal-run-fixture.test-support.js";
 import { cloneTestDatabase, ownTestDatabaseProducer } from "./test-database.test-support.js";
 import { OpensteerStore } from "./store.js";
-import { TabStore, tabLayoutIds, type TabWrite } from "./tab-store.js";
+import { TabStore, tabLayoutIds, tabMutationMeta, type TabWrite } from "./tab-store.js";
 
 // The integration launcher supplies an isolated PostgreSQL database.
 const integration = process.env.OPENSTEER_TEST_DATABASE_URL ? describe : describe.skip;
@@ -1033,5 +1033,170 @@ integration("workspace tabs", () => {
     expect(closeAndRetrySync.closedGuestTabIds).toEqual([guestId]);
     expect(await tabs.get(ownerId, guestId, true)).toBeNull();
     expect(tabLayoutIds(closeAndRetrySync.layout)).toEqual([secondId]);
+  });
+
+  it("batches multi-tab syncLocal updates, skips commands writes on pure no-op syncLocal, and leaves zero Guest traces", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const profileId = createId("browserProfile");
+    await sql`insert into browser_profiles(id,owner_id,name) values (${profileId},${ownerId},'Work')`.execute(
+      database,
+    );
+    const deviceId = DeviceIdSchema.parse(computerId);
+    const firstId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const secondId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const guestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const secretGuestUrl = "https://guest-secret.example/private?token=xyz";
+    const secretGuestTitle = "Top Secret Guest Tab";
+
+    // Multi-tab batched insert.
+    const created = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://one.example/",
+            title: "One",
+          },
+          {
+            tabId: secondId,
+            profileId,
+            profileName: "Work",
+            url: "https://two.example/",
+            title: "Two",
+          },
+          {
+            tabId: guestId,
+            profileId: null,
+            profileName: null,
+            url: secretGuestUrl,
+            title: secretGuestTitle,
+          },
+        ],
+      },
+      "batch-sync-1",
+      "tab.syncLocal",
+    );
+    expect(tabMutationMeta(created)).toMatchObject({ layoutChanged: true });
+    expect(tabLayoutIds(created.layout)).toEqual([firstId, secondId, guestId]);
+
+    // Multi-tab batched update (single VALUES UPDATE for all 3 tabs, no layout change).
+    const updated = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://one.example/v2",
+            title: "One v2",
+          },
+          {
+            tabId: secondId,
+            profileId,
+            profileName: "Work",
+            url: "https://two.example/v2",
+            title: "Two v2",
+          },
+          {
+            tabId: guestId,
+            profileId: null,
+            profileName: null,
+            url: `${secretGuestUrl}&step=2`,
+            title: `${secretGuestTitle} v2`,
+          },
+        ],
+      },
+      "batch-sync-2",
+      "tab.syncLocal",
+    );
+    expect(updated.layout.revision).toBe(created.layout.revision);
+    expect(tabMutationMeta(updated).layoutChanged).toBe(false);
+    expect(new Set(tabMutationMeta(updated).changedTabIds)).toEqual(
+      new Set([firstId, secondId, guestId]),
+    );
+    expect(await tabs.get(ownerId, firstId)).toMatchObject({
+      title: "One v2",
+      url: "https://one.example/v2",
+    });
+    expect(await tabs.get(ownerId, secondId)).toMatchObject({
+      title: "Two v2",
+      url: "https://two.example/v2",
+    });
+
+    // Pure no-op syncLocal writes zero commands rows and does not bump layout revision.
+    const commandsBeforeNoop = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("requestedBy", "=", ownerId)
+      .execute();
+    const noop = await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [
+          {
+            tabId: firstId,
+            profileId,
+            profileName: "Work",
+            url: "https://one.example/v2",
+            title: "One v2",
+          },
+          {
+            tabId: secondId,
+            profileId,
+            profileName: "Work",
+            url: "https://two.example/v2",
+            title: "Two v2",
+          },
+        ],
+      },
+      "batch-sync-noop",
+      "tab.syncLocal",
+    );
+    const commandsAfterNoop = await database
+      .selectFrom("commands")
+      .select("id")
+      .where("requestedBy", "=", ownerId)
+      .execute();
+    expect(noop.layout.revision).toBe(updated.layout.revision);
+    expect(tabMutationMeta(noop)).toMatchObject({ layoutChanged: false, changedTabIds: [] });
+    expect(commandsAfterNoop.length).toBe(commandsBeforeNoop.length);
+
+    // Close Guest tab -> hard-deleted from personal_tabs, gone from tab_layouts, and zero strings in commands.
+    await tabs.syncLocal(
+      {
+        ownerId,
+        computerId: deviceId,
+        tabs: [],
+        closedTabIds: [guestId],
+      },
+      "batch-sync-close-guest",
+      "tab.syncLocal",
+    );
+    const rawGuest = await database
+      .selectFrom("personalTabs")
+      .selectAll()
+      .where("id", "=", guestId)
+      .executeTakeFirst();
+    expect(rawGuest).toBeUndefined();
+    const layoutRow = await database
+      .selectFrom("tabLayouts")
+      .selectAll()
+      .where("ownerId", "=", ownerId)
+      .executeTakeFirstOrThrow();
+    expect(JSON.stringify(layoutRow.items)).not.toContain(guestId);
+    const allCommands = await database
+      .selectFrom("commands")
+      .select(["type", "payload"])
+      .where("requestedBy", "=", ownerId)
+      .execute();
+    expect(JSON.stringify(allCommands)).not.toContain(secretGuestUrl);
+    expect(JSON.stringify(allCommands)).not.toContain(secretGuestTitle);
   });
 });

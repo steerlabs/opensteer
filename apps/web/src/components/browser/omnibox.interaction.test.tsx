@@ -302,7 +302,7 @@ it("submits via the Go button even after the address input blurs", async () => {
   const profileId = snapshot.browserProfiles[0]!.id;
   const index = startPageIndex({ snapshot, places: [] });
   const choose = vi.fn();
-  function Harness() {
+  function Harness({ failure }: { failure?: unknown }) {
     const inputRef = useRef<HTMLInputElement>(null);
     const controller = useOmnibox({
       hostClient: host,
@@ -310,6 +310,7 @@ it("submits via the Go button even after the address input blurs", async () => {
       choice: { kind: "profile", profileId },
       inputRef,
       pageValue: "https://start.example/",
+      failure,
       onChoose: choose,
       onFocusPage: () => undefined,
     });
@@ -355,6 +356,10 @@ it("submits via the Go button even after the address input blurs", async () => {
       }),
     }),
   );
+  // An immediate failure can arrive without an intervening loading or URL change.
+  await act(async () => root?.render(<Harness failure={{ kind: "dns" }} />));
+  expect(input.value).toBe("https://start.example/");
+  expect(container.querySelector('button[aria-label="Go"]')).toBeNull();
 });
 
 it("freezes rows when pointing at an already-active row that has no fillText", async () => {

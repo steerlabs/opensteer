@@ -1366,7 +1366,9 @@ describe("closing a group", () => {
         return { tabIds: [guest.id], layout: currentLayout };
       }
       await authorize?.({} as never, rows, currentLayout);
-      const closing = rows.filter((entry) => ids.includes(entry.id) && (!include || include(entry)));
+      const closing = rows.filter(
+        (entry) => ids.includes(entry.id) && (!include || include(entry)),
+      );
       for (const entry of closing) {
         if (entry.profileId === null) {
           rows.splice(rows.indexOf(entry), 1);
@@ -1421,8 +1423,15 @@ describe("closing a group", () => {
       layout: structuredClone(currentLayout),
     });
     f.options.store.rows = async (_owner, ids) =>
-      rows.filter((entry) => ids.includes(entry.id) && !entry.closedAt).map((entry) => structuredClone(entry));
+      rows
+        .filter((entry) => ids.includes(entry.id) && !entry.closedAt)
+        .map((entry) => structuredClone(entry));
+    let closeWhileWaiting = false;
     f.options.store.syncLocal = async (input, _key, _type, authorize) => {
+      if (closeWhileWaiting) {
+        f.service.recordClosedGuestTab(guestId);
+        closeWhileWaiting = false;
+      }
       await authorize?.({} as never, rows, currentLayout);
       const tabIds: TabRecord["id"][] = [];
       const closeTabIds: TabRecord["id"][] = [];
@@ -1496,9 +1505,8 @@ describe("closing a group", () => {
         ),
       ).rejects.toMatchObject({ code: "not_found" });
 
-      // Tombstone guestId before offline device attempts to sync it back.
-      f.service.recordClosedGuestTab(guestId);
-      expect(f.service.isGuestTabTombstoned(guestId)).toBe(true);
+      // A remote close wins while the reconnecting device waits for the layout lock.
+      closeWhileWaiting = true;
 
       const synced = await f.service.syncLocal(
         ownerId,
@@ -1526,6 +1534,7 @@ describe("closing a group", () => {
         "sync-1",
       );
       expect(synced.closeTabIds).toEqual([guestId]);
+      expect(f.service.isGuestTabTombstoned(guestId)).toBe(true);
       expect(synced.tabs.map((tab) => tab.tabId)).toEqual([liveId]);
       expect(synced.tabs[0]).toMatchObject({
         tabId: liveId,
@@ -1572,6 +1581,217 @@ describe("closing a group", () => {
         ),
       ).rejects.toMatchObject({ code: "forbidden" });
     } finally {
+      f.service.dispose();
+    }
+  });
+
+  it("skips store.syncLocal writes on pure transient updates and keeps Guest tombstones bounded and TTL-pruned", async () => {
+    const liveId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const rows: TabRecord[] = [];
+    let currentLayout: TabLayout = { revision: 1, items: [] };
+    let storeSyncCalls = 0;
+    const f = fixture(rows);
+    f.options.store.snapshot = async () => ({
+      rows: rows.filter((entry) => !entry.closedAt),
+      layout: structuredClone(currentLayout),
+    });
+    f.options.store.rows = async (_owner, ids) =>
+      rows
+        .filter((entry) => ids.includes(entry.id) && !entry.closedAt)
+        .map((entry) => structuredClone(entry));
+    f.options.store.syncLocal = async (input, _key, _type, authorize) => {
+      storeSyncCalls += 1;
+      await authorize?.({} as never, rows, currentLayout);
+      const tabIds: TabRecord["id"][] = [];
+      for (const entry of input.tabs) {
+        const record: TabRecord = {
+          ...row("phone"),
+          id: entry.tabId,
+          kind: "page",
+          computerId: input.computerId,
+          title: entry.title,
+          url: entry.url,
+          profileId: entry.profileId,
+          profileName: entry.profileName,
+          openedBy: "person",
+          pageBinding: null,
+        };
+        const existingIndex = rows.findIndex((candidate) => candidate.id === entry.tabId);
+        if (existingIndex >= 0) rows[existingIndex] = record;
+        else {
+          rows.push(record);
+          currentLayout = {
+            revision: currentLayout.revision + 1,
+            items: [...currentLayout.items, { kind: "tab", tabId: entry.tabId }],
+          };
+        }
+        tabIds.push(entry.tabId);
+      }
+      return {
+        tabIds,
+        closedTabIds: [],
+        closedGuestTabIds: [],
+        closeTabIds: [],
+        layout: structuredClone(currentLayout),
+      };
+    };
+
+    try {
+      // Initial sync registers the tab in Postgres (1 store write).
+      await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs",
+              progress: 0.2,
+              residency: "live",
+            },
+          ],
+        },
+        "transient-1",
+      );
+      expect(storeSyncCalls).toBe(1);
+
+      // Pure transient updates (progress, pendingUrl, navigationError, active residency) skip DB writes completely!
+      const afterProgress = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs",
+              pendingUrl: "https://docs.example/loading",
+              progress: 0.75,
+              residency: "retained",
+            },
+          ],
+        },
+        "transient-2",
+      );
+      expect(storeSyncCalls).toBe(1);
+      expect(afterProgress.tabs[0]).toMatchObject({
+        tabId: liveId,
+        state: "open",
+        pendingUrl: "https://docs.example/loading",
+        progress: 0.75,
+        residency: "retained",
+        security: "https",
+      });
+
+      const afterError = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs",
+              progress: null,
+              navigationError: {
+                kind: "offline",
+                code: "ERR_INTERNET_DISCONNECTED",
+                failedUrl: "https://docs.example/loading",
+              },
+              residency: "live",
+            },
+          ],
+        },
+        "transient-3",
+      );
+      expect(storeSyncCalls).toBe(1);
+      expect(afterError.tabs[0]).toMatchObject({
+        tabId: liveId,
+        progress: null,
+        security: "error",
+        navigationError: { kind: "offline", code: "ERR_INTERNET_DISCONNECTED" },
+      });
+      expect(afterError.tabs[0]?.pendingUrl).toBeUndefined();
+
+      // Persisted title change DOES write to Postgres.
+      await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs Updated",
+              residency: "live",
+            },
+          ],
+        },
+        "transient-4",
+      );
+      expect(storeSyncCalls).toBe(2);
+
+      // A state transition and another tab's progress can arrive in the same frame.
+      const sibling = {
+        tabId: TabIdSchema.parse(`bsf_${randomUUID()}`),
+        profileId: null,
+        url: "https://other.example/",
+        title: "Other",
+      };
+      await f.service.syncLocal(
+        ownerId,
+        { runnerId: computerId, tabs: [{ ...sibling, residency: "live" }] },
+        "sibling",
+      );
+      const mixed = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [
+            { ...sibling, residency: "sleeping" },
+            {
+              tabId: liveId,
+              profileId: null,
+              url: "https://docs.example/",
+              title: "Docs Updated",
+              progress: 0.5,
+              residency: "live",
+            },
+          ],
+        },
+        "mixed",
+      );
+      expect(storeSyncCalls).toBe(3);
+      expect(mixed.tabs.find((tab) => tab.tabId === liveId)?.progress).toBe(0.5);
+      expect(mixed.tabs.find((tab) => tab.tabId === sibling.tabId)?.residency).toBe("sleeping");
+
+      // Guest tombstones stay strictly bounded at 4,096 entries and prune expired entries without timers.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const firstId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+      f.service.recordClosedGuestTab(firstId);
+      let newestId = firstId;
+      for (let i = 0; i < 4_100; i += 1) {
+        newestId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+        f.service.recordClosedGuestTab(newestId);
+      }
+      expect(f.service.isGuestTabTombstoned(firstId)).toBe(false);
+      expect(f.service.isGuestTabTombstoned(newestId)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Advance past 7-day TTL: prefix pruning expires old entries cleanly.
+      vi.advanceTimersByTime(7 * 24 * 60 * 60 * 1000 + 1_000);
+      expect(f.service.isGuestTabTombstoned(newestId)).toBe(false);
+      const freshId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+      f.service.recordClosedGuestTab(freshId);
+      expect(f.service.isGuestTabTombstoned(freshId)).toBe(true);
+    } finally {
+      vi.useRealTimers();
       f.service.dispose();
     }
   });

@@ -168,6 +168,24 @@ describe("TabStore", () => {
     expect(store.strip.ordered).toEqual(["a", "b"]);
   });
 
+  it("keeps live pages through a partial inventory until a complete read confirms removal", () => {
+    const store = new TabStore();
+    const a = tab("a");
+    const b = tab("b");
+    store.seed({ tabs: [a, b], layout: layout(1, "a", "b"), complete: true });
+    store.patchLocalTab(b.tabId, { progress: 0.75 });
+    const changed = vi.fn();
+    store.subscribeTab(b.tabId, changed);
+    store.disconnected();
+    store.replaceRows([a], false);
+    expect(store.get(b.tabId)?.progress).toBe(0.75);
+    expect(store.strip.ordered).toEqual(["a", "b"]);
+    expect(changed).not.toHaveBeenCalled();
+    store.replaceRows([a], true);
+    expect(store.get(b.tabId)).toBeUndefined();
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it("projects local provisional tabs at 0 ms without mutating layout.revision and merges cleanly on Host confirmation", () => {
     const store = new TabStore();
     const a = tab("a");
@@ -336,6 +354,95 @@ describe("TabStore", () => {
     expect(tabViewerStands(null, "unavailable", { local: true, residency: "live" })).toBe(false);
     // Remote viewer behavior stays unchanged.
     expect(tabViewerStands(null, "open")).toBe(false);
+  });
+
+  it("skips structural notifications and strip rebuilds on transient patches and short-circuits no-op patches", () => {
+    const store = new TabStore();
+    const a = tab("a");
+    const b = tab("b");
+    store.seed({ tabs: [a, b], layout: layout(3, "a", "b"), complete: true });
+    store.apply(begin());
+    store.apply({ op: "rows", rows: [a, b] });
+    store.apply({ op: "end", revision: 0, count: 2, meta: { layout: layout(3, "a", "b") } });
+
+    const initialStrip = store.strip;
+    const onStructure = vi.fn();
+    const onA = vi.fn();
+    const onB = vi.fn();
+    const onAny = vi.fn();
+    store.subscribeStructure(onStructure);
+    store.subscribeTab(a.tabId, onA);
+    store.subscribeTab(b.tabId, onB);
+    store.subscribe(onAny);
+
+    const before = store.rows;
+    // Transient navigation fields never trigger structural notifications or rebuild TabStrip.
+    store.patchLocalTab(b.tabId, {
+      loading: true,
+      pendingUrl: "https://b.example/loading",
+      progress: 0.25,
+    });
+    expect(onStructure).not.toHaveBeenCalled();
+    expect(onA).not.toHaveBeenCalled();
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(onAny).toHaveBeenCalledTimes(1);
+    expect(store.strip).toBe(initialStrip);
+
+    expect(before.get(b.tabId)).toBe(b);
+    const after = store.rows;
+    expect(after.get(b.tabId)).toBe(store.get(b.tabId));
+    // Exact no-op patch short-circuits completely (zero notifications, zero revision bump).
+    const revAfterFirst = store.revision;
+    store.patchLocalTab(b.tabId, {
+      loading: true,
+      pendingUrl: "https://b.example/loading",
+      progress: 0.25,
+    });
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(onAny).toHaveBeenCalledTimes(1);
+    expect(store.revision).toBe(revAfterFirst);
+    expect(store.rows).toBe(after);
+
+    // Deep-equal structured fields (navigationError + 50-entry history) also short-circuit.
+    const makeHistory = () => ({
+      index: 49,
+      entries: Array.from({ length: 50 }, (_, index) => ({
+        index,
+        url: `https://b.example/page-${index}`,
+        title: `Page ${index}`,
+      })),
+    });
+    const makeError = () => ({
+      kind: "dns" as const,
+      code: "ERR_NAME_NOT_RESOLVED",
+      failedUrl: "https://missing.example/",
+      detail: "Host not found",
+    });
+    store.patchLocalTab(b.tabId, {
+      navigationError: makeError(),
+      history: makeHistory(),
+      title: "Page 49",
+      url: "https://b.example/page-49",
+    });
+    expect(onStructure).not.toHaveBeenCalled();
+    expect(onB).toHaveBeenCalledTimes(2);
+    expect(store.strip).toBe(initialStrip);
+
+    const revAfterStructured = store.revision;
+    store.patchLocalTab(b.tabId, {
+      navigationError: makeError(),
+      history: makeHistory(),
+      title: "Page 49",
+      url: "https://b.example/page-49",
+    });
+    expect(onB).toHaveBeenCalledTimes(2);
+    expect(onAny).toHaveBeenCalledTimes(2);
+    expect(store.revision).toBe(revAfterStructured);
+
+    // No-op markLocalClosed for an unknown tab does not notify or bump revision.
+    store.markLocalClosed(tab("unknown").tabId);
+    expect(onStructure).not.toHaveBeenCalled();
+    expect(store.revision).toBe(revAfterStructured);
   });
 });
 

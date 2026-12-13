@@ -1,4 +1,5 @@
 import {
+  defaultBrowserViewport,
   SessionCdpRouterError,
   cdpProfileRefusal,
   contextScopedCdpMethods,
@@ -13,6 +14,8 @@ import {
 } from "@opensteer/browser-core";
 import { type BrowserCookie } from "@opensteer/browser-profile";
 import {
+  sameLocalBinding,
+  type NativePresentationSource,
   BrowserPaintTimeoutError,
   BrowserPlacementRetryError,
   isBrowserPlacementRetry,
@@ -38,7 +41,6 @@ import {
   type HumanInputObservation,
   type LaunchedBrowser,
   type LocalProfileEngine,
-  type NativeBrowserSurface,
   type NativeEditingTransport,
   type PageCapture,
   type PageClipboardWriter,
@@ -57,6 +59,7 @@ import { withTimeout } from "@opensteer/shared/withTimeout";
 import { ThisHomeAddressSet, noHomeAddresses } from "@opensteer/shared/homeAddress";
 import {
   app,
+  dialog,
   ipcMain,
   BaseWindow,
   session as electronSession,
@@ -71,7 +74,10 @@ import {
   type WebFrameMain,
   type WebPreferences,
 } from "electron";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { BrowserSurfaceId, LocalProfileBinding } from "@opensteer/protocol/browser";
+import type { DesktopLocalPageOpen } from "@opensteer/protocol/desktop";
+import { LocalDesktopPage } from "./local-desktop-page.js";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -175,6 +181,8 @@ interface ElectronBrowserLauncherOptions {
   readonly clipboard?: EngineClipboard;
   readonly downloads: Pick<DesktopDownloads, "accept"> & Partial<Pick<DesktopDownloads, "active">>;
   readonly localProfileRoot?: string;
+  /** Scoped to the verified root creation, never selected from a URL. */
+  readonly initialSurface?: () => BrowserSurfaceId | undefined;
   /** Absolute path of the bundled `browser-page-preload.cjs`. */
   readonly pagePolicyPreloadPath: string;
   readonly mediaCapture?: TabCaptureLease;
@@ -228,6 +236,19 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
   readonly #browserProductToken: string;
   readonly #views: ElectronBrowserViewPool;
   readonly #localProfileRoot: string | undefined;
+  readonly #initialSurface: ElectronBrowserLauncherOptions["initialSurface"];
+  #stopping = false;
+  readonly #localCleanup = new Set<Promise<void>>();
+  readonly #localPages = new Map<
+    BrowserSurfaceId,
+    {
+      local: LocalDesktopPage;
+      page: ElectronBrowserPage;
+      session: Session;
+      binding: LocalProfileBinding | null;
+    }
+  >();
+  #guest: { session: Session; tabs: number; deploymentId: string; runnerId: string } | undefined;
   readonly #onPageCleanupFailure: ElectronBrowserLauncherOptions["onPageCleanupFailure"];
   readonly #onProfileRefused: ElectronBrowserLauncherOptions["onProfileRefused"];
   readonly #onLocalProfileOpenTiming: ElectronBrowserLauncherOptions["onLocalProfileOpenTiming"];
@@ -291,6 +312,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     }
     this.#browserProductToken = configureDesktopBrowserUserAgent();
     this.#localProfileRoot = options.localProfileRoot;
+    this.#initialSurface = options.initialSurface;
     this.#onPageCleanupFailure = options.onPageCleanupFailure;
     this.#onProfileRefused = options.onProfileRefused;
     this.#onLocalProfileOpenTiming = options.onLocalProfileOpenTiming;
@@ -332,8 +354,27 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     return this.#preparation;
   }
 
+  hasLocalPage(id: BrowserSurfaceId): boolean {
+    return this.#localPages.has(id);
+  }
+
+  async closeLocalPages(): Promise<void> {
+    this.#stopping = true;
+    await Promise.allSettled([...this.#localPages.values()].map(({ page }) => page.close()));
+    await Promise.allSettled(this.#localCleanup);
+  }
+
   /** Cancels native work when the owning shutdown deadline expires. */
   close(): void {
+    this.#stopping = true;
+    const guest = this.#guest;
+    this.#guest = undefined;
+    this.#localPages.clear();
+    if (guest) {
+      void Promise.allSettled([guest.session.clearCache(), guest.session.clearStorageData()]).catch(
+        () => undefined,
+      );
+    }
     this.#mediaCapture?.release();
     this.#clipboardWrites.close();
     this.#wakeSeeds.close();
@@ -343,7 +384,128 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     this.#views.close();
   }
 
+  /** Open independently of Runner admission, using only the runtime's verified disk inventory. */
+  async openLocalPage(
+    input: DesktopLocalPageOpen,
+    runtime: NativePresentationSource,
+    binding: LocalProfileBinding | null,
+    current: () => boolean = () => true,
+  ): Promise<LocalDesktopPage> {
+    if (this.#stopping) throw new Error("The local browser is stopping.");
+    if (this.#localPages.has(input.tabId)) throw new Error("This tab is already open.");
+    const initialViewport = { ...defaultBrowserViewport, devicePixelRatio: 1 };
+    let context: ElectronBrowserContext;
+    let cleanup: () => Promise<void>;
+    if (input.profileId) {
+      if (
+        !this.#localProfileRoot ||
+        !binding ||
+        binding.engine !== "electron" ||
+        binding.profileId !== input.profileId ||
+        binding.runnerId !== input.runnerId ||
+        binding.deploymentId !== input.deploymentId
+      )
+        throw new Error("This profile is not on this computer.");
+      const browser = await this.launch({
+        initialViewport,
+        partitionKey: `profile:${binding.profileId}`,
+        storage: {
+          kind: "local",
+          binding,
+          directory: path.join(this.#localProfileRoot, "profiles", binding.profileId, "native"),
+        },
+      });
+      cleanup = () => browser.close();
+      context = browser.context as ElectronBrowserContext;
+      try {
+        if (this.#stopping || !current()) throw new Error("This computer is no longer available.");
+        await browser.profile!.admit();
+      } catch (error) {
+        await cleanup();
+        throw error;
+      }
+    } else {
+      if (binding) throw new Error("Guest cannot use a saved profile.");
+      const existingGuest = this.#guest;
+      if (
+        existingGuest &&
+        (existingGuest.deploymentId !== input.deploymentId ||
+          existingGuest.runnerId !== input.runnerId)
+      )
+        throw new Error("Guest belongs to another computer.");
+      const guest = existingGuest ?? {
+        session: electronSession.fromPartition(`opensteer-human-guest-${randomUUID()}`, {
+          cache: false,
+        }),
+        tabs: 0,
+        deploymentId: input.deploymentId,
+        runnerId: input.runnerId,
+      };
+      this.#configureSession(guest.session, false);
+      context = this.#context(guest.session, initialViewport);
+      if (!existingGuest) this.#guest = guest;
+      guest.tabs++;
+      cleanup = async () => {
+        const last = --guest.tabs === 0;
+        if (last) this.#guest = undefined;
+        try {
+          await context.close();
+        } finally {
+          if (last)
+            await Promise.allSettled([
+              guest.session.clearCache(),
+              guest.session.clearStorageData(),
+            ]);
+        }
+      };
+    }
+    try {
+      if (this.#localPages.has(input.tabId)) throw new Error("This tab is already open.");
+      if (this.#stopping || !current()) throw new Error("This computer is no longer available.");
+      const page = context.createLocalPage();
+      const local = new LocalDesktopPage(input.tabId, page, runtime);
+      page.localTab = local;
+      this.#localPages.set(input.tabId, { local, page, session: context.profileSession, binding });
+      page.onClose(() => {
+        this.#localPages.delete(input.tabId);
+        const done = cleanup().catch(() => this.#onPageCleanupFailure?.());
+        this.#localCleanup.add(done);
+        void done.finally(() => this.#localCleanup.delete(done));
+      });
+      // This is the first real navigation. Its network result never gates placement.
+      void page.nativeSurface.navigate(input.url).catch(() => undefined);
+      return local;
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+  }
+
   async launch(request: BrowserLaunchRequest, signal?: AbortSignal): Promise<LaunchedBrowser> {
+    signal?.throwIfAborted();
+    const id = this.#initialSurface?.();
+    const held = id && this.#localPages.get(id);
+    if (held) {
+      if (request.storage.kind === "guest" && !held.binding) {
+        // The actual Guest tab owns the in-memory jar. A relay losing its
+        // attachment must neither erase the jar nor start a blank renderer.
+        return new ElectronLaunchedBrowser(
+          this.#context(held.session, request.initialViewport, request.authenticator),
+          held.session,
+          this.#clipboard,
+          this.#clipboard ? undefined : this.#clipboardWrites,
+          undefined,
+          undefined,
+          true,
+        );
+      }
+      if (
+        request.storage.kind !== "local" ||
+        !held.binding ||
+        !sameLocalBinding(held.binding, request.storage.binding)
+      )
+        throw new Error("The local tab belongs to another partition.");
+    }
     signal?.throwIfAborted();
     if (request.storage.kind === "local") {
       await requireElectronLocalProfiles();
@@ -426,25 +588,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     });
     this.#configureSession(profileSession, authenticator !== undefined);
     await Promise.all([profileSession.clearCache(), profileSession.clearStorageData()]);
-    const context = new ElectronBrowserContext({
-      wakeSeeds: this.#wakeSeeds,
-      pageBridge: this.#pageBridge,
-      mediaCapture: this.#mediaCapture,
-      onPageCleanupFailure: this.#onPageCleanupFailure,
-      onProfileRefused: this.#onProfileRefused,
-      protection: (contents) => this.#protection(contents),
-      createView: (options, opener) => this.#views.create(options, opener, request.initialViewport),
-      createHelper: (options) => this.#views.createHelper(options),
-      onConnectionWebContents: (id, controlled) => {
-        if (controlled) this.#connectionWebContents.add(id);
-        else this.#connectionWebContents.delete(id);
-      },
-      setHomeAddresses: (home) => {
-        this.#home = home;
-      },
-      profileSession,
-      ...(authenticator ? { authenticator } : {}),
-    });
+    const context = this.#context(profileSession, request.initialViewport, authenticator);
     try {
       // Guest begins on a blank page before it receives attach authority.
       await context.createPage();
@@ -487,6 +631,20 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
         this.#home = home;
       },
       profileSession,
+      adopt: async (surfaceId) => {
+        const id = surfaceId ?? this.#initialSurface?.();
+        const entry = id && this.#localPages.get(id);
+        if (!entry) return null;
+        if (
+          entry.session !== profileSession ||
+          (entry.binding
+            ? !localProfile || !sameLocalBinding(entry.binding, localProfile.binding)
+            : !!localProfile)
+        )
+          throw new Error("The local tab belongs to another partition.");
+        await entry.local.borrow();
+        return entry;
+      },
       ...(authenticator ? { authenticator } : {}),
       ...(localProfile ? { localProfile } : {}),
       ...(onPageTiming ? { onPageTiming } : {}),
@@ -776,6 +934,7 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
   readonly context: ElectronBrowserContext;
   readonly #events = new EventEmitter();
   readonly #profileSession: Session;
+  readonly #borrowedGuest: boolean;
   #closePromise: Promise<void> | null = null;
   readonly #localProfile: ElectronLocalProfile | undefined;
   readonly #onProfileClose: (() => void) | undefined;
@@ -790,7 +949,9 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
     clipboardWrites?: PageClipboardWriter,
     localProfile?: ElectronLocalProfile,
     lifecycle?: { admitted(): void; closed(): void },
+    borrowedGuest = false,
   ) {
+    this.#borrowedGuest = borrowedGuest;
     if (clipboard) this.clipboard = clipboard;
     if (clipboardWrites) this.clipboardWrites = clipboardWrites;
     this.#localProfile = localProfile;
@@ -845,10 +1006,12 @@ class ElectronLaunchedBrowser implements LaunchedBrowser {
       // Save only after the closing pages had their last chance to write.
       await (this.#localProfile
         ? this.#finalSave(this.#localProfile)
-        : Promise.all([
-            this.#profileSession.clearCache(),
-            this.#profileSession.clearStorageData(),
-          ]));
+        : this.#borrowedGuest
+          ? undefined
+          : Promise.all([
+              this.#profileSession.clearCache(),
+              this.#profileSession.clearStorageData(),
+            ]));
     } catch (error) {
       failures.push(error);
     } finally {
@@ -920,6 +1083,9 @@ interface ElectronBrowserContextOptions {
   readonly setHomeAddresses: (home: ThisHomeAddressSet) => void;
   readonly profileSession: Session;
   readonly localProfile?: ElectronLocalProfile;
+  readonly adopt?: (
+    id?: BrowserSurfaceId,
+  ) => Promise<{ local: LocalDesktopPage; page: ElectronBrowserPage } | null>;
   readonly onPageTiming?: PageOpenTiming;
 }
 
@@ -978,7 +1144,20 @@ class ElectronBrowserContext implements BrowserContext {
     return this.#localProfile?.extensions ?? null;
   }
 
+  get profileSession() {
+    return this.#profileSession;
+  }
+
+  createLocalPage(): ElectronBrowserPage {
+    this.#localProfile?.assertAdmitted();
+    return this.#newPage(null, { webPreferences: this.#securePreferences() });
+  }
+
+  readonly #borrowed = new Set<ElectronBrowserPage>();
+
   async createPage(options?: {
+    readonly surfaceId?: BrowserSurfaceId;
+    readonly signal?: AbortSignal;
     readonly restore?: unknown;
     readonly own?: (page: BrowserPage) => void;
   }): Promise<BrowserPage> {
@@ -987,6 +1166,36 @@ class ElectronBrowserContext implements BrowserContext {
     this.#localProfile?.assertAdmitted();
     const restore =
       options?.restore === undefined ? null : ElectronPageRestoreSchema.parse(options.restore);
+    if (!restore && options?.own && this.#options.adopt) {
+      const entry = await this.#options.adopt(options.surfaceId);
+      if (entry) {
+        const { local, page } = entry;
+        const release = () => local.release();
+        local.onRelease = () => {
+          this.#borrowed.delete(page);
+          page.offClose(release);
+          this.#pages.delete(page);
+          for (const [target, held] of this.#pagesByTargetId)
+            if (held === page) this.#pagesByTargetId.delete(target);
+          page.setConnectionControlled(false);
+        };
+        this.#borrowed.add(page);
+        page.onClose(release);
+        try {
+          this.#assertOpen();
+          options.signal?.throwIfAborted();
+          if (page.isClosed()) throw new Error("This local page closed.");
+          this.#pages.add(page);
+          options.own(page);
+          for (const listener of this.#handOffs) listener(page, null);
+          await this.#announcePage(page);
+          return page;
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
+    }
     const timing = this.#onPageTiming;
     this.#onPageTiming = undefined;
     timing?.("page-create-started");
@@ -1091,8 +1300,9 @@ class ElectronBrowserContext implements BrowserContext {
       const contents = view.webContents;
       if (contents && !contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
     }
-    for (const page of this.#pages) page.endWithContext();
-    const results = await Promise.allSettled([...this.#pages].map((page) => page.close()));
+    const owned = [...this.#pages].filter((page) => !this.#borrowed.has(page));
+    for (const page of owned) page.endWithContext();
+    const results = await Promise.allSettled(owned.map((page) => page.close()));
     const failures = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
@@ -1236,7 +1446,7 @@ class ElectronBrowserContext implements BrowserContext {
     );
     child.openedInBackground = options.background;
     if (options.url && options.url !== "about:blank") {
-      void child.loadInitialUrl(options.url).catch(() => child.close());
+      void child.loadInitialUrl(options.url).catch(() => undefined);
     }
     setImmediate(() => {
       void this.#announcePage(child).catch(() => child.close());
@@ -1277,7 +1487,7 @@ class ElectronBrowserContext implements BrowserContext {
           : undefined;
       void child
         .loadInitialUrl(options.url, referrer ? { httpReferrer: referrer } : undefined)
-        .catch(() => child.close());
+        .catch(() => undefined);
     }
     setImmediate(() => {
       void this.#announcePage(child).catch(() => child.close());
@@ -1445,7 +1655,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   endWithContext(): void {
     this.#contextEnding = true;
   }
-  readonly nativeSurface: NativeBrowserSurface;
+  localTab?: LocalDesktopPage;
+  readonly nativeSurface: ReturnType<ElectronPageBridge["createNativeSurface"]>;
   readonly nativeEditing: NativeEditingTransport;
   readonly #pageBridge: ElectronPageBridge;
   #passkeyBridge: PasskeyBridge | undefined;
@@ -1953,6 +2164,8 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     sizeHolder?: () => string | null,
   ): () => void {
     if (this.#serializeGeometry) throw new Error("Electron page geometry already has an owner.");
+    const ledger = this.localTab?.borrowed ? this.localTab : undefined;
+    ledger?.ledgerBound(true);
     this.#serializeGeometry = serialize;
     this.#beforeResize = beforeResize;
     this.#sizeHolder = sizeHolder;
@@ -1966,6 +2179,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#beforeResize = null;
       this.#sizeHolder = undefined;
       this.#cancelPaint();
+      ledger?.ledgerBound(false);
     };
   }
 
@@ -2368,9 +2582,11 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       attached: false,
       onPlaced,
       dispose: () => {
-        window.off("resize", displayChanged);
-        window.off("move", displayChanged);
-        window.off("focus", presented);
+        if (!window.isDestroyed()) {
+          window.off("resize", displayChanged);
+          window.off("move", displayChanged);
+          window.off("focus", presented);
+        }
       },
     };
     const placement = this.#placement();
@@ -2412,6 +2628,13 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
   setStage(stage: WindowRect, options?: Pick<NativeStageOptions, "focused">): void {
     const mount = this.#mount;
     if (!mount || this.isClosed()) return;
+    const sameStage =
+      mount.stage.x === stage.x &&
+      mount.stage.y === stage.y &&
+      mount.stage.width === stage.width &&
+      mount.stage.height === stage.height &&
+      (!options || mount.focused === options.focused);
+    if (sameStage && this.#placementCurrent()) return;
     const previous = this.#placement();
     mount.stage = { ...stage };
     if (options) mount.focused = options.focused;
@@ -3098,7 +3321,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     if (!isAllowedBrowserNavigation(url)) {
       return Promise.reject(new Error("Electron browser navigation scheme is not allowed."));
     }
-    return options ? this.#webContents.loadURL(url, options) : this.#webContents.loadURL(url);
+    return this.nativeSurface.loadInitialUrl(url, options);
   }
 
   cdp(): Promise<CdpSession> {
@@ -3107,6 +3330,43 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
 
   agentCdp(): Promise<CdpSession> {
     return this.#hub.open("agent");
+  }
+
+  #humanClose: Promise<boolean> | null = null;
+
+  requestHumanClose(): Promise<boolean> {
+    const contents = this.#webContents;
+    if (contents.isDestroyed()) return Promise.resolve(true);
+    if (this.#humanClose) return this.#humanClose;
+    const result = Promise.withResolvers<boolean>();
+    const closed = () => result.resolve(true);
+    const prevented = (event: Electron.Event) => {
+      const leave = dialog.showMessageBoxSync({
+        type: "question",
+        message: "Leave this page?",
+        detail: "Changes you made may not be saved.",
+        buttons: ["Stay", "Leave"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (leave === 1) event.preventDefault();
+      else result.resolve(false);
+    };
+    this.#humanClose = result.promise.finally(() => {
+      this.#humanClose = null;
+      if (!contents.isDestroyed()) {
+        contents.off("destroyed", closed);
+        contents.off("will-prevent-unload", prevented);
+      }
+    });
+    contents.once("destroyed", closed);
+    contents.once("will-prevent-unload", prevented);
+    try {
+      contents.close({ waitForBeforeUnload: true });
+    } catch (error) {
+      result.reject(error);
+    }
+    return this.#humanClose;
   }
 
   close(): Promise<void> {

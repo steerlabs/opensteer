@@ -1,3 +1,4 @@
+import type { BrowserNavigationError, BrowserTabHistory } from "@opensteer/core";
 import { BrowserPresentationUnavailable } from "../bridge/browser-presentation-result.js";
 import {
   clipboard,
@@ -22,6 +23,9 @@ import {
   type DesktopBrowserExtensions,
   type DesktopBrowserFindInput,
   type DesktopBrowserGlassInput,
+  type DesktopBrowserLocalCommand,
+  type DesktopLocalPageOpen,
+  type DeploymentAccessSnapshot,
   type DesktopBrowserOverlayInput,
   type DesktopBrowserPresentInput,
   type DesktopBrowserPresentResult,
@@ -30,6 +34,7 @@ import {
   type DesktopBrowserPresentationId,
   type DesktopBrowserPresentationTarget,
   type DesktopBrowserPresentationUpdateInput,
+  type DesktopBrowserPresentationUpdateResult,
   type DesktopForwardedKey,
   type DesktopGlassScene,
   type DesktopWindowRect,
@@ -50,15 +55,22 @@ import {
   type ElectronPagePresentation,
   type NativePlacement,
 } from "./electron-browser-launcher.js";
+import type { DesktopPageSource, LocalDesktopPage } from "./local-desktop-page.js";
 import { PageGlass } from "./page-glass.js";
 import { ProfileExtensions } from "./profile-extensions.js";
 import { PageAutofill } from "./page-autofill.js";
 import { AutofillKeys, AutofillSceneState } from "./autofill-state.js";
 
-interface Authority {
+interface LocalComputer {
+  readonly deploymentId: string;
+  runnerId(): Promise<string | null>;
+}
+
+interface ViewerConnections {
   sockets: Set<string>;
   /** True once the transport has reported control presentation state for this session. */
   observed: boolean;
+  revoked: boolean;
   /** Latest selected control-socket presentation surface per live connectionId. */
   surfaces: Map<string, string | null>;
 }
@@ -73,14 +85,20 @@ interface PageSlot {
   stage: DesktopWindowRect;
   following: Promise<void> | null;
   disposed: boolean;
+  recovering: boolean;
   ignoreMenuShortcuts: boolean | null;
+  lastNavigation: Omit<
+    Extract<DesktopBrowserPresentationEvent, { type: "navigation" }>,
+    "type" | "history"
+  > | null;
+  lastHistory: BrowserTabHistory | undefined;
 }
 interface Presentation {
   readonly id: DesktopBrowserPresentationId;
   readonly owner: Owner;
   readonly sessionId: BrowserSessionId;
   readonly source: NativePresentationSource;
-  readonly authority: Authority;
+  readonly viewers: ViewerConnections;
   rect: DesktopWindowRect;
   revision: number;
   page: PageSlot | null;
@@ -90,6 +108,15 @@ interface Presentation {
   readonly autofill: AutofillSceneState;
 }
 interface Owner {
+  generation: number;
+  readonly background: Map<
+    string,
+    {
+      sessionId: BrowserSessionId;
+      page: WeakRef<PresentedSurface["page"]>;
+      unsubscribe?: () => void;
+    }
+  >;
   readonly window: ElectronAppWindow;
   readonly contents: WebContents;
   readonly overlays: Set<string>;
@@ -100,15 +127,16 @@ interface Owner {
   pageHadFocus: boolean;
   hardReload: boolean;
   screenLocked: boolean;
+  disposeListeners: () => void;
 }
 
-/** Main owns locality and socket authority; the engine alone writes page view bounds. */
+/** Local enrollment owns presentation. Connections only attribute input and viewport holders. */
 export class DesktopBrowserPresentationManager {
   readonly #sources = new Set<NativePresentationSource>();
   readonly #owners = new Map<number, Owner>();
   readonly #passkeyListeners = new Set<() => void>();
   readonly #presentations = new Map<DesktopBrowserPresentationId, Presentation>();
-  readonly #authority = new Map<number, Map<BrowserSessionId, Authority>>();
+  readonly #viewers = new Map<number, Map<BrowserSessionId, ViewerConnections>>();
   readonly #transport: Pick<
     DesktopHostTransport,
     | "observeBrowserSockets"
@@ -123,6 +151,54 @@ export class DesktopBrowserPresentationManager {
   readonly #quit: () => void;
   readonly #unsubscribe: () => void;
   readonly #unsubscribeControl: () => void;
+  #unsubscribeAccess?: () => void;
+  #deployment: string | null | undefined;
+  #selected: string | null = null;
+  #accessGeneration = 0;
+  readonly #computers = new Map<DesktopPageSource, LocalComputer>();
+  readonly #local = new Map<
+    BrowserSessionId,
+    { owner: Owner; source: DesktopPageSource; local: LocalDesktopPage }
+  >();
+  readonly #sessionDeployments = new Map<BrowserSessionId, string>();
+
+  observeAccess(access: {
+    snapshot(): DeploymentAccessSnapshot;
+    subscribe(listener: (snapshot: DeploymentAccessSnapshot) => void): () => void;
+  }): void {
+    this.#unsubscribeAccess?.();
+    const changed = (snapshot: DeploymentAccessSnapshot) => {
+      const selected = snapshot.deployments.find(
+        (entry) => entry.id === snapshot.selectedDeploymentId,
+      );
+      const next =
+        selected &&
+        selected.status !== "needs-sign-in" &&
+        !selected.mainComputerSignedOut &&
+        selected.status !== "authorizing" &&
+        selected.status !== "needs-remote-access" &&
+        (selected.source !== "account" ||
+          (snapshot.account.status === "signed-in" && snapshot.account.subject))
+          ? JSON.stringify([
+              selected.id,
+              selected.source,
+              selected.source === "account" ? snapshot.account.issuer : null,
+              selected.source === "account" ? snapshot.account.subject : null,
+            ])
+          : null;
+      this.#selected = next && selected ? selected.id : null;
+      if (this.#deployment === next) return;
+      this.#accessGeneration++;
+      this.#discardLocal();
+      this.#deployment = next;
+      for (const presentation of this.#presentations.values())
+        this.#end(presentation, "access-ended");
+      this.#viewers.clear();
+      for (const owner of this.#owners.values()) this.#clearBackground(owner);
+    };
+    changed(access.snapshot());
+    this.#unsubscribeAccess = access.subscribe(changed);
+  }
 
   constructor(options: {
     transport: Pick<
@@ -147,15 +223,16 @@ export class DesktopBrowserPresentationManager {
     this.#unsubscribeControl =
       options.transport.observeBrowserControl?.((event) => {
         if (event.type !== "presentation") return;
-        const authority = this.#authority.get(event.ownerId)?.get(event.sessionId);
-        if (!authority) return;
-        authority.observed = true;
-        if (event.selected === false) authority.surfaces.delete(event.connectionId);
-        else authority.surfaces.set(event.connectionId, event.surfaceId);
-        this.#syncSizeHolders(authority);
+        const viewers = this.#viewers.get(event.ownerId)?.get(event.sessionId);
+        if (!viewers) return;
+        viewers.observed = true;
+        if (event.selected === false) viewers.surfaces.delete(event.connectionId);
+        else viewers.surfaces.set(event.connectionId, event.surfaceId);
+        this.#syncSizeHolders(viewers);
         const owner = this.#owners.get(event.ownerId);
         const current = owner?.current;
-        if (!owner || !current || current.sessionId !== event.sessionId || !current.page) return;
+        if (!owner || !current || this.#attached(current) !== event.sessionId || !current.page)
+          return;
         if (this.#handoffPending(current, current.page)) {
           this.#dismissAutofill(current);
           if (current.page.native.view.webContents.isFocused() && !owner.contents.isDestroyed())
@@ -166,20 +243,155 @@ export class DesktopBrowserPresentationManager {
       }) ?? (() => undefined);
   }
 
-  registerSource(source: NativePresentationSource): () => void {
+  registerSource(source: DesktopPageSource, computer?: LocalComputer): () => void {
+    if (computer) this.#computers.set(source, computer);
     this.#sources.add(source);
     this.#passkeyChanged();
     return () => {
+      this.#computers.delete(source);
+      this.#discardLocal(undefined, source);
       this.#sources.delete(source);
+      this.#pruneSessionDeployments();
       this.#passkeyChanged();
       for (const presentation of this.#presentations.values())
         if (presentation.source === source) this.#end(presentation, "runtime-stopped");
     };
   }
 
+  #clearBackground(owner: Owner): void {
+    for (const entry of owner.background.values()) entry.unsubscribe?.();
+    owner.background.clear();
+  }
+
+  #pruneSessionDeployments(): void {
+    for (const sessionId of this.#sessionDeployments.keys()) {
+      if (this.#local.has(sessionId)) continue;
+      let stillKnown = false;
+      for (const source of this.#sources) {
+        if (source.hasSession(sessionId)) {
+          stillKnown = true;
+          break;
+        }
+      }
+      if (!stillKnown) this.#sessionDeployments.delete(sessionId);
+    }
+  }
+
+  #discardLocal(owner?: Owner, source?: DesktopPageSource) {
+    for (const entry of this.#local.values()) {
+      if ((owner && entry.owner !== owner) || (source && entry.source !== source)) continue;
+      void entry.local.page.close().catch(this.#onError);
+    }
+  }
+
+  async openLocalPage(sender: WebContents, input: DesktopLocalPageOpen) {
+    const owner = this.#owner(sender);
+    const generation = this.#accessGeneration;
+    const renderer = owner.generation;
+    const candidates = [...this.#computers].filter(
+      ([, computer]) => computer.deploymentId === input.deploymentId,
+    );
+    const [source, computer] = candidates[0] ?? [];
+    if (
+      candidates.length !== 1 ||
+      !source?.openLocalPage ||
+      !computer ||
+      !this.#deployment ||
+      this.#selected !== input.deploymentId ||
+      (await computer.runnerId()) !== input.runnerId
+    )
+      throw new BrowserPresentationUnavailable("not-admitted");
+    const current = () =>
+      this.#accessGeneration === generation &&
+      this.#selected === input.deploymentId &&
+      this.#computers.get(source) === computer &&
+      this.#owners.get(sender.id) === owner &&
+      owner.generation === renderer &&
+      !sender.isDestroyed() &&
+      !owner.window.isDestroyed();
+    if (!current()) throw new BrowserPresentationUnavailable("not-admitted");
+    const local = await source.openLocalPage(input, current);
+    if (!current() || local.page.isClosed()) {
+      await local.page.close();
+      throw new BrowserPresentationUnavailable("not-admitted");
+    }
+    const { sessionId, tabId, page } = local;
+    this.#local.set(sessionId, { owner, local, source });
+    this.#sources.add(local);
+    this.#sessionDeployments.set(sessionId, this.#deployment);
+    let lastEmitted: {
+      url: string;
+      title: string;
+      loading: boolean;
+      pendingUrl: string | null;
+      progress: number | null;
+      navigationError: BrowserNavigationError | null;
+    } | null = null;
+    let lastHistory: BrowserTabHistory | undefined;
+    const publish = (event?: { readonly type: string }) => {
+      if (!current() || page.isClosed() || !page.nativeSurface) return;
+      if (event && (event.type === "dialogOpening" || event.type === "dialogClosed")) return;
+      const state = page.nativeSurface.currentDocument();
+      const url = (state.navigationError?.failedUrl ?? state.url).slice(0, 16_384);
+      const title = state.title.slice(0, 1_024);
+      const includeHistory = !event || event.type !== "loadingChanged";
+      const history = includeHistory ? page.nativeSurface.history() : undefined;
+      const historyChanged = includeHistory && !sameTabHistory(history, lastHistory);
+      // Skip redundant IPC emissions (including intermediate progress ticks when
+      // nothing else changed — active progress updates flow directly via `navigation`).
+      if (
+        lastEmitted &&
+        !historyChanged &&
+        lastEmitted.url === url &&
+        lastEmitted.title === title &&
+        lastEmitted.loading === state.loading &&
+        lastEmitted.pendingUrl === state.pendingUrl &&
+        sameNavigationError(lastEmitted.navigationError, state.navigationError) &&
+        (lastEmitted.progress === state.progress ||
+          (state.loading && lastEmitted.loading && owner.current?.sessionId === sessionId))
+      ) {
+        return;
+      }
+      lastEmitted = {
+        url,
+        title,
+        loading: state.loading,
+        pendingUrl: state.pendingUrl,
+        progress: state.progress,
+        navigationError: state.navigationError,
+      };
+      if (historyChanged) lastHistory = history;
+      this.#emit(owner, {
+        type: "local-tab",
+        sessionId,
+        tabId,
+        url,
+        title,
+        loading: state.loading,
+        pendingUrl: state.pendingUrl,
+        progress: state.progress,
+        navigationError: state.navigationError,
+        ...(historyChanged ? { history: history ?? null } : {}),
+      });
+    };
+    const unsubscribe = page.nativeSurface?.onEvent((event) => publish(event));
+    page.onClose(() => {
+      unsubscribe?.();
+      this.#sources.delete(local);
+      this.#local.delete(sessionId);
+      this.#sessionDeployments.delete(sessionId);
+      this.#viewers.get(sender.id)?.delete(sessionId);
+      if (current()) this.#emit(owner, { type: "local-tab-ended", tabId, sessionId });
+    });
+    publish();
+    return { revision: 0, sessionId };
+  }
+
   attachWindow(window: ElectronAppWindow): void {
     const contents = window.webContents;
     const owner: Owner = {
+      generation: 0,
+      background: new Map(),
       window,
       contents,
       overlays: new Set(),
@@ -193,6 +405,7 @@ export class DesktopBrowserPresentationManager {
         powerMonitor.getSystemIdleState(1) === "locked",
       glass: null,
       autofill: null,
+      disposeListeners: () => undefined,
     };
     this.#owners.set(contents.id, owner);
     const releasePresentations = () => {
@@ -204,6 +417,9 @@ export class DesktopBrowserPresentationManager {
       owner.restore = null;
     };
     const gone = () => {
+      owner.generation++;
+      this.#clearBackground(owner);
+      this.#discardLocal(owner);
       releasePresentations();
       this.#transport.closeSocketsForOwner(contents.id);
     };
@@ -217,11 +433,14 @@ export class DesktopBrowserPresentationManager {
       // immediately, but leave Host WebSocket teardown for `contents`
       // `"destroyed"` so `webContents.close()` does not deliver synthetic
       // socket-close events to a closing renderer while it is tearing down.
+      owner.disposeListeners();
+      this.#clearBackground(owner);
       releasePresentations();
       if (contents.isDestroyed()) this.#transport.closeSocketsForOwner(contents.id);
       owner.glass?.close();
       owner.autofill?.close();
       this.#owners.delete(contents.id);
+      this.#viewers.delete(contents.id);
     });
     const focus = (focused: boolean) => {
       if (focused) owner.screenLocked = false;
@@ -269,14 +488,38 @@ export class DesktopBrowserPresentationManager {
     powerMonitor.on("unlock-screen", onUnlockScreen);
     for (const event of ["hide", "minimize", "show", "restore"] as const)
       windowEvents.on(event, park);
-    window.once("closed", () => {
+    let listenersDisposed = false;
+    owner.disposeListeners = () => {
+      if (listenersDisposed) return;
+      listenersDisposed = true;
       powerMonitor.off("lock-screen", onLockScreen);
       powerMonitor.off("unlock-screen", onUnlockScreen);
-    });
+    };
   }
 
   isLocal(sessionId: BrowserSessionId): boolean {
-    return [...this.#sources].some((source) => source.hasSession(sessionId));
+    const deployment = this.#sessionDeployments.get(sessionId);
+    return (
+      this.#deployment !== null &&
+      (!deployment || this.#deployment === deployment) &&
+      [...this.#sources].some((source) => {
+        const computer = this.#computers.get(source);
+        return (
+          (!computer || computer.deploymentId === this.#selected) && source.hasSession(sessionId)
+        );
+      })
+    );
+  }
+
+  #attached(presentation: Presentation) {
+    return this.#local.get(presentation.sessionId)?.local.attachedSession ?? presentation.sessionId;
+  }
+
+  #activeViewers(presentation: Presentation) {
+    const sessionId = this.#attached(presentation);
+    return sessionId === presentation.sessionId
+      ? presentation.viewers
+      : this.#connections(presentation.owner.contents.id, sessionId);
   }
 
   /** A native request belongs to this exact visible page slot, not its retained viewer socket. */
@@ -294,7 +537,7 @@ export class DesktopBrowserPresentationManager {
       !presentation ||
       !page ||
       !this.#valid(presentation) ||
-      presentation.sessionId !== sessionId ||
+      this.#attached(presentation) !== sessionId ||
       page.surface.surfaceId !== surfaceId ||
       page.disposed ||
       !page.placement ||
@@ -325,6 +568,9 @@ export class DesktopBrowserPresentationManager {
     input: DesktopBrowserPresentInput,
   ): Promise<DesktopBrowserPresentResult> {
     const owner = this.#owner(sender);
+    const local = this.#local.get(input.sessionId);
+    if (local && (local.owner !== owner || local.local.tabId !== input.surfaceId))
+      throw new BrowserPresentationUnavailable("not-admitted");
     const existing = owner.current;
     if (
       existing &&
@@ -346,14 +592,16 @@ export class DesktopBrowserPresentationManager {
         this.#end(candidate, "released");
     const source = [...this.#sources].find((candidate) => candidate.hasSession(input.sessionId));
     if (!source) throw new BrowserPresentationUnavailable("not-local");
-    const authority = this.#authority.get(sender.id)?.get(input.sessionId);
-    if (!authority?.sockets.size) throw new BrowserPresentationUnavailable("not-admitted");
+    const viewers = this.#connections(sender.id, input.sessionId);
+    if (!this.isLocal(input.sessionId) || viewers.revoked)
+      throw new BrowserPresentationUnavailable("not-admitted");
+    if (this.#deployment) this.#sessionDeployments.set(input.sessionId, this.#deployment);
     const presentation: Presentation = {
       id: DesktopBrowserPresentationIdSchema.parse(globalThis.crypto.randomUUID()),
       owner,
       source,
       sessionId: input.sessionId,
-      authority,
+      viewers,
       rect: input.rect,
       revision: 0,
       page: null,
@@ -375,9 +623,66 @@ export class DesktopBrowserPresentationManager {
   async update(
     sender: WebContents,
     input: DesktopBrowserPresentationUpdateInput,
-  ): Promise<{ revision: number }> {
+  ): Promise<DesktopBrowserPresentationUpdateResult> {
+    if ("localPage" in input) {
+      const command = input.localPage;
+      if (command.type === "open") return this.openLocalPage(sender, command);
+      const entry = this.#local.get(command.sessionId);
+      if (
+        entry &&
+        entry.owner === this.#owner(sender) &&
+        entry.local.tabId === command.tabId &&
+        this.isLocal(command.sessionId)
+      ) {
+        const page = entry.local.page;
+        if (command.type === "discard") {
+          await page.close();
+          return { revision: 0, closed: true };
+        }
+        return { revision: 0, closed: (await page.requestHumanClose?.()) ?? false };
+      }
+      // A tab-strip close can target a previously shown Host-created native
+      // page after its placement was released. Never close a replacement page.
+      const owner = this.#owner(sender);
+      const held = owner.background.get(command.tabId);
+      const page = held?.page.deref();
+      if (
+        command.type === "requestClose" &&
+        held?.sessionId === command.sessionId &&
+        page &&
+        !page.isClosed() &&
+        this.isLocal(command.sessionId) &&
+        !this.#connections(sender.id, command.sessionId).revoked &&
+        ![...this.#presentations.values()].some(
+          (slot) => slot.owner !== owner && slot.page?.surface.page === page,
+        )
+      )
+        return { revision: 0, closed: (await page.requestHumanClose?.()) ?? false };
+      throw new BrowserPresentationUnavailable("page-unavailable");
+    }
     const presentation = this.#owned(sender, input.presentationId);
     if (!presentation) throw new BrowserPresentationUnavailable("renderer-gone");
+    if (input.local) {
+      const { revision, surfaceId, command } = input.local;
+      const page = presentation.page;
+      if (
+        !page ||
+        presentation.switching ||
+        presentation.owner.current !== presentation ||
+        page.revision !== revision ||
+        page.surface.surfaceId !== surfaceId ||
+        input.rect ||
+        input.surfaceId ||
+        !presentation.source.hasSession(presentation.sessionId)
+      )
+        throw new BrowserPresentationUnavailable("page-unavailable");
+      if (command.type === "tab.requestClose") {
+        const closed = await page.surface.page.requestHumanClose?.();
+        return { revision, closed: closed ?? false };
+      }
+      await this.#command(presentation, page, command);
+      return { revision };
+    }
     if (input.rect) presentation.rect = input.rect;
     if (
       input.surfaceId &&
@@ -613,49 +918,155 @@ export class DesktopBrowserPresentationManager {
     for (const presentation of this.#presentations.values()) this.#end(presentation, "released");
   }
   dispose(): void {
+    this.#accessGeneration++;
+    this.#discardLocal();
     this.endAll();
     this.#unsubscribe();
     this.#unsubscribeControl();
+    this.#unsubscribeAccess?.();
     this.#passkeyListeners.clear();
     for (const owner of this.#owners.values()) {
+      owner.disposeListeners();
+      this.#clearBackground(owner);
       owner.glass?.close();
       owner.autofill?.close();
     }
+    this.#owners.clear();
+    this.#viewers.clear();
+    this.#sessionDeployments.clear();
+    this.#computers.clear();
+    this.#sources.clear();
+  }
+
+  #connections(ownerId: number, sessionId: BrowserSessionId): ViewerConnections {
+    let sessions = this.#viewers.get(ownerId);
+    if (!sessions) this.#viewers.set(ownerId, (sessions = new Map()));
+    let viewers = sessions.get(sessionId);
+    if (!viewers) {
+      viewers = { sockets: new Set(), observed: false, revoked: false, surfaces: new Map() };
+      sessions.set(sessionId, viewers);
+    }
+    return viewers;
   }
 
   #socket(event: DesktopBrowserSocketObservation): void {
-    let sessions = this.#authority.get(event.ownerId);
-    if (!sessions) {
-      sessions = new Map();
-      this.#authority.set(event.ownerId, sessions);
-    }
-    let authority = sessions.get(event.sessionId);
-    if (!authority) {
-      authority = { sockets: new Set(), observed: false, surfaces: new Map() };
-      sessions.set(event.sessionId, authority);
-    }
+    const viewers = this.#connections(event.ownerId, event.sessionId);
     if (event.type === "admitted") {
-      authority.sockets.add(event.connectionId);
-      this.#syncSizeHolders(authority);
-      return;
+      viewers.revoked = false;
+      viewers.sockets.add(event.connectionId);
+    } else {
+      const selected = viewers.surfaces.delete(event.connectionId);
+      const admitted = viewers.sockets.delete(event.connectionId);
+      // A background watcher can outlive the selected socket. Losing the
+      // selected transport is not a request to switch away from the page.
+      if (!viewers.sockets.size || (selected && !viewers.surfaces.size)) viewers.observed = false;
+      // An explicit access revocation is final. Transport loss and the hidden
+      // viewer timeout leave the window's native hold and page intact.
+      if (admitted && (event.code === 4003 || event.code === 4001 || event.code === 1008)) {
+        viewers.revoked = true;
+        for (const presentation of this.#presentations.values())
+          if (this.#activeViewers(presentation) === viewers) {
+            const local = this.#local.get(presentation.sessionId);
+            if (local) void local.local.page.close().catch(this.#onError);
+            this.#end(presentation, "access-ended");
+          }
+      }
     }
-    authority.surfaces.delete(event.connectionId);
-    const wasAdmitted = authority.sockets.delete(event.connectionId);
-    if (authority.sockets.size) this.#syncSizeHolders(authority);
+    this.#syncSizeHolders(viewers);
     const owner = this.#owners.get(event.ownerId);
-    if (owner?.current?.sessionId === event.sessionId) {
+    if (owner?.current && this.#attached(owner.current) === event.sessionId) {
       this.#glass(owner);
       this.#passkeyChanged();
     }
-    if (!wasAdmitted || authority.sockets.size) return;
-    const code = event.code;
-    const accessEnded = code !== undefined && code >= 4000 && code < 5000;
-    for (const presentation of this.#presentations.values())
-      if (
-        presentation.owner.contents.id === event.ownerId &&
-        presentation.sessionId === event.sessionId
-      )
-        this.#end(presentation, accessEnded ? "access-ended" : "released");
+  }
+
+  async #command(presentation: Presentation, page: PageSlot, command: DesktopBrowserLocalCommand) {
+    const surface = page.surface.page.nativeSurface;
+    switch (command.type) {
+      case "zoom.set":
+      case "zoom.reset":
+        page.native.view.webContents.setZoomFactor(
+          command.type === "zoom.reset" ? 1 : command.factor,
+        );
+        this.#placed(presentation, page);
+        this.#navigation(presentation, page, false);
+        return;
+    }
+    if (!surface) throw new BrowserPresentationUnavailable("page-unavailable");
+    switch (command.type) {
+      case "navigation.go":
+        await surface.navigate(command.url);
+        break;
+      case "navigation.reload":
+        await surface.reload(command.ignoreCache);
+        break;
+      case "navigation.stop":
+        await surface.stopLoading();
+        break;
+      case "navigation.back":
+        await surface.goBack();
+        break;
+      case "navigation.forward":
+        await surface.goForward();
+        break;
+      case "navigation.goToHistory":
+        await surface.goToHistory(command.index);
+        break;
+    }
+  }
+
+  #navigation(presentation: Presentation, page: PageSlot, includeHistory = true) {
+    const surface = page.surface.page.nativeSurface;
+    if (!surface || page.disposed || presentation.page !== page || presentation.switching) return;
+    const state = surface.currentDocument();
+    const history = includeHistory ? surface.history() : undefined;
+    const historyChanged = includeHistory && !sameTabHistory(history, page.lastHistory);
+    const failed = state.navigationError;
+    const url = (failed?.failedUrl ?? state.url).slice(0, 16_384);
+    const contents = page.native.view.webContents;
+    const canGoBack = contents.navigationHistory.canGoBack();
+    const canGoForward = contents.navigationHistory.canGoForward();
+    const zoomFactor = contents.getZoomFactor();
+    const previous = page.lastNavigation;
+    if (
+      previous &&
+      !historyChanged &&
+      previous.presentationId === presentation.id &&
+      previous.revision === page.revision &&
+      previous.sessionId === presentation.sessionId &&
+      previous.surfaceId === page.surface.surfaceId &&
+      previous.url === url &&
+      previous.loading === state.loading &&
+      previous.pendingUrl === state.pendingUrl &&
+      previous.progress === state.progress &&
+      previous.canGoBack === canGoBack &&
+      previous.canGoForward === canGoForward &&
+      previous.zoomFactor === zoomFactor &&
+      sameNavigationError(previous.navigationError, failed)
+    ) {
+      return;
+    }
+    const base = {
+      presentationId: presentation.id,
+      revision: page.revision,
+      sessionId: presentation.sessionId,
+      surfaceId: page.surface.surfaceId,
+      url,
+      loading: state.loading,
+      pendingUrl: state.pendingUrl,
+      progress: state.progress,
+      navigationError: failed,
+      canGoBack,
+      canGoForward,
+      zoomFactor,
+    };
+    page.lastNavigation = base;
+    if (historyChanged) page.lastHistory = history;
+    this.#emit(presentation.owner, {
+      type: "navigation",
+      ...base,
+      ...(historyChanged ? { history: history ?? null } : {}),
+    });
   }
 
   #swap(presentation: Presentation, surfaceId: BrowserSurfaceId): void {
@@ -663,7 +1074,7 @@ export class DesktopBrowserPresentationManager {
     const surface = presentation.source.presentSurface(presentation.sessionId, surfaceId, fallback);
     if (!surface) throw new BrowserPresentationUnavailable("page-unavailable");
     const native = electronPagePresentation(surface.page);
-    if (!native || native.view.webContents.isCrashed()) {
+    if (!native || native.view.webContents.isDestroyed()) {
       surface.release();
       throw new BrowserPresentationUnavailable("page-unavailable");
     }
@@ -693,7 +1104,10 @@ export class DesktopBrowserPresentationManager {
       stage,
       following: null,
       disposed: false,
+      recovering: !!surface.page.nativeSurface?.currentDocument().navigationError,
       ignoreMenuShortcuts: null,
+      lastNavigation: null,
+      lastHistory: undefined,
       dispose: () => undefined,
     };
     presentation.switching = page;
@@ -733,6 +1147,10 @@ export class DesktopBrowserPresentationManager {
             holder === fallback || this.#viewerTokens(presentation, page).has(holder),
         },
       );
+      // A crashed renderer may never paint or produce a placement. Its recovery
+      // UI lives in the app view and can take Reload immediately.
+      if (presentation.switching === page && page.recovering)
+        this.#commitSwitch(presentation, page);
     } catch (error) {
       if (presentation.switching === page) presentation.switching = null;
       this.#disposePage(presentation, page);
@@ -747,6 +1165,28 @@ export class DesktopBrowserPresentationManager {
     const oldPage = presentation.page;
     presentation.switching = null;
     presentation.page = page;
+    if (!this.#local.has(presentation.sessionId)) {
+      const id = page.surface.surfaceId;
+      const held = owner.background.get(id);
+      if (held?.page.deref() !== page.surface.page) {
+        held?.unsubscribe?.();
+        const trackedPage = page.surface.page;
+        const onClosed = () => {
+          if (owner.background.get(id) === entry) owner.background.delete(id);
+        };
+        const entry: {
+          sessionId: BrowserSessionId;
+          page: WeakRef<PresentedSurface["page"]>;
+          unsubscribe?: () => void;
+        } = {
+          sessionId: presentation.sessionId,
+          page: new WeakRef(trackedPage),
+          unsubscribe: () => trackedPage.offClose?.(onClosed),
+        };
+        owner.background.set(id, entry);
+        trackedPage.onClose?.(onClosed);
+      }
+    }
     owner.current = presentation;
     if (oldPage && oldPage !== page) this.#disposePage(presentation, oldPage);
     if (oldPresentation && oldPresentation !== presentation) this.#end(oldPresentation, "released");
@@ -765,6 +1205,7 @@ export class DesktopBrowserPresentationManager {
       active: page.native.isFullscreen(),
     });
     this.#placed(presentation, page);
+    this.#navigation(presentation, page);
   }
 
   #observePage(presentation: Presentation, page: PageSlot): () => void {
@@ -811,7 +1252,10 @@ export class DesktopBrowserPresentationManager {
         closePage();
         return;
       }
-      if (page.sizeHolder !== event.sizeHolder) {
+      if (
+        page.sizeHolder !== event.sizeHolder ||
+        (event.sizeHolder === null && this.#local.has(presentation.sessionId))
+      ) {
         page.sizeHolder = event.sizeHolder;
         if (event.sizeHolder === null) this.#follow(presentation, page);
         page.native.setStage(page.stage, { focused: this.#focused(presentation.owner) });
@@ -819,7 +1263,26 @@ export class DesktopBrowserPresentationManager {
       if (presentation.page === page && presentation.switching === null)
         this.#placed(presentation, page);
     });
-    const gone = () => closePage();
+    const navigationEvents = page.surface.page.nativeSurface?.onEvent((event) => {
+      if ("navigationError" in event && page.recovering !== !!event.navigationError) {
+        page.recovering = !!event.navigationError;
+        if (presentation.page === page) this.#order(presentation.owner);
+      }
+      if (page.recovering && presentation.switching === page)
+        this.#commitSwitch(presentation, page);
+      else if (event.type === "loadingChanged") this.#navigation(presentation, page, false);
+      else if (
+        event.type === "frameNavigated" ||
+        event.type === "sameDocumentNavigation" ||
+        event.type === "titleChanged"
+      )
+        this.#navigation(presentation, page, true);
+    });
+    const gone = () => {
+      this.#dismissAutofill(presentation);
+      presentation.scene = null;
+      this.#order(presentation.owner);
+    };
     const autofillKeys = new AutofillKeys();
     const key = (event: Electron.Event, input: Input) => {
       if (switchingAway()) {
@@ -827,6 +1290,28 @@ export class DesktopBrowserPresentationManager {
         return;
       }
       const outstanding = page.native.inputOutstanding();
+      if (
+        input.type === "keyDown" &&
+        !input.alt &&
+        (input.meta || input.control) &&
+        ["=", "+", "-", "0"].includes(input.key) &&
+        current() &&
+        !outstanding
+      ) {
+        event.preventDefault();
+        const factor =
+          input.key === "0"
+            ? 1
+            : Math.min(
+                5,
+                Math.max(
+                  0.25,
+                  Math.round(contents.getZoomFactor() * 100 + (input.key === "-" ? -10 : 10)) / 100,
+                ),
+              );
+        void this.#command(presentation, page, { type: "zoom.set", factor }).catch(this.#onError);
+        return;
+      }
       if (page.ignoreMenuShortcuts !== outstanding) {
         page.ignoreMenuShortcuts = outstanding;
         contents.setIgnoreMenuShortcuts(outstanding);
@@ -858,7 +1343,15 @@ export class DesktopBrowserPresentationManager {
       event.preventDefault();
       if (outstanding || !current()) return;
       if (desktopQuitShortcut(input, process.platform)) this.#quit();
-      else if (tabCommand) {
+      else if (tabCommand?.type === "close-tab" && page.surface.page.requestHumanClose) {
+        // Bind the request to this page. A dialog can outlive a tab switch.
+        this.#emit(presentation.owner, {
+          type: "close-requested",
+          presentationId: presentation.id,
+          revision: page.revision,
+          surfaceId: page.surface.surfaceId,
+        });
+      } else if (tabCommand) {
         if (!presentation.owner.contents.isDestroyed())
           presentation.owner.contents.send(desktopBridgeChannels.workspaceTabCommand, tabCommand);
       } else {
@@ -1000,7 +1493,10 @@ export class DesktopBrowserPresentationManager {
       if (input.type === "mouseDown" && current()) this.#dismissAutofill(presentation);
     };
     const zoom = () => {
-      if (current()) this.#autofill(presentation.owner);
+      if (current()) {
+        this.#placed(presentation, page);
+        this.#navigation(presentation, page, false);
+      }
     };
     const resetKeys = () => {
       autofillKeys.reset();
@@ -1019,15 +1515,18 @@ export class DesktopBrowserPresentationManager {
       passkeyInput?.();
       viewerInput?.();
       surfaceEvents();
-      contents.off("before-mouse-event", mouse);
-      contents.off("zoom-changed", zoom);
-      contents.off("before-input-event", key);
-      contents.off("blur", resetKeys);
-      contents.off("found-in-page", find);
-      contents.off("enter-html-full-screen", enter);
-      contents.off("leave-html-full-screen", leave);
-      contents.off("context-menu", context);
-      contents.off("render-process-gone", gone);
+      navigationEvents?.();
+      if (!contents.isDestroyed()) {
+        contents.off("before-mouse-event", mouse);
+        contents.off("zoom-changed", zoom);
+        contents.off("before-input-event", key);
+        contents.off("blur", resetKeys);
+        contents.off("found-in-page", find);
+        contents.off("enter-html-full-screen", enter);
+        contents.off("leave-html-full-screen", leave);
+        contents.off("context-menu", context);
+        contents.off("render-process-gone", gone);
+      }
     };
   }
 
@@ -1058,7 +1557,7 @@ export class DesktopBrowserPresentationManager {
     token: (ownerId: number, connectionId: string, surfaceId: string) => string | null,
   ): Set<string> {
     const tokens = new Set<string>();
-    for (const connectionId of presentation.authority.sockets) {
+    for (const connectionId of this.#activeViewers(presentation).sockets) {
       const named = token(presentation.owner.contents.id, connectionId, page.surface.surfaceId);
       if (named) tokens.add(named);
     }
@@ -1091,7 +1590,7 @@ export class DesktopBrowserPresentationManager {
     page: PageSlot,
     tokens: Set<string>,
   ): string | undefined {
-    for (const [connectionId, surfaceId] of presentation.authority.surfaces) {
+    for (const [connectionId, surfaceId] of this.#activeViewers(presentation).surfaces) {
       if (surfaceId !== page.surface.surfaceId) continue;
       const token = this.#transport.viewerConsumerToken(
         presentation.owner.contents.id,
@@ -1103,9 +1602,9 @@ export class DesktopBrowserPresentationManager {
     return tokens.values().next().value;
   }
 
-  #syncSizeHolders(authority: Authority): void {
+  #syncSizeHolders(viewers: ViewerConnections): void {
     for (const presentation of this.#presentations.values()) {
-      if (presentation.authority !== authority) continue;
+      if (this.#activeViewers(presentation) !== viewers) continue;
       const page = presentation.switching ?? presentation.page;
       if (!page || page.disposed) continue;
       const viewer = this.#preferredViewer(
@@ -1210,6 +1709,7 @@ export class DesktopBrowserPresentationManager {
       sessionId: presentation.sessionId,
       surfaceId: page.surface.surfaceId,
       appZoomFactor: zoom,
+      zoomFactor: page.native.view.webContents.getZoomFactor(),
       geometryRevision: applied.geometryRevision,
       viewport,
       presentationId: presentation.id,
@@ -1236,7 +1736,8 @@ export class DesktopBrowserPresentationManager {
       owner.current?.page && inWindow.has(owner.current.page.native.view)
         ? [owner.current.page.native.view]
         : [];
-    if (owner.overlays.size || !owner.current?.page) views.push(owner.window.appView);
+    if (owner.overlays.size || !owner.current?.page || owner.current.page.recovering)
+      views.push(owner.window.appView);
     const existing = owner.window.contentView.children.slice(-views.length);
     if (views.some((view, index) => existing[index] !== view)) {
       for (const view of views) owner.window.contentView.addChildView(view);
@@ -1249,8 +1750,8 @@ export class DesktopBrowserPresentationManager {
   }
   #handoffPending(presentation: Presentation, page: PageSlot): boolean {
     return (
-      presentation.authority.observed &&
-      ![...presentation.authority.surfaces.values()].includes(page.surface.surfaceId)
+      this.#activeViewers(presentation).observed &&
+      ![...this.#activeViewers(presentation).surfaces.values()].includes(page.surface.surfaceId)
     );
   }
   #glass(owner: Owner): void {
@@ -1260,7 +1761,10 @@ export class DesktopBrowserPresentationManager {
       [...this.#presentations.values()].some(
         (candidate) => candidate.owner === owner && candidate.switching !== null,
       );
-    const scene = switching || current?.page?.placement?.parked ? null : (current?.scene ?? null);
+    const scene =
+      switching || current?.page?.placement?.parked || current?.page?.recovering
+        ? null
+        : (current?.scene ?? null);
     if (
       !owner.glass &&
       this.#supportsGlass() &&
@@ -1395,6 +1899,35 @@ function isOpenableTabUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function sameNavigationError(
+  left: BrowserNavigationError | null,
+  right: BrowserNavigationError | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.kind === right.kind &&
+    left.code === right.code &&
+    left.failedUrl === right.failedUrl &&
+    left.detail === right.detail
+  );
+}
+
+function sameTabHistory(
+  left: BrowserTabHistory | undefined,
+  right: BrowserTabHistory | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left.index !== right.index || left.entries.length !== right.entries.length) return false;
+  for (let i = 0; i < left.entries.length; i++) {
+    const a = left.entries[i]!;
+    const b = right.entries[i]!;
+    if (a.index !== b.index || a.url !== b.url || a.title !== b.title) return false;
+  }
+  return true;
 }
 
 function forwardedKey(input: Input): DesktopForwardedKey {

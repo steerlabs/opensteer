@@ -891,7 +891,15 @@ async function runDesktop(
         active: (webContentsId) => downloads.active(webContentsId),
       },
       pagePolicyPreloadPath: browserPagePolicyPreloadPath,
-      registerPresentationSource: (source) => browserPresentation.registerSource(source),
+      registerPresentationSource: (source) =>
+        browserPresentation.registerSource(source, {
+          deploymentId: input.deploymentId,
+          runnerId: async () => {
+            if (input.mediaPortSink) return localRunner.runnerIdFor(input.deploymentId);
+            const manifest = await personalFiles.load();
+            return manifest?.deploymentId === input.deploymentId ? manifest.runnerId : null;
+          },
+        }),
       agentGate: agentBrowserGate,
       tabCapture,
       ...(passwordsLoginAuthority ? { loginAuthority: passwordsLoginAuthority } : {}),

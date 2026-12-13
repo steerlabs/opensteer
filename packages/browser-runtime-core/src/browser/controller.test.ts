@@ -5668,6 +5668,57 @@ describe("BrowserController", () => {
     await ledger.close();
   });
 
+  it("lets Stop overtake an unfinished native load", async () => {
+    const controller = createController();
+    await controller.start();
+    const network = Promise.withResolvers<{ errorText: string }>();
+    const navigate = vi.fn(() => network.promise);
+    const stopLoading = vi.fn(async () => {
+      network.resolve({ errorText: "net::ERR_ABORTED" });
+    });
+    Object.assign(page, { nativeSurface: { navigate, stopLoading } });
+    try {
+      const loading = controller.handle({ type: "navigation.go", url: "https://slow.test/" });
+      const stopping = controller.handle({ type: "navigation.stop" });
+      await vi.waitFor(() => expect(stopLoading).toHaveBeenCalledOnce());
+      expect(navigate).toHaveBeenCalledExactlyOnceWith("https://slow.test/");
+      await Promise.all([loading, stopping]);
+      expect(ledger.snapshot()[0]?.navigationError).toBeNull();
+    } finally {
+      network.resolve({ errorText: "net::ERR_ABORTED" });
+      Reflect.deleteProperty(page, "nativeSurface");
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
+  it("retries the failed URL and maps a history index to the current CDP entry ID", async () => {
+    const url = "https://failed.test/";
+    page.cdpSession.responses.set("Page.navigate", { errorText: "net::ERR_NAME_NOT_RESOLVED" });
+    const controller = createController();
+    await controller.start();
+    try {
+      await controller.handle({ type: "navigation.go", url });
+      expect(ledger.snapshot()[0]?.navigationError).toMatchObject({ kind: "dns", failedUrl: url });
+      await controller.handle({ type: "navigation.reload" });
+      expect(commandsNamed("Page.navigate", page)).toHaveLength(2);
+      expect(command("Page.navigate", page)?.parameters).toMatchObject({ url });
+      expect(command("Page.reload", page)).toBeUndefined();
+      page.cdpSession.responses.set("Page.getNavigationHistory", {
+        currentIndex: 1,
+        entries: [
+          { id: 82, url, title: "Failed" },
+          { id: 85, url: "https://home.test/", title: "Home" },
+        ],
+      });
+      await controller.handleRaw(JSON.stringify({ type: "navigation.goToHistory", index: 0 }));
+      expect(command("Page.navigateToHistoryEntry", page)?.parameters).toEqual({ entryId: 82 });
+    } finally {
+      await controller.close();
+      await ledger.close();
+    }
+  });
+
   it("finishes admitted commands before publishing terminal lifecycle state", async () => {
     let releaseNavigation: () => void = () => undefined;
     const navigation = new Promise<void>((resolve) => {

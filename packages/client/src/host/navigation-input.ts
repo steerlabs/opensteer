@@ -32,8 +32,9 @@ export function parseNavigationInput(value: string): NavigationInput {
     !host.startsWith(".") &&
     !host.includes("..") &&
     (host.endsWith(".local") || host.endsWith(".internal"));
-  const ip = host.startsWith("[") || parse(host).isIp;
-  const knownTld = host.includes(".") && parse(host).isIcann;
+  const parsedHost = host.startsWith("[") ? null : parse(host);
+  const ip = parsedHost === null || parsedHost.isIp;
+  const knownTld = host.includes(".") && (parsedHost?.isIcann ?? false);
   if (!localhost && !localNetwork && !ip && !explicitPort && !knownTld)
     return { kind: "search", query: trimmed };
   const scheme = isHttpsPort
