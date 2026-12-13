@@ -69,10 +69,11 @@ export class HostBackground {
       { nextWakeAt: new Date(), failure: null, parked: [] },
       [],
     );
+    this.#timer.reset(plugin);
     try {
       await activate();
     } finally {
-      await this.changed(plugin);
+      await this.#timer.refresh();
     }
   }
 

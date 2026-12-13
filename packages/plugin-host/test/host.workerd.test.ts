@@ -604,3 +604,39 @@ test("an isolate lost in a migration rolls back and admits a retry on the same b
     delete home.registry;
   }
 });
+
+test("refused alarm reports back off even when the plugin requests an immediate wake", async () => {
+  const plugin = "alarm-backoff";
+  const build = await home.stageModule(
+    plugin,
+    `
+    import { WorkerEntrypoint } from "cloudflare:workers";
+    let count = 0;
+    export default class extends WorkerEntrypoint {
+      async wake(db) {
+        await db.report({ nextWakeAt: ++count < 3 ? Date.now() : null, pagesChanged:false, batch:null,
+          status:{build:this.env.OPENSTEER_APP_BUILD,parked:[],failure:null} });
+      }
+    }
+  `,
+  );
+  const reported = Promise.withResolvers<void>();
+  const attempts: number[] = [];
+  home.beforeCallback = async (path, id) => {
+    if (path !== "/report" || id !== plugin) return;
+    attempts.push(Date.now());
+    if (attempts.length < 3) throw new Error("report unavailable");
+    reported.resolve();
+  };
+  try {
+    await expect(home.control("/__host/activate", { build }, { plugin })).rejects.toThrow(
+      /Home refused/,
+    );
+    await reported.promise;
+    expect(attempts[1]! - attempts[0]!).toBeGreaterThanOrEqual(5000);
+    expect(attempts[2]! - attempts[1]!).toBeGreaterThanOrEqual(10000);
+  } finally {
+    delete home.beforeCallback;
+    await home.control("/__host/remove", undefined, { plugin });
+  }
+});

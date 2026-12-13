@@ -409,6 +409,9 @@ export type CredentialGrant = z.infer<typeof credentialGrant>;
  * links on every callback. Account selectors in the payload grant no authority. */
 export const stamp = z.object({ plugin: name, build, invocation: name });
 export type Stamp = z.infer<typeof stamp>;
+/** Both the durable alarm and the Home clock may see a delivery fail. */
+export const wakeRetryMs = (failures: number) => Math.min(300_000, 5_000 * 2 ** (failures - 1));
+
 /** Only the trusted object asks for a wake, before it runs any plugin code.
  * The activation stamp identifies the build, not authority to use an old grant. */
 export const wakeControl = route(

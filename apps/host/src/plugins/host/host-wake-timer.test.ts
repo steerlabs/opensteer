@@ -132,3 +132,19 @@ it("coalesces reports while the plugin is still running and fences Stop", async 
   expect(timer.available("busy")).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("backs off consecutive refused wakes exponentially until a successful report", async () => {
+  const { timer, wake } = setup({ bad: 0 });
+  wake.mockRejectedValue(new Error("refused"));
+  await timer.start();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(timer.nextWakeAt).toBe(105_000);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(timer.nextWakeAt).toBe(115_000);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(timer.nextWakeAt).toBe(135_000);
+  expect(wake).toHaveBeenCalledTimes(3);
+  await timer.reported("bad", null, true, false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(timer.nextWakeAt).toBe(Date.now() + 4999);
+});

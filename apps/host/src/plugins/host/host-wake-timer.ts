@@ -1,10 +1,11 @@
+import { wakeRetryMs } from "@opensteer/plugin-host/protocol";
 import type { PluginHostStore } from "@opensteer/database";
 
 type WakeStore = Pick<PluginHostStore, "nextWakeAt" | "due">;
 type Due = Awaited<ReturnType<WakeStore["due"]>>[number];
 
 const leadMs = 15_000;
-const retryMs = 5_000;
+const retryMs = wakeRetryMs(1);
 
 /** One clock for the Home. Only the plugin can advance a schedule or decide
  * which work survived downtime. Send one wake per due plugin, never per slot. */
@@ -19,7 +20,8 @@ export class HostWakeTimer {
   readonly #deferred = new Map<string, number>();
   readonly #sending = new Map<string, { reported: boolean }>();
   #warmed: number | undefined;
-  readonly #running = new Set<string>();
+  readonly #running = new Map<string, { reported: boolean }>();
+  readonly #failures = new Map<string, number>();
   #generation = 0;
   #timer: NodeJS.Timeout | undefined;
   #lifetime: AbortController | undefined;
@@ -45,6 +47,7 @@ export class HostWakeTimer {
     this.#lifetime = undefined;
     this.#next = null;
     this.#deferred.clear();
+    this.#failures.clear();
     this.#warmed = undefined;
   }
 
@@ -57,10 +60,22 @@ export class HostWakeTimer {
   }
 
   began(plugin: string) {
-    this.#running.add(plugin);
+    this.#running.set(plugin, { reported: false });
+  }
+
+  reset(plugin: string) {
+    this.#deferred.delete(plugin);
+    this.#failures.delete(plugin);
+  }
+
+  #failed(plugin: string) {
+    const failures = (this.#failures.get(plugin) ?? 0) + 1;
+    this.#failures.set(plugin, failures);
+    this.#deferred.set(plugin, Date.now() + wakeRetryMs(failures));
   }
 
   ended(plugin: string) {
+    if (this.#lifetime && this.#running.get(plugin)?.reported === false) this.#failed(plugin);
     this.#running.delete(plugin);
     return this.refresh();
   }
@@ -69,18 +84,26 @@ export class HostWakeTimer {
    * failed delivery still naming the past must not monopolize the clock. */
   reported(plugin: string, next: number | null, runner: boolean, failed: boolean) {
     const sending = this.#sending.get(plugin);
-    if (sending) sending.reported = true;
-    if (next === null || next > Date.now()) this.#deferred.delete(plugin);
-    else if (runner || failed) this.#deferred.set(plugin, Date.now() + (failed ? retryMs : 250));
+    if (runner) {
+      if (sending) sending.reported = true;
+      const running = this.#running.get(plugin);
+      if (running) running.reported = true;
+    }
+    if (next === null || next > Date.now()) this.reset(plugin);
+    else if (failed) this.#failed(plugin);
+    else if (runner) {
+      this.#failures.delete(plugin);
+      this.#deferred.set(plugin, Date.now() + 250);
+    }
     return this.refresh();
   }
 
   #excluded() {
-    return [...this.#running, ...this.#sending.keys(), ...this.#deferred.keys()];
+    return [...this.#running.keys(), ...this.#sending.keys(), ...this.#deferred.keys()];
   }
 
   async refresh(changed?: string) {
-    if (changed) this.#deferred.delete(changed);
+    if (changed) this.reset(changed);
     const signal = this.#lifetime?.signal;
     if (!signal) return;
     const generation = ++this.#generation;
@@ -132,13 +155,13 @@ export class HostWakeTimer {
         void this.options
           .wake(item, signal)
           .then((sent) => {
-            if (signal.aborted || delivery.reported) return;
+            if (signal.aborted || delivery.reported || this.#deferred.has(id)) return;
             this.#deferred.set(id, sent ? Date.now() + retryMs : Infinity);
           })
           .catch((error: unknown) => {
             if (signal.aborted) return;
             this.options.onError(error);
-            this.#deferred.set(id, Date.now() + retryMs);
+            if (!this.#deferred.has(id)) this.#failed(id);
           })
           .finally(() => {
             this.#sending.delete(id);

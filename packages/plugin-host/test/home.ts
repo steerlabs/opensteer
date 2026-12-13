@@ -59,7 +59,7 @@ export class Home {
   tickets = new Map<string, { plugin: string; build: string; user: string | null }>();
   builds = new Map<string, string>();
   registry?: (url: URL, res: ServerResponse) => void;
-  beforeCallback?: (path: Callback) => Promise<void>;
+  beforeCallback?: (path: Callback, plugin: string) => Promise<void>;
   worker = new Workerd(
     (req, res) => {
       void text(req)
@@ -79,7 +79,7 @@ export class Home {
             res.writeHead(403).end();
             return;
           }
-          if (this.beforeCallback) await this.beforeCallback(path);
+          if (this.beforeCallback) await this.beforeCallback(path, input.plugin);
           let answer: unknown = { ok: true };
           if (path === "/report") this.reports.push(callbacks[path].input.parse(input));
           if (path === "/capabilities/settings/read")

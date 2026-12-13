@@ -12,6 +12,7 @@ import {
   context,
   headers,
   routes,
+  wakeRetryMs,
   type InvocationEnded,
   type Stamp,
   type CallbackInput,
@@ -449,10 +450,16 @@ export class PluginHost extends DurableObject<Env> {
             await home(this.env, "/wake", { ...admitted, source, phase: "end" });
           }
           if (stop.signal.aborted) return;
+          this.ctx.storage.kv.delete("failedWakes");
         } catch (error) {
           if (stop.signal.aborted || this.#lifetime.signal.aborted) return;
-          await this.#arm(Date.now() + 1000);
-          throw error;
+          const failures = (this.ctx.storage.kv.get<number>("failedWakes") ?? 0) + 1;
+          this.ctx.storage.kv.put("failedWakes", failures);
+          // Replace even an already-due alarm. Throwing from alarm() would
+          // also ask workerd to schedule its own independent retry.
+          await this.ctx.storage.setAlarm(Date.now() + wakeRetryMs(failures));
+          if (source === "wake") throw error;
+          return;
         }
         const next = this.#nextWake();
         if (!next) return;
@@ -468,7 +475,10 @@ export class PluginHost extends DurableObject<Env> {
   override async alarm() {
     // A due-now alarm may arrive while the preceding wake is still reporting.
     // Its work must not extend the request that armed it.
-    await this.#waking;
+    if (this.#waking) {
+      await this.#waking.catch(() => undefined);
+      if (this.ctx.storage.kv.get("failedWakes")) return;
+    }
     await this.#wake("alarm");
   }
 
