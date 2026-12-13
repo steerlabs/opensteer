@@ -11,7 +11,10 @@ function readKeyboard(): typeof ReactNative.Keyboard | undefined {
 }
 
 function readVisible(): boolean {
-  return readKeyboard()?.isVisible?.() ?? false;
+  const keyboard = readKeyboard();
+  if (!keyboard?.isVisible?.()) return false;
+  const height = keyboard.metrics?.()?.height;
+  return height === undefined || height > 0;
 }
 
 function setVisible(next: boolean): void {
@@ -24,11 +27,11 @@ function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
     const keyboard = readKeyboard();
     const ios = ("Platform" in ReactNative ? ReactNative.Platform?.OS : undefined) === "ios";
-    visible = keyboard?.isVisible?.() ?? false;
+    visible = readVisible();
     showSub =
-      keyboard?.addListener?.(ios ? "keyboardWillShow" : "keyboardDidShow", () =>
-        setVisible(true),
-      ) ?? null;
+      keyboard?.addListener?.(ios ? "keyboardWillShow" : "keyboardDidShow", (event) => {
+        if ((event?.endCoordinates?.height ?? 1) > 0) setVisible(true);
+      }) ?? null;
     hideSub =
       keyboard?.addListener?.(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
         setVisible(false),

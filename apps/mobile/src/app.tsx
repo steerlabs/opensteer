@@ -741,9 +741,12 @@ export function App(): ReactNode {
 
   // The gesture root encloses the navigator, so the sidebar's drag — which
   // lives inside the stack as its layout — is recognised on the UI thread.
+  // KeyboardProvider defaults to `preload={true}`, which focuses and blurs a
+  // hidden UITextField in the active window on mount and sends spurious
+  // keyboard show/hide notifications right as the first New Task screen opens.
   return (
     <GestureHandlerRootView style={styles.root}>
-      <KeyboardProvider>
+      <KeyboardProvider preload={false}>
         <DictationProvider>
           <MobileClientProvider client={client}>
             <AiSharingProvider
