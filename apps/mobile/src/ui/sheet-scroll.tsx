@@ -11,7 +11,7 @@ import { color, controlFontScaleLimit, material, radius, space, touchTarget } fr
 import { useContentInsets } from "./pane.js";
 import { useSheetChrome } from "./sheet-chrome-context.js";
 import { AppText } from "./primitives.js";
-import { useGutter, useReadingColumn } from "./screen.js";
+import { useCenteredContentInsets, useGutter } from "./screen.js";
 
 /**
  * Where a sheet's content stands, from each of the sheet's own edges: the gutter beside the safe
@@ -33,11 +33,12 @@ const GuttersContext = createContext<SheetGutters | null>(null);
 export function useSheetGutters(bottomRest: number = space[24]): SheetGutters {
   const gutter = useGutter();
   const insets = useContentInsets();
+  const sides = useCenteredContentInsets({ left: gutter, right: gutter });
   return {
     bottom: insets.bottom + bottomRest,
     gutter,
-    left: gutter + insets.left,
-    right: gutter + insets.right,
+    left: sides.paddingLeft,
+    right: sides.paddingRight,
   };
 }
 
@@ -57,7 +58,6 @@ export function SheetScroll(props: {
   readonly testID?: string;
 }): ReactNode {
   const gutters = useSheetGutters();
-  const column = useReadingColumn();
   // In the platform's own sheet bar (`sheet-chrome.ios.tsx`) the bar draws nothing here and
   // stands over the content instead: the content starts below it, and so does the scroll
   // indicator, while the list itself is the sheet's own size and scrolls to its end.
@@ -77,16 +77,13 @@ export function SheetScroll(props: {
     >
       {props.bar}
       <View
-        style={[
-          column,
-          {
-            gap: props.gap ?? space[16],
-            paddingBottom: gutters.bottom,
-            paddingTop: top + space[8],
-            paddingLeft: gutters.left,
-            paddingRight: gutters.right,
-          },
-        ]}
+        style={{
+          gap: props.gap ?? space[16],
+          paddingBottom: gutters.bottom,
+          paddingTop: top + space[8],
+          paddingLeft: gutters.left,
+          paddingRight: gutters.right,
+        }}
       >
         <GuttersContext value={gutters}>{props.children}</GuttersContext>
       </View>

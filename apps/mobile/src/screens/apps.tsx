@@ -30,7 +30,7 @@ import { useAppForeground } from "../ui/foreground.js";
 import { ActionLine } from "../ui/action-line.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, SecondaryButton, StatusDot } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { AppCoverMark, openFailedLine, openOwnApp, ownAppsFilter } from "./own-apps.js";
 
@@ -74,7 +74,6 @@ function AppsForReader(props: {
   const { deploymentId, hostClient } = props;
   const focused = useIsFocused();
   const foreground = useAppForeground();
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const visible = focused && foreground;
   // Read while in view only: a change elsewhere rereads nothing until the screen is back.
@@ -101,7 +100,7 @@ function AppsForReader(props: {
   return (
     <Screen edgeToEdge>
       <FlatList
-        contentContainerStyle={[styles.content, column, insets]}
+        contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         data={apps ?? []}
         keyExtractor={(app) => app.id}

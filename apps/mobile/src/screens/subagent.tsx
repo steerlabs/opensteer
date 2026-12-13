@@ -73,8 +73,7 @@ import { useLiquidGlass } from "../ui/glass.js";
 import { useMobileClient } from "../ui/mobile-client-context.js";
 import { appear } from "../ui/motion.js";
 import { AppText, DisplayTitle } from "../ui/primitives.js";
-import { Screen, useGutter, useReadingColumn } from "../ui/screen.js";
-import { useContentInsets } from "../ui/pane.js";
+import { Screen, useCenteredContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { useShowsLive } from "../ui/connection-live.js";
@@ -553,9 +552,7 @@ function Body(props: {
 }): ReactNode {
   const { detail, state } = props;
   const headerHeight = useHeaderHeight();
-  const gutter = useGutter();
-  const insets = useContentInsets();
-  const column = useReadingColumn();
+  const sides = useCenteredContentInsets();
   const list = useRef<ScrollViewInstance>(null);
   const tail = useRef<TailReading>({ follows: false, offset: 0 });
   // The keyboard's inset under the list, as the dock reports it: the foot is past it.
@@ -565,12 +562,11 @@ function Body(props: {
   return (
     <DockScrollView
       contentContainerStyle={[
-        column,
         styles.body,
         {
           paddingBottom: props.clearance + space[16],
-          paddingLeft: gutter + insets.left,
-          paddingRight: gutter + insets.right,
+          paddingLeft: sides.paddingLeft,
+          paddingRight: sides.paddingRight,
           paddingTop: headerHeight + space[4],
         },
       ]}

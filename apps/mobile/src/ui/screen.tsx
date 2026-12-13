@@ -1,7 +1,7 @@
-import type { ReactNode } from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { useMemo, type ReactNode } from "react";
+import { Platform, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { useSafeAreaFrame } from "react-native-safe-area-context";
-import { deriveLayout, type Layout } from "../layout.js";
+import { deriveCenteredColumnMargin, deriveLayout, type Layout } from "../layout.js";
 import { color } from "../theme.js";
 import { useContentInsets } from "./pane.js";
 
@@ -48,44 +48,79 @@ export function useGutter(): number {
 }
 
 /**
+ * Horizontal padding for a scrolling list or edge-to-edge body inside a pane:
+ * the gutter (or caller's side gutter) plus any centring margin once the pane's
+ * usable width exceeds `readingWidth`, plus each side's own safe-area/clearance
+ * inset. Keeping centring as padding lets scroll views stay full-width and keeps
+ * gutters and asymmetric insets (such as iPhone Duo's vertical bar) outside the
+ * reading measure instead of shrinking or skewing it.
+ */
+export function useCenteredContentInsets(options?: {
+  readonly left?: number;
+  readonly right?: number;
+}): {
+  readonly paddingLeft: number;
+  readonly paddingRight: number;
+} {
+  const { width } = useSafeAreaFrame();
+  const insets = useContentInsets();
+  const { gutter, readingWidth } = useLayout();
+  const usableWidth = Math.max(0, width - insets.left - insets.right);
+  const margin = deriveCenteredColumnMargin({
+    maxContentWidth: readingWidth,
+    viewportWidth: usableWidth,
+  });
+  const paddingLeft = margin + (options?.left ?? gutter) + insets.left;
+  const paddingRight = margin + (options?.right ?? gutter) + insets.right;
+  return useMemo(() => ({ paddingLeft, paddingRight }), [paddingLeft, paddingRight]);
+}
+
+/**
  * The padding a scrolling list's content takes inside an edge-to-edge screen:
- * the gutter beside each side's own inset — a notch, the vertical bar or a
- * reserved region is on one side only — and the bottom inset plus a rest, so
- * the last row clears the home indicator by more than its own line.
+ * centred horizontal padding (gutter, wide-pane margin, and each side's inset)
+ * and the bottom inset plus a rest, so the last row clears the home indicator
+ * by more than its own line.
  */
 export function useListContentInsets(bottomRest: number): {
   readonly paddingBottom: number;
   readonly paddingLeft: number;
   readonly paddingRight: number;
 } {
-  const gutter = useGutter();
-  const insets = useContentInsets();
-  return {
-    paddingBottom: insets.bottom + bottomRest,
-    paddingLeft: gutter + insets.left,
-    paddingRight: gutter + insets.right,
-  };
+  const { bottom } = useContentInsets();
+  const { paddingLeft, paddingRight } = useCenteredContentInsets();
+  const paddingBottom = bottom + bottomRest;
+  return useMemo(
+    () => ({ paddingBottom, paddingLeft, paddingRight }),
+    [paddingBottom, paddingLeft, paddingRight],
+  );
 }
 
 /**
- * The measure a single column of content holds, centred in whatever it is
- * given. A tablet is wider than anything is worth reading across: a row that
- * spans 900 points puts its own two halves too far apart to be read as one row,
- * and prose that does is read twice or not at all.
+ * The measure a single column of content holds inside a container whose outer
+ * gutters and insets are already applied (such as `<Screen>` or a padded overlay).
+ * Returns unbounded width on compact iOS screens, `960pt` on wide iOS screens,
+ * and `640pt` on Android.
  */
 export function useReadingColumn(): ViewStyle {
   const { readingWidth } = useLayout();
-  return { alignSelf: "center", maxWidth: readingWidth, width: "100%" };
+  return useMemo<ViewStyle>(
+    () =>
+      readingWidth === null
+        ? { alignSelf: "center", width: "100%" }
+        : { alignSelf: "center", maxWidth: readingWidth, width: "100%" },
+    [readingWidth],
+  );
 }
 
 /**
- * The layout this screen's pane asks for. The pane's own frame decides it, not
- * the window's: beside a docked sidebar, or beside a page, a screen has the
- * width it is drawn in.
+ * The layout this screen's pane asks for. The pane's own frame and side insets
+ * decide it, not the window's: beside a docked sidebar, vertical bar, or page,
+ * a screen has the usable width it is drawn in.
  */
 export function useLayout(): Layout {
   const { height, width } = useSafeAreaFrame();
-  return deriveLayout(width, height);
+  const insets = useContentInsets();
+  return deriveLayout(width, height, { insets, platform: Platform.OS });
 }
 
 const styles = StyleSheet.create({

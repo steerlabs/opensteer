@@ -28,7 +28,7 @@ import {
   SectionLabel,
   StatusDot,
 } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { CopyableAddressText } from "../ui/copyable-address-text.js";
 
@@ -106,7 +106,6 @@ function ChromeSettings(props: {
   readonly hostClient: HostClient;
 }): ReactNode {
   const { deploymentName, hostClient } = props;
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const focused = useIsFocused();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
@@ -146,7 +145,7 @@ function ChromeSettings(props: {
   return (
     <Screen edgeToEdge>
       <ScrollView
-        contentContainerStyle={[styles.content, column, insets]}
+        contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
       >

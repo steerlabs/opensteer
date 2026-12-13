@@ -23,7 +23,9 @@ vi.mock("../theme.js", () => ({ color: { background: "#000" } }));
 vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 0, left: 0, right: 0, top: 0 }),
 }));
-vi.mock("../ui/screen.js", () => ({ useGutter: () => 16 }));
+vi.mock("../ui/screen.js", () => ({
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
+}));
 
 function flatten(style: unknown): Record<string, unknown> {
   if (Array.isArray(style)) return Object.assign({}, ...style.map(flatten));

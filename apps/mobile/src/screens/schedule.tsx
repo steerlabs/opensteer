@@ -54,7 +54,7 @@ import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { actionLine, notDone, useScreenAction } from "../ui/client-feedback.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 import { AnchorMark, ScheduleGroupHead } from "./automation-parts.js";
@@ -125,7 +125,6 @@ function ScheduleView(props: {
 }): ReactNode {
   const { deploymentId, hostClient, triggerId } = props;
   const navigation = useNavigation();
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const focused = useIsFocused();
   const foreground = useAppForeground();
@@ -215,7 +214,7 @@ function ScheduleView(props: {
   return (
     <Screen edgeToEdge>
       <ScrollView
-        contentContainerStyle={[styles.content, column, insets]}
+        contentContainerStyle={[styles.content, insets]}
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
           <RefreshControl onRefresh={pull} refreshing={refreshing} tintColor={color.muted} />

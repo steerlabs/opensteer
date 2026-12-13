@@ -65,10 +65,11 @@ vi.mock("../ui/primitives.js", () => ({
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
   useLayout: () => ({
     gutter: 16,
     kind: harness.window.width >= 720 && harness.window.height >= 600 ? "split" : "compact",
-    readingWidth: 560,
+    readingWidth: harness.window.width >= 600 && harness.window.height >= 600 ? 960 : null,
   }),
 }));
 vi.mock("./deployment-gate.js", () => ({

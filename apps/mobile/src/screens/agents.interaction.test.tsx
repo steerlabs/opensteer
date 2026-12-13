@@ -102,6 +102,7 @@ vi.mock("../ui/pane.js", () => ({
   useContentInsets: () => ({ bottom: 12, left: 0, right: 0, top: 0 }),
 }));
 vi.mock("../ui/screen.js", () => ({
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
   useGutter: () => 16,
   useReadingColumn: () => ({}),
 }));
