@@ -7,7 +7,6 @@
     "./credentials": "./src/credentials/credential-handles.ts",
     "./network": "./src/credentials/app-network.ts",
     "./protocol": "./src/protocol.ts",
-    "./workerd-process": "./src/workerd-process.ts",
     "./worker-artifact": "./src/worker-artifact.ts"
   },
   "scripts": {
@@ -17,11 +16,9 @@
   },
   "dependencies": {
     "@cloudflare/worker-bundler": "0.2.4",
-    "@opensteer/harness": "workspace:*",
     "@opensteer/plugin-engine-app-data": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",
     "@opensteer/plugin-framework": "workspace:*",
-    "@opensteer/shared": "workspace:*",
     "apps": "workspace:*",
     "effect": "4.1.4",
     "semver": "7.8.5",
@@ -29,6 +26,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261125.1",
+    "@opensteer/harness": "workspace:*",
     "@types/node": "catalog:",
     "@types/semver": "7.7.1",
     "esbuild": "0.28.2",

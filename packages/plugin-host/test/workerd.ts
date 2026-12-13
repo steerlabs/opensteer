@@ -1,4 +1,4 @@
-import { spawnWorkerd } from "../src/workerd-process.ts";
+import { spawnSupervised, type SupervisedProcess } from "@opensteer/harness/process-supervisor";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -30,7 +30,7 @@ export class Workerd {
   readonly #home: Server;
   readonly #provider: Server;
   #directory = "";
-  #child?: ReturnType<typeof spawnWorkerd>;
+  #child?: SupervisedProcess;
   #pid: number | undefined;
   #log = "";
   url = "";
@@ -70,17 +70,7 @@ export class Workerd {
     }
   }
   async #halt() {
-    const child = this.#child;
-    if (child) {
-      const { exited } = child;
-      child.kill();
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-      try {
-        await exited;
-      } finally {
-        clearTimeout(timer);
-      }
-    }
+    await this.#child?.terminate(5000);
   }
   async restart() {
     await this.#halt();
@@ -130,24 +120,30 @@ const host :Workerd.Worker = (
     );
     this.#log = "";
     const deadline = AbortSignal.timeout(15000);
-    const child = spawnWorkerd(
-      binary,
-      ["serve", config, "--experimental"],
-      this.#directory,
-      process.env,
-      deadline,
-    );
+    // The Home's own launcher (host-launch.ts) runs workerd under the same supervisor.
+    const started = Promise.withResolvers<number>();
+    const child = spawnSupervised({
+      executable: binary,
+      args: ["serve", config, "--experimental"],
+      cwd: this.#directory,
+      environment: {},
+      privateEnvironment: true,
+      onTargetStarted: started.resolve,
+      stdin: "closed",
+      output: "raw",
+    });
     this.#child = child;
     const output = (chunk: Buffer) => {
       this.#log = (this.#log + chunk.toString()).slice(-8000);
     };
-    child.stdout.on("data", output);
-    child.stderr.on("data", output);
-    this.#pid = await child.pid;
+    child.child.stdout.on("data", output);
+    child.child.stderr.on("data", output);
     let ended = false;
-    void child.exited.then(() => {
+    const exited = child.exited.then(() => {
       ended = true;
+      throw new Error("workerd exited while starting: " + this.log);
     });
+    this.#pid = await Promise.race([started.promise, exited]);
     while (!deadline.aborted && !ended) {
       const ready = await this.request("/__host/health", { signal: deadline }).then(
         async (r) => r.ok && ((await r.json()) as { ok: boolean }).ok,
