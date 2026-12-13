@@ -2002,50 +2002,64 @@ integration.sequential("Computer use, end to end as a model sees it", () => {
       const runner = world.macId;
       const otherRunner = createId("runner");
       const tabId = BrowserSurfaceIdSchema.parse("surface-1");
-      const bind = async (
+      const makeBinding = (key: string, opened = true, caller = owner): BrowserTabOpenBinding => ({
+        callerUserId: caller,
+        idempotencyKey: key,
+        requestFingerprint: "a".repeat(64),
+        chosenSessionId: createBrowserSessionId(),
+        browserStarted: false,
+        initialPageOperationKey: key,
+        outcome: opened ? { kind: "opened", tabId } : { kind: "pending" },
+      });
+      const seedHistorical = async (
         key: string,
         identityKey: string | null,
         opened = true,
         caller = owner,
         runnerId = runner,
+        ageHours = 25,
       ) => {
-        const binding: BrowserTabOpenBinding = {
-          callerUserId: caller,
-          idempotencyKey: key,
-          requestFingerprint: "a".repeat(64),
-          chosenSessionId: createBrowserSessionId(),
-          browserStarted: false,
-          initialPageOperationKey: key,
-          outcome: opened ? { kind: "opened", tabId } : { kind: "pending" },
-        };
-        await world.store.bindBrowserTabOpen({ binding, identityKey, runnerId });
-        return binding;
+        await world.database
+          .insertInto("browserTabOpens")
+          .values({
+            ownerId: caller,
+            idempotencyKey: key,
+            binding: makeBinding(key, opened, caller),
+            identityKey,
+            runnerId,
+            createdAt: new Date(Date.now() - ageHours * 3_600_000),
+          })
+          .execute();
       };
-      await bind("guest-old", "guest");
-      await bind("guest-latest", "guest", true, owner, otherRunner);
-      await bind("profile-latest", "profile-1");
-      await bind("pending-old", "guest", false);
-      await bind("session-old", null);
-      await bind("other-owner", null, true, other);
-      await sql`update browser_tab_opens set created_at = now() - interval '25 hours'`.execute(
-        world.database,
-      );
       // Explicit ordering makes the remembered preference deterministic even with equal DB timestamps.
-      await sql`update browser_tab_opens set created_at = now() - interval '26 hours' where idempotency_key = 'guest-old'`.execute(
-        world.database,
-      );
-      const recent = await bind("recent-pending", null, false);
-      const rows = await world.database
-        .selectFrom("browserTabOpens")
-        .selectAll()
-        .where("ownerId", "=", owner)
-        .orderBy("idempotencyKey")
-        .execute();
-      expect(rows.map((row) => row.idempotencyKey)).toEqual([
-        "guest-latest",
-        "profile-latest",
-        "recent-pending",
-      ]);
+      await seedHistorical("guest-old", "guest", true, owner, runner, 26);
+      await seedHistorical("guest-latest", "guest", true, owner, otherRunner, 25);
+      await seedHistorical("profile-latest", "profile-1", true, owner, runner, 25);
+      await seedHistorical("pending-old", "guest", false, owner, runner, 25);
+      await seedHistorical("session-old", null, true, owner, runner, 25);
+      await seedHistorical("other-owner", null, true, other, runner, 25);
+      const recent = makeBinding("recent-pending", false, owner);
+      await world.store.bindBrowserTabOpen({
+        binding: recent,
+        identityKey: null,
+        runnerId: runner,
+      });
+      const loadRows = () =>
+        world.database
+          .selectFrom("browserTabOpens")
+          .selectAll()
+          .where("ownerId", "=", owner)
+          .orderBy("idempotencyKey")
+          .execute();
+      let rows: Awaited<ReturnType<typeof loadRows>> = [];
+      await vi.waitFor(async () => {
+        rows = await loadRows();
+        expect(rows.map((row) => row.idempotencyKey)).toEqual([
+          "guest-latest",
+          "profile-latest",
+          "recent-pending",
+        ]);
+      });
       expect(await world.store.getBrowserTabOpen(owner, "guest-old")).toBeNull();
       expect(await world.store.getBrowserTabOpen(owner, "recent-pending")).toEqual(recent);
       expect(await world.store.getBrowserTabOpen(other, "other-owner")).not.toBeNull();

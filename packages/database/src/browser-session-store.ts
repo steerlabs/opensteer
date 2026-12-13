@@ -2433,10 +2433,32 @@ export async function getBrowserTabOpen(
   return row ? BrowserTabOpenBindingSchema.parse(row.binding) : null;
 }
 
-// At most one bounded pass per database per minute. No timer or connection is kept between opens.
-const nextOpenPrune = new WeakMap<Kysely<DatabaseSchema>, number>();
+// At most one bounded pass per owner per database per minute. No timer or connection is kept between opens.
+const nextOpenPrune = new WeakMap<Kysely<DatabaseSchema>, Map<UserId, number>>();
+const maxTrackedPruneOwners = 1_024;
 // Detaches fire-and-forget maintenance from any foreground request's AsyncLocalStorage context.
 const detachedOpenPrune = new AsyncResource("opensteer.browser-tab-open-prune");
+
+function reserveOpenPruneSlot(
+  database: Kysely<DatabaseSchema>,
+  ownerId: UserId,
+  now: number,
+): boolean {
+  let byOwner = nextOpenPrune.get(database);
+  if (!byOwner) {
+    byOwner = new Map();
+    nextOpenPrune.set(database, byOwner);
+  }
+  if (now < (byOwner.get(ownerId) ?? 0)) return false;
+  if (byOwner.size >= maxTrackedPruneOwners) {
+    for (const [id, dueAt] of byOwner) {
+      if (now >= dueAt || byOwner.size >= maxTrackedPruneOwners) byOwner.delete(id);
+      if (byOwner.size < maxTrackedPruneOwners) break;
+    }
+  }
+  byOwner.set(ownerId, now + 60_000);
+  return true;
+}
 
 /** The operation is durable before a runtime is allowed to create or navigate a page. */
 export async function bindBrowserTabOpen(
@@ -2469,9 +2491,12 @@ export async function bindBrowserTabOpen(
     });
   await insert(database);
   const now = Date.now();
-  if (database.isTransaction || input.closing?.aborted || now < (nextOpenPrune.get(database) ?? 0))
+  if (
+    database.isTransaction ||
+    input.closing?.aborted ||
+    !reserveOpenPruneSlot(database, input.binding.callerUserId, now)
+  )
     return;
-  nextOpenPrune.set(database, now + 60_000);
   const timeout = AbortSignal.timeout(5_000);
   const signal = input.closing ? AbortSignal.any([input.closing, timeout]) : timeout;
   // Maintenance has its own budget and runs outside the foreground request's async scope.
