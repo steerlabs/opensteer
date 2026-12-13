@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router";
 import { useDesktopPlaces } from "../../desktop/places-context.js";
+import { useDesktopPointSettings } from "../../desktop/point-store.js";
 import { useDesktopTelemetry } from "../../desktop/telemetry-store.js";
 import { useShell } from "../app-shell.js";
 import { Dialog } from "../dialog.js";
@@ -41,11 +42,13 @@ function SectionLink({ section }: { section: SettingsSection }) {
 
 function SearchResults({ query }: { query: string }) {
   const { snapshot, desktopBridge, hostClient } = useShell();
+  const pointSettings = useDesktopPointSettings(desktopBridge?.point);
   const telemetry = useDesktopTelemetry(desktopBridge?.telemetry);
   const results = searchSettings(query, {
     quietTasks: snapshot.quietTasksAvailable === true && snapshot.quietTaskDays !== null,
     suggestions: snapshot.searchSuggestionsAvailable === true,
     privacy: telemetry?.available === true,
+    point: pointSettings?.available === true,
     export: !!hostClient.exportEverything,
     name: !!snapshot.ownerProfile,
   });

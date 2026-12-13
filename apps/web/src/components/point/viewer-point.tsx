@@ -1,38 +1,141 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   namedPlacePart,
   pointPixels,
   readPlacePart,
   shownPage,
+  type PointBox,
   type PointPosition,
 } from "@opensteer/client/composer-shelf";
 import type { PlaceItem } from "@opensteer/client/host";
 import type { PlaceContentPart } from "@opensteer/core";
 import { useShell } from "../app-shell.js";
+import { Icon } from "../icon.js";
+import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
 import { useToast } from "../toast.js";
 import { WindowLayer } from "../window-layer.js";
 import { usePoint } from "./point.js";
 import type { Picked } from "./submit.js";
 
 interface Frame {
+  /** The picture as it was when the person pressed Point: never the live one. */
   canvas: HTMLCanvasElement;
+  /** The live picture it was taken from, whose box the frozen one sits on. */
+  live: HTMLCanvasElement;
+  fit: string;
+  position: string;
   place: Promise<PlaceContentPart | null>;
   label: string;
   open: (pick: Picked) => void;
 }
 
+interface Geometry {
+  /** The frozen picture's box on screen. */
+  readonly rect: PointBox;
+  /** Where its pixels are drawn inside that box, after `object-fit`. */
+  readonly shown: PointBox;
+}
+
+/** A crop is pre-scaled to what a model reads well, and what a message can carry. */
+const maxLongSide = 1440;
+const maxPixelCount = 1_150_000;
+const jpegQuality = 0.82;
+const jpegFallbackQuality = 0.55;
+const jpegTargetBytes = 450_000;
+
+const liveFrame = (stage: HTMLElement | null) => {
+  const live = stage?.querySelector<HTMLCanvasElement>("canvas[data-point-frame]");
+  return live && live.width && live.height && live.getClientRects().length ? live : null;
+};
+
 /** Use only the picture presented by this stage. A transferred canvas is a
  * valid drawImage source, even though only its worker can get its context. */
 export function freezeFrame(stage: HTMLElement | null) {
-  const live = stage?.querySelector<HTMLCanvasElement>("canvas[data-point-frame]");
-  if (!live || !live.width || !live.height || !live.getClientRects().length) return null;
+  const live = liveFrame(stage);
+  if (!live) return null;
   const frame = document.createElement("canvas");
   frame.width = live.width;
   frame.height = live.height;
-  const context = frame.getContext("2d");
+  const context = frame.getContext("2d", { alpha: false });
   if (!context) return null;
   context.drawImage(live, 0, 0);
   return frame;
+}
+
+function axis(token: string | undefined, free: number): number {
+  if (!token || token === "center") return free / 2;
+  if (token.endsWith("%")) return (Number.parseFloat(token) / 100) * free;
+  if (token.endsWith("px")) return Number.parseFloat(token);
+  if (token === "left" || token === "top") return 0;
+  if (token === "right" || token === "bottom") return free;
+  return free / 2;
+}
+
+/** The box a picture's pixels fill inside its element, as `object-fit` lays them out. */
+function shownBox(rect: PointBox, image: HTMLCanvasElement, fit: string, position: string) {
+  if (fit === "fill" || !image.width || !image.height) return rect;
+  const sx = rect.width / image.width;
+  const sy = rect.height / image.height;
+  const scale =
+    fit === "cover"
+      ? Math.max(sx, sy)
+      : fit === "none"
+        ? 1
+        : fit === "scale-down"
+          ? Math.min(1, sx, sy)
+          : Math.min(sx, sy);
+  const width = image.width * scale;
+  const height = image.height * scale;
+  const [px, py] = position.trim().split(/\s+/u);
+  return {
+    x: rect.x + axis(px, rect.width - width),
+    y: rect.y + axis(py, rect.height - height),
+    width,
+    height,
+  };
+}
+
+const toJpeg = (canvas: OffscreenCanvas | HTMLCanvasElement, quality: number) =>
+  "convertToBlob" in canvas
+    ? canvas.convertToBlob({ type: "image/jpeg", quality })
+    : new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (blob) => (blob ? resolve(blob) : reject(new Error("No image"))),
+          "image/jpeg",
+          quality,
+        ),
+      );
+
+/** Crops, scales down only what a model would not read anyway, and encodes off the page. */
+async function encodeCrop(source: HTMLCanvasElement, box: PointBox): Promise<Blob> {
+  const scale = Math.min(
+    1,
+    maxLongSide / Math.max(box.width, box.height),
+    Math.sqrt(maxPixelCount / (box.width * box.height)),
+  );
+  const width = Math.max(1, Math.round(box.width * scale));
+  const height = Math.max(1, Math.round(box.height * scale));
+  const canvas =
+    typeof OffscreenCanvas === "function"
+      ? new OffscreenCanvas(width, height)
+      : Object.assign(document.createElement("canvas"), { width, height });
+  try {
+    const context = canvas.getContext("2d", { alpha: false }) as
+      CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!context) throw new Error("No context");
+    context.imageSmoothingQuality = "high";
+    context.drawImage(source, box.x, box.y, box.width, box.height, 0, 0, width, height);
+    const image = await toJpeg(canvas, jpegQuality);
+    return image.size > jpegTargetBytes ? await toJpeg(canvas, jpegFallbackQuality) : image;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 export function ViewerPoint({
@@ -48,11 +151,25 @@ export function ViewerPoint({
   const { hostClient } = useShell();
   const toast = useToast();
   const [frame, setFrame] = useState<Frame | null>(null);
+  const closeFrame = useCallback(() => {
+    setFrame((current) => {
+      if (current) releaseCanvas(current.canvas);
+      return null;
+    });
+  }, []);
+  // Turned off mid-selection: the frozen frame goes, and with it the overlay.
+  useEffect(() => {
+    if (!open) closeFrame();
+  }, [open, closeFrame]);
+  // Over a native browser view, the selection draws only once the view steps back.
+  const ready = useNativeBrowserOverlay(Boolean(open && frame));
   if (!open) return null;
   const pick = () => {
     try {
+      const live = liveFrame(stage.current);
       const canvas = freezeFrame(stage.current);
-      if (!canvas) throw new Error();
+      if (!live || !canvas) throw new Error("No picture");
+      const style = getComputedStyle(live);
       // Only a matching, already viewed document may accompany its image.
       // A navigation can never substitute a new page or silently activate one.
       const reference =
@@ -71,7 +188,18 @@ export function ViewerPoint({
           : place.kind === "window"
             ? (place.tab.appName ?? "Window")
             : "Phone";
-      setFrame({ canvas, label, place: reference, open });
+      setFrame((previous) => {
+        if (previous) releaseCanvas(previous.canvas);
+        return {
+          canvas,
+          live,
+          fit: style.objectFit || "contain",
+          position: style.objectPosition || "50% 50%",
+          label,
+          place: reference,
+          open,
+        };
+      });
     } catch {
       toast.error("Wait for a live picture, then try again.");
     }
@@ -85,87 +213,172 @@ export function ViewerPoint({
         title="Point and ask"
         onClick={pick}
       >
-        <svg
-          className="icon"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden
-        >
-          <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m3-10 10 4-4 2-2 4z" />
-        </svg>
+        <Icon name="point" />
       </button>
-      {frame ? (
+      {frame && ready ? (
         <WindowLayer>
-          <Region frame={frame} close={() => setFrame(null)} />
+          <Region frame={frame} close={closeFrame} />
         </WindowLayer>
       ) : null}
     </>
   );
 }
 
+/** Rounds to the screen's pixel grid, so the scrim's quads meet without seams. */
+const snap = (value: number, ratio: number) => Math.round(value * ratio) / ratio;
+
 function Region({ frame, close }: { frame: Frame; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const picture = useRef<HTMLDivElement>(null);
-  const outline = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ start: PointPosition; pointer: number } | null>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const size = useRef<HTMLDivElement>(null);
+  const hud = useRef<HTMLDivElement>(null);
+  const scrims = useRef<(HTMLDivElement | null)[]>([]);
+  const geometry = useRef<Geometry | null>(null);
+  const drag = useRef<{ start: PointPosition; end: PointPosition; pointer: number } | null>(null);
+  const frameRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+
+  /** Reads the screen once: on open, on resize, and when a drag starts. Never per move. */
+  const measure = () => {
+    const host = picture.current;
+    if (!host) return null;
+    const live = frame.live.isConnected && frame.live.getClientRects().length ? frame.live : null;
+    const source = (live ?? host).getBoundingClientRect();
+    const rect = { x: source.left, y: source.top, width: source.width, height: source.height };
+    if (live) {
+      host.style.transform = `translate3d(${rect.x}px, ${rect.y}px, 0)`;
+      host.style.width = `${rect.width}px`;
+      host.style.height = `${rect.height}px`;
+    }
+    const measured = {
+      rect,
+      shown: shownBox(rect, frame.canvas, frame.fit, frame.position),
+    };
+    geometry.current = measured;
+    const bar = hud.current;
+    if (bar) {
+      bar.style.setProperty("--frame-x", `${rect.x + rect.width / 2}px`);
+      bar.style.setProperty("--frame-top", `${rect.y}px`);
+      bar.style.setProperty("--frame-bottom", `${rect.y + rect.height}px`);
+    }
+    return measured;
+  };
+
+  /** Transforms only: four scrim quads, the ring and the size, in one frame. */
+  const paint = () => {
+    frameRequest.current = 0;
+    const held = drag.current;
+    const fixed = geometry.current;
+    const ring = box.current;
+    const badge = size.current;
+    if (!fixed || !ring || !badge) return null;
+    const { rect, shown } = fixed;
+    const pixels = held ? pointPixels(held.start, held.end, shown, frame.canvas) : null;
+    const ratio = window.devicePixelRatio || 1;
+    const quads: [number, number, number, number][] = [];
+    if (pixels) {
+      const kx = shown.width / frame.canvas.width;
+      const ky = shown.height / frame.canvas.height;
+      const x = snap(shown.x - rect.x + pixels.x * kx, ratio);
+      const y = snap(shown.y - rect.y + pixels.y * ky, ratio);
+      const w = snap(pixels.width * kx, ratio);
+      const h = snap(pixels.height * ky, ratio);
+      quads.push(
+        [0, 0, rect.width, y],
+        [0, y + h, rect.width, rect.height - y - h],
+        [0, y, x, h],
+        [x + w, y, rect.width - x - w, h],
+      );
+      ring.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      ring.style.width = `${w}px`;
+      ring.style.height = `${h}px`;
+      ring.hidden = false;
+      const label = `${pixels.width} × ${pixels.height}`;
+      if (badge.textContent !== label) badge.textContent = label;
+      // Under the ring's trailing corner; inside it when the frame ends first.
+      const below = y + h + 6 + 22 <= rect.height;
+      badge.style.transform = `translate3d(${Math.max(x + w, 64)}px, ${
+        below ? y + h + 6 : Math.max(0, y + h - 28)
+      }px, 0) translateX(-100%)`;
+      badge.hidden = false;
+    } else {
+      ring.hidden = true;
+      badge.hidden = true;
+    }
+    scrims.current.forEach((quad, index) => {
+      if (!quad) return;
+      const [x, y, w, h] = quads[index] ?? [0, 0, 0, 0];
+      quad.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${Math.max(0, w)}, ${Math.max(0, h)})`;
+    });
+    // Out of the pointer's way: the bar moves to the frame's foot near its top.
+    const bar = hud.current;
+    if (bar && held) {
+      const edge = held.end.y - rect.y < 72 ? "bottom" : "top";
+      if (bar.dataset["edge"] !== edge) bar.dataset["edge"] = edge;
+    }
+    return pixels;
+  };
+
+  const schedule = () => {
+    if (frameRequest.current === 0) frameRequest.current = requestAnimationFrame(paint);
+  };
+
   useLayoutEffect(() => {
     const node = dialog.current!;
     const host = picture.current!;
-    host.prepend(frame.canvas);
+    const canvas = frame.canvas;
+    canvas.className = "point-region__canvas";
+    canvas.style.objectFit = frame.fit;
+    canvas.style.objectPosition = frame.position;
+    host.prepend(canvas);
     node.showModal();
-    return () => {
-      node.close();
-      frame.canvas.remove();
+    measure();
+    paint();
+    const onResize = () => {
+      measure();
+      schedule();
     };
+    window.addEventListener("resize", onResize);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
+    observer?.observe(frame.live);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+      if (frameRequest.current !== 0) cancelAnimationFrame(frameRequest.current);
+      frameRequest.current = 0;
+      node.close();
+      canvas.remove();
+    };
+    // `measure`, `paint` and `schedule` read only refs and `frame`.
   }, [frame]);
-  const update = (event: React.PointerEvent) => {
-    const held = drag.current;
-    if (!held || held.pointer !== event.pointerId) return null;
-    const rect = frame.canvas.getBoundingClientRect();
-    const end = { x: event.clientX, y: event.clientY };
-    const corner = held.start;
-    const box = pointPixels(corner, end, rect, frame.canvas);
-    const mark = outline.current!;
-    mark.hidden = !box;
-    if (box) {
-      const sx = 100 / frame.canvas.width,
-        sy = 100 / frame.canvas.height;
-      Object.assign(mark.style, {
-        left: box.x * sx + "%",
-        top: box.y * sy + "%",
-        width: box.width * sx + "%",
-        height: box.height * sy + "%",
-      });
-    }
-    return box;
-  };
-  const finish = async (event: React.PointerEvent) => {
-    if (event.pointerId !== drag.current?.pointer) return;
-    const box = update(event);
+
+  const cancelDrag = () => {
     drag.current = null;
-    if (!box || box.width < 4 || box.height < 4) {
-      outline.current!.hidden = true;
+    paint();
+  };
+
+  const finish = async (event: React.PointerEvent) => {
+    const held = drag.current;
+    if (!held || event.pointerId !== held.pointer) return;
+    held.end = { x: event.clientX, y: event.clientY };
+    if (frameRequest.current !== 0) cancelAnimationFrame(frameRequest.current);
+    const pixels = paint();
+    drag.current = null;
+    if (!pixels || pixels.width < 4 || pixels.height < 4) {
+      paint();
       return;
     }
     setBusy(true);
-    const crop = document.createElement("canvas");
-    crop.width = box.width;
-    crop.height = box.height;
+    const ring = box.current;
+    if (ring) {
+      delete ring.dataset["flash"];
+      void ring.offsetWidth;
+      ring.dataset["flash"] = "";
+    }
     try {
-      const ctx = crop.getContext("2d");
-      if (!ctx) throw new Error();
-      ctx.drawImage(frame.canvas, box.x, box.y, box.width, box.height, 0, 0, box.width, box.height);
-      const image = await new Promise<Blob | null>((resolve) =>
-        crop.toBlob(resolve, "image/jpeg", 0.92),
-      );
-      if (!image) throw new Error();
-      const place = await frame.place;
+      const [image, place] = await Promise.all([encodeCrop(frame.canvas, pixels), frame.place]);
       if (dialog.current?.open)
         frame.open({
           id: crypto.randomUUID(),
@@ -179,42 +392,73 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
       close();
     }
   };
+
   return (
     <dialog
       ref={dialog}
       className="point-region"
       aria-label="Select an area"
-      onCancel={close}
+      data-busy={busy ? "" : undefined}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       onKeyDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => {
+        if (busy || drag.current || event.button !== 0) return;
+        if ((event.target as Element).closest(".point-hud")) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        measure();
+        const at = { x: event.clientX, y: event.clientY };
+        drag.current = { pointer: event.pointerId, start: at, end: at };
+      }}
+      onPointerMove={(event) => {
+        const held = drag.current;
+        if (!held || held.pointer !== event.pointerId) return;
+        held.end = { x: event.clientX, y: event.clientY };
+        schedule();
+      }}
+      onPointerUp={(event) => void finish(event)}
+      onLostPointerCapture={(event) => {
+        if (drag.current?.pointer === event.pointerId) cancelDrag();
+      }}
     >
-      <div className="point-region__bar">
-        <span>{busy ? "Preparing selection…" : "Drag to select an area"}</span>
-        <button type="button" className="btn" onClick={close}>
-          Cancel
-        </button>
+      <div ref={picture} className="point-region__picture">
+        {[0, 1, 2, 3].map((index) => (
+          <div
+            aria-hidden
+            className="point-region__scrim"
+            key={index}
+            ref={(node) => {
+              scrims.current[index] = node;
+            }}
+          />
+        ))}
+        <div aria-hidden className="point-region__box" hidden ref={box} />
+        <div aria-hidden className="point-size" hidden ref={size} />
       </div>
-      <div
-        ref={picture}
-        className="point-region__picture"
-        onPointerDown={(event) => {
-          if (busy || drag.current || event.button !== 0) return;
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = {
-            pointer: event.pointerId,
-            start: { x: event.clientX, y: event.clientY },
-          };
-        }}
-        onPointerMove={update}
-        onPointerUp={(event) => void finish(event)}
-        onLostPointerCapture={(event) => {
-          if (drag.current?.pointer === event.pointerId) {
-            drag.current = null;
-            outline.current!.hidden = true;
-          }
-        }}
-      >
-        <div hidden ref={outline} className="point-region__outline" />
+      <div className="point-hud" data-edge="top" ref={hud} role="status">
+        {busy ? (
+          <>
+            <span aria-hidden className="spinner" />
+            <span>Preparing selection…</span>
+          </>
+        ) : (
+          <>
+            <span>Drag to select an area</span>
+            <kbd>esc</kbd>
+          </>
+        )}
+        <button
+          aria-label="Cancel selection"
+          className="point-hud__close"
+          onClick={close}
+          title="Cancel"
+          type="button"
+        >
+          <Icon name="close" />
+        </button>
       </div>
     </dialog>
   );

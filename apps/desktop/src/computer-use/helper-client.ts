@@ -684,25 +684,29 @@ export class ComputerUseHelperClient {
     const socket = await withComputerUseHelperLifecycleLock(
       { deadline: due, lockPath: this.#options.helperLockPath, now: this.#now },
       async () => {
-        await this.#verifyHelperSignature();
         this.#requireGeneration(generation);
         this.#requireTime(due);
         const fresh = this.#launchFresh;
         // Whatever holds the socket after an unverifiable replacement is not
         // a helper to talk to, and nothing is launched just to stop it.
-        if (fresh && !launch) throw new HelperNotRunning();
+        if (!fresh) {
+          const existing = await this.#openSocket(generation).catch((error: unknown) => {
+            if (!isSignedHelperSocketAbsent(error)) throw error;
+            return null;
+          });
+          // Every connected peer is verified below, before hello. Only a
+          // launch needs to verify the installed bundle on disk as well.
+          if (existing) return existing;
+        }
+        if (!launch) throw new HelperNotRunning();
+        await this.#verifyHelperSignature();
+        this.#requireGeneration(generation);
+        this.#requireTime(due);
         if (fresh) {
           // The socket belongs to a process this app could not verify. The
           // new instance binds the path again on start, and polling before it
           // has would find the old listener, so the path goes first.
           await unlink(this.#options.socketPath).catch(() => undefined);
-        } else {
-          const existing = await this.#openSocket(generation).catch((error: unknown) => {
-            if (!isSignedHelperSocketAbsent(error)) throw error;
-            return null;
-          });
-          if (existing) return existing;
-          if (!launch) throw new HelperNotRunning();
         }
         await this.#launchHelper(fresh);
         this.#requireGeneration(generation);

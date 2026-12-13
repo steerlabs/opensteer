@@ -1,3 +1,4 @@
+import { DesktopPointRows } from "./desktop-point.js";
 import { DesktopUpdatesRow } from "./desktop-updates.js";
 import { DesktopTelemetryGroup } from "./desktop-telemetry.js";
 import { RemoteDesktopUpdateSection } from "./remote-desktop-update.js";
@@ -36,6 +37,7 @@ export function GeneralSection({ view }: { readonly view: SettingsView }) {
         <QuietTasksRow />
         <SearchSuggestionsRow />
         <NotificationsRow />
+        <DesktopPointRows bridge={desktopBridge?.point} />
       </SettingsGroup>
       <DesktopTelemetryGroup bridge={desktopBridge?.telemetry} />
       <SettingsGroup heading="System" headingId="settings-general-system">

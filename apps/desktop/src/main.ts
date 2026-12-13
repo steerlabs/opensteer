@@ -1,5 +1,5 @@
 import { openInChrome } from "./app/open-in-chrome.js";
-import { DesktopPoint, pointMenu } from "./app/point.js";
+import { DesktopPoint, DesktopPointSettings, syncPointMenu } from "./app/point.js";
 import { IphoneService } from "./iphone/iphone-service.js";
 import { IphoneStore } from "./iphone/iphone-store.js";
 import { IphoneSetup } from "./iphone/iphone-setup.js";
@@ -89,6 +89,7 @@ import {
   dialog,
   ipcMain,
   Menu,
+  globalShortcut,
   nativeImage,
   net,
   Notification,
@@ -2223,7 +2224,16 @@ async function runDesktop(
     transport: loaded.config.accountUrl ? accountDirectory : null,
   });
   const nudgedWaitingCloudComputers = new Set<string>();
-  const point = new DesktopPoint({
+  const pointSettings = new DesktopPointSettings({
+    available: process.platform === "darwin" && computerUse.supported,
+    filePath: path.join(loaded.config.dataDirectory, "point-settings.json"),
+    shortcutRegistrar: globalShortcut,
+    signal: shutdown.signal,
+    pick: () => void point.pick(),
+    clear: () => point.clear(),
+  });
+  const point: DesktopPoint = new DesktopPoint({
+    settings: pointSettings,
     computer: computerUse,
     home: () => access.snapshot().selectedDeploymentId ?? null,
     admits: admitsHomeUi,
@@ -2233,6 +2243,9 @@ async function runDesktop(
     workspaceFocused: () => Boolean(appWindow && !appWindow.isDestroyed() && appWindow.isFocused()),
     openSettings: () => computerUsePermissionsPanel.openSystemSettings("screen-recording"),
   });
+  const detachPointMenu = pointSettings.subscribe((state) =>
+    syncPointMenu(Menu.getApplicationMenu(), state),
+  );
   const detachPointLock = localVisibility.screenLock.subscribe((locked) => {
     if (locked) point.clear();
   });
@@ -2246,6 +2259,7 @@ async function runDesktop(
   shutdown.signal.addEventListener(
     "abort",
     () => {
+      detachPointMenu();
       detachPointLock();
       detachPointHome();
       point.clear();
@@ -2253,6 +2267,7 @@ async function runDesktop(
     { once: true },
   );
   const unregisterBridge = registerDesktopBridge({
+    pointSettings,
     pointSubscription: (sender, input) => point.subscribe(sender, input),
     updates: {
       state: () => updater.state(),
@@ -2553,7 +2568,9 @@ async function runDesktop(
       });
       contents.once("destroyed", () => {
         point.documentEnded(contents);
-        if (workspaceContents === contents) workspaceContents = null;
+        if (workspaceContents === contents) {
+          workspaceContents = null;
+        }
         detachMcpAuthorization();
       });
       // Electron never tells main's Host route its page went away, so neither does the page's
@@ -2901,15 +2918,7 @@ async function runDesktop(
   Menu.setApplicationMenu(
     createDesktopApplicationMenu({
       quit: quitRouting.actions,
-      ...(process.platform === "darwin" && computerUse.supported
-        ? {
-            pointItems: pointMenu(
-              point,
-              path.join(loaded.config.dataDirectory, "point-shortcut"),
-              shutdown.signal,
-            ),
-          }
-        : {}),
+      pointSettings,
       displayName: resolveDesktopAppBranding(app.getVersion()).displayName,
       workspaceContents: (window) => (mainWindows.owns(window) ? window.webContents : null),
       browserKey: (key) => browserPresentation.menuKey(key),

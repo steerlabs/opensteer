@@ -623,6 +623,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     await expect(harness.client.handshake()).resolves.toMatchObject({ helperVersion: "1" });
     expect(harness.commands()).toContain(`/usr/bin/open -g -a ${harness.helperAppPath}`);
     // The signature is checked before anything is launched.
+    expect(harness.commands()).toContain("/usr/bin/codesign");
     expect(harness.commands().indexOf("/usr/bin/codesign")).toBeLessThan(
       harness.commands().indexOf("/usr/bin/open"),
     );
@@ -650,6 +651,17 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
     expect(harness.commands()).not.toContain("/usr/bin/open");
   });
 
+  it("verifies the live peer on every reconnect without checking the installed bundle", async () => {
+    const verifyPeer = vi.fn(async () => undefined);
+    const harness = await helperHarness({ verifyPeer });
+    await harness.client.handshake();
+    await harness.client.disconnect();
+    await harness.client.handshake();
+    expect(verifyPeer).toHaveBeenCalledTimes(2);
+    expect(harness.commands()).not.toContain("/usr/bin/codesign");
+    expect(harness.commands()).not.toContain("/usr/bin/open");
+  });
+
   it("verifies the connected socket peer before sending hello", async () => {
     const verifyPeer = vi.fn(async () => {
       throw new Error("wrong peer");
@@ -671,6 +683,7 @@ describe.runIf(process.platform === "darwin")("ComputerUseHelperClient", () => {
 
     await expect(harness.client.handshake()).resolves.toMatchObject({ helperVersion: "1" });
 
+    expect(harness.commands()).toContain("/usr/bin/codesign");
     expect(harness.commands()).toContain(`/usr/bin/open -n -g -a ${harness.helperAppPath}`);
     // The listener that held the socket at launch was never spoken to: the
     // new instance's was, once it had bound the path again.

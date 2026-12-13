@@ -10,6 +10,7 @@ import {
   desktopHomeUiOrigin,
   type DeploymentAccessSnapshot,
   type DesktopPasswordsStatus,
+  type DesktopPointState,
 } from "@opensteer/protocol/desktop";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { DesktopHostTransport } from "../connections/host-transport.js";
@@ -66,6 +67,14 @@ const computerAppSetupUnused = {
   open: async () => ({ opened: false }),
   showAgain: async () => undefined,
   status: async () => ({ setup: null }),
+};
+
+const pointState: DesktopPointState = {
+  available: true,
+  enabled: true,
+  activeShortcut: "Alt+Space",
+  shortcut: "Alt+Space",
+  conflict: false,
 };
 
 describe("desktop bridge", () => {
@@ -150,6 +159,12 @@ describe("desktop bridge", () => {
           downloadPercent: null,
           failed: null,
         }),
+      },
+      pointSettings: {
+        state: () => pointState,
+        subscribe: () => () => undefined,
+        setEnabled: () => pointState,
+        setShortcut: () => pointState,
       },
       telemetry: {
         state: () => ({
@@ -359,6 +374,7 @@ describe("desktop bridge", () => {
       desktopBridgeChannels.workspaceTabCommand,
       desktopBridgeChannels.appLink,
       desktopBridgeChannels.pointPicked,
+      desktopBridgeChannels.pointSettingsChanged,
       desktopBridgeChannels.deploymentAccessSnapshotChanged,
       desktopBridgeChannels.hostWebSocketEvent,
       desktopBridgeChannels.hostMediaPort,
@@ -628,6 +644,58 @@ describe("desktop bridge", () => {
       message: "Opensteer could not read that Passwords request or answer.",
     });
     handlers.unregister();
+  });
+
+  it("validates Point settings and broadcasts changes only to authorized subscribers", () => {
+    const listeners = new Set<(state: DesktopPointState) => void>();
+    const setEnabled = vi.fn(() => ({
+      ...pointState,
+      enabled: false,
+      activeShortcut: "" as const,
+    }));
+    const setShortcut = vi.fn(() => pointState);
+    const handlers = registerWith(passwordsPort(), {}, undefined, {
+      pointSettings: {
+        state: () => pointState,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        setEnabled,
+        setShortcut,
+      },
+    });
+    const event = ipcEvent("app://opensteer/settings/general");
+    const envelope = { bridgeToken: "b".repeat(43) };
+    const { getPointSettings, setPointEnabled, setPointShortcut, pointSettingsChanged } =
+      desktopBridgeChannels;
+    try {
+      expect(() =>
+        handlers.invoke(getPointSettings, ipcEvent("https://other.test"), envelope),
+      ).toThrow();
+      expect(handlers.invoke(getPointSettings, event, envelope)).toEqual(pointState);
+      expect(() =>
+        handlers.invoke(setPointEnabled, event, { ...envelope, input: "false" }),
+      ).toThrow();
+      expect(() =>
+        handlers.invoke(setPointShortcut, event, { ...envelope, input: "Alt+Q" }),
+      ).toThrow();
+      expect(setEnabled).not.toHaveBeenCalled();
+      expect(setShortcut).not.toHaveBeenCalled();
+      handlers.invoke(setPointShortcut, event, { ...envelope, input: "Alt+Space" });
+      expect(setShortcut).toHaveBeenCalledWith("Alt+Space");
+      const next = handlers.invoke(setPointEnabled, event, { ...envelope, input: false });
+      expect(setEnabled).toHaveBeenCalledWith(false);
+      expect(next).toMatchObject({ enabled: false });
+      for (const listener of listeners) listener(pointState);
+      expect(event.sender.send).toHaveBeenCalledWith(pointSettingsChanged, pointState);
+      Object.assign(event.sender.mainFrame, { url: "https://other.test" });
+      for (const listener of listeners) listener(pointState);
+      expect(event.sender.send).toHaveBeenCalledOnce();
+    } finally {
+      handlers.unregister();
+    }
+    expect(listeners.size).toBe(0);
   });
 
   it("bridges telemetry preferences, notice acknowledgement, broadcasts changes, enforces strict renderer payloads, and reports error boundaries", async () => {

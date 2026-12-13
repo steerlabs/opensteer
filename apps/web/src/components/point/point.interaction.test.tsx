@@ -3,7 +3,12 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import { hostMessageOutbox, taskList } from "@opensteer/client/host";
 import { pointTasks } from "@opensteer/client/composer-shelf";
-import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
+import type {
+  DesktopPointBridge,
+  DesktopPointEvent,
+  DesktopPointState,
+  OpensteerDesktopBridge,
+} from "@opensteer/protocol/desktop";
 import { viewerPictures } from "../browser/picture-source.test-support.js";
 import { pointDraft } from "./submit.js";
 import {
@@ -14,12 +19,38 @@ import {
   history,
   mount,
   pageTab,
+  settle,
   tabSearch,
+  typeInto,
+  until,
   write,
 } from "../workspace/workspace.interaction.test-support.js";
 
-let receive: Parameters<NonNullable<OpensteerDesktopBridge["onPoint"]>>[1] | undefined;
+// Picks from a Mac app name their source only where this Mac is known: the
+// app shell learns that from the desktop. A test stands in for it here.
+const local = vi.hoisted(() => ({ machineId: null as string | null }));
+vi.mock("../workspace/workspace-context.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../workspace/workspace-context.js")>();
+  const held = new WeakMap<object, object>();
+  return {
+    ...actual,
+    useWorkspace: () => {
+      const value = actual.useWorkspace();
+      if (!local.machineId || value.localMachine) return value;
+      let next = held.get(value);
+      if (!next) {
+        next = { ...value, localMachine: { machineId: local.machineId, useApp: null } };
+        held.set(value, next);
+      }
+      return next as typeof value;
+    },
+  };
+});
+
+type Listener = Parameters<NonNullable<OpensteerDesktopBridge["onPoint"]>>[1];
+let receive: Listener | undefined;
 const show = vi.fn();
+const fit = vi.fn();
 const bridge = {
   setBadgeCount: async () => undefined,
   onPoint: (_home, listener) => {
@@ -29,25 +60,33 @@ const bridge = {
     };
   },
 } satisfies Pick<OpensteerDesktopBridge, "onPoint" | "setBadgeCount">;
+const shell = { desktopBridge: bridge as unknown as OpensteerDesktopBridge };
 
-async function pick(inWorkspace = false) {
+type Crop = NonNullable<DesktopPointEvent["crop"]>;
+const picture: Crop = { label: "Notes", jpeg: "/9j/2Q==" };
+
+async function deliver(crop: Crop | null, options: { inWorkspace?: boolean; panel?: string } = {}) {
   expect(receive).toBeDefined();
   await act(async () =>
     receive!(
       {
         generation: crypto.randomUUID(),
-        crop: { label: "Notes", jpeg: "/9j/2Q==" },
-        inWorkspace,
+        crop,
+        inWorkspace: options.inWorkspace ?? false,
+        ...(options.panel ? { panel: options.panel } : {}),
       },
       show,
+      fit,
     ),
   );
+}
+
+async function pick(inWorkspace = false, crop: Crop = picture) {
+  await deliver(crop, { inWorkspace });
   const textarea = document.querySelector<HTMLTextAreaElement>(".point-composer textarea");
   expect(textarea).toBeTruthy();
   return textarea!;
 }
-
-const shell = { desktopBridge: bridge as unknown as OpensteerDesktopBridge };
 
 async function submit(field: HTMLTextAreaElement) {
   const opened = deferred<void>();
@@ -61,16 +100,68 @@ async function submit(field: HTMLTextAreaElement) {
   expect(document.querySelector(".point-composer")).toBeNull();
 }
 
+async function escape(target: Element = document.activeElement ?? document.body) {
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }),
+    );
+  });
+}
+
+const card = () => document.querySelector<HTMLElement>(".point-composer .point-card");
+const compose = () => card()!.querySelector<HTMLElement>(".point-compose")!;
+const sheet = () => card()!.querySelector<HTMLElement>(".point-sheet-slot > .point-sheet");
+const footer = () => card()!.querySelector<HTMLElement>(".point-footer")!;
+const send = () => card()!.querySelector<HTMLButtonElement>(".composer__send")!;
+const destination = () => card()!.querySelector<HTMLButtonElement>(".point-destination")!;
+
+/** What the last message put in the outbox carries: its words, places and files. */
+function sent(enqueue: { readonly mock: { readonly calls: readonly (readonly unknown[])[] } }) {
+  const command = enqueue.mock.calls.at(-1)?.[0] as
+    { readonly content: readonly { readonly type: string; readonly text?: string }[] } | undefined;
+  const content = command?.content ?? [];
+  return {
+    text: content.find((part) => part.type === "text")?.text,
+    places: content.filter((part) => part.type !== "text" && part.type !== "artifact"),
+    files: content.filter((part) => part.type === "artifact").length,
+  };
+}
+
+/** A Mac's Point and Ask settings port, as Settings changes it. */
+function pointSettings() {
+  let listener: ((state: DesktopPointState) => void) | null = null;
+  const state = (enabled: boolean): DesktopPointState => ({
+    available: true,
+    enabled,
+    shortcut: "Alt+Space",
+    activeShortcut: "Alt+Space",
+    conflict: false,
+  });
+  const port: DesktopPointBridge = {
+    get: async () => state(true),
+    setEnabled: async (enabled) => state(enabled),
+    setShortcut: async () => state(true),
+    onChanged: (next) => {
+      listener = next;
+      return () => {
+        listener = null;
+      };
+    },
+  };
+  return { port, turn: (enabled: boolean) => act(async () => listener?.(state(enabled))) };
+}
+
 it("keeps picks local and independent until Ask and discards them on dismissal", async () => {
   await mount("/", { shell, strict: true });
   const create = vi.spyOn(client, "createThread");
   const reserve = vi.spyOn(client, "createAttachment");
   await pick();
   await pick();
-  expect(document.querySelectorAll(".point-pick")).toHaveLength(2);
-  await click(document.querySelector(".point-pick button[aria-label='Remove Notes']")!);
-  expect(document.querySelectorAll(".point-pick")).toHaveLength(1);
-  await click(document.querySelector(".point-top button")!);
+  expect(card()!.querySelectorAll(".shelf-piece--image")).toHaveLength(2);
+  expect(card()!.querySelector("textarea")!.placeholder).toBe("Ask about these…");
+  await click(card()!.querySelector("button[aria-label='Remove Notes']")!);
+  expect(card()!.querySelectorAll(".shelf-piece--image")).toHaveLength(1);
+  await click(card()!.querySelector(".point-close")!);
   expect(document.querySelector(".point-composer")).toBeNull();
   expect(create).not.toHaveBeenCalled();
   expect(reserve).not.toHaveBeenCalled();
@@ -93,30 +184,41 @@ it("offers a browser pick only for a live, unprotected picture", async () => {
   expect(action()).toBeNull();
 });
 
-it("starts one ordinary task on send, then targets the same task for a follow-up", async () => {
+it("starts one ordinary task on send and opens it", async () => {
   await mount("/", { shell });
   const create = vi.spyOn(client, "createThread");
   const reserve = vi.spyOn(client, "createAttachment");
-  const first = await pick();
-  await write(first, "Check this");
-  expect(document.querySelector(".point-composer [role=status]")?.textContent).toBeUndefined();
-  expect(document.querySelector<HTMLButtonElement>(".point-send")!.disabled).toBe(false);
-  await submit(first);
-  const path = history.at(-1)!.path;
-  expect(path).toMatch(/^\/tasks\//);
+  const field = await pick();
+  await write(field, "Check this");
+  expect(document.querySelector(".point-composer [role=status]")).toBeNull();
+  expect(send().disabled).toBe(false);
+  expect(send().getAttribute("aria-label")).toBe("Ask");
+  await submit(field);
+  expect(history.at(-1)!.path).toMatch(/^\/tasks\//);
   expect(create).toHaveBeenCalledTimes(1);
   expect(reserve).toHaveBeenCalledWith(
     expect.objectContaining({ name: "Notes selection.jpg", sizeBytes: 4 }),
   );
   expect(show).toHaveBeenCalled();
-  const second = await pick(true);
-  expect(document.querySelector<HTMLSelectElement>(".point-top select")!.value).toBe(
-    decodeURIComponent(path.slice(7)),
-  );
-  await write(second, "And this one");
-  await submit(second);
-  expect(reserve).toHaveBeenCalledTimes(2);
-  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it("in the workspace follows up in the open task instead of starting another", async () => {
+  await mount("/", { shell });
+  const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+  const path = "/tasks/" + encodeURIComponent(task.threadId);
+  await act(async () => {
+    await goTo!(path);
+  });
+  const create = vi.spyOn(client, "createThread");
+  const reserve = vi.spyOn(client, "createAttachment");
+  const field = await pick(true);
+  expect(destination().getAttribute("aria-label")).toBe(`Send to: ${task.title}`);
+  expect(footer().querySelector(".exec-controls")).toBeNull();
+  expect(["Reply", "Queue"]).toContain(send().getAttribute("aria-label"));
+  await write(field, "And this one");
+  await submit(field);
+  expect(reserve).toHaveBeenCalledTimes(1);
+  expect(create).not.toHaveBeenCalled();
   expect(history.at(-1)?.path).toBe(path);
 });
 
@@ -127,11 +229,293 @@ it("outside the workspace defaults to a new task even with a task open and clear
     await goTo!("/tasks/" + encodeURIComponent(task.threadId));
   });
   await pick(false);
-  expect(document.querySelector<HTMLSelectElement>(".point-top select")!.value).toBe("");
-  await act(async () =>
-    receive!({ generation: crypto.randomUUID(), crop: null, inWorkspace: false }, show),
-  );
+  expect(destination().getAttribute("aria-label")).toBe("Send to: New task");
+  await deliver(null);
   expect(document.querySelector(".point-composer")).toBeNull();
+});
+
+it("keeps Full access out of the footer: it lives in the AI sheet, drawn in the card", async () => {
+  await mount("/", { shell });
+  await pick();
+  const controls = footer().querySelector(".exec-controls");
+  expect(controls).not.toBeNull();
+  expect(footer().textContent).not.toContain("Full access");
+  expect(footer().querySelector('[aria-label^="Access"]')).toBeNull();
+  await click(controls!.querySelector("button")!);
+  const menu = sheet();
+  expect(menu).not.toBeNull();
+  expect(menu!.classList.contains("popover--execution")).toBe(true);
+  // A sheet in the card, never a float over the page.
+  expect(menu!.classList.contains("popover")).toBe(false);
+  expect(document.querySelector(".popover")).toBeNull();
+  expect(compose().hidden).toBe(true);
+  expect(menu!.querySelector(".execution-menu__bottom")?.textContent).toContain("Full access");
+  await escape();
+  expect(sheet()).toBeNull();
+  expect(compose().hidden).toBe(false);
+  expect(document.querySelector(".point-composer")).not.toBeNull();
+});
+
+it("sends to a task chosen in the Send to sheet, or back to a new task", async () => {
+  await mount("/", { shell });
+  const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+  const field = await pick();
+  expect(destination().getAttribute("aria-label")).toBe("Send to: New task");
+  await click(destination());
+  const menu = sheet()!;
+  expect(menu.getAttribute("aria-label")).toBe("Send to");
+  const search = menu.querySelector<HTMLInputElement>('input[aria-label="Search tasks"]')!;
+  expect(document.activeElement).toBe(search);
+  expect(menu.querySelector('[role="group"][aria-label]')).not.toBeNull();
+  await typeInto(search, "no task is called this");
+  expect(sheet()!.querySelector(".picker__empty")?.textContent).toContain("No tasks match");
+  await typeInto(search, "");
+  const row = [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+    (candidate) => candidate.title === task.title,
+  )!;
+  await click(row);
+  expect(sheet()).toBeNull();
+  expect(destination().getAttribute("aria-label")).toBe(`Send to: ${task.title}`);
+  expect(footer().querySelector(".exec-controls")).toBeNull();
+  expect(["Reply", "Queue"]).toContain(send().getAttribute("aria-label"));
+  expect(document.activeElement).toBe(field);
+  await click(destination());
+  await click(sheet()!.querySelector('[role="menuitemradio"]')!);
+  expect(destination().getAttribute("aria-label")).toBe("Send to: New task");
+  expect(footer().querySelector(".exec-controls")).not.toBeNull();
+  expect(send().getAttribute("aria-label")).toBe("Ask");
+});
+
+it("sends selected text as a quote ahead of the question, even on a model that can't see images", async () => {
+  await mount("/", { shell });
+  // No model here can see images.
+  const seen = new WeakSet<object>();
+  const blind = (value: unknown) => {
+    if (typeof value !== "object" || value === null || seen.has(value)) return;
+    seen.add(value);
+    if ("modelId" in value && "displayName" in value)
+      (value as { acceptsImages?: boolean }).acceptsImages = false;
+    for (const child of Object.values(value)) blind(child);
+  };
+  for (const environment of client.getSnapshot().environments) blind(environment.harnessCatalogs);
+  const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
+  const reserve = vi.spyOn(client, "createAttachment");
+  // A picture waits for a model that can see it...
+  await pick();
+  expect(card()!.querySelector(".composer__notice")?.textContent).toBe(
+    "This model can’t see images. Choose another model or task.",
+  );
+  const field = await pick(false, { label: "Notes", selectedText: "First line\nSecond line" });
+  await click(card()!.querySelector("button[aria-label='Remove Notes']")!);
+  // ...and the words of a page or an app do not.
+  expect(card()!.querySelector(".composer__notice")).toBeNull();
+  expect(field.placeholder).toBe("Ask about this text…");
+  const quote = card()!.querySelector<HTMLElement>(".point-quote")!;
+  expect(quote.querySelector(".shelf-piece__title")?.textContent).toBe("“First line”");
+  expect(quote.querySelector(".shelf-piece__subtitle")?.textContent).toBe("Notes · 22 chars");
+  await click(quote.querySelector(".point-quote__open")!);
+  expect(sheet()?.querySelector("blockquote")?.textContent).toBe("First line\nSecond line");
+  expect(compose().hidden).toBe(true);
+  await escape();
+  expect(sheet()).toBeNull();
+  expect(card()!.querySelector(".point-source")).toBeNull();
+  await write(field, "What is this?");
+  expect(document.querySelector(".point-composer [role=status]")).toBeNull();
+  expect(send().disabled).toBe(false);
+  await submit(field);
+  expect(reserve).not.toHaveBeenCalled();
+  expect(sent(enqueue)).toEqual({
+    text: "> First line\n> Second line\n\nWhat is this?",
+    places: [],
+    files: 0,
+  });
+});
+
+it("names a quote's source only once the source chip is turned on", async () => {
+  local.machineId = client.getSnapshot().machines[0]?.id ?? null;
+  try {
+    expect(local.machineId).not.toBeNull();
+    await mount("/", { shell });
+    const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+    const enqueue = vi.spyOn(hostMessageOutbox(client)!, "enqueue");
+    const text: Crop = { label: "Notes", selectedText: "Ship it", bundleId: "com.apple.Notes" };
+    const ask = async (withSource: boolean) => {
+      const field = await pick(false, text);
+      const chip = card()!.querySelector<HTMLButtonElement>(".point-source__toggle")!;
+      expect(chip.getAttribute("aria-pressed")).toBe("false");
+      expect(chip.textContent).toBe("Notes");
+      if (withSource) await click(chip);
+      expect(chip.getAttribute("aria-pressed")).toBe(String(withSource));
+      await click(destination());
+      await click(
+        [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+          (row) => row.title === task.title,
+        )!,
+      );
+      await write(field, "Agreed?");
+      await submit(field);
+      return sent(enqueue);
+    };
+    expect(await ask(false)).toEqual({ text: "> Ship it\n\nAgreed?", places: [], files: 0 });
+    expect(await ask(true)).toEqual({
+      text: "> Ship it\n> — Notes\n\nAgreed?",
+      places: [expect.objectContaining({ type: "computer-app", name: "Notes" })],
+      files: 0,
+    });
+  } finally {
+    local.machineId = null;
+  }
+});
+
+it("hides Point and dismisses an open composer when it is turned off in Settings", async () => {
+  const settings = pointSettings();
+  const pictures = viewerPictures();
+  await mount((source) => "/" + tabSearch(pageTab(source)), {
+    pictures: () => pictures.source,
+    shell: {
+      desktopBridge: { ...bridge, point: settings.port } as unknown as OpensteerDesktopBridge,
+    },
+  });
+  await act(async () => pictures.draw({ width: 960, height: 600, geometryRevision: 1 }));
+  const action = () => document.querySelector('button[aria-label="Point and ask"]');
+  expect(action()).not.toBeNull();
+  await pick();
+  await settings.turn(false);
+  expect(document.querySelector(".point-composer")).toBeNull();
+  expect(action()).toBeNull();
+  // Nothing opens while it is off.
+  await deliver(picture);
+  expect(document.querySelector(".point-composer")).toBeNull();
+  await settings.turn(true);
+  expect(action()).not.toBeNull();
+});
+
+it("keeps the viewer picker available outside macOS when desktop Point is unavailable", async () => {
+  const unavailable = {
+    get: vi.fn(async () => ({
+      available: false,
+      enabled: false,
+      shortcut: "Alt+Space" as const,
+      activeShortcut: "" as const,
+      conflict: false,
+    })),
+    setEnabled: vi.fn(),
+    setShortcut: vi.fn(),
+    onChanged: vi.fn(() => () => {}),
+  };
+  const pictures = viewerPictures();
+  await mount((source) => "/" + tabSearch(pageTab(source)), {
+    pictures: () => pictures.source,
+    shell: {
+      desktopBridge: { ...bridge, point: unavailable } as unknown as OpensteerDesktopBridge,
+    },
+  });
+  await act(async () => pictures.draw({ width: 960, height: 600, geometryRevision: 1 }));
+  expect(document.querySelector('button[aria-label="Point and ask"]')).not.toBeNull();
+});
+
+it("keeps a new selection that arrives while Send is in flight", async () => {
+  await mount("/", { shell });
+  const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+  let releaseSend!: () => void;
+  const sendBlocked = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  vi.spyOn(hostMessageOutbox(client)!, "enqueue").mockImplementationOnce(async () => {
+    await sendBlocked;
+    return {} as never;
+  });
+  const field = await pick(false, { selectedText: "First quote", label: "Notes" });
+  await click(destination());
+  await click(
+    [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+      (row) => row.title === task.title,
+    )!,
+  );
+  await write(field, "Check first");
+  await click(send());
+  await deliver({ selectedText: "Arrived mid-send", label: "Safari" }, { inWorkspace: false });
+  await act(async () => {
+    releaseSend();
+    await Promise.resolve();
+  });
+  // The sent quote is cleared, while the mid-send selection remains open for the next question.
+  const chips = await until("the mid-send selection should remain alone", () => {
+    const found = [...document.querySelectorAll("[data-shelf-pick]")].map((node) =>
+      node.textContent?.trim(),
+    );
+    return found.length === 1 ? found : null;
+  });
+  expect(chips![0]).toContain("Arrived mid-send");
+});
+
+it("draws a desktop panel in its own window and fits it once its styles can paint", async () => {
+  await mount("/", { shell });
+  // The panel window the desktop opens for this pick, with nothing loaded in it yet.
+  const doc = document.implementation.createHTMLDocument("");
+  const events = new EventTarget();
+  const panel = {
+    document: doc,
+    closed: false,
+    close() {
+      this.closed = true;
+    },
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+  };
+  vi.spyOn(window, "open").mockReturnValue(panel as unknown as Window);
+  const resized: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      readonly #callback: () => void;
+      constructor(callback: () => void) {
+        this.#callback = callback;
+      }
+      observe(target: Element) {
+        if (target.classList.contains("point-card")) resized.push(() => this.#callback());
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  let height = 212.4;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const tall = this.classList.contains("point-card") ? height : 0;
+    return {
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 440,
+      bottom: tall,
+      width: 440,
+      height: tall,
+    } as DOMRect;
+  });
+  fit.mockClear();
+  await deliver(picture, { panel: crypto.randomUUID() });
+  const panelCard = await until("the panel never drew its card", () => {
+    const found = doc.querySelector<HTMLElement>(".point-card");
+    if (!found) throw new Error("No card");
+    return found;
+  });
+  expect(doc.body.className).toBe("point-window");
+  expect(panelCard.getAttribute("role")).toBe("dialog");
+  expect(panelCard.querySelector("textarea")).not.toBeNull();
+  expect(doc.querySelector("dialog")).toBeNull();
+  expect(document.querySelector(".point-composer")).toBeNull();
+  await until("the panel was never fitted", () => expect(fit).toHaveBeenCalledWith(213));
+  expect(fit).toHaveBeenCalledTimes(1);
+  height = 301.2;
+  for (const notify of resized) notify();
+  await until("the panel never followed its card", () => expect(fit).toHaveBeenLastCalledWith(302));
+  // An unchanged size asks the window for nothing.
+  for (const notify of resized) notify();
+  await settle();
+  expect(fit).toHaveBeenCalledTimes(2);
+  await deliver(null);
+  expect(panel.closed).toBe(true);
 });
 
 it("reuses the upload after a failed send, renews the key on edits and cleans up on dismissal", async () => {
@@ -172,36 +556,4 @@ it("refuses a pick for an unavailable destination before reserving any files", a
   ).rejects.toThrow("available personal task");
   expect(reserve).not.toHaveBeenCalled();
   draft.dispose();
-});
-
-it("keeps a pick that arrives while an earlier send is in flight", async () => {
-  await mount("/", { shell });
-  const create = vi.spyOn(client, "createThread");
-  const gate = deferred<void>();
-  const original = create.getMockImplementation() ?? client.createThread.bind(client);
-  create.mockImplementationOnce(async (...args) => {
-    await gate.promise;
-    return original(...args);
-  });
-  const first = await pick();
-  await write(first, "Check this");
-  const opened = deferred<void>();
-  show.mockImplementationOnce(() => opened.resolve());
-  await act(async () => {
-    first.dispatchEvent(
-      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }),
-    );
-  });
-  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
-  await pick();
-  expect(document.querySelectorAll(".point-pick")).toHaveLength(2);
-  await act(async () => {
-    gate.resolve();
-    await opened.promise;
-  });
-  expect(document.querySelectorAll(".point-pick")).toHaveLength(1);
-  const path = history.at(-1)!.path;
-  expect(document.querySelector<HTMLSelectElement>(".point-top select")!.value).toBe(
-    decodeURIComponent(path.slice(7)),
-  );
 });
