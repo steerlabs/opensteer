@@ -279,6 +279,13 @@ test("the plugin's list and detail reflect host availability and start failures"
   } finally {
     state.mockRestore();
   }
+  // The activation recorded a first wake, whose own report would replace those written here.
+  // Stopping the Home's clock ends that wake and waits for it, and sends no other.
+  const { background } = runtime().pluginHost;
+  await background.agentWork(true);
+  onTestFinished(async () => {
+    await background.agentWork(false);
+  });
   const report = { nextWakeAt: null, parked: [] };
   await hostStore().report(pluginId, {
     ...report,
