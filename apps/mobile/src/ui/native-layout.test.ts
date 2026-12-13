@@ -24,11 +24,32 @@ describe("native layout & scroll-edge contracts", () => {
     expect(deriveComposerBottomInset(0, null)).toBe(space[8]);
   });
 
-  it("keeps standard 16pt compact gutters on phones and 24pt gutters in split panes", () => {
-    expect(deriveLayout(320, 844)).toMatchObject({ gutter: space[16], kind: "compact" });
-    expect(deriveLayout(390, 844)).toMatchObject({ gutter: space[16], kind: "compact" });
-    expect(deriveLayout(430, 932)).toMatchObject({ gutter: space[16], kind: "compact" });
-    expect(deriveLayout(820, 1180)).toMatchObject({ gutter: space[24], kind: "split" });
+  it("keeps 16pt compact gutters on phones, 20pt medium gutters on unfolded Duo, and 24pt split gutters on tablets", () => {
+    expect(deriveLayout(320, 844)).toMatchObject({
+      gutter: space[16],
+      kind: "compact",
+      readingWidth: null,
+    });
+    expect(deriveLayout(390, 844)).toMatchObject({
+      gutter: space[16],
+      kind: "compact",
+      readingWidth: null,
+    });
+    expect(deriveLayout(430, 932)).toMatchObject({
+      gutter: space[16],
+      kind: "compact",
+      readingWidth: null,
+    });
+    expect(deriveLayout(669, 951)).toMatchObject({
+      gutter: space[20],
+      kind: "medium",
+      readingWidth: 960,
+    });
+    expect(deriveLayout(820, 1180)).toMatchObject({
+      gutter: space[24],
+      kind: "split",
+      readingWidth: 960,
+    });
   });
 
   it("configures iOS 26/27 Liquid Glass bars with soft top edge blur and clean bottom/side edges", () => {

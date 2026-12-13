@@ -10,8 +10,7 @@ import {
 import { useSafeAreaFrame } from "react-native-safe-area-context";
 import { TextLines } from "../markdown/text-lines.js";
 import { color } from "../theme.js";
-import { useContentInsets } from "../ui/pane.js";
-import { useGutter } from "../ui/screen.js";
+import { useCenteredContentInsets } from "../ui/screen.js";
 
 /** Messages' bubble, measured from its screenshots on iOS 26, in points at the default text size. */
 export const bubble = {
@@ -63,8 +62,8 @@ function useFit(words: string | null): {
 } {
   const { fontScale } = useWindowDimensions();
   const { width: pane } = useSafeAreaFrame();
-  const { left, right } = useContentInsets();
-  const column = pane - left - right - useGutter() * 2;
+  const { paddingLeft, paddingRight } = useCenteredContentInsets();
+  const column = Math.max(0, pane - paddingLeft - paddingRight);
   const key = words === null ? null : `${fontScale}:${column}:${words}`;
   const [measured, setMeasured] = useState<{ key: string; width: number } | null>(null);
   const width = key === null ? undefined : measured?.key === key ? measured.width : fitted.get(key);

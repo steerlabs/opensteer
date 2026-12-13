@@ -44,7 +44,7 @@ import { issueLine } from "../ui/client-feedback.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { useContentInsets } from "../ui/pane.js";
 import { AppText } from "../ui/primitives.js";
-import { Screen, useGutter, useReadingColumn } from "../ui/screen.js";
+import { Screen, useCenteredContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { DeploymentGate, useAttachedHost } from "./deployment-gate.js";
 
@@ -90,9 +90,8 @@ function AgentView(props: {
   const { connectionId, deploymentId, host, requestId } = props;
   const navigation = useNavigation();
   const headerHeight = useHeaderHeight();
-  const gutter = useGutter();
   const insets = useContentInsets();
-  const column = useReadingColumn();
+  const sides = useCenteredContentInsets();
   const minute = useMinuteClock(true);
   const today = new Date(minute);
   const view = useAgentView(host, connectionId);
@@ -248,15 +247,12 @@ function AgentView(props: {
         {(clearance) => (
           <ScrollView
             automaticallyAdjustsScrollIndicatorInsets={false}
-            contentContainerStyle={[
-              column,
-              {
-                paddingLeft: gutter + insets.left,
-                paddingRight: gutter + insets.right,
-                paddingBottom: clearance + space[16],
-                paddingTop: headerHeight + space[8],
-              },
-            ]}
+            contentContainerStyle={{
+              paddingLeft: sides.paddingLeft,
+              paddingRight: sides.paddingRight,
+              paddingBottom: clearance + space[16],
+              paddingTop: headerHeight + space[8],
+            }}
             contentInsetAdjustmentBehavior="never"
             onLayout={(event) => {
               viewportHeight.current = event.nativeEvent.layout.height;

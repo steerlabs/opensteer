@@ -51,8 +51,12 @@ vi.mock("expo-haptics", () => ({
 }));
 vi.mock("../../ui/pane.js", () => ({ useContentInsets: () => geometry.insets }));
 vi.mock("../../ui/screen.js", () => ({
+  useCenteredContentInsets: (options?: { left?: number; right?: number }) => ({
+    paddingLeft: (options?.left ?? 16) + geometry.insets.left,
+    paddingRight: (options?.right ?? 16) + geometry.insets.right,
+  }),
   useGutter: () => 16,
-  useReadingColumn: () => ({ alignSelf: "center", maxWidth: 560, width: "100%" }),
+  useReadingColumn: () => ({ alignSelf: "center", width: "100%" }),
 }));
 vi.mock("../../ui/glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
 vi.mock("../../ui/symbol.js", async () => {

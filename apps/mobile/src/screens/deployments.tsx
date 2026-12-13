@@ -66,7 +66,7 @@ import {
 import { useOptionalMobileNotifications } from "../ui/notifications-context.js";
 import { ActionLine, type ActionLineValue } from "../ui/action-line.js";
 import { AppText, Notice, RowGroup, StatusDot } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import {
   accountDirectoryUnavailablePresentation,
@@ -428,7 +428,6 @@ export function DeploymentsScreen(): ReactNode {
   const attention = useOtherComputersAttention(rows, selection.deploymentId);
   const cloudIds = useCloudComputerIds();
   const listInsets = useListContentInsets(space[32]);
-  const column = useReadingColumn();
   const [refreshing, setRefreshing] = useState(false);
   const [startingAccountSignIn, setStartingAccountSignIn] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -818,7 +817,7 @@ export function DeploymentsScreen(): ReactNode {
   return (
     <Screen edgeToEdge>
       <ScrollView
-        contentContainerStyle={[styles.list, column, listInsets]}
+        contentContainerStyle={[styles.list, listInsets]}
         contentInsetAdjustmentBehavior="automatic"
         refreshControl={
           account.account.status === "signed-in" ? (

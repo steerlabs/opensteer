@@ -98,7 +98,6 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type ScrollViewProps,
-  type ViewStyle,
 } from "react-native";
 import { canRespondToRequests } from "@opensteer/client/host";
 import type { ThreadDraftQuote } from "../client/thread-drafts.js";
@@ -110,8 +109,8 @@ import { useAppForeground } from "../ui/foreground.js";
 import { useMobileNotifications } from "../ui/notifications-context.js";
 import { AppText, DisplayTitle } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
-import { useContentInsets, usePaneInView } from "../ui/pane.js";
-import { useGutter, useReadingColumn } from "../ui/screen.js";
+import { usePaneInView } from "../ui/pane.js";
+import { useCenteredContentInsets } from "../ui/screen.js";
 import { TaskScopeContext, ThreadMark, type TaskScope } from "./task-line.js";
 import {
   sameTaskHeading,
@@ -412,16 +411,10 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
   const client = useMobileClient();
   const navigation = useNavigation();
   const notifications = useMobileNotifications();
-  const gutter = useGutter();
-  const { maxWidth } = useReadingColumn();
-  const column = useMemo<ViewStyle>(
-    () => ({ alignSelf: "center", maxWidth: maxWidth ?? "100%", width: "100%" }),
-    [maxWidth],
-  );
-  // The pane's own insets: a notch, the vertical bar or a reserved region can
-  // stand at either side, so each side keeps its own as well as the gutter.
-  const insets = useContentInsets();
-  const sides = { paddingLeft: gutter + insets.left, paddingRight: gutter + insets.right };
+  // Centred horizontal padding for the transcript: gutter + wide-pane centring
+  // margin + each side's own safe-area/clearance inset. Keeping centring as
+  // padding lets the list stay full-width instead of shrinking contentContainerStyle.
+  const sides = useCenteredContentInsets();
   // The transcript scrolls under a transparent bar, so its own content needs
   // the bar's height at the top. It is stated as padding on every platform:
   // iOS's automatic inset adjustment does not reach a list whose screen has
@@ -1745,7 +1738,6 @@ const ThreadPaneForUser = memo(function ThreadPaneForUser(
               automaticallyAdjustsScrollIndicatorInsets={false}
               contentInsetAdjustmentBehavior="never"
               clearance={clearance}
-              column={column}
               contentTop={
                 headerClearance +
                 pageInset +
@@ -2144,7 +2136,6 @@ const TranscriptRowItem = memo(function TranscriptRowItem(props: {
 
 const TranscriptList = memo(function TranscriptList({
   clearance,
-  column,
   contentTop,
   indicatorTop,
   listRef,
@@ -2153,7 +2144,6 @@ const TranscriptList = memo(function TranscriptList({
   ...props
 }: FlatListProps<TranscriptItem> & {
   clearance: number;
-  column: ViewStyle;
   contentTop: number;
   indicatorTop: number;
   listRef: React.RefObject<FlatList<TranscriptItem> | null>;
@@ -2161,11 +2151,13 @@ const TranscriptList = memo(function TranscriptList({
   paddingRight: number;
 }): ReactNode {
   const contentContainerStyle = useMemo(
-    () => [
-      column,
-      { paddingLeft, paddingRight, paddingBottom: clearance + space[16], paddingTop: contentTop },
-    ],
-    [clearance, column, contentTop, paddingLeft, paddingRight],
+    () => ({
+      paddingLeft,
+      paddingRight,
+      paddingBottom: clearance + space[16],
+      paddingTop: contentTop,
+    }),
+    [clearance, contentTop, paddingLeft, paddingRight],
   );
   const scrollIndicatorInsets = useMemo(
     () => ({ bottom: clearance, top: indicatorTop }),

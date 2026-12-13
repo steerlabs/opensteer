@@ -499,6 +499,7 @@ vi.mock("../ui/primitives.js", () => ({
 }));
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
 }));
 vi.mock("../voice/controls.js", () => ({ VoiceDock: () => null }));
 vi.mock("../voice/use-voice-value.js", () => ({ useVoiceValue: () => false }));

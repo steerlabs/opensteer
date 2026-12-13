@@ -481,9 +481,9 @@ describe("Home's stage", () => {
           ).toBe(true);
         }
 
-        // How the column stands: centred where it floats clear of its gutters, a strong leading
-        // edge where it touches them, and beside the vertical bar 20 from the edge, 8 from the bar.
-        const centered = safe.right - safe.left >= 592;
+        // How the column stands: centred on medium/split panes (>= 600pt usable), a strong leading
+        // edge on compact phones, and beside the vertical bar 20 from the edge, 8 from the bar.
+        const centered = safe.right - safe.left >= 600 && phone.window.height >= 600;
         if (centered) {
           expect(Math.abs(centreX(title) - (safe.left + safe.right) / 2)).toBeLessThan(1);
         } else if (verticalBar) {

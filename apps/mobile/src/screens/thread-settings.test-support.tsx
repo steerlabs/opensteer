@@ -246,7 +246,8 @@ vi.mock("../ui/composer-action.js", () => ({
   ),
 }));
 vi.mock("../ui/screen.js", () => ({
-  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: 560 }),
+  useCenteredContentInsets: () => ({ paddingLeft: 16, paddingRight: 16 }),
+  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: null }),
   useListContentInsets: () => ({}),
   useReadingColumn: () => ({}),
   useGutter: () => 16,

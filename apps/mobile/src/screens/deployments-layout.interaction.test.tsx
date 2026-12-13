@@ -79,7 +79,7 @@ vi.mock("../ui/action-line.js", () => ({ ActionLine: () => null }));
 
 const { DeploymentListRow, deploymentsOptions } = await import("./deployments.js");
 const { RowGroup } = await import("../ui/primitives.js");
-const { useListContentInsets, useReadingColumn } = await import("../ui/screen.js");
+const { useListContentInsets } = await import("../ui/screen.js");
 const { space } = await import("../theme.js");
 const { ScrollView, View } = (await import("../../test-support/yoga-frames.js")).layoutReactNative;
 
@@ -90,12 +90,9 @@ const { ScrollView, View } = (await import("../../test-support/yoga-frames.js"))
  */
 function PickerList(props: { readonly children: readonly ReactNode[] }): ReactNode {
   const listInsets = useListContentInsets(space[32]);
-  const column = useReadingColumn();
   return (
     <View style={{ height: phoneNow.window.height, width: phoneNow.window.width }}>
-      <ScrollView
-        contentContainerStyle={[{ gap: space[12], paddingTop: space[12] }, column, listInsets]}
-      >
+      <ScrollView contentContainerStyle={[{ gap: space[12], paddingTop: space[12] }, listInsets]}>
         <RowGroup>{props.children}</RowGroup>
       </ScrollView>
     </View>

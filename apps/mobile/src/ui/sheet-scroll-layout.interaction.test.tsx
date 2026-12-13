@@ -27,8 +27,12 @@ vi.mock("expo-clipboard", () => ({ setStringAsync: async () => true }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => undefined }));
 vi.mock("./pane.js", () => ({ useContentInsets: () => geometry.insets }));
 vi.mock("./screen.js", () => ({
+  useCenteredContentInsets: (options?: { left?: number; right?: number }) => ({
+    paddingLeft: (options?.left ?? 16) + geometry.insets.left,
+    paddingRight: (options?.right ?? 16) + geometry.insets.right,
+  }),
   useGutter: () => 16,
-  useReadingColumn: () => ({ alignSelf: "center", maxWidth: 560, width: "100%" }),
+  useReadingColumn: () => ({ alignSelf: "center", width: "100%" }),
 }));
 vi.mock("./glass.js", () => ({ GlassSurface: () => null, useLiquidGlass: () => false }));
 vi.mock("./symbol.js", () => ({ Symbol: () => null }));

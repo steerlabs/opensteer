@@ -84,7 +84,6 @@ import { useHomeStage } from "../home/home-stage.js";
 import { ComposerAction } from "../ui/composer-action.js";
 import { AppText, DisplayTitle, type HeroSize } from "../ui/primitives.js";
 import { usePaneInView } from "../ui/pane.js";
-import { useReadingColumn } from "../ui/screen.js";
 import { Symbol } from "../ui/symbol.js";
 import { ComposerPills } from "./composer-pills.js";
 import { UsageNotice } from "./usage-notice.js";
@@ -527,7 +526,6 @@ export function FirstMessageComposer(props: {
   /** Whose dismissals of a usage-limit line apply here. */
   readonly usageScope: { readonly deploymentId: string; readonly userId: string };
 }): ReactNode {
-  const column = useReadingColumn();
   const stage = useHomeStage();
   const stacked = useStackedLayout();
   const { blocker, held, sending, staged } = props;
@@ -1083,7 +1081,6 @@ export function FirstMessageComposer(props: {
           automaticallyAdjustsScrollIndicatorInsets={false}
           contentContainerStyle={[
             styles.content,
-            column,
             {
               // The stage's own share below the invitation keeps it off the dock.
               paddingBottom: clearance + (props.started ? space[24] : 0),

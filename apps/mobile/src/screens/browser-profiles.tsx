@@ -32,7 +32,7 @@ import { notDone, useScreenAction } from "../ui/client-feedback.js";
 import { useMobileClient, useMobileState } from "../ui/mobile-client-context.js";
 import { PlaceholderRows } from "../ui/placeholder.js";
 import { AppText, Field, Notice, RowGroup, SecondaryButton } from "../ui/primitives.js";
-import { Screen, useListContentInsets, useReadingColumn } from "../ui/screen.js";
+import { Screen, useListContentInsets } from "../ui/screen.js";
 
 export type BrowserProfilesDestination = { readonly deploymentId: string };
 
@@ -131,7 +131,6 @@ function BrowserProfilesSettings({
   const rows = browserProfileSettingsRows(snapshot, hereId);
   const homes = profileHomeChoice(snapshot, hereId);
   const deletions = browserProfileDeletionRows(snapshot);
-  const column = useReadingColumn();
   const insets = useListContentInsets(space[32]);
   const [draft, setDraft] = useState<string | null>(null);
   const scroll = useRef<ScrollViewInstance>(null);
@@ -178,7 +177,7 @@ function BrowserProfilesSettings({
       >
         <ScrollView
           automaticallyAdjustKeyboardInsets
-          contentContainerStyle={[styles.content, column, insets]}
+          contentContainerStyle={[styles.content, insets]}
           contentInsetAdjustmentBehavior="automatic"
           keyboardShouldPersistTaps="handled"
           // The new profile's field and its buttons end the page: keep them above the keyboard.

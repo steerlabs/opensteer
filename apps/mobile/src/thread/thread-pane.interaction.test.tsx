@@ -617,8 +617,12 @@ vi.mock("../ui/pane.js", async (importOriginal) => {
 });
 vi.mock("../ui/screen.js", () => ({
   Screen: ({ children }: { children?: ReactNode }) => <main>{children}</main>,
+  useCenteredContentInsets: (options?: { left?: number; right?: number }) => ({
+    paddingLeft: (options?.left ?? 16) + harness.insets.left,
+    paddingRight: (options?.right ?? 16) + harness.insets.right,
+  }),
   useGutter: () => 16,
-  useLayout: () => ({ gutter: 16, readingWidth: 560 }),
+  useLayout: () => ({ gutter: 16, kind: "compact", readingWidth: null }),
   useReadingColumn: () => ({}),
 }));
 vi.mock("../sidebar/sidebar-context.js", () => ({
