@@ -7,6 +7,7 @@ import {
   deriveBrowserSecurityState,
   DeviceIdSchema,
   RunnerIdSchema,
+  tabsMaxPerMutation,
   type Tab,
   type TabId,
   type TabTarget,
@@ -244,7 +245,8 @@ export function openOnPhone(
       target.computerId !== computer(client, manager).computerId
     )
       return null;
-    identity = { kind: "guest" };
+    if (!snapshot.user) return null;
+    identity = { kind: "guest", ownerId: snapshot.user.id };
   }
   const tabId = createLocalTabId();
   const viewport = target.viewport ?? options.viewport;
@@ -329,6 +331,8 @@ export function bindLocalTabs(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryMs = 0;
   let lastAckedTabsKey: string | null = null;
+  let partial: { key: string; tabsSent: number } | undefined;
+  let connectionGeneration = 0;
   const acknowledged = new Set<TabId>();
   const closing = new Map<TabId, Promise<void>>();
   function closeFromHost(tabId: TabId) {
@@ -364,31 +368,51 @@ export function bindLocalTabs(
       return;
     }
     sending = true;
+    const generation = connectionGeneration;
     try {
-      const result = await client.syncLocalTabs({
-        runnerId: RunnerIdSchema.parse(manager.runnerId),
-        ...snapshot,
-        ...(ackedClosedTabIds.length ? { ackedClosedTabIds } : {}),
-      });
-      if (!current()) return;
+      const runnerId = RunnerIdSchema.parse(manager.runnerId);
+      // Closes disappear from the next snapshot as each request succeeds. Resume
+      // the open list only if its contents and order are still identical.
+      if (partial?.key !== tabsKey) partial = undefined;
+      const start = partial?.tabsSent ?? 0;
+      lastAckedTabsKey = null;
+      const count = Math.max(
+        snapshot.tabs.length - start,
+        snapshot.closedTabIds.length,
+        ackedClosedTabIds.length,
+      );
+      for (let offset = 0; offset < count; offset += tabsMaxPerMutation) {
+        const end = offset + tabsMaxPerMutation;
+        const tabs = snapshot.tabs.slice(start + offset, start + end);
+        const closedTabIds = snapshot.closedTabIds.slice(offset, end);
+        const receipts = ackedClosedTabIds.slice(offset, end);
+        const result = await client.syncLocalTabs({
+          runnerId,
+          tabs,
+          closedTabIds,
+          ...(receipts.length ? { ackedClosedTabIds: receipts } : {}),
+        });
+        if (!current() || generation !== connectionGeneration) return;
+        if (closedTabIds.length) manager.acknowledgeLocalClosures(closedTabIds);
+        for (const id of closedTabIds) {
+          const receipt = closeReceipts.get(id);
+          closeReceipts.delete(id);
+          receipt?.();
+        }
+        for (const id of receipts) acknowledged.delete(id);
+        if (result.closeTabIds.length) {
+          await Promise.all(result.closeTabIds.map(closeFromHost));
+          if (!current() || generation !== connectionGeneration) return;
+          for (const id of result.closeTabIds) acknowledged.add(id);
+          dirty = true;
+        }
+        partial = { key: tabsKey, tabsSent: Math.min(start + end, snapshot.tabs.length) };
+      }
+      partial = undefined;
       retryMs = 0;
-      manager.acknowledgeLocalClosures(snapshot.closedTabIds);
-      for (const id of snapshot.closedTabIds) {
-        const receipt = closeReceipts.get(id);
-        closeReceipts.delete(id);
-        receipt?.();
-      }
-      for (const id of ackedClosedTabIds) acknowledged.delete(id);
-      if (result.closeTabIds.length) {
-        lastAckedTabsKey = null;
-        await Promise.all(result.closeTabIds.map(closeFromHost));
-        if (!current()) return;
-        for (const id of result.closeTabIds) acknowledged.add(id);
-        dirty = true;
-      } else {
-        lastAckedTabsKey = tabsKey;
-      }
+      if (!acknowledged.size) lastAckedTabsKey = tabsKey;
     } catch {
+      if (!current() || generation !== connectionGeneration) return;
       dirty = true;
       retryMs = Math.min(30_000, retryMs ? retryMs * 2 : 1_000);
     } finally {
@@ -436,6 +460,8 @@ export function bindLocalTabs(
     const next = client.getSnapshot().connection === "connected";
     if (next === connected) return;
     connected = next;
+    connectionGeneration++;
+    partial = undefined;
     clearTimeout(timer);
     timer = undefined;
     retryMs = 0;

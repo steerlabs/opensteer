@@ -10,7 +10,7 @@ public struct PhoneBrowserEventRoute {
 }
 
 @MainActor public protocol PhoneBrowserAdmission: AnyObject {
-  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int) throws
+  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int, guestSurfaceId: String?) throws
   func action(channelId: String, attachmentId: String, actorToken: String, sessionId: String, requestId: String, request: [String: Any], epoch: Int) throws
   func viewer(channelId: String, sessionId: String, epoch: Int, control: Bool) throws
   func performViewer<Result>(channelId: String, sessionId: String, epoch: Int, control: Bool, _ body: () throws -> Result) throws -> Result
@@ -264,7 +264,7 @@ struct BrowserWireInput: Record, BrowserReference {
       _ = try await create(input)
       return portMetadata(try tab(input.tabId, live: false))
     } catch {
-      if !tabs.values.contains(where: { $0.sessionId == input.sessionId }) { stores.endGuest(input.sessionId) }
+      if !tabs.values.contains(where: { $0.storeSessionId == input.sessionId }) { stores.endGuest(input.sessionId) }
       throw error
     }
   }
@@ -275,12 +275,20 @@ struct BrowserWireInput: Record, BrowserReference {
     guard let admission else { throw BrowserRefusal.forbidden }
     guard ["live", "retained"].contains(input.state) else { throw BrowserRefusal.invalidArgument }
     let existingBinding = input.storeHandle.flatMap { stores.held[$0]?.binding }.map(stores.bindingDictionary)
-    try admission.allocation(permit: input.allocationPermit, binding: existingBinding, sessionId: input.sessionId, epoch: input.epoch)
+    try admission.allocation(permit: input.allocationPermit, binding: existingBinding, sessionId: input.sessionId,
+      epoch: input.epoch, guestSurfaceId: input.restoreFrom != nil && input.storeHandle == nil ? input.tabId : nil)
     if let restore = input.restoreFrom {
       let retained = try gate.perform(input.epoch) {
         let retained = try tab(input.tabId, live: false)
         guard foreground, let residency = state.tabs[retained.id] else { throw BrowserRefusal.forbidden }
-        let isGuest = stores.held[retained.storeHandle]?.binding == nil
+        guard let store = stores.held[retained.storeHandle] else { throw BrowserRefusal.forbidden }
+        let isGuest = store.binding == nil
+        // Only a verified viewer can borrow a tab in a locally owned store.
+        // Leave that store with the original phone session and its other tabs.
+        if isGuest {
+          guard retained.storeSessionId.hasPrefix("local-"), store.sessionId == retained.storeSessionId,
+            input.storeHandle == nil else { throw BrowserRefusal.forbidden }
+        }
         try TabAdoptionPolicy.validate(
           epoch: input.epoch,
           allocationEpoch: retained.allocationEpoch,
@@ -292,9 +300,9 @@ struct BrowserWireInput: Record, BrowserReference {
           restoreGeneration: restore.generation,
           tabStoreHandle: retained.storeHandle,
           requestedStoreHandle: input.storeHandle,
-          isGuestTab: isGuest
+          isGuestTab: isGuest, localGuestViewer: isGuest
         )
-        // A verified first attachment to a device-owned profile can share the mounted view.
+        // A verified first attachment to a device-owned tab can share the mounted view.
         if residency == .live && !retained.sessionId.hasPrefix("local-") {
           preserveScroll(retained)
           retained.captureGate.advance()
@@ -309,7 +317,6 @@ struct BrowserWireInput: Record, BrowserReference {
           let evicted = try state.suspend(retained.id)
           for id in evicted { releaseView(id) }
         }
-        if input.storeHandle == nil { try stores.adoptGuest(retained.storeHandle, from: restore.sessionId, to: input.sessionId) }
         retained.sessionId = input.sessionId
         retained.allocationEpoch = input.epoch
         nextGeneration += 1
@@ -329,9 +336,9 @@ struct BrowserWireInput: Record, BrowserReference {
     if input.url == "about:blank" { input.url = nil }
     try gate.check(input.epoch)
     let binding = input.storeHandle.flatMap { stores.held[$0]?.binding }.map(stores.bindingDictionary)
-    try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch)
+    try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch, guestSurfaceId: nil)
     _ = try await create(input, authorization: {
-      try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch)
+      try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch, guestSurfaceId: nil)
     })
     try gate.check(input.epoch)
     return portMetadata(try tab(input.tabId, live: false))

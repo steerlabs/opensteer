@@ -1981,6 +1981,8 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
   }),
   z.strictObject({
     type: z.literal("local-tab"),
+    openerTabId: BrowserSurfaceIdSchema.optional(),
+    background: z.boolean().optional(),
     tabId: BrowserSurfaceIdSchema,
     sessionId: BrowserSessionIdSchema,
     url: z.string().max(16_384),

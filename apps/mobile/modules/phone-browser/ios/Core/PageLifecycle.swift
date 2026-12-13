@@ -204,9 +204,10 @@ public enum TabAdoptionPolicy {
     restoreGeneration: Int,
     tabStoreHandle: String,
     requestedStoreHandle: String?,
-    isGuestTab: Bool
+    isGuestTab: Bool,
+    localGuestViewer: Bool = false
   ) throws {
-    let allowLive = adoptLive && requestedStoreHandle != nil && !isGuestTab
+    let allowLive = adoptLive && (isGuestTab ? localGuestViewer : requestedStoreHandle != nil)
     let validEpoch = allowLive ? epoch >= allocationEpoch : epoch > allocationEpoch
     guard validEpoch else { throw BrowserRefusal.forbidden }
     guard residency != .live || allowLive else { throw BrowserRefusal.forbidden }

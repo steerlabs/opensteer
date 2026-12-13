@@ -29,6 +29,7 @@ export class LocalDesktopPage implements NativePresentationSource {
   readonly #runtime: NativePresentationSource;
   #remote: BrowserSessionId | undefined;
   #borrowed = false;
+  onPopup: ((child: LocalDesktopPage) => void) | undefined;
   onRelease: (() => void) | undefined;
 
   get id() {
@@ -59,7 +60,8 @@ export class LocalDesktopPage implements NativePresentationSource {
       this.#unbind?.();
       this.#unbind = undefined;
       this.#placements.clear();
-      this.onRelease = undefined;
+      this.onPopup = undefined;
+      this.release();
     });
   }
 

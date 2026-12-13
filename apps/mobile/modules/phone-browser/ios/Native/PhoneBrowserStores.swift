@@ -109,11 +109,6 @@ import WebKit
     return held.store
   }
 
-  func adoptGuest(_ handle: String, from previous: String, to session: String) throws {
-    guard let existing = held[handle], existing.binding == nil, existing.sessionId == previous || existing.sessionId == session else { throw BrowserRefusal.bindingMismatch }
-    held[handle] = HeldStore(store: existing.store, binding: nil, sessionId: session)
-  }
-
   func inventory(_ deployment: String) -> [[String: Any]] {
     manifest.inventory(deploymentId: deployment, runnerId: runnerId).map { entry in
       var result: [String: Any] = ["binding": bindingDictionary(entry.binding), "phase": entry.deletionId == nil ? "ready" : "deleted"]

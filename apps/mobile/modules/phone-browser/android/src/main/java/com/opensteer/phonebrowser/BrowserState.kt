@@ -39,11 +39,12 @@ internal enum class TabState { LIVE, RETAINED, DISCARDED }
 internal object RetainedTabAdoption {
   fun require(epoch: Int, allocationEpoch: Int, state: TabState, session: String, generation: Int,
     previousSession: String, previousGeneration: Int, store: String, requestedStore: String?, guestOwner: String?,
-    adoptLive: Boolean = false) {
-    val allowLive = adoptLive && requestedStore != null && guestOwner == null
+    adoptLive: Boolean = false, localGuestViewer: Boolean = false) {
+    val localGuest = localGuestViewer && requestedStore == null && guestOwner?.startsWith("local-") == true
+    val allowLive = adoptLive && (localGuest || (requestedStore != null && guestOwner == null))
     val validEpoch = if (allowLive) epoch >= allocationEpoch else epoch > allocationEpoch
     if (!validEpoch || (state == TabState.LIVE && !allowLive) || session != previousSession || generation != previousGeneration ||
-      (if (requestedStore == null) guestOwner != previousSession else requestedStore != store || guestOwner != null)) throw BrowserFailure("forbidden")
+      (if (requestedStore == null) !localGuest && guestOwner != previousSession else requestedStore != store || guestOwner != null)) throw BrowserFailure("forbidden")
   }
 }
 

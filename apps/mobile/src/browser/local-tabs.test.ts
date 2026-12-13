@@ -4,7 +4,7 @@ import {
   type HostClient,
   type HostSnapshot,
 } from "@opensteer/client/host";
-import { createId, DeviceIdSchema, TabSchema, type TabId } from "@opensteer/core";
+import { createId, createLocalTabId, DeviceIdSchema, TabSchema, type TabId } from "@opensteer/core";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
 import { setup } from "../phone-browser/manager.test-support.js";
@@ -281,3 +281,55 @@ it("deduplicates identical connected local sync snapshots and cancels timers on 
     f.detach();
   }
 });
+
+it.each([
+  [20, false],
+  [20, true],
+  [520, true],
+] as const)(
+  "syncs 550 local tabs and %i closes with a second-batch retry of %s",
+  async (count, retry) => {
+    const f = await fixture();
+    try {
+      const tabs = Array.from({ length: 550 }, () => ({
+        tabId: createLocalTabId(),
+        profileId: null,
+        title: "Page",
+        url: f.guest.url,
+        residency: "discarded" as const,
+      }));
+      const closes = Array.from({ length: count }, () => createLocalTabId());
+      const pending = new Set(closes);
+      vi.spyOn(f.manager, "getLocalSyncSnapshot").mockImplementation(() => ({
+        tabs,
+        closedTabIds: [...pending],
+      }));
+      const ack = vi.spyOn(f.manager, "acknowledgeLocalClosures").mockImplementation((ids) => {
+        for (const id of ids) pending.delete(id);
+      });
+      const first = Promise.withResolvers<Awaited<ReturnType<HostClient["syncLocalTabs"]>>>();
+      f.sync.mockReturnValueOnce(first.promise);
+      if (retry) f.sync.mockRejectedValueOnce(new Error("temporary failure"));
+      f.connect(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ack).not.toHaveBeenCalled();
+      expect(f.sync).toHaveBeenCalledOnce();
+      first.resolve({ tabs: [], layout: f.layout, closeTabIds: [] });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(ack).toHaveBeenCalledExactlyOnceWith(closes.slice(0, 500));
+      expect([...pending]).toEqual(closes.slice(500));
+      expect(f.sync).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1100);
+      const requests = f.sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
+      expect(requests.map((batch) => batch.tabs.length)).toEqual(retry ? [500, 50, 50] : [500, 50]);
+      expect(requests[0]!.closedTabIds).toEqual(closes.slice(0, 500));
+      expect(requests[1]!.closedTabIds).toEqual(closes.slice(500));
+      if (retry) expect(requests[2]).toEqual(requests[1]);
+      expect([...requests[0]!.tabs, ...requests.at(-1)!.tabs]).toEqual(tabs);
+      expect([...pending]).toEqual([]);
+      expect(ack.mock.calls.flatMap(([ids]) => ids)).toEqual(closes);
+    } finally {
+      f.detach();
+    }
+  },
+);

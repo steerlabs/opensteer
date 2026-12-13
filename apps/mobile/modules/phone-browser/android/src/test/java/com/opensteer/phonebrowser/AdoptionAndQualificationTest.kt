@@ -28,7 +28,13 @@ class AdoptionAndQualificationTest {
     // Still-live profile tab adopted on replacement session in the same epoch (channel-less) or newer epoch.
     adopt(epoch = 2, allocated = 2, state = TabState.LIVE, adoptLive = true)
     adopt(epoch = 3, allocated = 2, state = TabState.LIVE, adoptLive = true)
-    // Live guest tab MUST still be rejected even with adoptLive = true.
+    RetainedTabAdoption.require(2, 2, TabState.LIVE, "local-1", 7, "local-1", 7, "store", null,
+      "local-1", adoptLive = true, localGuestViewer = true)
+    assertThrows(BrowserFailure::class.java) {
+      RetainedTabAdoption.require(2, 2, TabState.LIVE, "old", 7, "old", 7, "store", null,
+        "old", adoptLive = true, localGuestViewer = true)
+    }
+    // The adoptLive flag alone never grants access to a Guest.
     assertThrows(BrowserFailure::class.java) { adopt(epoch = 3, allocated = 2, state = TabState.LIVE, requested = null, guestOwner = "old", adoptLive = true) }
     // Older epoch, wrong store, or wrong generation still rejected.
     assertThrows(BrowserFailure::class.java) { adopt(epoch = 1, allocated = 2, state = TabState.LIVE, adoptLive = true) }

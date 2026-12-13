@@ -332,7 +332,7 @@ public final class PhoneBrowserModule: Module {
         try pool.gate.perform(input.epoch) {
           for tab in pool.tabs.values where tab.sessionId == input.sessionId { pool.cancelChooser(tab) }
           pool.files.finishSession(input.sessionId)
-          if !pool.tabs.values.contains(where: { $0.sessionId == input.sessionId }) { pool.stores.endGuest(input.sessionId) }
+          if !pool.tabs.values.contains(where: { $0.storeSessionId == input.sessionId }) { pool.stores.endGuest(input.sessionId) }
         }
       }
     }
@@ -367,7 +367,7 @@ public final class PhoneBrowserModule: Module {
     let pool = PhoneBrowserPool.shared
     try pool.gate.check(input.epoch)
     guard let admission = pool.admission, let binding = try input.binding?.value(), input.guestSessionId == nil else { throw BrowserRefusal.forbidden }
-    try admission.allocation(permit: input.allocationPermit, binding: pool.stores.bindingDictionary(binding), sessionId: nil, epoch: input.epoch)
+    try admission.allocation(permit: input.allocationPermit, binding: pool.stores.bindingDictionary(binding), sessionId: nil, epoch: input.epoch, guestSurfaceId: nil)
     let result = try await pool.stores.ensure(input, gate: pool.gate)
     guard let handle = result["storeHandle"] as? String else { throw BrowserRefusal.outcomeUnknown }
     return handle

@@ -46,8 +46,10 @@ import WebKit
     closed["state"] = "closed"
     emit?("tabChanged", ["tabId": id, "metadata": closed])
     tabs.removeValue(forKey: id)
+    if !tabs.values.contains(where: { $0.storeSessionId == tab.storeSessionId }) {
+      stores.endGuest(tab.storeSessionId)
+    }
     if !tabs.values.contains(where: { $0.sessionId == tab.sessionId }) {
-      stores.endGuest(tab.sessionId)
       files.finishSession(tab.sessionId)
     }
     capture.refresh()
@@ -307,7 +309,7 @@ import WebKit
       mountedInteractive: opener.mountedInteractive && state.visible == opener.id,
       hasActiveRemoteAttachment: !opener.agentOperations.isEmpty, now: ProcessInfo.processInfo.systemUptime)
     let id = "bsf_" + UUID().uuidString.lowercased()
-    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle)
+    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
     nextGeneration += 1
     tab.generation = nextGeneration
     tab.allocationEpoch = gate.current

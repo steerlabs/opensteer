@@ -106,10 +106,6 @@ internal class NativeProfiles(context: Context) {
     if (!serving(handle).guest || !activeGuests.contains(handle) || guestOwners[handle]?.let { it != session } == true) throw BrowserFailure("forbidden")
     guestOwners[handle] = session
   }
-  fun adoptGuest(handle: String, previous: String, session: String) {
-    if (!serving(handle).guest || !activeGuests.contains(handle) || guestOwners[handle] != previous) throw BrowserFailure("forbidden")
-    guestOwners[handle] = session
-  }
 
   private fun hasMarker(profile: Profile, entry: ProfileEntry): Boolean = profile.cookieManager.getCookie("https://phone-browser.invalid")
     ?.split(';')?.any { it.trim() == "__Host-opensteer_profile=${entry.handle}" } == true

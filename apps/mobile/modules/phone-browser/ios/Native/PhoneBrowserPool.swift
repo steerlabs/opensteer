@@ -7,6 +7,7 @@ import WebKit
   let id: String
   var sessionId: String
   let storeHandle: String
+  let storeSessionId: String
   var generation = 0
   var allocationEpoch = -1
   var revision = 0
@@ -76,11 +77,12 @@ import WebKit
   var processRecovery = ProcessRecoveryPolicy()
   var recoveryNavigationId: String?
 
-  init(id: String, sessionId: String, url: URL?, storeHandle: String = "") {
+  init(id: String, sessionId: String, url: URL?, storeHandle: String = "", storeSessionId: String? = nil) {
     self.id = id
     self.sessionId = sessionId
     self.url = url
     self.storeHandle = storeHandle
+    self.storeSessionId = storeSessionId ?? sessionId
   }
 }
 
@@ -320,7 +322,7 @@ import WebKit
   func makeView(_ tab: PhoneBrowserTab, configuration supplied: WKWebViewConfiguration? = nil) throws -> WKWebView {
     guard let helperScript = helperUserScript else { throw BrowserRefusal.unsupportedOperation }
     let configuration = supplied ?? WKWebViewConfiguration()
-    configuration.websiteDataStore = try stores.store(tab.storeHandle, session: tab.sessionId)
+    configuration.websiteDataStore = try stores.store(tab.storeHandle, session: tab.storeSessionId)
     configuration.userContentController = WKUserContentController()
     configuration.userContentController.add(self, contentWorld: world, name: "phoneBrowser")
     configuration.userContentController.addUserScript(agentUserScript)

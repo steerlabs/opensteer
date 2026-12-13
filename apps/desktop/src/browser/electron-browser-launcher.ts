@@ -75,6 +75,7 @@ import {
   type WebPreferences,
 } from "electron";
 import { createHash, randomUUID } from "node:crypto";
+import { createLocalTabId } from "@opensteer/core";
 import type { BrowserSurfaceId, LocalProfileBinding } from "@opensteer/protocol/browser";
 import type { DesktopLocalPageOpen } from "@opensteer/protocol/desktop";
 import { LocalDesktopPage } from "./local-desktop-page.js";
@@ -172,6 +173,13 @@ const opensteerLayoutWorldId = 998;
 /** Why an agent's CPU profile was refused, for the Home's own log and never the agent. */
 export type ElectronProfileRefusal = CdpProfileRefusal | "page-changed";
 
+interface LocalGuest {
+  readonly session: Session;
+  readonly deploymentId: string;
+  readonly runnerId: string;
+  tabs: number;
+}
+
 interface ElectronBrowserLauncherOptions {
   readonly onPageCleanupFailure?: (() => void) | undefined;
   readonly onProfileRefused?: ((reason: ElectronProfileRefusal) => void) | undefined;
@@ -248,7 +256,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       binding: LocalProfileBinding | null;
     }
   >();
-  #guest: { session: Session; tabs: number; deploymentId: string; runnerId: string } | undefined;
+  #guest: LocalGuest | undefined;
   readonly #onPageCleanupFailure: ElectronBrowserLauncherOptions["onPageCleanupFailure"];
   readonly #onProfileRefused: ElectronBrowserLauncherOptions["onProfileRefused"];
   readonly #onLocalProfileOpenTiming: ElectronBrowserLauncherOptions["onLocalProfileOpenTiming"];
@@ -401,7 +409,8 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     if (this.#localPages.has(input.tabId)) throw new Error("This tab is already open.");
     const initialViewport = { ...defaultBrowserViewport, devicePixelRatio: 1 };
     let context: ElectronBrowserContext;
-    let cleanup: () => Promise<void>;
+    let closeContext: () => Promise<void>;
+    let guest: LocalGuest | undefined;
     if (input.profileId) {
       if (
         !this.#localProfileRoot ||
@@ -421,13 +430,13 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
           directory: path.join(this.#localProfileRoot, "profiles", binding.profileId, "native"),
         },
       });
-      cleanup = () => browser.close();
+      closeContext = () => browser.close();
       context = browser.context as ElectronBrowserContext;
       try {
         if (this.#stopping || !current()) throw new Error("This computer is no longer available.");
         await browser.profile!.admit();
       } catch (error) {
-        await cleanup();
+        await closeContext();
         throw error;
       }
     } else {
@@ -439,7 +448,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
           existingGuest.runnerId !== input.runnerId)
       )
         throw new Error("Guest belongs to another computer.");
-      const guest = existingGuest ?? {
+      guest = existingGuest ?? {
         session: electronSession.fromPartition(`opensteer-human-guest-${randomUUID()}`, {
           cache: false,
         }),
@@ -450,34 +459,48 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       this.#configureSession(guest.session, false);
       context = this.#context(guest.session, initialViewport);
       if (!existingGuest) this.#guest = guest;
-      guest.tabs++;
-      cleanup = async () => {
-        const last = --guest.tabs === 0;
-        if (last && this.#guest === guest) this.#guest = undefined;
-        try {
-          await context.close();
-        } finally {
-          if (last)
-            await Promise.allSettled([
-              guest.session.clearCache(),
-              guest.session.clearStorageData(),
-            ]);
-        }
-      };
+      closeContext = () => context.close();
     }
-    try {
-      if (this.#localPages.has(input.tabId)) throw new Error("This tab is already open.");
-      if (this.#stopping || !current()) throw new Error("This computer is no longer available.");
-      const page = context.createLocalPage();
-      const local = new LocalDesktopPage(input.tabId, page, runtime);
+    // A popup outlives its opener. The context belongs to this whole family,
+    // while the in-memory Guest partition is shared across families.
+    let pages = 0;
+    const cleanup = async () => {
+      const wipe = guest && !guest.tabs;
+      if (wipe && this.#guest === guest) this.#guest = undefined;
+      try {
+        if (!pages) await closeContext();
+      } finally {
+        if (wipe && guest)
+          await Promise.allSettled([guest.session.clearCache(), guest.session.clearStorageData()]);
+      }
+    };
+    const track = (tabId: BrowserSurfaceId, page: ElectronBrowserPage) => {
+      const local = new LocalDesktopPage(tabId, page, runtime);
       page.localTab = local;
-      this.#localPages.set(input.tabId, { local, page, session: context.profileSession, binding });
+      pages++;
+      if (guest) guest.tabs++;
+      this.#localPages.set(tabId, { local, page, session: context.profileSession, binding });
       page.onClose(() => {
-        this.#localPages.delete(input.tabId);
+        this.#localPages.delete(tabId);
+        pages--;
+        if (guest) guest.tabs--;
         const done = cleanup().catch(() => this.#onPageCleanupFailure?.());
         this.#localCleanup.add(done);
         void done.finally(() => this.#localCleanup.delete(done));
       });
+      return local;
+    };
+    try {
+      if (this.#localPages.has(input.tabId)) throw new Error("This tab is already open.");
+      if (this.#stopping || !current()) throw new Error("This computer is no longer available.");
+      const page = context.createLocalPage((child, opener) => {
+        if (this.#stopping || !current() || !opener.localTab?.onPopup) {
+          void child.close().catch(() => this.#onPageCleanupFailure?.());
+          return;
+        }
+        opener.localTab.onPopup(track(createLocalTabId(), child));
+      });
+      const local = track(input.tabId, page);
       // This is the first real navigation. Its network result never gates placement.
       void page.nativeSurface.navigate(input.url).catch(() => undefined);
       return local;
@@ -1154,7 +1177,12 @@ class ElectronBrowserContext implements BrowserContext {
     return this.#profileSession;
   }
 
-  createLocalPage(): ElectronBrowserPage {
+  #localChild?: (child: ElectronBrowserPage, opener: ElectronBrowserPage) => void;
+
+  createLocalPage(
+    onChild: (child: ElectronBrowserPage, opener: ElectronBrowserPage) => void,
+  ): ElectronBrowserPage {
+    this.#localChild = onChild;
     this.#localProfile?.assertAdmitted();
     return this.#newPage(null, { webPreferences: this.#securePreferences() });
   }
@@ -1452,10 +1480,7 @@ class ElectronBrowserContext implements BrowserContext {
     if (options.url && options.url !== "about:blank") {
       void child.loadInitialUrl(options.url).catch(() => undefined);
     }
-    setImmediate(() => {
-      void this.#announcePage(child).catch(() => child.close());
-    });
-    return child;
+    return this.#announceChild(child, sessionAnchor);
   }
 
   #openChildPage(
@@ -1493,6 +1518,12 @@ class ElectronBrowserContext implements BrowserContext {
         .loadInitialUrl(options.url, referrer ? { httpReferrer: referrer } : undefined)
         .catch(() => undefined);
     }
+    return this.#announceChild(child, opener);
+  }
+
+  #announceChild(child: ElectronBrowserPage, opener: ElectronBrowserPage) {
+    // Register synchronously, before an opener can close or target lookup can stall.
+    this.#localChild?.(child, opener);
     setImmediate(() => {
       void this.#announcePage(child).catch(() => child.close());
     });
@@ -3540,8 +3571,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return {
       attached: this.#webContents.debugger.isAttached(),
       browserContextId: "opensteer-electron-profile",
-      canAccessOpener: Boolean(this.#opener),
-      openerId: this.#opener ? await this.#opener.targetId() : undefined,
+      canAccessOpener: !!this.#opener && !this.#opener.isClosed(),
+      openerId:
+        this.#opener && !this.#opener.isClosed() ? await this.#opener.targetId() : undefined,
       targetId: await this.targetId(),
       title: await this.title(),
       type: "page",

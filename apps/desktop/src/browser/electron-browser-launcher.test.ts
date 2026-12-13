@@ -8020,6 +8020,20 @@ describe("human local-first desktop tabs", () => {
         expect(electronPagePresentation(placement.page)?.view).toBe(view);
         await placement.follow({ width: 970, height: 600 }, "window");
         expect(placement.geometry()?.geometry.person.width).toBe(970);
+        // A Host attachment must acquire the popup's existing view after its opener closes.
+        const popup = vi.fn<NonNullable<typeof local.onPopup>>();
+        local.onPopup = popup;
+        const popupUrl = "https://child.test/";
+        const open = view.webContents.setWindowOpenHandler.mock.calls[0]![0];
+        open({ url: popupUrl, disposition: "foreground-tab" }).createWindow({});
+        expect(popup).toHaveBeenCalledOnce();
+        const child = popup.mock.calls[0]![0];
+        const popupView = electron.views.at(-1)!;
+        expect(child.tabId).not.toBe(input.tabId);
+        expect(launcher.hasLocalPage(child.tabId)).toBe(true);
+        expect(child.page.openedInBackground).toBe(false);
+        expect(electronPagePresentation(child.page)?.view).toBe(popupView);
+        const guest = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
         const count = electron.views.length;
         if (kind === "guest") {
           verifier.setClaims(
@@ -8059,20 +8073,46 @@ describe("human local-first desktop tabs", () => {
           expect(placement.geometry()?.geometry.person.width).toBe(980);
         }
         placement.release();
+        await local.page.close();
+        expect(launcher.hasLocalPage(input.tabId)).toBe(false);
+        expect(child.page.isClosed()).toBe(false);
+        if (kind === "guest") expect(guest.clearStorageData).not.toHaveBeenCalled();
+        const claims = validClaims({
+          sessionId: BrowserSessionIdSchema.parse("bsn_" + randomUUID()),
+          creationOrigin: "person",
+          identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
+          tabRestoreVersion: 1,
+          initialSurfaceId: child.tabId,
+          initialNavigation: { operationKey: "popup", url: popupUrl },
+        });
+        verifier.setClaims("popup", claims);
+        const attached = await runtime.attach("popup", new FakeSink());
+        const borrowed = runtime.presentSurface(claims.sessionId, child.tabId)!;
+        expect(borrowed.page).toBe(child.page);
+        expect(electron.views).toHaveLength(count);
+        expect(popupView.initialWebContents.loadURL).toHaveBeenCalledOnce();
+        borrowed.release();
+        await attached.close();
+        expect(child.page.isClosed()).toBe(false);
+        expect(child.borrowed).toBe(false);
         if (kind === "profile") {
           await runtime.deleteLocalProfile(binding, randomUUID());
           await expect(
             runtime.openLocalPage({ ...input, tabId: createLocalTabId() }),
           ).rejects.toThrow();
         } else {
-          const guest = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
           expect(guest.clearStorageData).not.toHaveBeenCalled();
+          await child.page.close();
+          await vi.waitFor(() => expect(guest.clearStorageData).toHaveBeenCalledOnce());
+          expect(guest.clearCache).toHaveBeenCalledOnce();
           await runtime.shutdown();
           expect(guest.clearStorageData).toHaveBeenCalledOnce();
           await expect(
             runtime.openLocalPage({ ...input, tabId: createLocalTabId() }),
           ).rejects.toThrow();
         }
+        expect(child.page.isClosed()).toBe(true);
+        expect(launcher.hasLocalPage(child.tabId)).toBe(false);
         expect(local.page.isClosed()).toBe(true);
       } finally {
         load.resolve();

@@ -2943,6 +2943,153 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     expect(f.manager.getTabPresentation(surfaceId)?.mount).toBe(true);
   });
 
+  test.each([true, false])(
+    "an owner viewer borrows the exact phone Guest without reloading (mounted %s)",
+    async (mounted) => {
+      const f = await setup(platform);
+      const identity = { kind: "guest", ownerId: "host-person" } as const;
+      const url = "https://guest.test/form";
+      const { surfaceId } = await f.manager.openLocalTab({ identity, url });
+      const local = f.manager.localPresentation(f.deploymentId, surfaceId)!;
+      const context = f.manager.getLocalSyncSnapshot().tabs[0]!.guestContextId;
+      if (mounted) await f.manager.presentTab(local, "phone");
+      const view = f.native.tabs.get(surfaceId)!;
+      view.form = "unfinished";
+      const generation = view.metadata.generation;
+      const sessionId = "bsn_" + uuid();
+      const claims = {
+        identity: { kind: "fresh" },
+        sessionId,
+        actor: "person",
+        creationOrigin: "person",
+        initialSurfaceId: surfaceId,
+        initialNavigation: { operationKey: sessionId, url },
+      };
+      await f.attach(claims);
+      expect(f.manager.localPresentation(f.deploymentId, surfaceId)).toMatchObject({ sessionId });
+      expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+      const create = f.native.calls.findLast(({ method }) => method === "createTab")!.input;
+      expect(create).toMatchObject({
+        sessionId,
+        tabId: surfaceId,
+        storeHandle: null,
+        adoptLive: true,
+        restoreFrom: { sessionId: local.sessionId, generation },
+      });
+      expect(create).not.toHaveProperty("url");
+      expect(f.native.tabs.get(surfaceId)).toBe(view);
+      expect(view).toMatchObject({ mounted, loads: 1, form: "unfinished" });
+      expect(f.manager.getLocalSyncSnapshot().tabs).toMatchObject([
+        { tabId: surfaceId, guestContextId: context },
+      ]);
+      if (!mounted) {
+        await f.client({
+          type: "cdp.command",
+          requestId: uuid(),
+          command: { method: "Opensteer.resumeTab", parameters: { surfaceId } },
+        });
+        expect(f.manager.getTabPresentation(surfaceId)?.state).toBe("live-covered");
+      }
+      await f.client({ type: "stream.subscribe", surfaceId });
+      await f.client({
+        type: "media.start",
+        surfaceId,
+        stream: 7,
+        maxLongSide: 720,
+        maxFps: 30,
+        maxBitrateBps: 2_500_000,
+      });
+      expect(f.native.media.get(7)).toMatchObject({
+        sessionId,
+        tabId: surfaceId,
+        channelId: f.channelId(),
+      });
+      const second = await f.manager.openLocalTab({ identity });
+      expect(f.manager.localPresentation(f.deploymentId, second.surfaceId)?.sessionId).toBe(
+        local.sessionId,
+      );
+      expect(f.manager.getLocalSyncSnapshot().tabs.map((tab) => tab.guestContextId)).toEqual([
+        context,
+        context,
+      ]);
+      await f.client({
+        type: "agent.attach",
+        sessionId,
+        attachmentId: uuid(),
+        actorToken: uuid(),
+        backend: platform === "ios" ? "actions" : "cdp",
+      });
+      expect(f.lastServer()).toMatchObject({
+        type: "browser.error",
+        error: { reason: "forbidden" },
+      });
+      expect(f.native.actionAttachments.size).toBe(0);
+      await f.attach({ ...claims, reattach: true, actor: "agent" });
+      expect(f.native.output.at(-1)).toMatchObject({
+        type: "browser.command-error",
+        error: { reason: "forbidden" },
+      });
+      await f.reconnect({ ...claims, reattach: true });
+      expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+      expect(f.native.tabs.get(surfaceId)).toBe(view);
+      expect(view).toMatchObject({ loads: 1, form: "unfinished" });
+    },
+  );
+
+  test("rejects agent, wrong-owner and unscoped tickets before borrowing a phone Guest", async () => {
+    const f = await setup(platform);
+    const { surfaceId } = await f.manager.openLocalTab({
+      identity: { kind: "guest", ownerId: "host-person" },
+    });
+    const view = f.native.tabs.get(surfaceId)!;
+    const previous = view.sessionId;
+    const create = vi.spyOn(f.native, "createTab");
+    for (const patch of [
+      { creationOrigin: "agent" },
+      { actor: "agent" },
+      { actor: undefined },
+      { subject: "other-person" },
+      { access: "read" },
+      { tabRestoreVersion: undefined },
+    ]) {
+      await f.attach({
+        identity: { kind: "fresh" },
+        sessionId: "bsn_" + uuid(),
+        actor: "person",
+        initialSurfaceId: surfaceId,
+        ...patch,
+      });
+      expect(f.native.output.at(-1)).toMatchObject({
+        type: "browser.command-error",
+        error: { reason: "forbidden" },
+      });
+    }
+    expect(create).not.toHaveBeenCalled();
+    // A different initial surface starts in its own store and cannot adopt
+    // the person's tab through a later Host open command.
+    const sessionId = "bsn_" + uuid();
+    await f.attach({
+      sessionId,
+      initialSurfaceId: "different-guest",
+      identity: { kind: "fresh" },
+      actor: "agent",
+      creationOrigin: "agent",
+    });
+    expect(f.manager.hasLiveSession(sessionId)).toBe(true);
+    await f.client({
+      type: "cdp.command",
+      requestId: uuid(),
+      command: {
+        method: "Opensteer.openTab",
+        parameters: { surfaceId, idempotencyKey: uuid(), url: "https://example.test/" },
+      },
+    });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]![0]).not.toHaveProperty("restoreFrom");
+    expect(f.native.tabs.get(surfaceId)).toBe(view);
+    expect(view.sessionId).toBe(previous);
+  });
+
   test("an immediate new Guest after closing the last tab gets a fresh session", async () => {
     const f = await setup(platform);
     const identity = { kind: "guest" } as const;

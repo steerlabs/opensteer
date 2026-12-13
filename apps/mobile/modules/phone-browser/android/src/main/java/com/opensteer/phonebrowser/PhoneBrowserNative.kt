@@ -4,7 +4,7 @@ package com.opensteer.phonebrowser
 data class PhoneBrowserCdpGrant(val attachmentId: String, val sessionId: String)
 
 interface PhoneBrowserAuthority {
-  fun requireAllocation(epoch: Int, permit: String, sessionId: String?, storeHandle: String?, binding: Map<String, Any>? = null, initialized: Boolean? = null)
+  fun requireAllocation(epoch: Int, permit: String, sessionId: String?, storeHandle: String?, binding: Map<String, Any>? = null, initialized: Boolean? = null, guestSurfaceId: String? = null)
   fun requireCdp(epoch: Int, channelId: String, actorToken: String, attachmentId: String): PhoneBrowserCdpGrant
   fun viewerActor(epoch: Int, channelId: String, sessionId: String): String? = null
   fun requireAttachment(epoch: Int, attachmentId: String, sessionId: String, tabId: String)

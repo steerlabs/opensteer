@@ -311,7 +311,13 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
         throw new PhoneBrowserError("forbidden", "Native views are not in the foreground.");
       if (
         !retained ||
-        (retained.state === "live" && (!input.adoptLive || input.storeHandle === null)) ||
+        (retained.state === "live" && !input.adoptLive) ||
+        (input.storeHandle === null &&
+          (claims.actor !== "person" ||
+            claims.creationOrigin !== "person" ||
+            claims.access !== "read-write" ||
+            claims.tabRestoreVersion !== 1 ||
+            claims.initialSurfaceId !== input.tabId)) ||
         retained.sessionId !== input.restoreFrom.sessionId ||
         retained.metadata.generation !== input.restoreFrom.generation
       )

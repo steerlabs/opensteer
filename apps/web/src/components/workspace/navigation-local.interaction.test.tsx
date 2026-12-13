@@ -1,15 +1,22 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { MockHostClient } from "@opensteer/client/mock";
 import { usePlace, usePlaceAgents } from "@opensteer/client/react";
 import { expect, it, vi } from "vitest";
-import { BrowserSessionIdSchema, TabTargetSchema, type TabId } from "@opensteer/core";
+import {
+  BrowserSessionIdSchema,
+  createLocalTabId,
+  TabTargetSchema,
+  type TabId,
+} from "@opensteer/core";
 import {
   DesktopBrowserPresentationIdSchema,
   type DesktopPersonalTabCommand,
   type DesktopBrowserPresentationEvent,
   type DesktopBrowserPresentationBridge,
 } from "@opensteer/protocol/desktop";
+import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { beginLocalPage, localOpening, reconcileClose } from "./navigation.js";
 import {
   client,
@@ -146,6 +153,100 @@ it.each(["profile", "guest"])(
       tabs: [],
       closedTabIds: [tabId],
     });
+  },
+);
+
+it.each(["guest", "profile"])(
+  "projects %s popups offline, follows only foreground tabs and syncs their live IDs",
+  async (kind) => {
+    await mount("/");
+    const { bridge, listeners } = nativeBridge();
+    vi.stubGlobal("opensteerDesktop", {
+      browserPresentation: bridge,
+      setBadgeCount: async () => {},
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 800, 600),
+    );
+    const snapshot = client.getSnapshot();
+    const profile = snapshot.browserProfiles.find((entry) => entry.homeRunnerId)!;
+    const machine = snapshot.machines.find((entry) => entry.selfRunnerId === profile.homeRunnerId)!;
+    const get = vi
+      .spyOn(client, "getSnapshot")
+      .mockReturnValue({ ...snapshot, connection: "offline" });
+    const subscribe = vi.spyOn(client, "subscribe");
+    const sync = vi.spyOn(client, "syncLocalTabs");
+    const target = TabTargetSchema.parse({
+      kind: "page",
+      ...(kind === "guest" ? { guest: true, computerId: machine.id } : { profileId: profile.id }),
+      url: "https://opener.test/",
+    });
+    let openerTabId!: TabId;
+    await act(async () => {
+      openerTabId = beginLocalPage(client, target, machine.id)!;
+      await goTo!("/?panel=browser&tab=" + openerTabId);
+    });
+    await until("Missing opener", () => expect(bridge.present).toHaveBeenCalledOnce());
+    const popup = async (background: boolean) => {
+      const tabId = createLocalTabId();
+      const sessionId = BrowserSessionIdSchema.parse("bsn_" + crypto.randomUUID());
+      await act(async () => {
+        for (const receive of listeners)
+          receive({
+            type: "local-tab",
+            background,
+            openerTabId,
+            tabId,
+            sessionId,
+            url: "https://child.test/",
+            title: "Child",
+            pendingUrl: null,
+            loading: false,
+            navigationError: null,
+          });
+        expect(localOpening(client, tabId)?.sessionId).toBe(sessionId);
+        expect(snapshot.tabs.get(tabId)).toMatchObject({
+          profile: snapshot.tabs.get(openerTabId)!.profile,
+          title: "Child",
+          residency: "live",
+        });
+        expect(snapshot.tabs.strip.ordered.indexOf(tabId)).toBe(
+          snapshot.tabs.strip.ordered.indexOf(openerTabId) + 1,
+        );
+      });
+      return { tabId, sessionId };
+    };
+    const behind = await popup(true);
+    expect(bridge.present).toHaveBeenCalledOnce();
+    const front = await popup(false);
+    await until("The foreground popup did not get the stage", () =>
+      expect(bridge.present.mock.calls.at(-1)?.[0]).toMatchObject({
+        surfaceId: front.tabId,
+        sessionId: front.sessionId,
+      }),
+    );
+    expect(
+      bridge.update.mock.calls.filter(
+        ([request]) => "localPage" in request && request.localPage.type === "open",
+      ),
+    ).toHaveLength(1);
+    expect(sync).not.toHaveBeenCalled();
+    await act(async () => {
+      get.mockRestore();
+      for (const [notify] of subscribe.mock.calls.slice()) notify();
+    });
+    await until("Missing popup sync", () => expect(sync).toHaveBeenCalledOnce());
+    const sent = TabSyncLocalInputSchema.parse(sync.mock.calls[0]![0]);
+    for (const { tabId } of [front, behind])
+      expect(sent.tabs.find((row) => row.tabId === tabId)).toMatchObject({
+        openerTabId,
+        url: "https://child.test/",
+      });
+    await act(async () => {
+      for (const receive of listeners) receive({ type: "local-tab-ended", ...behind });
+    });
+    expect(snapshot.tabs.get(behind.tabId)).toBeUndefined();
+    expect(snapshot.tabs.get(front.tabId)).toBeDefined();
   },
 );
 
@@ -333,6 +434,50 @@ it("routes background events through one listener and discards only the tab clos
     expect(listeners.size).toBe(0);
   });
   get.mockRestore();
+});
+
+it("bounds reconnect batches with 550 open pages and 20 offline closes", async () => {
+  const host = new MockHostClient({ latencyMs: 0 });
+  await host.load();
+  const { bridge, listeners, sessionId } = nativeBridge();
+  vi.stubGlobal("opensteerDesktop", { browserPresentation: bridge });
+  const snapshot = host.getSnapshot();
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId)!;
+  const target = TabTargetSchema.parse({
+    kind: "page",
+    guest: true,
+    computerId: machine.id,
+    url: "https://guest.test/",
+  });
+  const get = vi.spyOn(host, "getSnapshot").mockReturnValue({ ...snapshot, connection: "offline" });
+  const subscribe = vi.spyOn(host, "subscribe");
+  const sync = vi.spyOn(host, "syncLocalTabs").mockResolvedValue({
+    tabs: [],
+    closeTabIds: [],
+    layout: { revision: 1, items: [] },
+  });
+  vi.useFakeTimers();
+  try {
+    const ids = Array.from({ length: 570 }, () => beginLocalPage(host, target, machine.id)!);
+    await Promise.all(ids.map((id) => localOpening(host, id)!.ready));
+    const closed = ids.splice(550);
+    for (const tabId of closed)
+      for (const receive of listeners) receive({ type: "local-tab-ended", tabId, sessionId });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sync).not.toHaveBeenCalled();
+    get.mockRestore();
+    for (const [notify] of subscribe.mock.calls.slice()) notify();
+    await vi.advanceTimersByTimeAsync(100);
+    const batches = sync.mock.calls.map(([input]) => TabSyncLocalInputSchema.parse(input));
+    expect(batches.flatMap((batch) => batch.closedTabIds ?? [])).toEqual(closed);
+    expect(batches.filter((batch) => batch.tabs.length).map((batch) => batch.tabs.length)).toEqual([
+      500, 50,
+    ]);
+    expect(batches.flatMap((batch) => batch.tabs.map(({ tabId }) => tabId))).toEqual(ids);
+  } finally {
+    vi.useRealTimers();
+    host.dispose();
+  }
 });
 
 it("batches offline pages on reconnect and leaves bound pages to their Host session", async () => {

@@ -145,6 +145,29 @@ class NativeJoinTest {
     fixture.connected = false
     assertThrows(BrowserFailure::class.java) { fixture.service.requireViewer(0, fixture.channel, fixture.session) }
   }
+  @Test fun guestViewerRequiresTheExactSignedPersonRestore() {
+    fun viewer(actor: String, origin: String = "person"): Fixture {
+      val fixture = Fixture()
+      fixture.admit(JsonObject(fixture.claims() + Wire.fields("actor" to JsonPrimitive(actor),
+        "creationOrigin" to JsonPrimitive(origin), "access" to JsonPrimitive("read-write"),
+        "tabRestoreVersion" to JsonPrimitive(1), "initialSurfaceId" to JsonPrimitive("local-tab"))))
+      return fixture
+    }
+    val owner = viewer("person")
+    owner.service.requireAllocation(0, owner.permit, owner.session, null, guestSurfaceId = "local-tab")
+    owner.agent()
+    assertThrows(BrowserFailure::class.java) {
+      owner.service.requireAllocation(0, "cdp:attachment", owner.session, null, guestSurfaceId = "local-tab")
+    }
+    assertThrows(BrowserFailure::class.java) {
+      owner.service.requireAllocation(0, owner.permit, owner.session, null, guestSurfaceId = "sibling")
+    }
+    for (agent in listOf(viewer("agent"), viewer("person", "agent"))) {
+      assertThrows(BrowserFailure::class.java) {
+        agent.service.requireAllocation(0, agent.permit, agent.session, null, guestSurfaceId = "local-tab")
+      }
+    }
+  }
   @Test fun localProfileAllocationUsesTheExactSignedBindingAndInitializationFlag() {
     val fixture = Fixture()
     val binding = mapOf("version" to 1, "engine" to "android-webview", "deploymentId" to "dep_11111111-1111-4111-8111-111111111111",

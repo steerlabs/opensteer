@@ -55,6 +55,8 @@ export interface PhoneSession {
   readonly identity: { kind: "fresh" } | { kind: "profile-local"; binding: LocalProfileBinding };
   readonly remote: BrowserAttachTicketClaims | null;
   readonly guestContextId: string | null;
+  /** The original phone store stays local even when individual tabs are lent to viewers. */
+  readonly localGuest?: { readonly sessionId: string; readonly ownerId: string | undefined };
   personOwned: boolean;
   readonly initialId: string;
   readonly storeHandle: string | null;
@@ -88,7 +90,7 @@ export function isLive(tab: PhoneTab): boolean {
 export interface OpenLocalTabInput {
   tabId?: TabId;
   identity:
-    | { kind: "guest"; guestContextId?: string }
+    | { kind: "guest"; guestContextId?: string; ownerId?: string }
     | { kind: "profile"; profileId: BrowserProfileId; binding?: LocalProfileBinding };
   url?: string;
   viewport?: { width: number; height: number };
@@ -167,6 +169,7 @@ export function createPhoneSession(
     | "remote"
     | "personOwned"
     | "guestContextId"
+    | "localGuest"
     | "initialId"
     | "storeHandle"
     | "allocationPermit"
@@ -370,6 +373,7 @@ export class LocalTabViews {
   ): PhoneSession {
     let binding: LocalProfileBinding | undefined;
     let guestContextId: string | null = null;
+    let localGuest: PhoneSession["localGuest"];
     if (identity.kind === "profile") {
       const held = [...profiles.values()].find(
         (entry) => entry.binding.profileId === identity.profileId,
@@ -381,11 +385,20 @@ export class LocalTabViews {
         throw new PhoneBrowserError("forbidden", "The local profile binding is unavailable.");
       binding = held.binding;
     } else {
-      if (identity.guestContextId === undefined) {
-        const current = this.#defaultGuestId && sessions.get(this.#defaultGuestId);
-        if (current && !current.closing) return current;
-      }
-      guestContextId = identity.guestContextId ?? uuid();
+      // A remote viewer may currently hold the only tab. Reuse the local
+      // store identity, never the viewer's session or its channel authority.
+      const held = [...sessions.values()].find(
+        (session) =>
+          session.localGuest &&
+          !session.closing &&
+          (!session.remote || session.tabs.size > 0) &&
+          session.localGuest.ownerId === identity.ownerId &&
+          (identity.guestContextId === undefined
+            ? session.localGuest.sessionId === this.#defaultGuestId
+            : session.guestContextId === identity.guestContextId),
+      );
+      localGuest = held?.localGuest ?? { sessionId: "local-" + uuid(), ownerId: identity.ownerId };
+      guestContextId = held?.guestContextId ?? identity.guestContextId ?? uuid();
       if (!guestContextId || guestContextId.length > 255)
         throw new PhoneBrowserError("forbidden", "Invalid Guest context.");
     }
@@ -394,12 +407,13 @@ export class LocalTabViews {
         !session.remote &&
         !session.closing &&
         (session.identity.kind === "fresh"
-          ? session.guestContextId === guestContextId
+          ? session.localGuest === localGuest && localGuest !== undefined
           : session.identity.binding.bindingId === binding?.bindingId),
     );
     if (!session) {
       session = createPhoneSession({
-        id: "local-" + uuid(),
+        id: localGuest?.sessionId ?? "local-" + uuid(),
+        ...(localGuest ? { localGuest } : {}),
         identity: binding ? { kind: "profile-local", binding } : { kind: "fresh" },
         guestContextId,
         initialId: id,

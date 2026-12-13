@@ -278,7 +278,8 @@ internal class PhoneBrowserRuntime(
       }
     } else {
       val binding = input.storeHandle?.let { pool.ui(input.epoch) { profiles().manifest.byHandle(it).binding.fields() } }
-      PhoneBrowserNative.authority?.requireAllocation(input.epoch, input.allocationPermit, input.sessionId, input.storeHandle, binding) ?: throw BrowserFailure("forbidden")
+      PhoneBrowserNative.authority?.requireAllocation(input.epoch, input.allocationPermit, input.sessionId, input.storeHandle, binding,
+        guestSurfaceId = if (input.restoreFrom != null && input.storeHandle == null) input.tabId else null) ?: throw BrowserFailure("forbidden")
     }
     input.restoreFrom?.let { restore ->
       return pool.ui(input.epoch) {
@@ -287,13 +288,15 @@ internal class PhoneBrowserRuntime(
         val profile = profiles().serving(tab.storeHandle)
         if (profile.binding.deploymentId != deploymentId || profile.binding.runnerId != runnerId) throw BrowserFailure("forbidden")
         val currentState = pool.ledger.state(tab.id)
+        val guestOwner = profiles().guestOwner(tab.storeHandle)
+        if (profile.guest && guestOwner?.startsWith("local-") != true) throw BrowserFailure("forbidden")
         RetainedTabAdoption.require(input.epoch, tab.allocationEpoch, currentState, tab.sessionId, tab.generation,
-          restore.sessionId, restore.generation, tab.storeHandle, input.storeHandle, profiles().guestOwner(tab.storeHandle),
-          adoptLive = input.adoptLive)
+          restore.sessionId, restore.generation, tab.storeHandle, input.storeHandle, guestOwner,
+          adoptLive = input.adoptLive, localGuestViewer = profile.guest)
         if (currentState == TabState.LIVE && !tab.sessionId.startsWith("local-")) {
           pool.parkLiveForAdoption(tab)
         }
-        if (profile.guest) profiles().adoptGuest(tab.storeHandle, restore.sessionId, input.sessionId)
+        // Only the tab is lent. Keep the Guest store owned by the phone's local session.
         tab.sessionId = input.sessionId; tab.allocationEpoch = input.epoch
         tab.generation = (generations[tab.id] ?: tab.generation) + 1; generations[tab.id] = tab.generation
         tab.lastEmittedHistoryVersion = -1; tab.lastBroadcastFingerprint = null

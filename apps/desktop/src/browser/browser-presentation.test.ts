@@ -8,7 +8,10 @@ import { BrowserSessionIdSchema, BrowserSurfaceIdSchema } from "@opensteer/proto
 import type { ElectronAppWindow } from "../app/electron-window.js";
 import { desktopBridgeChannels } from "../bridge/desktop-bridge-channels.js";
 import type { DesktopBrowserSocketObservation } from "../connections/host-transport.js";
-import type { DesktopAutofillScene } from "@opensteer/protocol/desktop";
+import {
+  DesktopBrowserPresentationEventSchema,
+  type DesktopAutofillScene,
+} from "@opensteer/protocol/desktop";
 import type { NativePlacement, NativeStageOptions } from "./electron-browser-launcher.js";
 import { DesktopBrowserPresentationManager } from "./browser-presentation.js";
 
@@ -565,6 +568,39 @@ describe("native presentation authority (retired A01–A07)", () => {
     await f.manager.present(f.sender, request);
     expect(f.native.mount).toHaveBeenCalledOnce();
     expect(f.source.presentSurface).not.toHaveBeenCalled();
+    const childEvents = new EventEmitter();
+    const childPage = {
+      ...page,
+      native: { ...f.native, view: { ...f.native.view } },
+      onClose: (listener: () => void) => childEvents.on("close", listener),
+      offClose: (listener: () => void) => childEvents.off("close", listener),
+      openedInBackground: false,
+    };
+    const child = new LocalDesktopPage(
+      createLocalTabId(),
+      childPage as unknown as PresentedSurface["page"],
+      f.source,
+    );
+    local.onPopup!(child);
+    expect(DesktopBrowserPresentationEventSchema.parse(background().at(-1))).toMatchObject({
+      type: "local-tab",
+      openerTabId: local.tabId,
+      background: false,
+      tabId: child.tabId,
+      sessionId: child.sessionId,
+    });
+    expect(f.manager.isLocal(child.sessionId)).toBe(true);
+    document.title = "Popup navigated";
+    publish({ type: "titleChanged" });
+    expect(background().at(-1)).toMatchObject({ tabId: child.tabId, title: document.title });
+    await f.manager.present(f.sender, { sessionId: child.sessionId, surfaceId: child.tabId, rect });
+    childEvents.emit("close");
+    expect(f.contents.send).toHaveBeenCalledWith(desktopBridgeChannels.browserPresentationEvent, {
+      type: "local-tab-ended",
+      sessionId: child.sessionId,
+      tabId: child.tabId,
+    });
+    expect(f.manager.isLocal(child.sessionId)).toBe(false);
     change(snapshot("signed-out"));
     expect(close).toHaveBeenCalledOnce();
     await expect(f.manager.openLocalPage(f.sender, input)).rejects.toThrow();

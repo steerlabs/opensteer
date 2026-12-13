@@ -1175,6 +1175,8 @@ export class PhoneBrowserManager {
           JSON.stringify(session.identity.binding) !== JSON.stringify(claims.identity.binding)))
     )
       throw new PhoneBrowserError("forbidden", "The session binding changed.");
+    if (session?.localGuest && !ownerGuestViewer(claims, session.localGuest, session.initialId))
+      throw new PhoneBrowserError("forbidden", "This Guest tab belongs to its phone owner.");
     if (session?.closing)
       throw new PhoneBrowserError("target-closed", "The browser session is closing.");
     // A reconnect consumes a fresh ticket for the existing session. Its original navigation
@@ -1281,6 +1283,14 @@ export class PhoneBrowserManager {
   ): Promise<PhoneSession> {
     const identity = claims.identity;
     if (identity.kind === "profile-local") this.#assertBinding(identity.binding);
+    const initial = claims.initialSurfaceId && this.#tabs.get(claims.initialSurfaceId);
+    const previous = initial ? this.#sessions.get(initial.sessionId) : undefined;
+    const localGuest = previous?.localGuest;
+    if (
+      localGuest &&
+      (!initial || !initial.deviceOwned || !ownerGuestViewer(claims, localGuest, initial.id))
+    )
+      throw new PhoneBrowserError("forbidden", "This Guest tab belongs to its phone owner.");
     const storeHandle =
       identity.kind === "profile-local"
         ? await this.#bounded(epoch, () =>
@@ -1294,10 +1304,15 @@ export class PhoneBrowserManager {
         : null;
     const session = createPhoneSession({
       id: claims.sessionId,
+      ...(localGuest ? { localGuest } : {}),
       identity,
       remote: claims,
       personOwned: isPersonUsable(claims),
-      guestContextId: identity.kind === "fresh" ? claims.sessionId : null,
+      guestContextId: localGuest
+        ? previous.guestContextId
+        : identity.kind === "fresh"
+          ? claims.sessionId
+          : null,
       initialId: claims.initialSurfaceId ?? `bsf_${this.#uuid()}`,
       storeHandle,
       allocationPermit: permit,
@@ -1386,6 +1401,13 @@ export class PhoneBrowserManager {
     if (session.closing)
       throw new PhoneBrowserError("target-closed", "The browser session is closing.");
     if (message.type === "session.state") return;
+    if (
+      session.localGuest &&
+      (message.type === "agent.attach" ||
+        message.type === "agent.action" ||
+        (message.type === "cdp.command" && message.actorToken))
+    )
+      throw new PhoneBrowserError("forbidden", "A local Guest viewer cannot attach an agent.");
     if (message.type === "agent.attach") {
       if (
         message.sessionId !== session.id ||
@@ -2084,13 +2106,19 @@ export class PhoneBrowserManager {
       !previous.channels.size &&
       (!previous.remote || previous.remote.subject === session.remote?.subject) &&
       previous !== session &&
-      previous.identity.kind === "profile-local" &&
-      session.identity.kind === "profile-local" &&
-      JSON.stringify(previous.identity.binding) === JSON.stringify(session.identity.binding);
+      ((previous.identity.kind === "profile-local" &&
+        session.identity.kind === "profile-local" &&
+        JSON.stringify(previous.identity.binding) === JSON.stringify(session.identity.binding)) ||
+        (retained.deviceOwned &&
+          previous.personOwned &&
+          session.localGuest &&
+          previous.localGuest === session.localGuest &&
+          session.remote?.initialSurfaceId === id &&
+          session.initialId === id));
     if (
       session.closed.has(id) ||
       this.#local.closed.has(BrowserSurfaceIdSchema.parse(id)) ||
-      (retained && !restore) ||
+      ((retained || (session.localGuest && id === session.initialId)) && !restore) ||
       this.#opening.has(id)
     )
       throw new PhoneBrowserError("target-closed", "The surface ID was already used.");
@@ -2114,7 +2142,7 @@ export class PhoneBrowserManager {
                 sessionId: retained.sessionId,
                 generation: retained.metadata.generation,
               },
-              ...(adoptLive || !previous.remote ? { adoptLive: true } : {}),
+              ...(adoptLive || !previous.remote || session.localGuest ? { adoptLive: true } : {}),
             }
           : { url, ...(navigationId ? { navigationId } : {}) }),
         viewport,
@@ -2162,7 +2190,11 @@ export class PhoneBrowserManager {
       tab.state = "discarded";
       this.#publishTab(tab);
     }
-    if (restore && !previous.tabs.size) {
+    if (
+      restore &&
+      !previous.tabs.size &&
+      ![...this.#opening.values()].some((entry) => entry.session === previous)
+    ) {
       this.#sessions.delete(previous.id);
       await this.#native.finishSessionFiles({ epoch, sessionId: previous.id });
     }
@@ -2970,6 +3002,22 @@ function openingMetadata({ latest }: TabOpening, initial: NativeTabMetadata): Na
       : latest;
   }
   return initial;
+}
+
+function ownerGuestViewer(
+  claims: BrowserAttachTicketClaims,
+  guest: NonNullable<PhoneSession["localGuest"]>,
+  tabId: string,
+): boolean {
+  return (
+    claims.identity.kind === "fresh" &&
+    claims.subject === guest.ownerId &&
+    claims.creationOrigin === "person" &&
+    claims.actor === "person" &&
+    claims.access === "read-write" &&
+    claims.tabRestoreVersion === 1 &&
+    claims.initialSurfaceId === tabId
+  );
 }
 
 function isPersonUsable(claims: BrowserAttachTicketClaims): boolean {

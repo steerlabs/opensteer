@@ -321,10 +321,29 @@ export class DesktopBrowserPresentationManager {
       await local.page.close();
       throw new BrowserPresentationUnavailable("not-admitted");
     }
+    this.#trackLocal(owner, source, local, this.#deployment, current);
+    return { revision: 0, sessionId: local.sessionId };
+  }
+
+  #trackLocal(
+    owner: Owner,
+    source: DesktopPageSource,
+    local: LocalDesktopPage,
+    deployment: string,
+    current: () => boolean,
+    openerTabId?: BrowserSurfaceId,
+  ) {
     const { sessionId, tabId, page } = local;
+    local.onPopup = (child) => {
+      if (!current() || child.page.isClosed()) {
+        void child.page.close().catch(this.#onError);
+        return;
+      }
+      this.#trackLocal(owner, source, child, deployment, current, tabId);
+    };
     this.#local.set(sessionId, { owner, local, source });
     this.#sources.add(local);
-    this.#sessionDeployments.set(sessionId, this.#deployment);
+    this.#sessionDeployments.set(sessionId, deployment);
     let lastEmitted: {
       url: string;
       title: string;
@@ -365,6 +384,9 @@ export class DesktopBrowserPresentationManager {
       if (historyChanged) lastHistory = history;
       this.#emit(owner, {
         type: "local-tab",
+        ...(openerTabId && !event
+          ? { openerTabId, background: page.openedInBackground ?? false }
+          : {}),
         sessionId,
         tabId,
         url,
@@ -381,13 +403,12 @@ export class DesktopBrowserPresentationManager {
       this.#sources.delete(local);
       this.#local.delete(sessionId);
       this.#sessionDeployments.delete(sessionId);
-      const viewers = this.#viewers.get(sender.id);
+      const viewers = this.#viewers.get(owner.contents.id);
       viewers?.delete(sessionId);
-      if (!viewers?.size) this.#viewers.delete(sender.id);
+      if (!viewers?.size) this.#viewers.delete(owner.contents.id);
       if (current()) this.#emit(owner, { type: "local-tab-ended", tabId, sessionId });
     });
     publish();
-    return { revision: 0, sessionId };
   }
 
   attachWindow(window: ElectronAppWindow): void {
