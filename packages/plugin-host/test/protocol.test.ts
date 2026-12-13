@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { frame, frameBytes, lastFrame, unframe } from "../src/protocol.ts";
+import { frame, frameBytes, framing, lastFrame, unframe } from "../src/protocol.ts";
 
 /** A body that hands out `chunks` one read at a time and counts the bytes read from it. */
 function upstream(chunks: Uint8Array[]) {
@@ -45,4 +45,13 @@ test("refuses bytes after the end frame, also in the read that ends the stream",
     const { body } = upstream(chunks);
     await expect(new Response(unframe(body, () => cut)).arrayBuffer()).rejects.toBe(cut);
   }
+});
+
+test("frames a chunk longer than frameBytes in frames the Home accepts", async () => {
+  const bytes = new Uint8Array(3 * frameBytes + 1).map((_, at) => at % 251);
+  const { readable, writable } = framing();
+  const writer = writable.getWriter();
+  void writer.write(bytes).then(() => writer.close());
+  const read = await new Response(unframe(readable, () => new Error("cut"))).arrayBuffer();
+  expect(new Uint8Array(read)).toEqual(bytes);
 });

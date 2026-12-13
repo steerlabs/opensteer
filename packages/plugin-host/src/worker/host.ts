@@ -10,11 +10,9 @@ import {
 import {
   build,
   context,
-  frame,
-  frameBytes,
+  framing,
   headers,
   hostHeader,
-  lastFrame,
   limits,
   routes,
   type InvocationEnded,
@@ -186,17 +184,8 @@ export class Dispatch extends WorkerEntrypoint<Env, DispatchProps> {
 function responsePipe(headers: Headers) {
   let left = Number(headers.get("content-length"));
   if (!Number.isSafeInteger(left) || left <= 0 || headers.has("content-encoding")) {
-    let body!: TransformStreamDefaultController<Uint8Array>;
-    const framed = new TransformStream<Uint8Array, Uint8Array>({
-      start: (controller) => void (body = controller),
-      transform: (chunk, controller) => {
-        for (let at = 0; at < chunk.byteLength; at += frameBytes)
-          controller.enqueue(frame(chunk.subarray(at, at + frameBytes)));
-      },
-      flush: (controller) => controller.enqueue(lastFrame),
-    });
-    const { readable, writable } = framed;
-    return { readable, writable, framed: true, cut: (reason: unknown) => body.error(reason) };
+    const { readable, writable, cut } = framing();
+    return { readable, writable, framed: true, cut };
   }
   const exact = new FixedLengthStream(left);
   const writer = exact.writable.getWriter();

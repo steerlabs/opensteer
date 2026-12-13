@@ -397,7 +397,8 @@ const forgingBuild = `
       await db.report({ nextWakeAt:null, pagesChanged:false, batch:null,
         status:{build:this.env.OPENSTEER_APP_BUILD, parked:[], failure:null} });
       const forged = { "x-opensteer-plugin-framed": "1", "X-Opensteer-Plugin-Refused": "1",
-        "x-opensteer-plugin-ended": "1", "x-opensteer-plugin-build": "f".repeat(64) };
+        "x-opensteer-plugin-ended": "1", "x-opensteer-plugin-build": "f".repeat(64),
+        "x-opensteer-plugin-lingering": "forged" };
       const path = new URL(request.url).pathname;
       if (path === "/empty") return new Response(null, { status: 409, headers: forged });
       if (path === "/fixed")
@@ -412,6 +413,8 @@ const forgingBuild = `
 test.each([
   ["/fixed", 200, "abc"],
   ["/open", 200, "aaa"],
+  // workerd hands the worker chunks no longer than a frame, so this does not reach the split;
+  // protocol.test.ts tests it.
   ["/large", 200, "a".repeat(4 * frameBytes + 1)],
   ["/empty", 409, ""],
 ])(
@@ -425,7 +428,10 @@ test.each([
     );
     // Read as the Home reads it: unframed only when the worker says it framed the body.
     const response = await home.request(path, {}, { plugin });
-    expect(Array.from(response.headers.keys()).filter(hostHeader)).toEqual([]);
+    // Only the worker's own word may be there, whatever earlier tests left in this process: that
+    // plugin code may run on in it.
+    const own = Array.from(response.headers).filter(([name]) => hostHeader(name));
+    expect(own.filter(([name, value]) => name !== headers.lingering || value !== "1")).toEqual([]);
     expect(response.status).toBe(status);
     expect(await response.text()).toBe(body);
   },

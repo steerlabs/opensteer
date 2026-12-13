@@ -40,6 +40,21 @@ export function frame(bytes: Uint8Array) {
 }
 export const lastFrame = new Uint8Array(4);
 
+/** Frames the bytes written to it, splitting a chunk longer than `frameBytes`, and ends them with
+ * `lastFrame`. `cut` fails the framed side at once, so it never ends with the end frame. */
+export function framing() {
+  let body!: TransformStreamDefaultController<Uint8Array>;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    start: (controller) => void (body = controller),
+    transform: (chunk, controller) => {
+      for (let at = 0; at < chunk.byteLength; at += frameBytes)
+        controller.enqueue(frame(chunk.subarray(at, at + frameBytes)));
+    },
+    flush: (controller) => controller.enqueue(lastFrame),
+  });
+  return { readable, writable, cut: (reason: unknown) => body.error(reason) };
+}
+
 /** The body inside `frame`d bytes. It fails with `cut()` when the frames end before the end frame,
  * or at a frame longer than `frameBytes`, so it never holds more than one frame. */
 export function unframe(framed: ReadableStream<Uint8Array>, cut: () => Error) {
