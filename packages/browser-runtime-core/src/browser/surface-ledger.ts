@@ -754,10 +754,16 @@ export class SurfaceLedger {
             if (this.records.get(id) !== record || this.closing)
               throw new BrowserRuntimeError("not_found", "The browser tab closed.");
             if ((restore.engine === null || page.openedFresh) && isLive(record)) {
-              // Creation and sizing are complete. The page can take Stop or another
-              // address while an agent requesting a loaded document still waits.
-              void this.navigateLive(record, restore.url).catch(() => undefined);
               record.reopenedAt = Date.now();
+              const navigation = this.navigateLive(record, restore.url).catch(() => undefined);
+              // Chromium acknowledges Page.navigate at the response, before the document
+              // finishes loading. Give it a chance to start the replacement document, but
+              // keep Stop and address changes available even on a stalled connection.
+              if (!record.live.page.nativeSurface) {
+                await withTimeout(navigation, 250, {
+                  timeoutError: () => new Error("The wake navigation is still pending."),
+                }).catch(() => undefined);
+              }
             }
             if (this.records.get(id) !== record || !record.live)
               throw new BrowserRuntimeError("not_found", "The browser tab closed.");

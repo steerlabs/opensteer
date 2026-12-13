@@ -1778,6 +1778,7 @@ export async function createHostRuntime(
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
       onProfileArchived: (profileId) => {
+        tabs?.removeProfileTabs(profileId);
         agentWorkLate?.profileDeleted(profileId);
         realtime.refreshObservedBrowserUsage();
       },

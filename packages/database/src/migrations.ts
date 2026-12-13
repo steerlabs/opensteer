@@ -116,6 +116,11 @@ import {
 } from "./answer-attachments-migration.js";
 export { answerAttachmentsMigrationName } from "./answer-attachments-migration.js";
 import { uiReviewMigrationName, applyUiReview } from "./ui-review-migration.js";
+import {
+  guestTabTombstonesMigrationName,
+  applyGuestTabTombstones,
+} from "./guest-tab-tombstones-migration.js";
+export { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { hostPluginsMigrationName, applyHostPlugins } from "./host-plugins-migration.js";
 import { agentEntityMigrationName, applyAgentEntity } from "./agent-entity-migration.js";
 export { uiReviewMigrationName } from "./ui-review-migration.js";
@@ -1573,6 +1578,7 @@ export function migrationProvider(options?: {
               [agentEntityMigrationName]: { up: applyAgentEntity },
               [uiReviewMigrationName]: { up: applyUiReview },
               [hostPluginsMigrationName]: { up: applyHostPlugins },
+              [guestTabTombstonesMigrationName]: { up: applyGuestTabTombstones },
             }
           : {}),
       };

@@ -103,6 +103,10 @@ export class DesktopBrowserRuntime extends BrowserRuntime {
     return super.deleteLocalProfile(binding, deletionId);
   }
 
+  retireLocalGuest(): void {
+    this.#launcher.retireLocalGuest();
+  }
+
   async openLocalPage(input: DesktopLocalPageOpen, current: () => boolean = () => true) {
     const profileId = input.profileId;
     const held =

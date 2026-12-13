@@ -2862,6 +2862,7 @@ export interface DatabaseSchema {
   browserHistoryEntries: BrowserHistoryEntryTable;
   browserHistoryIcons: BrowserHistoryIconTable;
   browserSessions: BrowserSessionTable;
+  guestTabTombstones: { tabIdHash: string; expiresAt: Timestamp };
   personalTabs: PersonalTabTable;
   tabLayouts: TabLayoutTable;
   browserTabOpens: {

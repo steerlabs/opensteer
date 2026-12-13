@@ -186,7 +186,7 @@ function SelectedPlace({
     hostClient,
     owner?.kind === "agent" ? owner.connectionId : null,
   );
-  const known = useRef(new Map<string, PlaceItem>());
+  const known = useRef<PlaceItem | null>(null);
   const placeKey = selection.kind === "place" ? destinationPlaceKey(selection.destination) : null;
   const live = usePlace(hostClient, placeKey) ?? null;
   const activity = usePlaceActivity(hostClient, placeKey ?? "");
@@ -367,9 +367,9 @@ function SelectedPlace({
     reconnect.reset();
     if (placeKey !== null) await hostClient.activateTab(placeKey, { wake: true });
   }, [hostClient, placeKey, reconnect.reset]);
-  if (live && placeKey) known.current.set(placeKey, live);
-  // A tab just closed keeps its chrome until its successor takes the middle.
-  const place = live ?? (placeKey ? (known.current.get(placeKey) ?? null) : null);
+  // Keep the current chrome for the close transition, then release the row.
+  const place = live ?? (known.current?.key === placeKey ? known.current : null);
+  known.current = live;
   // The window is named for the tab in the middle, as a browser's window is.
   const windowTitle =
     selection.kind === "place" && place ? `${place.title} — Opensteer` : "Opensteer";

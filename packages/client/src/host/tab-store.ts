@@ -42,7 +42,7 @@ interface LocalTabEntry {
   readonly afterTabId?: TabId | undefined;
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
   if (Array.isArray(a) || Array.isArray(b)) {
@@ -150,8 +150,14 @@ export class TabStore implements TabsReadModel {
   #authoritativeRows: ReadonlyMap<TabId, Tab> = new Map();
   readonly #localTabs = new Map<TabId, LocalTabEntry>();
   readonly #localPatches = new Map<TabId, LocalTabPatch>();
-  /** Maps locally closed TabId -> whether Host's authoritative rows have already contained it. */
-  readonly #localClosed = new Map<TabId, boolean>();
+  /** A missing row only confirms a local close after the layout advances or the RPC acknowledges it. */
+  readonly #localClosed = new Map<TabId, number>();
+  /** A descriptor can change without a new layout. Keep it until that row's next stream update. */
+  readonly #syncedRows = new Map<TabId, { base: Tab | undefined; tab: Tab }>();
+
+  get pendingLocalCloseCount(): number {
+    return this.#localClosed.size;
+  }
   #rows = new Map<TabId, Tab>();
   #rowsSnapshot: ReadonlyMap<TabId, Tab> | undefined;
   #layout: TabLayout = emptyLayout;
@@ -322,6 +328,13 @@ export class TabStore implements TabsReadModel {
     for (const listener of this.#listeners) listener();
   }
 
+  /** A cancelled native allocation never reached sync, so no Host close will acknowledge it. */
+  discardUnregisteredTab(tabId: TabId): void {
+    if (!this.#localTabs.delete(tabId)) return;
+    this.#localPatches.delete(tabId);
+    this.#publish();
+  }
+
   /**
    * Immediately removes a locally closed tab from `rows` and `strip` at 0 ms while async
    * Host close/sync finishes.
@@ -329,10 +342,50 @@ export class TabStore implements TabsReadModel {
   markLocalClosed(tabId: TabId): void {
     const hadLocal = this.#localTabs.delete(tabId);
     const hadPatch = this.#localPatches.delete(tabId);
-    const inAuth = this.#authoritativeRows.has(tabId);
-    const alreadyClosed = this.#localClosed.get(tabId);
-    if (alreadyClosed === inAuth && !hadLocal && !hadPatch) return;
-    this.#localClosed.set(tabId, inAuth);
+    if (this.#localClosed.has(tabId) && !hadLocal && !hadPatch) return;
+    this.#localClosed.set(tabId, this.#layout.revision);
+    this.#publish();
+  }
+
+  /** Apply a partial sync atomically, preserving every untouched row and newer stream layout. */
+  applyLocalSync(
+    effect: TabCommandEffect & { closeTabIds: readonly TabId[] },
+    acknowledged: readonly TabId[] = [],
+  ): void {
+    const current = effect.layout.revision >= this.#layout.revision;
+    const members = new Set(layoutTabIds(effect.layout));
+    if (current) {
+      if (effect.layout.revision > this.#layout.revision)
+        this.#ahead = { layout: effect.layout, rows: this.#ahead?.rows ?? new Map() };
+      for (const tab of effect.tabs ?? []) {
+        if (!members.has(tab.tabId)) continue;
+        const base = this.#receiver.rows.get(tab.tabId);
+        const known = this.#authoritativeRows.get(tab.tabId);
+        if (known && known.updatedAt > tab.updatedAt) continue;
+        if (!base && this.#ahead) {
+          // A row-only refresh can still predate this registration.
+          this.#ahead.rows.set(tab.tabId, tab);
+          this.#syncedRows.delete(tab.tabId);
+        } else if (base && sameTabFields(base, tab)) this.#syncedRows.delete(tab.tabId);
+        else this.#syncedRows.set(tab.tabId, { base, tab });
+      }
+    }
+    for (const id of effect.closeTabIds) {
+      // Even a late rejection ends a provisional page. A newer authoritative
+      // row, however, may be a saved page that has since been reopened.
+      if (!current && this.#authoritativeRows.has(id)) continue;
+      this.#localTabs.delete(id);
+      this.#localPatches.delete(id);
+      this.#syncedRows.delete(id);
+      if (this.#authoritativeRows.has(id) && members.has(id))
+        this.#localClosed.set(id, effect.layout.revision);
+      else this.#localClosed.delete(id);
+    }
+    for (const id of acknowledged) {
+      const barrier = this.#localClosed.get(id);
+      if (barrier !== undefined && barrier <= effect.layout.revision && !members.has(id))
+        this.#localClosed.delete(id);
+    }
     this.#publish();
   }
 
@@ -348,6 +401,7 @@ export class TabStore implements TabsReadModel {
   seed(bootstrap: TabBootstrap): boolean {
     if (this.#receiver.state === "committed" || this.#receiver.state === "assembling") return false;
     this.#ahead = null;
+    this.#syncedRows.clear();
     this.#receiver.seed(bootstrap.tabs as Tab[], { layout: bootstrap.layout as TabLayout });
     this.#complete = bootstrap.complete;
     this.#syncing = !bootstrap.complete;
@@ -357,6 +411,7 @@ export class TabStore implements TabsReadModel {
 
   replaceCurrent(snapshot: TabBootstrap): boolean {
     if (snapshot.layout.revision < this.#layout.revision) return false;
+    this.#syncedRows.clear();
     this.#receiver.seed(snapshot.tabs as Tab[], { layout: snapshot.layout as TabLayout });
     this.#complete = snapshot.complete;
     this.#syncing = !snapshot.complete;
@@ -370,6 +425,7 @@ export class TabStore implements TabsReadModel {
    * as new confirms it, so rows read before a tab opened cannot take that tab away.
    */
   replaceRows(tabs: readonly Tab[], complete: boolean): void {
+    this.#syncedRows.clear();
     this.#receiver.seed(tabs as Tab[], { layout: this.#receiver.meta?.layout ?? emptyLayout });
     this.#complete = complete;
     this.#syncing = !complete;
@@ -398,6 +454,7 @@ export class TabStore implements TabsReadModel {
   apply(message: TabStream): "applied" | "staged" | "resync" {
     const result = this.#receiver.apply(message as KeyedStreamMessage<Tab, Meta, "tabId">);
     if (result === "applied") {
+      if (message.op === "end") this.#syncedRows.clear();
       this.#complete = true;
       this.#syncing = false;
     } else if (result === "resync") this.#syncing = true;
@@ -432,6 +489,7 @@ export class TabStore implements TabsReadModel {
     this.#localTabs.clear();
     this.#localPatches.clear();
     this.#localClosed.clear();
+    this.#syncedRows.clear();
     this.#authoritativeRows = new Map();
     this.#receiver.seed([], { layout: emptyLayout });
     this.#complete = false;
@@ -452,6 +510,13 @@ export class TabStore implements TabsReadModel {
       for (const [id, tab] of this.#ahead.rows)
         if (members.has(id) && !base.has(id)) authoritativeRows.set(id, tab);
     }
+    if (this.#syncedRows.size) {
+      const members = new Set(layoutTabIds(authoritativeLayout));
+      for (const [id, synced] of this.#syncedRows) {
+        if (base.get(id) !== synced.base || !members.has(id)) this.#syncedRows.delete(id);
+        else authoritativeRows.set(id, synced.tab);
+      }
+    }
     // A reconnect can send only a prefix. Losing a known row here tells the native
     // browser to destroy the page, even though the layout still contains it.
     if (!this.#complete && this.#authoritativeRows.size) {
@@ -466,9 +531,12 @@ export class TabStore implements TabsReadModel {
     for (const tabId of this.#localTabs.keys()) {
       if (authoritativeRows.has(tabId)) this.#localTabs.delete(tabId);
     }
-    for (const [tabId, seenInHost] of this.#localClosed) {
-      if (authoritativeRows.has(tabId)) this.#localClosed.set(tabId, true);
-      else if (seenInHost) this.#localClosed.delete(tabId);
+    if (this.#complete && this.#localClosed.size) {
+      const members = new Set(layoutTabIds(authoritativeLayout));
+      for (const [tabId, barrier] of this.#localClosed) {
+        if (streamLayout.revision > barrier && !members.has(tabId) && !authoritativeRows.has(tabId))
+          this.#localClosed.delete(tabId);
+      }
     }
     for (const [tabId, patch] of this.#localPatches) {
       const authRow = authoritativeRows.get(tabId);

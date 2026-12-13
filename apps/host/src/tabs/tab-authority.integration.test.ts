@@ -1,3 +1,4 @@
+import { TabLocalSyncResultSchema } from "@opensteer/protocol";
 import { createIntegrationId } from "@opensteer/integration-core";
 import { upsertSelfDeviceInTransaction } from "@opensteer/database";
 import { DeviceIdSchema, workOwnerKey } from "@opensteer/core";
@@ -124,6 +125,69 @@ integration("production tab authority", () => {
       capture: () => capture!,
     };
   }
+  async function secondDevice(t: Awaited<ReturnType<typeof fixture>>) {
+    const other = createId("runner");
+    const source = await t.f.database
+      .selectFrom("runners")
+      .selectAll()
+      .where("id", "=", t.run.runnerId)
+      .executeTakeFirstOrThrow();
+    await t.f.database
+      .insertInto("runners")
+      .values({
+        ...source,
+        id: other,
+        name: "Second computer",
+        kind: "local",
+        ownerKind: "user",
+        ownerUserId: t.run.userId,
+        publicKeyFingerprint: `sha256:${randomUUID()}`,
+        enrollmentTokenHash: `sha256:${randomUUID()}`,
+        capabilities: sql`${JSON.stringify(source.capabilities)}::jsonb`,
+        allowedModules: sql`${JSON.stringify(source.allowedModules)}::jsonb`,
+        moduleDescriptors: sql`${JSON.stringify(source.moduleDescriptors)}::jsonb`,
+      })
+      .execute();
+    await upsertSelfDeviceInTransaction(t.f.database, other);
+    return other;
+  }
+  it("returns only touched rows when 502 open tabs span two devices", async () => {
+    const t = await fixture();
+    try {
+      const { userId: ownerId, runnerId } = t.run;
+      const other = await secondDevice(t);
+      const tabs = () =>
+        Array.from({ length: 251 }, () => ({
+          tabId: createId("tab"),
+          title: "Home",
+          profileId: null,
+          url: "https://home.test/",
+        }));
+      const first = tabs();
+      await t.service.syncLocal(ownerId, { runnerId, tabs: first }, "first");
+      const second = await t.service.syncLocal(
+        ownerId,
+        { runnerId: other, tabs: tabs() },
+        "second",
+      );
+      expect(second.tabs).toHaveLength(251);
+      const updated = { ...first[0]!, title: "Updated" };
+      for (const entry of [
+        updated,
+        { ...updated, progress: 0.75 },
+        { ...updated, residency: "live" as const },
+      ]) {
+        const result = TabLocalSyncResultSchema.parse(
+          await t.service.syncLocal(ownerId, { runnerId, tabs: [entry] }, randomUUID()),
+        );
+        expect(result.tabs.map((tab) => tab.tabId)).toEqual([updated.tabId]);
+        expect(result.layout.items).toHaveLength(502);
+      }
+    } finally {
+      t.service.dispose();
+      await t.f.close();
+    }
+  });
   it("tells a device to discard a closed Guest when it retries a lost registration reply", async () => {
     const t = await fixture();
     try {
@@ -142,6 +206,40 @@ integration("production tab authority", () => {
       expect(await t.store.get(ownerId, input.tabId, true)).toBeNull();
     } finally {
       t.service.dispose();
+      await t.f.close();
+    }
+  });
+
+  it("rejects a stale offline Guest sync with a fresh key after a Host restart", async () => {
+    const t = await fixture();
+    const { userId: ownerId, runnerId } = t.run;
+    const tabId = TabIdSchema.parse(`bsf_${randomUUID()}`);
+    const input = {
+      runnerId,
+      tabs: [{ tabId, profileId: null, url: "https://guest.test/private", title: "Guest secret" }],
+    };
+    try {
+      await t.service.syncLocal(ownerId, input, "online");
+      await t.service.close({ kind: "person", ownerId }, [tabId], "closed");
+      t.service.dispose();
+      const restarted = new TabService({ ...t.service.options, store: new TabStore(t.f.database) });
+      try {
+        expect(restarted.isGuestTabTombstoned(tabId)).toBe(false);
+        expect(await restarted.syncLocal(ownerId, input, "reconnected")).toMatchObject({
+          tabs: [],
+          closeTabIds: [tabId],
+          layout: { items: [] },
+        });
+        expect(await t.f.database.selectFrom("personalTabs").selectAll().execute()).toEqual([]);
+        const stones = await t.f.database.selectFrom("guestTabTombstones").selectAll().execute();
+        expect(stones).toEqual([
+          { tabIdHash: expect.stringMatching(/^[0-9a-f]{64}$/u), expiresAt: expect.any(Date) },
+        ]);
+        expect(stones[0]!.expiresAt.getTime() - Date.now()).toBeGreaterThan(6 * 86400000);
+      } finally {
+        restarted.dispose();
+      }
+    } finally {
       await t.f.close();
     }
   });
@@ -194,29 +292,7 @@ integration("production tab authority", () => {
   it("keeps denied computer tabs and partial-group metadata secret, even when computers are offline", async () => {
     const t = await fixture();
     try {
-      const denied = createId("runner");
-      const source = await t.f.database
-        .selectFrom("runners")
-        .selectAll()
-        .where("id", "=", t.run.runnerId)
-        .executeTakeFirstOrThrow();
-      await t.f.database
-        .insertInto("runners")
-        .values({
-          ...source,
-          id: denied,
-          name: "Denied computer",
-          kind: "local",
-          ownerKind: "user",
-          ownerUserId: t.run.userId,
-          publicKeyFingerprint: `sha256:${randomUUID()}`,
-          enrollmentTokenHash: `sha256:${randomUUID()}`,
-          capabilities: sql`${JSON.stringify(source.capabilities)}::jsonb`,
-          allowedModules: sql`${JSON.stringify(source.allowedModules)}::jsonb`,
-          moduleDescriptors: sql`${JSON.stringify(source.moduleDescriptors)}::jsonb`,
-        })
-        .execute();
-      await upsertSelfDeviceInTransaction(t.f.database, denied);
+      const denied = await secondDevice(t);
       await t.f.database
         .updateTable("devices")
         .set({ accessPolicy: sql`'{"browser":true,"apps":true,"files":true}'::jsonb` })

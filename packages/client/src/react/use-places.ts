@@ -40,7 +40,7 @@ function subscribePlace(hostClient: HostClient, key: string | null, listener: ()
     host();
   };
 }
-/** One tab as drawn; rerenders only for that tab or its profile. */
+/** A display row shared with the strip. Address-bar changes keep this snapshot stable. */
 export function usePlace(hostClient: HostClient, key: string | null) {
   const subscribe = useCallback(
     (listener: () => void) => subscribePlace(hostClient, key, listener),

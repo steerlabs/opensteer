@@ -98,7 +98,6 @@ interface Presentation {
   readonly owner: Owner;
   readonly sessionId: BrowserSessionId;
   readonly source: NativePresentationSource;
-  readonly viewers: ViewerConnections;
   rect: DesktopWindowRect;
   revision: number;
   page: PageSlot | null;
@@ -189,6 +188,7 @@ export class DesktopBrowserPresentationManager {
       this.#selected = next && selected ? selected.id : null;
       if (this.#deployment === next) return;
       this.#accessGeneration++;
+      for (const source of this.#computers.keys()) source.retireLocalGuest?.();
       this.#discardLocal();
       this.#deployment = next;
       for (const presentation of this.#presentations.values())
@@ -273,7 +273,13 @@ export class DesktopBrowserPresentationManager {
           break;
         }
       }
-      if (!stillKnown) this.#sessionDeployments.delete(sessionId);
+      if (!stillKnown) {
+        this.#sessionDeployments.delete(sessionId);
+        for (const [ownerId, sessions] of this.#viewers) {
+          sessions.delete(sessionId);
+          if (!sessions.size) this.#viewers.delete(ownerId);
+        }
+      }
     }
   }
 
@@ -324,7 +330,6 @@ export class DesktopBrowserPresentationManager {
       title: string;
       loading: boolean;
       pendingUrl: string | null;
-      progress: number | null;
       navigationError: BrowserNavigationError | null;
     } | null = null;
     let lastHistory: BrowserTabHistory | undefined;
@@ -346,9 +351,7 @@ export class DesktopBrowserPresentationManager {
         lastEmitted.title === title &&
         lastEmitted.loading === state.loading &&
         lastEmitted.pendingUrl === state.pendingUrl &&
-        sameNavigationError(lastEmitted.navigationError, state.navigationError) &&
-        (lastEmitted.progress === state.progress ||
-          (state.loading && lastEmitted.loading && owner.current?.sessionId === sessionId))
+        sameNavigationError(lastEmitted.navigationError, state.navigationError)
       ) {
         return;
       }
@@ -357,7 +360,6 @@ export class DesktopBrowserPresentationManager {
         title,
         loading: state.loading,
         pendingUrl: state.pendingUrl,
-        progress: state.progress,
         navigationError: state.navigationError,
       };
       if (historyChanged) lastHistory = history;
@@ -369,7 +371,6 @@ export class DesktopBrowserPresentationManager {
         title,
         loading: state.loading,
         pendingUrl: state.pendingUrl,
-        progress: state.progress,
         navigationError: state.navigationError,
         ...(historyChanged ? { history: history ?? null } : {}),
       });
@@ -380,7 +381,9 @@ export class DesktopBrowserPresentationManager {
       this.#sources.delete(local);
       this.#local.delete(sessionId);
       this.#sessionDeployments.delete(sessionId);
-      this.#viewers.get(sender.id)?.delete(sessionId);
+      const viewers = this.#viewers.get(sender.id);
+      viewers?.delete(sessionId);
+      if (!viewers?.size) this.#viewers.delete(sender.id);
       if (current()) this.#emit(owner, { type: "local-tab-ended", tabId, sessionId });
     });
     publish();
@@ -517,9 +520,7 @@ export class DesktopBrowserPresentationManager {
 
   #activeViewers(presentation: Presentation) {
     const sessionId = this.#attached(presentation);
-    return sessionId === presentation.sessionId
-      ? presentation.viewers
-      : this.#connections(presentation.owner.contents.id, sessionId);
+    return this.#viewers.get(presentation.owner.contents.id)?.get(sessionId);
   }
 
   /** A native request belongs to this exact visible page slot, not its retained viewer socket. */
@@ -592,8 +593,8 @@ export class DesktopBrowserPresentationManager {
         this.#end(candidate, "released");
     const source = [...this.#sources].find((candidate) => candidate.hasSession(input.sessionId));
     if (!source) throw new BrowserPresentationUnavailable("not-local");
-    const viewers = this.#connections(sender.id, input.sessionId);
-    if (!this.isLocal(input.sessionId) || viewers.revoked)
+    const viewers = this.#viewers.get(sender.id)?.get(input.sessionId);
+    if (!this.isLocal(input.sessionId) || viewers?.revoked)
       throw new BrowserPresentationUnavailable("not-admitted");
     if (this.#deployment) this.#sessionDeployments.set(input.sessionId, this.#deployment);
     const presentation: Presentation = {
@@ -601,7 +602,6 @@ export class DesktopBrowserPresentationManager {
       owner,
       source,
       sessionId: input.sessionId,
-      viewers,
       rect: input.rect,
       revision: 0,
       page: null,
@@ -652,7 +652,7 @@ export class DesktopBrowserPresentationManager {
         page &&
         !page.isClosed() &&
         this.isLocal(command.sessionId) &&
-        !this.#connections(sender.id, command.sessionId).revoked &&
+        !this.#viewers.get(sender.id)?.get(command.sessionId)?.revoked &&
         ![...this.#presentations.values()].some(
           (slot) => slot.owner !== owner && slot.page?.surface.page === page,
         )
@@ -978,6 +978,15 @@ export class DesktopBrowserPresentationManager {
       this.#glass(owner);
       this.#passkeyChanged();
     }
+    this.#forgetIdleViewers(event.ownerId, event.sessionId);
+  }
+
+  #forgetIdleViewers(ownerId: number, sessionId: BrowserSessionId): void {
+    const sessions = this.#viewers.get(ownerId);
+    const viewers = sessions?.get(sessionId);
+    if (!sessions || !viewers || viewers.revoked || viewers.sockets.size) return;
+    sessions.delete(sessionId);
+    if (!sessions.size) this.#viewers.delete(ownerId);
   }
 
   async #command(presentation: Presentation, page: PageSlot, command: DesktopBrowserLocalCommand) {
@@ -1557,7 +1566,7 @@ export class DesktopBrowserPresentationManager {
     token: (ownerId: number, connectionId: string, surfaceId: string) => string | null,
   ): Set<string> {
     const tokens = new Set<string>();
-    for (const connectionId of this.#activeViewers(presentation).sockets) {
+    for (const connectionId of this.#activeViewers(presentation)?.sockets ?? []) {
       const named = token(presentation.owner.contents.id, connectionId, page.surface.surfaceId);
       if (named) tokens.add(named);
     }
@@ -1590,7 +1599,7 @@ export class DesktopBrowserPresentationManager {
     page: PageSlot,
     tokens: Set<string>,
   ): string | undefined {
-    for (const [connectionId, surfaceId] of this.#activeViewers(presentation).surfaces) {
+    for (const [connectionId, surfaceId] of this.#activeViewers(presentation)?.surfaces ?? []) {
       if (surfaceId !== page.surface.surfaceId) continue;
       const token = this.#transport.viewerConsumerToken(
         presentation.owner.contents.id,
@@ -1749,10 +1758,8 @@ export class DesktopBrowserPresentationManager {
     return process.platform === "darwin" || process.platform === "win32";
   }
   #handoffPending(presentation: Presentation, page: PageSlot): boolean {
-    return (
-      this.#activeViewers(presentation).observed &&
-      ![...this.#activeViewers(presentation).surfaces.values()].includes(page.surface.surfaceId)
-    );
+    const viewers = this.#activeViewers(presentation);
+    return !!viewers?.observed && ![...viewers.surfaces.values()].includes(page.surface.surfaceId);
   }
   #glass(owner: Owner): void {
     const current = owner.current;
@@ -1849,6 +1856,7 @@ export class DesktopBrowserPresentationManager {
       !owner.contents.isDestroyed()
     )
       owner.contents.focus();
+    this.#forgetIdleViewers(owner.contents.id, this.#attached(presentation));
     this.#emit(owner, { type: "ended", presentationId: presentation.id, reason });
   }
   #disposePage(presentation: Presentation, page: PageSlot): void {

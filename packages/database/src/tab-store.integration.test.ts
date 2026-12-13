@@ -1,7 +1,7 @@
 import { DeviceIdSchema, TabIdSchema, WindowIdSchema, createId } from "@opensteer/core";
 import { createBrowserSessionId } from "@opensteer/protocol";
 import { sql } from "kysely";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { createDatabase } from "./connection.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -1033,6 +1033,44 @@ integration("workspace tabs", () => {
     expect(closeAndRetrySync.closedGuestTabIds).toEqual([guestId]);
     expect(await tabs.get(ownerId, guestId, true)).toBeNull();
     expect(tabLayoutIds(closeAndRetrySync.layout)).toEqual([secondId]);
+  });
+
+  it("stores only owner-scoped Guest digests and lazily prunes expired closures", async () => {
+    const { tabs, ownerId, computerId, database } = await fixture();
+    const guest = {
+      tabId: id(),
+      profileId: null,
+      profileName: null,
+      title: "Private",
+      url: "https://guest.test/",
+    };
+    const second = { ...guest, tabId: id() };
+    const target = { ownerId, computerId: DeviceIdSchema.parse(computerId) };
+    await tabs.syncLocal({ ...target, tabs: [guest, second] }, "open-both", "tab.syncLocal");
+    await tabs.close(ownerId, [guest.tabId], "first-close");
+    const hash = createHash("sha256")
+      .update(ownerId + ":" + guest.tabId)
+      .digest("hex");
+    const read = () => database.selectFrom("guestTabTombstones").selectAll().execute();
+    const [row] = await read();
+    expect(row).toEqual({ tabIdHash: hash, expiresAt: expect.any(Date) });
+    expect(Math.round((row!.expiresAt.getTime() - Date.now()) / 86400000)).toBe(7);
+    expect(await tabs.closedGuestTabs(createId("user"), [guest.tabId])).toEqual(new Set());
+    expect(await tabs.closedGuestTabs(ownerId, [guest.tabId])).toEqual(new Set([guest.tabId]));
+    await database
+      .updateTable("guestTabTombstones")
+      .set({ expiresAt: new Date(0) })
+      .where("tabIdHash", "=", hash)
+      .execute();
+    expect(await tabs.closedGuestTabs(ownerId, [guest.tabId])).toEqual(new Set());
+    await tabs.syncLocal(
+      { ...target, tabs: [], closedTabIds: [second.tabId] },
+      "second-close",
+      "tab.syncLocal",
+    );
+    const remaining = await read();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]!.tabIdHash).not.toBe(hash);
   });
 
   it("batches multi-tab syncLocal updates, skips commands writes on pure no-op syncLocal, and leaves zero Guest traces", async () => {

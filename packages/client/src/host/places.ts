@@ -9,6 +9,7 @@ import {
 import { searchText, type SearchField } from "./search.js";
 import type { HostSnapshot } from "./client.js";
 import type { TabDestination } from "./surfaces.js";
+import { sameValue } from "./tab-store.js";
 import type { TabStrip } from "./tab-strip.js";
 
 export type { PlaceOccupant } from "@opensteer/protocol";
@@ -119,8 +120,30 @@ function iconOf(tab: Tab): PlaceIcon {
 }
 
 const places = new WeakMap<Tab, { profiles: unknown; place: PlaceItem }>();
-/** The display row of one tab; the same object returns until the tab or its profile changes. */
-export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): PlaceItem {
+// Navigation details belong to the address bar, which reads the live tab directly.
+function samePlaceTab(a: Tab, b: Tab): boolean {
+  const transient = (key: keyof Tab) =>
+    key === "progress" ||
+    key === "pendingUrl" ||
+    key === "history" ||
+    key === "navigationError" ||
+    key === "security";
+  for (const key of Object.keys(a) as (keyof Tab)[])
+    if (!transient(key) && !sameValue(a[key], b[key])) return false;
+  for (const key of Object.keys(b) as (keyof Tab)[])
+    if (!(key in a) && !transient(key) && b[key] !== undefined) return false;
+  return true;
+}
+
+// Local patches preserve the computer object. The strip cache also covers replacement
+// rows from a stream, which may have no shared references with the last snapshot.
+const lastByComputer = new WeakMap<Tab["computer"], PlaceItem>();
+const stripPlaces = new WeakMap<TabStrip, Map<TabId, PlaceItem>>();
+export function placeOf(
+  tab: Tab,
+  profiles: HostSnapshot["browserProfiles"],
+  previous = lastByComputer.get(tab.computer),
+): PlaceItem {
   const held = places.get(tab);
   const profile =
     tab.kind === "page" && tab.profile
@@ -133,6 +156,16 @@ export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): Pl
     // A deleted or unread profile keeps the name the tab recorded.
     if (identity.kind === "profile" && !profile && tab.profile)
       identity = { ...identity, name: tab.profile.name };
+  }
+  const prior = previous ?? held?.place;
+  if (
+    prior &&
+    prior.key === tab.tabId &&
+    sameValue(prior.identity, identity) &&
+    samePlaceTab(prior.tab, tab)
+  ) {
+    places.set(tab, { profiles: profile, place: prior });
+    return prior;
   }
   const unavailable = tab.state === "unavailable";
   const title = tab.title.trim() || fallbackTitle(tab);
@@ -157,6 +190,7 @@ export function placeOf(tab: Tab, profiles: HostSnapshot["browserProfiles"]): Pl
     asleep: tab.state === "asleep",
   };
   places.set(tab, { profiles: profile, place });
+  lastByComputer.set(tab.computer, place);
   return place;
 }
 
@@ -167,10 +201,7 @@ export function placeList(source: PlaceListSource): readonly PlaceItem[] {
   const held = lists.get(strip);
   if (held && held.rows === source.tabs.rows && held.profiles === source.browserProfiles)
     return held.list;
-  const next = strip.ordered.flatMap((id) => {
-    const tab = source.tabs.get(id);
-    return tab ? [placeOf(tab, source.browserProfiles)] : [];
-  });
+  const next = strip.ordered.flatMap((id) => placeByKey(source, id) ?? []);
   const list =
     held && held.list.length === next.length && next.every((place, i) => place === held.list[i])
       ? held.list
@@ -222,7 +253,13 @@ export function placeFilterList(source: PlaceListSource): readonly PlaceFilterIt
 }
 export function placeByKey(source: PlaceListSource, key: string): PlaceItem | undefined {
   const tab = source.tabs.get(key as TabId);
-  return tab ? placeOf(tab, source.browserProfiles) : undefined;
+  if (!tab) return undefined;
+  const strip = source.tabs.strip;
+  let cache = stripPlaces.get(strip);
+  if (!cache) stripPlaces.set(strip, (cache = new Map()));
+  const place = placeOf(tab, source.browserProfiles, cache.get(tab.tabId));
+  cache.set(tab.tabId, place);
+  return place;
 }
 
 /**

@@ -32,6 +32,7 @@ import {
   PageOpenUrlSchema,
   deriveBrowserSecurityState,
   TabSchema,
+  tabsMaxPerMutation,
   type TabTarget,
   TabIdSchema,
   ThreadIdSchema,
@@ -897,6 +898,7 @@ interface LocalOpening {
 }
 interface LocalTabs {
   readonly openings: Map<TabId, LocalOpening>;
+  sync(opening: LocalOpening): Promise<void>;
   dispose(): void;
 }
 const localTabs = new WeakMap<HostClient, LocalTabs>();
@@ -921,10 +923,9 @@ function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentation
     if (connected === online) return;
     connected = online;
     if (!online) return;
-    for (const [tabId, opening] of openings) {
+    for (const opening of openings.values()) {
       delete opening.lastSynced;
-      if (opening.registration && opening.sessionId) syncOpening(client, opening);
-      else void registerOpening(client, tabId)?.catch(() => undefined);
+      syncOpening(client, opening);
     }
   });
   const unlisten = bridge.onEvent?.((event) => {
@@ -945,7 +946,6 @@ function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentation
       url: committed,
       loading: event.loading,
       pendingUrl: event.pendingUrl,
-      progress: event.progress,
       navigationError: event.navigationError,
       residency:
         event.navigationError?.kind === "crashed"
@@ -960,6 +960,7 @@ function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentation
   });
   const state = {
     openings,
+    sync: localSyncQueue(client),
     dispose() {
       unwatch();
       unlisten?.();
@@ -1018,7 +1019,7 @@ export function beginLocalPage(
     updatedAt: now,
     loading: true,
     pendingUrl: input.url,
-    progress: 0.15,
+    progress: typeof bridge.update === "function" ? null : 0.15,
     residency: "starting",
     security: deriveBrowserSecurityState(input.url),
   });
@@ -1114,7 +1115,6 @@ function descriptor(client: HostClient, opening: LocalOpening) {
     url: PageOpenUrlSchema.safeParse(row.url).data ?? opening.input.url,
     title: row.title,
     pendingUrl: row.pendingUrl,
-    progress: row.progress,
     navigationError: row.navigationError,
     residency: row.residency,
   };
@@ -1126,7 +1126,6 @@ function syncFingerprint(entry: ReturnType<typeof descriptor>): string {
     entry.url,
     entry.title,
     "pendingUrl" in entry ? (entry.pendingUrl ?? null) : null,
-    "progress" in entry ? (entry.progress ?? null) : null,
     "residency" in entry ? (entry.residency ?? null) : null,
     err ? [err.kind, err.code, err.failedUrl, err.detail ?? null] : null,
   ]);
@@ -1167,29 +1166,80 @@ function retrySync(client: HostClient, opening: LocalOpening) {
   opening.retry = setTimeout(() => syncOpening(client, opening), 3000);
 }
 
-// Collapse navigation bursts behind registration. Each write describes the
-// same tab with its latest committed address, even when it is in the background.
+// Read descriptors at flush time so every reconnect and navigation burst sends
+// only the newest state. Serialize the batches, including across the wire limit.
+function localSyncQueue(client: HostClient) {
+  const queued = new Map<LocalOpening, PromiseWithResolvers<void>>();
+  let scheduled = false;
+  const schedule = () => {
+    if (scheduled || !queued.size) return;
+    scheduled = true;
+    setTimeout(() => void flush(), 75);
+  };
+  const flush = async () => {
+    const groups = Map.groupBy(queued, ([opening]) => opening.input.runnerId);
+    queued.clear();
+    for (const [runnerId, group] of groups) {
+      for (let offset = 0; offset < group.length; offset += tabsMaxPerMutation) {
+        const batch = group.slice(offset, offset + tabsMaxPerMutation);
+        try {
+          if (client.getSnapshot().connection !== "connected")
+            throw new Error("This local tab is offline.");
+          const updates = batch.flatMap(([opening]) => {
+            const { tabId } = opening.input;
+            // A bound session publishes its own title and address through BrowserService.
+            if (!localOpening(client, tabId) || client.tabViewer(tabId)?.kind === "page") return [];
+            const next = descriptor(client, opening);
+            const fingerprint = syncFingerprint(next);
+            if (opening.lastSynced === fingerprint) return [];
+            const { runnerId: _runner, ...tab } = next;
+            return [{ opening, tab, fingerprint }];
+          });
+          if (updates.length) {
+            await client.syncLocalTabs({ runnerId, tabs: updates.map(({ tab }) => tab) });
+            for (const { opening, fingerprint } of updates) opening.lastSynced = fingerprint;
+          }
+          for (const [opening, done] of batch) {
+            if (localOpening(client, opening.input.tabId)) done.resolve();
+            else done.reject(new Error("The tab has closed."));
+          }
+        } catch (error) {
+          for (const [, done] of batch) done.reject(error);
+        }
+      }
+    }
+    scheduled = false;
+    schedule();
+  };
+  return (opening: LocalOpening) => {
+    const done = Promise.withResolvers<void>();
+    queued.set(opening, done);
+    schedule();
+    return done.promise;
+  };
+}
+
 function syncOpening(client: HostClient, opening: LocalOpening) {
-  const { tabId, runnerId } = opening.input;
-  if (client.getSnapshot().connection !== "connected" || !localOpening(client, tabId)) return;
+  const state = localTabs.get(client);
+  const { tabId } = opening.input;
+  if (!state || client.getSnapshot().connection !== "connected" || !localOpening(client, tabId))
+    return;
   if (opening.syncing) {
     opening.dirty = true;
     return;
   }
   clearTimeout(opening.retry);
-  opening.syncing = (async () => {
-    await registerOpening(client, tabId);
-    if (!localOpening(client, tabId)) return;
-    const next = descriptor(client, opening);
-    const fingerprint = syncFingerprint(next);
-    if (opening.lastSynced === fingerprint) return;
-    const { runnerId: _runner, ...tab } = next;
-    await client.syncLocalTabs({ runnerId, tabs: [tab] });
-    opening.lastSynced = fingerprint;
-  })()
+  // Activation and close must both observe an offline tab's first registration.
+  const synced = Promise.resolve(opening.registration ?? opening.ready).then(() =>
+    state.sync(opening),
+  );
+  opening.registration ??= synced;
+  opening.syncing = synced;
+  void synced
     .catch(() => {
+      if (opening.registration === synced) delete opening.registration;
       delete opening.lastSynced;
-      retrySync(client, opening);
+      if (opening.sessionId) retrySync(client, opening);
     })
     .finally(() => {
       delete opening.syncing;
@@ -1206,7 +1256,6 @@ export function closeLocalTab(client: HostClient, tabId: TabId) {
   opening.closed = true;
   opening.dispose();
   client.markLocalClosed(tabId);
-  if (!opening.registration && !opening.sessionId) return;
   // A close must be ordered after an outstanding registration, even if its
   // answer is lost. A tombstone contains no Guest history or address.
   void Promise.allSettled([opening.registration, opening.syncing]).then(() => {
@@ -1226,8 +1275,11 @@ export function reconcileClose(
   send: () => Promise<unknown>,
 ) {
   let pending = false;
+  let disposed = false;
+  let retries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dispose = () => {
+    disposed = true;
     clearTimeout(timer);
     unsubscribe();
   };
@@ -1235,13 +1287,26 @@ export function reconcileClose(
     const snapshot = client.getSnapshot();
     if (snapshot.deploymentId !== scope.deploymentId || snapshot.user?.id !== scope.userId)
       return dispose();
-    if (pending || snapshot.connection !== "connected") return;
+    if (disposed || pending || snapshot.connection !== "connected") return;
     pending = true;
-    void send().then(dispose, () => {
-      timer = setTimeout(() => {
-        pending = false;
-        flush();
-      }, 3000);
+    void send().then(dispose, (error: unknown) => {
+      if (disposed) return;
+      const code = error && typeof error === "object" && "code" in error ? error.code : null;
+      const status = error && typeof error === "object" && "status" in error ? error.status : null;
+      if (
+        code === "not_found" ||
+        code === "forbidden" ||
+        (typeof status === "number" && status >= 400 && status < 500) ||
+        retries >= 5
+      )
+        return dispose();
+      timer = setTimeout(
+        () => {
+          pending = false;
+          flush();
+        },
+        1000 * 2 ** retries++,
+      );
     });
   };
   const unsubscribe = client.subscribe(flush);

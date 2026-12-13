@@ -1,6 +1,7 @@
 import { sql, type Kysely } from "kysely";
 import { expect } from "vitest";
 import { hostPluginsMigrationName } from "./host-plugins-migration.js";
+import { guestTabTombstonesMigrationName } from "./guest-tab-tombstones-migration.js";
 import { initializePluginHistory } from "./migration-replay.test-support.js";
 import { migrateToLatest } from "./migrations.js";
 import type { DatabaseSchema } from "./schema.js";
@@ -52,6 +53,7 @@ describeStore(
 
       expect((await migrateToLatest(database)).results).toEqual([
         { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
+        { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
       ]);
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);

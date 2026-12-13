@@ -25,6 +25,7 @@ import {
   agentEntityMigrationName,
   uiReviewMigrationName,
   hostPluginsMigrationName,
+  guestTabTombstonesMigrationName,
   type DatabaseSchema,
 } from "@opensteer/database";
 import { cloneTestDatabase } from "@opensteer/database/test-support/database";
@@ -306,6 +307,7 @@ it("migrates engine tables that predate the product tables, then installs the re
     { migrationName: agentEntityMigrationName, direction: "Up", status: "Success" },
     { migrationName: uiReviewMigrationName, direction: "Up", status: "Success" },
     { migrationName: hostPluginsMigrationName, direction: "Up", status: "Success" },
+    { migrationName: guestTabTombstonesMigrationName, direction: "Up", status: "Success" },
   ]);
   expect(await versions(id, "current")).toMatchObject([{ version: 1, publishKey: "install-key" }]);
 });

@@ -7943,13 +7943,13 @@ it("closes durable rows only on a change removal, never an interrupted or commit
   await vi.waitFor(
     async () => {
       await service.flushPendingTabDescriptors();
-      expect(memory.rows.get(row.id)?.closedAt).toBeInstanceOf(Date);
+      expect(memory.rows.has(row.id)).toBe(false);
     },
     { timeout: 1000 },
   );
   await service.flushPendingTabDescriptors();
   expect(recordChanges).toHaveBeenCalledOnce();
-  expect(memory.rows.get(row.id)?.closedAt).toBeInstanceOf(Date);
+  expect(memory.rows.has(row.id)).toBe(false);
 });
 
 it("resynchronizes an initial tab gap before announcing readiness", async () => {
@@ -9618,14 +9618,20 @@ function memoryTabs() {
     rows.set(row.id, row);
     return row;
   };
+  const tombstones = new Set<string>();
   const close = vi.fn(async (_owner: UserId, ids: readonly string[]) => {
     for (const id of ids) {
       const row = rows.get(id);
-      if (row) row.closedAt = new Date();
+      if (row?.profileId === null) {
+        rows.delete(id);
+        tombstones.add(id);
+      } else if (row) row.closedAt = new Date();
     }
-    return { closed: ids, failed: [] };
+    return { tabIds: ids };
   });
   const store = {
+    closedGuestTabs: async (_owner: UserId, ids: readonly string[]) =>
+      new Set(ids.filter((id) => tombstones.has(id))),
     get: async (_owner: UserId, id: string, closed = false) => {
       const row = rows.get(id);
       return row && (closed || !row.closedAt) ? row : null;

@@ -3208,6 +3208,7 @@ async function commandReach(
       .leftJoin("browserProfiles", "browserProfiles.id", "personalTabs.profileId")
       .select([
         "personalTabs.profileId",
+        "personalTabs.kind",
         "personalTabs.ownerId",
         "personalTabs.openedBy",
         "browserProfiles.ownerId as profileOwnerId",
@@ -3216,6 +3217,11 @@ async function commandReach(
       .where("personalTabs.id", "in", ids as never)
       .execute();
     if (tabs.length !== new Set(ids).size || tabs.some((tab) => tab.ownerId !== owner))
+      return outOfReach;
+    if (
+      connection &&
+      tabs.some((tab) => tab.kind === "page" && tab.profileId === null && tab.openedBy === "person")
+    )
       return outOfReach;
     if (
       tabs.some(
@@ -3354,6 +3360,8 @@ async function commandReach(
                   and profile.owner_id = ${owner}
                   and profile.archived_at is null
               where (tab.profile_id is not null and profile.id is null)
+                or (${Boolean(connection)} and tab.kind = 'page' and tab.profile_id is null
+                    and tab.opened_by = '"person"'::jsonb)
                 or (${selected}
                   and (tab.profile_id is null or not (tab.profile_id = any(${grantedProfiles}::text[])))))
         ) as reach

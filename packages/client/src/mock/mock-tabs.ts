@@ -240,6 +240,7 @@ export class MockTabCatalog {
   }
   syncLocal(input: TabSyncLocalInput, source: HostSnapshot): TabLocalSyncResult {
     const closeTabIds: TabId[] = [];
+    const synced = new Map<TabId, Tab>();
     const closedSet = new Set(input.closedTabIds ?? []);
     if (closedSet.size) this.close([...closedSet]);
     const now = new Date().toISOString();
@@ -291,6 +292,7 @@ export class MockTabCatalog {
         ...(entry.residency !== undefined ? { residency: entry.residency } : {}),
         security: deriveBrowserSecurityState(entry.url, entry.navigationError),
       });
+      synced.set(entry.tabId, tab);
       this.#localPages.set(entry.tabId, tab);
       if (!listed.has(entry.tabId)) {
         if (entry.afterTabId && listed.has(entry.afterTabId)) {
@@ -314,10 +316,7 @@ export class MockTabCatalog {
     }
     if (changed) this.#revision++;
     return {
-      tabs: [
-        ...this.#rows.values(),
-        ...[...this.#localPages.values()].filter((t) => !this.#rows.has(t.tabId)),
-      ],
+      tabs: [...synced.values()],
       layout: this.layout(),
       closeTabIds,
     };

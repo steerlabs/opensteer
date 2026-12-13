@@ -131,7 +131,13 @@ export interface LocalTabSyncMutation {
   readonly replayed?: boolean;
   readonly currentLayout?: TabLayout;
 }
-/** Guest page tabs live while open and leave zero trace in Postgres once closed. */
+function guestTabHash(ownerId: UserId, tabId: TabId): string {
+  return createHash("sha256")
+    .update(ownerId + ":" + tabId)
+    .digest("hex");
+}
+
+/** A closed Guest page retains no browsing content. */
 export function isGuestPageTab(row: Pick<TabRecord, "kind" | "profileId">): boolean {
   return row.kind === "page" && row.profileId === null;
 }
@@ -476,7 +482,8 @@ export class TabStore {
       .executeTakeFirstOrThrow(databaseOperationOptions());
     const rows = await tx
       .selectFrom("personalTabs")
-      .selectAll()
+      .select(inventoryColumns)
+      .select(sql<null>`null`.as("favicon"))
       .where("ownerId", "=", ownerId)
       .where((eb) =>
         onlyTabIds
@@ -692,6 +699,13 @@ export class TabStore {
           }
           return [held.id];
         }
+        // A stale runtime descriptor can race a close between its read and this lock.
+        if (
+          input.kind === "page" &&
+          !input.profileId &&
+          (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id)
+        )
+          failure("not_found", "This Guest tab has closed.");
         const values = {
           id: input.id,
           ownerId: input.ownerId,
@@ -1044,12 +1058,47 @@ export class TabStore {
         where t.id = v.id`.execute(tx, databaseOperationOptions());
     }
     if (guestIds.length) {
+      // The owner layout lock serializes this deletion with both kinds of registration.
+      await tx
+        .deleteFrom("guestTabTombstones")
+        .where("expiresAt", "<=", sql<Date>`now()`)
+        .execute(databaseOperationOptions());
+      await tx
+        .insertInto("guestTabTombstones")
+        .values(
+          guestIds.map((id) => ({
+            tabIdHash: guestTabHash(open[0]!.ownerId, id),
+            expiresAt: sql<Date>`now() + interval '7 days'`,
+          })),
+        )
+        .onConflict((conflict) =>
+          conflict
+            .column("tabIdHash")
+            .doUpdateSet({ expiresAt: sql<Date>`now() + interval '7 days'` }),
+        )
+        .execute(databaseOperationOptions());
       await tx
         .deleteFrom("personalTabs")
         .where("id", "in", guestIds)
         .execute(databaseOperationOptions());
     }
     removeIds(layout, new Set(open.map((row) => row.id)));
+  }
+
+  async closedGuestTabs(
+    ownerId: UserId,
+    ids: readonly TabId[],
+    database: TabDatabase = this.database,
+  ): Promise<Set<TabId>> {
+    if (!ids.length) return new Set();
+    const byHash = new Map(ids.map((id) => [guestTabHash(ownerId, id), id]));
+    const matches = await database
+      .selectFrom("guestTabTombstones")
+      .select("tabIdHash")
+      .where("tabIdHash", "in", [...byHash.keys()])
+      .where("expiresAt", ">", sql<Date>`now()`)
+      .execute(databaseOperationOptions());
+    return new Set(matches.map(({ tabIdHash }) => byHash.get(tabIdHash)!));
   }
 
   /**
@@ -1143,6 +1192,15 @@ export class TabStore {
         }
       }
 
+      const missingGuests = input.tabs.flatMap(({ tabId, profileId }) =>
+        profileId === null &&
+        !rowsById.has(tabId) &&
+        !closedInputSet.has(tabId) &&
+        !input.tombstonedTabIds?.has(tabId)
+          ? [tabId]
+          : [],
+      );
+      const closedGuests = await this.closedGuestTabs(input.ownerId, missingGuests, tx);
       const seenInBatch = new Set<TabId>();
       const updateValues: RawBuilder<unknown>[] = [];
       const insertValues: {
@@ -1172,7 +1230,7 @@ export class TabStore {
         if (closedInputSet.has(entry.tabId) || seenInBatch.has(entry.tabId)) continue;
         seenInBatch.add(entry.tabId);
 
-        if (input.tombstonedTabIds?.has(entry.tabId)) {
+        if (input.tombstonedTabIds?.has(entry.tabId) || closedGuests.has(entry.tabId)) {
           closeTabIds.push(entry.tabId);
           continue;
         }

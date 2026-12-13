@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { usePlace, usePlaceAgents } from "@opensteer/client/react";
 import { expect, it, vi } from "vitest";
 import { BrowserSessionIdSchema, TabTargetSchema, type TabId } from "@opensteer/core";
 import {
@@ -8,7 +10,7 @@ import {
   type DesktopBrowserPresentationEvent,
   type DesktopBrowserPresentationBridge,
 } from "@opensteer/protocol/desktop";
-import { beginLocalPage, localOpening } from "./navigation.js";
+import { beginLocalPage, localOpening, reconcileClose } from "./navigation.js";
 import {
   client,
   element,
@@ -125,8 +127,9 @@ it.each(["profile", "guest"])(
       get.mockRestore();
       for (const [notify] of subscribe.mock.calls.slice()) notify();
     });
-    await until("The local tab never registered", () => expect(register).toHaveBeenCalledOnce());
-    expect(register.mock.calls[0]![0]).toMatchObject({ tabId, url: moved });
+    await until("The local tab never registered", () => expect(sync).toHaveBeenCalledOnce());
+    expect(register).not.toHaveBeenCalled();
+    expect(sync.mock.calls[0]![0]).toMatchObject({ tabs: [{ tabId, url: moved }] });
     expect(bridge.present).toHaveBeenCalledOnce();
     expect(bridge.release).not.toHaveBeenCalled();
     const close = element<HTMLButtonElement>(
@@ -330,4 +333,149 @@ it("routes background events through one listener and discards only the tab clos
     expect(listeners.size).toBe(0);
   });
   get.mockRestore();
+});
+
+it("batches offline pages on reconnect and leaves bound pages to their Host session", async () => {
+  await mount("/");
+  const { bridge, listeners, sessionId } = nativeBridge();
+  vi.stubGlobal("opensteerDesktop", { browserPresentation: bridge, setBadgeCount: async () => {} });
+  const snapshot = client.getSnapshot();
+  const machine = snapshot.machines.find((entry) => entry.selfRunnerId)!;
+  const get = vi
+    .spyOn(client, "getSnapshot")
+    .mockReturnValue({ ...snapshot, connection: "offline" });
+  const subscribe = vi.spyOn(client, "subscribe");
+  const sync = vi.spyOn(client, "syncLocalTabs");
+  const register = vi.spyOn(client, "registerLocalTab");
+  const ids: TabId[] = [];
+  const publish = (tabId: TabId, title: string) => {
+    for (const receive of listeners)
+      receive({
+        type: "local-tab",
+        sessionId,
+        tabId,
+        title,
+        url: "https://guest.test/next",
+        loading: false,
+        pendingUrl: null,
+        navigationError: null,
+        progress: 0.8,
+      });
+  };
+  await act(async () => {
+    for (let n = 0; n < 3; n++) {
+      const target = TabTargetSchema.parse({
+        kind: "page",
+        guest: true,
+        computerId: machine.id,
+        url: "https://guest.test/",
+      });
+      const id = beginLocalPage(client, target, machine.id)!;
+      ids.push(id);
+      await localOpening(client, id)!.ready;
+      publish(id, "Offline");
+    }
+    get.mockRestore();
+    for (const [notify] of subscribe.mock.calls.slice()) notify();
+  });
+  await until("Missing reconnect batch", () => expect(sync).toHaveBeenCalledOnce());
+  expect(sync.mock.calls[0]![0].tabs.map((row) => row.tabId)).toEqual(ids);
+  expect(register).not.toHaveBeenCalled();
+  const viewer = vi
+    .spyOn(client, "tabViewer")
+    .mockImplementation((id) =>
+      id === ids[0] ? { kind: "page", surfaceId: ids[0], sessionId } : null,
+    );
+  await act(async () => {
+    for (const id of ids) {
+      publish(id, "First");
+      publish(id, "Latest");
+    }
+  });
+  await until("Missing navigation batch", () => expect(sync).toHaveBeenCalledTimes(2));
+  const updates = sync.mock.calls[1]![0].tabs;
+  expect(updates).toMatchObject(ids.slice(1).map((tabId) => ({ tabId, title: "Latest" })));
+  for (const row of updates) {
+    expect(row).not.toHaveProperty("progress");
+    expect(snapshot.tabs.get(row.tabId)?.progress).not.toBe(0.8);
+  }
+  viewer.mockRestore();
+  await act(async () => {
+    for (const id of ids) client.markLocalClosed(id);
+  });
+});
+
+it.each([
+  [{ code: "not_found" }, 1],
+  [{ code: "forbidden" }, 1],
+  [{ status: 403 }, 1],
+  [{ status: 503 }, 6],
+] as const)("limits close retries after %j", async (error, attempts) => {
+  await mount("/");
+  const snapshot = client.getSnapshot();
+  const send = vi.fn(async () => {
+    throw error;
+  });
+  vi.useFakeTimers();
+  try {
+    reconcileClose(
+      client,
+      { deploymentId: snapshot.deploymentId, userId: snapshot.user!.id },
+      send,
+    );
+    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+      const before = send.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(send).toHaveBeenCalledTimes(before);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(send).toHaveBeenCalledTimes(attempts);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps place and agent consumers asleep during address-bar updates", async () => {
+  await mount("/");
+  const { key: id } = pageTab(client);
+  const root = createRoot(document.createElement("div"));
+  const placeRender = vi.fn();
+  const agentRender = vi.fn();
+  function Place() {
+    placeRender(usePlace(client, id)?.title);
+    return null;
+  }
+  function Agents() {
+    agentRender(usePlaceAgents(client, id));
+    return null;
+  }
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <Place />
+          <Agents />
+        </>,
+      ),
+    );
+    placeRender.mockClear();
+    agentRender.mockClear();
+    const url = "https://loading.test/";
+    await act(async () => {
+      client.patchLocalTab(id, { progress: 0.5, pendingUrl: url });
+      client.patchLocalTab(id, {
+        history: { index: 0, entries: [{ index: 0, url, title: "Loading" }] },
+      });
+      client.patchLocalTab(id, {
+        navigationError: { kind: "dns", code: "net::ERR_NAME_NOT_RESOLVED", failedUrl: url },
+      });
+    });
+    expect(placeRender).not.toHaveBeenCalled();
+    expect(agentRender).not.toHaveBeenCalled();
+    await act(async () => client.patchLocalTab(id, { title: "New display title" }));
+    expect(placeRender).toHaveBeenLastCalledWith("New display title");
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

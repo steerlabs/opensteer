@@ -291,7 +291,15 @@ export class TabService implements TabServicePort {
    */
   readonly #closedGuestTabIds = new Map<TabId, number>();
   /** Transient local-device navigation metadata (in-memory only; never persisted for Guests). */
-  readonly #localTabMeta = new Map<TabId, LocalTabRuntimeMeta>();
+  readonly #localTabMeta = new Map<
+    TabId,
+    LocalTabRuntimeMeta & { ownerId: UserId; profileId: BrowserProfileId | null }
+  >();
+
+  removeProfileTabs(profileId: BrowserProfileId): void {
+    for (const [id, meta] of this.#localTabMeta)
+      if (meta.profileId === profileId) this.#localTabMeta.delete(id);
+  }
 
   recordClosedGuestTab(tabId: TabId): void {
     this.#localTabMeta.delete(tabId);
@@ -516,6 +524,7 @@ export class TabService implements TabServicePort {
   async #refreshCatalog(ownerId: UserId, current: OwnerTabCatalog): Promise<void> {
     const passVersion = current.version;
     const ids = current.dirty;
+    const previousRows = current.rows;
     current.dirty = new Map();
     try {
       if (ids === null) {
@@ -566,6 +575,12 @@ export class TabService implements TabServicePort {
           }
           for (const [id, windowId] of projected.windowIds) current.windowIds.set(id, windowId);
         }
+      }
+      // A full projection can follow a profile removal or a close on a different device.
+      // A newer invalidation has its own projection coming and may already have installed metadata.
+      if (current.rows !== previousRows && current.version === passVersion) {
+        for (const [id, meta] of this.#localTabMeta)
+          if (meta.ownerId === ownerId && !current.rows.has(id)) this.#localTabMeta.delete(id);
       }
       current.projectedVersion = passVersion;
     } catch (error) {
@@ -1861,6 +1876,11 @@ export class TabService implements TabServicePort {
     return { computerId, profileNames };
   }
 
+  async #localSyncRows(ownerId: UserId, ids: readonly TabId[]) {
+    const { rows, layout } = await this.#catalog(ownerId);
+    return { tabs: [...new Set(ids)].flatMap((id) => rows.get(id) ?? []), layout };
+  }
+
   async #syncLocal(
     actor: Extract<TabActor, { kind: "person" }>,
     input: TabSyncLocalInput,
@@ -1934,11 +1954,19 @@ export class TabService implements TabServicePort {
           const stateChangedIds: TabId[] = [];
           const patchedEntries: { tabId: TabId; meta: LocalTabRuntimeMeta }[] = [];
           for (const entry of input.tabs) {
-            const nextMeta = buildLocalTabMeta(entry);
-            if (!nextMeta) continue;
+            const nextMeta = buildLocalTabMeta(entry) ?? undefined;
             const prevMeta = this.#localTabMeta.get(entry.tabId);
             if (sameLocalTabMeta(prevMeta, nextMeta)) continue;
-            this.#localTabMeta.set(entry.tabId, nextMeta);
+            if (!nextMeta) {
+              this.#localTabMeta.delete(entry.tabId);
+              stateChangedIds.push(entry.tabId);
+              continue;
+            }
+            this.#localTabMeta.set(entry.tabId, {
+              ...nextMeta,
+              ownerId,
+              profileId: entry.profileId,
+            });
             const existing = catalog.rows.get(entry.tabId)!;
             if (
               existing.state === "unavailable" ||
@@ -1955,8 +1983,13 @@ export class TabService implements TabServicePort {
               ...stateChangedIds,
               ...patchedEntries.map(({ tabId }) => tabId),
             ]);
-            const { tabs, layout } = await this.project(actor);
-            return { tabs, layout, closeTabIds: [] };
+            return {
+              ...(await this.#localSyncRows(
+                ownerId,
+                input.tabs.map((tab) => tab.tabId),
+              )),
+              closeTabIds: [],
+            };
           }
           for (const { tabId, meta } of patchedEntries) {
             const existing = catalog.rows.get(tabId);
@@ -1983,7 +2016,9 @@ export class TabService implements TabServicePort {
             });
           }
           return {
-            tabs: [...catalog.rows.values()],
+            tabs: [...new Set(input.tabs.map((tab) => tab.tabId))].map((id) =>
+              catalog.rows.get(id)!,
+            ),
             layout: catalog.layout,
             closeTabIds: [],
           };
@@ -2013,6 +2048,7 @@ export class TabService implements TabServicePort {
       operationKey(actor, key),
       commandType,
       async (tx, rows) => {
+        closedRowsToCleanup.length = 0;
         await this.#validateLocalSyncTarget(actor, input.runnerId, profileIds, tx);
         // A close may have committed while this sync was waiting for the layout lock.
         for (const { tabId } of input.tabs)
@@ -2041,11 +2077,12 @@ export class TabService implements TabServicePort {
       const localMetaChangedIds: TabId[] = [];
       for (const entry of input.tabs) {
         if (!syncedSet.has(entry.tabId)) continue;
-        const nextMeta = buildLocalTabMeta(entry);
-        if (!nextMeta) continue;
+        const nextMeta = buildLocalTabMeta(entry) ?? undefined;
         const prevMeta = this.#localTabMeta.get(entry.tabId);
         if (sameLocalTabMeta(prevMeta, nextMeta)) continue;
-        this.#localTabMeta.set(entry.tabId, nextMeta);
+        if (nextMeta)
+          this.#localTabMeta.set(entry.tabId, { ...nextMeta, ownerId, profileId: entry.profileId });
+        else this.#localTabMeta.delete(entry.tabId);
         localMetaChangedIds.push(entry.tabId);
       }
       if (input.ackedClosedTabIds?.length) {
@@ -2070,7 +2107,8 @@ export class TabService implements TabServicePort {
       for (const outcome of await Promise.allSettled(ending))
         if (outcome.status === "rejected") this.options.onError(outcome.reason);
     }
-    const { tabs, layout } = await this.project(actor);
+    await this.options.authorizeMembership(actor, database);
+    const { tabs, layout } = await this.#localSyncRows(ownerId, result.tabIds);
     // A retry can replay a successful registration after another device closed the tab.
     // Its receipt describes the original write, but the device needs today's close decision.
     if (meta.replayed) {

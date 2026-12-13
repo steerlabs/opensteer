@@ -2268,12 +2268,21 @@ export class BrowserService {
       }
       const live = this.pageInventory(sessionId)?.records;
       const lineageId = broker.groupId;
+      // Guest close deletes the row. Distinguish those pages from ones still being registered.
+      const surfaceIds = Array.from(live?.keys() ?? [], (id) => BrowserSurfaceIdSchema.parse(id));
+      const retained = documents.filter((document) => document.sessionId === sessionId);
+      const closedGuests =
+        record.profileId === null
+          ? await this.#workspaceTabs?.closedGuestTabs(ownerId, [
+              ...new Set([...surfaceIds, ...retained.map((document) => document.surfaceId)]),
+            ])
+          : undefined;
       const losses: { surfaceId: string; documentId: string | null }[] = [];
-      for (const document of documents.filter((document) => document.sessionId === sessionId)) {
+      for (const document of retained) {
         const tab = await this.#workspaceTabs?.get(ownerId, document.surfaceId, true);
         // A tab the person closed, or one that let go of this page, loses nothing: its page ends
         // below.
-        if (tab && this.#pageUnbound(tab, broker)) continue;
+        if (tab ? this.#pageUnbound(tab, broker) : closedGuests?.has(document.surfaceId)) continue;
         const page = live?.get(document.surfaceId);
         if (!page || page.documentId !== document.documentId)
           losses.push({ surfaceId: document.surfaceId, documentId: document.documentId });
@@ -2282,10 +2291,10 @@ export class BrowserService {
       // while this Home was not holding it (a close while parked, a restart mid-close, a reopen).
       // When it was the session's last page, the session closes with that answer, an ordinary
       // close. A close that fails here is left to the next time the Home learns these pages.
-      for (const surfaceId of Array.from(live?.keys() ?? [])) {
-        const tab = await this.#workspaceTabs?.get(ownerId, surfaceId as TabId, true);
-        if (!tab) continue;
+      for (const surfaceId of surfaceIds) {
+        const tab = await this.#workspaceTabs?.get(ownerId, surfaceId, true);
         if (
+          tab &&
           !tab.closedAt &&
           tab.pageBinding?.sessionId === sessionId &&
           tab.pageBinding.lineageId === lineageId &&
@@ -2295,7 +2304,7 @@ export class BrowserService {
           if (tab.url && tab.url !== "about:blank") broker.pagesAwaitingNavigation.add(tab.id);
           continue;
         }
-        if (!this.#pageUnbound(tab, broker)) continue;
+        if (tab ? !this.#pageUnbound(tab, broker) : !closedGuests?.has(surfaceId)) continue;
         try {
           const closed = await broker.requestCdp(
             {
@@ -5970,9 +5979,14 @@ export class BrowserService {
           continue;
         }
       } else row = await tabs.get(ownerId, descriptor.id, true);
-      if (!row && record.profileId === null && this.#isGuestTabTombstoned?.(descriptor.id)) {
+      if (
+        !row &&
+        record.profileId === null &&
+        (this.#isGuestTabTombstoned?.(descriptor.id) ||
+          (await tabs.closedGuestTabs(ownerId, [descriptor.id])).has(descriptor.id))
+      ) {
         // Tombstoned Guest tab must never be resurrected; ask the runtime to close its stale page.
-        void this.#queuePhysicalPageClose(record.id, descriptor.id);
+        void this.#queuePhysicalPageClose(record.id, descriptor.id, undefined, { ownerId });
         continue;
       }
       if (!row && !descriptor.openerId && record.origin === "person") {

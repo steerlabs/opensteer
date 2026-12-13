@@ -1717,6 +1717,19 @@ describe("closing a group", () => {
       });
       expect(afterError.tabs[0]?.pendingUrl).toBeUndefined();
 
+      const cleared = await f.service.syncLocal(
+        ownerId,
+        {
+          runnerId: computerId,
+          tabs: [{ tabId: liveId, profileId: null, title: "Docs", url: "https://docs.example/" }],
+        },
+        "transient-clear",
+      );
+      expect(cleared.tabs[0]?.navigationError).toBeUndefined();
+      expect(cleared.tabs[0]?.pendingUrl).toBeUndefined();
+      expect(cleared.tabs[0]?.residency).toBeUndefined();
+      expect(storeSyncCalls).toBe(1);
+
       // Persisted title change DOES write to Postgres.
       await f.service.syncLocal(
         ownerId,

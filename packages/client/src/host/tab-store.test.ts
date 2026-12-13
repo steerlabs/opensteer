@@ -1,7 +1,8 @@
 import { TabSchema, createId, type Tab, type TabLayout } from "@opensteer/core";
-import type { TabStream } from "@opensteer/protocol";
+import { TabLocalSyncResultSchema, type TabStream } from "@opensteer/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { tabViewerStands } from "./browser-sleep.js";
+import { placeByKey, placeList, placeOf } from "./places.js";
 import { TabStore } from "./tab-store.js";
 import { createTabsClient } from "./tabs-client.js";
 
@@ -341,6 +342,120 @@ describe("TabStore", () => {
     expect(synced.closeTabIds).toEqual([stale.tabId]);
     expect(store.strip.ordered).toEqual(["a"]);
     expect(store.get(stale.tabId)).toBeUndefined();
+    expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it("upserts a one-tab sync into 502 open tabs across two devices at the same layout revision", async () => {
+    const store = new TabStore();
+    const other = { computerId: createId("device"), name: "Phone" };
+    const rows = Array.from({ length: 502 }, (_, i) =>
+      tab("tab" + i, "Before", i >= 251 ? { computer: other } : {}),
+    );
+    const shared = layout(42, ...rows.map((row) => row.tabId));
+    store.seed({ tabs: rows, layout: shared, complete: true });
+    const changed = { ...rows[0]!, title: "After" };
+    const client = createTabsClient({
+      store,
+      dispatch: async () => ({
+        type: "tab.syncLocal",
+        ...TabLocalSyncResultSchema.parse({ tabs: [changed], layout: shared, closeTabIds: [] }),
+      }),
+    });
+    await client.syncLocalTabs({
+      runnerId: createId("runner"),
+      tabs: [{ tabId: changed.tabId, profileId: null, url: changed.url!, title: changed.title }],
+    });
+    expect(store.get(changed.tabId)?.title).toBe("After");
+    expect(store.get(rows[501]!.tabId)).toBe(rows[501]);
+    expect(store.rows.size).toBe(502);
+    expect(store.strip.ordered).toHaveLength(502);
+  });
+
+  it("orders late sync answers against provisional tabs, reopened rows and older row reads", () => {
+    const store = new TabStore();
+    const first = tab("first");
+    const local = tab("local");
+    const saved = tab("saved");
+    store.seed({ tabs: [first], layout: layout(1, "first"), complete: true });
+    store.upsertLocalTab(local);
+    store.applyLocalSync({ layout: layout(2, "first", "local"), tabs: [local], closeTabIds: [] });
+    store.replaceRows([first], true);
+    expect(store.get(local.tabId)).toBe(local);
+    store.replaceCurrent({
+      layout: layout(4, "first", "saved"),
+      tabs: [first, saved],
+      complete: true,
+    });
+    const offline = tab("offline");
+    store.upsertLocalTab(offline);
+    store.applyLocalSync({
+      layout: layout(3, "first"),
+      tabs: [],
+      closeTabIds: [saved.tabId, offline.tabId],
+    });
+    expect(store.strip.ordered).toEqual(["first", "saved"]);
+    expect(store.pendingLocalCloseCount).toBe(0);
+  });
+
+  it("keeps place snapshots stable across navigation patches and reprojects display changes", () => {
+    const tabs = new TabStore();
+    const row = tab("place");
+    const source = { tabs, browserProfiles: [] };
+    tabs.seed({ tabs: [row], layout: layout(1, row.tabId), complete: true });
+    const before = placeByKey(source, row.tabId);
+    const list = placeList(source);
+    const patch = {
+      progress: 0.6,
+      pendingUrl: "https://next.test/",
+      navigationError: {
+        kind: "dns" as const,
+        code: "net::ERR_NAME_NOT_RESOLVED",
+        failedUrl: row.url!,
+      },
+      security: "error" as const,
+    };
+    tabs.patchLocalTab(row.tabId, patch);
+    expect(placeOf({ ...row, ...patch }, [])).toBe(before);
+    expect(placeByKey(source, row.tabId)).toBe(before);
+    expect(placeList(source)).toBe(list);
+    expect(tabs.get(row.tabId)?.progress).toBe(0.6);
+    tabs.patchLocalTab(row.tabId, { title: "New title" });
+    expect(placeByKey(source, row.tabId)).not.toBe(before);
+    expect(placeList(source)[0]?.title).toBe("New title");
+  });
+
+  it("drains 200 offline-only close masks on acknowledgement or a newer complete snapshot", async () => {
+    const store = new TabStore();
+    const snapshot = { layout: layout(3), tabs: [], complete: true };
+    store.seed(snapshot);
+    const ids = Array.from({ length: 200 }, (_, i) => {
+      const local = tab("offline" + i);
+      store.upsertLocalTab(local);
+      store.markLocalClosed(local.tabId);
+      return local.tabId;
+    });
+    store.replaceCurrent(snapshot);
+    expect(store.pendingLocalCloseCount).toBe(200);
+    const client = createTabsClient({
+      store,
+      dispatch: async () => ({
+        type: "tab.syncLocal",
+        tabs: [],
+        layout: snapshot.layout,
+        closeTabIds: [],
+      }),
+    });
+    await client.syncLocalTabs({
+      runnerId: createId("runner"),
+      tabs: [],
+      closedTabIds: ids.slice(0, 100),
+    });
+    expect(store.pendingLocalCloseCount).toBe(100);
+    store.replaceCurrent({ ...snapshot, layout: layout(4), complete: false });
+    expect(store.pendingLocalCloseCount).toBe(100);
+    store.replaceCurrent({ ...snapshot, layout: layout(4) });
+    expect(store.pendingLocalCloseCount).toBe(0);
+    expect(store.rows.size).toBe(0);
   });
 
   it("keeps locally-owned tabs standing across Host syncs and reconnects via tabViewerStands", () => {

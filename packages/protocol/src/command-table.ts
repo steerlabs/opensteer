@@ -1564,7 +1564,10 @@ export const commandTable: CommandTable = {
     governsKinds: ["tabs"],
     governs: (c) => ({
       ...resource("tabs"),
-      ids: sorted([...c.tabs.map((tab) => tab.tabId), ...(c.closedTabIds ?? [])]),
+      ids: sorted([
+        ...(Array.isArray(c.tabs) ? c.tabs.map((tab) => tab.tabId) : []),
+        ...(Array.isArray(c.closedTabIds) ? c.closedTabIds : []),
+      ]),
     }),
     effect: "database",
   },

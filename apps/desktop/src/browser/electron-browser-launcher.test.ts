@@ -7859,7 +7859,15 @@ describe("human local-first desktop tabs", () => {
       await vi.waitFor(() => expect(guest.clearStorageData).toHaveBeenCalledOnce());
       const third = await open();
       expect(vi.mocked(session.fromPartition).mock.calls.at(-1)![0]).not.toBe(partition);
+      // A deployment switch retires this jar before the old pages finish closing.
+      launcher.retireLocalGuest();
+      const nextRunner = createId("runner");
+      const next = await open(nextRunner);
+      const nextJar = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
       await third.page.close();
+      const sibling = await open(nextRunner);
+      expect(vi.mocked(session.fromPartition).mock.results.at(-1)!.value).toBe(nextJar);
+      await Promise.all([next.page.close(), sibling.page.close()]);
     } finally {
       launcher.close();
     }

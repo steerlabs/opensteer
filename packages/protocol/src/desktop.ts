@@ -1986,7 +1986,7 @@ export const DesktopBrowserPresentationEventSchema = z.discriminatedUnion("type"
     title: z.string().max(1_024),
     loading: z.boolean(),
     pendingUrl: z.string().max(16_384).nullable(),
-    progress: z.number().min(0).max(1).nullable(),
+    progress: z.number().min(0).max(1).nullish(),
     navigationError: BrowserNavigationErrorSchema.nullable(),
     history: BrowserTabHistorySchema.nullish(),
   }),

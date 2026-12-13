@@ -358,8 +358,14 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
     return this.#localPages.has(id);
   }
 
+  /** Detach the old deployment's jar before any asynchronous page teardown. Its last page wipes it. */
+  retireLocalGuest(): void {
+    this.#guest = undefined;
+  }
+
   async closeLocalPages(): Promise<void> {
     this.#stopping = true;
+    this.retireLocalGuest();
     await Promise.allSettled([...this.#localPages.values()].map(({ page }) => page.close()));
     await Promise.allSettled(this.#localCleanup);
   }
@@ -447,7 +453,7 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       guest.tabs++;
       cleanup = async () => {
         const last = --guest.tabs === 0;
-        if (last) this.#guest = undefined;
+        if (last && this.#guest === guest) this.#guest = undefined;
         try {
           await context.close();
         } finally {

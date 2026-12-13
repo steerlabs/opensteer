@@ -127,6 +127,7 @@ export const TabSyncLocalInputSchema = z.strictObject({
     .optional(),
 });
 export type TabSyncLocalInput = z.infer<typeof TabSyncLocalInputSchema>;
+/** Only the synced rows travel with the full layout. Other devices' rows stay in the catalog. */
 export const TabLocalSyncResultSchema = z.object({
   tabs: z.array(TabViewSchema).max(tabsMaxPerMutation),
   layout: TabLayoutViewSchema,

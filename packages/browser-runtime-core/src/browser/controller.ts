@@ -2066,13 +2066,8 @@ export class BrowserController {
           : {},
       );
       if (url !== undefined) {
-        const binding = this.ledger.binding(opened.id);
         this.ledger.recordHumanActivity(opened.id, { kind: "navigation" });
-        void (
-          binding?.page.nativeSurface
-            ? binding.page.nativeSurface.navigate(url)
-            : binding?.cdp.send("Page.navigate", { url })
-        )?.catch(() => undefined);
+        void this.ledger.navigate(opened.id, url).catch(() => undefined);
       }
       return;
     }
@@ -3771,16 +3766,10 @@ export class BrowserController {
       if (targetId && (await this.ledger.adoptTarget(targetId))) {
         this.ledger.recordAgentCommand(targetId);
         const surfaceId = this.ledger.surfaceIdForTarget(targetId);
-        const binding = surfaceId ? this.ledger.binding(surfaceId) : null;
         // As CDP's own createTarget does, the tab loads in the background; a
         // failed load stays visible in the tab.
-        if (tabUrl && binding) {
-          void (
-            binding.page.nativeSurface
-              ? binding.page.nativeSurface.navigate(tabUrl)
-              : binding.cdp.send("Page.navigate", { url: tabUrl })
-          ).catch(() => undefined);
-        }
+        if (tabUrl && surfaceId)
+          void this.ledger.navigate(surfaceId, tabUrl).catch(() => undefined);
       }
     }
     const createdTargetId =

@@ -496,7 +496,31 @@ describe("native presentation authority (retired A01–A07)", () => {
       },
     });
     const close = vi.fn(async () => {});
-    const page = Object.assign(f.surface.page, { onClose: vi.fn(), offClose: vi.fn(), close });
+    const document = {
+      url: input.url,
+      title: "Opening",
+      loading: true,
+      pendingUrl: input.url,
+      progress: 0.1,
+      navigationError: null,
+    };
+    Object.assign(f.native.view.webContents, {
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+    });
+    let publish!: (event: { type: string }) => void;
+    const page = Object.assign(f.surface.page, {
+      onClose: vi.fn(),
+      offClose: vi.fn(),
+      close,
+      nativeSurface: {
+        onEvent: (receive: typeof publish) => {
+          publish = receive;
+          return () => {};
+        },
+        history: () => undefined,
+        currentDocument: () => document,
+      },
+    });
     const local = new LocalDesktopPage(
       input.tabId,
       page as unknown as PresentedSurface["page"],
@@ -522,6 +546,20 @@ describe("native presentation authority (retired A01–A07)", () => {
     expect(openLocalPage).not.toHaveBeenCalled();
     const result = await f.manager.update(f.sender, { localPage: input });
     expect(result.sessionId).toBe(local.sessionId);
+    const background = () =>
+      f.contents.send.mock.calls
+        .map(([, event]) => event)
+        .filter((event) => event.type === "local-tab");
+    expect(background()).toHaveLength(1);
+    expect(background()[0]).not.toHaveProperty("progress");
+    document.progress = 0.8;
+    publish({ type: "loadingChanged" });
+    expect(background()).toHaveLength(1);
+    document.title = "Loaded";
+    publish({ type: "titleChanged" });
+    expect(background()).toHaveLength(2);
+    expect(background()[1]).toMatchObject({ title: document.title });
+    expect(background()[1]).not.toHaveProperty("progress");
     const request = { sessionId: local.sessionId, surfaceId: input.tabId, rect };
     await f.manager.present(f.sender, request);
     await f.manager.present(f.sender, request);

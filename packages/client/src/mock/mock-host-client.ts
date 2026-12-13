@@ -6479,23 +6479,13 @@ class MockHostState {
         const { type, idempotencyKey: _key, runnerId, ...tab } = command;
         const result = catalog.syncLocal({ runnerId, tabs: [tab] }, this.snapshot);
         republish();
-        return {
-          type,
-          tabs: [...catalog.store.rows.values()],
-          layout: catalog.layout(),
-          closeTabIds: result.closeTabIds,
-        };
+        return { type, ...result };
       }
       case "tab.syncLocal": {
         const { type, idempotencyKey: _key, ...input } = command;
         const result = catalog.syncLocal(input, this.snapshot);
         republish();
-        return {
-          type,
-          tabs: [...catalog.store.rows.values()],
-          layout: catalog.layout(),
-          closeTabIds: result.closeTabIds,
-        };
+        return { type, ...result };
       }
     }
   }

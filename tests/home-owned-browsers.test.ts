@@ -60,7 +60,7 @@ describe("every browser the Home owns is given the Home's addresses (G1)", () =>
     const contexts = files.flatMap(({ file, text }) =>
       constructions(text, "ElectronBrowserContext").map((call) => ({ file, call })),
     );
-    expect(contexts.length).toBeGreaterThanOrEqual(2);
+    expect(contexts).toHaveLength(1);
     expect(contexts.filter(({ call }) => !call.includes("setHomeAddresses"))).toEqual([]);
   });
 

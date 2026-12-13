@@ -935,7 +935,21 @@ export default defineApp({}, { tools: router({ tick }),
       ).then((made) => (profiles = made)));
     /** A tab the person opened, one per caller: what the tab tools act on that is not theirs. */
     const personTabs = {} as Record<Caller, string>;
-    const personTab = async (caller: Caller) => {
+    const personTab = async (caller: Caller, guest = false) => {
+      // Exercise the Everything grant on a person's saved page. A private Guest
+      // page is outside every connection's grant, tested separately below.
+      if (caller === "everything" && !guest) {
+        const tabId = createId("tab");
+        await asPerson({
+          type: "tab.registerLocal",
+          tabId,
+          runnerId: machine.runnerId,
+          profileId: (await ensureProfiles())[caller].id,
+          title: "Saved page",
+          url: "about:blank",
+        });
+        return (personTabs[caller] = tabId);
+      }
       const opened = (await asPerson({
         type: "tab.open",
         target: { kind: "page", guest: true, url: "about:blank" },
@@ -944,10 +958,10 @@ export default defineApp({}, { tools: router({ tick }),
     };
     /** A tab group the person made, one per caller: what tab_group_update acts on. */
     const personGroups = {} as Record<Caller, string>;
-    const personGroup = async (caller: Caller) => {
+    const personGroup = async (caller: Caller, guest = false) => {
       const organized = (await asPerson({
         type: "tab.organize",
-        tabIds: [await personTab(caller)],
+        tabIds: [await personTab(caller, guest)],
         group: { name: `Person ${caller}`, color: "green" },
       })) as { tabs: { tabId: string; groupId?: string | null }[] };
       const grouped = organized.tabs.find((tab) => tab.tabId === personTabs[caller]);
@@ -2137,6 +2151,18 @@ export default defineApp({}, { tools: router({ tick }),
       names: ordered.map((scenario) => scenario.name),
       /** The real door's answer to one caller, for a command no tool performs. */
       doorAnswer,
+      async privateGroupDelete() {
+        const command = {
+          type: "tab.group.delete",
+          groupId: await personGroup("everything", true),
+        };
+        const admission = await doorAnswer("everything", command);
+        const tool = await callers.everything.client.callTool({
+          name: "opensteer_command",
+          arguments: { command },
+        });
+        return { admission, tool };
+      },
       /** One scenario, its five callers: its own differences, and its row as it was frozen. */
       async run(name: string) {
         const scenario = ordered.find((candidate) => candidate.name === name);
@@ -2257,6 +2283,12 @@ describe("parity with today's tools: what each caller may do, and the door answe
       everything: "now",
       "selected-covering": "ask",
       "selected-not": "ask",
+    });
+  });
+  it("keeps a person's Guest group private at admission even with Everything", async () => {
+    expect(await parity.privateGroupDelete()).toMatchObject({
+      admission: "not_found",
+      tool: { isError: true, structuredContent: { error: { code: "not_found" } } },
     });
   });
   it("covers every step-A command, and the record holds every row", () => parity.finish());
