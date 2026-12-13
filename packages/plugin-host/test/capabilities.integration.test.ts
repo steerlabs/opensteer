@@ -338,3 +338,55 @@ test("a credential handle works only while the invocation that obtained it runs"
     await home.control("/__host/remove", undefined, { plugin: keeper });
   }
 });
+
+// A credential handle is checked with the plugin's own Durable Object, whose database holds an
+// open transaction while the plugin feeds it commands.
+const transactor = "transactor";
+home.link(transactor, "alice", "personal");
+const transactorSource = `
+  import {RpcTarget,WorkerEntrypoint} from "cloudflare:workers";
+  class Feeder extends RpcTarget {
+    constructor(steps){super();this.steps=steps;this.outcomes=[];}
+    async next(previous){this.outcomes.push(previous);return this.steps.shift()();}
+  }
+  export default class extends WorkerEntrypoint {
+    async serve(request,db){
+      const {value}=await this.env.OPENSTEER.accounts.token({name:"bank",owner:{kind:"user",userId:"alice"}});
+      await db.exec({sql:"CREATE TABLE IF NOT EXISTS seen (status INTEGER)"});
+      let status=null;
+      const feeder=new Feeder([
+        async()=>({op:"exec",statement:{sql:"INSERT INTO seen VALUES (0)"}}),
+        async()=>{
+          status=(await fetch("https://api.bank.example/balance",
+            {headers:{authorization:"Bearer "+value.token}})).status;
+          return {op:"exec",statement:{sql:"UPDATE seen SET status=?",params:[status]}};
+        },
+        async()=>({op:"commit"}),
+      ]);
+      const ended=await db.transact(feeder);
+      await db.report({nextWakeAt:null,pagesChanged:false,batch:null,
+        status:{build:this.env.OPENSTEER_APP_BUILD,parked:[],failure:null}});
+      return Response.json({ended,status,outcomes:feeder.outcomes.map((o)=>o&&o.ok)});
+    }
+  }`;
+
+test("a credential handle opens while its plugin's own transaction is open", async () => {
+  await home.stageModule(transactor, transactorSource);
+  try {
+    const sent = home.provider.length;
+    // The transaction would be rolled back after 10 s idle if the check waited on it.
+    expect(
+      await home.decode(
+        await home.request("/", { method: "POST" }, { plugin: transactor, user: "alice" }),
+      ),
+    ).toEqual({
+      ended: "committed",
+      status: 200,
+      outcomes: [null, true, true],
+    });
+    expect(home.provider.length - sent).toBe(1);
+    expect(await home.rows(transactor, "SELECT status FROM seen")).toEqual([[200]]);
+  } finally {
+    await home.control("/__host/remove", undefined, { plugin: transactor });
+  }
+});
