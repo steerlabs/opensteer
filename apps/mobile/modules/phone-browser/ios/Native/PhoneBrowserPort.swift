@@ -128,16 +128,19 @@ struct BrowserWireInput: Record, BrowserReference {
   }
 
   func portMetadata(_ tab: PhoneBrowserTab, includeHistory: Bool = true) -> [String: Any] {
-    let old = metadata(tab)
-    let progress = (old["loading"] as? Bool) == true ? min(1, max(0, tab.webView?.estimatedProgress ?? 0)) : nil
+    let loading = tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true)
+    let progress = loading ? min(1, max(0, tab.webView?.estimatedProgress ?? 0)) : nil
     let residency = tab.navigationError?["kind"] == "crashed" ? "crashed" : state.tabs[tab.id]?.rawValue ?? "discarded"
+    let url = tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
+    let title = tab.webView?.title ?? tab.lastTitle
     var result: [String: Any] = ["generation": tab.generation, "revision": tab.revision, "documentId": tab.documentId,
       "geometryRevision": tab.geometryRevision, "captureRevision": tab.captureRevision,
-      "title": old["title"]!, "url": old["url"]!, "loading": old["loading"]!,
+      "title": title, "url": url, "loading": loading,
       "navigationFailed": tab.navigationError != nil, "navigationError": tab.navigationError as Any? ?? NSNull(),
       "pendingUrl": tab.pendingURL as Any? ?? NSNull(), "progress": progress as Any? ?? NSNull(),
       "residency": residency,
-      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": old["canGoBack"]!, "canGoForward": old["canGoForward"]!,
+      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": tab.webView?.canGoBack ?? false,
+      "canGoForward": tab.webView?.canGoForward ?? false,
       "width": tab.webView?.bounds.width ?? 0, "height": tab.webView?.bounds.height ?? 0]
     if includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion {
       result["history"] = tab.history as Any? ?? NSNull()

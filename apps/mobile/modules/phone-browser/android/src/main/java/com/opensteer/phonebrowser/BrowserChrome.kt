@@ -38,6 +38,7 @@ internal class BrowserChrome(
         val next = if (view.url == tab.bootstrap) "" else (title ?: "").take(10000)
         if (next == tab.title) return
         tab.title = next
+        if (tab.history != null) pool.updateHistory(tab)
         pool.changed(tab)
       }
       override fun onProgressChanged(view: WebView, progress: Int) {

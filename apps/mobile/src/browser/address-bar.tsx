@@ -37,8 +37,12 @@ const LoadingProgressLine = memo(function LoadingProgressLine(props: {
   readonly progress?: number | null;
 }): ReactNode {
   const localProgress = usePhoneTabSelector(props.localManager, props.tabId, selectTabProgress);
-  const listedProgress = useTabProgress(props.hostClient, props.tabId);
-  const progress = localProgress ?? props.progress ?? listedProgress ?? null;
+  const listedProgress = useTabProgress(
+    props.hostClient,
+    props.localManager === null ? props.tabId : null,
+  );
+  const progress =
+    props.localManager !== null ? localProgress : (props.progress ?? listedProgress ?? null);
   return <ActivityLine tone="loading" progress={progress} />;
 });
 

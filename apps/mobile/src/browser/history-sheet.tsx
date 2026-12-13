@@ -1,6 +1,7 @@
 import type { BrowserTabHistory } from "@opensteer/core";
 import { Pressable, StyleSheet, View } from "react-native";
 import { color, space } from "../theme.js";
+import { AddressText } from "../ui/address-text.js";
 import { AppText } from "../ui/primitives.js";
 import { Sheet } from "../ui/sheet.js";
 import { Symbol } from "../ui/symbol.js";
@@ -24,10 +25,11 @@ export function HistorySheet(props: {
     <Sheet open title="Tab history" onClose={props.onClose}>
       {entries.map((entry) => {
         const current = entry.index === history.index;
-        const title = entry.title.trim() || entry.url;
+        const trimmedTitle = entry.title.trim();
+        const label = trimmedTitle || entry.url;
         return (
           <Pressable
-            accessibilityLabel={title}
+            accessibilityLabel={label}
             accessibilityRole="button"
             accessibilityState={{ selected: current, disabled: current }}
             disabled={current}
@@ -36,14 +38,18 @@ export function HistorySheet(props: {
             style={({ pressed }) => [styles.row, pressed && styles.pressed]}
           >
             <View style={styles.words}>
-              <AppText role="bodyMedium" numberOfLines={1}>
-                {title}
-              </AppText>
-              {title !== entry.url ? (
-                <AppText role="caption" tone="muted" numberOfLines={1}>
-                  {entry.url}
-                </AppText>
-              ) : null}
+              {trimmedTitle ? (
+                <>
+                  <AppText role="bodyMedium" numberOfLines={1}>
+                    {trimmedTitle}
+                  </AppText>
+                  {trimmedTitle !== entry.url ? (
+                    <AddressText role="caption" tone="muted" numberOfLines={1} value={entry.url} />
+                  ) : null}
+                </>
+              ) : (
+                <AddressText role="bodyMedium" numberOfLines={1} value={entry.url} />
+              )}
             </View>
             {current ? <Symbol name="checkmark" size={18} tint={color.blue} /> : null}
           </Pressable>

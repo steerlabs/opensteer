@@ -262,7 +262,7 @@ import WebKit
     }
     tab.lastBroadcastFingerprint = fingerprint
     tab.revision += 1
-    emit?("tabChanged", ["tabId": tab.id, "metadata": metadata(tab)])
+    emit?("tabChanged", ["tabId": tab.id])
     for check in Array(tab.pageWaitChecks.values) { check() }
   }
 

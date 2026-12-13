@@ -2,7 +2,9 @@ import { memo } from "react";
 import type { BrowserNavigationError } from "@opensteer/core";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { color, radius, space } from "../theme.js";
+import { AddressSentence } from "../ui/address-text.js";
 import { AppText, SecondaryButton } from "../ui/primitives.js";
+import { sentence, type SentencePart } from "../ui/sentence-parts.js";
 import { Symbol, type SFSymbolName } from "../ui/symbol.js";
 
 function hostOf(url: string): string | null {
@@ -17,14 +19,14 @@ function message(
   kind: BrowserNavigationError["kind"],
   host: string | null,
 ): {
-  title: string;
+  title: string | readonly SentencePart[];
   detail: string;
   icon: SFSymbolName;
 } {
   switch (kind) {
     case "dns":
       return {
-        title: `Can’t find ${host ?? "this site"}`,
+        title: host ? sentence`Can’t find ${host}` : "Can’t find this site",
         detail: "Check the address for typos, or search the web instead.",
         icon: "globe",
       };
@@ -37,7 +39,7 @@ function message(
     case "connection-refused":
     case "timeout":
       return {
-        title: `Can’t connect to ${host ?? "this site"}`,
+        title: host ? sentence`Can’t connect to ${host}` : "Can’t connect to this site",
         detail:
           kind === "timeout"
             ? "The site took too long to respond."
@@ -100,9 +102,13 @@ export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
           <View style={styles.mark}>
             <Symbol name={icon} size={28} tint={color.muted} weight="medium" />
           </View>
-          <AppText role="title" style={styles.center}>
-            {title}
-          </AppText>
+          {typeof title === "string" ? (
+            <AppText role="title" style={styles.center}>
+              {title}
+            </AppText>
+          ) : (
+            <AddressSentence parts={title} role="title" style={styles.center} />
+          )}
           <AppText role="body" tone="muted" style={styles.center}>
             {detail}
           </AppText>
@@ -122,7 +128,7 @@ export const BrowserErrorPage = memo(function BrowserErrorPage(props: {
             />
             {kind === "dns" && host ? (
               <SecondaryButton
-                label={`Search for “${host}”`}
+                label={sentence`Search for “${host}”`}
                 disabled={!props.ready}
                 onPress={() => props.onSearch(host)}
               />

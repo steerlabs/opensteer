@@ -138,6 +138,27 @@ export interface PhonePresentationAdmission {
   readonly targetControl: 1;
 }
 
+/** Maximum recently closed tab IDs retained per session for duplicate-event / close safety. */
+export const maxClosedTabsPerSession = 512;
+
+/** Maximum recently retired connection fence keys retained for replay protection. */
+export const maxRetiredConnections = 256;
+
+/** Inserts `value` into a FIFO-bounded Set, evicting the oldest entries past `limit`. */
+export function rememberBounded(set: Set<string>, value: string, limit: number): void {
+  if (set.has(value)) {
+    set.delete(value);
+    set.add(value);
+    return;
+  }
+  set.add(value);
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
 export function createPhoneSession(
   input: Pick<
     PhoneSession,

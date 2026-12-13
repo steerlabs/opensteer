@@ -1,4 +1,9 @@
-import { TabStore, type HostClient, type HostSnapshot } from "@opensteer/client/host";
+import {
+  createTabsClient,
+  TabStore,
+  type HostClient,
+  type HostSnapshot,
+} from "@opensteer/client/host";
 import { createId, DeviceIdSchema, TabSchema, type TabId } from "@opensteer/core";
 import { TabSyncLocalInputSchema } from "@opensteer/protocol/tabs";
 import { afterEach, expect, it, vi } from "vitest";
@@ -29,15 +34,19 @@ async function fixture(online = false) {
   }));
   const subscribers = new Set<() => void>();
   const host = {
+    ...createTabsClient({
+      store: tabs,
+      dispatch: async (command) => {
+        if (command.type !== "tab.syncLocal") throw new Error("Unexpected command");
+        const { type, idempotencyKey: _key, ...input } = command;
+        return { type, ...(await sync(input)) };
+      },
+    }),
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
     },
-    syncLocalTabs: sync,
-    upsertLocalTab: tabs.upsertLocalTab.bind(tabs),
-    markLocalClosed: tabs.markLocalClosed.bind(tabs),
-    patchLocalTab: tabs.patchLocalTab.bind(tabs),
   } as unknown as HostClient;
   const connect = (connected: boolean) => {
     snapshot.connection = connected ? "connected" : "connecting";
@@ -110,11 +119,21 @@ it("coalesces commits and titles, keeps progress local, and reconciles a Host cl
         metadata: tab.metadata,
       });
     };
+    const tabBeforeProgress = f.tabs.get(tabId);
+    const tabListener = vi.fn();
+    const storeListener = vi.fn();
+    const stopTab = f.tabs.subscribeTab(tabId, tabListener);
+    const stopStore = f.tabs.subscribe(storeListener);
     for (const progress of [0.1, 0.3, 0.8]) {
       await change({ progress });
-      expect(f.tabs.get(tabId)?.progress).toBe(progress);
+      expect(f.manager.getTabPresentation(tabId)?.progress).toBe(progress);
+      expect(f.tabs.get(tabId)).toBe(tabBeforeProgress);
       await vi.advanceTimersByTimeAsync(100);
     }
+    stopTab();
+    stopStore();
+    expect(tabListener).not.toHaveBeenCalled();
+    expect(storeListener).not.toHaveBeenCalled();
     expect(f.sync).toHaveBeenCalledOnce();
     await change({ pendingUrl: null, url: "https://other.test/", progress: null, loading: false });
     await change({ title: "Other" });
@@ -125,14 +144,11 @@ it("coalesces commits and titles, keeps progress local, and reconciles a Host cl
     expect(f.sync.mock.calls.at(-1)![0].tabs[0]?.title).toBe("Latest");
     f.connect(false);
     const apply = vi.spyOn(f.manager, "applyHostClosedTabs");
-    f.sync.mockImplementationOnce(async () => {
-      // The real TabsClient masks the row before it resolves.
-      f.host.markLocalClosed(tabId);
-      return { tabs: [], layout: f.layout, closeTabIds: [tabId] };
-    });
+    f.sync.mockResolvedValueOnce({ tabs: [], layout: f.layout, closeTabIds: [tabId] });
     f.connect(true);
     await vi.advanceTimersByTimeAsync(200);
     expect(apply).toHaveBeenCalledExactlyOnceWith([tabId]);
+    expect(f.tabs.pendingLocalCloseCount).toBe(0);
     expect(f.manager.getTabPresentation(tabId)).toBeNull();
     expect(f.tabs.get(tabId)).toBeUndefined();
     expect(f.sync.mock.calls.at(-1)![0]).toMatchObject({ tabs: [], ackedClosedTabIds: [tabId] });
@@ -197,6 +213,7 @@ it("wipes Guest immediately and serializes closes made during a failed or in-fli
     await vi.advanceTimersByTimeAsync(100);
     expect(ack.mock.calls).toEqual([[[first.tabId]], [[second.tabId]]]);
     expect(f.manager.getLocalSyncSnapshot().closedTabIds).toEqual([]);
+    expect(f.tabs.pendingLocalCloseCount).toBe(0);
     expect(f.sync.mock.calls[2]![0].closedTabIds).toEqual([second.tabId]);
   } finally {
     f.detach();
@@ -215,6 +232,10 @@ it("cancels an immediate provisional close and cleans up a refused native alloca
     const failed = openOnPhone(f.host, f.guest)!;
     await expect(failed.opened).rejects.toThrow("allocation refused");
     expect(f.tabs.get(failed.tabId)).toBeUndefined();
+    f.connect(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.sync).not.toHaveBeenCalled();
+    expect(f.tabs.pendingLocalCloseCount).toBe(0);
     expect(closeOnPhone(f.host, "remote" as TabId)).toBeNull();
   } finally {
     f.detach();

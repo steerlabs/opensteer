@@ -7,7 +7,10 @@ import {
   type BrowserClientMessage,
 } from "@opensteer/protocol/browser";
 import { BrowserRelayToHostMessageSchema } from "@opensteer/protocol/browser-relay";
-import { sameRunnerAuxiliaryFence } from "@opensteer/protocol/runner-auxiliary";
+import {
+  RunnerAuxiliaryFrameFenceSchema,
+  sameRunnerAuxiliaryFence,
+} from "@opensteer/protocol/runner-auxiliary";
 import { RunnerBrowserModuleSchema, RunnerDescriptorSchema } from "@opensteer/protocol";
 import {
   transitionReplayLedger,
@@ -19,6 +22,7 @@ import { PhoneBrowserError, type PhoneRelayCommand } from "./native-port.js";
 import { phoneBrowserDescriptor, phoneBrowserRunnerDescriptor } from "./descriptor.js";
 import { setup, uuid } from "./manager.test-support.js";
 import { PhoneBrowserManager } from "./manager.js";
+import { maxClosedTabsPerSession, maxRetiredConnections } from "./state.js";
 import { BrowserSurfaceIdSchema, classifyNavigationError, createId } from "@opensteer/core";
 import { LocalTabDescriptorSchema } from "@opensteer/protocol/tabs";
 
@@ -3393,5 +3397,126 @@ describe.each(["ios", "android"] as const)("device-owned %s tabs", (platform) =>
     });
     expect(f.manager.getTabPresentation(tabId)?.history).toBeNull();
     stopSync();
+  });
+
+  test("prunes #tabTurns on close/eviction and caps session.closed and #retiredConnections in long sessions", async () => {
+    const f = await setup(platform);
+    await f.disconnect();
+
+    // 1. #tabTurns pruning on close and on memory-pressure eviction (discard).
+    const profileIdentity = { kind: "profile" as const, profileId: f.binding.profileId };
+    const anchor = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://anchor.test/",
+    });
+    const toClose = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://close-me.test/",
+    });
+    const closeAdmission = f.manager.localPresentation(f.deploymentId, toClose.surfaceId)!;
+    await f.manager.presentTab(closeAdmission, "host-1");
+    await f.manager.hideTab(toClose.surfaceId);
+    expect(f.manager.getResourceStats().tabTurns).toBe(1);
+    await f.manager.closeLocalTab(toClose.surfaceId);
+    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toClose.surfaceId)]);
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+
+    const toEvict = await f.manager.openLocalTab({
+      identity: profileIdentity,
+      url: "https://evict-me.test/",
+    });
+    const evictAdmission = f.manager.localPresentation(f.deploymentId, toEvict.surfaceId)!;
+    await f.manager.presentTab(evictAdmission, "host-1");
+    await f.manager.hideTab(toEvict.surfaceId);
+    expect(f.manager.getResourceStats().tabTurns).toBe(1);
+    await f.native.emit({ type: "memoryPressure", epoch: f.native.epoch, level: "warning" });
+    expect(f.manager.getTabPresentation(toEvict.surfaceId)?.state).toBe("discarded");
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+    await f.manager.closeLocalTab(toEvict.surfaceId);
+    f.manager.acknowledgeLocalClosures([BrowserSurfaceIdSchema.parse(toEvict.surfaceId)]);
+
+    // 2. session.closed stays FIFO-bounded while keeping anchor tab open in a multi-day profile session.
+    const closedIds: ReturnType<typeof BrowserSurfaceIdSchema.parse>[] = [];
+    for (let index = 0; index < maxClosedTabsPerSession + 8; index += 1) {
+      const opened = await f.manager.openLocalTab({
+        identity: profileIdentity,
+        url: `https://page-${index}.test/`,
+      });
+      const id = BrowserSurfaceIdSchema.parse(opened.surfaceId);
+      closedIds.push(id);
+      await f.manager.closeLocalTab(id);
+      f.manager.acknowledgeLocalClosures([id]);
+    }
+    expect(f.manager.getTabPresentation(anchor.surfaceId)).not.toBeNull();
+    expect(f.manager.getResourceStats().maxSessionClosed).toBe(maxClosedTabsPerSession);
+    expect(f.manager.getResourceStats().tabTurns).toBe(0);
+
+    // Most recently closed ID is still protected against reuse / duplicate events.
+    const recentClosedId = closedIds.at(-1)!;
+    await expect(
+      f.manager.openLocalTab({
+        tabId: recentClosedId,
+        identity: profileIdentity,
+        url: "https://recent.test/",
+      }),
+    ).rejects.toMatchObject({ code: "target-closed" });
+
+    // Oldest closed ID was FIFO-evicted from session.closed.
+    const oldestClosedId = closedIds[0]!;
+    const reopened = await f.manager.openLocalTab({
+      tabId: oldestClosedId,
+      identity: profileIdentity,
+      url: "https://reopened.test/",
+    });
+    expect(reopened.surfaceId).toBe(oldestClosedId);
+    await f.manager.closeLocalTab(oldestClosedId);
+    f.manager.acknowledgeLocalClosures([oldestClosedId]);
+
+    // 3. #retiredConnections stays FIFO-bounded across repeated reconnects while still blocking recent replays.
+    const fencesUsed: (typeof f.fence)[] = [];
+    for (let index = 0; index < maxRetiredConnections + 6; index += 1) {
+      const nextFence = RunnerAuxiliaryFrameFenceSchema.parse({
+        ...f.fence,
+        connectionId: `rcn_${uuid()}`,
+        connectionGeneration: index + 2,
+      });
+      fencesUsed.push(nextFence);
+      await f.native.emit({
+        type: "connection",
+        state: "online",
+        epoch: f.native.epoch,
+        fence: nextFence,
+        leaseDeadline: f.clock.now() + 60_000,
+      });
+      await f.native.emit({
+        type: "connection",
+        state: "offline",
+        epoch: f.native.epoch,
+        reason: "disconnect",
+        parked: false,
+      });
+    }
+    expect(f.manager.getResourceStats().retiredConnections).toBe(maxRetiredConnections);
+
+    // Replaying a recently retired connection fence is still blocked.
+    const relaysBefore = f.native.output.length;
+    await f.native.emit({
+      type: "connection",
+      state: "online",
+      epoch: f.native.epoch,
+      fence: fencesUsed.at(-1)!,
+      leaseDeadline: f.clock.now() + 60_000,
+    });
+    expect(f.native.output.length).toBe(relaysBefore);
+
+    // The oldest retired fence was FIFO-evicted past maxRetiredConnections.
+    await f.native.emit({
+      type: "connection",
+      state: "online",
+      epoch: f.native.epoch,
+      fence: fencesUsed[0]!,
+      leaseDeadline: f.clock.now() + 60_000,
+    });
+    expect(f.native.output.length).toBeGreaterThan(relaysBefore);
   });
 });

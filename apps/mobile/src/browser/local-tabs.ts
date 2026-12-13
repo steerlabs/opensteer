@@ -186,7 +186,6 @@ export function publishLocalTab(
     url,
     title: tab.title,
     loading: tab.loading,
-    progress: tab.progress,
     pendingUrl: tab.pendingUrl,
     navigationError: tab.navigationError,
     security: tab.security,
@@ -194,7 +193,7 @@ export function publishLocalTab(
     residency: tab.residency,
   };
   if (existing) {
-    // Mount, dialog and geometry notifications don't change the tab list.
+    // Mount, dialog, progress, and geometry notifications don't change the tab list.
     const changed = (Object.keys(patch) as (keyof typeof patch)[]).some(
       (key) => existing[key] !== patch[key],
     );
@@ -268,7 +267,6 @@ export function openOnPhone(
       ),
       pendingUrl: target.url,
       loading: true,
-      progress: 0,
       residency: "starting",
       security: deriveBrowserSecurityState(target.url),
     },
@@ -283,7 +281,7 @@ export function openOnPhone(
       },
       (error: unknown) => {
         if (starting.delete(tabId) && bindings.get(client) === binding) {
-          client.markLocalClosed(tabId);
+          client.getSnapshot().tabs.discardUnregisteredTab(tabId);
           throw error;
         }
       },
@@ -295,9 +293,12 @@ export function closeOnPhone(client: HostClient, tabId: TabId): Promise<void> | 
   const binding = bindings.get(client);
   if (!binding) return null;
   const { manager, deploymentId, starting } = binding;
-  if (!starting.delete(tabId) && !manager.localPresentation(deploymentId, tabId)) return null;
+  const opening = starting.delete(tabId);
+  if (!opening && !manager.localPresentation(deploymentId, tabId)) return null;
+  const unregistered = opening && !manager.getTabPresentation(tabId);
   const closed = manager.closeLocalTab(tabId);
-  client.markLocalClosed(tabId);
+  if (unregistered) client.getSnapshot().tabs.discardUnregisteredTab(tabId);
+  else client.markLocalClosed(tabId);
   return closed;
 }
 
@@ -409,8 +410,8 @@ export function bindLocalTabs(
     }
     for (const { tabId, openerTabId } of snapshot.tabs) {
       if (!watched.has(tabId)) {
-        // Native paint updates (including progress) reach the grid immediately, without
-        // scheduling any Host work. Only onLocalSyncNeeded drives outbound updates.
+        // Native chrome updates reach the grid immediately without scheduling any Host work;
+        // high-frequency progress ticks stay in PhoneBrowserManager for LoadingProgressLine.
         const tabs = client.getSnapshot().tabs;
         const stopNative = manager.subscribeTab(tabId, () => {
           if (current() && tabs.get(tabId)) publishLocalTab(client, manager, tabId);

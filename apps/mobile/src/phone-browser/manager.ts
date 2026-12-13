@@ -55,8 +55,11 @@ import {
   createPhoneSession,
   isLive,
   localDescriptor,
+  maxClosedTabsPerSession,
+  maxRetiredConnections,
   PhoneTabStream,
   normalizeMetadata,
+  rememberBounded,
   rendererMetadata,
   LocalTabViews,
   type LocalPhoneTabPresentation,
@@ -235,6 +238,27 @@ export class PhoneBrowserManager {
     return this.#runnerId;
   }
 
+  /** Read-only sizes of long-session tracking structures. */
+  getResourceStats(): {
+    readonly tabTurns: number;
+    readonly lanes: number;
+    readonly tabWork: number;
+    readonly retiredConnections: number;
+    readonly maxSessionClosed: number;
+  } {
+    let maxSessionClosed = 0;
+    for (const session of this.#sessions.values()) {
+      if (session.closed.size > maxSessionClosed) maxSessionClosed = session.closed.size;
+    }
+    return {
+      tabTurns: this.#tabTurns.size,
+      lanes: this.#lanes.size,
+      tabWork: this.#tabWork.size,
+      retiredConnections: this.#retiredConnections.size,
+      maxSessionClosed,
+    };
+  }
+
   getTabPresentation = this.#local.getTabPresentation;
 
   hasLiveSession(sessionId: string): boolean {
@@ -391,9 +415,13 @@ export class PhoneBrowserManager {
     else this.#cancelLocalOpening(surfaceId);
   }
 
+  #markSessionClosed(session: PhoneSession, tabId: string): void {
+    rememberBounded(session.closed, tabId, maxClosedTabsPerSession);
+  }
+
   #cancelLocalOpening(id: string): void {
     const session = this.#opening.get(id)?.session;
-    if (session && !session.remote) session.closed.add(id);
+    if (session && !session.remote) this.#markSessionClosed(session, id);
   }
 
   async applyHostClosedTabs(tabIds: readonly TabId[]): Promise<void> {
@@ -831,7 +859,7 @@ export class PhoneBrowserManager {
       // The first WebKit callbacks can beat the Expo allocation promise.
       const opening = this.#opening.get(event.tabId);
       if (opening?.session !== session) return;
-      if (event.type === "closed") session.closed.add(event.tabId);
+      if (event.type === "closed") this.#markSessionClosed(session, event.tabId);
       if (
         "metadata" in event &&
         event.generation === event.metadata.generation &&
@@ -1651,7 +1679,7 @@ export class PhoneBrowserManager {
           const tab = session.tabs.get(parsed.surfaceId);
           if (tab) await this.#closeTab(session, tab);
           else if (!durable) throw new PhoneBrowserError("target-closed", "The tab is closed.");
-          else session.closed.add(parsed.surfaceId);
+          else this.#markSessionClosed(session, parsed.surfaceId);
           result = { outcome: session.tabs.size ? "tab-closed" : "session-closed" };
           await this.#publish(session);
         } else {
@@ -2099,7 +2127,7 @@ export class PhoneBrowserManager {
       session.closing ||
       (session.identity.kind === "profile-local" && this.#profileErased(session.identity.binding))
     ) {
-      session.closed.add(id);
+      this.#markSessionClosed(session, id);
       if (restore && this.#tabs.get(id) === retained)
         await this.#closeTab(previous, retained, true);
       await this.#native.destroyTab({
@@ -2382,6 +2410,11 @@ export class PhoneBrowserManager {
     tab.state = "discarded";
     tab.dialog = null;
     if (this.#covered?.tabId === tab.id) this.#covered = null;
+    if (!this.#tabWork.get(tab.id)?.size) {
+      this.#tabTurns.delete(tab.id);
+      this.#lanes.delete(tab.id);
+      this.#tabWork.delete(tab.id);
+    }
     this.#publishTab(tab);
   }
 
@@ -2403,9 +2436,12 @@ export class PhoneBrowserManager {
       this.#local.closed.add(BrowserSurfaceIdSchema.parse(tab.id));
       this.#local.scheduleSync();
     }
-    session.closed.add(tab.id);
+    this.#markSessionClosed(session, tab.id);
     session.tabs.delete(tab.id);
     this.#tabs.delete(tab.id);
+    this.#tabTurns.delete(tab.id);
+    this.#lanes.delete(tab.id);
+    this.#tabWork.delete(tab.id);
     for (const [key, entry] of this.#clipboard) if (entry.tab === tab) this.#clipboard.delete(key);
     session.revision++;
     tab.state = "closed";
@@ -2756,7 +2792,15 @@ export class PhoneBrowserManager {
     const pending = this.#tabWork.get(tab.id) ?? new Set<Promise<unknown>>();
     this.#tabWork.set(tab.id, pending);
     pending.add(work);
-    void work.finally(() => pending.delete(work)).catch(() => undefined);
+    void work
+      .finally(() => {
+        pending.delete(work);
+        if (!pending.size && this.#tabWork.get(tab.id) === pending) {
+          this.#tabWork.delete(tab.id);
+          if (this.#lanes.get(tab.id) === work) this.#lanes.delete(tab.id);
+        }
+      })
+      .catch(() => undefined);
     try {
       return await this.#bounded(
         epoch,
@@ -2820,7 +2864,12 @@ export class PhoneBrowserManager {
   }
 
   #retireConnection(): void {
-    if (this.#connection) this.#retiredConnections.add(connectionKey(this.#connection.fence));
+    if (this.#connection)
+      rememberBounded(
+        this.#retiredConnections,
+        connectionKey(this.#connection.fence),
+        maxRetiredConnections,
+      );
     this.#connection = null;
   }
 

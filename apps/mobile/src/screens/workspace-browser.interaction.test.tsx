@@ -107,6 +107,16 @@ const state = vi.hoisted(() => ({
   localMounts: 0,
   /** How many times this phone's own page view rendered. */
   localRenders: 0,
+  /** Render/hook counters for progress-tick isolation assertions. */
+  renders: {
+    activityLine: 0,
+    addressCapsule: 0,
+    browserPage: 0,
+    errorPage: 0,
+    placeAgentsHook: 0,
+    rankedPlaceAgentsHook: 0,
+    tabChromeHook: 0,
+  },
   /** The window, as a phone held sideways or an iPad measures it. */
   window: { height: 844, width: 390 },
   /** Every claim of the active Thread a pane beside the page made. */
@@ -227,6 +237,10 @@ vi.mock("@opensteer/client/react", async () => {
       reload: state.refresh,
     }),
     useBrowserTabAwake: () => true,
+    usePlaceAgents: (hostClient: HostClient, placeKey: string | null) => {
+      state.renders.placeAgentsHook += 1;
+      return actual.usePlaceAgents(hostClient, placeKey);
+    },
   };
 });
 vi.mock("../ui/mobile-client-context.js", () => ({
@@ -454,7 +468,10 @@ vi.mock("react-native-gesture-handler", async () => ({
   },
   // The address bar's sideways swipe between tabs.
   usePanGesture: (config: NonNullable<typeof state.swipe>) => {
-    if ("failOffsetY" in config) state.swipe = config;
+    if ("failOffsetY" in config) {
+      state.renders.addressCapsule += 1;
+      state.swipe = config;
+    }
     return {};
   },
 }));
@@ -505,8 +522,18 @@ vi.mock("../ui/primitives.js", () => ({
       {action ? <button onClick={action.onPress}>{action.label}</button> : null}
     </div>
   ),
-  SecondaryButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  SecondaryButton: ({
+    label,
+    onPress,
+  }: {
+    label: string | readonly (string | { readonly address: string })[];
+    onPress: () => void;
+  }) => (
+    <button onClick={onPress}>
+      {typeof label === "string"
+        ? label
+        : label.map((part) => (typeof part === "string" ? part : part.address)).join("")}
+    </button>
   ),
   StatusDot: ({ tone }: { tone: string }) => <i data-dot={tone} />,
 }));
@@ -579,6 +606,60 @@ vi.mock("../../modules/remote-text-input/src/remote-text-input.js", () => ({
     </div>
   ),
 }));
+vi.mock("../browser/local-tabs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../browser/local-tabs.js")>();
+  return {
+    ...actual,
+    useTabChrome: (hostClient: HostClient, tabId: string | null) => {
+      state.renders.tabChromeHook += 1;
+      return actual.useTabChrome(hostClient, tabId);
+    },
+  };
+});
+vi.mock("../browser/place-agents.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../browser/place-agents.js")>();
+  return {
+    ...actual,
+    useRankedPlaceAgents: (hostClient: HostClient, tabId: string | null) => {
+      state.renders.rankedPlaceAgentsHook += 1;
+      return actual.useRankedPlaceAgents(hostClient, tabId);
+    },
+  };
+});
+vi.mock("../browser/browser-page.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../browser/browser-page.js")>();
+  return {
+    ...actual,
+    BrowserPage: (props: Parameters<typeof actual.BrowserPage>[0]) => {
+      state.renders.browserPage += 1;
+      return actual.BrowserPage(props);
+    },
+  };
+});
+vi.mock("../browser/browser-error-page.js", async (importOriginal) => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  const actual = await importOriginal<typeof import("../browser/browser-error-page.js")>();
+  const Original = actual.BrowserErrorPage;
+  return {
+    ...actual,
+    BrowserErrorPage: React.memo((props: Parameters<typeof Original>[0]) => {
+      state.renders.errorPage += 1;
+      return <Original {...props} />;
+    }),
+  };
+});
+vi.mock("../browser/activity-line.js", async (importOriginal) => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  const actual = await importOriginal<typeof import("../browser/activity-line.js")>();
+  const Original = actual.ActivityLine;
+  return {
+    ...actual,
+    ActivityLine: React.memo((props: Parameters<typeof Original>[0]) => {
+      state.renders.activityLine += 1;
+      return <Original {...props} />;
+    }),
+  };
+});
 vi.mock("../computers/phone-display-native.js", () => ({
   nativeMediaSurfaceView: () => null,
 }));
@@ -767,6 +848,15 @@ afterEach(() => {
   state.phoneManager = null;
   state.localMounts = 0;
   state.localRenders = 0;
+  state.renders = {
+    activityLine: 0,
+    addressCapsule: 0,
+    browserPage: 0,
+    errorPage: 0,
+    placeAgentsHook: 0,
+    rankedPlaceAgentsHook: 0,
+    tabChromeHook: 0,
+  };
   state.window = { height: 844, width: 390 };
   state.conversationClaims = [];
   state.drafts = null;
@@ -4246,6 +4336,89 @@ describe("a page this phone draws itself", () => {
     }
     expect(manager.goBack).not.toHaveBeenCalled();
     expect(manager.goForward).not.toHaveBeenCalled();
+  });
+
+  it("isolates 50 native progress ticks to LoadingProgressLine with 0 re-renders of screen/chrome/pills/error page", async () => {
+    const { container, host, native, tabId } = await openDeviceGuest();
+    const nativeTab = native.tabs.get(tabId)!;
+    const emitTabChanged = async (patch: Partial<typeof nativeTab.metadata>) => {
+      nativeTab.metadata = {
+        ...nativeTab.metadata,
+        revision: nativeTab.metadata.revision + 1,
+        ...patch,
+      };
+      await act(async () => {
+        await native.emit({
+          type: "tabChanged",
+          epoch: native.epoch,
+          sessionId: nativeTab.sessionId,
+          tabId,
+          generation: nativeTab.metadata.generation,
+          metadata: nativeTab.metadata,
+        });
+      });
+    };
+
+    // Start loading with an initial progress sample so LoadingProgressLine mounts.
+    await emitTabChanged({
+      loading: true,
+      pendingUrl: "https://loading.example/page",
+      progress: 0,
+      navigationFailed: false,
+      navigationError: null,
+    });
+    expect(element(container, "Loading page")?.getAttribute("aria-valuenow")).toBe("0");
+
+    const patchSpy = vi.spyOn(host, "patchLocalTab");
+    patchSpy.mockClear();
+    const before = {
+      ...state.renders,
+      localRenders: state.localRenders,
+      focusedRenders: state.renders.placeAgentsHook - state.renders.rankedPlaceAgentsHook,
+    };
+
+    // Emit 50 rapid native progress ticks through PhoneBrowserManager + bindLocalTabs + TabStore.
+    for (let step = 1; step <= 50; step += 1) {
+      const progress = step / 50;
+      await emitTabChanged({ progress });
+      expect(element(container, "Loading page")?.getAttribute("aria-valuenow")).toBe(
+        String(Math.round(progress * 100)),
+      );
+    }
+
+    const after = {
+      ...state.renders,
+      localRenders: state.localRenders,
+      focusedRenders: state.renders.placeAgentsHook - state.renders.rankedPlaceAgentsHook,
+    };
+    expect(patchSpy).not.toHaveBeenCalled();
+    // Focused, BrowserTab, BrowserPage, PlaceAgentPill, AddressCapsule, BrowserErrorPage: 0 re-renders.
+    expect(after.focusedRenders - before.focusedRenders).toBe(0);
+    expect(after.localRenders - before.localRenders).toBe(0);
+    expect(after.tabChromeHook - before.tabChromeHook).toBe(0);
+    expect(after.browserPage - before.browserPage).toBe(0);
+    expect(after.rankedPlaceAgentsHook - before.rankedPlaceAgentsHook).toBe(0);
+    expect(after.addressCapsule - before.addressCapsule).toBe(0);
+    expect(after.errorPage - before.errorPage).toBe(0);
+    // Only LoadingProgressLine (ActivityLine) updated across the 50 ticks.
+    expect(after.activityLine - before.activityLine).toBe(50);
+
+    // Transition to a DNS error page and confirm BrowserErrorPage stays stable on subsequent events.
+    await emitTabChanged({
+      loading: false,
+      pendingUrl: null,
+      progress: null,
+      navigationFailed: true,
+      navigationError: {
+        kind: "dns",
+        code: "-1003",
+        failedUrl: "https://unreachable.example/",
+      },
+    });
+    expect(state.renders.errorPage).toBe(1);
+    const errorBefore = state.renders.errorPage;
+    await emitTabChanged({ progress: 0.5 });
+    expect(state.renders.errorPage).toBe(errorBefore);
   });
 
   it("retries an offline page once when connectivity returns, then offers crash recovery", async () => {

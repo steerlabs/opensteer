@@ -95,7 +95,7 @@ public struct ProgressCoalescer: Sendable {
       lastEmittedAt = now
       return .emit(quantized)
     }
-    return .delayed(minInterval - elapsed)
+    return .delayed(max(0, minInterval - elapsed))
   }
 
   public mutating func flush(raw: Double, now: TimeInterval) -> Double? {

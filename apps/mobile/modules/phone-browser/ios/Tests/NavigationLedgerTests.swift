@@ -74,6 +74,12 @@ final class NavigationLedgerTests: XCTestCase {
     // Reset allows the next navigation to emit immediately again.
     coalescer.reset()
     XCTAssertEqual(coalescer.evaluate(raw: 0.1, now: 1.085), .emit(0.1))
+    // Remaining delay is always non-negative.
+    if case .delayed(let delay) = coalescer.evaluate(raw: 0.2, now: 1.085 + 0.0549999999999999) {
+      XCTAssertGreaterThanOrEqual(delay, 0)
+    } else {
+      XCTFail("Expected non-negative delayed decision")
+    }
   }
 
   func testTabBroadcastFingerprintAndHistoryKeyDetectMeaningfulChangesOnly() {

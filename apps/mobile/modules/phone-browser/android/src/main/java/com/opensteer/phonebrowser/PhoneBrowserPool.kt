@@ -729,8 +729,9 @@ internal class PhoneBrowserPool(
     onChanged?.invoke(tab)
   }
 
-  private fun updateHistory(tab: NativeTab, view: WebView) {
-    val list = view.copyBackForwardList()
+  fun updateHistory(tab: NativeTab, view: WebView? = tab.view) {
+    val browser = view ?: return
+    val list = browser.copyBackForwardList()
     val index = list.currentIndex
     tab.canGoBack = index > 0 && list.getItemAtIndex(index - 1)?.url != tab.bootstrap
     tab.canGoForward = index >= 0 && index < list.size - 1

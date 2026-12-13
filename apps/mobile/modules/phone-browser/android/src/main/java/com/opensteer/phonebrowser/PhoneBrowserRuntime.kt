@@ -123,6 +123,7 @@ internal class PhoneBrowserRuntime(
     pool.onSuspended = { tab -> chrome.suspend(tab); cdp.retire(tab); input.retire(tab) }
     pool.onDocumentRetired = { tab -> chrome.retire(tab) }
     pool.onTabRemoved = { tab ->
+      generations.remove(tab.id)
       media.removed(tab)
       downloads.retire(tab)
       val profiles = BrowserStartup.profiles
@@ -332,7 +333,6 @@ internal class PhoneBrowserRuntime(
   fun destroy(input: TabRef) {
     val cleanup = pool.ui(input.epoch) {
       val tab = pool.check(input)
-      generations[tab.id] = tab.generation
       pool.destroyNow(tab.id)
     }
     // Cookie removal completes on the UI thread. Only the module worker waits for it.
@@ -528,7 +528,7 @@ internal class PhoneBrowserRuntime(
     lifecycleUnsubscribe?.invoke(); lifecycleUnsubscribe = null
     (context.applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(activityCallbacks)
     connection.unregisterBrowser(endpoint)
-    stop(); pool.tabs.keys.toList().forEach(pool::destroyNow); cdp.close(); capture.close(); files.close(); downloads.close(); popupWorker.shutdownNow(); pool.close()
+    stop(); pool.tabs.keys.toList().forEach(pool::destroyNow); generations.clear(); cdp.close(); capture.close(); files.close(); downloads.close(); popupWorker.shutdownNow(); pool.close()
     context.unregisterComponentCallbacks(this)
     if (PhoneBrowserPool.current === pool) {
       PhoneBrowserPool.current = null
