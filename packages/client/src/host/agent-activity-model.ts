@@ -2986,7 +2986,6 @@ const homeSteps = new Map<string, HomeStep>([
   ],
   ["opensteer_plugin_remove", said(["Removing a plugin", "Removed a plugin"], "puzzle")],
   ["opensteer_plugin_publish", said(["Publishing a plugin", "Published a plugin"], "share")],
-  ["opensteer_plugin_try", said(["Trying a plugin draft", "Tried a plugin draft"], "puzzle")],
   [
     "opensteer_plugin_start",
     said(["Starting a plugin's server", "Started a plugin's server"], "share"),

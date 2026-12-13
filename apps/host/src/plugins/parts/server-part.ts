@@ -268,9 +268,7 @@ export class ServerPart {
         "server.place",
         "idempotencyKey" in input.command ? input.command.idempotencyKey : "",
       ]);
-      // A new version is committed from the registry alone, which can rebuild neither engine code
-      // nor host code: a plugin with either moves its server within the version it has.
-      const sameVersion = Boolean(plugin.version.sandbox || plugin.version.host);
+      const sameVersion = Boolean(plugin.version.sandbox);
       const reservation = sameVersion
         ? undefined
         : await this.#plugins.reserve({

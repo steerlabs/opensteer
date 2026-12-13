@@ -10,7 +10,6 @@ export const hostProcessEntries = {
     "deployment-transfer": "src/transfer/deployment-transfer-main.ts",
   },
   workers: {
-    "host-program-worker": "src/plugins/host/host-program-worker.ts",
     "computer-repl-worker": "src/computer-use/computer-repl/computer-repl-worker.ts",
   },
 } as const;
@@ -18,8 +17,8 @@ export const hostProcessEntries = {
 export type HostWorker = keyof typeof hostProcessEntries.workers;
 
 /**
- * A worker's module beside `from`, in the same format: source runs `.ts`,
- * and each build loads the extension it emitted.
+ * A worker's module beside `from`, in the same format: source runs `.ts`
+ * under tsx, and each build loads the extension it emitted.
  */
 export function hostWorkerUrl(worker: HostWorker, from: string): URL {
   const extension = /\.[cm]?[jt]s$/u.exec(new URL(from).pathname)?.[0];

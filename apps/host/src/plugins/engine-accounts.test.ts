@@ -2,7 +2,22 @@ import { expect, test } from "vitest";
 import { Effect, Option } from "effect";
 import type { App, PluginEngine, BlobStorage, OwnerId } from "@opensteer/plugin-engine-sdk/core";
 import type { SqlClient } from "effect/sql";
-import { engineAccounts } from "./engine-accounts.js";
+import { engineAccounts, freeAppName } from "./engine-accounts.js";
+
+test("a new app whose address is taken is made under the next free one", () => {
+  const taken = new Set(["notes", "notes-2", "search-tools"]);
+  // A free address keeps the name exactly as it was asked for.
+  expect(freeAppName("Ledger", taken)).toBe("Ledger");
+  // The same name, and a different name with the same address, both move to the next free one.
+  expect(freeAppName("Notes", taken)).toBe("Notes 3");
+  expect(freeAppName("notes!", taken)).toBe("notes! 3");
+  expect(freeAppName("Notes", new Set(["notes"]))).toBe("Notes 2");
+  // A name too long for its address to hold the number is named by the address itself.
+  const long = "a".repeat(80);
+  const numbered = freeAppName(long, new Set(["a".repeat(63)]));
+  expect(numbered).toBe(`${"a".repeat(61)}-2`);
+  expect(numbered).toHaveLength(63);
+});
 
 test.each(["raw", "plain", "number", "boolean"] as const)(
   "consent pins runtime %s exposure for every method of a requirement",

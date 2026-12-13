@@ -207,8 +207,6 @@ export const databaseLockOrder = [
   "plugin_registry_versions",
   "plugins",
   "plugin_versions",
-  // A version names its host build; a build is written and collected on its own.
-  "plugin_host_builds",
   "ui_builds",
   // An update is recorded and started under its platform's builds.
   "ui_updates",
@@ -225,10 +223,6 @@ export const databaseLockOrder = [
   "plugin_hosted_deployments",
   "plugin_hosted_cleanup_queue",
   "plugin_hosted_sources",
-  // A host plugin's reported state, runs and generated settings, each under its plugin.
-  "plugin_host_state",
-  "plugin_host_runs",
-  "plugin_host_settings",
   "bridge_deliveries",
   "bridge_link_codes",
   // Computer approvals and integration Grants precede Request settlement.
@@ -259,8 +253,6 @@ export const databaseLockOrder = [
   "integration_tools",
   "plugin_server_tools",
   "plugin_server_tool_definitions",
-  // Replaced whole under its plugin's row, held shared.
-  "plugin_host_tools",
   "integration_tool_definitions",
   "integration_skills",
   // Erasure acknowledgements follow profile archival, history cleanup and grant revocation.

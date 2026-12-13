@@ -10,12 +10,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { stopProcessGroup } from "@opensteer/shared/processGroup";
 import { withTimeout } from "@opensteer/shared/withTimeout";
-import {
-  activeHostPlugins,
-  engineActiveVersions,
-  engineDemand,
-  engineInventoryEmpty,
-} from "./engine-storage.js";
+import { engineActiveVersions, engineDemand, engineInventoryEmpty } from "./engine-storage.js";
 import {
   engineProcessGroupGone,
   engineProcessMachineId,
@@ -930,20 +925,14 @@ export class PluginService {
    * version, and a plugin with none has no entry. Idempotent, so a refresh that failed is repaired
    * by the next one: after every promotion, install and removal, and once each engine is ready,
    * for every plugin (without `plugins`). A plugin whose refresh fails keeps its entry until then.
-   * A plugin whose code runs on the plugin host is left alone: the engine holds only its accounts,
-   * which contribute no skills, and its entry is the host's.
    */
   async reconcileSkills(plugins?: readonly string[], signal?: AbortSignal) {
-    const candidates = plugins ?? [
+    const targets = plugins ?? [
       ...new Set([
         ...(await engineActiveVersions(this.#options.databaseUrl, this.#options.owner)).keys(),
         ...(await this.skillCache.plugins()),
       ]),
     ];
-    const hosted = candidates.length
-      ? await activeHostPlugins(this.#options.databaseUrl)
-      : new Set<string>();
-    const targets = candidates.filter((plugin) => !hosted.has(plugin));
     await Promise.all(targets.map((plugin) => this.#refreshSkills(plugin, signal)));
   }
   /** The plugin's skill record, only while it names the active version; never wakes the engine. */
@@ -1180,9 +1169,6 @@ export class PluginService {
   readonly reviewAccountLink = this.#method("reviewAccountLink");
   readonly linkAccount = this.#method("linkAccount");
   readonly unlinkAccount = this.#method("unlinkAccount");
-  readonly accountCredential = this.#method("accountCredential");
-  readonly accountList = this.#method("accountList");
-  readonly accountRejected = this.#method("accountRejected");
   readonly search = this.#method("search");
   readonly describe = this.#method("describe");
   readonly resolveTools = this.#method("resolveTools");

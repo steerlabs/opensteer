@@ -2241,18 +2241,3 @@ export const resolveCatalogTools = (backend: McpBackend<Error>, paths: readonly 
       }),
     ),
   ).pipe(Effect.map(({ value }) => value));
-
-/** Promise boundary for hosts which own their own listings and execution state. */
-export const programNamespaces = (code: string) => Effect.runSync(programReach(code));
-export { toolPath as encodeToolName, nearest };
-
-export function toolTypes(input: Tool.JsonSchema, output?: Tool.JsonSchema | null) {
-  const schemas = {
-    input: renderableSchema(input),
-    output: output == null ? undefined : renderableSchema(output),
-  };
-  return {
-    input: Effect.runSync(inputType(schemas)),
-    signature: Effect.runSync(signature(schemas)),
-  };
-}

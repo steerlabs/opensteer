@@ -43,12 +43,7 @@ const codexEntryBytes = 3_500;
 const capabilityTools = {
   tabs: ["tab_list", "tab_open", "tab_close", "tab_organize", "tab_group_update", "show_to_person"],
   computerUse: ["computer_use"],
-  apps: [
-    "opensteer_plugin_try",
-    "opensteer_plugin_publish",
-    "opensteer_plugin_start",
-    "opensteer_plugin_stop",
-  ],
+  apps: ["opensteer_plugin_publish", "opensteer_plugin_start", "opensteer_plugin_stop"],
 } as const;
 const capabilityHeadings = {
   tabs: "Tabs:\n",

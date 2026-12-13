@@ -239,13 +239,11 @@ describe("shared helper homes", () => {
   });
 
   it("keeps bounded HTTP body readers in boundedJson", () => {
-    // The git push guard parses a command list while it streams. The other two belong to the
-    // frameworks plugins bundle, which depend on no Opensteer package: the OpenAPI reader, and the
-    // reader that bounds a failed response's detail.
+    // The git push guard parses a command list while it streams, and the OpenAPI reader belongs
+    // to the `apps` framework plugins bundle, which depends on no Opensteer package.
     const streamReaders = new Set([
       "packages/plugin-engine/app-source/src/implementation/protected-git.ts",
       "packages/plugin-engine/apps/src/implementation/openapi-source.ts",
-      "packages/plugin-framework/src/internal/defects.ts",
     ]);
     const violations = [...sources].filter(
       ([file, source]) =>

@@ -70,4 +70,3 @@ GoogleService-Info.plist
 # Python bytecode (deploy/home/managed-adopt.py runs from the release directory)
 __pycache__/
 *.pyc
-/apps/runner/agent-skills/skills/plugins/framework/

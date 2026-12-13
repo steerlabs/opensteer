@@ -16,11 +16,7 @@ const execution = z
   .object({ ok: z.literal(true), value: z.union([outcome, z.array(outcome)]) })
   .passthrough();
 const presentation = z
-  .object({
-    hostPresentation: z.enum(["blocked", "mcp"]),
-    hostMcp: z.literal(true).optional(),
-    execution,
-  })
+  .object({ hostPresentation: z.enum(["blocked", "mcp"]), execution })
   .passthrough();
 type Outcome = z.infer<typeof outcome>;
 
@@ -112,7 +108,7 @@ export function presentPluginToolResult(record: Record<string, unknown>): CallTo
 
   const blocks = (call: Outcome) => {
     const result = LocalMcpResultSchema.safeParse(call.mcp);
-    if (!result.success || (!parsed.data.hostMcp && !isLocalPath(call.path))) return null;
+    if (!result.success || !isLocalPath(call.path)) return null;
     const reason = workspaceMcpStopReason(result.data);
     if (reason) return workspaceMcpStopResult(reason);
     return { ...result.data, content: z.array(ContentBlockSchema).parse(result.data.content) };

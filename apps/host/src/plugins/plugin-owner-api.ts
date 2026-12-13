@@ -47,21 +47,9 @@ import {
   detailPage,
   savedAccounts,
   scheduleRuns,
-  unlistedHostCode,
   webhookSetup,
   workflowRuns,
-  type HostCodeView,
 } from "./parts/sandbox-screens.js";
-import type { HostTools } from "./host/host-tools.js";
-import type { HostBackground } from "./host/host-background.js";
-import {
-  hostScheduleRuns,
-  hostWorkflowRuns,
-  hostBackgroundCommand,
-} from "./host/host-resources.js";
-import type { HostPart } from "./host/host-part.js";
-import type { PluginHostState } from "./host/host-process.js";
-import { keysetPage } from "./keyset-page.js";
 import type { ServerPart } from "./parts/server-part.js";
 import {
   agentInventory,
@@ -154,16 +142,6 @@ export interface PluginOwnerApiOptions {
   readonly changed: (owner: UserId, change?: PluginChange) => void;
   /** A published version has a page: counted, anonymously, as the `app_publish` feature. */
   readonly pagePublished?: () => void;
-  /** Plugins whose code runs on the plugin host: their account hooks and their source. */
-  readonly host?: Pick<HostPart, "unlinking" | "accountsChanged" | "source">;
-  /** What a host plugin's code shows: its tools, skills, schedules and workflows. */
-  readonly hostTools?: HostTools;
-  readonly background?: Pick<HostBackground, "changed">;
-  readonly hostCode?: (owner: UserId, pluginId: string) => Promise<HostCodeView>;
-  /** The plugin host's state, shown in the engine's banner when the engine itself is fine. */
-  readonly hostState?: () => PluginHostState;
-  /** A follow-up that failed after its command's effect settled. */
-  readonly onError?: (error: unknown) => void;
   /** Records who a workflow start runs under, by its key, before the engine makes it. */
   readonly recordWorkflowStart?: (
     owner: UserId,
@@ -196,14 +174,7 @@ export function pluginEngineStateView(state: PluginServiceState): PluginEngineSt
  */
 export class PluginOwnerApi {
   engineState(): PluginEngineStateView {
-    const engine = pluginEngineStateView(this.#options.service.state());
-    const host = this.#options.hostState?.();
-    if (engine.status === "unavailable" || host?.status !== "unavailable") return engine;
-    return {
-      status: "unavailable",
-      ...(host.unavailable ? { unavailable: host.unavailable } : {}),
-      ...(host.reason ? { reason: host.reason.slice(0, 500) } : {}),
-    };
+    return pluginEngineStateView(this.#options.service.state());
   }
   readonly #options: PluginOwnerApiOptions;
   readonly pages: PluginOwnerApiOptions["pages"];
@@ -243,18 +214,6 @@ export class PluginOwnerApi {
   async engineVersion(userId: UserId, pluginId: string, version: number) {
     const plugin = await this.#options.plugins.get(userId, pluginId, version);
     return plugin?.version?.sandbox?.deploymentId;
-  }
-
-  /** The source a host plugin's version was built from; undefined for any other plugin. */
-  hostSource(userId: UserId, pluginId: string, version?: number) {
-    return this.#options.host?.source(userId, pluginId, version) ?? Promise.resolve(undefined);
-  }
-
-  /** A host plugin's code as its screens list it, or undefined for any other plugin. */
-  async #hostCode(userId: UserId, pluginId: string) {
-    // Any other plugin, or none, reads as it always did: through the engine.
-    if (!(await this.#options.catalogue.row(userId, pluginId))?.host) return undefined;
-    return (await this.#options.hostCode?.(userId, pluginId)) ?? unlistedHostCode;
   }
 
   /** One plugin with everything its screen shows; outside the owner's plugins, not found. */
@@ -340,16 +299,7 @@ export class PluginOwnerApi {
         return rpcSuccess(await this.detail(session.user.id, input.pluginId));
       },
       "plugins.tools.list": async (input, context) => {
-        const session = await this.#owner(context);
-        const code = await this.#hostCode(session.user.id, input.pluginId);
-        if (code) {
-          const tools = keysetPage([...code.tools], (tool) => tool.name, {
-            scope: `host-tools/${input.pluginId}`,
-            ...(input.cursor ? { cursor: input.cursor } : {}),
-            max: pluginDetailPageMax,
-          });
-          return rpcSuccess({ tools: tools.items, cursor: tools.cursor });
-        }
+        await this.#owner(context);
         const page = await detailPage(service, input.pluginId, "tools", input.cursor);
         return rpcSuccess({
           tools: z
@@ -359,16 +309,7 @@ export class PluginOwnerApi {
         });
       },
       "plugins.skills.list": async (input, context) => {
-        const session = await this.#owner(context);
-        const code = await this.#hostCode(session.user.id, input.pluginId);
-        if (code) {
-          const skills = keysetPage([...code.skills], (skill) => skill.name, {
-            scope: `host-skills/${input.pluginId}`,
-            ...(input.cursor ? { cursor: input.cursor } : {}),
-            max: pluginDetailPageMax,
-          });
-          return rpcSuccess({ skills: skills.items, cursor: skills.cursor });
-        }
+        await this.#owner(context);
         const page = await detailPage(service, input.pluginId, "skills", input.cursor);
         return rpcSuccess({
           skills: z
@@ -417,24 +358,15 @@ export class PluginOwnerApi {
         return rpcSuccess(await this.review(input, session.user.id));
       },
       "plugins.schedule.runs": async (input, context) => {
-        const session = await this.#owner(context);
-        if (this.#options.hostTools) {
-          const result = await hostScheduleRuns(this.#options.hostTools, session.user.id, input);
-          if (result) return rpcSuccess(result);
-        }
+        await this.#owner(context);
         return rpcSuccess(await scheduleRuns(service, input));
       },
       "plugins.workflow.runs": async (input, context) => {
         const session = await this.#owner(context);
-        // Workflows run only in a sandbox: a plugin without one truthfully has none. A host
-        // plugin's workflows are its own background work's.
+        // Workflows run only in a sandbox: a plugin without one truthfully has none.
         const row = await catalogue.row(session.user.id, input.pluginId);
         if (!row) throw notFound();
-        if (row.host && this.#options.hostTools) {
-          const result = await hostWorkflowRuns(this.#options.hostTools, session.user.id, input);
-          if (result) return rpcSuccess(result);
-        }
-        if (!row.sandbox || row.host) return rpcSuccess({ runs: [], cursor: null });
+        if (!row.sandbox) return rpcSuccess({ runs: [], cursor: null });
         return rpcSuccess(await workflowRuns(service, input));
       },
       "plugins.webhook.setup.get": async (input, context) => {
@@ -589,10 +521,6 @@ export class PluginOwnerApi {
           service.manage({ operation, input: input as Record<string, PluginJson> }, owner),
         ),
       );
-    if (this.#options.hostTools) {
-      const result = await hostBackgroundCommand(this.#options.hostTools, userId, command);
-      if (result) return result;
-    }
     switch (command.type) {
       case "plugins.publish": {
         const published = await publisher.publish(
@@ -645,10 +573,9 @@ export class PluginOwnerApi {
                 },
         };
       }
-      case "plugins.version.activate": {
-        const { warnings } = await publisher.activate(context, command).catch(hostError);
-        return { type: command.type, ...(warnings.length ? { warnings: [...warnings] } : {}) };
-      }
+      case "plugins.version.activate":
+        await publisher.activate(context, command).catch(hostError);
+        return { type: command.type };
       case "plugins.remove":
         await publisher.remove(context, command).catch(hostError);
         return { type: command.type };
@@ -716,7 +643,6 @@ export class PluginOwnerApi {
           : command.pluginId;
         if (!pluginId) throw notFound();
         await settings.setAccess(userId, pluginId, command.access, widens);
-        await this.#options.background?.changed(pluginId);
         if (command.access === "off") await this.#options.cancelPlugin?.(userId, pluginId);
         // Off takes the page away, and On brings it back.
         this.#options.changed(userId, pageChange(pluginId));
@@ -765,23 +691,21 @@ export class PluginOwnerApi {
         await this.#link(command, userId, personSession(sessionId));
         changed();
         return { type: command.type };
-      case "plugins.account.unlink": {
-        const { host } = this.#options;
-        const reported = (error: unknown) => this.#options.onError?.(error);
-        const link = {
-          requirement: command.requirement,
-          scope: command.scope,
-          account: command.accountId,
-        };
-        // Its unlink hooks run while the account's token still works; a failing hook never
-        // keeps the account linked.
-        await host?.unlinking(userId, command.pluginId, link).catch(reported);
-        await this.#call(service.unlinkAccount({ plugin: command.pluginId, ...link }, owner));
-        await host?.accountsChanged(userId, command.pluginId).catch(reported);
+      case "plugins.account.unlink":
+        await this.#call(
+          service.unlinkAccount(
+            {
+              plugin: command.pluginId,
+              requirement: command.requirement,
+              scope: command.scope,
+              account: command.accountId,
+            },
+            owner,
+          ),
+        );
         await this.#options.cancelPlugin?.(userId, command.pluginId);
         changed();
         return { type: command.type };
-      }
       case "plugins.schedule.configure":
         return this.#configureSchedule(
           command,

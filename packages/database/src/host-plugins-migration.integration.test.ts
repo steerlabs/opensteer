@@ -62,16 +62,17 @@ describeStore(
       await previousHomeWrites(database, { ...ids, execution: "pex_after" });
       expect((await migrateToLatest(database)).results).toEqual([]);
 
+      // These columns remain in the released migration, outside the classic engine types.
       expect(
         await database
           .selectFrom("pluginVersions")
-          .select(["pluginId", "sandbox", "host"])
+          .select(["pluginId", "sandbox", sql`host`.as("host")])
           .execute(),
       ).toEqual([{ pluginId: "app_old", sandbox, host: null }]);
       expect(
         await database
           .selectFrom("pluginExecutions")
-          .select(["id", "runner", "hostCall"])
+          .select(["id", sql`runner`.as("runner"), sql`host_call`.as("hostCall")])
           .orderBy("id")
           .execute(),
       ).toEqual([

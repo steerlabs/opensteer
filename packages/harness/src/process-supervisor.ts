@@ -25,10 +25,6 @@ type SupervisedProcessOptions = {
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
-  /** Pass the supplied environment exactly, without publishing it to tree or kill tracking. */
-  readonly privateEnvironment?: boolean;
-  /** The contained process's own PID, delivered on the private control channel. */
-  readonly onTargetStarted?: (pid: number) => void;
   /**
    * A complete cmd.exe command line for shell source the caller planned with
    * `planShellLaunch`; `executable` is that cmd.exe and `args` is empty.
@@ -56,8 +52,6 @@ export interface SupervisedProcess {
   readonly exited: Promise<{
     readonly code: number | null;
     readonly signal: NodeJS.Signals | null;
-    /** A signal that ended the target independently of the supervisor. */
-    readonly targetSignal?: number;
   }>;
   terminate(graceMs?: number): Promise<void>;
 }
@@ -131,7 +125,6 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
   const child = spawn(
     supervisor,
     [
-      ...(options.onTargetStarted ? ["--report-pid"] : []),
       ...(plan.windowsCommandLine ? ["--windows-command-line", plan.windowsCommandLine] : []),
       "--",
       plan.executable,
@@ -140,9 +133,7 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
     {
       cwd: options.cwd,
       detached: platform !== "win32",
-      env: options.privateEnvironment
-        ? options.environment
-        : { ...options.environment, [processSupervisorExecutableVariable]: supervisor },
+      env: { ...options.environment, [processSupervisorExecutableVariable]: supervisor },
       shell: false,
       stdio: ["pipe", "pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -157,15 +148,14 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
   control.on("error", (error: Error) => {
     controlError = error;
   });
+  // Windows has no signals to report; elsewhere the supervisor's one line back comes before its exit.
   const targetSignal =
-    platform === "win32" && !options.onTargetStarted
-      ? Promise.resolve(undefined)
-      : reportedTargetSignal(control as Duplex, options.onTargetStarted);
+    platform === "win32" ? Promise.resolve(undefined) : reportedTargetSignal(control as Duplex);
   const entry: RunningSupervisedProcess = {
     control: (mode) => {
       if (!controlError) void writeProcessControl(control as Writable, mode).catch(() => undefined);
     },
-    environment: options.privateEnvironment ? {} : options.environment,
+    environment: options.environment,
     identity: `${String(child.pid)}@${String(Date.now())}`,
     pid: child.pid ?? 0,
   };
@@ -175,7 +165,10 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
     options.output === "raw" ? Number.POSITIVE_INFINITY : (options.maxOutputBytes ?? 1_048_576);
   const stdout = boundedReadable(child.stdout, maxOutputBytes);
   const stderr = boundedReadable(child.stderr, maxOutputBytes);
-  const exited = new Promise<Awaited<SupervisedProcess["exited"]>>((resolve, reject) => {
+  const exited = new Promise<{
+    readonly code: number | null;
+    readonly signal: NodeJS.Signals | null;
+  }>((resolve, reject) => {
     child.once("error", (error) => {
       running.delete(entry);
       reject(error);
@@ -188,14 +181,10 @@ export function spawnSupervised(options: SupervisedProcessOptions): SupervisedPr
       // later). An exited supervisor's channel ends at once; one that does not end is no report.
       void within(targetSignal, controlEndGraceMs).then((reported) => {
         if (reported === constants.signals.SIGKILL) {
-          killed.push({ environment: entry.environment });
+          killed.push({ environment: options.environment });
           if (killed.length > killedKept) killed.shift();
         }
-        resolve({
-          code: exitCode,
-          signal,
-          ...(reported === undefined ? {} : { targetSignal: reported }),
-        });
+        resolve({ code: exitCode, signal });
       });
     });
   });
@@ -236,23 +225,13 @@ const controlEndGraceMs = 1_000;
  * ended its target without its sending it (`target-signalled <N>`), once the channel ends. A
  * missing or malformed line is simply no report.
  */
-function reportedTargetSignal(
-  control: Duplex,
-  onStarted?: (pid: number) => void,
-): Promise<number | undefined> {
+function reportedTargetSignal(control: Duplex): Promise<number | undefined> {
   return new Promise((resolve) => {
     let received = "";
     control.setEncoding("utf8");
     control.on("data", (chunk: string) => {
-      // Only the optional PID and the final signal can arrive on this channel.
+      // One short line is all the supervisor ever sends; anything past it is dropped.
       if (received.length < 64) received += chunk.slice(0, 64 - received.length);
-      if (onStarted) {
-        const pid = /^target-started ([1-9]\d*)\n/u.exec(received)?.[1];
-        if (pid) {
-          onStarted(Number(pid));
-          onStarted = undefined;
-        }
-      }
     });
     control.once("close", () => {
       const signal = /^target-signalled (\d{1,2})$/mu.exec(received)?.[1];
