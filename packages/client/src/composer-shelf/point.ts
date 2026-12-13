@@ -34,18 +34,29 @@ function clipUtf16(value: string, budget: number): string {
 }
 
 /** Combine selected text quotes as Markdown blockquotes ahead of the question,
- * trimming quotes evenly if needed so the resulting body fits within `maxLength`. */
+ * trimming quotes evenly if needed so the resulting body fits within `maxLength`
+ * without ever clipping the question itself. */
 export function pointBody(
   picks: readonly PointSelection<unknown>[],
   question: string,
   includeSources: boolean,
   maxLength: number,
-): { readonly body: string; readonly trimmedIds: ReadonlySet<string> } {
+): {
+  readonly body: string;
+  readonly trimmedIds: ReadonlySet<string>;
+  readonly exceedsMaxLength: boolean;
+} {
   const quotes = picks.filter(
     (pick): pick is PointSelection<unknown> & { readonly text: string } =>
       typeof pick.text === "string" && pick.text.trim().length > 0,
   );
-  if (quotes.length === 0) return { body: question, trimmedIds: new Set() };
+  if (quotes.length === 0) {
+    return {
+      body: question,
+      trimmedIds: new Set(),
+      exceedsMaxLength: question.length > maxLength,
+    };
+  }
 
   const formatAll = (texts: readonly string[]) => {
     const blocks = quotes.map((pick, index) => {
@@ -71,7 +82,7 @@ export function pointBody(
       }
     }
     if (longestIndex < 0 || longestLength <= 1) {
-      return { body: clipUtf16(body, maxLength), trimmedIds };
+      return { body, trimmedIds, exceedsMaxLength: true };
     }
     const overflow = body.length - maxLength;
     const nextLength = Math.max(1, longestLength - Math.max(overflow, Math.ceil(overflow / 2)) - 1);
@@ -79,7 +90,7 @@ export function pointBody(
     trimmedIds.add(quotes[longestIndex]!.id);
     body = formatAll(current);
   }
-  return { body, trimmedIds };
+  return { body, trimmedIds, exceedsMaxLength: false };
 }
 
 /** Two picks in one tab are two pictures, even though the tab is named once. */

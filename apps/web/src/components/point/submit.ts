@@ -110,7 +110,15 @@ export function pointDraft(client: HostClient, scope: ClientScope) {
             throw new Error("Choose an available personal task.");
         };
         assertCurrent();
-        const { body } = pointBody(picks, question, includeSources, messageTextPartMaxLength);
+        const { body, exceedsMaxLength } = pointBody(
+          picks,
+          question,
+          includeSources,
+          messageTextPartMaxLength,
+        );
+        if (exceedsMaxLength) {
+          throw new Error("This message is too long. Shorten your question or remove a quote.");
+        }
         const images = picks.filter(hasImage);
         const attachments: ArtifactContentPart[] = [];
         for (const pick of images) attachments.push(await stage(pick));

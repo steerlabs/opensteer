@@ -390,6 +390,65 @@ it("hides Point and dismisses an open composer when it is turned off in Settings
   expect(action()).not.toBeNull();
 });
 
+it("keeps the viewer picker available outside macOS when desktop Point is unavailable", async () => {
+  const unavailable = {
+    get: vi.fn(async () => ({
+      available: false,
+      enabled: false,
+      shortcut: "Alt+Space" as const,
+      activeShortcut: "" as const,
+      conflict: false,
+    })),
+    setEnabled: vi.fn(),
+    setShortcut: vi.fn(),
+    onChanged: vi.fn(() => () => {}),
+  };
+  const pictures = viewerPictures();
+  await mount((source) => "/" + tabSearch(pageTab(source)), {
+    pictures: () => pictures.source,
+    shell: {
+      desktopBridge: { ...bridge, point: unavailable } as unknown as OpensteerDesktopBridge,
+    },
+  });
+  await act(async () => pictures.draw({ width: 960, height: 600, geometryRevision: 1 }));
+  expect(document.querySelector('button[aria-label="Point and ask"]')).not.toBeNull();
+});
+
+it("keeps a new selection that arrives while Send is in flight", async () => {
+  await mount("/", { shell });
+  const task = pointTasks(taskList(client.getSnapshot()))[0]!;
+  let releaseSend!: () => void;
+  const sendBlocked = new Promise<void>((resolve) => {
+    releaseSend = resolve;
+  });
+  vi.spyOn(hostMessageOutbox(client)!, "enqueue").mockImplementationOnce(async () => {
+    await sendBlocked;
+    return {} as never;
+  });
+  const field = await pick(false, { selectedText: "First quote", label: "Notes" });
+  await click(destination());
+  await click(
+    [...sheet()!.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+      (row) => row.title === task.title,
+    )!,
+  );
+  await write(field, "Check first");
+  await click(send());
+  await deliver({ selectedText: "Arrived mid-send", label: "Safari" }, { inWorkspace: false });
+  await act(async () => {
+    releaseSend();
+    await Promise.resolve();
+  });
+  // The sent quote is cleared, while the mid-send selection remains open for the next question.
+  const chips = await until("the mid-send selection should remain alone", () => {
+    const found = [...document.querySelectorAll("[data-shelf-pick]")].map((node) =>
+      node.textContent?.trim(),
+    );
+    return found.length === 1 ? found : null;
+  });
+  expect(chips![0]).toContain("Arrived mid-send");
+});
+
 it("draws a desktop panel in its own window and fits it once its styles can paint", async () => {
   await mount("/", { shell });
   // The panel window the desktop opens for this pick, with nothing loaded in it yet.

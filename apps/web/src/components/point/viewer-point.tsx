@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   namedPlacePart,
   pointPixels,
@@ -133,6 +133,11 @@ async function encodeCrop(source: HTMLCanvasElement, box: PointBox): Promise<Blo
   }
 }
 
+function releaseCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 export function ViewerPoint({
   stage,
   place,
@@ -146,8 +151,16 @@ export function ViewerPoint({
   const { hostClient } = useShell();
   const toast = useToast();
   const [frame, setFrame] = useState<Frame | null>(null);
+  const closeFrame = useCallback(() => {
+    setFrame((current) => {
+      if (current) releaseCanvas(current.canvas);
+      return null;
+    });
+  }, []);
   // Turned off mid-selection: the frozen frame goes, and with it the overlay.
-  if (!open && frame) setFrame(null);
+  useEffect(() => {
+    if (!open) closeFrame();
+  }, [open, closeFrame]);
   // Over a native browser view, the selection draws only once the view steps back.
   const ready = useNativeBrowserOverlay(Boolean(open && frame));
   if (!open) return null;
@@ -175,14 +188,17 @@ export function ViewerPoint({
           : place.kind === "window"
             ? (place.tab.appName ?? "Window")
             : "Phone";
-      setFrame({
-        canvas,
-        live,
-        fit: style.objectFit || "contain",
-        position: style.objectPosition || "50% 50%",
-        label,
-        place: reference,
-        open,
+      setFrame((previous) => {
+        if (previous) releaseCanvas(previous.canvas);
+        return {
+          canvas,
+          live,
+          fit: style.objectFit || "contain",
+          position: style.objectPosition || "50% 50%",
+          label,
+          place: reference,
+          open,
+        };
       });
     } catch {
       toast.error("Wait for a live picture, then try again.");
@@ -201,7 +217,7 @@ export function ViewerPoint({
       </button>
       {frame && ready ? (
         <WindowLayer>
-          <Region frame={frame} close={() => setFrame(null)} />
+          <Region frame={frame} close={closeFrame} />
         </WindowLayer>
       ) : null}
     </>
@@ -334,9 +350,6 @@ function Region({ frame, close }: { frame: Frame; close: () => void }) {
       frameRequest.current = 0;
       node.close();
       canvas.remove();
-      // The frozen copy's backing store is the size of the picture: hand it back now.
-      canvas.width = 0;
-      canvas.height = 0;
     };
     // `measure`, `paint` and `schedule` read only refs and `frame`.
   }, [frame]);

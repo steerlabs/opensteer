@@ -56,13 +56,22 @@ it("formats selected text quotes as Markdown blockquotes and trims within max le
   expect(pointBody(picks, "Explain this", false, 500)).toEqual({
     body: "> Line one\n>\n> Line two\n\nExplain this",
     trimmedIds: new Set(),
+    exceedsMaxLength: false,
   });
   expect(pointBody(picks, "Explain this", true, 500)).toEqual({
     body: "> Line one\n>\n> Line two\n> — Notes\n\nExplain this",
     trimmedIds: new Set(),
+    exceedsMaxLength: false,
   });
   const tight = pointBody([{ id: "q2", label: "Docs", text: "A".repeat(100) }], "Why?", false, 40);
   expect(tight.body.length).toBeLessThanOrEqual(40);
   expect(tight.body.endsWith("\n\nWhy?")).toBe(true);
   expect(tight.trimmedIds.has("q2")).toBe(true);
+  expect(tight.exceedsMaxLength).toBe(false);
+
+  // A question that already fills maxLength is never silently clipped; overflow is reported instead.
+  const fullQuestion = "Q".repeat(40);
+  const overflow = pointBody([{ id: "q3", label: "Docs", text: "Quote" }], fullQuestion, false, 40);
+  expect(overflow.exceedsMaxLength).toBe(true);
+  expect(overflow.body.endsWith(fullQuestion)).toBe(true);
 });

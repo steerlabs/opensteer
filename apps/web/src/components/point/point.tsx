@@ -3,7 +3,6 @@ import {
   startTransition,
   useCallback,
   useContext,
-  useDeferredValue,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -133,7 +132,9 @@ export function PointProvider({ children }: { children: ReactNode }) {
   const { desktopBridge, hostClient, snapshot } = useShell();
   const { scope } = useClientConnection(hostClient.connection);
   const settings = useDesktopPointSettings(desktopBridge?.point ?? null);
-  const enabled = settings?.enabled !== false;
+  // The Settings toggle controls the Mac desktop shortcut; outside macOS (`available: false`),
+  // streamed viewer Point remains available.
+  const enabled = !settings?.available || settings.enabled;
   const {
     localMachine,
     nav: { address },
@@ -238,6 +239,13 @@ export function PointProvider({ children }: { children: ReactNode }) {
               key={session.generation}
               session={session}
               close={close}
+              settle={(sentIds) => {
+                setSession((held) => {
+                  if (!held || held.generation !== session.generation) return held;
+                  const remaining = held.picks.filter((pick) => !sentIds.has(pick.id));
+                  return remaining.length ? { ...held, picks: remaining, full: false } : null;
+                });
+              }}
               remove={(id) => {
                 setSession((held) => {
                   if (!held) return null;
@@ -255,6 +263,7 @@ export function PointProvider({ children }: { children: ReactNode }) {
 
 const source = (snapshot: HostSnapshot) => snapshot;
 const ownTask = (row: TaskRow) => pointTasks({ working: [row], ready: [] }).length > 0;
+const emptyTrimmedIds: ReadonlySet<string> = new Set();
 
 /** The text a quote piece names itself by: its first line, briefly. */
 function firstLine(text: string): string {
@@ -302,10 +311,12 @@ const focusable = (value: unknown): value is HTMLElement =>
 function PointComposer({
   session,
   close,
+  settle,
   remove,
 }: {
   session: Session;
   close: () => void;
+  settle: (sentIds: ReadonlySet<string>) => void;
   remove: (id: string) => void;
 }) {
   const {
@@ -439,6 +450,19 @@ function PointComposer({
   const queue = Boolean(thread && !threadStartsRunForMessage({ runQueue: state.runQueue, thread }));
   // A reply runs on the task's own AI; a new task on the one chosen here.
   const route = findRoute(placements, threadId ? thread : selection);
+  // What the quotes will look like once sent: which of them have to give way,
+  // and whether the question + quotes still exceed the message limit.
+  const hasQuotes = session.picks.some((pick) => pick.text !== undefined);
+  const composed = useMemo(
+    () =>
+      hasQuotes
+        ? pointBody(session.picks, body.trim(), includeSources, messageTextPartMaxLength)
+        : null,
+    [hasQuotes, session.picks, body, includeSources],
+  );
+  const trimmedIds = composed?.trimmedIds ?? emptyTrimmedIds;
+  const tooLong = composed?.exceedsMaxLength ?? false;
+
   const images = session.picks.filter(hasImage);
   const oversized =
     images.some(({ image }) => image.size > attachmentMaxBytes) ||
@@ -446,26 +470,17 @@ function PointComposer({
   const required = !threadId && selection === null && blockedSelection === null;
   const blocked = oversized
     ? "These images are too large. Choose a smaller area or remove a selection."
-    : images.length > 0 && route?.model.acceptsImages === false
-      ? "This model can’t see images. Choose another model or task."
-      : threadId
-        ? task && thread && thread.status !== "archived"
-          ? null
-          : "Choose an available task."
-        : !snapshot.can?.createTasks || !selection || !selectedPlacement
-          ? "Choose an available computer and engine."
-          : accessModeConflict(accessMode, selectedPlacement);
-
-  // What the quotes will look like once sent: which of them have to give way.
-  const deferredBody = useDeferredValue(body);
-  const trimmedIds = useMemo(
-    () =>
-      session.picks.some((pick) => pick.text !== undefined)
-        ? pointBody(session.picks, deferredBody.trim(), includeSources, messageTextPartMaxLength)
-            .trimmedIds
-        : new Set<string>(),
-    [session.picks, deferredBody, includeSources],
-  );
+    : tooLong
+      ? "This message is too long. Shorten your question or remove a quote."
+      : images.length > 0 && route?.model.acceptsImages === false
+        ? "This model can’t see images. Choose another model or task."
+        : threadId
+          ? task && thread && thread.status !== "archived"
+            ? null
+            : "Choose an available task."
+          : !snapshot.can?.createTasks || !selection || !selectedPlacement
+            ? "Choose an available computer and engine."
+            : accessModeConflict(accessMode, selectedPlacement);
 
   useLayoutEffect(() => {
     const node = dialog.current;
@@ -531,6 +546,7 @@ function PointComposer({
     const picks = includeSources
       ? session.picks
       : session.picks.map(({ place: _place, ...pick }) => pick);
+    const sentIds = new Set(picks.map((pick) => pick.id));
     try {
       const id = await active.send(
         picks,
@@ -545,11 +561,15 @@ function PointComposer({
       )
         return;
       // Commit navigation and dismissal together, including when the task
-      // view still has to load. A re-open should see the new conversation.
+      // view still has to load. Any selection added while Send waited stays open.
       startTransition(() => {
         nav.openConversation(nav.threadPath(id));
         dock.show();
-        close();
+        settle(sentIds);
+        draft.current = null;
+        pending.current = false;
+        setBusy(false);
+        setBody("");
       });
       session.showWorkspace?.();
     } catch {
@@ -563,7 +583,11 @@ function PointComposer({
         dock.show();
         session.showWorkspace?.();
         toast.error("Couldn’t finish starting the task. Your selection is saved in Drafts.");
-        close();
+        settle(sentIds);
+        draft.current = null;
+        pending.current = false;
+        setBusy(false);
+        setBody("");
         return;
       }
       setError("Couldn’t send. Check your connection and try again.");
