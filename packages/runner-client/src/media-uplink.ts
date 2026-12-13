@@ -21,7 +21,9 @@ import {
   MediaRecordType,
   encodeControlRecord,
   encodeKeyReqRecord,
+  isKeyFrame,
   peekMediaRecord,
+  readFrameHeader,
 } from "@opensteer/media";
 import { rawDataBuffer } from "@opensteer/shared/webSocketFrame";
 import WebSocket from "ws";
@@ -29,6 +31,7 @@ import type { LocalBrowserRuntimeBridge } from "./browser-bridge.js";
 import { createHostTransport, type HostTransport } from "./host-transport.js";
 import type { RunnerTransportPolicy } from "./transport.js";
 
+const softUplinkBufferedBytes = 2 * 1_024 * 1_024;
 const maxUplinkBufferedBytes = 8 * 1_024 * 1_024;
 const reconnectBaseMs = 250;
 const reconnectMaxMs = 2_000;
@@ -72,6 +75,7 @@ export class MediaUplink {
   readonly #onLog: MediaUplinkOptions["onLog"];
 
   readonly #streams = new Map<number, AttachedStream>();
+  readonly #refreshPorts = new Set<number>();
   #runtimePipe: RuntimeMediaPipe | null = null;
   #socket: WebSocket | null = null;
   #connecting = false;
@@ -228,6 +232,7 @@ export class MediaUplink {
     const dispose = () => {
       if (disposed) return;
       disposed = true;
+      this.#refreshPorts.delete(stream);
       if (this.#streams.get(stream)?.dispose === dispose) {
         this.#streams.delete(stream);
       }
@@ -261,15 +266,29 @@ export class MediaUplink {
       },
       dispose,
     });
+    let needsKey = false;
     port.on("message", (event) => {
       const raw = asUint8Array(event.data);
-      if (!raw) return;
+      if (!raw || disposed) return;
+      let type;
       try {
-        if (peekMediaRecord(raw).stream !== stream) return;
+        const header = peekMediaRecord(raw);
+        if (header.stream !== stream) return;
+        type = header.type;
+        if (needsKey && type === MediaRecordType.FRAME) {
+          if (!isKeyFrame(readFrameHeader(raw))) return;
+          this.#refreshPorts.delete(stream);
+          needsKey = false;
+        }
       } catch {
         return;
       }
-      this.sendRecord(raw);
+      // Unlike local callers, a port cannot see sendRecord's return value. A
+      // dropped reference also leaves the worker waiting on unpayable credit.
+      if (!this.sendRecord(raw) && type === MediaRecordType.FRAME && this.connected) {
+        needsKey = true;
+        this.#refreshPorts.add(stream);
+      }
     });
     port.on("close", dispose);
     port.start?.();
@@ -311,13 +330,35 @@ export class MediaUplink {
   sendRecord(record: Uint8Array): boolean {
     const ws = this.#socket;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    if (ws.bufferedAmount + record.byteLength > maxUplinkBufferedBytes) {
+    const buffered = ws.bufferedAmount;
+    if (buffered > softUplinkBufferedBytes) {
+      try {
+        if (
+          peekMediaRecord(record).type === MediaRecordType.FRAME &&
+          !isKeyFrame(readFrameHeader(record))
+        )
+          return false;
+      } catch {
+        return false;
+      }
+    }
+    if (buffered + record.byteLength > maxUplinkBufferedBytes) {
       ws.close(1013, "Media uplink buffer exceeded");
       return false;
     }
     ws.send(record, { binary: true }, (error) => {
       if (error && ws.readyState === WebSocket.OPEN) {
         ws.close(1013, "Media uplink send failed");
+      } else if (
+        this.#refreshPorts.size &&
+        ws.readyState === WebSocket.OPEN &&
+        ws === this.#socket &&
+        ws.bufferedAmount <= softUplinkBufferedBytes
+      ) {
+        for (const stream of this.#refreshPorts) {
+          this.#refreshPorts.delete(stream);
+          this.#streams.get(stream)?.onHostControl(encodeKeyReqRecord(stream, 0));
+        }
       }
     });
     return true;
@@ -334,6 +375,7 @@ export class MediaUplink {
   }
 
   #notifyDisconnected(): void {
+    this.#refreshPorts.clear();
     for (const listener of Array.from(this.#disconnectListeners)) {
       try {
         listener();

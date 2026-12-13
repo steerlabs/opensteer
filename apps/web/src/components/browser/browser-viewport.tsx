@@ -58,6 +58,7 @@ export function BrowserViewport({
   documentId,
   canInput,
   cover,
+  openingStill,
   inputEpoch,
   keyboardRef,
   frames,
@@ -88,6 +89,7 @@ export function BrowserViewport({
   canInput: boolean;
   /** Drawn over the picture itself, such as its "Last picture" chip. */
   cover?: ReactNode;
+  openingStill?: ReactNode;
   inputEpoch?: string | undefined;
   keyboardRef?: Ref<BrowserKeyboardHandle> | undefined;
   frames: BrowserFrameStore;
@@ -141,11 +143,18 @@ export function BrowserViewport({
   const [pictureSnapshot, setPictureSnapshot] = useState<ViewerSurfaceSnapshot | null>(null);
   const onPictureStateRef = useRef(onPictureState);
   onPictureStateRef.current = onPictureState;
-  useEffect(() => {
-    setFrame(null);
-    setPictureSnapshot(null);
-    onPictureStateRef.current?.(null);
-  }, [sessionId, activeSurfaceId, pictureSource, pictureKey]);
+  useLayoutEffect(
+    () => () => {
+      setFrame(null);
+      setPictureSnapshot(null);
+      presentedFrameRef.current = null;
+    },
+    [sessionId, activeSurfaceId, pictureSource, pictureKey],
+  );
+
+  useLayoutEffect(() => {
+    if (!pictureSource) onPictureStateRef.current?.(null);
+  }, [pictureSource]);
 
   const [presentedSurfaceId, setPresentedSurfaceId] = useState<string | null>(null);
   const presentedFrameRef = useRef<BrowserFrameView | null>(null);
@@ -189,6 +198,7 @@ export function BrowserViewport({
   const cursorPoint = useRef<BrowserFramePoint | null>(null);
   const resetCursor = useCallback(
     (leave = true) => {
+      if (cursorPoint.current === null) return;
       cursorSequence.current++;
       setCursor("default");
       if (leave) {
@@ -436,12 +446,23 @@ export function BrowserViewport({
     animationFrame.current = null;
     pendingMove.current = null;
   }, []);
+  const flushMove = useCallback(() => {
+    if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
+    animationFrame.current = null;
+    const point = pendingMove.current;
+    pendingMove.current = null;
+    if (!point || !canInputRef.current) return false;
+    onCommandRef.current({ action: "move", button: "none", ...point, type: "input.pointer" });
+    return true;
+  }, []);
   const flushWheel = useCallback(() => {
     if (wheelAnimationFrame.current !== null) cancelAnimationFrame(wheelAnimationFrame.current);
     wheelAnimationFrame.current = null;
     const queued = pendingWheel.current;
     pendingWheel.current = null;
-    if (queued && canInputRef.current) sendWheel(onCommandRef.current, queued.command);
+    if (!queued || !canInputRef.current) return false;
+    sendWheel(onCommandRef.current, queued.command);
+    return true;
   }, []);
   const discardWheel = useCallback(() => {
     if (wheelAnimationFrame.current !== null) cancelAnimationFrame(wheelAnimationFrame.current);
@@ -525,10 +546,6 @@ export function BrowserViewport({
   ]);
   useEffect(() => () => touchGesture.cancel(), [touchGesture]);
 
-  useEffect(() => {
-    presentedFrameRef.current = null;
-  }, [sessionId]);
-
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
@@ -587,6 +604,7 @@ export function BrowserViewport({
           measure();
           return;
         }
+        measure();
         settleFrame = requestAnimationFrame(() => {
           settleFrame = null;
           measure();
@@ -706,6 +724,10 @@ export function BrowserViewport({
         queued.deltaMode === event.deltaMode &&
         queued.modifiersKey === modifiersKey &&
         queued.command.surfaceId === point.surfaceId &&
+        queued.command.geometryRevision === point.geometryRevision &&
+        queued.command.captureRevision === point.captureRevision &&
+        queued.command.x === point.x &&
+        queued.command.y === point.y &&
         sameWheelDirection(queued.command.deltaX, deltaX) &&
         sameWheelDirection(queued.command.deltaY, deltaY)
       ) {
@@ -717,12 +739,16 @@ export function BrowserViewport({
         return;
       }
       if (queued) flushWheel();
+      if (wheelAnimationFrame.current === null) {
+        sendWheel(onCommandRef.current, command);
+        scheduleMotionFrame(wheelAnimationFrame, flushWheel);
+        return;
+      }
       pendingWheel.current = {
         deltaMode: event.deltaMode,
         modifiersKey,
         command,
       };
-      wheelAnimationFrame.current = requestAnimationFrame(flushWheel);
     };
     viewport.addEventListener("wheel", handleWheel, { passive: false });
     return () => viewport.removeEventListener("wheel", handleWheel);
@@ -746,14 +772,6 @@ export function BrowserViewport({
     },
     [discardMove, discardWheel, endPinch, resetCursor, touchGesture],
   );
-  const flushMove = useCallback(() => {
-    if (animationFrame.current !== null) cancelAnimationFrame(animationFrame.current);
-    animationFrame.current = null;
-    const point = pendingMove.current;
-    pendingMove.current = null;
-    if (point && canInputRef.current)
-      onCommandRef.current({ action: "move", button: "none", ...point, type: "input.pointer" });
-  }, []);
   const wire = useMemo(
     () =>
       editingTarget
@@ -866,6 +884,7 @@ export function BrowserViewport({
       );
       if (!rect) return;
       touchGesture.start({
+        timeStamp: event.timeStamp,
         point,
         x: event.clientX,
         y: event.clientY,
@@ -943,10 +962,18 @@ export function BrowserViewport({
       }
       if (fingerId.current === event.pointerId && fingers.current.size === 1) {
         const point = normalizedPointer(event, true);
-        if (point) touchGesture.move({ point, x: event.clientX, y: event.clientY });
+        if (point)
+          touchGesture.move({
+            timeStamp: event.timeStamp,
+            point,
+            x: event.clientX,
+            y: event.clientY,
+          });
       }
       return;
     }
+    // Only one class can have trailing input. A class change drains it first.
+    flushWheel();
     const press = pointerPress.current;
     if (press && (Math.abs(event.clientX - press.x) >= 6 || Math.abs(event.clientY - press.y) >= 6))
       clickTracker.current = null;
@@ -969,8 +996,9 @@ export function BrowserViewport({
         }
       : null;
     if (pendingMove.current) lastPointerPoint.current = pendingMove.current;
-    if (animationFrame.current !== null) return;
-    animationFrame.current = requestAnimationFrame(flushMove);
+    if (!pendingMove.current || animationFrame.current !== null) return;
+    flushMove();
+    scheduleMotionFrame(animationFrame, flushMove);
   }
 
   function pointerUp(event: PointerEvent<HTMLDivElement>) {
@@ -1156,6 +1184,7 @@ export function BrowserViewport({
         {pictureSource && activeSurfaceId ? (
           <MediaStreamCanvas
             ariaLabel="Live browser page"
+            foreground={visible}
             key={pictureKey}
             mediaViewer={pictureSource}
             mode="control"
@@ -1165,6 +1194,7 @@ export function BrowserViewport({
             zoomScale={transform.scale}
           />
         ) : null}
+        {stageSize ? openingStill : null}
         {cover}
       </div>
     </div>
@@ -1352,6 +1382,14 @@ export function normalizedBrowserFramePoint(
 
 /** Long past a follow's round trip and a drag's 50 ms beat, so Fit never flickers mid-drag. */
 const followSettleMs = 500;
+
+/** A trailing sample uses this frame's send. Allow a new leading sample after an idle frame. */
+function scheduleMotionFrame(frame: { current: number | null }, flush: () => boolean): void {
+  frame.current = requestAnimationFrame(function next() {
+    frame.current = null;
+    if (flush()) frame.current = requestAnimationFrame(next);
+  });
+}
 
 /** True when two wheel deltas on an axis do not reverse direction. */
 function sameWheelDirection(previous: number, next: number): boolean {

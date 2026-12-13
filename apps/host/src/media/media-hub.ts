@@ -6,7 +6,7 @@
  *   in-process local producers (`attachLocalProducer`).
  * - Persistent multiplexed Viewer media downlinks (`/v1/media`), one shared
  *   BBR-style `MediaLinkEstimator` per viewer link.
- * - Fan-out of the exact received frame buffer to N viewers: zero payload
+ * - Fan-out of one frame buffer to N viewers: no per-viewer payload
  *   copies, zero JSON, zero Zod on the frame hot path.
  * - Join without replay: CONFIG, STATE and the poster, then one coalesced
  *   keyframe request; a viewer's first frame is always a keyframe.
@@ -21,6 +21,7 @@ import {
   MEDIA_INITIAL_BITRATE_BPS,
   MEDIA_FRAME_HEADER_BYTES,
   MEDIA_MAX_BITRATE_BPS,
+  MEDIA_MAX_FRAME_PAYLOAD_BYTES,
   MediaCodec,
   MediaLinkEstimator,
   MediaRecordType,
@@ -30,11 +31,13 @@ import {
   defaultViewerPacingLimits,
   encodeAckRecord,
   encodeControlRecord,
+  encodeFrameRecord,
   encodeKeyReqRecord,
   encodeRateRecord,
   isKeyFrame,
   legibleLongSide,
   motionFirstLongSide,
+  normalizeH264ZeroReorder,
   peekMediaRecord,
   readAckRecord,
   readFrameHeader,
@@ -96,10 +99,10 @@ const maxQueuedMs = 250;
 /** JPEG keyframes become tab stills at most this often. */
 const stillIntervalMs = 1_000;
 const defaultRoundTripPingMs = 2_000;
-const defaultProfileHysteresisMs = 400;
+const defaultProfileHysteresisMs = 150;
 const resolutionDownscaleMs = 3_000;
 const motionDownscaleMs = 800;
-const resolutionUpscaleHoldMs = 2_000;
+const resolutionUpscaleHoldMs = 1_000;
 const resolutionUpscaleHeadroom = 1.15;
 const minProfileStep = 160;
 const defaultMaxLongSide = 2560;
@@ -239,8 +242,8 @@ interface ViewerConnection {
   readonly subscriptions: Map<number, ViewerSubscription>;
   readonly pendingRequests: Map<string, MediaSubscribeBody>;
   readonly aliases: Map<string, ViewerAlias>;
-  /** One large key still being written to this shared socket. */
-  writingKey?: { readonly stream: number; readonly excess: number } | undefined;
+  /** Excess bytes of one in-flight key per stream on this shared socket. */
+  readonly writingKeys: Map<number, number>;
   ping: { readonly payload: string; readonly atMs: number } | null;
   pingedAtMs: number;
   closed: boolean;
@@ -295,7 +298,7 @@ interface MediaStreamEntry {
   /** Provider-supplied deadline for initial startup before falling back to Hub picture timers. */
   firstPictureDeadlineMs: number | null;
   keyRequestedAtMs: number;
-  keyRequestDueAtMs: number | null;
+  pendingKeyRequest: { readonly dueAtMs: number; readonly timer: NodeJS.Timeout } | null;
   producerGraceUntilMs: number | null;
   producerStarted: boolean;
   warmExpiresAtMs: number | null;
@@ -580,6 +583,7 @@ export class MediaHub {
       subscriptions: new Map(),
       pendingRequests: new Map(),
       aliases: new Map(),
+      writingKeys: new Map(),
       ping: null,
       pingedAtMs: -Infinity,
       closed: false,
@@ -649,7 +653,7 @@ export class MediaHub {
     stream.rateDownscale = null;
     stream.warmExpiresAtMs = null;
     stream.pictureOwedSinceMs = null;
-    stream.keyRequestDueAtMs = null;
+    this.#cancelKeyRequest(stream);
     stream.producerGraceUntilMs = null;
     if (stream.producerStarted) {
       stream.producerStarted = false;
@@ -913,7 +917,7 @@ export class MediaHub {
         if (sub.pacer.readyForKey && !congested) wantsKeyframe = true;
       }
       if (wantsKeyframe) this.#requestKeyframe(stream, now);
-      if (stream.keyRequestDueAtMs !== null && now >= stream.keyRequestDueAtMs) {
+      if (stream.pendingKeyRequest && now >= stream.pendingKeyRequest.dueAtMs) {
         this.#sendKeyRequest(stream, now);
       }
       this.#reconcileRate(stream, now);
@@ -985,9 +989,15 @@ export class MediaHub {
     stream.lastSequence = header.sequence;
 
     if (key) {
+      if (header.codec === MediaCodec.H264_ANNEX_B) {
+        const payload = raw.subarray(MEDIA_FRAME_HEADER_BYTES);
+        const normalized = normalizeH264ZeroReorder(payload);
+        if (normalized !== payload && normalized.byteLength <= MEDIA_MAX_FRAME_PAYLOAD_BYTES)
+          raw = encodeFrameRecord(header, normalized);
+      }
       stream.pictureOwedSinceMs = null;
       stream.firstPictureDeadlineMs = null;
-      stream.keyRequestDueAtMs = null;
+      this.#cancelKeyRequest(stream);
       if (stream.state !== "live") {
         stream.reason = undefined;
         this.#publishState(stream, "live");
@@ -1119,7 +1129,7 @@ export class MediaHub {
       stream.still = null;
       stream.pictureOwedSinceMs = null;
       stream.firstPictureDeadlineMs = null;
-      stream.keyRequestDueAtMs = null;
+      this.#cancelKeyRequest(stream);
       for (const sub of stream.subscribers) {
         sub.delivered = false;
         sub.pacer.onEpochChanged(epoch + 1);
@@ -1206,7 +1216,7 @@ export class MediaHub {
           const sub = viewer.subscriptions.get(ack.stream);
           if (!sub) return;
           if (sub.pacer.onAck(ack.epoch, ack.sequence, now)) {
-            if (sub.pacer.outstandingCount === 0) this.#pingViewer(viewer);
+            this.#pingViewer(viewer);
             if (sub.pacer.readyForKey && !this.#congested(sub)) {
               this.#requestKeyframe(sub.stream, now);
             }
@@ -1223,7 +1233,7 @@ export class MediaHub {
             viewer.socket.close(mediaCloseCodes.tryAgain, "Decoder resets did not drain");
             return;
           }
-          if (result.accepted) this.#requestKeyframe(sub.stream, now);
+          if (result.accepted) this.#requestKeyframe(sub.stream, now, true);
           return;
         }
         case MediaRecordType.RATE: {
@@ -1364,7 +1374,7 @@ export class MediaHub {
         pictureOwedSinceMs: null,
         firstPictureDeadlineMs: null,
         keyRequestedAtMs: -Infinity,
-        keyRequestDueAtMs: null,
+        pendingKeyRequest: null,
         producerGraceUntilMs: null,
         producerStarted: false,
         warmExpiresAtMs: null,
@@ -1551,7 +1561,7 @@ export class MediaHub {
     }
 
     stream.pictureOwedSinceMs = null;
-    stream.keyRequestDueAtMs = null;
+    this.#cancelKeyRequest(stream);
     stream.rateDownscale = null;
     stream.firstPictureDeadlineMs = null;
     // Nobody is owed a picture now: a viewer that returns is owed one afresh, with its own
@@ -1602,7 +1612,7 @@ export class MediaHub {
     stream.warmExpiresAtMs = null;
     stream.producerGraceUntilMs = null;
     stream.pictureOwedSinceMs = now;
-    stream.keyRequestDueAtMs = null;
+    this.#cancelKeyRequest(stream);
     stream.producerStarted = true;
     for (const sub of stream.subscribers) sub.pacer.invalidateToKey();
     this.#broadcast(stream, this.#stateRecord(stream));
@@ -1676,6 +1686,7 @@ export class MediaHub {
     explicitCode?: number,
   ): void {
     if (this.#streamsByHandle.get(stream.handle) !== stream) return;
+    this.#cancelKeyRequest(stream);
     this.#streamsByHandle.delete(stream.handle);
     if (this.#streamsByTarget.get(stream.targetKey) === stream) {
       this.#streamsByTarget.delete(stream.targetKey);
@@ -1728,29 +1739,39 @@ export class MediaHub {
       .catch(() => undefined);
   }
 
-  /**
-   * One keyframe answers everyone waiting: while one is owed nothing more is asked
-   * (the producer's TabStream owns its retries), and requests are spaced by
-   * `keyRequestCoalesceMs` so joins in a burst cost the encoder one IDR.
-   */
-  #requestKeyframe(stream: MediaStreamEntry, now: number): void {
+  /** Decoder retries can re-ask for an owed picture, never extending its deadline. */
+  #requestKeyframe(stream: MediaStreamEntry, now: number, force = false): void {
     if (
       !stream.producerStarted ||
       stream.state === "asleep" ||
       stream.state === "protected" ||
-      stream.pictureOwedSinceMs !== null
-    ) {
+      (!force && stream.pictureOwedSinceMs !== null)
+    )
       return;
-    }
-    stream.pictureOwedSinceMs = now;
-    const earliest = stream.keyRequestedAtMs + keyRequestCoalesceMs;
-    if (now < earliest) stream.keyRequestDueAtMs = earliest;
-    else this.#sendKeyRequest(stream, now);
+    stream.pictureOwedSinceMs ??= now;
+    const dueAtMs = stream.keyRequestedAtMs + keyRequestCoalesceMs;
+    if (now >= dueAtMs) return this.#sendKeyRequest(stream, now);
+    if (stream.pendingKeyRequest) return;
+    const timer = setTimeout(
+      () => {
+        stream.pendingKeyRequest = null;
+        this.#requestKeyframe(stream, this.#now(), true);
+      },
+      Math.ceil(dueAtMs - now),
+    );
+    timer.unref();
+    stream.pendingKeyRequest = { dueAtMs, timer };
+  }
+
+  #cancelKeyRequest(stream: MediaStreamEntry): void {
+    if (!stream.pendingKeyRequest) return;
+    clearTimeout(stream.pendingKeyRequest.timer);
+    stream.pendingKeyRequest = null;
   }
 
   #sendKeyRequest(stream: MediaStreamEntry, now: number): void {
     stream.keyRequestedAtMs = now;
-    stream.keyRequestDueAtMs = null;
+    this.#cancelKeyRequest(stream);
     if (stream.producerId === null) return;
     this.#producers
       .get(stream.producerId)
@@ -1801,7 +1822,7 @@ export class MediaHub {
     const { viewer } = sub;
     const queued = viewer.socket.bufferedAmount;
     if (!queued) return false;
-    if (viewer.subscriptions.size === 1)
+    if (viewer.subscriptions.size === 1 && !viewer.writingKeys.size)
       return queued > (sub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
 
     let total = 0;
@@ -1817,8 +1838,10 @@ export class MediaHub {
     // aggregate even if a viewer has subscribed to many simultaneous streams.
     const share = control && !hasControlAlias(sub) ? 1 - control / (2 * total) : 1;
     const budget = (Math.min(total, MEDIA_MAX_BITRATE_BPS) / 8_000) * maxQueuedMs * share;
-    const key = viewer.writingKey;
-    return queued > budget + (key && key.stream !== sub.stream.handle ? key.excess : 0);
+    let charged = queued;
+    for (const [handle, excess] of viewer.writingKeys)
+      if (handle !== sub.stream.handle) charged -= excess;
+    return charged > budget;
   }
 
   /**
@@ -1848,15 +1871,18 @@ export class MediaHub {
   #targetBitrate(stream: MediaStreamEntry): number {
     let cap = MEDIA_MAX_BITRATE_BPS;
     let driverCap: number | null = null;
-    let controlCap: number | null = null;
+    let driverControlCap: number | null = null;
+    let anyControlCap: number | null = null;
     for (const sub of stream.subscribers) {
       const subCap = sub.viewer.link.capBps ?? MEDIA_MAX_BITRATE_BPS;
       cap = Math.min(cap, subCap);
+      const control = hasControlAlias(sub);
+      if (control) anyControlCap = Math.min(anyControlCap ?? subCap, subCap);
       if (sub.viewer.identity.userId !== stream.lastDriverUserId) continue;
       driverCap = Math.min(driverCap ?? subCap, subCap);
-      if (hasControlAlias(sub)) controlCap = Math.min(controlCap ?? subCap, subCap);
+      if (control) driverControlCap = Math.min(driverControlCap ?? subCap, subCap);
     }
-    return controlCap ?? driverCap ?? cap;
+    return driverControlCap ?? driverCap ?? anyControlCap ?? cap;
   }
 
   #rateLongSide(stream: MediaStreamEntry, view: number, now: number): number {
@@ -1939,7 +1965,7 @@ export class MediaHub {
     if (
       nextCap !== stream.maxBitrateBps &&
       (decreasing ||
-        (now - stream.bitrateAtMs >= 2_000 &&
+        (now - stream.bitrateAtMs >= 500 &&
           Math.abs(nextCap - stream.maxBitrateBps) / Math.max(1, stream.maxBitrateBps) >= 0.15))
     ) {
       stream.maxBitrateBps = nextCap;
@@ -1998,19 +2024,19 @@ export class MediaHub {
     if (socket.readyState !== socket.OPEN) return;
     // Charge the normal share of one large key to the aggregate. Its bounded
     // excess belongs to the sending stream only, until the socket write drains.
-    let writingKey: ViewerConnection["writingKey"];
-    if (keySub && !keySub.viewer.writingKey) {
+    let writingKey = false;
+    if (keySub && !keySub.viewer.writingKeys.has(keySub.stream.handle)) {
       const excess = bytes.byteLength - (keySub.stream.maxBitrateBps / 8_000) * maxQueuedMs;
       if (excess > 0) {
-        writingKey = {
-          stream: keySub.stream.handle,
-          excess: Math.min(excess, defaultViewerPacingLimits.maxCreditBytes),
-        };
-        keySub.viewer.writingKey = writingKey;
+        writingKey = true;
+        keySub.viewer.writingKeys.set(
+          keySub.stream.handle,
+          Math.min(excess, defaultViewerPacingLimits.maxCreditBytes),
+        );
       }
     }
     socket.send(bytes, { binary: true }, (error) => {
-      if (keySub && writingKey) keySub.viewer.writingKey = undefined;
+      if (keySub && writingKey) keySub.viewer.writingKeys.delete(keySub.stream.handle);
       if (error && socket.readyState === socket.OPEN) {
         socket.close(mediaCloseCodes.tryAgain, "Media send failed");
       }

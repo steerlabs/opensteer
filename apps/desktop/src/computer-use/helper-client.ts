@@ -1,8 +1,6 @@
 import { LengthPrefixedFrameReader } from "@opensteer/shared/lengthPrefixedJson";
 import {
   MacVideoDiagnosticEnvelopeSchema,
-  decodeMacVideoAttachmentRecord,
-  DisplayAckSchema,
   macWindowVideoResults,
   macWindowVideoParams,
 } from "@opensteer/protocol";
@@ -460,10 +458,8 @@ export class ComputerUseHelperClient {
       let phase = 0;
       const attachment: ComputerUseMediaAttachment = {
         ack: (sequence) => {
-          if (!socket.destroyed)
-            socket.write(
-              encodeComputerUseFrame(DisplayAckSchema.parse({ type: "display.ack", sequence })),
-            );
+          if (!socket.destroyed && Number.isSafeInteger(sequence) && sequence >= 0)
+            socket.write(encodeComputerUseFrame({ type: "display.ack", sequence }));
         },
         close: () => {
           this.#media.delete(attachment);
@@ -491,7 +487,6 @@ export class ComputerUseHelperClient {
           try {
             for (const frame of reader.push(chunk)) {
               if (phase === 2) {
-                decodeMacVideoAttachmentRecord(frame);
                 onFrame(frame);
                 continue;
               }

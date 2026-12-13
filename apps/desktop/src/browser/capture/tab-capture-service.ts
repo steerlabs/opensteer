@@ -1000,7 +1000,7 @@ export class TabCaptureService {
       if (this.#renderer !== renderer || this.#hasActiveCaptures()) return;
       this.#state = "idle";
       this.#discardRenderer(renderer, "Media encoder is idle.");
-    }, this.#options.idleDestroyMs ?? 30_000);
+    }, this.#options.idleDestroyMs ?? 300_000);
     this.#idleTimer.unref();
   }
 

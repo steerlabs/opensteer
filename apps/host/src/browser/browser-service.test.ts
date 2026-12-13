@@ -6111,6 +6111,7 @@ class MemoryBrowserRepository implements BrowserSessionRepository {
       current.requestFingerprint === binding.requestFingerprint
     )
       this.tabOpens.set(key, binding);
+    return this.tabOpens.get(key) ?? null;
   }
   async rememberedBrowserPlacement() {
     return this.rememberedPlacement;
@@ -7267,6 +7268,102 @@ it("runs the next control socket command after a passkey authorization deadline"
   }
 });
 
+it("coalesces only adjacent compatible viewer input while the runtime socket is writing", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const service = freshService({ keys, runtime, repository: new MemoryBrowserRepository(ownerId) });
+  const opened = await service.start({ ownerId, fresh: true });
+  const viewer = await service.attach(
+    ownerId,
+    opened.session.id,
+    new RecordingPeer("moves"),
+    consumerOptions(),
+  );
+  const send = (message: object) => viewer.handle(Buffer.from(JSON.stringify(message)), false);
+  const sent: Record<string, unknown>[] = [];
+  const release = Promise.withResolvers<void>();
+  const original = WebSocket.prototype.send;
+  const spy = vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (
+    this: WebSocket,
+    ...args
+  ) {
+    const data = args[0];
+    if (typeof data === "string" && JSON.parse(data).type.startsWith("input.")) {
+      const command = JSON.parse(data);
+      BrowserClientMessageSchema.parse(command);
+      sent.push(command);
+      const callback = args.at(-1);
+      if (typeof callback === "function") {
+        if (sent.length === 1) void release.promise.then(() => callback());
+        else callback();
+      }
+      return;
+    }
+    return Reflect.apply(original, this, args);
+  });
+  try {
+    const at = {
+      surfaceId: "page-1",
+      x: 0.1,
+      y: 0.2,
+      viewportHeight: 720,
+      viewportWidth: 1280,
+      inputSequenceStart: 99,
+      inputGeneration: 20,
+      inputSequence: 999,
+    };
+    const move = { ...at, type: "input.pointer", button: "none", action: "move", buttons: 0 };
+    const wheel = { ...at, type: "input.wheel", deltaX: 1.5, deltaY: 2 };
+    await send(move);
+    await send({ ...move, x: 0.2 });
+    await send({ ...move, x: 0.9, y: 0.8, cursorSequence: 9 });
+    const queued = [
+      { ...move, buttons: 1 },
+      { ...move, action: "down", button: "left" },
+      { ...move, action: "up", button: "left" },
+      wheel,
+      { ...wheel, deltaX: 2, deltaY: 3 },
+      { ...wheel, modifiers: ["shift"] },
+      { ...wheel, deltaX: -1.5 },
+      {
+        type: "input.key",
+        surfaceId: "page-1",
+        action: "down",
+        key: "a",
+        code: "KeyA",
+        modifiers: [],
+      },
+      move,
+      { type: "input.cancel", surfaceId: "page-1", ended: true },
+      move,
+      { ...move, surfaceId: "page-2" },
+    ].map(send);
+    expect(sent).toHaveLength(1);
+    release.resolve();
+    await Promise.all(queued);
+    await vi.waitFor(() => expect(sent).toHaveLength(13));
+    expect(sent.map((m) => m.inputSequence)).toEqual([1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(sent[0]).not.toHaveProperty("inputSequenceStart");
+    expect(sent[1]).toMatchObject({
+      inputSequenceStart: 2,
+      x: 0.9,
+      y: 0.8,
+      cursorSequence: 9,
+      targeted: true,
+    });
+    expect(sent[5]).toMatchObject({ inputSequenceStart: 7, deltaX: 3.5, deltaY: 5 });
+    expect(sent[10]).toMatchObject({ type: "input.cancel", inputGeneration: 0 });
+    expect(sent[10]).not.toHaveProperty("ended");
+    expect(sent[11]).toMatchObject({ inputGeneration: 1, surfaceId: "page-1" });
+    expect(sent[12]).toMatchObject({ inputGeneration: 1, surfaceId: "page-2" });
+  } finally {
+    release.resolve();
+    spy.mockRestore();
+    viewer.close();
+  }
+});
+
 it("delivers cursor hints only to their controller and refuses Watch cursor resets", async () => {
   const keys = generateKeyPairSync("ed25519");
   const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
@@ -7722,6 +7819,172 @@ it("routes ephemeral autofill only to its opted-in controlling consumer and stam
   );
 });
 
+it("lets the explicit open own only its surface before the CDP result and reconciles newer changes after admission", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const repository = new MemoryBrowserRepository(ownerId);
+  vi.spyOn(repository, "listBrowserSessionViewers").mockResolvedValue({ userIds: [ownerId] });
+  const memory = memoryTabs();
+  const open = vi.spyOn(memory.store, "open");
+  const service = freshService({
+    keys,
+    runtime,
+    repository,
+    tabs: memory.store,
+    tabRestoreVersion: true,
+  });
+  const actor = { kind: "person", ownerId } as const;
+  const target = { kind: "page", guest: true, url: "https://example.com/wanted" } as const;
+  let rollback!: () => void;
+  const initial = await service.pageTabs.open(actor, target, "first", false, (release) => {
+    rollback = release;
+  });
+  // The browser operation settled, but the catalog write failed. Retry the
+  // original command before descriptor discovery can race its transaction.
+  rollback();
+  const first = await service.pageTabs.open(actor, target, "first");
+  expect(first.id).toBe(initial.id);
+  const sessionId = first.pageBinding!.sessionId;
+  expect(first.url).toBe(target.url);
+  expect(open).not.toHaveBeenCalled();
+  await memory.store.open(first, "first");
+  await service.pageTabs.admitted!(first);
+  expect(memory.rows.get(first.id)?.url).toBe(target.url);
+  const pending = service.pageTabs.open(actor, target, "second");
+  const request = await vi.waitFor(() => {
+    const request = runtime
+      .receivedCommands()
+      .find(
+        (row) =>
+          (row.command as { method?: string } | undefined)?.method === browserHostMethods.openTab,
+      );
+    expect(request).toBeDefined();
+    return request!;
+  });
+  const id = BrowserSurfaceIdSchema.parse(
+    (request.command as { parameters: { surfaceId: string } }).parameters.surfaceId,
+  );
+  const surfaces = [
+    { id: first.id, title: "Example" },
+    { id, title: "Opening" },
+    { id: "independent", title: "Independent" },
+    { id: "popup", openerId: first.id, title: "Popup" },
+    { id: "child", openerId: id, title: "New child" },
+  ];
+  runtime.publishTabs({ surfaces });
+  await vi.waitFor(async () => {
+    await service.flushPendingTabDescriptors();
+    expect(memory.rows.get("popup")?.openerTabId).toBe(first.id);
+    expect(memory.rows.has("independent")).toBe(true);
+  });
+  expect(memory.rows.has(id)).toBe(false);
+  expect(memory.rows.has("child")).toBe(false);
+  runtime.sendServer({ type: "cdp.result", requestId: request.requestId, result: { tabId: id } });
+  const second = await pending;
+  expect(second).toMatchObject({ id, url: target.url });
+  runtime.publishTabs({
+    surfaces: surfaces.map((row) =>
+      row.id === id ? { ...row, title: "Arrived", url: "https://example.com/redirect" } : row,
+    ),
+  });
+  await vi.waitFor(() =>
+    expect(service.pageInventory(sessionId)?.records.get(id)?.title).toBe("Arrived"),
+  );
+  await service.flushPendingTabDescriptors();
+  expect(memory.rows.has(id)).toBe(false);
+  await memory.store.open(second, "second");
+  await service.pageTabs.admitted!(memory.rows.get(id)!, sessionId);
+  expect(memory.rows.get(id)).toMatchObject({
+    url: "https://example.com/redirect",
+    title: "Arrived",
+  });
+  expect(memory.rows.get("child")?.openerTabId).toBe(id);
+  expect(open.mock.calls.filter(([write]) => write.id === first.id).map(([, key]) => key)).toEqual([
+    "first",
+  ]);
+  expect(open.mock.calls.filter(([write]) => write.id === second.id).map(([, key]) => key)).toEqual(
+    ["second"],
+  );
+  expect(await service.pageTabs.open(actor, target, "second")).toMatchObject({ id });
+  expect(runtime.receivedCommands().filter((row) => row.type === "cdp.command")).toHaveLength(1);
+  await expect(
+    service.pageTabs.open(actor, { ...target, url: "https://different.test/" }, "second"),
+  ).rejects.toMatchObject({ code: "conflict" });
+});
+
+it("retains a physical close received before the explicit tab commits", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const repository = new MemoryBrowserRepository(ownerId);
+  vi.spyOn(repository, "listBrowserSessionViewers").mockResolvedValue({ userIds: [ownerId] });
+  const memory = memoryTabs();
+  const service = freshService({
+    keys,
+    runtime,
+    repository,
+    tabs: memory.store,
+    tabRestoreVersion: true,
+  });
+  const page = await service.pageTabs.open(
+    { kind: "person", ownerId },
+    { kind: "page", guest: true, url: "about:blank" },
+    "closing",
+  );
+  runtime.publishTabs({ surfaces: [] });
+  await vi.waitFor(() =>
+    expect(service.pageInventory(page.pageBinding!.sessionId)?.records.size).toBe(0),
+  );
+  await service.flushPendingTabDescriptors();
+  expect(memory.close).not.toHaveBeenCalled();
+  const row = await memory.add(page);
+  await service.pageTabs.admitted!(row, page.pageBinding!.sessionId);
+  expect(memory.close).toHaveBeenCalledOnce();
+  expect(memory.rows.get(page.id)?.closedAt).toBeInstanceOf(Date);
+});
+
+it("keeps a physical close across catalog rollback, descriptor flush and replay of the same open", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const runtime = await startFakeRuntime(keys.publicKey, "host-primary");
+  const ownerId = createId("user");
+  const repository = new MemoryBrowserRepository(ownerId);
+  vi.spyOn(repository, "listBrowserSessionViewers").mockResolvedValue({ userIds: [ownerId] });
+  const memory = memoryTabs();
+  const service = freshService({
+    keys,
+    runtime,
+    repository,
+    tabs: memory.store,
+    tabRestoreVersion: true,
+  });
+  const actor = { kind: "person", ownerId } as const;
+  const target = { kind: "page", guest: true, url: "about:blank" } as const;
+  const key = "closed-before-rollback";
+  let rollback!: () => void;
+  const page = await service.pageTabs.open(actor, target, key, false, (release) => {
+    rollback = release;
+  });
+  const sessionId = page.pageBinding!.sessionId;
+  expect(service.pageInventory(sessionId)?.records.has(page.id)).toBe(true);
+  runtime.publishTabs({ surfaces: [] });
+  await vi.waitFor(() => expect(service.pageInventory(sessionId)?.records.size).toBe(0));
+
+  vi.spyOn(memory.store, "open").mockRejectedValueOnce(new Error("transient catalog failure"));
+  await expect(memory.store.open(page, key)).rejects.toThrow("transient catalog failure");
+  rollback();
+  await service.flushPendingTabDescriptors();
+  expect(memory.close).not.toHaveBeenCalled();
+
+  const retry = await service.pageTabs.open(actor, target, key);
+  expect(retry.id).toBe(page.id);
+  await memory.store.open(retry, key);
+  await service.pageTabs.admitted!(retry);
+  expect(memory.close).toHaveBeenCalledOnce();
+  expect(await memory.store.get(ownerId, page.id)).toBeNull();
+  expect(memory.rows.get(page.id)?.closedAt).toBeInstanceOf(Date);
+});
+
 it("keeps workspace descriptors after a runtime retires and closes viewers gracefully", async () => {
   const keys = generateKeyPairSync("ed25519"),
     runtime = await startFakeRuntime(keys.publicKey, "host-primary"),
@@ -7882,6 +8145,7 @@ it("closes durable rows only on a change removal, never an interrupted or commit
     "snapshot",
   );
   await memory.add(descriptor);
+  await service.pageTabs.admitted!(descriptor);
   const opened = { session: { id: descriptor.pageBinding!.sessionId } };
   recordChanges.mockClear();
   runtime.sendServer({ type: "browser.tabs", stream: { op: "begin", generation: "resnapshot" } });
@@ -9623,7 +9887,7 @@ function memoryTabs() {
       const row = rows.get(id);
       if (row) row.closedAt = new Date();
     }
-    return { closed: ids, failed: [] };
+    return { tabIds: ids, closed: ids, failed: [] };
   });
   const store = {
     get: async (_owner: UserId, id: string, closed = false) => {

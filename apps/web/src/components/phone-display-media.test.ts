@@ -3,7 +3,12 @@ import { encodeDisplayViewerFrame } from "@opensteer/protocol";
 import { DisplayStreams } from "@opensteer/client/integrations";
 import type { WebSocketClient } from "@opensteer/client/host";
 import { benchmarkPhoneDecoder } from "./phone-display-decoder.test-support.js";
-import { retainPhoneDisplayPicture, type PhoneDisplayPicture } from "./phone-display-media.js";
+import {
+  retainPhoneDisplayPicture,
+  phoneDisplayDecoding,
+  knownPhoneDisplayDecoding,
+  type PhoneDisplayPicture,
+} from "./phone-display-media.js";
 
 /*
  * Ways the shared picture can show the wrong thing or stall, each answered
@@ -69,6 +74,9 @@ class FakeVideoDecoder extends EventTarget {
   decode(chunk: FakeChunk) {
     this.queue.push(chunk);
   }
+  readonly flush = vi.fn(async () => {
+    while (this.taken.length) this.output();
+  });
   /** The codec takes queued chunks, firing `dequeue` as WebCodecs does. */
   take(count = this.queue.length) {
     this.taken.push(...this.queue.splice(0, count));
@@ -215,6 +223,7 @@ beforeEach(() => {
       return next;
     },
   });
+  vi.spyOn(streams, "retain");
   ({ picture, release } = retainPhoneDisplayPicture(
     streams,
     {
@@ -240,6 +249,7 @@ beforeEach(() => {
 
 afterEach(() => {
   release();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -346,6 +356,141 @@ describe("keyframe requests", () => {
     animate();
     expect(draws).toEqual([1]);
   }
+
+  it("shares an in-progress support probe and exposes the cached answer", async () => {
+    const isConfigSupported = vi.fn(async () => ({ supported: true }));
+    Object.assign(FakeVideoDecoder, { isConfigSupported });
+    const first = phoneDisplayDecoding();
+    expect(phoneDisplayDecoding()).toBe(first);
+    await expect(first).resolves.toBe("prefer-hardware");
+    expect(knownPhoneDisplayDecoding()).toBe("prefer-hardware");
+    expect(isConfigSupported).toHaveBeenCalledOnce();
+  });
+
+  it("notifies each canvas only on the first draw after attach or clear", () => {
+    const drawn = vi.fn();
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({ drawImage: vi.fn(), clearRect: vi.fn() }),
+    };
+    picture.attach(canvas as unknown as HTMLCanvasElement, drawn);
+    showFirstPicture();
+    socket.frame(2);
+    decoders[0]!.output();
+    animate();
+    expect(drawn).toHaveBeenCalledOnce();
+    picture.clear();
+    socket.frame(3, true);
+    decoders[0]!.output();
+    animate();
+    expect(drawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("flushes a buffered static keyframe without failing or replacing the hardware decoder", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const lease = vi.mocked(streams.retain).mock.results[0]!.value;
+    socket.state();
+    socket.frame(0, true);
+    const decoder = decoders[0]!;
+    decoder.take();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(decoder.flush).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    animate();
+    expect(draws).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(decoder.flush).toHaveBeenCalledOnce();
+    expect(socket.keyframeRequests()).toBe(0);
+    expect(lease.getSnapshot().keyframeFailed).toBe(false);
+    expect(socket.acks()).toEqual([0]);
+    expect(picture.stats.errors).toBe(0);
+    expect(decoder.state).toBe("configured");
+
+    // WebCodecs needs another key after flush. Only ask once motion actually resumes.
+    socket.frame(1);
+    socket.frame(2);
+    expect(socket.keyframeRequests()).toBe(1);
+    expect(decoder.decodeQueueSize).toBe(0);
+    socket.frame(3, true);
+    decoder.output();
+    animate();
+    expect(draws).toEqual([0, 3]);
+    expect(picture.stats.configuration).toContain("prefer-hardware");
+    expect(decoders).toHaveLength(1);
+  });
+
+  it("waits for both input and output to settle before flushing the last picture", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    socket.state();
+    socket.frame(0, true);
+    const decoder = decoders[0]!;
+    decoder.take();
+    vi.advanceTimersByTime(150);
+    socket.frame(1);
+    decoder.take();
+    vi.advanceTimersByTime(150);
+    expect(decoder.flush).not.toHaveBeenCalled();
+    decoder.output();
+    vi.advanceTimersByTime(249);
+    expect(decoder.flush).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(decoder.flush).toHaveBeenCalledOnce();
+    animate();
+    expect(draws).toEqual([1]);
+    expect(socket.keyframeRequests()).toBe(0);
+  });
+
+  it("flushes a lone frame if the progress deadline races the dequeue notification", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    socket.state();
+    socket.frame(0, true);
+    const decoder = decoders[0]!;
+    vi.advanceTimersByTime(899);
+    expect(decoder.flush).not.toHaveBeenCalled();
+    decoder.taken.push(decoder.queue.shift()!);
+    await vi.advanceTimersByTimeAsync(2);
+    animate();
+    expect(draws).toEqual([0]);
+    expect(socket.keyframeRequests()).toBe(0);
+    expect(decoder.state).toBe("configured");
+  });
+
+  it.each([
+    { count: 1, dequeued: true },
+    { count: 1, dequeued: false },
+    { count: 2, dequeued: true },
+    { count: 2, dequeued: false },
+  ])(
+    "bounds a stalled phone decoder with $count pending frames (dequeued $dequeued)",
+    ({ count, dequeued }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      try {
+        showFirstPicture();
+        socket.frame(2);
+        if (count === 2) socket.frame(3);
+        decoders[0]!.flush.mockResolvedValue(undefined);
+        if (dequeued) decoders[0]!.take();
+        vi.advanceTimersByTime(899);
+        expect(decoders[0]!.flush).toHaveBeenCalledTimes(dequeued ? 1 : 0);
+        expect(socket.keyframeRequests()).toBe(0);
+        vi.advanceTimersByTime(1);
+        expect(decoders[0]!.state).toBe("closed");
+        expect(socket.keyframeRequests()).toBe(1);
+        expect(painted).toBe(1);
+        expect(socket.acks()).toEqual(count === 2 ? [0, 1, 2, 3] : [0, 1, 2]);
+        socket.frame(4);
+        expect(socket.keyframeRequests()).toBe(1);
+        socket.frame(5, true);
+        expect(decoders[1]!.configs[0]!.hardwareAcceleration).toBe("no-preference");
+        decoders[1]!.output();
+        animate();
+        expect(painted).toBe(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("asks once when the decoder fails, keeps the picture, and recovers from the replay", () => {
     showFirstPicture();

@@ -139,12 +139,48 @@ data class MediaUnsubscribeBody(
   val requestId: String? = null,
 )
 
+/**
+ * Immutable zero-copy slice over a backing [ByteArray]. Callers must never mutate [bytes];
+ * hot paths pass `(bytes, offset, length)` directly to `ByteBuffer.put` and `BitmapFactory.decodeByteArray`.
+ */
+class MediaByteSlice(
+  val bytes: ByteArray,
+  val offset: Int = 0,
+  val length: Int = bytes.size - offset,
+) {
+  init {
+    require(offset >= 0 && length >= 0 && offset <= bytes.size - length) {
+      "MediaByteSlice out of bounds: offset=$offset length=$length size=${bytes.size}"
+    }
+  }
+
+  /** Copies the slice into a standalone array for encoding helpers and unit tests. */
+  fun toByteArray(): ByteArray = bytes.copyOfRange(offset, offset + length)
+
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is MediaByteSlice || length != other.length) return false
+    for (i in 0 until length) {
+      if (bytes[offset + i] != other.bytes[other.offset + i]) return false
+    }
+    return true
+  }
+
+  override fun hashCode(): Int {
+    var result = 1
+    for (i in 0 until length) {
+      result = 31 * result + bytes[offset + i]
+    }
+    return result
+  }
+}
+
 sealed class MediaWireRecord {
-  data class Frame(val header: MediaFrameHeader, val payload: ByteArray) : MediaWireRecord()
+  data class Frame(val header: MediaFrameHeader, val payload: MediaByteSlice) : MediaWireRecord()
   data class Ack(val stream: Long, val epoch: Long, val sequence: Long) : MediaWireRecord()
   data class KeyReq(val stream: Long, val epoch: Long) : MediaWireRecord()
   data class Rate(val stream: Long, val maxBitrateBps: Long, val maxFps: Long, val maxLongSide: Int) : MediaWireRecord()
-  data class Poster(val header: MediaPosterHeader, val payload: ByteArray) : MediaWireRecord()
+  data class Poster(val header: MediaPosterHeader, val payload: MediaByteSlice) : MediaWireRecord()
   data class Open(val stream: Long, val body: MediaOpenBody) : MediaWireRecord()
   data class Config(val stream: Long, val body: MediaConfigBody) : MediaWireRecord()
   data class State(val stream: Long, val body: MediaStateBody) : MediaWireRecord()
@@ -195,11 +231,14 @@ object MediaWire {
     return b.array()
   }
 
-  fun encodeFrame(header: MediaFrameHeader, payload: ByteArray): ByteArray {
-    if (payload.size > MediaWireConstants.MAX_FRAME_PAYLOAD_BYTES) {
+  fun encodeFrame(header: MediaFrameHeader, payload: ByteArray): ByteArray =
+    encodeFrame(header, MediaByteSlice(payload, 0, payload.size))
+
+  fun encodeFrame(header: MediaFrameHeader, payload: MediaByteSlice): ByteArray {
+    if (payload.length > MediaWireConstants.MAX_FRAME_PAYLOAD_BYTES) {
       throw MediaWireFormatException("Frame payload exceeds maximum size")
     }
-    val b = alloc(MediaWireConstants.FRAME_HEADER_BYTES + payload.size)
+    val b = alloc(MediaWireConstants.FRAME_HEADER_BYTES + payload.length)
     b.put(0, MediaWireConstants.VERSION.toByte())
     b.put(1, MediaRecordType.FRAME.toByte())
     b.put(2, header.flags.toByte())
@@ -208,12 +247,18 @@ object MediaWire {
     b.putInt(8, header.epoch.toInt())
     b.putInt(12, header.sequence.toInt())
     b.putInt(16, header.keySequence.toInt())
-    b.putInt(20, payload.size)
+    b.putInt(20, payload.length)
     b.putLong(24, header.ptsMicros)
     b.putShort(32, header.width.toShort())
     b.putShort(34, header.height.toShort())
     b.putInt(36, 0)
-    System.arraycopy(payload, 0, b.array(), MediaWireConstants.FRAME_HEADER_BYTES, payload.size)
+    System.arraycopy(
+      payload.bytes,
+      payload.offset,
+      b.array(),
+      MediaWireConstants.FRAME_HEADER_BYTES,
+      payload.length,
+    )
     return b.array()
   }
 
@@ -374,7 +419,10 @@ object MediaWire {
           width = u16(b, 32),
           height = u16(b, 34),
         )
-        MediaWireRecord.Frame(header, data.copyOfRange(MediaWireConstants.FRAME_HEADER_BYTES, data.size))
+        MediaWireRecord.Frame(
+          header,
+          MediaByteSlice(data, MediaWireConstants.FRAME_HEADER_BYTES, payloadLen),
+        )
       }
 
       MediaRecordType.ACK -> {
@@ -412,7 +460,10 @@ object MediaWire {
           height = u16(b, 14),
           payloadLength = payloadLen,
         )
-        MediaWireRecord.Poster(header, data.copyOfRange(MediaWireConstants.POSTER_HEADER_BYTES, data.size))
+        MediaWireRecord.Poster(
+          header,
+          MediaByteSlice(data, MediaWireConstants.POSTER_HEADER_BYTES, payloadLen),
+        )
       }
 
       MediaRecordType.OPEN,

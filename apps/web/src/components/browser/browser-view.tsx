@@ -1,4 +1,5 @@
 import { presentClientIssue } from "@opensteer/client/feedback";
+import { preconnectPage } from "../../media/media-viewer-registry.js";
 import type { ViewerSurfaceSnapshot } from "../../media/media-viewer-client.js";
 import {
   viewerPictureStatus,
@@ -27,6 +28,8 @@ import {
   type PlaceItem,
 } from "@opensteer/client/host";
 import {
+  forgetTabStill,
+  useTabStill,
   useBrowserPresentationWait,
   useBrowserSleep,
   useBrowserViewerSurface,
@@ -87,6 +90,25 @@ import {
   useNativeBrowserPresentation,
 } from "./native-browser-presentation.js";
 
+/** The catalog still is keyed by the selected tab and cannot subscribe or accept input. */
+export function BrowserOpeningStill({
+  hostClient,
+  tabId,
+}: {
+  hostClient: HostClient;
+  tabId: BrowserSurfaceId;
+}) {
+  const tab = useTab(hostClient, tabId);
+  const still = useTabStill(
+    hostClient,
+    tab?.kind === "page" ? tabId : null,
+    tab ? `${tab.updatedAt}|${tab.state}` : "",
+  );
+  return still ? (
+    <img alt="" className="browser-opening-still" draggable={false} src={still.uri} />
+  ) : null;
+}
+
 /** What signing a page in with Chrome needs from the Deployment on screen. */
 export interface BrowserChromeSignIn {
   readonly client: BrowserSignInClient;
@@ -110,7 +132,6 @@ function sameReads(left: BrowserReads, right: BrowserReads): boolean {
  */
 export function PlaceBrowserView({
   activationError,
-  awaitingBinding = false,
   connected,
   lastingReason,
   onRetry,
@@ -129,11 +150,6 @@ export function PlaceBrowserView({
   visible,
 }: {
   readonly activationError: string | null;
-  /**
-   * This tab's own session is not bound yet: `sessionId` is the page shown before it, whose
-   * viewer stays held until this one is admitted, so the view hands over instead of remounting.
-   */
-  readonly awaitingBinding?: boolean;
   readonly connected: boolean;
   readonly lastingReason: string | null;
   readonly onRetry: () => void;
@@ -207,7 +223,9 @@ export function PlaceBrowserView({
   const sessionReady = !dormant && session?.state === "ready";
   const mode = useBrowserPresentationMode(hostClient, sessionId, sessionReady);
   const native = mode.mode === "native";
-  const [mediaState, setMediaState] = useState<ViewerSurfaceSnapshot | null>(null);
+  const [report, setReport] = useState<{ target: string; snapshot: ViewerSurfaceSnapshot } | null>(
+    null,
+  );
   // Retry subscribes to the picture again.
   const [pictureKey, setPictureKey] = useState(0);
   const [paintedTab, setPaintedTab] = useState<string | null>(null);
@@ -242,14 +260,9 @@ export function PlaceBrowserView({
     error: presentationError,
     presented: presentationPresented,
     retry: retryPresentation,
-  } = useBrowserPresentationWait(
-    hostClient,
-    sessionId,
-    tabId,
-    visible && watchable && !awaitingBinding,
-  );
+  } = useBrowserPresentationWait(hostClient, sessionId, tabId, visible && watchable);
   useLayoutEffect(() => {
-    if (!watchable || mode.error || awaitingBinding) {
+    if (!watchable || mode.error) {
       retained.current?.release();
       retained.current = null;
       for (const release of retired.current.splice(0)) release();
@@ -286,7 +299,6 @@ export function PlaceBrowserView({
       onReportError(error);
     }
   }, [
-    awaitingBinding,
     hostClient,
     mode.error,
     mode.mode,
@@ -316,6 +328,17 @@ export function PlaceBrowserView({
     [hostClient, sessionId, tabId],
   );
   const viewer = useSyncExternalStore(subscribeViewer, readViewer, readViewer);
+  const readAuthority = () => hostClient.browserFrames.invalidationKey?.(sessionId, tabId);
+  const authority = useSyncExternalStore(subscribeViewer, readAuthority, readAuthority);
+  const pictureTarget = JSON.stringify([sessionId, tabId, authority, pictureKey]);
+  const mediaState = report?.target === pictureTarget ? report.snapshot : null;
+  const setMediaState = useCallback(
+    (snapshot: ViewerSurfaceSnapshot | null) => {
+      if (snapshot?.phase === "protected") forgetTabStill(hostClient, tabId);
+      setReport(snapshot ? { target: pictureTarget, snapshot } : null);
+    },
+    [hostClient, pictureTarget, tabId],
+  );
   // One state for the person from the control socket and the picture together, and the input
   // it lets through: keys whenever the socket is admitted, a pointer only on a fresh picture.
   const view = browserViewState(viewer, viewerPictureStatus(mediaState), "control");
@@ -380,7 +403,7 @@ export function PlaceBrowserView({
   const nativePlacement = showNative ? placement : null;
   useLayoutEffect(() => {
     if (streamed) return;
-    setMediaState(null);
+    setReport(null);
     setPaintedTab(null);
     setPicture(null);
     setFitAvailable(false);
@@ -511,7 +534,7 @@ export function PlaceBrowserView({
     (frame: BrowserFrameView) => {
       setPicture((previous) => (sameBrowserFrameGeometry(previous, frame) ? previous : frame));
       if (!presentationPresented()) return;
-      setPaintedTab(`${sessionId}:${tabId}`);
+      setPaintedTab(pictureTarget);
       if (!takeKeyboard.current) return;
       takeKeyboard.current = false;
       // After the presented picture has rendered, when the page can take keys.
@@ -520,7 +543,7 @@ export function PlaceBrowserView({
         if (active === null || active === document.body) keyboardRef.current?.focus();
       });
     },
-    [sessionId, tabId, presentationPresented],
+    [pictureTarget, presentationPresented],
   );
 
   const catalogTab = dormant || !tabListed ? undefined : row;
@@ -619,9 +642,18 @@ export function PlaceBrowserView({
     const profileId = listed?.profile?.profileId ?? session?.profileId;
     if (!profileId) return;
     const show = workspace?.nav.beginPlaceOperation();
-    void hostClient
-      .openTab({ kind: "page", url, profileId } as TabTarget)
-      .then((opened) => show?.({ kind: "tab", tabId: opened.tabId }), onReportError);
+    const target = { kind: "page", url, profileId } as TabTarget;
+    const release = preconnectPage(hostClient, target, workspace?.localMachine?.machineId ?? null);
+    void hostClient.openTab(target).then(
+      (opened) => {
+        if (!show?.standing()) release?.();
+        show?.({ kind: "tab", tabId: opened.tabId });
+      },
+      (error: unknown) => {
+        release?.();
+        onReportError(error);
+      },
+    );
   };
 
   const hasBrowser = session !== null || dormant;
@@ -753,8 +785,7 @@ export function PlaceBrowserView({
                     mode.error ??
                     nativePresentation.error,
                 );
-  const prePaint =
-    !ended && (dormant || (streamed ? paintedTab !== `${sessionId}:${tabId}` : !placement));
+  const prePaint = !ended && (dormant || (streamed ? paintedTab !== pictureTarget : !placement));
   const [waitingTab, setWaitingTab] = useState<string | null>(null);
   useEffect(() => {
     setWaitingTab(null);
@@ -1050,6 +1081,7 @@ export function PlaceBrowserView({
           ) : (
             <>
               <BrowserViewport
+                key={pictureTarget}
                 activeSurfaceId={tabId}
                 documentId={shownTab?.documentId}
                 inputEpoch={`${inputEpoch}:${catalogTab?.documentId ?? ""}:${url}:${tab?.loading ?? catalogTab?.loading ?? false}`}
@@ -1074,11 +1106,22 @@ export function PlaceBrowserView({
                     </div>
                   ) : null
                 }
+                openingStill={
+                  visible &&
+                  prePaint &&
+                  watchable &&
+                  viewer.status !== "unavailable" &&
+                  !viewer.error &&
+                  mediaState?.phase !== "protected" &&
+                  (!mediaState || mediaState.picture === "none") ? (
+                    <BrowserOpeningStill hostClient={hostClient} tabId={tabId} />
+                  ) : null
+                }
                 frames={hostClient.browserFrames}
                 keyboardRef={keyboardRef}
                 live={live}
                 pictureKey={pictureKey}
-                pictureSource={pictureSource}
+                pictureSource={watchable && viewer.status !== "unavailable" ? pictureSource : null}
                 occluded={blocked}
                 onCommand={send}
                 onPictureState={setMediaState}

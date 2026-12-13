@@ -17,6 +17,7 @@ import type {
   HostSnapshot,
 } from "@opensteer/client/host";
 import { BrowserCursorStore } from "@opensteer/client/host";
+import { useTabStill } from "@opensteer/client/react";
 import { tabFixture, tabStoreFixture } from "@opensteer/client/test-support";
 import { mockBrowserPoolReport } from "@opensteer/client/mock";
 import {
@@ -856,6 +857,236 @@ describe("the mock Home's page through the media surface stand-in", () => {
       await vi.waitFor(() => expect(usable()).toBe(true));
     } finally {
       host.dispose();
+    }
+  });
+});
+
+describe("visual priority, aspect seeding, recoverable rebinds, and stable gestures", () => {
+  it("prioritizes a newer native poster over an older cached still and seeds page aspect from poster size", () => {
+    const onPageSize = vi.fn();
+    const { container, render } = setup();
+    const cachedStill = { uri: "file:///cached-still.jpg", width: 1440, height: 900 };
+    render("live", true, { still: cachedStill, onPageSize });
+
+    // Before native poster or live frame arrives, the matching cached still is visible.
+    expect(container.querySelector('img[src="file:///cached-still.jpg"]')).not.toBeNull();
+
+    // Native poster arrives with portrait dimensions: hides the older cached still and seeds aspect.
+    act(() =>
+      native.surface?.onMediaState?.({
+        nativeEvent: {
+          phase: "connecting",
+          stale: true,
+          hasPicture: true,
+          posterWidth: 390,
+          posterHeight: 844,
+        },
+      }),
+    );
+    expect(container.querySelector('img[src="file:///cached-still.jpg"]')).toBeNull();
+    expect(onPageSize).toHaveBeenCalledWith({ width: 390, height: 844 });
+  });
+
+  it("keeps the same-target native surface mounted across recoverable session rebinds", () => {
+    const { render, report } = setup();
+    render("live");
+    report();
+    expect(native.surfaces).toBe(1);
+    expect(native.surface?.preserve).toBe(true);
+
+    // Recoverable rebind to a new BrowserSessionId for the same tabId preserves the mounted surface.
+    const reboundSession = {
+      ...session(),
+      id: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000099"),
+    };
+    render("live", true, { session: reboundSession });
+    expect(native.surfaces).toBe(1);
+    expect(native.surface?.preserve).toBe(true);
+  });
+
+  it("cancels an active drag cleanly when stage geometry changes mid-gesture", () => {
+    const { render, report, send } = setup();
+    render("live");
+    report();
+    send.mockClear();
+
+    const start = touch(200, 300);
+    act(() => {
+      native.gestures?.onPanResponderGrant?.(start.event, start.gesture);
+    });
+    // Mid-gesture layout resize changes stage dimensions before the finger moves.
+    native.layout = { height: 480, width: 320, x: 0, y: 0 };
+    render("live");
+
+    const moved = touch(200, 340);
+    act(() => {
+      native.gestures?.onPanResponderMove?.(moved.event, {
+        ...moved.gesture,
+        dx: 0,
+        dy: 40,
+      });
+      native.gestures?.onPanResponderRelease?.(moved.event, {
+        ...moved.gesture,
+        dx: 0,
+        dy: 40,
+      });
+    });
+
+    // Must cancel the disrupted gesture instead of dispatching a wheel or click under stale geometry.
+    expect(send).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "input.wheel" }),
+    );
+    expect(send).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "input.pointer" }),
+    );
+  });
+
+  it("suppresses the old cached still across same-tab session rebinds while the preserved native frame is on screen", () => {
+    const { container, render, report } = setup();
+    const cachedStill = { uri: "file:///old-cached-still.jpg", width: 800, height: 600 };
+    render("live", true, { still: cachedStill });
+    expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).not.toBeNull();
+
+    // Live native frame renders and replaces the cached still.
+    report();
+    expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+    expect(container.textContent).toBe("");
+    expect(usable()).toBe(true);
+
+    // Recoverable session rebind (new session.id, same tabId): the mounted native surface preserves
+    // the live frame on screen, so the old cached still must NEVER flash back over it.
+    const reboundSession = {
+      ...session(),
+      id: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000088"),
+    };
+    render("live", true, { session: reboundSession, still: cachedStill });
+    expect(native.surfaces).toBe(1);
+    expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+    expect(container.textContent).not.toContain("Connecting");
+    expect(container.textContent).toContain("Last picture");
+    expect(usable()).toBe(false);
+
+    // Once the rebound session decodes a live frame, staleness clears normally.
+    report();
+    expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+    expect(container.textContent).toBe("");
+    expect(usable()).toBe(true);
+  });
+
+  it("purges the cached tab still on protected and stays blank across subsequent session rebinds until live resumes", async () => {
+    const { container, hostClient, listed, render, report } = setup();
+    const cachedStill = { uri: "file:///protected-still.jpg", width: 800, height: 600 };
+    // Populate the shared tab-still cache for `hostClient` so we verify `forgetTabStill` purges it.
+    Object.assign(listed, { connection: "connected" });
+    Object.assign(hostClient, {
+      subscribe: () => () => undefined,
+      readBrowserTabStill: vi.fn(async () => ({
+        still: { image: cachedStill.uri, width: 800, height: 600, revision: "rev-1" },
+        unchanged: false,
+      })),
+    });
+
+    let observedStill: { readonly uri: string } | null = null;
+    function StillObserver() {
+      observedStill = useTabStill(hostClient as unknown as HostClient, surfaceId, "stamp-1");
+      return null;
+    }
+    const observerHost = document.createElement("div");
+    document.body.append(observerHost);
+    const observerRoot = createRoot(observerHost);
+    try {
+      await act(async () => {
+        observerRoot.render(<StillObserver />);
+      });
+      await vi.waitFor(() => expect(observedStill?.uri).toBe(cachedStill.uri));
+
+      render("live", true, { still: cachedStill });
+      report();
+
+      // Host reports protected: cached still must be purged via forgetTabStill and hidden immediately.
+      reportOnly({ phase: "protected", reason: "minimized", stale: true, hasPicture: false });
+      expect(observedStill).toBeNull();
+      expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+
+      // Rebinding session.id right after protected (even if caller still passes a stale `still` prop
+      // and native reports connecting) must stay blank — never leaking the cached still.
+      const reboundSession = {
+        ...session(),
+        id: BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000077"),
+      };
+      render("live", true, { session: reboundSession, still: cachedStill });
+      expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+      reportOnly({ phase: "connecting", stale: true, hasPicture: false });
+      expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+
+      // Once a non-protected live frame arrives, normal live display resumes.
+      report();
+      expect(container.querySelector(`img[src="${cachedStill.uri}"]`)).toBeNull();
+      expect(usable()).toBe(true);
+    } finally {
+      act(() => observerRoot.unmount());
+      observerHost.remove();
+    }
+  });
+
+  it("forwards native touch event timestamps so fling velocity is independent of JS arrival jitter", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((callback: FrameRequestCallback) => {
+        rafQueue.push(callback);
+        return rafQueue.length;
+      });
+    const cancelRafSpy = vi
+      .spyOn(globalThis, "cancelAnimationFrame")
+      .mockImplementation(() => undefined);
+    let nowMs = 1_000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    try {
+      const { render, report, send } = setup();
+      render("live");
+      report();
+      send.mockClear();
+
+      // Both start and move arrive in the exact same JS tick (performance.now() === 1000),
+      // while nativeEvent.timestamp advances by 16 ms across a fast flick.
+      const startEvent = {
+        nativeEvent: { locationX: 200, locationY: 300, timestamp: 5_000 },
+      } as GestureResponderEvent;
+      const moveEvent = {
+        nativeEvent: { locationX: 200, locationY: 240, timestamp: 5_016 },
+      } as GestureResponderEvent;
+      const moveGesture = { dx: 0, dy: -60 } as PanResponderGestureState;
+
+      act(() => {
+        native.gestures?.onPanResponderGrant?.(startEvent, {
+          dx: 0,
+          dy: 0,
+        } as PanResponderGestureState);
+        native.gestures?.onPanResponderMove?.(moveEvent, moveGesture);
+        native.gestures?.onPanResponderRelease?.(moveEvent, moveGesture);
+      });
+
+      const initialWheelCount = send.mock.calls.filter(
+        ([, cmd]) => cmd.type === "input.wheel",
+      ).length;
+      expect(initialWheelCount).toBe(1);
+
+      // Advance animation frame by 16 ms: fling momentum MUST fire using native timestamp velocity!
+      nowMs += 16;
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(nowMs);
+      });
+      const afterFlingWheelCount = send.mock.calls.filter(
+        ([, cmd]) => cmd.type === "input.wheel",
+      ).length;
+      expect(afterFlingWheelCount).toBeGreaterThan(initialWheelCount);
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      perfSpy.mockRestore();
     }
   });
 });

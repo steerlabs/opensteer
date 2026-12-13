@@ -433,7 +433,8 @@ export class ElectronBrowserLauncher implements BrowserLauncher {
       onPageCleanupFailure: this.#onPageCleanupFailure,
       onProfileRefused: this.#onProfileRefused,
       protection: (contents) => this.#protection(contents),
-      createView: (options, opener) => this.#views.create(options, opener, request.initialViewport),
+      createView: (options, opener, timing, startRenderer) =>
+        this.#views.create(options, opener, request.initialViewport, timing, startRenderer),
       createHelper: (options) => this.#views.createHelper(options),
       onConnectionWebContents: (id, controlled) => {
         if (controlled) this.#connectionWebContents.add(id);
@@ -996,7 +997,7 @@ class ElectronBrowserContext implements BrowserContext {
         webPreferences: this.#securePreferences(restore !== null),
       },
       timing,
-      restore === null && this.#localProfile !== undefined,
+      restore === null,
     );
     options?.own?.(page);
     try {
@@ -1008,9 +1009,7 @@ class ElectronBrowserContext implements BrowserContext {
         page.restoreHistory(restore.entries, restore.index);
       } else {
         const loading = page.initialLoad ?? page.loadInitialUrl("about:blank");
-        if (this.#localProfile) {
-          void loading.then(() => timing?.("blank-loaded")).catch(() => undefined);
-        } else await loading;
+        void loading.then(() => timing?.("blank-loaded")).catch(() => undefined);
       }
       await this.#announcePage(page);
       timing?.("page-announced");
@@ -1528,6 +1527,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     };
   }
   #paintedSurfaceRevision = -1;
+  #paintedRendererGeneration = -1;
   #metricsSurfaceRevision = 0;
   #renderingDemand = false;
   #placementDemand = 0;
@@ -1650,7 +1650,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         this.#renderingDemand = demanded;
         this.#syncRenderingDemand();
       },
-      () => this.waitForPaint(),
+      () => this.#prepareInput(),
       () => this.#displayScale(),
       authenticator ? ["Page", "Network", "Security", "Runtime"] : [],
       () => timing?.("renderer-ready"),
@@ -1658,6 +1658,10 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       (accept, promptText) =>
         pageBridge.tryHandleNativeDialog(view.webContents, accept, promptText),
       () => this.#dialog !== null,
+      () => ({
+        ready: pageBridge.hasMainFrame(view.webContents),
+        pageScale: pageBridge.pageScale(view.webContents),
+      }),
     );
     // Native surface & editing bridges keep human tabs 100% debugger-free:
     // titles, favicons, navigation, dialogs, script targets, and editing/autofill
@@ -1871,6 +1875,9 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
       this.#fullscreen = false;
     });
     view.webContents.on("did-navigate", () => {
+      // A new document can reuse the same renderer. Its first input still needs a paint.
+      this.#paintedRendererGeneration = -1;
+      this.#paintedSurfaceRevision = -1;
       this.#documentMethod = this.#protection.method();
       this.#mediaPlaying = false;
       this.#invalidateCursor();
@@ -2102,6 +2109,18 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
     return this.#waitForPaint(signal, this.#paintLifecycle.signal);
   }
 
+  #prepareInput(): Promise<void> {
+    if (
+      this.#activeMediaSessions > 0 &&
+      this.#paintedRendererGeneration === this.#hub.rendererGeneration &&
+      !this.isClosed() &&
+      !this.#hub.isCrashed()
+    ) {
+      return Promise.resolve();
+    }
+    return this.waitForPaint();
+  }
+
   async #waitForPaint(signal?: AbortSignal, lifecycle?: AbortSignal): Promise<void> {
     const deadline = performance.now() + paintWaitMs;
     const canceled =
@@ -2198,6 +2217,7 @@ class ElectronBrowserPage implements BrowserPage, ElectronPagePresentation {
         return;
       }
       this.#paintedSurfaceRevision = revision;
+      this.#paintedRendererGeneration = this.#hub.rendererGeneration;
       for (const waiter of this.#paintWaiters) waiter.resolve();
     });
     // Kick the owner compositor for both mounted and resting views so static
@@ -3431,6 +3451,8 @@ class ElectronDebuggerHub {
   readonly #setRenderingDemand: (demanded: boolean) => void;
   readonly #prepareInput: () => Promise<void>;
   readonly #displayScale: () => number;
+  readonly #readWheelMetrics:
+    (() => { readonly ready: boolean; readonly pageScale: number }) | undefined;
   #inputReady: Promise<void> | null = null;
   #deviceScaleFactor: number | null = null;
   readonly #deviceMetricsOwners = new Set<ElectronCdpChannel>();
@@ -3463,10 +3485,12 @@ class ElectronDebuggerHub {
     onProfileRefused?: ElectronBrowserLauncherOptions["onProfileRefused"],
     tryHandleNativeDialog?: (accept: boolean, promptText?: string) => Promise<boolean>,
     hasOpenDialog?: () => boolean,
+    readWheelMetrics?: () => { readonly ready: boolean; readonly pageScale: number },
   ) {
     this.#onProfileRefused = onProfileRefused;
     this.#tryHandleNativeDialog = tryHandleNativeDialog;
     this.#hasOpenDialog = hasOpenDialog;
+    this.#readWheelMetrics = readWheelMetrics;
     this.#persistentPlatformDomains = new Set(persistentPlatformDomains);
     this.#onRendererReady = onRendererReady;
     this.#webContents = webContents;
@@ -3571,6 +3595,10 @@ class ElectronDebuggerHub {
 
   get executionContexts(): Pick<ExecutionContextInventory, "entries"> {
     return this.#contexts;
+  }
+
+  get rendererGeneration(): number {
+    return this.#rendererGeneration;
   }
 
   inputOutstanding(): boolean {
@@ -3691,23 +3719,29 @@ class ElectronDebuggerHub {
       this.#forgetLatestFrames();
     const command = Promise.withResolvers<unknown>();
     this.#pending.add(command.reject);
+    const finish = (outcome: () => void) => {
+      this.#pending.delete(command.reject);
+      outcome();
+      this.#maybeDetachIdle();
+    };
     try {
-      void this.#send(channel, method, parameters, cleanup).then((result) => {
-        if (channel.role === "agent" && method !== "Profiler.stop") {
-          try {
-            this.#agentWorlds.observeResult(method, parameters ?? {}, result);
-          } catch (error) {
-            command.reject(error);
-            return;
+      void this.#send(channel, method, parameters, cleanup).then(
+        (result) => {
+          if (channel.role === "agent" && method !== "Profiler.stop") {
+            try {
+              this.#agentWorlds.observeResult(method, parameters ?? {}, result);
+            } catch (error) {
+              finish(() => command.reject(error));
+              return;
+            }
           }
-        }
-        command.resolve(result);
-      }, command.reject);
+          finish(() => command.resolve(result));
+        },
+        (error: unknown) => finish(() => command.reject(error)),
+      );
     } catch (error) {
-      command.reject(error);
+      finish(() => command.reject(error));
     }
-    const settle = () => this.#pending.delete(command.reject);
-    void command.promise.then(settle, settle);
     return command.promise;
   }
 
@@ -3829,19 +3863,31 @@ class ElectronDebuggerHub {
             typeof parameters.deltaX === "number" &&
             typeof parameters.deltaY === "number"
           ) {
-            const { cssVisualViewport } = z
-              .object({
-                cssVisualViewport: z.object({
-                  zoom: z.number().positive(),
-                  scale: z.number().positive(),
-                }),
-              })
-              .parse(await send("Page.getLayoutMetrics"));
+            const rawZoom =
+              typeof this.#webContents.getZoomFactor === "function"
+                ? this.#webContents.getZoomFactor()
+                : 1;
+            const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+            const wheelMetrics = this.#readWheelMetrics?.();
+            let visualZoom = zoom;
+            let visualScale = wheelMetrics?.pageScale ?? 1;
+            if (!wheelMetrics?.ready && (zoom !== 1 || this.#deviceScaleFactor !== null)) {
+              const { cssVisualViewport } = z
+                .object({
+                  cssVisualViewport: z.object({
+                    zoom: z.number().positive(),
+                    scale: z.number().positive(),
+                  }),
+                })
+                .parse(await send("Page.getLayoutMetrics"));
+              visualZoom = cssVisualViewport.zoom;
+              visualScale = cssVisualViewport.scale;
+            }
             // Chromium divides native wheel deltas by the emulated/native DPR ratio
             // and visual page scale. CDP pointer anchors already use CSS coordinates.
             const density =
               this.#deviceScaleFactor === null ? 1 : this.#deviceScaleFactor / this.#displayScale();
-            const scale = density * cssVisualViewport.zoom * cssVisualViewport.scale;
+            const scale = density * visualZoom * visualScale;
             parameters = {
               ...parameters,
               deltaX: parameters.deltaX * scale,
@@ -3877,7 +3923,6 @@ class ElectronDebuggerHub {
     if (method === "Page.stopScreencast") {
       return this.#castCommand(channel, async () => {
         await this.#leaveCast(channel, this.#rendererGeneration, parameters);
-        this.#maybeDetachIdle();
         return {};
       });
     }
@@ -3906,7 +3951,6 @@ class ElectronDebuggerHub {
           this.#runtimeAttachment = null;
           this.#contexts.clear();
           if (this.#isAttached() && !this.#crashed) await send("Runtime.disable");
-          this.#maybeDetachIdle();
         }
         return {};
       });
@@ -3933,7 +3977,6 @@ class ElectronDebuggerHub {
           channel.enabledDomains.delete(domain);
           if (owners.size === 0 && this.#domainOwners.get(domain) === owners)
             this.#domainOwners.delete(domain);
-          this.#maybeDetachIdle();
           throw error;
         }
       });
@@ -3957,7 +4000,6 @@ class ElectronDebuggerHub {
         channel.enabledDomains.delete(domain);
         if (owners.size === 0 && this.#domainOwners.get(domain) === owners)
           this.#domainOwners.delete(domain);
-        this.#maybeDetachIdle();
         return {};
       });
     }
@@ -4207,7 +4249,6 @@ class ElectronDebuggerHub {
     }, false);
     channel.clearListeners();
     this.#updateThrottling();
-    this.#maybeDetachIdle();
   }
 
   close(): Promise<void> {
@@ -4298,6 +4339,7 @@ class ElectronDebuggerHub {
       this.#outstandingInput.size > 0 ||
       this.#pending.size > 0 ||
       this.#inFlightCommands > 0 ||
+      this.#ownershipPending > 0 ||
       this.#deviceMetricsOwners.size > 0 ||
       this.#focusEmulationOwners.size > 0 ||
       this.#profileInventory !== null ||
@@ -4774,7 +4816,6 @@ class ElectronDebuggerHub {
     this.#pageDisableDeferred = false;
     if (generation !== this.#rendererGeneration || this.#closed || !this.#isAttached()) return;
     await this.#command("Page.disable").catch(() => undefined);
-    this.#maybeDetachIdle();
   }
 
   /**
@@ -5062,15 +5103,14 @@ class ElectronDebuggerHub {
     this.#inFlightCommands += 1;
     this.#pending.add(command.reject);
     const settle = () => {
+      this.#pending.delete(command.reject);
       this.#inFlightCommands = Math.max(0, this.#inFlightCommands - 1);
       if (answered) {
         this.#outstandingInput.delete(answered.promise);
         answered.resolve();
       }
-      queueMicrotask(() => this.#maybeDetachIdle());
+      this.#maybeDetachIdle();
     };
-    const completed = () => this.#pending.delete(command.reject);
-    void command.promise.then(completed, completed);
     try {
       void (
         sessionId
@@ -5200,9 +5240,11 @@ class ElectronDebuggerHub {
     this.#ownershipTail = result.then(
       () => {
         this.#ownershipPending -= 1;
+        if (this.#ownershipPending === 0) this.#maybeDetachIdle();
       },
       () => {
         this.#ownershipPending -= 1;
+        if (this.#ownershipPending === 0) this.#maybeDetachIdle();
       },
     );
     return result;

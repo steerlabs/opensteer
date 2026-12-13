@@ -1,5 +1,5 @@
 import type { MediaSubscribeTarget } from "@opensteer/media";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { type ViewProps } from "react-native";
 import {
   nativeMediaSurfaceView,
@@ -30,7 +30,10 @@ export function MobileMediaSurface({
 }: MediaSurfaceProps) {
   const mock = getMobileMockMedia(hostClient);
   const [NativeSurface] = useState(() => (mock ? null : nativeMediaSurfaceView()));
-  const { endpoint, refreshAuth } = useMobileMediaEndpoint(hostClient, mock === null);
+  const { endpoint, error, retrying, refreshAuth } = useMobileMediaEndpoint(
+    hostClient,
+    mock === null,
+  );
   const onMediaState = useCallback(
     ({ nativeEvent }: { nativeEvent: NativeMediaStatePayload }) => {
       onState(nativeEvent);
@@ -38,6 +41,17 @@ export function MobileMediaSurface({
     },
     [onState, refreshAuth],
   );
+  // Surface terminal cold credential failures so the view can offer Try again instead of staying blank.
+  useEffect(() => {
+    if (mock !== null || endpoint !== null || error === null || retrying) return;
+    onState({
+      phase: "failed",
+      reason: "auth-unavailable",
+      stale: true,
+      hasPicture: false,
+    });
+  }, [endpoint, error, mock, onState, retrying]);
+
   if (mock) return <MockMediaSurface media={mock} {...props} onMediaState={onMediaState} />;
   return NativeSurface && endpoint ? (
     <NativeSurface {...props} {...endpoint} onMediaState={onMediaState} zoomScale={zoomScale} />

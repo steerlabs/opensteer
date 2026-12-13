@@ -55,6 +55,21 @@ type MessagePayload =
     }
   | { readonly type: "stop"; readonly captureId: number };
 
+interface CachedCodecConfig {
+  readonly codec: string;
+  readonly hardwareAcceleration: HardwareAcceleration;
+  readonly bitrateMode?: VideoEncoderBitrateMode;
+}
+
+const H264_CODEC_CANDIDATES = [
+  "avc1.640033",
+  "avc1.64002a",
+  "avc1.4d4028",
+  "avc1.42e033",
+  "avc1.42e028",
+] as const;
+const H264_ACCEL_CANDIDATES = ["prefer-hardware", "no-preference"] as const;
+
 interface ActiveSession {
   readonly stream: number;
   readonly worker: Worker;
@@ -69,11 +84,56 @@ interface ActiveSession {
   fallbackReason: string | undefined;
 }
 
+interface PendingStart {
+  readonly uplinkPort: MessagePort;
+  readonly worker: Worker;
+}
+
 const bridge = (window as unknown as { opensteerMediaEncoder: EncoderBridge })
   .opensteerMediaEncoder;
 const workerUrl = new URL("./worker.js", window.location.href);
 const sessions = new Map<number, ActiveSession>();
-const pendingStarts = new Map<number, MessagePort>();
+const pendingStarts = new Map<number, PendingStart>();
+let cachedCodec: CachedCodecConfig | undefined;
+
+async function probeDefaultCodec(): Promise<CachedCodecConfig | undefined> {
+  if (typeof VideoEncoder === "undefined" || typeof VideoEncoder.isConfigSupported !== "function") {
+    return undefined;
+  }
+  for (const hardwareAcceleration of H264_ACCEL_CANDIDATES) {
+    for (const codec of H264_CODEC_CANDIDATES) {
+      const base: VideoEncoderConfig = {
+        codec,
+        width: 1920,
+        height: 1080,
+        bitrate: 4_000_000,
+        framerate: 30,
+        avc: { format: "annexb" },
+        hardwareAcceleration,
+        latencyMode: "realtime",
+      };
+      try {
+        const cbr = await VideoEncoder.isConfigSupported({ ...base, bitrateMode: "constant" });
+        if (cbr.supported) return { codec, hardwareAcceleration, bitrateMode: "constant" };
+      } catch {
+        // Fall through to default bitrateMode when constant mode is unsupported or rejected.
+      }
+      try {
+        const fallback = await VideoEncoder.isConfigSupported(base);
+        if (fallback.supported) return { codec, hardwareAcceleration };
+      } catch {
+        // Try next candidate.
+      }
+    }
+  }
+  return undefined;
+}
+
+void probeDefaultCodec()
+  .then((result) => {
+    cachedCodec = result;
+  })
+  .catch(() => undefined);
 
 function stopMediaTracks(mediaStream: MediaStream | undefined): void {
   for (const track of mediaStream?.getTracks() ?? []) track.stop();
@@ -115,6 +175,7 @@ function acquireCaptureStream(options: {
   readonly mediaSourceId?: string;
   readonly maxFps: number;
   readonly maxLongSide: number;
+  readonly isCancelled?: () => boolean;
 }): Promise<MediaStream> {
   const fps = options.maxFps > 0 ? options.maxFps : 60;
   // Keep at least a 2560px Retina ceiling on Viz so a desktop viewer joining after
@@ -144,6 +205,7 @@ function acquireCaptureStream(options: {
     } as unknown as MediaStreamConstraints;
     return navigator.mediaDevices.getUserMedia(tabConstraints).catch((error: unknown) => {
       if (
+        options.isCancelled?.() ||
         isSourceUnavailableError(error) ||
         typeof navigator.mediaDevices.getDisplayMedia !== "function"
       ) {
@@ -171,11 +233,15 @@ function stopSession(captureId: number, reason?: string): void {
   const { mediaStream, stream, worker, started } = session;
   session.mediaStream = undefined;
   session.track = undefined;
-  // Give the worker time to send its final thumbnail before terminating it.
-  try {
-    worker.postMessage({ type: "stop", captureId });
-    setTimeout(() => worker.terminate(), 500);
-  } catch {
+  if (started) {
+    // Give the worker time to send its final thumbnail before terminating it.
+    try {
+      worker.postMessage({ type: "stop", captureId });
+      setTimeout(() => worker.terminate(), 500);
+    } catch {
+      worker.terminate();
+    }
+  } else {
     worker.terminate();
   }
   stopMediaTracks(mediaStream);
@@ -249,7 +315,25 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
     uplinkPort.close();
     return;
   }
-  pendingStarts.set(captureId, uplinkPort);
+
+  let pending: PendingStart | undefined;
+  let failed = false;
+  let acquiring = false;
+  let deferredFailureReason: string | null = null;
+  function failStart(reason: string): void {
+    if (failed) return;
+    failed = true;
+    if (pendingStarts.get(captureId) === pending) pendingStarts.delete(captureId);
+    uplinkPort.close();
+    pending?.worker.terminate();
+    if (acquiring) {
+      // Defer start-failed until acquireCaptureStream settles so Main does not grant
+      // the next capture's display slot while this capture's acquisition is still in flight.
+      deferredFailureReason = reason;
+      return;
+    }
+    bridge.sendEvent({ type: "start-failed", captureId, stream, reason });
+  }
 
   const initialMaxFps = payload.maxFps > 0 ? payload.maxFps : 60;
   const initialMaxLongSide = clampLongSide(payload.maxLongSide);
@@ -261,16 +345,26 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
   let fallbackReason: string | undefined = payload.trackless ? "screen-locked" : undefined;
 
   try {
+    // Start the worker concurrently with acquisition. A worker error can arrive
+    // while the source is still pending; dispose of any late tracks below.
+    const worker = new Worker(workerUrl);
+    pending = { uplinkPort, worker };
+    worker.onerror = (error) => failStart(error.message || "worker-error");
+    worker.onmessageerror = () => failStart("worker-message-error");
+    pendingStarts.set(captureId, pending);
+
     if (!payload.trackless) {
+      acquiring = true;
       try {
         mediaStream = await acquireCaptureStream({
           ...(payload.mediaSourceId !== undefined ? { mediaSourceId: payload.mediaSourceId } : {}),
           maxFps: initialMaxFps,
           maxLongSide: initialMaxLongSide,
+          isCancelled: () => failed || pendingStarts.get(captureId) !== pending,
         });
       } catch (error) {
-        if (pendingStarts.get(captureId) !== uplinkPort) {
-          throw new Error("capture-cancelled-during-acquire");
+        if (failed || pendingStarts.get(captureId) !== pending) {
+          throw new Error(deferredFailureReason ?? "capture-cancelled-during-acquire");
         }
         if (isSourceUnavailableError(error)) {
           sourceMode = "still";
@@ -278,13 +372,15 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
         } else {
           throw error;
         }
+      } finally {
+        acquiring = false;
       }
     }
 
-    // Only acknowledge cancellation once capture acquisition has settled. Main can
+    // Only acknowledge cancellation/worker failure once capture acquisition has settled. Main can
     // grant the next request once this capture can no longer ask for a frame.
-    if (pendingStarts.get(captureId) !== uplinkPort) {
-      throw new Error("capture-cancelled-during-acquire");
+    if (failed || pendingStarts.get(captureId) !== pending) {
+      throw new Error(deferredFailureReason ?? "capture-cancelled-during-acquire");
     }
     pendingStarts.delete(captureId);
 
@@ -295,7 +391,6 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
       readable = processor.readable;
     }
 
-    const worker = new Worker(workerUrl);
     const session: ActiveSession = {
       stream,
       worker,
@@ -380,6 +475,7 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
       maxBitrateBps: payload.maxBitrateBps,
       maxFps: payload.maxFps,
       config: payload.config,
+      ...(cachedCodec ? { cachedCodec } : {}),
       ...(readable ? { readable } : {}),
       uplinkPort,
     };
@@ -389,13 +485,18 @@ async function handleStart(payload: StartPayload, uplinkPort: MessagePort): Prom
     worker.postMessage(workerStartMessage, transferables);
   } catch (error) {
     const reason = reasonOf(error);
-    pendingStarts.delete(captureId);
-    uplinkPort.close();
-    if (sessions.has(captureId)) {
+    if (pending && sessions.get(captureId)?.worker === pending.worker) {
+      uplinkPort.close();
       stopSession(captureId, reason);
     } else {
       stopMediaTracks(mediaStream);
-      bridge.sendEvent({ type: "start-failed", captureId, stream, reason });
+      if (deferredFailureReason !== null) {
+        const failure = deferredFailureReason;
+        deferredFailureReason = null;
+        bridge.sendEvent({ type: "start-failed", captureId, stream, reason: failure });
+      } else {
+        failStart(reason);
+      }
     }
   }
 }
@@ -477,15 +578,25 @@ window.addEventListener("message", (event) => {
   } else if (message.type === "swap-source") {
     void handleSwapSource(message);
   } else if (message.type === "stop") {
-    const pendingPort = pendingStarts.get(captureId);
+    const pending = pendingStarts.get(captureId);
     pendingStarts.delete(captureId);
-    pendingPort?.close();
+    pending?.uplinkPort.close();
     stopSession(captureId);
   } else if (message.type === "update-config" || message.type === "still") {
     const session = sessions.get(captureId);
     if (!session?.started) return;
     try {
-      session.worker.postMessage(message);
+      if (
+        message.type === "still" &&
+        message.jpeg instanceof Uint8Array &&
+        message.jpeg.buffer instanceof ArrayBuffer &&
+        message.jpeg.byteOffset === 0 &&
+        message.jpeg.byteLength === message.jpeg.buffer.byteLength
+      ) {
+        session.worker.postMessage(message, [message.jpeg.buffer]);
+      } else {
+        session.worker.postMessage(message);
+      }
     } catch (error) {
       stopSession(captureId, reasonOf(error));
     }

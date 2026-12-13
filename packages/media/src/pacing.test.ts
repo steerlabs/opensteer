@@ -167,9 +167,48 @@ describe("ViewerStreamPacer", () => {
     expect(pacer.outstandingCount).toBe(12);
   });
 
-  it("keeps an opening oversized IDR and its deltas decodable before measuring bandwidth", () => {
+  it.each([131_072, 131_073, 200_000])(
+    "grants a bounded continuous 32 KiB delta allowance behind an opening key of %i bytes until delivery or LAN RTT",
+    (bytes) => {
+      for (const rtt of [null, 80, 400]) {
+        const link = new MediaLinkEstimator();
+        if (rtt !== null) link.roundTrip(rtt, 0);
+        const pacer = new ViewerStreamPacer(1, link);
+        expect(pacer.admit(frame(1, 1, true, bytes), 0, false)).toBe(true);
+        // Small opening deltas fit continuously across the 128 KiB boundary without forcing a 2nd keyframe.
+        expect(pacer.admit(frame(1, 2, false, 16 * 1024), 16, false)).toBe(true);
+        expect(pacer.admit(frame(1, 3, false, 16 * 1024), 32, false)).toBe(true);
+        // A second keyframe or any delta past the 32 KiB startup allowance is still rejected.
+        expect(pacer.admit(frame(1, 4, false, 1), 48, false)).toBe(false);
+        expect(pacer.admit(frame(1, 5, true), 64, false)).toBe(false);
+        expect(pacer.outstandingCount).toBe(3);
+        expect(pacer.bytesInFlight).toBe(bytes + 32 * 1024);
+        expect(pacer.onAck(1, 3, 95)).toBe(true);
+        expect(pacer.readyForKey).toBe(true);
+
+        // When deltas stay within the 32 KiB allowance, ACK keeps the stream decodable with no 2nd IDR.
+        const continuousLink = new MediaLinkEstimator();
+        if (rtt !== null) continuousLink.roundTrip(rtt, 0);
+        const continuous = new ViewerStreamPacer(1, continuousLink);
+        expect(continuous.admit(frame(1, 1, true, bytes), 0, false)).toBe(true);
+        expect(continuous.admit(frame(1, 2, false, 4 * 1024), 16, false)).toBe(true);
+        expect(continuous.admit(frame(1, 3, false, 4 * 1024), 32, false)).toBe(true);
+        expect(continuous.waitingForKey).toBe(false);
+        expect(continuous.onAck(1, 1, 95)).toBe(true);
+        expect(continuous.admit(frame(1, 4, false, 4 * 1024), 96, false)).toBe(true);
+        expect(continuous.waitingForKey).toBe(false);
+      }
+      const link = new MediaLinkEstimator();
+      const pacer = new ViewerStreamPacer(1, link);
+      expect(pacer.admit(frame(1, 1, true, bytes), 0, false)).toBe(true);
+      link.roundTrip(8, 8);
+      expect(pacer.admit(frame(1, 2, false, 128 * 1024), 16, false)).toBe(true);
+    },
+  );
+
+  it("keeps an oversized IDR and its deltas decodable on a fast RTT before measuring bandwidth", () => {
     const link = new MediaLinkEstimator();
-    link.roundTrip(80, 0);
+    link.roundTrip(8, 0);
     const pacer = new ViewerStreamPacer(1, link);
     expect(link.creditBytes(0, limits.maxCreditBytes)).toBe(128 * 1024);
     expect(pacer.admit(frame(1, 1, true, 200 * 1024), 0, false)).toBe(true);
@@ -185,7 +224,7 @@ describe("ViewerStreamPacer", () => {
   it("bounds startup deltas by credit, age, congestion and frame count, without funding another key", () => {
     const opening = (maxOutstandingFrames = 60) => {
       const link = new MediaLinkEstimator();
-      link.roundTrip(80, 0);
+      link.roundTrip(8, 0);
       const pacer = new ViewerStreamPacer(1, link, { ...limits, maxOutstandingFrames });
       expect(pacer.admit(frame(1, 1, true, 200 * 1024), 0, false)).toBe(true);
       return pacer;
@@ -194,7 +233,7 @@ describe("ViewerStreamPacer", () => {
     expect(pacer.admit(frame(1, 2, false, 128 * 1024), 10, false)).toBe(true);
     expect(pacer.admit(frame(1, 3, false, 1), 20, false)).toBe(false);
     expect(opening().admit(frame(1, 2, true), 10, false)).toBe(false);
-    expect(opening().admit(frame(1, 2, false), 331, false)).toBe(false);
+    expect(opening().admit(frame(1, 2, false), 259, false)).toBe(false);
     expect(opening().admit(frame(1, 2, false), 10, true)).toBe(false);
     expect(opening(1).admit(frame(1, 2, false), 10, false)).toBe(false);
   });

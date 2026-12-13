@@ -209,6 +209,11 @@ beforeEach(async () => {
     y: 0,
     toJSON: () => undefined,
   };
+  // Happy DOM provides no 2D context. A successful draw is what enables input.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    drawImage: vi.fn(),
+    clearRect: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue(stage);
   vi.spyOn(HTMLSpanElement.prototype, "getBoundingClientRect").mockReturnValue(stage);
   Object.assign(HTMLElement.prototype, {

@@ -978,6 +978,26 @@ describe("TabCaptureService", () => {
 
     await session.close();
   });
+
+  it("keeps a pre-warmed idle encoder window alive for the 300s default lifecycle and destroys it cleanly on shutdown", async () => {
+    vi.useFakeTimers();
+    const { service } = makeService();
+    const window = await ready(service);
+    expect(window.isDestroyed()).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(window.isDestroyed()).toBe(false);
+    expect(service.health().state).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(window.isDestroyed()).toBe(true);
+    expect(service.health()).toEqual({ state: "idle", respawns: 0 });
+
+    const reopened = await ready(service);
+    expect(reopened.isDestroyed()).toBe(false);
+    await service.close();
+    expect(reopened.isDestroyed()).toBe(true);
+  });
 });
 
 it("models duplicate Electron handlers and their removal", () => {

@@ -198,13 +198,22 @@ function useArrivalSettled(arrival: TabRoute["arrival"]): void {
       if (!event.data.closing) navigation.setParams({ arrival: undefined });
     });
   }, [arrival, navigation]);
-  // The card this tab opened out of lets go once the tab is drawn under it: it arrived with no
-  // transition to wait out, so that is the frame after its first.
+  // The card this tab opened out of overlaps its expansion with mounting this screen and lets go
+  // once both the expansion completes and this screen has drawn. Leaving early cancels the overlay.
+  const [fromCard] = useState(arrival === "card");
+  const [zoomId] = useState<number | undefined>(() =>
+    fromCard ? (zoom?.activeId?.() ?? undefined) : undefined,
+  );
   useEffect(() => {
-    if (arrival !== "card" || zoom === null) return;
-    const frame = requestAnimationFrame(() => zoom.arrived());
-    return () => cancelAnimationFrame(frame);
-  }, [arrival, zoom]);
+    if (!fromCard || zoom === null || zoomId === undefined) return;
+    const frame = requestAnimationFrame(() => zoom.arrived(zoomId));
+    const remove = navigation.addListener("beforeRemove", () => zoom.cancel(zoomId));
+    return () => {
+      cancelAnimationFrame(frame);
+      remove();
+      zoom.cancel(zoomId);
+    };
+  }, [fromCard, navigation, zoom, zoomId]);
 }
 
 const selectAuthorizedUserId = (snapshot: HostSnapshot): string | null =>
@@ -495,13 +504,15 @@ function ViewedTab(
     props.tab.kind === "page" &&
     phoneManager !== null &&
     props.tab.computer.computerId === phoneManager.runnerId;
+  // Keep a previous page viewer paired strictly with its own tabId during activation;
+  // never synthesize a mismatched (oldSessionId, newTabId) viewer pair.
   const viewer: TabViewer | null =
     state.status === "ready"
       ? state.viewer
       : (state.status === "activating" || state.status === "waiting") &&
           props.tab.kind === "page" &&
           last.current?.kind === "page"
-        ? { ...last.current, surfaceId: props.tab.tabId }
+        ? last.current
         : state.status === "waiting" && held !== null
           ? // A page this phone holds is browsed here while the Host is away; it rejoins on return.
             ({ kind: "page", sessionId: held.sessionId, surfaceId: props.tab.tabId } as TabViewer)
@@ -705,6 +716,7 @@ function Focused(
   );
 
   // A new tab asked for from this page's bar answers over the page.
+  const hereId = useHereDeviceId(deploymentId);
   const opening = useScreenAction(
     hostClient,
     tabActionKey("newTab", tab.tabId),
@@ -721,6 +733,7 @@ function Focused(
           navigation,
           hostClient,
           deploymentId,
+          localMachineId: hereId,
           target,
           address: url,
           ...(route.threadId === undefined ? {} : { threadId: route.threadId }),
@@ -730,7 +743,7 @@ function Focused(
         }),
       );
     },
-    [deploymentId, hostClient, navigation, opening, route.threadId, tab],
+    [deploymentId, hereId, hostClient, navigation, opening, route.threadId, tab],
   );
   // Another tab of the same browser takes this one's place in the route, as
   // Safari's tab swipe does; Back still returns where the page came from.
@@ -837,7 +850,6 @@ function Focused(
   const companionShown = companion !== null;
   const pairedChrome = paired && companionShown && viewer.kind === "page";
   const place = useMemo(() => ({ hostClient, tabId: tab.tabId }), [hostClient, tab.tabId]);
-  const hereId = useHereDeviceId(deploymentId);
   const placeAction = useMemo(
     () => ({ onAsk: () => onAsk("task"), onShowAgents }),
     [onAsk, onShowAgents],
@@ -956,7 +968,7 @@ function Focused(
         onViewing={setPage}
         pair={pair}
         sessionId={viewer.sessionId}
-        tabId={route.tabId}
+        tabId={viewer.surfaceId}
       />
     ) : null;
   const companionActions = (threadId: string): readonly NativeMenuOption[] => [

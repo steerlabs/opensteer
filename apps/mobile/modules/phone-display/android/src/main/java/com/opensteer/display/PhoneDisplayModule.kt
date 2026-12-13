@@ -28,6 +28,10 @@ class PhoneDisplayModule : Module() {
     Name("PhoneDisplay")
     // JavaScript reads this before using decodeBytes: an older binary keeps the base64 path.
     Constant("binaryPresentationVersion") { 1 }
+    OnActivityEntersBackground { NativeMediaLinkPool.closeIdleClients() }
+    AsyncFunction("preconnectMediaLink") { endpointUrl: String, authHeader: String, apiVersion: String? ->
+      NativeMediaLinkPool.preconnect(endpointUrl, authHeader, apiVersion ?: "")
+    }
     // The first view stays the module's default view, which older JavaScript requires by module name.
     View(PhoneDisplayView::class) {
       Events("onReady", "onNeedsKeyframe")

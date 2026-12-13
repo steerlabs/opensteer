@@ -163,6 +163,12 @@ public final class IPCConnection: @unchecked Sendable {
   /// reservation bounds queued writes; rechecking the gate drops late samples.
   func sendMedia(_ payload: Data, allowed: @escaping @Sendable () -> Bool) -> Bool {
     guard let framed = try? Frame.encode(payload) else { return false }
+    return sendFramedMedia(framed, allowed: allowed)
+  }
+
+  /// Sends an already length-prefixed media frame without an extra copy.
+  func sendFramedMedia(_ framed: Data, allowed: @escaping @Sendable () -> Bool) -> Bool {
+    guard framed.count >= 4, framed.count - 4 <= Frame.maxBytes else { return false }
     lock.lock()
     let admitted = !isClosed && mediaReady
       && Self.mediaAdmits(queued: mediaQueuedBytes, framed: framed.count)

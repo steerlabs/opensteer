@@ -1,9 +1,12 @@
-import { browserViewerGraceMs, type HostClient } from "@opensteer/client/host";
+import { clientScopeKey } from "@opensteer/client/connections";
+import type { TabTarget } from "@opensteer/core";
+import { browserViewerGraceMs, machineSelfRunnerId, type HostClient } from "@opensteer/client/host";
 import { WebMediaViewerClient, type DesktopMediaPortOpener } from "./media-viewer-client.js";
 
 interface MediaViewerEntry {
   viewer: WebMediaViewerClient | null;
   openDesktopPort?: DesktopMediaPortOpener | undefined;
+  stopAuthority?: (() => void) | undefined;
   stopLifecycle?: (() => void) | undefined;
   pauseTimer: ReturnType<typeof setTimeout> | null;
   unavailable: boolean;
@@ -41,6 +44,12 @@ export function disposeWebMediaViewer(hostClient: HostClient): void {
   const entry = entries.get(hostClient);
   if (!entry || entry.disposed) return;
   entry.disposed = true;
+  closeViewer(entry);
+}
+
+function closeViewer(entry: MediaViewerEntry): void {
+  entry.stopAuthority?.();
+  entry.stopAuthority = undefined;
   if (entry.pauseTimer !== null) {
     clearTimeout(entry.pauseTimer);
     entry.pauseTimer = null;
@@ -51,10 +60,36 @@ export function disposeWebMediaViewer(hostClient: HostClient): void {
   entry.viewer = null;
 }
 
+/** A committed foreground open can overlap the authenticated handshake with tab.open. */
+export function preconnectWebMediaViewer(hostClient: HostClient): (() => void) | undefined {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  const snapshot = hostClient.getSnapshot();
+  if (snapshot.session !== "authenticated" || !snapshot.user || !snapshot.deploymentId) return;
+  return acquireWebMediaViewer(hostClient)?.preconnect();
+}
+
+export function preconnectPage(
+  hostClient: HostClient,
+  target: TabTarget,
+  hereId: string | null,
+): (() => void) | undefined {
+  if (target.kind !== "page") return;
+  if (hereId !== null) {
+    if ("computerId" in target && target.computerId === hereId) return;
+    if ("profileId" in target) {
+      const { machines, browserProfiles } = hostClient.getSnapshot();
+      const here = machines.find((machine) => machine.id === hereId);
+      const home = browserProfiles.find((profile) => profile.id === target.profileId)?.homeRunnerId;
+      if (here && home && machineSelfRunnerId(here) === home) return;
+    }
+  }
+  return preconnectWebMediaViewer(hostClient);
+}
+
 /**
  * Returns the shared off-main-thread `WebMediaViewerClient` for `hostClient`,
  * or `null` when running in a mock/test environment without Worker +
- * `OffscreenCanvas` + `VideoDecoder` or without a real `/v1/media` endpoint.
+ * `OffscreenCanvas` + image or video decoding or without a real `/v1/media` endpoint.
  */
 export function acquireWebMediaViewer(hostClient: HostClient): WebMediaViewerClient | null {
   if (!WebMediaViewerClient.isSupported()) return null;
@@ -63,8 +98,7 @@ export function acquireWebMediaViewer(hostClient: HostClient): WebMediaViewerCli
   if (entry.viewer) {
     if (entry.viewer.workerFailed) {
       entry.unavailable = true;
-      entry.viewer.dispose();
-      entry.viewer = null;
+      closeViewer(entry);
       return null;
     }
     return entry.viewer;
@@ -85,6 +119,32 @@ export function acquireWebMediaViewer(hostClient: HostClient): WebMediaViewerCli
   }
 
   entry.viewer = viewer;
+  // One HostClient can outlive a login. Never lend its previous authenticated socket
+  // to the next login, even when the same person signs in again.
+  const { deploymentId, user, sessionId } = hostClient.getSnapshot();
+  const login = clientScopeKey(hostClient.connection.getSnapshot().scope);
+  const stopLogin = hostClient.connection.subscribe(() => {
+    if (
+      entry.viewer === viewer &&
+      clientScopeKey(hostClient.connection.getSnapshot().scope) !== login
+    )
+      closeViewer(entry);
+  });
+  const stopSession = hostClient.subscribe(() => {
+    if (entry.viewer !== viewer) return;
+    const next = hostClient.getSnapshot();
+    if (
+      next.session !== "authenticated" ||
+      next.deploymentId !== deploymentId ||
+      next.user?.id !== user?.id ||
+      next.sessionId !== sessionId
+    )
+      closeViewer(entry);
+  });
+  entry.stopAuthority = () => {
+    stopLogin();
+    stopSession();
+  };
   const stopLifecycle = hostClient.subscribeLifecycle?.((event) => {
     if (entry.disposed) return;
     if (event === "background") {

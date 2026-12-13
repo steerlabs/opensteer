@@ -5,8 +5,9 @@ import {
   type BrowserTabOpenBinding,
 } from "@opensteer/protocol";
 import { sql } from "kysely";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
+  bindBrowserTabOpen,
   getBrowserTabOpen,
   interruptPendingBrowserTabOpens,
   settleBrowserTabOpen,
@@ -48,11 +49,17 @@ it("settles each open once and interrupts pending operations before a new Host a
         outcome: { kind: "failed", reason: "failed" },
       });
       expect((await read())?.outcome.kind).toBe("pending");
-      await settleBrowserTabOpen(tx, { ...binding, outcome: { kind: "failed", reason: "failed" } });
-      await settleBrowserTabOpen(tx, {
+      const failed = await settleBrowserTabOpen(tx, {
         ...binding,
-        outcome: { kind: "opened", tabId: BrowserSurfaceIdSchema.parse("late-page") },
+        outcome: { kind: "failed", reason: "failed" },
       });
+      expect(failed?.outcome).toEqual({ kind: "failed", reason: "failed" });
+      expect(
+        await settleBrowserTabOpen(tx, {
+          ...binding,
+          outcome: { kind: "opened", tabId: BrowserSurfaceIdSchema.parse("late-page") },
+        }),
+      ).toEqual(failed);
       expect((await read())?.outcome).toEqual({ kind: "failed", reason: "failed" });
       await tx.updateTable("browserTabOpens").set({ binding }).execute();
       await interruptPendingBrowserTabOpens(tx);
@@ -73,6 +80,64 @@ it("settles each open once and interrupts pending operations before a new Host a
       await sql`drop schema tab_open_settlement cascade`.execute(tx);
     });
   } finally {
+    await database.destroy();
+  }
+});
+
+it("admits a pending operation while bounded pruning waits and keeps the latest successful placement", async () => {
+  const database = createDatabase({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL! });
+  const blocker = createDatabase({ connectionString: process.env.OPENSTEER_TEST_DATABASE_URL! });
+  const ownerId = createId("user");
+  const runnerId = createId("runner");
+  const identityKey = "guest";
+  const binding: BrowserTabOpenBinding = {
+    callerUserId: ownerId,
+    idempotencyKey: "new",
+    requestFingerprint: "b".repeat(64),
+    chosenSessionId: createBrowserSessionId(),
+    browserStarted: false,
+    initialPageOperationKey: "opaque",
+    outcome: { kind: "pending" },
+  };
+  try {
+    for (const [idempotencyKey, days] of [
+      ["older", 4],
+      ["remembered", 3],
+    ] as const)
+      await database
+        .insertInto("browserTabOpens")
+        .values({
+          ownerId,
+          runnerId,
+          identityKey,
+          idempotencyKey,
+          createdAt: new Date(Date.now() - days * 86_400_000),
+          binding: {
+            ...binding,
+            idempotencyKey,
+            outcome: { kind: "opened", tabId: BrowserSurfaceIdSchema.parse(idempotencyKey) },
+          },
+        })
+        .execute();
+    await blocker.transaction().execute(async (tx) => {
+      await tx
+        .selectFrom("browserTabOpens")
+        .select("idempotencyKey")
+        .where("ownerId", "=", ownerId)
+        .where("idempotencyKey", "=", "older")
+        .forUpdate()
+        .execute();
+      await bindBrowserTabOpen(database, { binding, identityKey, runnerId });
+      expect(await getBrowserTabOpen(database, ownerId, "new")).toEqual(binding);
+      expect(await getBrowserTabOpen(database, ownerId, "older")).not.toBeNull();
+    });
+    await vi.waitFor(async () =>
+      expect(await getBrowserTabOpen(database, ownerId, "older")).toBeNull(),
+    );
+    expect(await getBrowserTabOpen(database, ownerId, "remembered")).not.toBeNull();
+  } finally {
+    await database.deleteFrom("browserTabOpens").where("ownerId", "=", ownerId).execute();
+    await blocker.destroy();
     await database.destroy();
   }
 });

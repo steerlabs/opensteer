@@ -103,15 +103,20 @@ export interface TabMutation {
   replayed?: boolean;
   currentLayout?: TabLayout;
 }
-const mutationMeta = new WeakMap<
-  TabMutation,
-  { readonly replayed: boolean; readonly currentLayout: TabLayout }
->();
-/** Replay metadata kept out of enumerable receipt fields so concurrent replays remain deep-equal. */
-export function tabMutationMeta(mutation: TabMutation): {
+interface TabMutationState {
+  rows: TabRecord[];
+  layout: TabLayout;
+  insertedPage?: TabRecord;
+}
+interface TabMutationMeta {
   readonly replayed: boolean;
   readonly currentLayout?: TabLayout;
-} {
+  /** The row this transaction inserted, never a replay's historical generation. */
+  readonly insertedPage?: TabRecord;
+}
+const mutationMeta = new WeakMap<TabMutation, TabMutationMeta>();
+/** Local commit witnesses stay out of the serialized command receipt. */
+export function tabMutationMeta(mutation: TabMutation): TabMutationMeta {
   return (
     mutationMeta.get(mutation) ?? {
       replayed: mutation.replayed === true,
@@ -480,10 +485,7 @@ export class TabStore {
     type: string,
     input: unknown,
     authorize: TabAuthorization | undefined,
-    action: (
-      tx: TabTransaction,
-      state: { rows: TabRecord[]; layout: TabLayout },
-    ) => Promise<TabId[]>,
+    action: (tx: TabTransaction, state: TabMutationState) => Promise<TabId[]>,
     includeClosed: TabId[] | "latest" | TabWrite = [],
   ): Promise<TabMutation> {
     z.string().min(1).max(255).parse(key);
@@ -494,7 +496,7 @@ export class TabStore {
         const singleton = await this.singleton(ownerId, includeClosed, tx);
         closed = [includeClosed.id, ...(singleton ? [singleton.id] : [])];
       }
-      const state = await this.#lock(tx, ownerId, closed);
+      const state: TabMutationState = await this.#lock(tx, ownerId, closed);
       const request = canonicalJson(input);
       const replay = await tx
         .selectFrom("commands")
@@ -531,6 +533,8 @@ export class TabStore {
         mutation.changeTabs(tabIds);
       }
       const result = { tabIds, layout: state.layout };
+      if (state.insertedPage)
+        mutationMeta.set(result, { replayed: false, insertedPage: state.insertedPage });
       const principal = await tx
         .selectFrom("principals")
         .select("id")
@@ -581,7 +585,8 @@ export class TabStore {
       "tab.open",
       intent,
       authorize,
-      async (tx, { rows, layout }) => {
+      async (tx, state) => {
+        const { rows, layout } = state;
         if (input.kind === "page") {
           const session = input.pageBinding
             ? await this.#session(tx, input.pageBinding, input.ownerId)
@@ -645,7 +650,12 @@ export class TabStore {
           openerTabId: input.openerTabId ?? null,
           closedPosition: null,
         };
-        await tx.insertInto("personalTabs").values(values).execute(databaseOperationOptions());
+        const insertTab = tx.insertInto("personalTabs").values(values);
+        if (input.kind === "page")
+          state.insertedPage = this.#parse(
+            await insertTab.returningAll().executeTakeFirstOrThrow(databaseOperationOptions()),
+          );
+        else await insertTab.execute(databaseOperationOptions());
         if (input.openerTabId && tabLayoutIds(layout).includes(input.openerTabId)) {
           const opener = position(layout, input.openerTabId);
           insert(layout, input.id, opener);

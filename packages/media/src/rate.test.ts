@@ -66,6 +66,10 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(link.capBps).toBe(MEDIA_INITIAL_BITRATE_BPS);
     link.roundTrip(19, 10);
     expect(link.capBps).toBe(MEDIA_UNPROVEN_CEILING_BPS);
+    expect(new MediaRatePlan(60, link.capBps).plan(2560, 1600)).toEqual({
+      bitrateBps: 14_000_000,
+      fps: 60,
+    });
 
     const limited = new MediaLinkEstimator({
       maximumBitrateBps: 4_000_000,
@@ -82,13 +86,13 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     link.ack(1, 1, 15);
     expect(link.bandwidthBytesPerMs()).toBe(300);
 
-    for (let sequence = 2; sequence <= 8; sequence += 1) {
-      const now = sequence * 26;
+    for (let sequence = 2; sequence <= 13; sequence += 1) {
+      const now = sequence * 20;
       link.sent(1, sequence, 30_000, now);
       link.ack(1, sequence, now + 5);
     }
     expect(link.bandwidthBytesPerMs()).toBe(6_000);
-    for (let sequence = 9; sequence <= 22; sequence += 1) {
+    for (let sequence = 14; sequence <= 27; sequence += 1) {
       const now = sequence * 3_000;
       link.sent(1, sequence, 1_500, now);
       link.ack(1, sequence, now + 5);
@@ -96,6 +100,27 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(link.bandwidthBytesPerMs()).toBe(6_000);
     expect(link.creditBytes(100_000, 1_048_576)).toBe(66_000);
     expect(link.capBps).toBeNull();
+  });
+
+  it("keeps a clean propagation sample through sustained frame ACK delay", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(8, 0);
+    for (let now = 16; now < 30_000; now += 16) link.roundTrip(100, now);
+    expect(link.baseRttMs(30_000)).toBe(8);
+    expect(link.baseRttMs(30_001)).toBe(100);
+  });
+
+  it("relaxes a cut even when saturated delivery repeatedly matches the old peak", () => {
+    const link = new MediaLinkEstimator();
+    link.roundTrip(25, 0);
+    link.stalled(500, 0);
+    expect(link.capBps).toBe(1_750_000);
+    // 1.76 Mbps at 40 fps remains saturated at the first probe (2.2 Mbps).
+    for (let now = 525; now < 6_500; now += 25) {
+      link.sent(1, now, 5_500, now);
+      link.ack(1, now, now + 25);
+    }
+    expect(link.capBps).toBeGreaterThan(2_500_000);
   });
 
   it("uses the longer send interval when ACKs bunch together", () => {
@@ -139,12 +164,12 @@ describe("MediaRatePlan & MediaLinkEstimator", () => {
     expect(link.capBps).toBe(Math.floor(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7) * 0.7));
     link.forgetStream(1);
 
-    for (let now = 2_000; now <= 16_000; now += 500) {
+    for (let now = 2_000; now <= 3_000; now += 500) {
       link.sent(1, now, 100, now);
       link.ack(1, now, now + 5);
     }
     expect(link.capBps).toBeGreaterThan(Math.floor(MEDIA_UNPROVEN_CEILING_BPS * 0.7));
-    for (let now = 16_500; now <= 50_000; now += 500) {
+    for (let now = 3_500; now <= 6_000; now += 500) {
       link.sent(1, now, 100, now);
       link.ack(1, now, now + 5);
     }

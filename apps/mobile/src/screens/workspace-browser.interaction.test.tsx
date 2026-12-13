@@ -58,6 +58,12 @@ const state = vi.hoisted(() => ({
   drawn: true,
   /** Whether this page is still the screen in front, as the stack says when an answer arrives. */
   navigationFocused: true,
+  zoom: null as {
+    readonly activeId: () => number | null;
+    readonly arrived: (id?: number) => void;
+    readonly cancel: (id?: number) => void;
+    readonly open: () => void;
+  } | null,
   refresh: vi.fn(async () => {}),
   realAppView: false,
   hostClient: {} as Record<string, unknown>,
@@ -600,8 +606,8 @@ vi.mock(
   "../ui/placeholder.js",
   async () => (await import("../../test-support/tab-screen-mocks.js")).placeholder,
 );
-// No shell draws a zoom here: a tab that arrives out of its card is tab-zoom's own journey.
-vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => null }));
+// No shell draws a zoom by default; individual tests can supply a mock TabZoom to exercise arrival.
+vi.mock("../shell/tab-zoom.js", () => ({ useTabZoom: () => state.zoom }));
 vi.mock("./deployment-gate.js", () => ({
   DeploymentGate: () => <p data-gate="deployment">Deployment gate</p>,
 }));
@@ -808,6 +814,7 @@ afterEach(() => {
   state.focused = true;
   state.drawn = true;
   state.navigationFocused = true;
+  state.zoom = null;
   state.refresh.mockClear();
   state.hostClient = {};
   state.dispatch.mockReset();
@@ -1381,6 +1388,7 @@ describe("mobile pages", () => {
     expect(state.goBack).not.toHaveBeenCalled();
     state.focused = true;
     state.navigationFocused = true;
+    state.zoom = null;
     await render();
     // A popup returns to the page that opened it, not to the tab beside it.
     expect(state.goBack).toHaveBeenCalledOnce();
@@ -1925,6 +1933,66 @@ describe("the page's bar", () => {
     expect(state.setParams).not.toHaveBeenCalledWith({ arrival: undefined });
     ended(false);
     expect(state.setParams).toHaveBeenCalledExactlyOnceWith({ arrival: undefined });
+  });
+
+  it("scopes card-zoom arrival and cancellation to the captured zoomId and never calls cancel(undefined)", async () => {
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      });
+    const cancelRafSpy = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => {
+      if (typeof id === "number") rafQueue.delete(id);
+    });
+    try {
+      // 1. When no zoom is active (`activeId() === null`), useArrivalSettled bails out and never calls cancel(undefined).
+      const idleZoom = {
+        activeId: vi.fn(() => null),
+        arrived: vi.fn(),
+        cancel: vi.fn(),
+        open: vi.fn(),
+      };
+      state.zoom = idleZoom;
+      await openPage([], { arrival: "card" });
+      act(() => {
+        for (const root of roots.splice(0)) root.unmount();
+      });
+      expect(idleZoom.arrived).not.toHaveBeenCalled();
+      expect(idleZoom.cancel).not.toHaveBeenCalled();
+
+      // 2. When a zoom is active (`activeId() === 7`), passes 7 to both arrived(7) and cancel(7).
+      let currentId: number | null = 7;
+      const activeZoom = {
+        activeId: vi.fn(() => currentId),
+        arrived: vi.fn(),
+        cancel: vi.fn(),
+        open: vi.fn(),
+      };
+      state.zoom = activeZoom;
+      await openPage([], { arrival: "card" });
+      // Even if activeId later changes to another zoom, this screen stays scoped to zoomId 7.
+      currentId = 9;
+      act(() => {
+        const pending = [...rafQueue.values()];
+        rafQueue.clear();
+        for (const cb of pending) cb(16);
+      });
+      expect(activeZoom.arrived).toHaveBeenCalledExactlyOnceWith(7);
+      act(() => {
+        for (const root of roots.splice(0)) root.unmount();
+      });
+      expect(activeZoom.cancel).toHaveBeenCalled();
+      for (const call of activeZoom.cancel.mock.calls) {
+        expect(call).toEqual([7]);
+      }
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 
   it("shows who is in the tab from Ask, and opens an agent's Thread from there, back to it when it is under the page", async () => {
@@ -4708,5 +4776,82 @@ describe("opening a tab while its device is away", () => {
     state.foreground = true;
     await render();
     expect(state.hostClient.activateTab).toHaveBeenCalledTimes(2);
+  });
+
+  it("never pairs a retained previous page viewer with a newly selected tabId during activation", async () => {
+    const first = session("first", "ready", [
+      { id: "tab-first", title: "First", url: "https://first.example" },
+    ]);
+    const second = session("second", "ready", [
+      { id: "tab-second", title: "Second", url: "https://second.example" },
+    ]);
+    const pendingSecond = Promise.withResolvers<TabViewer>();
+    const snap = snapshot([first, second]);
+
+    const { container, render, route } = await setup({ tabId: "tab-first" }, { snapshot: snap });
+    expect(
+      container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
+    ).toBe("tab-first");
+    expect(container.textContent).toContain("Viewing first");
+
+    // Switch to tab-second while tab-second's activation is still in flight.
+    state.activate = () => pendingSecond.promise;
+    route.params = { ...route.params, tabId: "tab-second" };
+    await render();
+
+    // Retained viewer must remain paired with tab-first, NEVER (session=first, tabId=tab-second).
+    const surfaceEl = container.querySelector("[data-expected-surface]");
+    expect(surfaceEl?.getAttribute("data-expected-surface")).toBe("tab-first");
+    expect(container.textContent).toContain("Viewing first");
+
+    // Once tab-second's activation resolves, viewer switches cleanly to (session=second, tabId=tab-second).
+    await act(async () => {
+      pendingSecond.resolve({
+        kind: "page",
+        sessionId: second.id,
+        surfaceId: TabIdSchema.parse("tab-second"),
+      } as TabViewer);
+      await Promise.resolve();
+    });
+    await settle();
+    expect(
+      container.querySelector("[data-expected-surface]")?.getAttribute("data-expected-surface"),
+    ).toBe("tab-second");
+    expect(container.textContent).toContain("Viewing second");
+  });
+
+  it("seeds initial page aspect ratio from a matching portrait still before first frame arrives", async () => {
+    state.layout = { height: 760, width: 390 };
+    // Without a still, the default 16:9 aspect leaves generous room below on a 390x760 phone,
+    // so BrowserPage offers Fit to screen.
+    const defaultSession = session("default-aspect", "ready", [
+      { id: "tab-default", title: "Default", url: "https://default.example" },
+    ]);
+    const withoutStill = await setup(
+      { tabId: "tab-default" },
+      { snapshot: snapshot([defaultSession]) },
+    );
+    expect(withoutStill.container.querySelector('[aria-label="Fit to screen"]')).not.toBeNull();
+
+    // With a matching portrait still (390x760), initial aspect seeds directly from the still
+    // before any live frame or native poster reports size, so the picture already fits full height.
+    state.hostClient.readBrowserTabStill = vi.fn(async () => ({
+      unchanged: false,
+      still: {
+        revision: "rev-portrait",
+        image: "data:image/jpeg;base64,portrait",
+        width: 390,
+        height: 760,
+      },
+    }));
+    const portraitSession = session("portrait", "ready", [
+      { id: "tab-portrait", title: "Portrait", url: "https://portrait.example" },
+    ]);
+    const withStill = await setup(
+      { tabId: "tab-portrait" },
+      { snapshot: snapshot([portraitSession]) },
+    );
+    await settle();
+    expect(withStill.container.querySelector('[aria-label="Fit to screen"]')).toBeNull();
   });
 });

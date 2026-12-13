@@ -1,9 +1,5 @@
 import { MediaLinkClient } from "../../packages/client/src/media/media-link-client.js";
-import {
-  isKeyFrame,
-  type MediaFrameHeader,
-  type MediaSubscribeTarget,
-} from "../../packages/media/src/index.js";
+import { isKeyFrame, type MediaSubscribeTarget } from "../../packages/media/src/index.js";
 import {
   StreamCanvasDecoder,
   type ViewerSurfaceSnapshot,
@@ -49,14 +45,13 @@ export function benchmarkMacViewer(url: string, target: MediaSubscribeTarget, si
   document.body.append(element);
   const canvas = element.transferControlToOffscreen();
   const context = canvas.getContext("2d", { alpha: false })!;
-  let latestDecoded: MediaFrameHeader | undefined;
+  let paintedAt: number | undefined;
   const timestamp = () => performance.timeOrigin + performance.now();
   context.drawImage = new Proxy(context.drawImage, {
     apply(draw, receiver, args) {
       Reflect.apply(draw, receiver, args);
-      if (latestDecoded && args[0] instanceof VideoFrame) {
-        sink.painted(latestDecoded.sequence, timestamp());
-        latestDecoded = undefined;
+      if (args[0] instanceof VideoFrame) {
+        paintedAt = timestamp();
       }
     },
   });
@@ -83,7 +78,10 @@ export function benchmarkMacViewer(url: string, target: MediaSubscribeTarget, si
           return handle.stream;
         },
         decoded(header) {
-          latestDecoded = header;
+          if (paintedAt !== undefined) {
+            sink.painted(header.sequence, paintedAt);
+            paintedAt = undefined;
+          }
           handle.decoded(header);
         },
         requestKeyframe() {

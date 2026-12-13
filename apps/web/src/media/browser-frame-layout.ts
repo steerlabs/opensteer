@@ -43,7 +43,36 @@ export function mediaSnapshotToFrameView(
   const drawn = drawnMediaPicture(snapshot);
   const config = snapshot?.config;
   if (!drawn || !config) return null;
-  const { geometryRevision } = drawn;
+  return frameFromConfig(surfaceId, config, drawn.geometryRevision);
+}
+
+/** Layout may use a poster's aspect before CONFIG. Posters never supply input geometry. */
+export function posterFrameLayout(
+  surfaceId: BrowserSurfaceId,
+  snapshot: ViewerSurfaceSnapshot,
+): BrowserFrameView | null {
+  if (snapshot.picture !== "poster") return null;
+  if (snapshot.config)
+    return frameFromConfig(surfaceId, snapshot.config, snapshot.config.geometryRevision);
+  const size = snapshot.posterSize;
+  if (!size) return null;
+  return {
+    header: {
+      surfaceId,
+      geometryRevision: 0,
+      rasterWidth: size.width,
+      rasterHeight: size.height,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+    },
+  };
+}
+
+function frameFromConfig(
+  surfaceId: BrowserSurfaceId,
+  config: NonNullable<ViewerSurfaceSnapshot["config"]>,
+  geometryRevision: number,
+): BrowserFrameView {
   const captureWidth = config.crop?.width ?? config.viewportWidth;
   const captureHeight = config.crop?.height ?? config.viewportHeight;
   return {
@@ -98,15 +127,20 @@ export function applyBrowserFrameLayout(
     width: stage.clientWidth || bounds.width,
     height: stage.clientHeight || bounds.height,
   };
-  stage.style.setProperty("--browser-frame-aspect", `${region.width} / ${region.height}`);
-  stage.dataset.croppedRight = String(region.width < header.viewportWidth && !!header.capture);
-  stage.dataset.croppedBottom = String(region.height < header.viewportHeight && !!header.capture);
+  const set = (name: string, value: string) => {
+    if (stage.style.getPropertyValue(name) !== value) stage.style.setProperty(name, value);
+  };
+  set("--browser-frame-aspect", `${region.width} / ${region.height}`);
+  const right = String(region.width < header.viewportWidth && !!header.capture);
+  const bottom = String(region.height < header.viewportHeight && !!header.capture);
+  if (stage.dataset.croppedRight !== right) stage.dataset.croppedRight = right;
+  if (stage.dataset.croppedBottom !== bottom) stage.dataset.croppedBottom = bottom;
   const rect = browserPictureContentRect(box, header, allowUpscale);
   if (!rect) return null;
   for (const [key, value] of Object.entries(rect)) {
-    stage.style.setProperty(`--browser-frame-${key}`, `${value}px`);
+    set(`--browser-frame-${key}`, `${value}px`);
   }
-  stage.style.setProperty(
+  set(
     "--browser-region-radius",
     browserFrameCornerRadii(box, rect)
       .map((radius) => `${radius}px`)

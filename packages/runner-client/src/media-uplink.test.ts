@@ -230,6 +230,75 @@ describe("MediaUplink", () => {
     expect(browser.connected).toBe(true);
   });
 
+  it("sheds deltas before the shared socket fills and reserves the hard limit for keys and control", async () => {
+    const policy = { hostOrigin: new URL("http://localhost"), mode: "development" as const };
+    const hostTransport = createHostTransport(policy);
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: vi.fn(),
+      close: vi.fn(),
+    });
+    vi.spyOn(hostTransport, "webSocket").mockReturnValue(
+      socket as unknown as import("ws").WebSocket,
+    );
+    const uplink = new MediaUplink({
+      transport: policy,
+      hostTransport,
+      requestTicket: async () => {},
+    });
+    cleanups.push(() => uplink.deactivate());
+    uplink.activate();
+    await uplink.connectWithTicket("ticket");
+    socket.emit("open");
+    const frame = (
+      flags: number,
+      codec: typeof MediaCodec.H264_ANNEX_B | typeof MediaCodec.JPEG = MediaCodec.H264_ANNEX_B,
+    ) =>
+      encodeFrameRecord(
+        {
+          flags,
+          codec,
+          stream: 1,
+          epoch: 1,
+          sequence: 2,
+          keySequence: 1,
+          ptsMicros: 12,
+          width: 640,
+          height: 480,
+        },
+        new Uint8Array([1]),
+      );
+    const delta = frame(MediaFrameFlags.NONE);
+    expect(uplink.sendRecord(delta)).toBe(true);
+    socket.bufferedAmount = 2 * 1024 * 1024 + 1;
+    expect(uplink.sendRecord(delta)).toBe(false);
+    expect(uplink.sendRecord(frame(MediaFrameFlags.KEY))).toBe(true);
+    expect(uplink.sendRecord(frame(MediaFrameFlags.NONE, MediaCodec.JPEG))).toBe(true);
+    expect(uplink.sendRecord(encodeAckRecord(2, 1, 1))).toBe(true);
+    expect(socket.send).toHaveBeenCalledTimes(4);
+    const port = new FakePort();
+    uplink.attachStreamPort(1, port);
+    port.received.length = 0;
+    port.emit("message", { data: delta });
+    port.emit("message", { data: delta });
+    expect(port.received).toHaveLength(0);
+    socket.bufferedAmount = 0;
+    socket.send.mock.calls[0]![2]();
+    socket.send.mock.calls[1]![2]();
+    expect(port.received).toEqual([encodeKeyReqRecord(1, 0)]);
+    port.emit("message", { data: delta });
+    expect(socket.send).toHaveBeenCalledTimes(4);
+    port.emit("message", { data: frame(MediaFrameFlags.KEY) });
+    port.emit("message", { data: delta });
+    expect(socket.send).toHaveBeenCalledTimes(6);
+    socket.bufferedAmount = 8 * 1024 * 1024;
+    expect(uplink.sendRecord(delta)).toBe(false);
+    expect(socket.close).not.toHaveBeenCalled();
+    expect(uplink.sendRecord(encodeKeyReqRecord(2, 1))).toBe(false);
+    expect(socket.close).toHaveBeenCalledWith(1013, expect.any(String));
+  });
+
   it("uses an explicitly shared HostTransport when provided", async () => {
     const server = createServer();
     const wss = new WebSocketServer({ server, path: "/internal/v1/media" });

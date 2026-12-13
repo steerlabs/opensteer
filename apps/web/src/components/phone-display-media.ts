@@ -11,6 +11,9 @@ import type {
 
 /** Constrained Baseline at level 3.1, the phone's default 1280-pixel picture. */
 const probeCodec = "avc1.42C01F";
+const bufferedPictureSettleMs = 250;
+const decoderStallMs = 900;
+const maxDecodeAgeMs = 1_800;
 
 let decoding: Promise<HardwareAcceleration | null> | null = null;
 let decodingAnswer: HardwareAcceleration | null | undefined;
@@ -72,7 +75,12 @@ export class PhoneDisplayDecoder {
    * a replay repeats sequences that may still be decoding, so they cannot name frames.
    * Compressed payloads are dropped as soon as `decoder.decode(chunk)` accepts them.
    */
-  readonly #pending = new Map<number, DecodedDisplayFrame>();
+  readonly #pending = new Map<number, DecodedDisplayFrame & { submitted: number }>();
+  #lastArrival = 0;
+  #lastOutput = 0;
+  #progressTimer: ReturnType<typeof setTimeout> | null = null;
+  #settleTimer: ReturnType<typeof setTimeout> | null = null;
+  #flushed = false;
   #chunks = 0;
   #acceleration: HardwareAcceleration;
   #decoder: VideoDecoder | null = null;
@@ -88,7 +96,7 @@ export class PhoneDisplayDecoder {
     /** Owns the picture from here: close it once it is superseded. */
     readonly onPicture: (picture: VideoFrame, frame: DecodedDisplayFrame) => void;
     readonly onWaiting?: () => void;
-    /** The decoder failed or could not be configured: only a keyframe recovers it. */
+    /** The decoder failed or a delta arrived after flush. Only a keyframe can resume decoding. */
     readonly onLost?: () => void;
   }) {
     this.#acceleration = options.acceleration;
@@ -121,9 +129,15 @@ export class PhoneDisplayDecoder {
         }
         this.#generation = header.generation;
       }
+      this.#flushed = false;
       this.#setWaiting(false);
-    } else if (this.#waitingForKey || header.generation !== this.#generation) {
+    } else if (this.#flushed || this.#waitingForKey || header.generation !== this.#generation) {
       this.#drop(done);
+      // A quiet screen needs no replay until a delta actually follows the flush.
+      if (this.#flushed && !this.#waitingForKey) {
+        this.#setWaiting(true);
+        this.#onLost();
+      }
       return;
     }
     const decoder = this.#decoder;
@@ -141,12 +155,70 @@ export class PhoneDisplayDecoder {
           data,
         }),
       );
-      this.#pending.set(chunk, { connection, header, replayed });
+      this.#lastArrival = performance.now();
+      this.#pending.set(chunk, { connection, header, replayed, submitted: this.#lastArrival });
       this.#queued.push(done);
+      this.#watchProgress(decoder);
+      this.#scheduleSettleFlush(decoder);
     } catch {
       this.#drop(done);
       this.#failed(decoder);
     }
+  }
+
+  // A drained input queue can still hold the screen's last picture in the reorder buffer.
+  #scheduleSettleFlush(decoder: VideoDecoder): void {
+    if (this.#settleTimer !== null || this.#flushed || !this.#pending.size) return;
+    const quietSince = Math.max(this.#lastArrival, this.#lastOutput);
+    this.#settleTimer = setTimeout(
+      () => {
+        this.#settleTimer = null;
+        if (decoder !== this.#decoder || !this.#pending.size || decoder.decodeQueueSize > 0) return;
+        if (quietSince !== Math.max(this.#lastArrival, this.#lastOutput)) {
+          this.#scheduleSettleFlush(decoder);
+          return;
+        }
+        this.#flushed = true;
+        const lastChunk = this.#chunks - 1;
+        void decoder.flush().catch(() => {
+          // A reset aborts the flush and can reuse this decoder for the next connection.
+          if (this.#pending.has(lastChunk)) this.#failed(decoder);
+        });
+      },
+      Math.max(0, Math.ceil(quietSince + bufferedPictureSettleMs - performance.now())),
+    );
+  }
+
+  #cancelSettleTimer(): void {
+    if (this.#settleTimer !== null) clearTimeout(this.#settleTimer);
+    this.#settleTimer = null;
+  }
+
+  // A dequeue releases transport credit, but only output proves picture progress.
+  // Bound the oldest outstanding frame even if new input keeps arriving.
+  #watchProgress(decoder: VideoDecoder): void {
+    if (decoder !== this.#decoder || this.#progressTimer !== null) return;
+    const oldest = this.#pending.values().next().value;
+    if (!oldest) return;
+    const deadline = Math.min(
+      oldest.submitted + maxDecodeAgeMs,
+      Math.max(oldest.submitted, this.#lastOutput) + decoderStallMs,
+    );
+    const now = performance.now();
+    let delay = deadline - now;
+    // A late dequeue can race the watchdog. Give a lone buffered frame its flush first.
+    if (delay <= 0 && this.#pending.size === 1 && !this.#flushed && decoder.decodeQueueSize === 0) {
+      this.#scheduleSettleFlush(decoder);
+      delay = oldest.submitted + maxDecodeAgeMs - now;
+    }
+    if (delay <= 0) {
+      this.#failed(decoder);
+      return;
+    }
+    this.#progressTimer = setTimeout(() => {
+      this.#progressTimer = null;
+      this.#watchProgress(decoder);
+    }, Math.ceil(delay));
   }
 
   /** Drops everything in flight; the next picture starts at a keyframe. */
@@ -195,6 +267,7 @@ export class PhoneDisplayDecoder {
   #taken(decoder: VideoDecoder): void {
     if (decoder !== this.#decoder) return;
     while (this.#queued.length > decoder.decodeQueueSize) this.#queued.shift()!();
+    if (decoder.decodeQueueSize === 0) this.#scheduleSettleFlush(decoder);
   }
 
   #output(decoder: VideoDecoder, picture: VideoFrame): void {
@@ -212,6 +285,8 @@ export class PhoneDisplayDecoder {
       this.#pending.delete(earlier);
     }
     this.#pending.delete(chunk);
+    this.#lastOutput = performance.now();
+    if (!this.#pending.size) this.#cancelSettleTimer();
     this.stats.decoded += 1;
     this.#onPicture(picture, frame);
   }
@@ -230,6 +305,10 @@ export class PhoneDisplayDecoder {
   }
 
   #release(): void {
+    this.#cancelSettleTimer();
+    this.#flushed = false;
+    if (this.#progressTimer !== null) clearTimeout(this.#progressTimer);
+    this.#progressTimer = null;
     const queued = this.#queued;
     this.#queued = [];
     this.#pending.clear();
@@ -307,8 +386,11 @@ type PictureLease = Pick<
 export class PhoneDisplayPicture {
   readonly #lease: PictureLease;
   readonly #decoder: PhoneDisplayDecoder;
-  /** Each canvas drawn into, and what to tell when it is. */
-  readonly #canvases = new Map<HTMLCanvasElement, (() => void) | undefined>();
+  /** Each view only needs to hear about the first successful draw after attach or clear. */
+  readonly #canvases = new Map<
+    HTMLCanvasElement,
+    { drawn: (() => void) | undefined; painted: boolean }
+  >();
   readonly #listeners = new Set<() => void>();
   readonly #unsubscribe: () => void;
   #latest: {
@@ -365,7 +447,7 @@ export class PhoneDisplayPicture {
 
   /** Draws into this canvas from now on, starting with the current picture. */
   attach(canvas: HTMLCanvasElement, drawn?: () => void): () => void {
-    this.#canvases.set(canvas, drawn);
+    this.#canvases.set(canvas, { drawn, painted: false });
     if (this.#latest) this.#requestDraw();
     return () => this.#canvases.delete(canvas);
   }
@@ -397,8 +479,10 @@ export class PhoneDisplayPicture {
     this.#latest = null;
     if (this.#drawRequest !== null) cancelAnimationFrame(this.#drawRequest);
     this.#drawRequest = null;
-    for (const canvas of this.#canvases.keys())
+    for (const [canvas, view] of this.#canvases) {
+      view.painted = false;
       canvas.getContext("2d", { alpha: false })?.clearRect(0, 0, canvas.width, canvas.height);
+    }
     this.#update({ shown: null, stale: false });
   }
 
@@ -464,8 +548,16 @@ export class PhoneDisplayPicture {
     const latest = this.#latest;
     if (!latest) return;
     const { width, height, generation } = latest.header;
-    for (const canvas of this.#canvases.keys()) drawPicture(canvas, latest.picture, width, height);
-    for (const drawn of this.#canvases.values()) drawn?.();
+    let painted = false;
+    for (const [canvas, view] of this.#canvases) {
+      if (!drawPicture(canvas, latest.picture, width, height)) continue;
+      painted = true;
+      if (!view.painted) {
+        view.painted = true;
+        view.drawn?.();
+      }
+    }
+    if (!painted && this.#canvases.size) return;
     const shown = this.#state.shown;
     const stale = this.#state.stale && latest.connection !== this.#current;
     if (
@@ -497,12 +589,13 @@ export function drawPicture(
   picture: CanvasImageSource,
   width: number,
   height: number,
-): void {
-  if (canvas.width !== width || canvas.height !== height) {
-    canvas.width = width;
-    canvas.height = height;
-  }
-  canvas.getContext("2d", { alpha: false })?.drawImage(picture, 0, 0, width, height);
+): boolean {
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context || context.isContextLost?.()) return false;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  context.drawImage(picture, 0, 0, width, height);
+  return !context.isContextLost?.();
 }
 
 const pictures = new WeakMap<

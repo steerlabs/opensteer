@@ -31,9 +31,10 @@ describe("StreamEncoderWorker", () => {
     };
 
     const encoders: FakeVideoEncoder[] = [];
+    const isConfigSupported = vi.fn(async (_config: VideoEncoderConfig) => ({ supported: true }));
     class FakeVideoEncoder {
-      static async isConfigSupported() {
-        return { supported: true };
+      static isConfigSupported(config: VideoEncoderConfig) {
+        return isConfigSupported(config);
       }
       state: "unconfigured" | "configured" | "closed" = "unconfigured";
       encodeQueueSize = 0;
@@ -108,14 +109,16 @@ describe("StreamEncoderWorker", () => {
       return { width: 1600, height: 1000, close: () => (seen.closed = true) };
     });
     const draws: Array<{ enabled: boolean; quality: string }> = [];
+    const canvases: Array<{ width: number; height: number }> = [];
     vi.stubGlobal(
       "OffscreenCanvas",
       class {
-        readonly width: number;
-        readonly height: number;
+        width: number;
+        height: number;
         constructor(width: number, height: number) {
           this.width = width;
           this.height = height;
+          canvases.push(this);
         }
         getContext() {
           return {
@@ -156,6 +159,8 @@ describe("StreamEncoderWorker", () => {
     return {
       workerEvents,
       encoders,
+      isConfigSupported,
+      canvases,
       bitmaps,
       draws,
       FakeVideoFrame,
@@ -462,7 +467,11 @@ describe("StreamEncoderWorker", () => {
       deviceScaleFactor: 1,
       geometryRevision: 1,
     };
-    const start = (env: ReturnType<typeof setupEnvironment>, maxLongSide = 2560) =>
+    const start = (
+      env: ReturnType<typeof setupEnvironment>,
+      maxLongSide = 2560,
+      initialConfig = config,
+    ) =>
       new StreamEncoderWorker({
         type: "start",
         captureId: 107,
@@ -471,7 +480,7 @@ describe("StreamEncoderWorker", () => {
         maxLongSide,
         maxBitrateBps: 4_000_000,
         maxFps: 60,
-        config,
+        config: initialConfig,
         readable: env.readable,
         uplinkPort: env.uplinkPort as unknown as MessagePort,
       });
@@ -490,6 +499,67 @@ describe("StreamEncoderWorker", () => {
       });
     const pictures = (env: ReturnType<typeof setupEnvironment>) =>
       env.workerEvents.filter((event) => (event as { type?: string }).type === "picture");
+
+    it("preserves the original resize deadline across revisions with the same target", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env, 2560, { ...config, viewportWidth: 800, viewportHeight: 600 });
+      try {
+        env.enqueueFrame(800, 600, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "key");
+        const target = { ...config, viewportWidth: 1200, viewportHeight: 600 };
+        worker.updateConfig(2, { ...target, geometryRevision: 2 });
+        await vi.advanceTimersByTimeAsync(80);
+        worker.updateConfig(3, { ...target, geometryRevision: 3 });
+        await vi.advanceTimersByTimeAsync(69);
+        env.enqueueFrame(800, 600, 150_000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(env.encoders[0]!.encoded).toHaveLength(1);
+        expect(env.posted.filter((r) => r.type === MediaRecordType.CONFIG)).toHaveLength(1);
+        // A clamped raster is accepted at the first deadline, not 150 ms after revision 3.
+        await vi.advanceTimersByTimeAsync(1);
+        env.enqueueFrame(1100, 550, 151_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "key");
+        expect(env.posted.findLast((r) => r.type === MediaRecordType.CONFIG)?.body).toMatchObject({
+          geometryRevision: 3,
+          captureWidth: 1100,
+          captureHeight: 550,
+        });
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("preempts the poster deadline to refine new activity after 100 ms", async () => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const worker = start(env);
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "key");
+        await vi.advanceTimersByTimeAsync(100);
+        output(env, "delta");
+        await vi.advanceTimersByTimeAsync(50);
+        env.enqueueFrame(1280, 800, 151_000);
+        await vi.advanceTimersByTimeAsync(0);
+        output(env, "delta");
+        const encoder = env.encoders[0]!;
+        await vi.advanceTimersByTimeAsync(99);
+        expect(encoder.encoded).toHaveLength(3);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(encoder.encoded).toHaveLength(4);
+        output(env, "delta");
+        const last = env.posted.findLast((r) => r.type === MediaRecordType.FRAME);
+        expect(last!.header.flags & MediaFrameFlags.REFINE).toBe(MediaFrameFlags.REFINE);
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    });
 
     it("leaves a settled encoder alone when RATE gives the same even output size", async () => {
       vi.useFakeTimers();
@@ -1447,6 +1517,523 @@ describe("StreamEncoderWorker", () => {
         (r) => r.type === MediaRecordType.FRAME && (r.header.flags & MediaFrameFlags.REFINE) !== 0,
       );
       expect(refined).toHaveLength(1);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    "falls back to default bitrate mode after async CBR rejection (cached=%s)",
+    async (cached) => {
+      vi.useFakeTimers();
+      const env = setupEnvironment();
+      const cachedCodec = {
+        codec: "avc1.640033",
+        hardwareAcceleration: "prefer-hardware",
+        bitrateMode: "constant",
+      } as const;
+      const worker = new StreamEncoderWorker({
+        type: "start",
+        captureId: 213,
+        stream: 23,
+        epoch: 1,
+        maxLongSide: 2560,
+        maxBitrateBps: 4_000_000,
+        maxFps: 60,
+        config: {
+          viewportWidth: 1280,
+          viewportHeight: 800,
+          deviceScaleFactor: 1,
+          geometryRevision: 1,
+        },
+        ...(cached ? { cachedCodec } : {}),
+        readable: env.readable,
+        uplinkPort: env.uplinkPort as unknown as MessagePort,
+      });
+      try {
+        env.enqueueFrame(1280, 800, 1_000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(env.encoders[0]!.configurations[0]).toMatchObject(cachedCodec);
+        // isConfigSupported advertises CBR, and configure returns before the error callback.
+        env.encoders[0]!.emitError(new Error("CBR initialization failed"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(env.encoders).toHaveLength(2);
+        const fallback = env.encoders[1]!;
+        expect(fallback.configurations[0]?.bitrateMode).toBeUndefined();
+        expect(fallback.configurations[0]?.hardwareAcceleration).toBe("prefer-hardware");
+        expect(fallback.encoded[0]?.keyFrame).toBe(true);
+        fallback.emitChunk({
+          type: "key",
+          timestamp: fallback.encoded[0]!.timestamp,
+          byteLength: 6,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x65, 1]);
+          },
+        });
+        expect(env.posted.filter((r) => r.type === MediaRecordType.FRAME)).toHaveLength(1);
+        expect(env.workerEvents).not.toContainEqual(expect.objectContaining({ type: "fatal" }));
+      } finally {
+        await worker.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("uses cachedCodec without probing, prefers constant bitrateMode with fallback, and re-probes if configure throws", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 209,
+      stream: 19,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      cachedCodec: {
+        codec: "avc1.4d0033",
+        hardwareAcceleration: "prefer-hardware",
+        bitrateMode: "constant",
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      // Cached codec avoids any VideoEncoder.isConfigSupported probe on first frame.
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.isConfigSupported).not.toHaveBeenCalled();
+      expect(env.encoders).toHaveLength(1);
+      expect(env.encoders[0]!.configurations[0]).toMatchObject({
+        codec: "avc1.4d0033",
+        hardwareAcceleration: "prefer-hardware",
+        bitrateMode: "constant",
+      });
+    } finally {
+      await worker.stop();
+    }
+
+    // When CBR is unsupported, probe gracefully omits bitrateMode instead of failing.
+    const env2 = setupEnvironment();
+    env2.isConfigSupported.mockImplementation(async (cfg: VideoEncoderConfig) => ({
+      supported: cfg.bitrateMode === undefined,
+    }));
+    const worker2 = new StreamEncoderWorker({
+      type: "start",
+      captureId: 210,
+      stream: 20,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env2.readable,
+      uplinkPort: env2.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env2.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env2.encoders).toHaveLength(1);
+      expect(env2.encoders[0]!.configurations[0]!.bitrateMode).toBeUndefined();
+    } finally {
+      await worker2.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("advances re-encode PTS by real elapsed wall-clock microseconds instead of +1000us", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 211,
+      stream: 21,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 10_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 10_000,
+        byteLength: 4_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(21, 0x1_0001, 1) });
+
+      // 100ms refine pass re-encodes the same retained frame -> PTS advances by ~100_000us, not +1_000us.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(encoder.encoded).toHaveLength(2);
+      expect(encoder.encoded[1]!.timestamp).toBe(110_000);
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: encoder.encoded[1]!.timestamp,
+        byteLength: 500,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(21, 0x1_0001, 2) });
+
+      // KEYREQ 2.5s later -> clamped to MAX_REENCODE_DELTA_US (1_000_000us).
+      await vi.advanceTimersByTimeAsync(2_500);
+      env.uplinkPort.onmessage?.({ data: encodeKeyReqRecord(21, 0x1_0001) });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.encoded).toHaveLength(3);
+      expect(encoder.encoded[2]!.timestamp).toBe(1_110_000);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops pre-resize frames before 150ms deadline, avoids double-epoch bump on resize, and never deadlocks on clamped sizes", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 212,
+      stream: 22,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+      const initialConfigs = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
+      expect(initialConfigs).toHaveLength(1);
+      const epochBefore =
+        initialConfigs[0]!.type === MediaRecordType.CONFIG ? initialConfigs[0]!.body.epoch : 0;
+
+      // Resize viewport: updateConfig bumps localEpoch once (0x1_0001 -> 0x1_0002).
+      worker.updateConfig(2, {
+        viewportWidth: 900,
+        viewportHeight: 600,
+        deviceScaleFactor: 1,
+        geometryRevision: 2,
+      });
+
+      // Stale pre-resize frame at old dimensions (1280x800) within 150ms must be dropped cleanly.
+      await vi.advanceTimersByTimeAsync(30);
+      env.enqueueFrame(1280, 800, 31_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+
+      // Matching post-resize frame (900x600) creates the new encoder WITHOUT a second localEpoch bump!
+      await vi.advanceTimersByTimeAsync(20);
+      env.enqueueFrame(900, 600, 51_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(2);
+      const configsAfterResize = env.posted.filter((r) => r.type === MediaRecordType.CONFIG);
+      expect(configsAfterResize).toHaveLength(2);
+      const resizeEpoch =
+        configsAfterResize[1]!.type === MediaRecordType.CONFIG
+          ? configsAfterResize[1]!.body.epoch
+          : 0;
+      expect(resizeEpoch).toBe(epochBefore + 1);
+
+      // Second resize where Viz clamps to unexpected dimensions -> past 150ms deadline, frame is accepted (no deadlock).
+      worker.updateConfig(3, {
+        viewportWidth: 1400,
+        viewportHeight: 900,
+        deviceScaleFactor: 1,
+        geometryRevision: 3,
+      });
+      await vi.advanceTimersByTimeAsync(160);
+      env.enqueueFrame(1366, 878, 211_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(3);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("syncs Viz capture FPS to plan.fps with 500ms hysteresis and applies live configure at queueSize 1", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 213,
+      stream: 23,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 8_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    const captureRates = () =>
+      env.workerEvents
+        .filter(
+          (e): e is { type: "capture-rate"; maxFps: number } =>
+            (e as { type?: string }).type === "capture-rate",
+        )
+        .map((e) => e.maxFps);
+
+    try {
+      // Frame 1 leaves encodeQueueSize === 1.
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      expect(encoder.encodeQueueSize).toBe(1);
+      expect(encoder.configurations).toHaveLength(1);
+
+      // Constrained link drops plan.fps (e.g. 60 -> 15 or 20) and severely cuts bitrate.
+      env.uplinkPort.onmessage?.({
+        data: encodeRateRecord({
+          stream: 23,
+          maxBitrateBps: 800_000,
+          maxFps: 60,
+          maxLongSide: 0,
+        }),
+      });
+
+      // Next frame while encodeQueueSize === 1 applies live configure immediately (no full-drain bubble!).
+      await vi.advanceTimersByTimeAsync(120);
+      env.enqueueFrame(1280, 800, 121_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(encoder.configurations).toHaveLength(2);
+      expect(encoder.configurations[1]!.bitrate).toBe(800_000);
+      const lowFps = encoder.configurations[1]!.framerate!;
+      expect(lowFps).toBeLessThan(60);
+
+      // First plan.fps drop applies immediately, and a rapid follow-up recovery within 500ms waits for hysteresis!
+      expect(captureRates()).toEqual([lowFps]);
+      env.uplinkPort.onmessage?.({
+        data: encodeRateRecord({
+          stream: 23,
+          maxBitrateBps: 8_000_000,
+          maxFps: 60,
+          maxLongSide: 0,
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(captureRates()).toEqual([lowFps]);
+      await vi.advanceTimersByTimeAsync(350);
+      expect(captureRates()).toEqual([lowFps, 60]);
+    } finally {
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("avoids per-frame refine timer churn and reuses one OffscreenCanvas across poster epochs", async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 214,
+      stream: 24,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder = env.encoders[0]!;
+      encoder.emitChunk({
+        type: "key",
+        timestamp: 1_000,
+        byteLength: 4_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(24, 0x1_0001, 1) });
+
+      // Stream 10 frames at ~60Hz (every 17ms) while refine timer is already armed (100ms).
+      // Because a single armed timer checks #lastActivityMs, 60Hz frames must NOT re-arm refine setTimeout on every frame.
+      const timersBeforeBurst = setTimeoutSpy.mock.calls.length;
+      for (let i = 1; i <= 5; i += 1) {
+        await vi.advanceTimersByTimeAsync(17);
+        const ts = 1_000 + i * 17_000;
+        env.enqueueFrame(1280, 800, ts);
+        await vi.advanceTimersByTimeAsync(0);
+        encoder.emitChunk({
+          type: "delta",
+          timestamp: ts,
+          byteLength: 1_000,
+          copyTo(dest) {
+            dest.set([0, 0, 0, 1, 0x41]);
+          },
+        });
+        env.uplinkPort.onmessage?.({ data: encodeAckRecord(24, 0x1_0001, i + 1) });
+      }
+      const refineTimersDuringBurst = setTimeoutSpy.mock.calls
+        .slice(timersBeforeBurst)
+        .filter(([, delay]) => delay === 100);
+      expect(refineTimersDuringBurst).toHaveLength(0);
+
+      // Let quiescence refine converge -> jumps straight to poster timer and allocates 1 OffscreenCanvas.
+      await vi.advanceTimersByTimeAsync(150);
+      const refineFrame = encoder.encoded.at(-1)!;
+      encoder.emitChunk({
+        type: "delta",
+        timestamp: refineFrame.timestamp,
+        byteLength: 200,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(24, 0x1_0001, 7) });
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(env.canvases).toHaveLength(1);
+
+      // Resize into a new epoch and let a second poster fire -> reuses the EXACT same OffscreenCanvas!
+      worker.updateConfig(2, {
+        viewportWidth: 960,
+        viewportHeight: 600,
+        deviceScaleFactor: 1,
+        geometryRevision: 2,
+      });
+      env.enqueueFrame(960, 600, 2_000_000);
+      await vi.advanceTimersByTimeAsync(0);
+      const encoder2 = env.encoders[1]!;
+      encoder2.emitChunk({
+        type: "key",
+        timestamp: 2_000_000,
+        byteLength: 3_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+      env.uplinkPort.onmessage?.({ data: encodeAckRecord(24, 0x1_0002, 1) });
+      await vi.advanceTimersByTimeAsync(100);
+      const refineFrame2 = encoder2.encoded.at(-1)!;
+      encoder2.emitChunk({
+        type: "delta",
+        timestamp: refineFrame2.timestamp,
+        byteLength: 200,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x41]);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(env.canvases).toHaveLength(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      await worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects an unproven codec that silently drains encodeQueueSize to 0 without emitting a first frame", async () => {
+    vi.useFakeTimers();
+    const env = setupEnvironment();
+    const worker = new StreamEncoderWorker({
+      type: "start",
+      captureId: 215,
+      stream: 25,
+      epoch: 1,
+      maxLongSide: 2560,
+      maxBitrateBps: 4_000_000,
+      maxFps: 60,
+      config: {
+        viewportWidth: 1280,
+        viewportHeight: 800,
+        deviceScaleFactor: 1,
+        geometryRevision: 1,
+      },
+      readable: env.readable,
+      uplinkPort: env.uplinkPort as unknown as MessagePort,
+    });
+    try {
+      env.enqueueFrame(1280, 800, 1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(env.encoders).toHaveLength(1);
+      const firstEncoder = env.encoders[0]!;
+      const firstTuple = {
+        codec: firstEncoder.configurations[0]!.codec,
+        hardwareAcceleration: firstEncoder.configurations[0]!.hardwareAcceleration,
+        bitrateMode: firstEncoder.configurations[0]!.bitrateMode,
+      };
+
+      // Simulate an unproven encoder that silently drops the frame and drains encodeQueueSize to 0
+      // without invoking output() or error().
+      firstEncoder.encodeQueueSize = 0;
+
+      await vi.advanceTimersByTimeAsync(3_600);
+      expect(env.encoders.length).toBeGreaterThanOrEqual(2);
+      expect(
+        env.workerEvents.some(
+          (event) =>
+            (event as { type?: string; kind?: string; reason?: string }).type === "diagnostic" &&
+            (event as { kind?: string }).kind === "encoder-recovered" &&
+            (event as { reason?: string }).reason === "encoder-queue-stalled",
+        ),
+      ).toBe(true);
+
+      const secondEncoder = env.encoders[1]!;
+      expect({
+        codec: secondEncoder.configurations[0]!.codec,
+        hardwareAcceleration: secondEncoder.configurations[0]!.hardwareAcceleration,
+        bitrateMode: secondEncoder.configurations[0]!.bitrateMode,
+      }).not.toEqual(firstTuple);
+
+      secondEncoder.emitChunk({
+        type: "key",
+        timestamp: secondEncoder.encoded[0]!.timestamp,
+        byteLength: 4_000,
+        copyTo(dest) {
+          dest.set([0, 0, 0, 1, 0x65]);
+        },
+      });
+      expect(env.posted.some((record) => record.type === MediaRecordType.FRAME)).toBe(true);
     } finally {
       await worker.stop();
       vi.useRealTimers();

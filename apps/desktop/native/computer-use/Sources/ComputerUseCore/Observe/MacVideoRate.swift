@@ -22,6 +22,9 @@ struct MacVideoRate: Equatable {
 
   static let minBitrate = 150_000
   static let maxBitrate = 20_000_000
+  /// Synced with `MEDIA_UNPROVEN_CEILING_BPS` in `packages/media/src/rate.ts`
+  /// so Retina Mac windows sustain 60 fps on gigabit LAN before saturation proof.
+  static let unprovenCeiling = 14_000_000
   static let legacyBitrate = 2_500_000
   static let ceilingBitsPerPixel = 0.15
   /// The Host's `legibleLongSide` shrinks display pictures to keep this at the slowest cadence.
@@ -43,11 +46,24 @@ struct MacVideoRate: Equatable {
     mode = .negotiated(cap: cap)
   }
 
+  /// The uncapped full-quality bitrate target for this picture size and frame rate.
+  func targetCeiling(width: Int, height: Int) -> Int {
+    guard case .negotiated = mode else { return Self.legacyBitrate }
+    let sized = Int(Double(max(1, width * height)) * Double(maxFps) * Self.ceilingBitsPerPixel)
+    return max(Self.minBitrate, min(max(sized, 1_500_000), Self.maxBitrate))
+  }
+
+  /// True when either the viewer's link cap or this Mac's uplink estimate constrains
+  /// a negotiated encoder below its full-quality bitrate target for this raster size.
+  func isConstrained(width: Int, height: Int) -> Bool {
+    guard case .negotiated = mode else { return false }
+    return plan(width: width, height: height).bitrate < targetCeiling(width: width, height: height)
+  }
+
   /// The budget before this Mac's own link estimate.
   func ceiling(width: Int, height: Int) -> Int {
     guard case .negotiated(let cap) = mode else { return Self.legacyBitrate }
-    let sized = Int(Double(max(1, width * height)) * Double(maxFps) * Self.ceilingBitsPerPixel)
-    return max(Self.minBitrate, min(max(sized, 1_500_000), cap ?? Self.maxBitrate, Self.maxBitrate))
+    return max(Self.minBitrate, min(targetCeiling(width: width, height: height), cap ?? Self.maxBitrate))
   }
 
   func plan(width: Int, height: Int) -> Plan {
