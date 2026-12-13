@@ -27,7 +27,6 @@
     "@effect/platform-node": "4.1.4",
     "@opensteer/plugin-engine-app-cache": "workspace:*",
     "@opensteer/plugin-engine-app-data": "workspace:*",
-    "@opensteer/plugin-credentials": "workspace:*",
     "@opensteer/plugin-engine-reactivity": "workspace:*",
     "@opensteer/plugin-engine-telemetry": "workspace:*",
     "@opensteer/plugin-engine-utils": "workspace:*",

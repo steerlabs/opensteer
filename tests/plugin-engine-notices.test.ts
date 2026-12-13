@@ -16,12 +16,3 @@ test("retains the database package's supplemental attribution and permission", a
     "The above copyright notice and this permission notice shall be included",
   );
 });
-
-test("the plugin engine and framework share the MIT source notice", async () => {
-  const notices = await readFile(new URL("../THIRD_PARTY_NOTICES.md", import.meta.url), "utf8");
-  const section = notices.split(/^## /mu).find((text) => text.includes("`packages/plugin-engine`"));
-  expect(section).toMatch(/`packages\/plugin-framework` derives from snapshot `[0-9a-f]{40}`/u);
-  expect(section).toMatch(/`packages\/plugin-host` derive from snapshot `[0-9a-f]{40}`/u);
-  expect(section).toMatch(/`packages\/plugin-credentials` derives from snapshot `[0-9a-f]{40}`/u);
-  expect(section?.split("###")[0]).toContain("MIT License");
-});

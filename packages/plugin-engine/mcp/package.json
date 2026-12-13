@@ -5,7 +5,6 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./program": "./src/program.ts",
     "./browser": "./src/contracts/browser.ts"
   },
   "dependencies": {

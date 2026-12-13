@@ -13,7 +13,6 @@ export interface MissingStopConditions {
   readonly engine: string;
   readonly executions: string;
   readonly workflows: string;
-  readonly host?: string;
 }
 
 type AttemptOutcome =
@@ -23,8 +22,6 @@ export type PluginStopServicePort = Pick<PluginService, "state" | "agentWork"> &
   Partial<Pick<PluginService, "waitForCleanup">>;
 
 export interface PluginStopCoordinatorOptions {
-  readonly background?: () =>
-    Pick<import("./host/host-background.js").HostBackground, "agentWork"> | undefined;
   readonly pluginService: () => PluginStopServicePort | undefined;
   readonly pluginExecutions: () => Pick<PluginExecutions, "stopAgentWork"> | undefined;
   readonly hasUnfinishedWorkflows: () => Promise<boolean>;
@@ -117,11 +114,6 @@ export class PluginStopCoordinator {
     this.#enqueueAttempt(identity, mode, this.#generation, 1);
   }
 
-  /** Wait for attempts already queued for this registration, excluding any later retry. */
-  settled(): Promise<void> {
-    return this.#tail;
-  }
-
   close(): void {
     this.#closed = true;
     this.#cancelPending();
@@ -192,25 +184,15 @@ export class PluginStopCoordinator {
     const executions = this.#options.pluginExecutions();
     if (!service || !executions) return;
 
-    const background = this.#options.background?.();
-    const [outcome, host] = await Promise.all([
-      this.#attempt(service, executions, mode),
-      background
-        ? settle(background.agentWork(mode !== null, AbortSignal.timeout(this.#attemptTimeoutMs)))
-        : undefined,
-    ]);
+    const outcome = await this.#attempt(service, executions, mode);
     if (!this.#stillActive(identity, generation)) return;
-    const hostResult = host && settledBool(host, true);
-    if (outcome.proved && (!hostResult || hostResult === "ok")) {
+    if (outcome.proved) {
       if (mode !== null) this.#proof = mode;
       this.#lastWarn = undefined;
       return;
     }
     const retryInMs = this.#scheduleRetry(identity, mode, generation, attempt);
-    this.#warnIfDue(identity, mode, attempt, retryInMs, service.state().status, {
-      ...(outcome.proved ? { engine: "ok", executions: "ok", workflows: "ok" } : outcome.missing),
-      ...(hostResult ? { host: hostResult } : {}),
-    });
+    this.#warnIfDue(identity, mode, attempt, retryInMs, service.state().status, outcome.missing);
   }
 
   async #attempt(
@@ -290,7 +272,7 @@ export class PluginStopCoordinator {
     engineStatus: string,
     missing: MissingStopConditions,
   ): void {
-    const key = `${missing.engine}\0${missing.executions}\0${missing.workflows}\0${missing.host ?? ""}`;
+    const key = `${missing.engine}\0${missing.executions}\0${missing.workflows}`;
     const now = this.#now();
     if (
       this.#lastWarn &&

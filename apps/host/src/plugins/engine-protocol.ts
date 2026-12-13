@@ -136,27 +136,6 @@ export const PluginSchema = PluginSummarySchema.extend({
     .catchall(JsonSchema),
 }).catchall(JsonSchema);
 export const AccountSchema = z.object({ id, provider: id, label: z.string() }).catchall(JsonSchema);
-/**
- * One linked account's credential with its real values, bound as an engine invocation binds it
- * (`HostAccount`): the granted hosts and each method's placements and readable fields are in
- * `provider`, and `managed` marks a credential of the operator's own OAuth client.
- */
-export const LinkedCredentialSchema = z.strictObject({
-  account: z.strictObject({
-    id,
-    method: id,
-    generation: z.number().int(),
-    fields: object,
-    provider: z
-      .object({ name: id, hosts: z.array(id).optional(), auth: z.record(id, object) })
-      .catchall(JsonSchema),
-    managed: z.literal(true).optional(),
-    drivePickerSelection: z.literal(true).optional(),
-  }),
-  label: z.string(),
-  expiresAt: z.number().nullable(),
-  scopes: z.array(z.string()).nullable(),
-});
 export const EngineAccountMetadataSchema = z.object({
   links: z.array(
     z.strictObject({
@@ -439,30 +418,6 @@ export const operations = {
     output: JsonSchema,
   },
   unlinkAccount: { input: z.strictObject({ ...target, account: id }), output: JsonSchema },
-  // These three exist so the Home can serve plugins that run outside the engine until accounts
-  // move into the Home. They answer real credential values to the Home alone, which seals them.
-  accountCredential: {
-    input: z.strictObject({
-      ...target,
-      /** Required for a many() requirement; a plain one uses its account. */
-      account: id.optional(),
-      /** A hook runs the plugin's code as a call does; a check needs only the account. */
-      purpose: z.enum(["call", "hook", "check"]),
-    }),
-    output: LinkedCredentialSchema,
-  },
-  /** The accounts linked to the requirement that a call uses, oldest link first. */
-  accountList: {
-    input: z.strictObject(target),
-    output: z.strictObject({
-      accounts: z.array(z.strictObject({ account: id, label: z.string() })),
-    }),
-  },
-  /** The service refused `token`, a value of the account's credential. */
-  accountRejected: {
-    input: z.strictObject({ ...target, account: id, token: id }),
-    output: z.strictObject({ renewed: z.boolean() }),
-  },
   pinOAuth: {
     input: z.strictObject({
       connection: id,

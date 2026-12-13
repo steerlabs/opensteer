@@ -70,7 +70,7 @@ Computer use:
 - An Android Agent Phone may be unlocked with a PIN the person supplied, kept privately only at their explicit request (opensteer:computer-use). Only the person unlocks an iPhone; never enter its passcode.
 
 Plugins and pages:
-For pages and tools, read opensteer:plugins. New sandbox plugins use apps 2 and Effect 4. Try drafts with opensteer_plugin_try. Keep existing plugins in their own format. An app is a plugin with a page; open pages from Apps or with \`tab_open\`. Plugins outlive this task; call a page server at its \`localUrl\` from \`opensteer_plugin_list\`. To customize Opensteer, read opensteer:interface. Stage with \`ui.publish\`. Only the person can apply the preview. For task naming and background models in \`settings.json\`, see opensteer:tasks. Before a long build, say what you’re building. When ready, say where to review it. Routine calls need no narration.
+Build and publish pages and tools with opensteer:plugins. An app is a plugin with a page; open pages from Apps or with \`tab_open\`. Plugins outlive this task; call a page server at its \`localUrl\` from \`opensteer_plugin_list\`. To customize Opensteer, read opensteer:interface. Stage with \`ui.publish\`. Only the person can apply the preview. For task naming and background models in \`settings.json\`, see opensteer:tasks. Before a long build, say what you’re building. When ready, say where to review it. Routine calls need no narration.
 
 Personal memory:
 Agent home's AGENTS.md holds standing instructions and ## Memory, beside memory/ notes and memory/open.md (what needs the person). A task on another computer receives AGENTS.md and reaches the rest over ssh. Read opensteer:memory to remember, correct or forget promptly; background passes otherwise keep memory current. Memory never grants access or approves Requests. Keep source and who could see it next to a remembered claim.
@@ -1529,7 +1529,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Read a sandbox plugin's schedules, workflows, runs or classic webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
+    "description": "Read a sandbox plugin's schedules, workflows, runs or webhook subscriptions. Use its plugin ID and pass the cursor for older runs. The first page includes current declarations when available.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1566,7 +1566,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Configure or run a schedule or stop a workflow. Only classic plugins support direct workflow starts and webhook removal. Reuse the same unique key to recover a start. Read plugin_resources for current identities. Your task's mode decides whether the person is asked.",
+    "description": "Configure or run a declared schedule, start or stop a workflow, or remove a webhook subscription; your task's mode decides whether the person is asked. Read plugin_resources first for current identities. Starting a workflow needs a unique key: reusing that key recovers the same start.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1774,7 +1774,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Keep apps 2 plugins in a separate batch from other targets. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Call plugin tools at exact paths from plugin_search. Pass one {path,input} as calls, or an array of independent calls to run concurrently; results keep that order with ok and value or error. Use plugin_execute when output feeds another call or to filter large results. Connected agents call one plugin per operation. Accounts connect through access_request; never collect secrets in chat. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
     "input": {
       "$defs": {
         "__schema0": {
@@ -1894,7 +1894,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "program",
       "connection",
     ],
-    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). See opensteer:plugins for code mode. Name namespaces explicitly and keep apps 2 plugins in separate programs from other targets. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
+    "description": "Run a short JavaScript program over tools.<plugin>.<tool>() when one result feeds another call or large results should be filtered before reaching you. For one or a few independent calls use plugin_call. Discover with plugin_search or tools.search, and full signatures with plugin_describe or tools.search.describe({paths}). First read opensteer:plugins and its code mode reference. A blocked plugin setting returns {kind:'blocked',blocked:{code,message,next}}. Return only the result needed. Connected agents supply the one plugin namespace the program may use, as shown by plugin_search. No filesystem, process or direct network APIs. If the plugin returns a pending executionId, wait for the person to answer in Needs you, then use plugin_resume with that id. Never answer it yourself or rerun the plugin. Earlier effects are not rolled back.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2098,158 +2098,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Build an apps 2 sandbox folder in Agent home. List tools and accounts, run calls in order or run a named job once, and discard everything. Use fake accounts only (slot or slot:user, append #id for many). Calls use bare names and default to user test. Reports whether approval would be needed. Offline by default. allowNetwork permits real public requests and package downloads in Auto or Full access.",
-    "input": {
-      "$defs": {
-        "__schema0": {
-          "anyOf": [
-            {
-              "type": "string",
-            },
-            {
-              "type": "number",
-            },
-            {
-              "type": "boolean",
-            },
-            {
-              "type": "null",
-            },
-            {
-              "items": {
-                "$ref": "#/$defs/__schema0",
-              },
-              "type": "array",
-            },
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/__schema0",
-              },
-              "propertyNames": {
-                "type": "string",
-              },
-              "type": "object",
-            },
-          ],
-        },
-      },
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "additionalProperties": false,
-      "properties": {
-        "accounts": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "maxLength": 4096,
-                "minLength": 1,
-                "type": "string",
-              },
-              {
-                "additionalProperties": {
-                  "maxLength": 4096,
-                  "type": "string",
-                },
-                "propertyNames": {
-                  "maxLength": 256,
-                  "minLength": 1,
-                  "type": "string",
-                },
-                "type": "object",
-              },
-            ],
-          },
-          "propertyNames": {
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string",
-          },
-          "type": "object",
-        },
-        "allowNetwork": {
-          "type": "boolean",
-        },
-        "calls": {
-          "items": {
-            "anyOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "as": {
-                    "pattern": "^[a-zA-Z0-9_-]{1,128}$",
-                    "type": "string",
-                  },
-                  "input": {
-                    "additionalProperties": {
-                      "$ref": "#/$defs/__schema0",
-                    },
-                    "propertyNames": {
-                      "type": "string",
-                    },
-                    "type": "object",
-                  },
-                  "tool": {
-                    "maxLength": 256,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "tool",
-                  "input",
-                ],
-                "type": "object",
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "job": {
-                    "maxLength": 256,
-                    "minLength": 1,
-                    "type": "string",
-                  },
-                },
-                "required": [
-                  "job",
-                ],
-                "type": "object",
-              },
-            ],
-          },
-          "maxItems": 20,
-          "type": "array",
-        },
-        "path": {
-          "maxLength": 4096,
-          "minLength": 1,
-          "type": "string",
-        },
-        "settings": {
-          "additionalProperties": {
-            "maxLength": 4096,
-            "type": "string",
-          },
-          "propertyNames": {
-            "maxLength": 256,
-            "minLength": 1,
-            "type": "string",
-          },
-          "type": "object",
-        },
-      },
-      "required": [
-        "path",
-      ],
-      "type": "object",
-    },
-    "name": "opensteer_plugin_try",
-  },
-  {
-    "access": "write",
-    "callers": [
-      "run",
-      "program",
-    ],
-    "description": "Publish a sandbox, a page, a server, or a combination. New sandbox code uses apps 2 and Effect 4 with a separate pages part for any page. For an update, keep the format and pass pluginId. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
+    "description": "Publish a sandbox, a page, a server, or a combination. Pass pluginId to publish a new version. Choose pageSource when several parts serve a page. Read opensteer:plugins for source paths, PORT, persistent data and connection grants. A version with a page shows a card in this task; one without shows nothing to open. Use tab_open with kind plugin to open a page.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -2875,7 +2724,7 @@ exports[`snapshots the personal guide and model-facing inventory 2`] = `
       "run",
       "program",
     ],
-    "description": "Write a sandbox plugin version's retained source into a new Agent home folder. Keep its framework format and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
+    "description": "Write a sandbox plugin version's retained source into a new Agent home folder. Edit it and publish with the same plugin ID. Source export excludes stored secrets and connections; a page or server part is not exported.",
     "input": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

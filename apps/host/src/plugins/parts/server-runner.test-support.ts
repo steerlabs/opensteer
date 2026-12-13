@@ -178,10 +178,7 @@ export function fileFixtures(): FixtureOwner & { close(): Promise<void> } {
 /** A Host, one real Runner attached to it, and the HTTP server's source in Agent home. */
 export async function runnerHome(
   test: FixtureOwner,
-  options: Pick<
-    NonNullable<Parameters<typeof startPrivateMachineHost>[1]>,
-    "pluginEngine" | "pluginHost"
-  > = {},
+  options: Pick<NonNullable<Parameters<typeof startPrivateMachineHost>[1]>, "pluginEngine"> = {},
 ) {
   const platform = process.platform === "win32" ? "windows" : process.platform;
   const architecture = process.arch === "x64" ? "amd64" : process.arch;

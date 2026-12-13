@@ -29,28 +29,6 @@ function node(script: string, options: Partial<Parameters<typeof spawnSupervised
 }
 
 describe("spawnSupervised", () => {
-  it("reports the target PID privately and keeps its environment out of tracking", async () => {
-    const started = vi.fn();
-    const child = node(
-      "console.log(JSON.stringify([process.pid,process.env.MARKER,process.env.OPENSTEER_PROCESS_SUPERVISOR_EXECUTABLE]));process.stdin.resume()",
-      { environment: { MARKER: "private" }, privateEnvironment: true, onTargetStarted: started },
-    );
-    try {
-      const entry = runningSupervisedProcesses().find(({ pid }) => pid === child.child.pid);
-      expect(entry?.environment).toEqual({});
-      child.child.stdin.end();
-      const output = await collectStreamText(child.stdout);
-      await child.exited;
-      const [pid, marker, inherited] = JSON.parse(output);
-      expect(started).toHaveBeenCalledExactlyOnceWith(pid);
-      expect(pid).not.toBe(child.child.pid);
-      expect(marker).toBe("private");
-      expect(inherited).toBeNull();
-    } finally {
-      await child.terminate();
-    }
-  });
-
   it.skipIf(process.platform === "win32")(
     "reports a target a SIGKILL ended as 137 and keeps whose it was, as the kernel's kill for memory looks",
     async () => {

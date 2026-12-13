@@ -75,40 +75,5 @@ describe("Web plugin versions", () => {
     });
     await vi.waitFor(() => expect(versionRow(node, 1).textContent).toContain("In use"));
     expect(node.textContent).not.toContain("Version 1 needs approval");
-    expect(node.querySelector(".notice--warn")).toBeNull();
-  });
-
-  it("shows what the Home said about the data a restored version runs beside", async () => {
-    client = new MockHostClient({ latencyMs: 0 });
-    await client.load();
-    await client.rpc["plugins.accounts.list"]({});
-    const warning =
-      'Version 1 does not know a migration the plugin\'s data already ran: 3 "more". It stays applied, and version 1 runs beside the schema it made.';
-    const dispatch = client.dispatch.bind(client);
-    vi.spyOn(client, "dispatch").mockImplementation(async (command) => {
-      const result = await dispatch(command);
-      return command.type === "plugins.version.activate"
-        ? ({ ...result, warnings: [warning] } as never)
-        : result;
-    });
-    harness.client = client;
-    const node = document.createElement("div");
-    document.body.append(node);
-    root = createRoot(node);
-
-    await act(async () =>
-      root!.render(
-        <MemoryRouter initialEntries={[`/settings/plugins/installed/${pluginId}`]}>
-          <PluginsArea />
-        </MemoryRouter>,
-      ),
-    );
-    await vi.waitFor(() => expect(versionRow(node, 1).textContent).toContain("Use this version"));
-    await act(async () => versionRow(node, 1).querySelector("button")!.click());
-    const confirm = [...document.querySelectorAll('[role="dialog"] button')].find(
-      (button) => button.textContent === "Use this version",
-    ) as HTMLButtonElement;
-    await act(async () => confirm.click());
-    await vi.waitFor(() => expect(node.querySelector(".notice--warn")?.textContent).toBe(warning));
   });
 });

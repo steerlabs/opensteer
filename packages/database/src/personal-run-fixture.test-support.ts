@@ -8,10 +8,7 @@ import {
 } from "./store.integration.test-support.js";
 import type { OpensteerStore } from "./store.js";
 
-export function createPersonalRunFixturePort(
-  store: OpensteerStore,
-  options?: { readonly bindingLeaseMs?: number },
-): PersonalRunFixturePort {
+export function createPersonalRunFixturePort(store: OpensteerStore): PersonalRunFixturePort {
   return {
     async createTask(input) {
       const ownerId = UserIdSchema.parse(input.ownerId);
@@ -61,15 +58,7 @@ export function createPersonalRunFixturePort(
       });
       if (!queued.run || !queued.command) throw new Error("Fixture task was not queued");
       const turn = { ...queued, run: queued.run, command: queued.command };
-      return {
-        ...(await startPersonalQueuedRunFixture(
-          store,
-          turn.run.id,
-          undefined,
-          options?.bindingLeaseMs,
-        )),
-        turn,
-      };
+      return { ...(await startPersonalQueuedRunFixture(store, turn.run.id)), turn };
     },
   };
 }
@@ -78,7 +67,6 @@ export async function startPersonalQueuedRunFixture(
   store: OpensteerStore,
   runId: RunId,
   runnerBootId = "fixture-boot",
-  bindingLeaseMs = 60_000,
 ) {
   const queued = await store.database
     .selectFrom("runs")
@@ -97,7 +85,7 @@ export async function startPersonalQueuedRunFixture(
     .executeTakeFirstOrThrow();
   await store.claimCommand(command.id, `fixture-dispatch:${runId}`);
   const binding = await store.acquireExecutionBinding({
-    bindingLeaseExpiresAt: new Date(Date.now() + bindingLeaseMs),
+    bindingLeaseExpiresAt: new Date(Date.now() + 60_000),
     continuationIdentity: testContinuationIdentity,
     harnessInstanceId: thread.harnessInstanceId,
     leaseTokenHash: crypto.randomUUID(),

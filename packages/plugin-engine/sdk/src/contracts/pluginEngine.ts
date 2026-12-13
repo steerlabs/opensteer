@@ -23,7 +23,6 @@ import { StorageHost, type Credentials } from "./storage.ts";
 import { PrefetchHost } from "./tools.ts";
 import { SavedOAuthClientsHost } from "./oauth-clients.ts";
 import { OwnerMovesHost } from "./owner.ts";
-import { CredentialHost } from "./account.ts";
 import type { PluginEngineDatabase } from "../implementation/storage.ts";
 import type { AppRuntime } from "../implementation/runtime.ts";
 import type { OAuthOptions } from "./oauth.ts";
@@ -536,7 +535,6 @@ export type PluginEngine = Omit<
   readonly [PrefetchHost]: PrefetchHost;
   readonly [SavedOAuthClientsHost]: import("./oauth-clients.ts").SavedOAuthClients;
   readonly [OwnerMovesHost]: import("./owner.ts").OwnerMoves;
-  readonly [CredentialHost]: import("./account.ts").CredentialHost;
   /** Host-only: data step 11's repair of registrations no removal can finish. */
   readonly [UnremovableWebhooksHost]: UnremovableWebhooks;
   readonly scheduler: import("./scheduler.ts").ScheduleDispatcher;
@@ -564,7 +562,6 @@ export type PromisePluginEngine = Promisify<
     | typeof PrefetchHost
     | typeof SavedOAuthClientsHost
     | typeof OwnerMovesHost
-    | typeof CredentialHost
     | typeof UnremovableWebhooksHost
     | "scheduler"
     | "events"

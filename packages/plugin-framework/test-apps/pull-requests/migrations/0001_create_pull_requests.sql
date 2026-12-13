@@ -1,7 +1,0 @@
-CREATE TABLE pull_requests (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  url TEXT NOT NULL,
-  action TEXT NOT NULL
-);

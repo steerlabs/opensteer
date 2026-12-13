@@ -20,13 +20,12 @@ import {
   OAuthBrokerFailed,
   AppId,
   BlobKey,
-  CredentialHost,
   OwnerId,
   StorageError,
   StorageHost,
   VersionBuildFailed,
+  appSlug,
   linkedRequirements,
-  plainAccount,
   resolveLinkedAccounts,
   type AccountRequirement,
   type App,
@@ -93,6 +92,31 @@ const canonical = (value: unknown): string =>
       : field,
   );
 
+/** The registry's namespace for an engine app's slug. */
+const engineNamespace = (slug: string) =>
+  /^(local|plugin)-/u.test(slug)
+    ? `plugin-${slug.slice(0, 45)}-${createHash("sha256").update(slug).digest("hex").slice(0, 8)}`
+    : slug;
+
+/**
+ * The name a new app is made under. The engine keeps one app per name and per address
+ * (`tools.<address>`, derived from the name), so a name whose address one of the owner's apps
+ * already has takes the next free one (`notes-2`, `notes-3`, …). A publish that names no plugin
+ * therefore always makes a new plugin, and nobody learns from a refusal that another exists. The
+ * name keeps its own words when its numbered address still holds the number.
+ */
+export function freeAppName(name: string, taken: ReadonlySet<string>): string {
+  const base = appSlug(name);
+  if (!taken.has(base)) return name;
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`;
+    const address = `${base.slice(0, 63 - suffix.length).replace(/-+$/u, "")}${suffix}`;
+    if (taken.has(address)) continue;
+    const numbered = `${name} ${n}`;
+    return appSlug(numbered) === address ? numbered : address;
+  }
+}
+
 /**
  * Writes an engine app's name into the plugin row the Host reserved for it. The engine never
  * makes that row: an app with no reserved plugin is refused, so every plugin counts once.
@@ -100,7 +124,7 @@ const canonical = (value: unknown): string =>
 async function writeEngineIdentity(tx: Transaction<DatabaseSchema>, userId: UserId, app: App) {
   const updated = await tx
     .updateTable("plugins")
-    .set({ name: app.name, namespace: pluginNamespace(app.slug), updatedAt: new Date() })
+    .set({ name: app.name, namespace: engineNamespace(app.slug), updatedAt: new Date() })
     .where("id", "=", app.id)
     .where("ownerId", "=", userId)
     .where("deleting", "=", false)
@@ -551,125 +575,6 @@ export function engineAccounts(options: {
           new PluginServiceError("forbidden", "A plugin account link changed before dispatch"),
         );
     });
-  // `accountCredential`, `accountList` and `accountRejected` answer the accounts a call of the
-  // plugin's active version would use, and refuse any other.
-  const notLinked = () =>
-    new PluginServiceError(
-      "forbidden",
-      "That account is not linked to this plugin's account requirement",
-      "NotLinked",
-    );
-  const usable = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
-    Effect.gen(function* () {
-      const app = yield* get(AppId.make(input.plugin));
-      if (app.requirements.accounts[input.requirement]?.scope !== input.scope)
-        return yield* Effect.fail(
-          new PluginServiceError(
-            "invalid",
-            "The plugin declares no such account requirement",
-            "NotDeclared",
-          ),
-        );
-      const links = yield* resolved(app);
-      const slot = (input.scope === "app" ? links.appLinks : links.userLinks)[input.requirement];
-      const newest = plainAccount(slot?.accounts ?? []);
-      return {
-        app,
-        cardinality: slot?.cardinality ?? "one",
-        accounts:
-          slot?.cardinality === "many" ? slot.accounts : newest === undefined ? [] : [newest],
-      };
-    });
-  const needsReconnection = () =>
-    new PluginServiceError(
-      "forbidden",
-      "That account needs reconnecting before this plugin can use it",
-      "NeedsReconnection",
-    );
-  /** Fail as dispatch does when a link or grant changed while the credential resolved. */
-  const stillLinked = (
-    input: { plugin: string; requirement: string; scope: "app" | "user" },
-    account: ResolvedAccounts["app"][string],
-  ) =>
-    recheckLinks(
-      input.plugin,
-      input.scope === "app"
-        ? { app: { [input.requirement]: account } }
-        : { app: {}, user: { [input.requirement]: account } },
-    ).pipe(
-      Effect.catchIf(
-        (error) => error instanceof PluginServiceError,
-        () => Effect.fail(notLinked()),
-      ),
-    );
-  const credential = (input: {
-    plugin: string;
-    requirement: string;
-    scope: "app" | "user";
-    account?: string | undefined;
-    purpose: "call" | "hook" | "check";
-  }) =>
-    Effect.gen(function* () {
-      const { app, cardinality, accounts } = yield* usable(input);
-      if (input.account === undefined && cardinality === "many")
-        return yield* Effect.fail(
-          new PluginServiceError(
-            "invalid",
-            "Name the account: this requirement holds several",
-            "AccountNotNamed",
-          ),
-        );
-      const chosen =
-        input.account === undefined
-          ? accounts[0]
-          : accounts.find((account) => account.id === input.account);
-      if (chosen === undefined) return yield* Effect.fail(notLinked());
-      const sdk = yield* engine;
-      const linked = yield* sdk[CredentialHost].resolve({
-        app: app.id,
-        owner,
-        requirement: input.requirement,
-        scope: input.scope,
-        account: chosen.id,
-        use: input.purpose === "check" ? "check" : "run",
-      });
-      yield* stillLinked(input, linked.account);
-      return { ...linked, label: chosen.label };
-    }).pipe(Effect.catchTag("OAuthReconnectRequired", () => Effect.fail(needsReconnection())));
-  const listLinked = (input: { plugin: string; requirement: string; scope: "app" | "user" }) =>
-    Effect.map(usable(input), ({ accounts }) => ({
-      accounts: accounts.map((account) => ({ account: account.id, label: account.label })),
-    }));
-  const rejected = (input: {
-    plugin: string;
-    requirement: string;
-    scope: "app" | "user";
-    account: string;
-    token: string;
-  }) =>
-    Effect.gen(function* () {
-      const { app, accounts } = yield* usable(input);
-      const chosen = accounts.find((account) => account.id === input.account);
-      if (chosen === undefined) return yield* Effect.fail(notLinked());
-      const sdk = yield* engine;
-      const target = {
-        app: app.id,
-        owner,
-        requirement: input.requirement,
-        scope: input.scope,
-        account: chosen.id,
-        use: "run" as const,
-      };
-      const current = yield* sdk[CredentialHost].resolve(target);
-      // A credential that no longer holds the refused value was renewed since it was issued, by
-      // another rejection or by its lifetime running out: asking again gets the new one.
-      if (!Object.values(current.account.fields).includes(input.token)) return { renewed: true };
-      const after = yield* sdk[CredentialHost].rejected({
-        ...target,
-        rejected: current.account.fields,
-      });
-      return { renewed: canonical(after.account.fields) !== canonical(current.account.fields) };
-    }).pipe(Effect.catchTag("OAuthReconnectRequired", () => Effect.fail(needsReconnection())));
   const validateBinding = (generation: string) =>
     sql`
     select link.subject from public.personal_remote_account_link link
@@ -911,7 +816,7 @@ export function engineAccounts(options: {
                 // What the publisher held may have narrowed while the sandbox built.
                 admit: async (inner) => void (await admitPluginPublisher(inner, userId, publisher)),
                 name: app.name,
-                namespace: pluginNamespace(app.slug),
+                namespace: engineNamespace(app.slug),
                 ...(author ? { author } : {}),
                 sandbox: {
                   deploymentId: version.id,
@@ -919,8 +824,6 @@ export function engineAccounts(options: {
                   sourceCommit: version.sourceCommit,
                   sourceRef: `deployments/${version.id}/source.json`,
                   hasPage: sandboxPage,
-                  // Beside host code the engine keeps only the version's accounts.
-                  ...(commit.host ? { accountsOnly: true as const } : {}),
                 },
                 pageSource:
                   commit.pageSource !== undefined
@@ -1054,9 +957,6 @@ export function engineAccounts(options: {
     standing: (app: AppId) =>
       options.authorizeBackground(app).pipe(Effect.andThen(accounts(app)), Effect.asVoid),
     recheckLinks,
-    credential,
-    listLinked,
-    rejected,
     validateBinding,
     prepare,
     pinConnection,

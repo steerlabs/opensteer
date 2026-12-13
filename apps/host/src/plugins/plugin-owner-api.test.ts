@@ -237,7 +237,7 @@ function setup(
       version: { id: "new-v1" },
       origin: input.kind,
     })),
-    activate: vi.fn(async () => ({ warnings: [] })),
+    activate: vi.fn(async () => null),
     remove: vi.fn(async () => null),
     accounts: vi.fn(async () => [
       { id: "acc1", provider: "linear", label: "Work" },
@@ -315,7 +315,6 @@ function setup(
         version: 2,
         activationGeneration: 1,
         sandbox: true,
-        host: false,
         pages: false,
         server: false,
         transportId: null,
@@ -405,7 +404,7 @@ function setup(
   const publisher = {
     publish: vi.fn(),
     install: vi.fn(async () => ({ status: "installed" as const, pluginId: "new" })),
-    activate: vi.fn(async () => ({ warnings: [] })),
+    activate: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
     place: vi.fn(),
   };

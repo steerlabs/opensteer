@@ -1,8 +1,0 @@
-{
-  "name": "wrappers",
-  "type": "module",
-  "dependencies": {
-    "apps": "2.0.0-next.4",
-    "effect": "4.1.6"
-  }
-}

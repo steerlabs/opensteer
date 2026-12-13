@@ -1,6 +1,0 @@
-CREATE TABLE items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id TEXT NOT NULL,
-  title TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);

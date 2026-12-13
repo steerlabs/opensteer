@@ -72,11 +72,6 @@ patchedDependencies:
 
 overrides:
   effect: 4.1.4
-  # Only the new plugin framework and its Effect peers use the unpatched release.
-  "@opensteer/plugin-framework>effect": 4.1.6
-  "@effect/ai-openai@4.1.6>effect": 4.1.6
-  "@effect/atom-react@4.1.6>effect": 4.1.6
-  "@effect/sql-sqlite-node@4.1.6>effect": 4.1.6
   "@effect/platform-node": 4.1.4
   "@effect/platform-node-shared": 4.1.4
   "@earendil-works/pi-coding-agent>undici": 8.12.2

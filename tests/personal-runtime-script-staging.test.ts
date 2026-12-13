@@ -17,7 +17,6 @@ import {
   type DefaultPluginSources,
 } from "../apps/host/src/plugins/default-plugin-source.js";
 import { hostProcessEntries } from "../apps/host/src/process-entries.js";
-import { personalRuntimeLayout } from "../apps/desktop/scripts/personal-runtime-layout.js";
 
 it("omits debugger maps while retaining runnable script code and runtime metadata within the manifest budget", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "runtime-script-"));
@@ -54,7 +53,6 @@ describe("the desktop runtime's Host bundle", () => {
     readonly computer: (code: string) => Promise<ComputerReplResult>;
     readonly browser: (code: string) => Promise<ComputerReplResult>;
     readonly defaultPluginSources: DefaultPluginSources;
-    readonly pluginHostArtifact: () => string;
   };
   beforeAll(async () => {
     root = await mkdtemp(path.join(tmpdir(), "runtime-host-"));
@@ -68,7 +66,6 @@ describe("the desktop runtime's Host bundle", () => {
       `import { ComputerReplService } from ${source("computer-use/computer-repl/computer-repl-service.ts")};
 import { BrowserReplService } from ${source("browser-use/browser-repl-service.ts")};
 export { defaultPluginSources } from ${source("plugins/default-plugin-source.ts")};
-export { pluginHostArtifact } from ${source("plugins/host/host-process.ts")};
 const target = { tabId: "tab", targetId: "target", sessionId: "session" };
 async function run(service, execute) {
   try {
@@ -115,7 +112,6 @@ export const browser = (code) =>
         computer: z.function(),
         browser: z.function(),
         defaultPluginSources: z.record(z.string(), z.unknown()),
-        pluginHostArtifact: z.function(),
       })
       .parse(await import(pathToFileURL(script).href)) as typeof bundled;
   });
@@ -151,12 +147,6 @@ export const browser = (code) =>
       "package.json",
     ]);
     expect(bundled.defaultPluginSources).toEqual(sources);
-  });
-
-  it("looks for the plugin host's files where the runtime stages them", () => {
-    expect(bundled.pluginHostArtifact()).toBe(
-      `${path.join(root, ...personalRuntimeLayout.pluginHost.split("/"))}${path.sep}`,
-    );
   });
 });
 

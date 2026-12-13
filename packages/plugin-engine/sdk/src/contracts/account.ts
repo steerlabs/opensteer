@@ -220,55 +220,6 @@ export interface ManagedAccounts {
   >;
 }
 
-/**
- * Host-only: one account's current credential for a host that runs the app's code outside this
- * SDK, resolved and renewed as an invocation of the app's active version resolves it. Which
- * accounts are linked is the product's: the host names one it linked to `requirement`, and the
- * product's lifecycle hooks authorize it as they do for an invocation.
- */
-export const CredentialHost = Symbol("pluginEngine.CredentialHost");
-export interface CredentialTarget {
-  readonly app: AppId;
-  readonly owner: OwnerId;
-  readonly requirement: string;
-  readonly scope: import("./apps.ts").AccountScope;
-  readonly account: AccountId;
-  /** `run` authorizes as running the app does; `check` only the actor's use of the account. */
-  readonly use: "run" | "check";
-}
-/** One account's credential, bound as an invocation sends it to the runner, which seals it. */
-export interface LinkedCredential {
-  readonly account: import("apps/contracts").HostAccount;
-  /** When the service said its access token expires, in epoch milliseconds. */
-  readonly expiresAt: number | null;
-  /** The scopes its grant records; null when it records none, such as a secrets account. */
-  readonly scopes: ReadonlyArray<string> | null;
-}
-type LinkedCredentialError =
-  | StorageError
-  | CredentialsError
-  | AccountNotFound
-  | import("./apps.ts").AppNotFound
-  | import("./apps.ts").AppNotDeployed
-  | import("./apps.ts").AccountSelectionInvalid
-  | import("./version.ts").VersionNotFound
-  | import("./oauth.ts").OAuthReconnectRequired
-  | import("./oauth.ts").OAuthRenewalFailed;
-export interface CredentialHost {
-  /** The account's current credential, renewed first when it expires within 30 seconds. */
-  readonly resolve: (
-    target: CredentialTarget,
-  ) => Effect.Effect<LinkedCredential, LinkedCredentialError>;
-  /**
-   * The service refused `rejected`, the fields a credential from `resolve` held: renew the grant
-   * once, or read a renewal another call already made. The fields equal `rejected` when nothing
-   * could be renewed; a renewal the service refuses marks the grant for reconnecting.
-   */
-  readonly rejected: (
-    target: CredentialTarget & { readonly rejected: JsonObject },
-  ) => Effect.Effect<LinkedCredential, LinkedCredentialError>;
-}
-
 /** Canonical decoded inputs shared by HTTP contracts and the Promise facade. */
 export const AccountInputs = {
   get: Schema.Struct({ account: AccountId, owner: Schema.optional(OwnerId) }),

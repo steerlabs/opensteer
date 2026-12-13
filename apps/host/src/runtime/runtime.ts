@@ -70,19 +70,8 @@ import { HostProviders } from "../plugins/host-providers.js";
 import { pluginSourceFiles, exportPluginSource } from "../plugins/plugin-source.js";
 import { PluginService, PluginServiceError } from "../plugins/plugin-service.js";
 import { hasUnfinishedPluginWorkflows } from "../plugins/engine-storage.js";
-import { HostTry } from "../plugins/host/host-try.js";
 import { PluginStopCoordinator } from "../plugins/plugin-stop-coordinator.js";
-import {
-  PluginOwnerApi,
-  pluginEngineStateView,
-  type PluginOwnerApiOptions,
-} from "../plugins/plugin-owner-api.js";
-import {
-  createPluginHost,
-  hostHandleKey,
-  type PluginHostServices,
-  type PluginHostServicesOptions,
-} from "../plugins/host/index.js";
+import { PluginOwnerApi, pluginEngineStateView } from "../plugins/plugin-owner-api.js";
 import { changeDeviceDrivers, removeDevice } from "../administration/device-removal.js";
 import { TemporaryComputers } from "./temporary-computers.js";
 import { DeviceDriverResolver } from "../computer-use/device-drivers.js";
@@ -517,8 +506,6 @@ export interface PersonalHostRuntime {
   /** Device data apps on computers, with their approvals. */
   readonly devices: DeviceService;
   readonly plugins: PluginService;
-  /** The plugin host's services: started only when a new-format plugin needs them. */
-  readonly pluginHost: PluginHostServices;
   /** Agent home's files, read and written through the hosting computer. */
   readonly files: AgentHomeFiles;
   readonly pluginOAuth: PluginOAuthService;
@@ -561,8 +548,6 @@ export interface HostRuntimeOptions {
     import("../plugins/plugin-service.js").PluginServiceOptions,
     "npmRegistry" | "catalogUrl" | "selfOrigin" | "limits" | "processEntry" | "bridge" | "idleMs"
   >;
-  /** Where the plugin host's worker modules are, how soon an idle host stops, and how it starts. */
-  readonly pluginHost?: Pick<PluginHostServicesOptions, "artifact" | "idleMs" | "launcher">;
   readonly defaultPlugins?: readonly DefaultPlugin[];
   /** Override the REPL worker entry; test Hosts run the built JS worker instead of source under tsx. */
   readonly replWorkerEntry?: URL;
@@ -690,7 +675,6 @@ export async function createHostRuntime(
   let catalogConvergence: ReturnType<typeof createHarnessCatalogConvergence> | undefined;
   let taskQuestions: TaskQuestionNotices | undefined;
   let pluginService: PluginService | undefined;
-  let pluginHost: PluginHostServices | undefined;
   let defaultPluginsSeeder: DefaultPluginSeeder | undefined;
   let pluginOAuth: PluginOAuthService | undefined;
   let pluginExecutions: PluginExecutions | undefined;
@@ -1937,7 +1921,6 @@ export async function createHostRuntime(
     const credentials = new CredentialService({ key: credentialKey, store });
     const pluginAgentStore = new PluginAgentStore(database);
     const pluginStopCoordinator = new PluginStopCoordinator({
-      background: () => pluginHost?.background,
       pluginService: () => pluginService,
       pluginExecutions: () => pluginExecutions,
       hasUnfinishedWorkflows: () => hasUnfinishedPluginWorkflows(database),
@@ -1966,8 +1949,6 @@ export async function createHostRuntime(
       computerStopped: hostingComputerStopped,
     });
     let lastEngineStatus: string | undefined;
-    let lastHostStatus: string | undefined;
-    let finishPluginRemovals: ((owner: UserId) => Promise<void>) | undefined;
     let pluginHomeCalls: PluginHomeCalls | undefined;
     pluginService = new PluginService({
       databaseUrl: config.databaseUrl,
@@ -2053,7 +2034,6 @@ export async function createHostRuntime(
       origin: config.canonicalOrigin.origin,
       ...options.pluginEngine,
     });
-    const pluginHostKey = hostHandleKey(credentialKey);
     credentialKey.fill(0);
     await credentials.initialize();
     const integrationAuthAttempts = new DefaultIntegrationAuthAttemptLifecycle({
@@ -2890,38 +2870,10 @@ export async function createHostRuntime(
       authority: pluginAuthority,
     });
     const providerNames = localProviders;
-    const hostServices = createPluginHost({
-      database,
-      dataDirectory,
-      credentialKey: pluginHostKey,
-      ...(options.pluginEngine?.npmRegistry === undefined
-        ? {}
-        : { npmRegistry: options.pluginEngine.npmRegistry }),
-      ...options.pluginHost,
-      vault: integrationVault,
-      engine: pluginService,
-      authority: pluginAuthority,
-      records: pluginAgentStore,
-      localProviders: providerNames,
-      owner: async () => (await personalSettings(database)).ownerId,
-      notices,
-      afterStart: (owner) => finishPluginRemovals?.(owner) ?? Promise.resolve(),
-      onState: (state) => {
-        // The person sees one plugin banner: the host's trouble shows when the engine has none.
-        const status = state.status === "unavailable" ? JSON.stringify(state) : undefined;
-        if (status !== lastHostStatus) {
-          lastHostStatus = status;
-          announceResources("plugin-engine");
-        }
-      },
-      onError: (error, context) => app.log.warn({ err: error, context }, "Plugin host work failed"),
-    });
-    pluginHost = hostServices;
     pluginExecutions = new PluginExecutions({
       localServerTool: (...input) => providerNames.ownerServerTool(...input),
       localName: (context, plugin) => providerNames.name(context, plugin),
       service: pluginService,
-      host: hostServices.calls,
       store,
       records: pluginAgentStore,
       authority: pluginAuthority,
@@ -4433,12 +4385,7 @@ export async function createHostRuntime(
         (await personalSettings(database)).ownerId,
         { temporaryExpiry: { connectionGeneration } },
       );
-    const catalogue = new PluginCatalogue({
-      plugins: pluginStore,
-      server: servers,
-      hosting,
-      hostUnavailable: () => hostServices.process.state().status === "unavailable",
-    });
+    const catalogue = new PluginCatalogue({ plugins: pluginStore, server: servers, hosting });
     pluginTabPages = catalogue;
     const pluginPages = new PluginPages({
       catalogue,
@@ -4483,13 +4430,8 @@ export async function createHostRuntime(
       cancelPlugin: (owner, plugin) =>
         pluginExecutions?.forgetPlugin(owner, plugin) ?? Promise.resolve(),
       changed: pluginsChanged,
-      host: hostServices.part,
       onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
     });
-    finishPluginRemovals = (owner) => publisher.finishRemovals(owner);
-    await hostServices
-      .start()
-      .catch((error: unknown) => app.log.warn({ err: error }, "Plugin host cleanup failed"));
     // Drafts and removals a dead Host left behind, and the page files nothing names any more.
     // It finishes before the Home takes a command, so it never meets a publish in flight; it
     // asks only who owns the Home, never for its hosting computer, and no failure stops the boot.
@@ -4505,14 +4447,7 @@ export async function createHostRuntime(
       onError: (error) => app.log.error({ err: error }, "Default plugin provisioning failed"),
     });
     const pluginTools = new PluginToolHandlers({
-      tryPlugin: new HostTry({
-        folder: (directory) => sandboxPart.source(directory),
-        ...(options.pluginEngine?.npmRegistry === undefined
-          ? {}
-          : { npmRegistry: options.pluginEngine.npmRegistry }),
-      }),
       service: pluginService,
-      host: hostServices.tools,
       localProviders: providerNames,
       authority: pluginAuthority,
       executions: pluginExecutions,
@@ -4529,16 +4464,6 @@ export async function createHostRuntime(
         await exportPluginSource(files, directory, source.files, authorize, signal);
       },
     });
-    // A link reaches a host plugin's code too, whether or not a Request was waiting on it.
-    const pluginAccountLinked: PluginOwnerApiOptions["accountLinked"] = async (input) => {
-      try {
-        await pluginTools.accountLinked(input);
-      } finally {
-        void hostServices.part
-          .accountsChanged(input.owner, input.plugin, input)
-          .catch((error: unknown) => app.log.warn({ err: error }, "Plugin follow-up failed"));
-      }
-    };
     const pluginOwnerApi = new PluginOwnerApi({
       service: pluginService,
       publisher,
@@ -4553,13 +4478,7 @@ export async function createHostRuntime(
       pages: pluginPages,
       webhooks: { service: pluginService, origin: () => pluginService!.webhookOrigin() },
       settings: pluginAgentStore,
-      accountLinked: pluginAccountLinked,
-      host: hostServices.part,
-      hostTools: hostServices.tools,
-      background: hostServices.background,
-      hostCode: (owner, pluginId) => hostServices.code(owner, pluginId),
-      hostState: () => hostServices.process.state(),
-      onError: (error) => app.log.warn({ err: error }, "Plugin follow-up failed"),
+      accountLinked: (input) => pluginTools.accountLinked(input),
       assertOwner: (userId) => requirePersonalOwner(database, userId),
       localTools: (owner, id) => providerNames.owned(owner, id),
       cancelPlugin: (owner, plugin) =>
@@ -4584,7 +4503,7 @@ export async function createHostRuntime(
             },
           }
         : {}),
-      accountLinked: pluginAccountLinked,
+      accountLinked: (input) => pluginTools.accountLinked(input),
     });
     void pluginService.start().catch(() => undefined);
     defaultPluginsSeeder.wake();
@@ -5512,7 +5431,6 @@ export async function createHostRuntime(
       deployment,
       store,
       plugins: pluginService,
-      pluginHost: hostServices,
       files,
       pluginAgentSettings: pluginAgentStore,
       pluginRequests: pluginExecutions,
@@ -5600,7 +5518,6 @@ export async function createHostRuntime(
         removeMutationHooks?.();
         await step("plugin change notices", () => notices.close());
         await step("plugin engine", () => pluginService?.close());
-        await step("plugin host", () => pluginHost?.close());
         await step("plugin executions", () => pluginExecutions?.close());
         await step("authority lease", () => authorityLease?.close());
         await step("database", () => database.destroy());
@@ -5626,7 +5543,6 @@ export async function createHostRuntime(
     await managedBrowserPool?.close();
     await defaultPluginsSeeder?.close();
     await pluginService?.close();
-    await pluginHost?.close();
     await pluginExecutions?.close();
     await taskQuestions?.close();
     await administrationCatalogs?.close();

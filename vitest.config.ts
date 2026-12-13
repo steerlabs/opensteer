@@ -1,4 +1,3 @@
-import { pluginFrameworkTests } from "./packages/plugin-framework/testing/plugin.ts";
 import CiSequencer from "./scripts/ci-sequencer.js";
 import "./apps/desktop/vitest.config.js";
 import {
@@ -12,7 +11,6 @@ import path from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
-  plugins: [pluginFrameworkTests],
   // Vitest runs last-failed, then slowest, files first from the results it keeps
   // here, keyed by path relative to the root; outside the checkout, fresh worktrees
   // inherit them.
