@@ -698,6 +698,8 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     "signed out",
     "different operation",
     "missing operation",
+    "legacy grant without code",
+    "unreadable result",
     "legacy",
     "expired",
     "concurrent",
@@ -780,9 +782,20 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         expect((await renew(operation)).statusCode).toBe(200);
         return;
       }
+      if (scenario === "legacy grant without code")
+        await database
+          .updateTable("oauthRefreshToken")
+          .set({ authorizationCodeId: null })
+          .execute();
       // Simulate a completed renewal whose response never made it to the phone.
       const lost = await renew(operation);
       expect(lost.statusCode).toBe(200);
+      if (scenario === "unreadable result")
+        await database
+          .updateTable("oauthRefreshToken")
+          .set({ rotationReplayResponse: "damaged" })
+          .where("rotationReplayFor", "is not", null)
+          .execute();
       if (scenario === "expired") {
         expect(await store.purgeExpiredRenewals()).toBe(0);
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -801,11 +814,37 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(Date.now() + 35 * 60_000);
       }
+      // A refused recovery must retire its own login. A separate login on the
+      // same account must keep working when the grant has a code identifier.
+      const isolated =
+        scenario === "different operation" ||
+        scenario === "missing operation" ||
+        scenario === "unreadable result";
+      const other = isolated ? await sessionCookie(auth, accountId) : undefined;
+      if (other) {
+        const page = await beginAuthorization(
+          server,
+          other.cookie,
+          "consent",
+          undefined,
+          opensteerMobileClient,
+        );
+        await consentAndExchange(server, other.cookie, page, opensteerMobileClient);
+      }
       const retryId =
-        scenario === "different operation" ? randomBytes(32).toString("base64url") : operation;
+        scenario === "different operation" || scenario === "legacy grant without code"
+          ? randomBytes(32).toString("base64url")
+          : operation;
       const resumed = await renew(scenario === "missing operation" ? undefined : retryId);
       if (scenario !== "brief" && scenario !== "suspended") {
         expect(resumed.statusCode).toBe(400);
+        const live = await database
+          .selectFrom("oauthRefreshToken")
+          .select("sessionId")
+          .where("revoked", "is", null)
+          .execute();
+        expect(live.length).toBe(other ? 1 : 0);
+        if (other) expect(live[0]?.sessionId === other.sessionId).toBe(true);
         return;
       }
       expect(resumed.statusCode).toBe(200);

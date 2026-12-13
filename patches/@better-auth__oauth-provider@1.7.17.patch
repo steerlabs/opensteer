@@ -126,7 +126,7 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +		if (!replay || replay.binding !== operation?.binding || !sameRefreshTokenRotationReplayRequest(replay.request, request)) return;
  		return replay.response;
  	} catch (error) {
-+		if (operation) throw new APIError("SERVICE_UNAVAILABLE", { error: "temporarily_unavailable" });
++		if (operation) return; // An unreadable receipt cannot be recovered. Database failures propagate above.
  		ctx.context.logger.error("refresh token rotation replay failed", error);
  		return;
 @@ -2043,5 +2078,5 @@
@@ -164,20 +164,27 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +	const operation = resources?.length ? opts.refreshOperation?.(client_id, ctx.headers, scope) : void 0;
  	if (refreshToken.revoked) {
  		if (isWithinRefreshTokenReuseInterval(refreshToken)) {
-@@ -2339,5 +2379,5 @@
+@@ -2339,6 +2379,12 @@
  				scopes: requestedScopes ?? scopes,
  				resources: resources ?? refreshToken.resources
 -			}));
 +			}), operation);
  			if (replay) return replayRefreshTokenRotationResponse(ctx, replay);
++			// A failed bound recovery is a refused grant. Retire only this login
++			// when it can be identified, retaining the upstream fallback for older grants.
++			if (opts.refreshOperation && !refreshToken.rotationReplayResponse) {
++				if (refreshToken.authorizationCodeId) await revokeTokensIssuedForAuthorizationCode(ctx, refreshToken.authorizationCodeId);
++				else await invalidateRefreshFamily(ctx, client_id, refreshToken.userId);
++			}
  			throw new APIError("BAD_REQUEST", {
-@@ -2359,4 +2399,5 @@
+ 				error_description: "invalid refresh token",
+@@ -2359,4 +2405,5 @@
  	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
  	return createUserTokens(ctx, opts, {
 +		operation,
  		client,
  		scopes: requestedScopes ?? scopes,
-@@ -6340,4 +6381,9 @@
+@@ -6340,4 +6387,9 @@
  //#endregion
  //#region src/schema.ts
 +function refreshSchema(opts) {
@@ -187,7 +194,7 @@ diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
 +}
  const schema = {
  	oauthClient: {
-@@ -7972,5 +8018,5 @@
+@@ -7972,5 +8024,5 @@
  			adminUnlinkClientResource: adminUnlinkClientResource(opts)
  		},
 -		schema: mergeSchema(structuredClone(schema), opts?.schema),

@@ -173,8 +173,8 @@ export function createSecureAuthStore(
 
     accountRenewalKey: () =>
       mutations.run(async () => {
-        const saved = await records.read(renewalRecord);
-        if (saved !== null) return RenewalKey.parse(saved);
+        const saved = RenewalKey.safeParse(await records.read(renewalRecord));
+        if (saved.success) return saved.data;
         const key = globalThis.crypto.randomUUID();
         await records.write(renewalRecord, key);
         return key;

@@ -63,6 +63,18 @@ describe("createSecureAuthStore", () => {
     expect((await auth.accountRenewalKey!()) === first).toBe(false);
   });
 
+  it("replaces a malformed renewal key without removing the saved Account", async () => {
+    const { auth, secureStore } = store();
+    const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+    await auth.setAccount(accountCredential());
+    await records.write("account.renewal", "damaged");
+    const replacement = await auth.accountRenewalKey!();
+    expect(replacement !== "damaged" && replacement === (await auth.accountRenewalKey!())).toBe(
+      true,
+    );
+    expect((await auth.load()).account?.subject).toBe(accountCredential().subject);
+  });
+
   it("retries protected storage before allowing the first renewal", async () => {
     const { auth, secureStore } = store();
     secureStore.interrupt = () => {
