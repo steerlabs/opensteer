@@ -130,11 +130,13 @@ const host :Workerd.Worker = (
 );`,
     );
     this.#log = "";
+    const deadline = AbortSignal.timeout(15000);
     const child = spawnWorkerd(
       binary,
       ["serve", config, "--experimental"],
       this.#directory,
       process.env,
+      deadline,
     );
     this.#child = child;
     const output = (chunk: Buffer) => {
@@ -143,7 +145,6 @@ const host :Workerd.Worker = (
     child.stdout.on("data", output);
     child.stderr.on("data", output);
     this.#pid = await child.pid;
-    const deadline = AbortSignal.timeout(15000);
     let ended = false;
     void child.exited.then(() => {
       ended = true;

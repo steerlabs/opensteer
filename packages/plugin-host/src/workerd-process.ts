@@ -10,7 +10,13 @@ import {
 
 /** The native supervisor owns the group (on Windows, the Job) and reaps it
  * on control EOF, including when the Home or a test runner is killed. */
-export function spawnWorkerd(binary: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+export function spawnWorkerd(
+  binary: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  deadline: AbortSignal,
+) {
   const executable = process.env[processSupervisorExecutableVariable];
   if (!executable) throw new Error("Missing process supervisor for the plugin host");
   const child = spawn(executable, ["--report-pid", "--", binary, ...args], {
@@ -22,6 +28,9 @@ export function spawnWorkerd(binary: string, args: string[], cwd: string, env: N
   });
   const control = child.stdio[3] as Duplex;
   const started = Promise.withResolvers<number>();
+  const timedOut = () => started.reject(deadline.reason);
+  if (deadline.aborted) timedOut();
+  else deadline.addEventListener("abort", timedOut, { once: true });
   let signal: NodeJS.Signals | undefined;
   const lines = createInterface({ input: control });
   lines.on("line", (line) => {
@@ -51,5 +60,11 @@ export function spawnWorkerd(binary: string, args: string[], cwd: string, env: N
       control.destroy(),
     );
   };
-  return { pid: started.promise, stdout: child.stdout!, stderr: child.stderr!, exited, kill };
+  return {
+    pid: started.promise.finally(() => deadline.removeEventListener("abort", timedOut)),
+    stdout: child.stdout!,
+    stderr: child.stderr!,
+    exited,
+    kill,
+  };
 }

@@ -127,11 +127,13 @@ export async function waitForHost(url: string, token: string, signal: AbortSigna
 }
 
 export const launchWorkerd: HostLauncher = async (input) => {
+  const ready = AbortSignal.timeout(input.readyWithinMs ?? 15_000);
   const child = spawnWorkerd(
     input.binary,
     ["serve", input.config, "--experimental", "--control-fd=1", "--import-path=" + input.artifact],
     input.cwd,
     input.env,
+    ready,
   );
   let log = "";
   const keep = (chunk: Buffer) => {
@@ -142,7 +144,6 @@ export const launchWorkerd: HostLauncher = async (input) => {
   const failed = exited.then((exit): never => {
     throw new HostLaunchError(("The plugin host exited while starting. " + log).trim(), exit);
   });
-  const ready = AbortSignal.timeout(input.readyWithinMs ?? 15_000);
   try {
     const pid = await Promise.race([failed, child.pid]);
     await Promise.race([failed, input.onSpawn(pid)]);

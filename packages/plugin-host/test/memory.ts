@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { resolve } from "node:path";
+import { provideBuiltProcessSupervisor } from "../../../scripts/process-supervisor-path.ts";
 import { Home } from "./home.ts";
 
+provideBuiltProcessSupervisor(process.env, resolve(import.meta.dirname, "../../.."));
 const home = new Home();
 const sample = (phase: string) => {
   const rss = Number(
