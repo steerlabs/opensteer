@@ -640,3 +640,28 @@ test("refused alarm reports back off even when the plugin requests an immediate 
     await home.control("/__host/remove", undefined, { plugin });
   }
 });
+
+test("a lost migration report keeps committed data and the applied migration hash", async () => {
+  const plugin = "lost-report";
+  const stage = (value: number) =>
+    home.stage(plugin, {
+      "index.ts": 'import {Layer} from "effect"; export const app = Layer.empty;',
+      "migrations/0001_items.sql":
+        "CREATE TABLE items(id INTEGER); INSERT INTO items VALUES (" + value + ");",
+    });
+  const prepare = (build: string) => home.control("/__host/prepare", { build }, { plugin });
+  const { digest } = await stage(1);
+  home.beforeCallback = async (path, id) => {
+    if (path === "/report" && id === plugin) throw new Error("report unavailable");
+  };
+  try {
+    await expect(prepare(digest)).rejects.toThrow(/^503 .*try publishing again/);
+  } finally {
+    delete home.beforeCallback;
+  }
+  expect(await home.rows(plugin, "SELECT * FROM items")).toEqual([[1]]);
+  expect((await prepare(digest)).migrated.applied).toEqual([]);
+  const changed = await stage(2);
+  await expect(prepare(changed.digest)).rejects.toThrow(/Cannot change applied migration/);
+  expect(await home.rows(plugin, "SELECT * FROM items")).toEqual([[1]]);
+});
