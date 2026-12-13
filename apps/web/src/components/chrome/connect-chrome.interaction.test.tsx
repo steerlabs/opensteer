@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BrowserSourceIdSchema } from "@opensteer/core";
 import type { OpensteerDesktopBridge } from "@opensteer/protocol/desktop";
 import { ConnectChrome, type ConnectChromeClient } from "./connect-chrome.js";
 import {
@@ -106,6 +107,62 @@ describe("ConnectChrome auto-connect guidance", () => {
     });
     expect(container.textContent).toContain("Connected Chrome on Test Mac.");
     expect(onConnected).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes an automatic update on the same profile without requiring a new connection ID", async () => {
+    vi.useFakeTimers();
+    const id = BrowserSourceIdSchema.parse("bsr_11111111-1111-4111-8111-111111111111");
+    let extensionVersion = "1.0.0";
+    const onConnected = vi.fn();
+    const client = {
+      rpc: {
+        "browser.sources.get": async () => ({
+          ok: true,
+          data: {
+            bundledExtensionVersion: "1.1.0",
+            extensionDirectory: "/Users/test/Browser Extension",
+            sources: [
+              ...(extensionVersion === "1.0.0"
+                ? []
+                : [{ id: "other", name: "Other", connected: true, extensionVersion: "1.1.0" }]),
+              { id, name: "Helium", connected: true, extensionVersion },
+            ],
+          },
+        }),
+      },
+    } as unknown as ConnectChromeClient;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <ConnectChrome
+          client={client}
+          environment={desktop()}
+          requireUpdate
+          replaceSourceId={id}
+          onConnected={onConnected}
+        />,
+      ),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onConnected).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("update automatically");
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(container.querySelector("details")?.textContent).toContain("Reload");
+    extensionVersion = "";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onConnected).not.toHaveBeenCalled();
+    extensionVersion = "1.1.0";
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onConnected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }));
+    expect(container.textContent).toContain("Connected Helium.");
   });
 
   it("offers the legacy Connect Chrome handoff button when given an invitation for released extensions", async () => {

@@ -334,6 +334,14 @@ export class BrowserSourceStore {
             .set({ revokedAt: now, generation: sql<number>`generation + 1`, updatedAt: now })
             .where("id", "=", verified.id)
             .executeTakeFirstOrThrow();
+        } else {
+          // A replaced pre-Devices record must not authorize another automatic replacement.
+          await transaction
+            .updateTable("browserSources")
+            .set({ reconnectAfterUpgrade: false })
+            .where("id", "=", verified.id)
+            .where("reconnectAfterUpgrade", "=", true)
+            .execute();
         }
         retiredId = verified.id;
       }
@@ -429,11 +437,13 @@ export class BrowserSourceStore {
    * Whether this token's connection was ended only because it belonged to no device (0153):
    * such a Chrome may connect again through its Mac's app by itself.
    */
-  async retiredWithoutDevice(tokenHash: string): Promise<boolean> {
+  async retiredWithoutDevice(sourceId: BrowserSourceId, tokenHash: string): Promise<boolean> {
     const row = await this.#database
       .selectFrom("browserSources")
       .select("id")
+      .where("id", "=", sourceId)
       .where("tokenHash", "=", tokenHash)
+      .where("reconnectAfterUpgrade", "=", true)
       .where("revokedAt", "is not", null)
       .where("deviceId", "is", null)
       .executeTakeFirst();

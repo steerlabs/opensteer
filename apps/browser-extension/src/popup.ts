@@ -19,6 +19,7 @@ const stateLabels: Record<ConnectionState, { label: string; tone: string }> = {
   "different-opensteer": { label: "Connect again", tone: "warn" },
   connected: { label: "Connected", tone: "ok" },
   connecting: { label: "Connecting…", tone: "wait" },
+  "waiting-for-desktop": { label: "Waiting for Opensteer", tone: "idle" },
   ended: { label: "Disconnected by Opensteer", tone: "bad" },
   offline: { label: "Offline — Chrome keeps trying", tone: "idle" },
   "route-changed": { label: "Reconnect needed", tone: "warn" },
@@ -116,13 +117,15 @@ function fix(connection: ConnectionView): HTMLElement | null {
           h(
             "p",
             {},
-            `Update the Opensteer extension: download it from ${name}, replace the folder you installed, then choose Reload on Opensteer in chrome://extensions.`,
+            "Keep your browser open. Extensions loaded from Opensteer’s folder update automatically.",
           ),
           h(
-            "div.notice__actions",
+            "details.update-help",
             {},
+            h("summary", { "data-key": `zip:${key}` }, "Installed from a ZIP?"),
+            h("p", {}, "Download the update and unzip it into the same folder."),
             h(
-              "a.btn.btn--small.btn--primary",
+              "a.btn.btn--small",
               {
                 href: new URL("/browser-extension.zip", connection.origin).href,
                 target: "_blank",
@@ -131,8 +134,12 @@ function fix(connection: ConnectionView): HTMLElement | null {
               icon("download"),
               "Download update",
             ),
+          ),
+          h(
+            "div.notice__actions",
+            {},
             button(
-              "btn.btn--small.btn--ghost",
+              "btn.btn--small",
               "Try again",
               () => void act({ sourceId: key, type: "ui.retry" }),
               { "data-key": `retry:${key}` },
@@ -192,6 +199,7 @@ function fix(connection: ConnectionView): HTMLElement | null {
           ),
         ),
       );
+    case "waiting-for-desktop":
     case "route-changed":
     case "ended":
       return h(
@@ -204,9 +212,11 @@ function fix(connection: ConnectionView): HTMLElement | null {
           h(
             "p",
             {},
-            connection.state === "ended"
-              ? `${name} disconnected this Chrome. ${reconnectInstructions()}`
-              : `${name} moved to a new address. ${reconnectInstructions()}`,
+            connection.state === "waiting-for-desktop"
+              ? `Sign in to ${name} in Opensteer on this Mac. This browser will try again automatically.`
+              : connection.state === "ended"
+                ? `To reconnect to ${name}, sign in to Opensteer on this Mac, then choose Try again.`
+                : `${name} moved to a new address. Sign in to Opensteer on this Mac, then choose Try again.`,
           ),
           h(
             "div.notice__actions",
@@ -214,7 +224,12 @@ function fix(connection: ConnectionView): HTMLElement | null {
             button(
               "btn.btn--small.btn--primary",
               "Try again",
-              () => void act({ type: "ui.connect.local" }),
+              () =>
+                void act(
+                  connection.state === "waiting-for-desktop"
+                    ? { sourceId: key, type: "ui.retry" }
+                    : { type: "ui.connect.local" },
+                ),
               { "data-key": `fix:${key}` },
               "reload",
             ),
@@ -399,10 +414,6 @@ function deployment(connection: ConnectionView): HTMLElement {
     ),
     actions(connection),
   );
-}
-
-function reconnectInstructions(): string {
-  return "Open Opensteer on this Mac and sign in.";
 }
 
 function empty(nativeState: Status["nativeState"]): HTMLElement {

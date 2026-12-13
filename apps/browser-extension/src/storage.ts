@@ -34,8 +34,9 @@ const ConnectionSchema = z.object({
         "update-required",
       ]),
       version: z.number().int().positive().optional(),
-      /** Ended by the Home only for belonging to no device: connecting again is expected. */
-      connectAgain: z.literal(true).optional(),
+      // Earlier workers stored either a bare end or an overbroad connectAgain hint.
+      // Neither establishes a reason. Only a checked upgrade permits automatic replacement.
+      endReason: z.enum(["upgrade", "disconnected"]).optional(),
     })
     .optional(),
   connectedAt: z.number().int().nonnegative(),
@@ -185,7 +186,7 @@ async function writeConnections(connections: Connection[]): Promise<void> {
 /** Saves a new connection, retiring the one it replaces and keeping that one's site choices. */
 export async function addConnection(
   connection: Connection,
-  _replacedSourceId: string | null,
+  replacedSourceId: string | null,
 ): Promise<Connection> {
   return await serialize(async () => {
     const { connections: existing, quarantined } = await readState();
@@ -194,6 +195,9 @@ export async function addConnection(
     if (existing.some((item) => item.sourceId === connection.sourceId && !sameIdentity(item)))
       throw new Error("This connection conflicts with a saved connection.");
     const previous = existing.filter(sameIdentity);
+    // Disconnect may have removed this profile while the desktop app was answering.
+    if (replacedSourceId && !previous.some((item) => item.sourceId === replacedSourceId))
+      throw new Error("This connection was removed while reconnecting.");
     const stopped = new Set(connection.stoppedSites);
     const sharedSites = { ...connection.sharedSites };
     const newShares = [...connection.newShares];
@@ -329,7 +333,7 @@ export async function mayConnectByItself(): Promise<boolean> {
     if (!disconnected.success || disconnected.data.length > 0) return false;
     const { connections } = await readState();
     return !connections.some(
-      (item) => item.held?.state === "ended" && item.held.connectAgain !== true,
+      (item) => item.held?.state === "ended" && item.held.endReason !== "upgrade",
     );
   });
 }
