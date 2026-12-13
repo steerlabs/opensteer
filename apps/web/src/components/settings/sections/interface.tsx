@@ -35,7 +35,7 @@ import {
 } from "./interface-window.js";
 
 const platforms = [
-  ["web", "Desktop & web for this Home"],
+  ["web", "Desktop & web"],
   ["mobile", "Phone sidebar"],
 ] as const;
 
@@ -328,7 +328,7 @@ function ReviewInterface({
         }
       >
         <div className="interface-review" role="alert">
-          <p>Your Home saved the change. {windowIssue.message}</p>
+          <p>Opensteer saved your choice for desktop and web. {windowIssue.message}</p>
         </div>
       </Dialog>
     );
@@ -479,7 +479,7 @@ export function StandardInterfaceNotice() {
       drafts.length === 1 && drafts[0]?.platform === "mobile"
         ? "Your phone sidebar is ready to review"
         : "Your preview is ready";
-    detail = "Review the changes before using them on this Home.";
+    detail = "Review the changes before applying them.";
   } else if (recovery) {
     ({ title, detail } = recovery);
   } else if (!web?.supportsReview) {
@@ -564,7 +564,7 @@ export function InterfaceGroup() {
         {standardDesktopWindow() ? (
           <SettingsRow
             title="This window is using Standard"
-            detail="Reconnect to check your Home’s interface selection."
+            detail="Reconnect to check which interface is selected for desktop and web."
           />
         ) : null}
         <SettingsError message={read.error} />
@@ -639,7 +639,9 @@ export function InterfaceGroup() {
                   ) : null}
                   {active ? (
                     <button className="btn" type="button" onClick={() => choose(null)}>
-                      {platform === "web" ? "Use Standard for this Home" : "Use Standard on phones"}
+                      {platform === "web"
+                        ? "Use Standard on desktop and web"
+                        : "Use Standard on phones"}
                     </button>
                   ) : null}
                 </>

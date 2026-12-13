@@ -139,10 +139,12 @@ describe("The interface in this window and the Home selection", () => {
       settings.querySelector(".settings-disclosure__toggle")?.getAttribute("aria-expanded"),
     ).toBe("true");
     expect(settings.textContent).toContain("This window is using Standard");
-    expect(settings.textContent).toContain("Home hasn’t confirmed the change");
+    expect(settings.textContent).toContain(
+      "Opensteer hasn’t confirmed the change for desktop and web",
+    );
     expect(standardUiReason).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
-    expect(settings.textContent).toContain("Desktop & web for this Home");
-    expect(button("Use Standard for this Home")).not.toBeNull();
+    expect(settings.textContent).toContain("Desktop & web");
+    expect(button("Use Standard on desktop and web")).not.toBeNull();
     await act(async () => button("Back to Custom")!.click());
     expect(open).toHaveBeenCalledWith({ deploymentId, buildId: build.buildId });
     expect(dispatch).not.toHaveBeenCalled();
@@ -190,7 +192,7 @@ describe("The interface in this window and the Home selection", () => {
     await render({ active: null, builds: [build] });
     await act(async () => button("Review")!.click());
     await act(async () => button("Restore interface")!.click());
-    expect(document.body.textContent).toContain("Your Home saved the change.");
+    expect(document.body.textContent).toContain("Opensteer saved your choice for desktop and web.");
     expect(button("Restore interface")).toBeNull();
     await act(async () => button("Try again here")!.click());
     expect(open).toHaveBeenCalledTimes(2);
@@ -310,7 +312,7 @@ describe("Settings → Interface on the web", () => {
     await render({ active: old, builds: [old] }, undefined, { legacy: true });
     expect(update()).toBeNull();
     expect(document.body.textContent).toContain("Update Opensteer on your main computer");
-    await act(async () => button("Use Standard for this Home")!.click());
+    await act(async () => button("Use Standard on desktop and web")!.click());
     expect(document.body.textContent).toContain("Use Standard on desktop and web?");
     expect(document.body.textContent).toContain("Your phone sidebar stays the same.");
     const confirm = [...document.querySelectorAll("button")].find(

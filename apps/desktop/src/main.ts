@@ -2927,7 +2927,7 @@ async function runDesktop(
     if (!deploymentId || !activeBuildId) return;
     const { response } = await dialog.showMessageBox({
       type: "question",
-      message: "Use Standard on desktop and web for this Home?",
+      message: "Use Standard on desktop and web?",
       detail:
         "You can review your custom interface again in Settings. Your phone sidebar stays the same.",
       buttons: ["Use Standard", "Cancel"],
@@ -2942,7 +2942,7 @@ async function runDesktop(
       message:
         result === "changed"
           ? "The interface selection changed."
-          : "Couldn’t confirm the change with your Home.",
+          : "Couldn’t confirm the change for desktop and web.",
       detail:
         result === "changed"
           ? "Check Interface Settings before switching."

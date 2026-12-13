@@ -22,12 +22,12 @@ export function standardDesktopWindow(): boolean {
 }
 
 const reasons = {
-  "stock-page": "You opened a built-in page. Your Home still uses Custom.",
+  "stock-page": "You opened a built-in page. Custom is still selected for desktop and web.",
   unsaved:
-    "Your Home hasn’t confirmed the change. You’re using Standard on this Mac. Try again in Interface settings when connected.",
-  blocked: "Finish setup or sign in to this Home before switching.",
+    "This Mac is using Standard. Opensteer hasn’t confirmed the change for desktop and web. Try again in Interface settings when connected.",
+  blocked: "Finish setup or sign in before switching.",
   failed:
-    "Custom couldn’t start. You can try again, review another version or switch this Home to Standard.",
+    "Custom couldn’t start. Try again here, review another version or use Standard on desktop and web.",
 };
 
 /** The document tells us what is running. Desktop can explain why it stayed on Standard. */
@@ -59,7 +59,7 @@ export function useWindowRecovery(active: UiBuild | null | undefined) {
     return {
       title: "This browser is using Standard",
       detail: active?.compatible
-        ? "Safe mode is on. Leave safe mode to use this Home’s custom interface."
+        ? "Leave safe mode to use your custom interface in this browser."
         : "Safe mode is on for this browser session.",
       action: (
         <a className="btn btn--small" href={leaveSafeModeUrl()}>
@@ -77,8 +77,8 @@ export function useWindowRecovery(active: UiBuild | null | undefined) {
     detail: reason
       ? reasons[reason]
       : desktop?.openHomeUi
-        ? "Your Home uses Custom. You can switch this window without changing other devices."
-        : "Your Home uses Custom. Turn off View → Standard for this session to use it here.",
+        ? "Custom is selected for desktop and web. You can switch this window without changing other devices."
+        : "Custom is selected for desktop and web. Turn off View → Standard for this session to use it here.",
     action:
       desktop?.openHomeUi && reason !== "blocked" ? (
         <UseCustomHere key={buildId} build={active} retry={reason === "failed"} />
@@ -103,7 +103,8 @@ export async function openCustomHere(
       ? { message: "Turn off View → Standard for this session to open Custom here." }
       : null;
   }
-  if (!deploymentId) return { message: "Reconnect to your Home and try again.", retry: true };
+  if (!deploymentId)
+    return { message: "Reconnect to your main computer and try again.", retry: true };
   const result = await desktop
     .openHomeUi({ deploymentId, buildId: build.buildId })
     .catch(() => "unavailable" as const);
