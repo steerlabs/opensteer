@@ -11,10 +11,12 @@ A command that opens a window, needs a prompt or accesses a protected resource m
 need the owner. The optional keep-awake setting prevents idle sleep on AC power and rechecks
 the power source on resume.
 
-**Locked Use is experimental and off by default.** The macOS 26.6 VM could not reliably
-start a new system authorization evaluation after the screen had already locked. Opensteer
-never presses a focused control or sends Return to provoke one. If the system does not
-authorize the attempt, unlock the Mac manually and observe the app again.
+**Locked Use is experimental and off by default.** When a leased Run starts while the screen is
+locked, the signed helper wakes the lock screen, locates `loginwindow`’s password field
+(clicking the focused-user prompt first if macOS hides it for Touch ID), clears any partial
+text, arms its short-lived single-use authorization socket, and posts a `.privateState` Return
+key event so macOS evaluates `system.login.screensaver`. If the system does not authorize the
+attempt, unlock the Mac manually and observe the app again.
 
 Only the built-in settings in Developer ID builds on macOS 14.4 or later can request an
 administrator change. Enabling this changes the Mac’s unlock policy and may affect the lock
