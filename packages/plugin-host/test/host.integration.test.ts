@@ -951,3 +951,41 @@ test("a lost migration report keeps committed data and the applied migration has
   await expect(prepare(changed.digest)).rejects.toThrow(/Cannot change applied migration/);
   expect(await home.rows(plugin, "SELECT * FROM items")).toEqual([[1]]);
 });
+
+test("a process that dies after a migration committed keeps that migration's hash", async () => {
+  const plugin = "died-migrating";
+  const items = (value: number) => ({
+    "index.ts": 'import {Layer} from "effect"; export const app = Layer.empty;',
+    "migrations/0001_items.sql":
+      "CREATE TABLE items(id INTEGER); INSERT INTO items VALUES (" + value + ");",
+  });
+  const prepare = (build: string) => home.control("/__host/prepare", { build }, { plugin });
+  const { digest } = await home.stage(plugin, items(1));
+  // The plugin's migrations commit together; the host learns which ran only after its report.
+  const reported = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  home.beforeCallback = async (path, id) => {
+    if (path !== "/report" || id !== plugin) return;
+    reported.resolve();
+    await held.promise;
+  };
+  try {
+    const preparing = prepare(digest);
+    preparing.catch(() => {});
+    await reported.promise;
+    expect(await home.rows(plugin, "SELECT * FROM items")).toEqual([[1]]);
+    await home.worker.restart();
+    await expect(preparing).rejects.toThrow();
+  } finally {
+    held.resolve();
+    delete home.beforeCallback;
+  }
+  const edited = await home.stage(plugin, items(2));
+  await expect(prepare(edited.digest)).rejects.toThrow(/Cannot change applied migration/);
+  const next = await home.stage(plugin, {
+    ...items(1),
+    "migrations/0002_more.sql": "INSERT INTO items VALUES (3);",
+  });
+  expect((await prepare(next.digest)).migrated.applied).toEqual([[2, "more"]]);
+  expect(await home.rows(plugin, "SELECT * FROM items")).toEqual([[1], [3]]);
+});

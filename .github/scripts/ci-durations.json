@@ -2119,7 +2119,7 @@
     "packages/plugin-host/test/capabilities.integration.test.ts": 20980,
     "packages/plugin-host/test/compiler.integration.test.ts": 18260,
     "packages/plugin-host/test/cron.integration.test.ts": 27710,
-    "packages/plugin-host/test/host.integration.test.ts": 34000,
+    "packages/plugin-host/test/host.integration.test.ts": 47680,
     "packages/plugin-host/test/stateless.integration.test.ts": 22120,
     "tests/browser-native-profiles.integration.test.ts": 36529,
     "tests/browser-page-permissions.integration.test.ts": 20445,

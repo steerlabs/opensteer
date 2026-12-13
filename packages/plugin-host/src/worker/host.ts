@@ -567,6 +567,53 @@ export class PluginHost extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The migrations applied to the plugin's database, with the digest each had when it ran. The
+   * migrations a prepare was about to run (`applying`) are settled first: those whose id the
+   * database records join them, the rest are dropped. A recorded digest never changes, through a
+   * retry or a rollback to an older build. Throws, keeping that intent, when the database cannot be
+   * read, so no later prepare can write another over it.
+   */
+  async #applied() {
+    const known = this.ctx.storage.kv.get<Migration[]>("applied") ?? [];
+    const intended = this.ctx.storage.kv.get<Migration[]>("applying");
+    if (!intended) return known;
+    const read = async (sql: string, params: number[] = []) => {
+      const result = await this.#db().readOnly({
+        sql,
+        params,
+        maxRows: intended.length,
+        maxCellChars: 100,
+        maxBytes: 1_000_000,
+      });
+      if (!result.ok)
+        throw new Error("Cannot read the plugin's applied migrations: " + result.error.message);
+      return result.value.rows;
+    };
+    // Without the table, no migration ran.
+    const table = await read(
+      "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'apps_migrations'",
+    );
+    const ids = new Set(
+      table.length === 0
+        ? []
+        : (
+            await read(
+              "SELECT migration_id FROM apps_migrations WHERE migration_id IN (" +
+                intended.map(() => "?").join(", ") +
+                ")",
+              intended.map((m) => m.id),
+            )
+          ).map((row) => Number(row[0])),
+    );
+    const applied = [...known, ...intended.filter((m) => ids.has(m.id))];
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.kv.put("applied", applied);
+      this.ctx.storage.kv.delete("applying");
+    });
+    return applied;
+  }
+
   async #prepare(stamp: Stamp, request: Request) {
     if (this.#preparing) return failure("A build is being prepared.", 409);
     this.#preparing = true;
@@ -579,7 +626,7 @@ export class PluginHost extends DurableObject<Env> {
         stamp.build,
         Math.max(0, ms),
       );
-      const known = this.ctx.storage.kv.get<Migration[]>("applied") ?? [];
+      const known = await this.#applied();
       const latest = Math.max(0, ...known.map((m) => m.id));
       for (const m of next) {
         const previous = known.find((item) => item.id === m.id);
@@ -588,6 +635,13 @@ export class PluginHost extends DurableObject<Env> {
         if (!previous && m.id <= latest)
           throw new Error("Cannot insert a lower-numbered migration " + m.file);
       }
+      // The plugin's database records which migrations ran, and only the host what they were: their
+      // digests are on disk before any of them can commit, whenever the process dies.
+      const intended = next.filter((m) => m.id > latest);
+      if (intended.length > 0) {
+        this.ctx.storage.kv.put("applying", intended);
+        await this.ctx.storage.sync();
+      }
       try {
         request.signal.throwIfAborted();
         const migrated = await this.#call(stamp, "migrate", request, (entry, db) =>
@@ -595,21 +649,8 @@ export class PluginHost extends DurableObject<Env> {
         );
         return Response.json({ description, migrated });
       } finally {
-        // Each migration commits independently. Keep hashes even when a later
-        // migration failed, and keep newer hashes across a rollback.
-        const applied = await this.#db().readOnly({
-          sql: "SELECT migration_id FROM apps_migrations",
-          maxRows: 100000,
-          maxCellChars: 100,
-          maxBytes: 10000000,
-        });
-        if (applied.ok) {
-          const ids = new Set(applied.value.rows.map((row) => Number(row[0])));
-          this.ctx.storage.kv.put("applied", [
-            ...known,
-            ...next.filter((m) => m.id > latest && ids.has(m.id)),
-          ]);
-        }
+        // An unreadable database leaves the intent for the next prepare to settle first.
+        await this.#applied().catch(() => {});
       }
     } catch (error) {
       if (error instanceof PreparationInterrupted) return failure(error.message, 503);
