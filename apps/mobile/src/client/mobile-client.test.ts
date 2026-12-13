@@ -579,11 +579,9 @@ describe("MobileClient upgrades of Account-connected computers", () => {
   it.each([false, true])(
     "finishes an interrupted Account renewal after restart with an expired reply (storage blocked: %s)",
     async (blocked) => {
-      const records = createSecureRecordStore({
-        keyPrefix: "opensteer.auth",
-        secureStore: new MemorySecureStore(),
-      });
-      await records.write(
+      const secureStore = new MemorySecureStore();
+      const initial = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });
+      await initial.write(
         "account",
         JSON.stringify(legacyAccountCredential(accountSubject, "2020-01-01T00:00:00.000Z")),
       );
@@ -603,7 +601,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
           token_type: "Bearer",
         });
       };
-      const start = async () => {
+      const start = async (records: typeof initial) => {
         const { client } = open(testPort({ held: false }).factory, undefined, {
           accountOrigin,
           records,
@@ -618,7 +616,7 @@ describe("MobileClient upgrades of Account-connected computers", () => {
         await client.initialize();
         return client;
       };
-      const first = await start();
+      const first = await start(initial);
       try {
         await expect(first.oauth.accountAuthorizationHeader()).rejects.toMatchObject({
           classification: "transient",
@@ -626,7 +624,11 @@ describe("MobileClient upgrades of Account-connected computers", () => {
       } finally {
         first.dispose();
       }
-      const restarted = await start();
+      // A cold start has no access to the record cache of the stopped app.
+      const cold = new MemorySecureStore();
+      for (const key of secureStore.keys) cold.put(key, secureStore.peek(key)!);
+      const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore: cold });
+      const restarted = await start(records);
       try {
         if (blocked) {
           const write = records.write.bind(records);

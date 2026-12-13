@@ -1,5 +1,6 @@
 import { AccountRuntimeOwner } from "./account-runtime-owner.js";
 import { HostSignInOutcomeError } from "./host-sign-in-outcome.js";
+import { hmac } from "@noble/hashes/hmac.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { encodeBase64Url, decodeBase64Url } from "@opensteer/shared/base64url";
 import { readBoundedJson } from "@opensteer/shared/boundedJson";
@@ -175,8 +176,8 @@ const OAuthTokenResponseSchema = z
 
 // Only the result of an interrupted renewal can arrive after its access lifetime.
 // Its rotated credential must be saved before another renewal can start.
-const RecoveredRenewalSchema = OAuthTokenResponseSchema.extend({
-  expires_in: z.literal(0),
+const MobileRenewalSchema = OAuthTokenResponseSchema.extend({
+  expires_in: z.number().int().min(0).max(31_536_000),
   refresh_token: z.string().min(16).max(65_536),
 });
 
@@ -542,11 +543,13 @@ export class NativeOAuthManager implements HostCredentialProvider {
   }
 
   hostEntryFence(deploymentId: DeploymentId, claim = false): HostEntryFence {
+    this.#accountRuntime.assertCurrent();
     if (claim) this.#advanceHostEntry(deploymentId);
     let controller = this.#hostControllers.get(deploymentId);
     if (!controller) this.#hostControllers.set(deploymentId, (controller = new AbortController()));
-    const owner = this.#accountRuntime;
-    const signal = AbortSignal.any([controller.signal, owner.signal]);
+    // The Account owns these controllers directly. Every reader observes the
+    // same signal, including cleanup that only checks it after an await.
+    const signal = controller.signal;
     return { signal, assertCurrent: () => signal.throwIfAborted() };
   }
 
@@ -1092,12 +1095,23 @@ export class NativeOAuthManager implements HostCredentialProvider {
   async #refreshAccountSession(session: AccountSession, followUp = true): Promise<string | null> {
     const credential = session.credential;
     const issuerOrigin = credential.issuerOrigin;
-    // Never replace the durable operation for a rotation we have not saved yet.
-    if (this.#pendingAccountWrite && this.#store.accountRenewalId)
+    // A second rotation would make the last durable credential unrecoverable.
+    if (this.#pendingAccountWrite && this.#store.accountRenewalKey)
       throw credentialStorageError(undefined);
-    const operation = await this.#store.accountRenewalId?.(credential).catch((error: unknown) => {
+    const key = await this.#store.accountRenewalKey?.().catch((error: unknown) => {
       throw credentialStorageError(error);
     });
+    // Retrying the same rotation after a crash derives the exact same operation
+    // without another storage write or any dependency on the device clock.
+    const operation =
+      key &&
+      encodeBase64Url(
+        hmac(
+          sha256,
+          new TextEncoder().encode(key),
+          new TextEncoder().encode(credential.refreshToken),
+        ),
+      );
     if (this.#accountSession !== session || session.controller.signal.aborted) return null;
     let refreshed: OAuthCredentialFields;
     try {
@@ -1344,10 +1358,8 @@ export class NativeOAuthManager implements HostCredentialProvider {
 
   dispose(): void {
     this.#disposed = true;
-    this.#accountRuntime.retire();
+    this.#retireAccountRuntime();
     this.#replaceAccountSession(null);
-    for (const controller of this.#hostControllers.values()) controller.abort();
-    this.#hostControllers.clear();
     for (const cancel of this.#flowExpiries.values()) cancel();
     this.#flowExpiries.clear();
     for (const state of this.#reverifying.keys()) this.#settleReverify(state, false);
@@ -1468,11 +1480,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
   async #tokenRequest(endpoint: string, form: Record<string, string>, operation?: string) {
     const response = await this.#postForm(endpoint, form, true, operation);
     if (response.ok && response.body !== undefined) {
-      if (operation) {
-        const recovered = RecoveredRenewalSchema.safeParse(response.body);
-        if (recovered.success) return recovered.data;
-      }
-      return OAuthTokenResponseSchema.parse(response.body);
+      return (operation ? MobileRenewalSchema : OAuthTokenResponseSchema).parse(response.body);
     }
     // RFC 6749 §5.2 answers a refused grant with 400, or 401 for the client. A
     // bare 400 or 401 can come from a proxy or a misconfigured server instead.
@@ -1690,11 +1698,18 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return this.#accountFlowGeneration;
   }
 
+  #retireAccountRuntime(): void {
+    this.#accountRuntime.retire();
+    for (const controller of this.#hostControllers.values())
+      controller.abort(this.#accountRuntime.signal.reason);
+    this.#hostControllers.clear();
+  }
+
   #replaceAccountRuntime(
     identity: { readonly issuer: string; readonly subject: string } | null,
   ): void {
     if (this.#accountRuntime.matches(identity)) return;
-    this.#accountRuntime.retire();
+    this.#retireAccountRuntime();
     this.#accountRuntime = new AccountRuntimeOwner(identity);
     this.#notifyIdentityChange();
   }

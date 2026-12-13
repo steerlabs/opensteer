@@ -10,7 +10,6 @@ import type { ControlPlaneDatabaseSchema } from "./schema.js";
 import { CONTROL_PLANE_BASELINE_SCHEMA_SQL } from "./baseline-schema.js";
 import {
   accountNameRevisionMigration,
-  betterAuth17Migration,
   directoryVisibilityMigration,
   hostIdentityMigration,
   migrateControlPlaneTo,
@@ -600,7 +599,7 @@ integration("Better Auth 1.7 Account migration", () => {
     maintenance = new Pool({ connectionString: urlForDatabase("postgres") });
     await maintenance.query(`create database ${databaseName}`);
     database = createControlPlaneDatabase({ connectionString: urlForDatabase(databaseName) });
-    await sql.raw(CONTROL_PLANE_BASELINE_SCHEMA_SQL).execute(database);
+    await migrateControlPlaneTo(database, "0012_notification_device_environment");
     const hash = createHash("sha256").update(token).digest("base64url");
     await sql`
       insert into public.users (id, display_name, email, email_verified)
@@ -625,11 +624,8 @@ integration("Better Auth 1.7 Account migration", () => {
         now() + interval '30 days', now(), now(),
         '["openid", "email", "offline_access", "deployments:read"]');
     `.execute(database);
-    await betterAuth17Migration.up(database);
-    // Columns of later migrations this release's sign-in reads: synthetic mark (0039) and
-    // session sign-in provider (0048).
-    await sql`alter table public.users add column synthetic_at timestamptz`.execute(database);
-    await sql`alter table public.auth_sessions add column sign_in_provider text`.execute(database);
+    // Exercise the actual upgrade path before starting the current Account service.
+    await migrateControlPlaneToLatest(database);
   });
   afterAll(async () => {
     await database?.destroy();

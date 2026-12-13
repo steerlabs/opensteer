@@ -14,13 +14,10 @@ import { MutationQueue } from "@opensteer/shared/mutationQueue";
 import type { SecureRecordStore } from "./secure-record-store.js";
 
 const accountRecord = "account";
-// Separate from the credential so older builds can still load the Account.
+// Keep the strict Account format readable by older builds. This random value
+// is created once, never rewritten on rotation, and removed at sign out.
 const renewalRecord = "account.renewal";
-const RenewalSchema = z.object({
-  login: z.uuid().nullable(),
-  updatedAt: z.string(),
-  id: z.uuidv4(),
-});
+const RenewalKey = z.uuidv4();
 const hostIndexRecord = "hosts";
 const hostRecord = (deploymentId: DeploymentId): string => `host.${deploymentId}`;
 
@@ -174,19 +171,13 @@ export function createSecureAuthStore(
         return load();
       }),
 
-    accountRenewalId: (credential) =>
+    accountRenewalKey: () =>
       mutations.run(async () => {
-        const login = credential.viewLoginId ?? null;
-        const updatedAt = credential.updatedAt;
         const saved = await records.read(renewalRecord);
-        if (saved !== null) {
-          const attempt = RenewalSchema.safeParse(safeJson(saved)).data;
-          if (attempt && attempt.login === login && attempt.updatedAt === updatedAt)
-            return attempt.id;
-        }
-        const id = globalThis.crypto.randomUUID();
-        await records.write(renewalRecord, JSON.stringify({ login, updatedAt, id }));
-        return id;
+        if (saved !== null) return RenewalKey.parse(saved);
+        const key = globalThis.crypto.randomUUID();
+        await records.write(renewalRecord, key);
+        return key;
       }),
 
     clearAccount: () =>

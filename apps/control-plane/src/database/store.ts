@@ -707,12 +707,13 @@ export class ControlPlaneStore {
     });
   }
 
-  // A receipt is useful only during delivery. Keep the revocation record after
-  // wiping the encrypted response so the provider still recognizes stale grants.
+  // Successful rotation removes the previous receipt as part of the same write.
+  // This sweep only needs to touch idle phones that passed the recovery window.
   async purgeExpiredRenewals(now = new Date()): Promise<number> {
     const result = await this.#database
       .updateTable("oauthRefreshToken")
-      .set({ rotationReplayResponse: null, rotationReplayExpiresAt: null })
+      .set({ rotationReplayFor: null, rotationReplayResponse: null, rotationReplayExpiresAt: null })
+      .where("rotationReplayFor", "is not", null)
       .where("rotationReplayExpiresAt", "<=", now)
       .executeTakeFirst();
     return Number(result.numUpdatedRows);

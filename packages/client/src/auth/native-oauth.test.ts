@@ -25,6 +25,25 @@ import { NativeOAuthManager } from "./native-oauth.js";
 import type { ProtectedAuthStore } from "./protected-auth-store.js";
 
 describe("NativeOAuthManager", () => {
+  it("retires Host entries on Account changes and disposal, never on ordinary renewal", async () => {
+    const f = await managerFixture({ tokenLifetimeSeconds: 61 });
+    await f.manager.initialize();
+    const id = f.connection.authority.document.deploymentId;
+    const before = f.manager.hostEntryFence(id);
+    await f.signInAccount();
+    expect(before.signal.aborted).toBe(true);
+    const current = f.manager.hostEntryFence(id);
+    f.clock.now = new Date("2026-08-11T19:00:02.000Z");
+    await f.manager.accountAuthorizationHeader();
+    expect(f.refreshes).toHaveLength(1);
+    current.assertCurrent();
+    await f.manager.signOutAccount();
+    expect(current.signal.aborted).toBe(true);
+    const after = f.manager.hostEntryFence(id);
+    f.manager.dispose();
+    expect(after.signal.aborted).toBe(true);
+  });
+
   it("keeps a sign-in that finished while an older sign-out was still cleaning up", async () => {
     let hold: Promise<void> | undefined;
     const f = await managerFixture({ beforeHostChange: async () => hold });

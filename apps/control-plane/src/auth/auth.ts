@@ -33,6 +33,8 @@ import {
 } from "./app-review-sign-in.js";
 import { parseSignInProvider, signInProviderFromAuthContext } from "./sign-in-provider.js";
 
+const RenewalId = z.base64url().length(43);
+
 const accountJwks = {
   gracePeriod: 30 * 24 * 60 * 60,
   keyPairConfig: { alg: "EdDSA", crv: "Ed25519" },
@@ -251,7 +253,7 @@ export function createControlPlaneAuth(
             scope !== opensteerAccountOAuthScopes.join(" ")
           )
             return;
-          const id = z.uuidv4().safeParse(headers?.get("x-opensteer-renewal")).data;
+          const id = RenewalId.safeParse(headers?.get("x-opensteer-renewal")).data;
           if (!id) return;
           return {
             binding: createHash("sha256").update(id).digest("base64url"),

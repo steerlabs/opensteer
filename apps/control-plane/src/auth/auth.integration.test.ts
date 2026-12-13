@@ -1,4 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   ControlPlaneAccountIdSchema,
   type ControlPlaneAccountId,
@@ -702,8 +702,19 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     "expired",
     "concurrent",
     "write failure",
+    "repeated",
   ] as const)("handles an interrupted mobile renewal (%s)", async (scenario) => {
-    const auth = createControlPlaneAuth(database, config);
+    // Signing may itself need the pool. Holding a transaction across signing
+    // would starve a busy pool, which a single connection reproduces reliably.
+    const single =
+      scenario === "repeated"
+        ? createControlPlaneDatabase({
+            connectionString: databaseUrl!,
+            maxConnections: 1,
+            connectionTimeoutMs: 2_000,
+          })
+        : undefined;
+    const auth = createControlPlaneAuth(single ?? database, config);
     const server = await createControlPlaneServer({
       auth,
       authenticator: new ControlPlaneAuthenticator(auth, database, publicOrigin),
@@ -722,9 +733,29 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         opensteerMobileClient,
       );
       const initial = await consentAndExchange(server, session.cookie, page, opensteerMobileClient);
-      const operation = scenario === "legacy" ? undefined : crypto.randomUUID();
+      const operation = scenario === "legacy" ? undefined : randomBytes(32).toString("base64url");
       const renew = (id: string | undefined) =>
         requestRefresh(server, initial.refreshToken, opensteerMobileClient, id);
+      if (scenario === "repeated") {
+        let current = initial.refreshToken;
+        for (let i = 0; i < 12; i++) {
+          const reply = await requestRefresh(
+            server,
+            current,
+            opensteerMobileClient,
+            randomBytes(32).toString("base64url"),
+          );
+          expect(reply.statusCode).toBe(200);
+          current = reply.json().refresh_token;
+        }
+        const receipts = await database
+          .selectFrom("oauthRefreshToken")
+          .select(["revoked", "rotationReplayFor"])
+          .where("rotationReplayResponse", "is not", null)
+          .execute();
+        expect(receipts).toEqual([{ revoked: null, rotationReplayFor: expect.any(String) }]);
+        return;
+      }
       if (scenario === "concurrent") {
         const replies = await Promise.all([renew(operation), renew(operation)]);
         // The second caller may be asked to retry, but must never be signed out.
@@ -770,7 +801,8 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(Date.now() + 35 * 60_000);
       }
-      const retryId = scenario === "different operation" ? crypto.randomUUID() : operation;
+      const retryId =
+        scenario === "different operation" ? randomBytes(32).toString("base64url") : operation;
       const resumed = await renew(scenario === "missing operation" ? undefined : retryId);
       if (scenario !== "brief" && scenario !== "suspended") {
         expect(resumed.statusCode).toBe(400);
@@ -785,7 +817,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
         server,
         body.refresh_token,
         opensteerMobileClient,
-        crypto.randomUUID(),
+        randomBytes(32).toString("base64url"),
       );
       expect(next.statusCode).toBe(200);
       expect(next.json().expires_in).toBeGreaterThan(0);
@@ -793,6 +825,7 @@ integration("Account OAuth freshness PostgreSQL boundary", () => {
     } finally {
       vi.useRealTimers();
       await server.close();
+      await single?.destroy();
     }
   });
 
