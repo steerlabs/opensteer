@@ -173,3 +173,35 @@ it("refuses a pick for an unavailable destination before reserving any files", a
   expect(reserve).not.toHaveBeenCalled();
   draft.dispose();
 });
+
+it("keeps a pick that arrives while an earlier send is in flight", async () => {
+  await mount("/", { shell });
+  const create = vi.spyOn(client, "createThread");
+  const gate = deferred<void>();
+  const original = create.getMockImplementation() ?? client.createThread.bind(client);
+  create.mockImplementationOnce(async (...args) => {
+    await gate.promise;
+    return original(...args);
+  });
+  const first = await pick();
+  await write(first, "Check this");
+  const opened = deferred<void>();
+  show.mockImplementationOnce(() => opened.resolve());
+  await act(async () => {
+    first.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }),
+    );
+  });
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  await pick();
+  expect(document.querySelectorAll(".point-pick")).toHaveLength(2);
+  await act(async () => {
+    gate.resolve();
+    await opened.promise;
+  });
+  expect(document.querySelectorAll(".point-pick")).toHaveLength(1);
+  const path = history.at(-1)!.path;
+  expect(document.querySelector<HTMLSelectElement>(".point-top select")!.value).toBe(
+    decodeURIComponent(path.slice(7)),
+  );
+});

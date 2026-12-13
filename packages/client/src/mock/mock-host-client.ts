@@ -806,6 +806,7 @@ const mockCodexCatalog = HarnessInstanceCatalogSchema.parse({
   harnessInstanceId: mockCodexHarnessInstanceId,
   models: [
     {
+      acceptsImages: true,
       displayName: "GPT-5.6-Sol",
       isDefault: true,
       modelId: "gpt-5.6-sol",

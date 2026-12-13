@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { createPortal } from "react-dom";
 import {
   namedPlacePart,
   pointPixels,
@@ -11,6 +10,7 @@ import type { PlaceItem } from "@opensteer/client/host";
 import type { PlaceContentPart } from "@opensteer/core";
 import { useShell } from "../app-shell.js";
 import { useToast } from "../toast.js";
+import { WindowLayer } from "../window-layer.js";
 import { usePoint } from "./point.js";
 import type { Picked } from "./submit.js";
 
@@ -98,9 +98,11 @@ export function ViewerPoint({
           <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m3-10 10 4-4 2-2 4z" />
         </svg>
       </button>
-      {frame
-        ? createPortal(<Region frame={frame} close={() => setFrame(null)} />, document.body)
-        : null}
+      {frame ? (
+        <WindowLayer>
+          <Region frame={frame} close={() => setFrame(null)} />
+        </WindowLayer>
+      ) : null}
     </>
   );
 }

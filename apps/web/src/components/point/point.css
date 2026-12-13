@@ -43,10 +43,10 @@
   justify-content: space-between;
 }
 .point-window .point-top {
-  -webkit-app-region: drag;
+  app-region: drag;
 }
 .point-composer :is(select, button) {
-  -webkit-app-region: no-drag;
+  app-region: no-drag;
   background: transparent;
   font: inherit;
   color: inherit;

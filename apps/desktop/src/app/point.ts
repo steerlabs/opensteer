@@ -197,7 +197,7 @@ export class DesktopPoint {
         if (this.options.locked()) return;
         this.options.show();
         await dialog.showMessageBox({
-          message: "Open a Home to use Point",
+          message: "Open your workspace to use Point",
           detail: "Sign in and open a workspace that supports Point, then try again.",
         });
         return;
@@ -228,7 +228,7 @@ export class DesktopPoint {
       if (!crop || !current()) return;
       if (authority.kind === "home") {
         const { response } = await dialog.showMessageBox({
-          message: "Share this selection with your Home’s custom interface?",
+          message: "Share this selection with your custom interface?",
           detail: "This interface can read the selected image as soon as you share it.",
           buttons: ["Share selection", "Cancel"],
           cancelId: 1,

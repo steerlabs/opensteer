@@ -42,6 +42,7 @@ import { useToast } from "../toast.js";
 import { useNativeBrowserOverlay } from "../native-browser-overlays.js";
 import { taskAt } from "../workspace/navigation.js";
 import { useWorkspace } from "../workspace/workspace-context.js";
+import { WindowLayer } from "../window-layer.js";
 import { pointDraft, type Picked } from "./submit.js";
 import "./point.css";
 
@@ -56,6 +57,8 @@ interface Session {
   threadId: string | null;
   scope: ClientScope;
   full?: boolean;
+  /** A fresh composer for picks that arrived while an earlier send was in flight. */
+  round?: number;
 }
 
 function panelWindow(name: string) {
@@ -160,20 +163,37 @@ export function PointProvider({ children }: { children: ReactNode }) {
     <PointContext value={scope ? open : null}>
       {children}
       {visible
-        ? createPortal(
-            <PointComposer
-              session={session}
-              close={close}
-              remove={(id) => {
-                setSession((held) => {
-                  if (!held) return null;
-                  const picks = held.picks.filter((pick) => pick.id !== id);
-                  return picks.length ? { ...held, picks, full: false } : null;
-                });
-              }}
-            />,
-            panel?.document.body ?? document.body,
-          )
+        ? (() => {
+            const composer = (
+              <PointComposer
+                key={session.round ?? 0}
+                session={session}
+                close={close}
+                settle={(sent, threadId) => {
+                  // A pick can arrive while a send is in flight. Keep it, and
+                  // let its follow-up default to the task that was just used.
+                  setSession((held) => {
+                    if (!held) return null;
+                    const picks = held.picks.filter((pick) => !sent.has(pick.id));
+                    return picks.length
+                      ? { ...held, picks, threadId, full: false, round: (held.round ?? 0) + 1 }
+                      : null;
+                  });
+                }}
+                remove={(id) => {
+                  setSession((held) => {
+                    if (!held) return null;
+                    const picks = held.picks.filter((pick) => pick.id !== id);
+                    return picks.length ? { ...held, picks, full: false } : null;
+                  });
+                }}
+              />
+            );
+            // The bundled desktop panel is its own window; anywhere else the
+            // composer is a layer over this one.
+            const own = panel?.document.body;
+            return own ? createPortal(composer, own) : <WindowLayer>{composer}</WindowLayer>;
+          })()
         : null}
     </PointContext>
   );
@@ -246,10 +266,12 @@ const routeKey = (choice: ExecutionSelection) =>
 function PointComposer({
   session,
   close,
+  settle,
   remove,
 }: {
   session: Session;
   close: () => void;
+  settle: (sent: ReadonlySet<string>, threadId: string | null) => void;
   remove: (id: string) => void;
 }) {
   const {
@@ -309,8 +331,8 @@ function PointComposer({
     session.picks.reduce((total, pick) => total + pick.image.size, 0) > attachmentMessageMaxBytes;
   const blocked = oversized
     ? "These images are too large. Choose a smaller area or remove a selection."
-    : route?.model.acceptsImages === false
-      ? "This model can’t see images. Choose another model or task."
+    : route && route.model.acceptsImages !== true
+      ? "This model can’t confirm it sees images. Choose another model or task."
       : threadId
         ? task && thread && thread.status !== "archived"
           ? null
@@ -337,6 +359,7 @@ function PointComposer({
     const active = (draft.current ??= pointDraft(hostClient, session.scope));
     const picks =
       included === places ? session.picks : session.picks.map(({ place: _place, ...pick }) => pick);
+    const sent = new Set(picks.map((pick) => pick.id));
     try {
       const id = await active.send(
         picks,
@@ -359,7 +382,7 @@ function PointComposer({
       startTransition(() => {
         nav.openConversation(nav.threadPath(id));
         dock.show();
-        close();
+        settle(sent, id);
       });
       session.showWorkspace?.();
     } catch {
@@ -373,7 +396,7 @@ function PointComposer({
         dock.show();
         session.showWorkspace?.();
         toast.error("Couldn’t finish starting the task. Your selection is saved in Drafts.");
-        close();
+        settle(sent, session.threadId);
         return;
       }
       setError("Couldn’t send. Check your connection and try again.");
@@ -479,7 +502,7 @@ function PointComposer({
                 <option
                   key={routeKey(choice)}
                   value={routeKey(choice)}
-                  disabled={!placement.available || model.acceptsImages === false}
+                  disabled={!placement.available || model.acceptsImages !== true}
                 >
                   {routeLabel({ placement, model })}
                 </option>
