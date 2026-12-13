@@ -1,3 +1,4 @@
+import type { EventLoopUtilization } from "node:perf_hooks";
 import { Worker } from "node:worker_threads";
 import { OpensteerError } from "@opensteer/core";
 import {
@@ -51,6 +52,8 @@ export class HostProgram {
   #timer: NodeJS.Timeout | undefined;
   #started = 0;
   #left: number;
+  /** While parked: the thread's event loop when it parked. */
+  #parked: EventLoopUtilization | undefined;
   #closed = false;
 
   constructor(
@@ -109,17 +112,40 @@ export class HostProgram {
     }
   }
 
+  /**
+   * Waiting for a person stops the deadline, not the thread. A parked thread is charged the time
+   * its event loop is busy, so a program that computes instead of waiting still times out.
+   */
   pause() {
-    if (!this.#timer) return;
+    if (!this.#timer || this.#parked || this.#closed) return;
     clearTimeout(this.#timer);
-    this.#timer = undefined;
     this.#left -= performance.now() - this.#started;
+    this.#parked = this.#worker.performance.eventLoopUtilization();
+    this.#arm(this.#left);
   }
 
   resume() {
-    if (this.#timer || this.#closed) return;
+    if ((this.#timer && !this.#parked) || this.#closed) return;
+    clearTimeout(this.#timer);
+    this.#left -= this.#busy();
+    this.#parked = undefined;
     this.#started = performance.now();
-    this.#timer = setTimeout(() => this.cancel(new Error("Plugin program timed out.")), this.#left);
+    this.#arm(this.#left);
+  }
+
+  /** How long the parked thread's event loop has been busy since it parked. */
+  #busy() {
+    const parked = this.#parked;
+    return parked ? this.#worker.performance.eventLoopUtilization(parked).active : 0;
+  }
+
+  #arm(ms: number) {
+    this.#timer = setTimeout(() => {
+      // Busy time never outruns the clock, so a parked check comes no later than the budget.
+      const left = this.#left - this.#busy();
+      if (this.#parked && left > 0) this.#arm(left);
+      else this.cancel(new Error("Plugin program timed out."));
+    }, ms);
   }
 
   cancel(error = new Error("Plugin program interrupted.")) {

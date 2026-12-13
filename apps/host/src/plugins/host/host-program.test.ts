@@ -67,3 +67,56 @@ test("the program has no ambient Home authority and keeps the interpreter's call
     error: { kind: "ToolCallLimitExceeded" },
   });
 });
+
+function parked(code: string, timeoutMs: number) {
+  const sent = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<unknown>();
+  const program = new HostProgram(
+    code,
+    ["notes.read", "notes.write"],
+    async (name) => {
+      if (name === "notes.read") return {};
+      sent.resolve();
+      return answer.promise;
+    },
+    timeoutMs,
+  );
+  // A program that times out before it parks has the same outcome.
+  const waiting = Promise.race([
+    sent.promise,
+    program.result.then(
+      () => {},
+      () => {},
+    ),
+  ]);
+  return { program, waiting, answer };
+}
+
+test("a program parked for a person keeps computing only within its budget", async () => {
+  const { program, waiting } = parked(
+    "const write = tools.notes.write({}); await tools.notes.read({}); for (;;) {}",
+    5_000,
+  );
+  try {
+    await waiting;
+    program.pause();
+    await expect(program.result).rejects.toThrow("Plugin program timed out.");
+  } finally {
+    program.cancel();
+  }
+});
+
+test("a program parked for a person may wait past its budget while it computes nothing", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const { program, waiting, answer } = parked("return await tools.notes.write({})", 1_000);
+    await waiting;
+    program.pause();
+    vi.advanceTimersByTime(60_000);
+    answer.resolve({ written: 1 });
+    program.resume();
+    expect(await program.result).toMatchObject({ ok: true, value: { written: 1 } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
