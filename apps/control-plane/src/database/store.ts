@@ -707,6 +707,17 @@ export class ControlPlaneStore {
     });
   }
 
+  // A receipt is useful only during delivery. Keep the revocation record after
+  // wiping the encrypted response so the provider still recognizes stale grants.
+  async purgeExpiredRenewals(now = new Date()): Promise<number> {
+    const result = await this.#database
+      .updateTable("oauthRefreshToken")
+      .set({ rotationReplayResponse: null, rotationReplayExpiresAt: null })
+      .where("rotationReplayExpiresAt", "<=", now)
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows);
+  }
+
   async purgeExpiredAdoptionResults(now = new Date()): Promise<number> {
     const result = await this.#database
       .updateTable("deploymentAdoptionOperations")

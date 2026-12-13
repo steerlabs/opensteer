@@ -576,6 +576,88 @@ describe("MobileClient upgrades of Account-connected computers", () => {
     },
   );
 
+  it.each([false, true])(
+    "finishes an interrupted Account renewal after restart with an expired reply (storage blocked: %s)",
+    async (blocked) => {
+      const records = createSecureRecordStore({
+        keyPrefix: "opensteer.auth",
+        secureStore: new MemorySecureStore(),
+      });
+      await records.write(
+        "account",
+        JSON.stringify(legacyAccountCredential(accountSubject, "2020-01-01T00:00:00.000Z")),
+      );
+      const operations: (string | null)[] = [];
+      const fetch: MobileClientOptions["fetch"] = async (_input, init) => {
+        const form = new URLSearchParams(String(init?.body ?? ""));
+        if (form.get("grant_type") !== "refresh_token") return Response.json({});
+        operations.push(new Headers(init?.headers).get("x-opensteer-renewal"));
+        if (operations.length === 1) throw new TypeError("Connection interrupted");
+        const expired = operations.length === 2;
+        if (!expired && form.get("refresh_token") !== "simulated-successor-1234")
+          throw new Error("Expected the persisted successor");
+        return Response.json({
+          access_token: expired ? "expired-access-example" : "current-access-example",
+          expires_in: expired ? 0 : 300,
+          refresh_token: expired ? "simulated-successor-1234" : "simulated-successor-5678",
+          token_type: "Bearer",
+        });
+      };
+      const start = async () => {
+        const { client } = open(testPort({ held: false }).factory, undefined, {
+          accountOrigin,
+          records,
+          fetch,
+        });
+        vi.spyOn(client.accountDirectory, "sync").mockResolvedValue({
+          ownedDeploymentIds: [],
+          mainComputers: [],
+          syncedDeploymentIds: [],
+          unavailable: [],
+        });
+        await client.initialize();
+        return client;
+      };
+      const first = await start();
+      try {
+        await expect(first.oauth.accountAuthorizationHeader()).rejects.toMatchObject({
+          classification: "transient",
+        });
+      } finally {
+        first.dispose();
+      }
+      const restarted = await start();
+      try {
+        if (blocked) {
+          const write = records.write.bind(records);
+          const interrupted = vi.spyOn(records, "write").mockImplementation(async (name, value) => {
+            if (name === "account") throw new Error("Protected storage temporarily unavailable");
+            return write(name, value);
+          });
+          try {
+            await expect(restarted.oauth.accountAuthorizationHeader()).rejects.toMatchObject({
+              failure: { reason: "login-storage-unavailable" },
+            });
+            expect(operations).toHaveLength(2);
+          } finally {
+            interrupted.mockRestore();
+          }
+        }
+        const results = await Promise.all([
+          restarted.oauth.accountAuthorizationHeader(),
+          restarted.oauth.accountAuthorizationHeader(),
+        ]);
+        expect(results.every((value) => value === "Bearer current-access-example")).toBe(true);
+        expect(operations).toHaveLength(3);
+        expect(operations.every(Boolean)).toBe(true);
+        expect(operations[0] === operations[1]).toBe(true);
+        expect(operations[1] !== operations[2]).toBe(true);
+      } finally {
+        restarted.dispose();
+      }
+    },
+  );
+
   it("opens an upgraded Account connection during a refresh and keeps its login IDs after relaunch", async () => {
     const secureStore = new MemorySecureStore();
     const records = createSecureRecordStore({ keyPrefix: "opensteer.auth", secureStore });

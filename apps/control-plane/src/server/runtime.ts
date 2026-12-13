@@ -276,6 +276,7 @@ export async function startControlPlane(
       },
       { logger: config.environment !== "test" },
     );
+    await store.purgeExpiredRenewals();
     await store.purgeExpiredAdoptionResults();
     await personalRemoteAccount.purgeExpired();
     await portalSessions.purgeExpired();
@@ -444,6 +445,7 @@ export async function startControlPlane(
     const cleanup = setInterval(() => {
       runLegacySweep();
       void Promise.all([
+        store.purgeExpiredRenewals(),
         store.purgeExpiredAdoptionResults(),
         personalRemoteAccount.purgeExpired(),
         portalSessions.purgeExpired(),

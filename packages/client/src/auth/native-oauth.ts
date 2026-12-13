@@ -173,6 +173,13 @@ const OAuthTokenResponseSchema = z
   })
   .passthrough();
 
+// Only the result of an interrupted renewal can arrive after its access lifetime.
+// Its rotated credential must be saved before another renewal can start.
+const RecoveredRenewalSchema = OAuthTokenResponseSchema.extend({
+  expires_in: z.literal(0),
+  refresh_token: z.string().min(16).max(65_536),
+});
+
 export class NativeOAuthManager implements HostCredentialProvider {
   readonly #beforeAccountIdentityChange: (
     next: AccountDeploymentConnectionSource | null,
@@ -1082,9 +1089,16 @@ export class NativeOAuthManager implements HostCredentialProvider {
     return refreshed?.controller === session.controller ? refreshed : null;
   }
 
-  async #refreshAccountSession(session: AccountSession): Promise<string | null> {
+  async #refreshAccountSession(session: AccountSession, followUp = true): Promise<string | null> {
     const credential = session.credential;
     const issuerOrigin = credential.issuerOrigin;
+    // Never replace the durable operation for a rotation we have not saved yet.
+    if (this.#pendingAccountWrite && this.#store.accountRenewalId)
+      throw credentialStorageError(undefined);
+    const operation = await this.#store.accountRenewalId?.(credential).catch((error: unknown) => {
+      throw credentialStorageError(error);
+    });
+    if (this.#accountSession !== session || session.controller.signal.aborted) return null;
     let refreshed: OAuthCredentialFields;
     try {
       refreshed = await this.#refreshCredential(
@@ -1092,6 +1106,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
         credential.refreshToken,
         issuerOrigin,
         opensteerAccountOAuthScopes,
+        operation,
       );
     } catch (error) {
       // Only the Account refusing the grant says the credential is dead. A
@@ -1146,6 +1161,15 @@ export class NativeOAuthManager implements HostCredentialProvider {
     // A rotated token is invisible state: listeners hear from a refresh only
     // when it cleared something they were showing.
     if (detailCleared) await this.#emitAccount();
+    if (
+      operation &&
+      Date.parse(next.accessTokenExpiresAt) <= this.#now().getTime() + accessTokenRefreshSkewMs
+    ) {
+      const current = this.#accountSession;
+      if (current?.credential !== next || current.controller.signal.aborted) return null;
+      if (!followUp) throw new OAuthTokenEndpointFailedError();
+      return this.#refreshAccountSession(current, false);
+    }
     return `Bearer ${next.accessToken}`;
   }
 
@@ -1415,17 +1439,24 @@ export class NativeOAuthManager implements HostCredentialProvider {
     refreshToken: string,
     resource: string,
     scopes: readonly string[],
+    operation?: string,
   ): Promise<OAuthCredentialFields> {
     // RFC 6749 §6: a refresh without an explicit scope inherits whatever the
     // grant carries, so one elevated re-verification would otherwise elevate
     // the long-lived credential forever.
-    const response = await this.#tokenRequest(endpoints.token, {
-      client_id: this.#oauth.clientId,
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      resource,
-      scope: scopes.join(" "),
-    });
+    const response = await this.#tokenRequest(
+      endpoints.token,
+      {
+        client_id: this.#oauth.clientId,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+        resource,
+        scope: scopes.join(" "),
+      },
+      operation,
+    );
+    if (response.expires_in === 0 && response.refresh_token === refreshToken)
+      throw new OAuthTokenEndpointFailedError();
     return tokenCredentialFields(
       response,
       response.refresh_token ?? refreshToken,
@@ -1434,9 +1465,13 @@ export class NativeOAuthManager implements HostCredentialProvider {
     );
   }
 
-  async #tokenRequest(endpoint: string, form: Record<string, string>) {
-    const response = await this.#postForm(endpoint, form, true);
+  async #tokenRequest(endpoint: string, form: Record<string, string>, operation?: string) {
+    const response = await this.#postForm(endpoint, form, true, operation);
     if (response.ok && response.body !== undefined) {
+      if (operation) {
+        const recovered = RecoveredRenewalSchema.safeParse(response.body);
+        if (recovered.success) return recovered.data;
+      }
       return OAuthTokenResponseSchema.parse(response.body);
     }
     // RFC 6749 §5.2 answers a refused grant with 400, or 401 for the client. A
@@ -1470,6 +1505,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
     endpoint: string,
     form: Record<string, string>,
     acceptJson: boolean,
+    operation?: string,
   ): Promise<{ readonly body?: unknown; readonly ok: boolean; readonly status: number }> {
     const controller = new AbortController();
     const timeout = setTimeout(
@@ -1484,6 +1520,7 @@ export class NativeOAuthManager implements HostCredentialProvider {
         credentials: "omit",
         headers: {
           ...(acceptJson ? { accept: "application/json" } : {}),
+          ...(operation ? { "x-opensteer-renewal": operation } : {}),
           "content-type": "application/x-www-form-urlencoded",
         },
         method: "POST",

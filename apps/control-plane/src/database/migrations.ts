@@ -609,6 +609,13 @@ const migrationProvider = {
       [deploymentTransferReplacedTokensMigrationName]: deploymentTransferReplacedTokensMigration,
       [mainComputerLeaseStartMigrationName]: mainComputerLeaseStartMigration,
       [deploymentTransferArchiveMigrationName]: deploymentTransferArchiveMigration,
+      "0065_mobile_renewal_cleanup": {
+        async up(database) {
+          await sql`create index if not exists oauth_refresh_rotation_cleanup
+            on public.oauth_refresh_token (rotation_replay_expires_at)
+            where rotation_replay_expires_at is not null`.execute(database);
+        },
+      },
     };
   },
 };

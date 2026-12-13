@@ -83,6 +83,8 @@ export interface ProtectedAuthStore {
   clearHost(deploymentId: DeploymentId | string): Promise<ProtectedAuthState>;
   clearHosts(deploymentIds: readonly (DeploymentId | string)[]): Promise<ProtectedAuthState>;
   load(): Promise<ProtectedAuthState>;
+  /** Mobile persists a unique operation ID before starting each Account renewal. */
+  accountRenewalId?(credential: AccountCredential): Promise<string>;
   setAccount(credential: AccountCredential): Promise<ProtectedAuthState>;
   setHost(credential: HostCredential): Promise<ProtectedAuthState>;
 }

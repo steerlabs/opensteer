@@ -1,0 +1,142 @@
+diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
+--- a/dist/oauth-m0aNFIHP.d.mts
++++ b/dist/oauth-m0aNFIHP.d.mts
+@@ -1289,4 +1289,6 @@
+    */
+   refreshTokenReuseInterval?: number;
++  /** Opt into a matching, idempotent renewal only for this request. */
++  refreshOperation?: (clientId: string, headers: Headers | undefined, scope: string | undefined) => { binding: string; seconds: number } | undefined;
+   /**
+    * The amount of time in seconds that the authorization code is valid for.
+diff --git a/dist/authorize-CtcUpVnZ.mjs b/dist/authorize-CtcUpVnZ.mjs
+--- a/dist/authorize-CtcUpVnZ.mjs
++++ b/dist/authorize-CtcUpVnZ.mjs
+@@ -1721,4 +1721,5 @@
+ }
+ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims) {
++	const adapter = opts.refreshOperationActive ? await getCurrentAdapter(ctx.context.adapter) : ctx.context.adapter;
+ 	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
+ 	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
+@@ -1741,5 +1742,5 @@
+ 	};
+ 	if (!originalRefresh?.id) return {
+-		id: (await ctx.context.adapter.create({
++		id: (await adapter.create({
+ 			model: "oauthRefreshToken",
+ 			data: newRow
+@@ -1754,5 +1755,5 @@
+ 	const reuseInterval = opts.refreshTokenReuseInterval ?? 0;
+ 	if (reuseInterval > 0) rotationUpdate.rotationReplayExpiresAt = /* @__PURE__ */ new Date((iat + reuseInterval) * 1e3);
+-	if (!await ctx.context.adapter.incrementOne({
++	if (!await adapter.incrementOne({
+ 		model: "oauthRefreshToken",
+ 		where: [{
+@@ -1766,10 +1767,12 @@
+ 		increment: {},
+ 		set: rotationUpdate
+-	})) throw new APIError("BAD_REQUEST", {
++	})) throw opts.refreshOperationActive
++		? new APIError("SERVICE_UNAVAILABLE", { error: "temporarily_unavailable" })
++		: new APIError("BAD_REQUEST", {
+ 		error_description: "invalid refresh token",
+ 		error: "invalid_grant"
+ 	});
+ 	return {
+-		id: (await ctx.context.adapter.create({
++		id: (await adapter.create({
+ 			model: "oauthRefreshToken",
+ 			data: newRow
+@@ -1885,5 +1888,6 @@
+ 	return symmetricEncrypt({
+ 		key: ctx.context.secretConfig,
+-		data: JSON.stringify(replay)
++		// An older server must not mistake a bound result for ordinary unbound reuse.
++		data: JSON.stringify(replay.binding ? { mobileRenewal: replay } : replay)
+ 	});
+ }
+@@ -1894,4 +1898,5 @@
+ 	});
+ 	const parsed = JSON.parse(decrypted);
++	if (parsed?.mobileRenewal?.binding && isRefreshTokenRotationReplay(parsed.mobileRenewal)) return parsed.mobileRenewal;
+ 	if (!isRefreshTokenRotationReplay(parsed)) return;
+ 	return parsed;
+@@ -1900,7 +1905,8 @@
+ 	return !!refreshToken.rotatedAt && !!refreshToken.rotationReplayExpiresAt && refreshToken.rotationReplayExpiresAt >= /* @__PURE__ */ new Date();
+ }
+-async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request, response) {
++async function storeRefreshTokenRotationReplay(ctx, opts, refreshToken, request, response, operation, successorId) {
+ 	if ((opts.refreshTokenReuseInterval ?? 0) <= 0) return;
+-	await ctx.context.adapter.update({
++	const adapter = await getCurrentAdapter(ctx.context.adapter);
++	const stored = await adapter.update({
+ 		model: "oauthRefreshToken",
+ 		where: [{
+@@ -1909,10 +1915,12 @@
+ 		}],
+ 		update: { rotationReplayResponse: await encryptRefreshTokenRotationReplay(ctx, {
++			...(operation && { binding: operation.binding, successorId }),
+ 			request,
+ 			response
+ 		}) }
+ 	});
+-}
+-async function getRefreshTokenRotationReplay(ctx, refreshToken, request) {
++	if (operation && !stored) throw new Error("Renewal did not commit");
++}
++async function getRefreshTokenRotationReplay(ctx, refreshToken, operation, request) {
+ 	if (!isWithinRefreshTokenReuseInterval(refreshToken)) return;
+ 	if (!refreshToken.rotationReplayResponse) return;
+@@ -1920,6 +1928,15 @@
+ 		const replay = await decryptRefreshTokenRotationReplay(ctx, refreshToken.rotationReplayResponse);
+ 		if (!replay || !sameRefreshTokenRotationReplayRequest(replay.request, request)) return;
++		if (replay.binding !== operation?.binding) return;
++		if (operation) {
++			const successor = await ctx.context.adapter.findOne({
++				model: "oauthRefreshToken",
++				where: [{ field: "id", value: replay.successorId }]
++			});
++			if (!successor || successor.revoked || successor.expiresAt <= new Date() || successor.clientId !== refreshToken.clientId || successor.userId !== refreshToken.userId) return;
++		}
+ 		return replay.response;
+ 	} catch (error) {
++		if (operation) throw new APIError("SERVICE_UNAVAILABLE", { error: "temporarily_unavailable" });
+ 		ctx.context.logger.error("refresh token rotation replay failed", error);
+ 		return;
+@@ -2061,6 +2078,7 @@
+ 			requestedResources: params.resources,
+ 			confirmation
+-		}), responseBody);
++		}), responseBody, params.operation, refreshToken.id);
+ 	} catch (error) {
++		if (params.operation) throw error;
+ 		ctx.context.logger.error("failed to store refresh token rotation replay", error);
+ 	}
+@@ -2298,4 +2316,6 @@
+ 	* report `invalid_grant`). */
+ 	const client = await validateClientCredentials(ctx, opts, client_id, client_secret, void 0, preVerified, "refresh_token", authMethod);
++	const operation = opts.refreshOperation?.(client_id, ctx.headers, scope);
++	if (operation) opts = { ...opts, refreshOperationActive: true, refreshTokenReuseInterval: operation.seconds };
+ 	const decodedRefresh = await decodeRefreshToken(opts, refresh_token);
+ 	const refreshToken = await ctx.context.adapter.findOne({
+@@ -2334,5 +2354,5 @@
+ 	if (refreshToken.revoked) {
+ 		if (isWithinRefreshTokenReuseInterval(refreshToken)) {
+-			const replay = await getRefreshTokenRotationReplay(ctx, refreshToken, await resolveRefreshTokenRotationReplayRequest(ctx, opts, {
++			const replay = await getRefreshTokenRotationReplay(ctx, refreshToken, operation, await resolveRefreshTokenRotationReplayRequest(ctx, opts, {
+ 				client,
+ 				refreshToken,
+@@ -2358,5 +2378,6 @@
+ 	});
+ 	const authTime = refreshToken.authTime != null ? normalizeTimestampValue(refreshToken.authTime) : void 0;
+-	return createUserTokens(ctx, opts, {
++	const issue = () => createUserTokens(ctx, opts, {
++		operation,
+ 		client,
+ 		scopes: requestedScopes ?? scopes,
+@@ -2371,4 +2392,6 @@
+ 		requestedUserInfoClaims: refreshToken.requestedUserInfoClaims
+ 	});
++	// For a recoverable renewal the rotation and its encrypted result must commit together.
++	return operation ? runWithTransaction(ctx.context.adapter, issue) : issue();
+ }
+ //#endregion
