@@ -14,9 +14,9 @@ const personal = { caller: pluginOwnerId, mode: "automatic" } as const;
 export const backgroundKillLimit = 3;
 export const killedMessage =
   "Background work stopped: the plugin host stopped answering " +
-  `${backgroundKillLimit} times in a row while this plugin's background work was the only thing ` +
-  "it was doing, so its code likely blocks without yielding. Fix it and publish it, or activate " +
-  "its current version to start its background work again.";
+  `${backgroundKillLimit} times in a row while this plugin's background work was the only ` +
+  "request the Home had sent it, so its code likely blocks without yielding. Fix it and publish " +
+  "it, or activate its current version to start its background work again.";
 
 const returned = new Set(["completed", "failed", "retrying", "sleeping", "waiting", "cancelled"]);
 
@@ -230,9 +230,11 @@ export class HostBackground {
   /**
    * The watchdog killed a host that stopped answering. Only wakes sent before the stall began and
    * still running then can have caused it. workerd runs every plugin on one thread, so a stall
-   * names a plugin only when its wake was the host's only request: that counts one kill, and
-   * enough in a row stop its background work. Otherwise the wakes running then are suspects, and
-   * each one's next wake runs alone.
+   * names a plugin only when its wake was the host's only request and the host had not said that
+   * ended plugin code runs on (`Stall.requests`): that counts one kill, and enough in a row stop
+   * its background work. Otherwise the wakes running then are suspects, and each one's next wake
+   * runs alone. Work a plugin leaves in `waitUntil` after answering is not seen by the Home, so
+   * the count is evidence, not proof; activating the version starts the work again.
    */
   hostChanged(state: PluginHostState) {
     const ended = new Map(this.#ended);
