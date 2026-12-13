@@ -1,64 +1,94 @@
-import { presentClientIssue } from "@opensteer/client/feedback";
-import { classifyClientFailure } from "@opensteer/client/connections";
 import { TabIdSchema } from "@opensteer/core";
-import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import {
   bindLocalTabPreviewRef,
   rememberLocalTabPreview,
   type HostClient,
 } from "@opensteer/client/host";
-import { useBrowserFeedState } from "../browser/browser-stream.js";
 import type { PagePresence } from "../ui/page-presence.js";
-import type { PhoneBrowserManager, PhonePresentationAdmission } from "./manager.js";
-import { usePhoneTabPresentation } from "./presentation.js";
+import type {
+  PhoneBrowserManager,
+  PhonePresentationAdmission,
+  PhoneTabPresentation,
+} from "./manager.js";
+import { usePhoneTabSelector } from "./presentation.js";
 import { PhoneBrowserTabHost } from "./tab-host.js";
 
-/**
- * This phone's own tab, drawn by its own browser once the Host admits this
- * screen's viewer. The viewer and the page stay for as long as the screen is on
- * its stack in the foreground: a sheet or a screen over it only takes input
- * away, and the native host parks and returns the page as it leaves and
- * rejoins the window, so showing it again needs nothing of the Host.
- *
- * It never opens the tab itself: the screen's viewer (`useTabViewer`) is the
- * one Open of a tab, so the Host hears one ask, never two racing. Once drawn,
- * the page stays drawn while the Host's admission comes and goes — a reconnect,
- * or a while offline that this phone covers — and only the app leaving takes it.
- */
+interface LocalTabSlice {
+  readonly mount: boolean;
+  readonly isGuest: boolean;
+  readonly admission: PhonePresentationAdmission | null;
+}
+
+function sameAdmission(
+  left: PhonePresentationAdmission | null,
+  right: PhonePresentationAdmission | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.sessionId === right.sessionId &&
+    left.surfaceId === right.surfaceId &&
+    left.runtimeId === right.runtimeId &&
+    left.bindingId === right.bindingId &&
+    left.targetControl === right.targetControl
+  );
+}
+
+function sameLocalTabSlice(left: LocalTabSlice, right: LocalTabSlice): boolean {
+  return (
+    left.mount === right.mount &&
+    left.isGuest === right.isGuest &&
+    sameAdmission(left.admission, right.admission)
+  );
+}
+
+/** The native view belongs to the route. The Host viewer only supplies shared metadata. */
 export function LocalPhoneTab(props: {
   readonly presence: PagePresence;
+  readonly connected: boolean;
   readonly deploymentId: string;
   readonly hostClient: HostClient;
   readonly manager: PhoneBrowserManager;
   readonly admission: PhonePresentationAdmission;
-  readonly status: (message: string) => ReactNode;
+  readonly status: (message: string, retry?: () => void) => ReactNode;
 }) {
   const { deploymentId, hostClient, manager, admission, status } = props;
   const { held, shown } = props.presence;
-  const [ready, setReady] = useState<PhonePresentationAdmission | null>(null);
-  const feed = useBrowserFeedState(
-    hostClient,
-    ready?.sessionId ?? admission.sessionId,
-    admission.surfaceId,
+  const selectSlice = useCallback(
+    (presentation: PhoneTabPresentation | null): LocalTabSlice => ({
+      mount: presentation?.mount === true,
+      isGuest: presentation?.isGuest === true,
+      admission: manager.localPresentation(deploymentId, admission.surfaceId),
+    }),
+    [admission.surfaceId, deploymentId, manager],
   );
-  const presentation = usePhoneTabPresentation(manager, admission.surfaceId);
-  // Offline and still browsed here: the page needs nothing of the Host to be drawn.
-  const covered = presentation?.live === true && presentation.offlineStanding === "offline-covered";
-  // Only a failure of this tab itself; a lost connection is the shell's to say.
-  const [failed, setFailed] = useState(false);
-  const fail = useCallback((error: unknown): void => {
-    if (ownsFailure(error)) setFailed(true);
-  }, []);
+  const slice = usePhoneTabSelector(manager, admission.surfaceId, selectSlice, sameLocalTabSlice);
+  // Native metadata changes frequently. Keep the admission stable until its identity changes.
+  const ready = useMemo(
+    () => slice.admission,
+    [
+      slice.admission?.bindingId,
+      slice.admission?.runtimeId,
+      slice.admission?.sessionId,
+      slice.admission?.surfaceId,
+    ],
+  );
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState<PhonePresentationAdmission | null>(null);
+  const fail = useCallback(() => {
+    if (manager.getTabPresentation(admission.surfaceId)?.mount !== true) setFailed(ready);
+  }, [admission.surfaceId, manager, ready]);
   // While the page is drawn the phone's visible slot is its own, so waking it
   // takes no agent's covered slot.
   useLayoutEffect(() => {
-    if (!shown) return;
+    if (!shown || !ready) return;
     return manager.markLocalPresentation(admission.surfaceId);
-  }, [shown, manager, admission.surfaceId]);
+  }, [shown, manager, admission.surfaceId, ready]);
   // Local-first write-through: snap a lightweight preview when the person leaves or opens Tabs
   // over a live local WebView tab, paint it locally at 0 ms, and upload to the Host in background.
   useEffect(() => {
-    if (!ready || !props.presence.interactive) return;
+    if (!ready || !props.presence.interactive || slice.isGuest) return;
     return () => {
       if (!manager.captureLocalPreview || typeof hostClient.getSnapshot !== "function") return;
       const parsedTabId = TabIdSchema.safeParse(admission.surfaceId);
@@ -119,57 +149,45 @@ export function LocalPhoneTab(props: {
           .catch(() => undefined);
       });
     };
-  }, [admission.surfaceId, deploymentId, hostClient, manager, props.presence.interactive, ready]);
-  // The page this phone holds for the tab, taken once the screen is shown and kept while it is
-  // held: off screen a page keeps what it has and wakes nothing.
-  useLayoutEffect(() => {
-    if (!held) {
-      setFailed(false);
-      setReady(null);
-      return;
-    }
-    if (!shown) return;
-    const current = manager.localPresentation(deploymentId, admission.surfaceId);
-    // Said as a fact about the tab: this phone no longer holds it.
-    setFailed(current === null);
-    setReady((previous) =>
-      previous !== null &&
-      current !== null &&
-      previous.sessionId === current.sessionId &&
-      previous.surfaceId === current.surfaceId
-        ? previous
-        : current,
-    );
-  }, [deploymentId, held, manager, admission.sessionId, admission.surfaceId, shown]);
-  // Drawn once the Host admits this screen's viewer, or straight away while this phone covers
-  // for an absent Host; from then on a brief loss of admission never takes the page away.
-  const [drawn, setDrawn] = useState(false);
-  const admitted = feed.admitted === true;
-  useLayoutEffect(() => {
-    if (!held || ready === null) setDrawn(false);
-    else if (admitted || covered) setDrawn(true);
-  }, [admitted, covered, held, ready]);
-  useLayoutEffect(() => {
-    if (!held || !ready) return;
+  }, [
+    admission.surfaceId,
+    deploymentId,
+    hostClient,
+    manager,
+    slice.isGuest,
+    props.presence.interactive,
+    ready,
+  ]);
+  useEffect(() => {
+    if (!held || !ready || !props.connected) return;
     try {
       return hostClient.retainBrowserViewer(ready.sessionId, ready.surfaceId, { asleep: true });
-    } catch (error) {
-      fail(error);
+    } catch {
+      // A stale binding or a disconnect must never take a local page away.
+      return;
     }
-    return;
-  }, [fail, held, hostClient, ready]);
-  // Said as a fact about the tab; why it couldn't open is the connection's to say.
-  if (failed) return status("This tab could not open.");
-  if (!held || !ready || !(drawn || admitted || covered))
-    return status(feed.error ? presentClientIssue(feed.error).title : "Opening…");
+  }, [held, hostClient, props.connected, ready]);
+  useLayoutEffect(() => {
+    if (!shown || slice.mount) setFailed(null);
+  }, [shown, slice.mount]);
+  if (!ready) return status("This tab could not open.");
   return (
-    <PhoneBrowserTabHost style={{ flex: 1 }} manager={manager} admission={ready} onError={fail} />
+    <>
+      <PhoneBrowserTabHost
+        key={attempt}
+        style={{ flex: 1 }}
+        manager={manager}
+        admission={ready}
+        onError={fail}
+      />
+      {shown && failed === ready && !slice.mount
+        ? status("This tab could not open.", () => {
+            setFailed(null);
+            setAttempt((value) => value + 1);
+          })
+        : null}
+    </>
   );
-}
-
-function ownsFailure(error: unknown): boolean {
-  const { kind } = classifyClientFailure(error);
-  return kind !== "transport" && kind !== "session" && kind !== "cancelled" && kind !== "service";
 }
 
 /** The Host tab row's generation, when the row carries one. */

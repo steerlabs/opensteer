@@ -10,7 +10,12 @@ import {
 } from "@opensteer/client/connections";
 import type { HostClient } from "@opensteer/client/host";
 import { localSession } from "../use-action.js";
-import { TabCloserProvider, useTabCloseLine, useTabCloser } from "./tab-closer.js";
+import {
+  TabCloserProvider,
+  useTabCloseLine,
+  useTabCloser,
+  useTabCloseGuard,
+} from "./tab-closer.js";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const tab = "tab_00000000-0000-4000-8000-000000000001" as TabId;
@@ -21,7 +26,14 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function Row({ id = tab }: { readonly id?: TabId }) {
+function Row({
+  id = tab,
+  guard = null,
+}: {
+  readonly id?: TabId;
+  readonly guard?: Parameters<typeof useTabCloseGuard>[1];
+}) {
+  useTabCloseGuard(id, guard);
   const close = useTabCloser();
   const line = useTabCloseLine(id);
   return (
@@ -39,7 +51,11 @@ function Row({ id = tab }: { readonly id?: TabId }) {
   );
 }
 
-function setup(closeTabs: HostClient["closeTabs"], open: (id: TabId) => boolean) {
+function setup(
+  closeTabs: HostClient["closeTabs"],
+  open: (id: TabId) => boolean,
+  guard: Parameters<typeof useTabCloseGuard>[1] = null,
+) {
   const listeners = new Set<() => void>();
   let state: ClientConnectionState = localSession.connection.getSnapshot();
   const connection: ClientConnection = {
@@ -53,6 +69,14 @@ function setup(closeTabs: HostClient["closeTabs"], open: (id: TabId) => boolean)
   const hostClient = {
     connection,
     closeTabs: vi.fn(closeTabs),
+    markLocalClosed: vi.fn(),
+    subscribe: connection.subscribe,
+    getSnapshot: () => ({
+      deploymentId: "device",
+      user: { id: "person" },
+      connection: state.network === "offline" ? "offline" : "connected",
+      tabs: { get: open },
+    }),
     rpc: {
       "tabs.get": vi.fn(async ({ tabId }: { tabId: TabId }, _options?: { signal: AbortSignal }) => {
         if (open(tabId)) return { ok: true, data: { tabId } };
@@ -70,7 +94,7 @@ function setup(closeTabs: HostClient["closeTabs"], open: (id: TabId) => boolean)
   act(() =>
     root!.render(
       <TabCloserProvider hostClient={hostClient}>
-        <Row />
+        <Row guard={guard} />
       </TabCloserProvider>,
     ),
   );
@@ -81,6 +105,10 @@ function setup(closeTabs: HostClient["closeTabs"], open: (id: TabId) => boolean)
     checks: () => [...node.querySelectorAll("button")].filter((b) => b.textContent === "Check"),
     button: (name: string) =>
       [...node.querySelectorAll("button")].find((b) => b.textContent === name),
+    reconnect() {
+      state = localSession.connection.getSnapshot();
+      listeners.forEach((listener) => listener());
+    },
     offline() {
       state = { ...state, phase: "recovering", network: "offline" };
       listeners.forEach((listener) => listener());
@@ -126,4 +154,31 @@ it("says the Host's refusal of the tab on its row", async () => {
   await act(async () => view.button("Close")!.click());
   expect(view.line()).not.toBe("");
   expect(view.line()).not.toContain("busy");
+});
+
+it("asks once before closing locally, honors Stay and syncs Leave after reconnect", async () => {
+  const answer = Promise.withResolvers<{ revision: number; closed: boolean }>();
+  const guard = vi
+    .fn()
+    .mockReturnValueOnce(answer.promise)
+    .mockResolvedValue({ revision: 3, closed: true });
+  const view = setup(
+    async () => ({ closed: [tab], failed: [] }),
+    () => true,
+    guard,
+  );
+  view.offline();
+  await act(async () => {
+    view.button("Close")!.click();
+    view.button("Close")!.click();
+  });
+  expect(guard).toHaveBeenCalledExactlyOnceWith({ type: "tab.requestClose" });
+  await act(async () => answer.resolve({ revision: 3, closed: false }));
+  expect(view.hostClient.markLocalClosed).not.toHaveBeenCalled();
+  expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
+  await act(async () => view.button("Close")!.click());
+  expect(view.hostClient.markLocalClosed).toHaveBeenCalledExactlyOnceWith(tab);
+  expect(view.hostClient.closeTabs).not.toHaveBeenCalled();
+  await act(async () => view.reconnect());
+  expect(view.hostClient.closeTabs).toHaveBeenCalledExactlyOnceWith([tab]);
 });

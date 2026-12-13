@@ -813,7 +813,8 @@ integration("Durable tab icons", () => {
     });
     await until(
       async () =>
-        (await row("page-c"))?.url === "https://c.example/after" && (await row("page-d"))?.closedAt
+        (await row("page-c"))?.url === "https://c.example/after" &&
+        (await row("page-d")) === undefined
           ? true
           : undefined,
       async () => ({ c: await row("page-c"), d: await row("page-d") }),

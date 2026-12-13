@@ -185,6 +185,7 @@ export const TabsBar = memo(function TabsBar(props: TabsBarProps): ReactNode {
   );
 
   const omnibox = useOmnibox({
+    viewport: { width: Math.round(window.width), height: Math.round(window.height) },
     actionKey,
     active: engaged,
     deploymentId,

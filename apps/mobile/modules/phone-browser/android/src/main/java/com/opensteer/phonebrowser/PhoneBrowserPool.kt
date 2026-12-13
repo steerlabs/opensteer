@@ -12,6 +12,8 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.webkit.SslErrorHandler
+import android.net.http.SslError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -80,7 +82,22 @@ internal class NativeTab(val id: String, val profileName: String, var url: Strin
   var presentationGeneration = -1
   @Volatile var geometryRevision = 0L
   var loading = false
-  var failed = false
+  val navigation = BrowserNavigation()
+  val failed get() = navigation.error != null
+  var progress: Double? = null
+  val progressCoalescer = ProgressCoalescer()
+  var progressRunnable: Runnable? = null
+  var latestRawProgress = 0
+  var history: Map<String, Any>? = null
+  var historyKey: HistorySnapshotKey? = null
+  var historyVersion = 0
+  var lastEmittedHistoryVersion = -1
+  var lastBroadcastFingerprint: TabMetadataFingerprint? = null
+  var globalLayoutListener: android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
+  var mapInitialTarget = false
+  var initialDestination: String? = null
+  var restoreAnchor: BrowserAnchor? = null
+  var initialId: String? = null
   var anchor = BrowserAnchor(null, 0.0, 0.0, 0.0)
   var marker = UUID.randomUUID().toString()
   var ackBridge = ""
@@ -100,6 +117,7 @@ internal class PhoneBrowserPool(
   private val hostReady = mutableMapOf<String, CompletableFuture<Unit>>()
   private val pictures = linkedSetOf<PhoneBrowserPicture>()
   private var covered: FrameLayout? = null
+  private var privacyCover: View? = null
   private var foreground = true
   val isForeground get() = foreground
   private var pictureScheduled = false
@@ -111,10 +129,10 @@ internal class PhoneBrowserPool(
   var onChanged: ((NativeTab) -> Unit)? = null
   var onDocumentRetired: ((NativeTab) -> Unit)? = null
   var onSuspended: ((NativeTab) -> Unit)? = null
-  var onTabRemoved: ((NativeTab) -> Unit)? = null
+  var onTabRemoved: ((NativeTab) -> CompletableFuture<*>?)? = null
   var onViewDestroyed: ((NativeTab) -> Unit)? = null
   var onRendererGone: ((List<NativeTab>) -> Unit)? = null
-  var blankCommitted: ((NativeTab) -> Unit)? = null
+  var blankCommitted: ((NativeTab, Long) -> Unit)? = null
   var fixture: ((String) -> String?)? = null
 
   fun register(host: PhoneBrowserPoolHost) {
@@ -127,7 +145,8 @@ internal class PhoneBrowserPool(
 
   fun detach(host: PhoneBrowserPoolHost) {
     if (hosts[host.hostId] !== host) return
-    hostReady[host.hostId] = CompletableFuture()
+    hosts.remove(host.hostId)
+    hostReady.remove(host.hostId)
     tabs.values.filter { it.view?.parent === host.frame }.forEach { tab ->
       if (foreground) moveCovered(tab)
       else { tab.view?.let(::detachView); tab.hostId = null }
@@ -169,32 +188,96 @@ internal class PhoneBrowserPool(
     return await(response)
   }
 
-  fun create(epoch: Int, tabId: String, profile: String, width: Int, height: Int, url: String? = null, sessionId: String = "", storeHandle: String = ""): NativeTab {
-    val tab = ui(epoch) {
-      ledger.create(tabId)
-      NativeTab(tabId, profile, "about:blank", width, height).also {
-        it.live = true; it.sessionId = sessionId; it.storeHandle = storeHandle; it.allocationEpoch = epoch
-        tabs[tabId] = it
-        try { construct(it) } catch (error: Throwable) { destroyView(it); tabs.remove(tabId); ledger.destroy(tabId); throw error }
-      }
-    }
+  fun create(epoch: Int, tabId: String, profile: String, width: Int, height: Int, url: String? = null,
+    sessionId: String = "", storeHandle: String = "", retained: Boolean = false, navigationId: String? = null,
+    mapBlank: Boolean = false, profileValidated: Boolean = false): NativeTab = ui(epoch) {
+    if (retained) ledger.reserve(tabId) else ledger.create(tabId)
+    val tab = NativeTab(tabId, profile, "about:blank", width, height)
+    tab.live = !retained
+    tab.sessionId = sessionId
+    tab.storeHandle = storeHandle
+    tab.allocationEpoch = epoch
+    tabs[tabId] = tab
     try {
-      await(tab.document)
-      evaluate(tab, epoch, "window.__opensteerNativeTarget=${JSONObject.quote(tab.marker)}")
-      blankCommitted?.invoke(tab)
-      gate.check(epoch)
-      if (url != null) navigate(epoch, tab.id, url)
-      return tab
+      construct(tab, coveredPlace = !retained, profileValidated = profileValidated)
+      if (retained) retainAllocated(tab)
+      tab.mapInitialTarget = mapBlank
+      startLoad(tab, url ?: "about:blank", navigationId)
+      tab
     } catch (error: Throwable) {
-      val cleaned = CompletableFuture<Unit>()
-      main.post { if (tabs[tabId] === tab) { destroyView(tab); tabs.remove(tabId); ledger.destroy(tabId) }; cleaned.complete(Unit) }
-      await(cleaned)
+      destroyNow(tabId)
       throw error
     }
   }
 
-  private fun construct(tab: NativeTab, loadBlank: Boolean = true, coveredPlace: Boolean = true) {
-    if (tab.storeHandle.isNotEmpty()) {
+  private fun retainAllocated(tab: NativeTab) {
+    for (id in ledger.retain(tab.id)) {
+      val discarded = tabs.getValue(id)
+      destroyView(discarded)
+      changed(discarded)
+    }
+  }
+
+  private fun startLoad(tab: NativeTab, target: String, id: String? = null) {
+    if (tab.mapInitialTarget) {
+      tab.initialDestination = target
+      tab.initialId = id
+      load(tab, "about:blank")
+    } else load(tab, target, id)
+  }
+
+  fun load(tab: NativeTab, url: String, id: String? = null) {
+    beginNavigation(tab, url, id)
+    tab.view!!.loadUrl(if (url == "about:blank") tab.bootstrap else url)
+  }
+
+  fun resetProgress(tab: NativeTab) {
+    tab.progressRunnable?.let(main::removeCallbacks)
+    tab.progressRunnable = null
+    tab.progressCoalescer.reset()
+  }
+
+  fun beginNavigation(tab: NativeTab, url: String, id: String? = null) {
+    retireDocument(tab)
+    resetProgress(tab)
+    tab.navigation.begin(url)
+    tab.navigationId = id
+    tab.loading = true
+    tab.progress = 0.0
+    changed(tab)
+  }
+
+  fun stopLoading(tab: NativeTab) {
+    resetProgress(tab)
+    tab.initialDestination = null
+    tab.navigation.stop()
+    tab.restoreAnchor = null
+    tab.navigationId = null
+    tab.view?.stopLoading()
+    tab.loading = false
+    tab.progress = null
+    if (tab.documentId != null) tab.document.complete(Unit)
+    changed(tab)
+  }
+
+  private fun displayUrl(tab: NativeTab, url: String) = if (url == tab.bootstrap) "about:blank" else url
+
+  private fun failed(tab: NativeTab, version: Long, address: String, code: Int, detail: String) {
+    if (!tab.navigation.fail(version, displayUrl(tab, address), code, detail)) return
+    if (!tab.failed) return stopLoading(tab)
+    resetProgress(tab)
+    val id = tab.navigationId ?: UUID.randomUUID().toString()
+    tab.initialDestination = null
+    tab.navigationId = null
+    tab.loading = false
+    tab.progress = null
+    tab.restoreAnchor = null
+    tab.document.completeExceptionally(BrowserFailure("navigation-failed"))
+    changed(tab, "navigationFailed", mapOf("navigationId" to id))
+  }
+
+  private fun construct(tab: NativeTab, coveredPlace: Boolean = true, profileValidated: Boolean = false) {
+    if (!profileValidated && tab.storeHandle.isNotEmpty()) {
       val serving = BrowserStartup.profiles?.serving(tab.storeHandle) ?: throw BrowserFailure("profile-missing")
       if (serving.name != tab.profileName) throw BrowserFailure("forbidden")
     }
@@ -254,84 +337,133 @@ internal class PhoneBrowserPool(
     browser.settings.displayZoomControls = false
     browser.settings.useWideViewPort = true
     browser.settings.loadWithOverviewMode = true
-    browser.viewTreeObserver.addOnGlobalLayoutListener { if (tab.view === browser) changedGeometry(tab) }
+    val layoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener { if (tab.view === browser) changedGeometry(tab) }
+    tab.globalLayoutListener = layoutListener
+    browser.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
     browser.settings.mediaPlaybackRequiresUserGesture = true
     browser.setBackgroundColor(Color.WHITE)
     onConstruct?.invoke(tab, browser)
     browser.webViewClient = object : WebViewClient() {
       override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         if (request.isForMainFrame) { tab.downloadRequestUrl = request.url.toString(); tab.downloadRequestMethod = request.method }
-        val content = if (request.url.toString() == tab.bootstrap) "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><title></title>"
+        val content = if (request.url.toString() == tab.bootstrap) "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><title></title><script>window.__opensteerNativeTarget='${tab.marker}'</script>"
           else fixture?.invoke(request.url.toString()) ?: return null
         return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(content.toByteArray()))
       }
+      private var startedAttempt = -1L
       override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
         if (tabs[tab.id] !== tab || tab.view !== view) return
-        if (tab.document.isDone) retireDocument(tab)
-        tab.loading = true
-        tab.failed = false
+        val target = displayUrl(tab, url)
+        if (!tab.navigation.matches(target)) {
+          // Redirects and links start a new main-frame attempt. A callback for a
+          // superseded URL cannot take over a newer app-issued request.
+          if (tab.navigation.pending != null && startedAttempt != tab.navigation.attempt &&
+            view.url != url) return
+          tab.initialDestination = null
+          beginNavigation(tab, target, tab.navigationId)
+        }
+        startedAttempt = tab.navigation.attempt
       }
       override fun onPageCommitVisible(view: WebView, url: String) {
         if (tabs[tab.id] !== tab || tab.view !== view) return
-        if (tab.committedVersion == tab.navigationVersion) return
+        if (tab.committedVersion == tab.navigationVersion ||
+          !tab.navigation.finish(startedAttempt, displayUrl(tab, url))) return
         tab.committedVersion = tab.navigationVersion
         if (tab.document.isCompletedExceptionally) tab.document = CompletableFuture()
         tab.documentId = UUID.randomUUID().toString()
-        tab.url = if (url == tab.bootstrap) "about:blank" else url
+        tab.url = displayUrl(tab, url)
         tab.committedUrl = tab.url
         tab.geometryRevision++
         tab.document.complete(Unit)
         val bridge = JSONObject.quote(tab.ackBridge)
         view.evaluateJavascript("""(()=>{const channel=window[$bridge];const changed=()=>channel.postMessage('geometry');const active=()=>{let e=document.activeElement;while(e&&e.shadowRoot&&e.shadowRoot.activeElement)e=e.shadowRoot.activeElement;return e};const editable=(e)=>!!e&&(e.isContentEditable||((e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&!['button','checkbox','color','file','hidden','image','radio','range','reset','submit'].includes((e.type||'text').toLowerCase())))&&!e.readOnly&&!e.disabled));addEventListener('resize',changed,{passive:true});addEventListener('scroll',changed,{passive:true});if(window.visualViewport){visualViewport.addEventListener('resize',changed,{passive:true});visualViewport.addEventListener('scroll',changed,{passive:true})}addEventListener('focusin',()=>channel.postMessage('focus'));addEventListener('focusout',()=>setTimeout(()=>{if(!editable(active()))channel.postMessage('focus')},0));changed()})()""", null)
         schedulePictures()
+        updateHistory(tab, view)
         changed(tab, "documentChanged")
-        if (!tab.failed) tab.navigationId?.let { id -> changed(tab, "navigationCommitted", mapOf("navigationId" to id)); tab.navigationId = null }
+        if (tab.initialDestination != null && url == tab.bootstrap) {
+          blankCommitted?.invoke(tab, startedAttempt)
+        } else {
+          val id = tab.navigationId ?: UUID.randomUUID().toString()
+          tab.navigationId = null
+          changed(tab, "navigationCommitted", mapOf("navigationId" to id))
+        }
       }
       override fun onPageFinished(view: WebView, url: String) {
-        if (tabs[tab.id] !== tab || tab.view !== view) return
+        // Retained WebViews may finish offscreen before a frame is visible.
+        // The attempt check in onPageCommitVisible also deduplicates a later frame.
+        if (tab.navigation.pending != null && view.url == url) onPageCommitVisible(view, url)
+        if (tabs[tab.id] !== tab || tab.view !== view || tab.failed ||
+          tab.navigation.pending != null || tab.committedVersion != tab.navigationVersion ||
+          displayUrl(tab, url) != tab.committedUrl) return
+        resetProgress(tab)
         tab.loading = false
-        tab.canGoBack = canGoBack(tab, view)
-        tab.canGoForward = view.canGoForward()
-        changed(tab, "tabChanged")
+        tab.progress = null
+        if (tab.initialDestination == null) {
+          tab.restoreAnchor?.let { anchor ->
+            val scale = view.scale.toDouble().coerceAtLeast(0.01)
+            view.scrollTo((anchor.horizontal * scale).roundToInt(), (anchor.vertical * scale).roundToInt())
+          }
+          tab.restoreAnchor = null
+        }
+        updateHistory(tab, view)
+        changed(tab)
       }
       override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-        if (tab.view !== view) return
-        if (url != tab.bootstrap) tab.url = url
-        tab.canGoBack = canGoBack(tab, view); tab.canGoForward = view.canGoForward()
-        changed(tab, "tabChanged")
+        if (tab.view !== view || view.url != url || tab.failed || tab.navigation.pending != null) return
+        tab.url = displayUrl(tab, url)
+        updateHistory(tab, view)
+        changed(tab)
       }
       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame || tab.view !== view) return
-        tab.failed = true; tab.loading = false; tab.navigationId = null
-        tab.document.completeExceptionally(BrowserFailure("navigation-failed"))
-        changed(tab, "tabChanged")
+        failed(tab, if (startedAttempt < 0) tab.navigation.attempt else startedAttempt, request.url.toString(), error.errorCode, error.description.toString())
+      }
+      override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+        handler.cancel()
+        if (tab.view === view) failed(tab, if (startedAttempt < 0) tab.navigation.attempt else startedAttempt, error.url, ERROR_FAILED_SSL_HANDSHAKE, "SSL error " + error.primaryError)
       }
       override fun onScaleChanged(view: WebView, oldScale: Float, newScale: Float) { changedGeometry(tab) }
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
         if (tab.view !== view) return true
-        val affected = listOf(tab)
-        affected.forEach { destroyView(it); ledger.discard(it.id); changed(it, "tabChanged") }
-        onRendererGone?.invoke(affected)
+        val address = tab.initialDestination ?: tab.navigation.pending ?: tab.navigation.failedUrl ?: tab.url
+        val wasLive = tab.live
+        val host = tab.presented
+        val hostId = tab.hostId
+        destroyView(tab)
+        tab.navigation.crash(address)
+        // A terminated WebView cannot be reused. Keep the tab identity and a fresh empty
+        // view so that the person's explicit Reload can retry the failed URL.
+        try {
+          construct(tab, coveredPlace = wasLive && host == null)
+          tab.live = wasLive
+          if (host != null) {
+            host.present(tab, tab.view!!)
+            tab.hostId = hostId
+          }
+        } catch (_: Throwable) {
+          destroyView(tab)
+          ledger.discard(tab.id)
+        }
+        changed(tab)
+        onRendererGone?.invoke(listOf(tab))
         return true
       }
     }
-    tab.view = browser
     if (coveredPlace) moveCovered(tab)
     tab.document = CompletableFuture()
-    tab.loading = true
-    if (loadBlank) browser.loadUrl(tab.bootstrap)
   }
 
   fun popup(epoch: Int, tabId: String, opener: NativeTab, message: android.os.Message): NativeTab = ui(epoch) {
-    ledger.create(tabId)
+    ledger.reserve(tabId)
     val tab = NativeTab(tabId, opener.profileName, "about:blank", opener.view?.width ?: opener.width, opener.view?.height ?: opener.height)
-    tab.live = true; tab.popup = true; tab.sessionId = opener.sessionId; tab.storeHandle = opener.storeHandle; tab.allocationEpoch = epoch
+    tab.live = false; tab.popup = true; tab.sessionId = opener.sessionId; tab.storeHandle = opener.storeHandle; tab.allocationEpoch = epoch
     tabs[tabId] = tab
     try {
       construct(tab, false)
       val transport = message.obj as? WebView.WebViewTransport ?: throw BrowserFailure("unsupported-operation")
       transport.webView = tab.view
       message.sendToTarget()
+      retainAllocated(tab)
       tab
     } catch (error: Throwable) { destroyNow(tabId); throw error }
   }
@@ -339,11 +471,7 @@ internal class PhoneBrowserPool(
   fun navigate(epoch: Int, tabId: String, url: String) {
     val tab = live(tabId)
     await(tab.document)
-    ui(epoch) {
-      retireDocument(tab)
-      tab.loading = true
-      tab.view!!.loadUrl(url)
-    }
+    ui(epoch) { load(tab, url) }
     await(tab.document)
     gate.check(epoch)
   }
@@ -412,17 +540,7 @@ internal class PhoneBrowserPool(
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
       tab
     }
-    val hadView = ui(epoch) { tab.view != null }
-    if (hadView) await(tab.document)
-    val anchor = if (hadView) anchor(epoch, tab) else tab.anchor
-    val document = tab.document
-    val changedSize = ui(epoch) {
-      val host = hosts[hostId] ?: throw BrowserFailure("host-not-ready")
-      tab.view?.width != host.pageSize.first || tab.view?.height != host.pageSize.second
-    }
-    val viewport = if (changedSize && hadView) armResize(epoch, tab, anchor) else null
     revive(epoch, tabId) {
-      if (hadView && (tab.document !== document || !document.isDone || document.isCompletedExceptionally)) throw BrowserFailure("stale-document")
       if (generation < tab.presentationGeneration) throw BrowserFailure("stale-presentation")
       val host = hosts[hostId] ?: throw BrowserFailure("host-not-ready")
       if (!host.isAttachedToWindow) throw BrowserFailure("host-not-ready")
@@ -444,61 +562,47 @@ internal class PhoneBrowserPool(
       tab.hostId = hostId
       tab.presentationGeneration = generation
     }
-    if (viewport != null) await(viewport)
-    ui(epoch) { if (generation != tab.presentationGeneration || tab.hostId != hostId) throw BrowserFailure("stale-presentation") }
-    if (changedSize || !hadView) restore(epoch, tab, anchor)
     ui(epoch) { schedulePictures() }
   }
 
-  fun retain(epoch: Int, tabId: String, captureAnchor: Boolean = true) {
+  fun retain(epoch: Int, tabId: String) {
     val tab = live(tabId)
     ui(epoch) { onSuspended?.invoke(tab) }
-    if (captureAnchor) anchor(epoch, tab) else ui(epoch) {
+    ui(epoch) {
       val browser = tab.view!!; val scale = browser.scale.toDouble().coerceAtLeast(0.01)
       tab.anchor = BrowserAnchor(null,0.0,browser.scrollX/scale,browser.scrollY/scale,browser.width/scale,browser.height/scale)
     }
     ui(epoch) {
       detachView(tab.view!!)
       tab.hostId = null; tab.live = false
-      ledger.retain(tabId).forEach { discarded -> destroyView(tabs.getValue(discarded)) }
+      retainAllocated(tab)
     }
   }
 
   fun resume(epoch: Int, tabId: String) {
     revive(epoch, tabId, ::moveCovered)
-    val tab = live(tabId)
-    restore(epoch, tab, tab.anchor)
     ui(epoch) { schedulePictures() }
   }
 
   private fun revive(epoch: Int, tabId: String, place: (NativeTab) -> Unit) {
     val tab = tabs[tabId] ?: throw BrowserFailure("target-closed")
-    val restoreUrl = tab.url
-    val originalGeneration = tab.generation
-    try {
-    val previous = ui(epoch) {
+    ui(epoch) {
       if (!foreground) throw BrowserFailure("foreground-required")
-      ledger.resume(tabId).also {
+      val previous = ledger.resume(tabId)
+      try {
         tab.live = true
-        if (it == TabState.DISCARDED) { tab.creating = true; tab.generation++; tab.document = CompletableFuture(); construct(tab, coveredPlace = false) }
-        place(tab)
-      }
-    }
-    if (previous == TabState.DISCARDED) {
-      await(tab.document)
-      evaluate(tab, epoch, "window.__opensteerNativeTarget=${JSONObject.quote(tab.marker)}")
-      blankCommitted?.invoke(tab)
-      if (restoreUrl != "about:blank") navigate(epoch, tabId, restoreUrl)
-    }
-    ui(epoch) { tab.creating = false }
-    } catch (error: Throwable) {
-      RequestDeadline.cleanup { ui(gate.epoch) {
-        if (tabs[tabId] === tab) {
-          destroyView(tab); ledger.discard(tabId); tab.url = restoreUrl; tab.generation = originalGeneration
-          tab.creating = false; tab.pendingEvents.clear()
+        if (previous == TabState.DISCARDED) {
+          val target = tab.navigation.failedUrl ?: tab.url
+          construct(tab, coveredPlace = false)
+          tab.restoreAnchor = tab.anchor
+          startLoad(tab, target)
         }
-      } }
-      throw error
+        place(tab)
+      } catch (error: Throwable) {
+        destroyView(tab)
+        ledger.discard(tab.id)
+        throw error
+      }
     }
   }
 
@@ -563,41 +667,124 @@ internal class PhoneBrowserPool(
 
   fun ref(tab: NativeTab): Map<String, Any?> = mapOf("epoch" to gate.epoch, "sessionId" to tab.sessionId, "tabId" to tab.id, "generation" to tab.generation)
   fun documentRef(tab: NativeTab) = ref(tab) + mapOf("documentId" to tab.documentId, "geometryRevision" to tab.geometryRevision)
-  fun metadata(tab: NativeTab): Map<String, Any?> = mapOf(
-    "generation" to tab.generation, "revision" to tab.revision, "documentId" to (tab.documentId ?: ""),
-    "geometryRevision" to tab.geometryRevision, "captureRevision" to tab.captureRevision,
-    "title" to tab.title, "url" to tab.url, "loading" to tab.loading, "navigationFailed" to tab.failed,
-    "canGoBack" to tab.canGoBack, "canGoForward" to tab.canGoForward,
-    "width" to (tab.rendererGeometry.getOrNull(0)?.roundToInt() ?: ((tab.view?.width ?: tab.width) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
-    "height" to (tab.rendererGeometry.getOrNull(1)?.roundToInt() ?: ((tab.view?.height ?: tab.height) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
-    "viewportScale" to (tab.rendererGeometry.getOrNull(2) ?: 1.0), "offsetX" to (tab.rendererGeometry.getOrNull(3) ?: 0.0), "offsetY" to (tab.rendererGeometry.getOrNull(4) ?: 0.0), "scrollX" to (tab.rendererGeometry.getOrNull(5) ?: 0.0), "scrollY" to (tab.rendererGeometry.getOrNull(6) ?: 0.0),
-    "keyboardHeight" to (tab.geometry.lastOrNull() ?: 0), "nativeWidth" to (tab.view?.width ?: tab.width), "nativeHeight" to (tab.view?.height ?: tab.height))
+  private fun fingerprint(tab: NativeTab): TabMetadataFingerprint {
+    val loading = tab.loading || tab.initialDestination != null
+    val residency = if (tab.navigation.error?.get("kind") == "crashed") "crashed" else ledger.state(tab.id).name.lowercase()
+    val width = tab.rendererGeometry.getOrNull(0)?.roundToInt() ?: ((tab.view?.width ?: tab.width) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()
+    val height = tab.rendererGeometry.getOrNull(1)?.roundToInt() ?: ((tab.view?.height ?: tab.height) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()
+    return TabMetadataFingerprint(
+      generation = tab.generation,
+      documentId = tab.documentId ?: "",
+      geometryRevision = tab.geometryRevision,
+      captureRevision = tab.captureRevision,
+      title = tab.title,
+      url = tab.navigation.failedUrl ?: tab.url,
+      loading = loading,
+      navigationError = tab.navigation.error,
+      pendingUrl = tab.initialDestination ?: tab.navigation.pending,
+      progressPercent = tab.progress?.let { (it.coerceIn(0.0, 1.0) * 100.0).roundToInt() },
+      historyVersion = tab.historyVersion,
+      residency = residency,
+      canGoBack = tab.canGoBack,
+      canGoForward = tab.canGoForward,
+      width = width,
+      height = height,
+    )
+  }
+
+  fun metadata(tab: NativeTab, includeHistory: Boolean = true): Map<String, Any?> {
+    val result = linkedMapOf<String, Any?>(
+      "generation" to tab.generation, "revision" to tab.revision, "documentId" to (tab.documentId ?: ""),
+      "geometryRevision" to tab.geometryRevision, "captureRevision" to tab.captureRevision,
+      "title" to tab.title, "url" to (tab.navigation.failedUrl ?: tab.url),
+      "loading" to (tab.loading || tab.initialDestination != null), "navigationFailed" to tab.failed,
+      "navigationError" to tab.navigation.error, "failedUrl" to tab.navigation.failedUrl,
+      "pendingUrl" to (tab.initialDestination ?: tab.navigation.pending), "progress" to tab.progress,
+      "residency" to (if (tab.navigation.error?.get("kind") == "crashed") "crashed" else ledger.state(tab.id).name.lowercase()),
+      "canGoBack" to tab.canGoBack, "canGoForward" to tab.canGoForward,
+      "width" to (tab.rendererGeometry.getOrNull(0)?.roundToInt() ?: ((tab.view?.width ?: tab.width) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
+      "height" to (tab.rendererGeometry.getOrNull(1)?.roundToInt() ?: ((tab.view?.height ?: tab.height) / (tab.view?.scale?.toDouble() ?: 1.0).coerceAtLeast(0.01)).roundToInt()),
+      "viewportScale" to (tab.rendererGeometry.getOrNull(2) ?: 1.0), "offsetX" to (tab.rendererGeometry.getOrNull(3) ?: 0.0), "offsetY" to (tab.rendererGeometry.getOrNull(4) ?: 0.0), "scrollX" to (tab.rendererGeometry.getOrNull(5) ?: 0.0), "scrollY" to (tab.rendererGeometry.getOrNull(6) ?: 0.0),
+      "keyboardHeight" to (tab.geometry.lastOrNull() ?: 0), "nativeWidth" to (tab.view?.width ?: tab.width), "nativeHeight" to (tab.view?.height ?: tab.height),
+    )
+    if (includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion) {
+      result["history"] = tab.history
+      tab.lastEmittedHistoryVersion = tab.historyVersion
+    }
+    return result
+  }
 
   fun changed(tab: NativeTab, name: String = "tabChanged", extra: Map<String, Any?> = emptyMap()) {
     if (tabs[tab.id] !== tab) return
+    val next = fingerprint(tab)
+    if (name == "tabChanged" && extra.isEmpty() && next == tab.lastBroadcastFingerprint) {
+      tab.presented?.changed(tab)
+      return
+    }
+    tab.lastBroadcastFingerprint = next
     tab.revision++
-    emit(name, ref(tab) + mapOf("metadata" to metadata(tab)) + extra)
+    val includeHistory = name == "navigationCommitted" || name == "navigationFailed" || name == "popup"
+    emit(name, ref(tab) + mapOf("metadata" to metadata(tab, includeHistory = includeHistory)) + extra)
     tab.presented?.changed(tab)
     onChanged?.invoke(tab)
   }
 
+  fun updateHistory(tab: NativeTab, view: WebView? = tab.view) {
+    val browser = view ?: return
+    val list = browser.copyBackForwardList()
+    val index = list.currentIndex
+    tab.canGoBack = index > 0 && list.getItemAtIndex(index - 1)?.url != tab.bootstrap
+    tab.canGoForward = index >= 0 && index < list.size - 1
+    if (index < 0) {
+      if (tab.history != null || tab.historyKey != null) {
+        tab.history = null
+        tab.historyKey = null
+        tab.historyVersion++
+      }
+      return
+    }
+    val keys = BrowserNavigation.historyWindow(index, list.size).mapNotNull { position ->
+      val item = list.getItemAtIndex(position) ?: return@mapNotNull null
+      if (item.url == tab.bootstrap && position != index) return@mapNotNull null
+      HistoryEntryKey(position, displayUrl(tab, item.url).take(16384), item.title.orEmpty().take(1024))
+    }
+    val nextKey = HistorySnapshotKey(index, keys)
+    if (nextKey == tab.historyKey) return
+    tab.historyKey = nextKey
+    tab.historyVersion++
+    tab.history = mapOf("index" to index, "entries" to keys.map {
+      mapOf("index" to it.index, "url" to it.url, "title" to it.title)
+    })
+  }
+
+  fun jump(tab: NativeTab, index: Int, id: String? = null) {
+    val view = tab.view ?: throw BrowserFailure("target-suspended")
+    val list = view.copyBackForwardList()
+    if (index !in 0 until list.size || index == list.currentIndex) throw BrowserFailure("not-actionable")
+    val item = list.getItemAtIndex(index) ?: throw BrowserFailure("not-actionable")
+    if (item.url == tab.bootstrap) throw BrowserFailure("not-actionable")
+    beginNavigation(tab, item.url, id)
+    view.goBackOrForward(index - list.currentIndex)
+  }
+
   /** The page's history, without the blank document every tab starts from. */
-  private fun canGoBack(tab: NativeTab, view: WebView): Boolean {
-    if (!view.canGoBack()) return false
-    val history = view.copyBackForwardList()
-    return history.currentIndex > 0 && history.getItemAtIndex(history.currentIndex - 1)?.url != tab.bootstrap
+  fun reload(tab: NativeTab, id: String? = null) {
+    val failed = tab.navigation.failedUrl
+    if (failed != null) load(tab, failed, id) else {
+      beginNavigation(tab, tab.url, id)
+      tab.view!!.reload()
+    }
   }
 
   /** The person's pull on the page they are looking at: the same native steps the manager's Reload takes. */
   fun personReload(tab: NativeTab): Boolean {
-    val browser = tab.view ?: return false
+    if (tab.view == null) return false
     if (tabs[tab.id] !== tab || ledger.state(tab.id) != TabState.LIVE || tab.creating) return false
+    tab.initialDestination = null
     if (tab.interactionOrigin.activeRemoteActions == 0) {
       tab.interactionOrigin.recordPersonTouch(SystemClock.uptimeMillis())
     }
-    tab.navigationId = null
-    retireDocument(tab)
-    browser.reload()
+    reload(tab)
     return true
   }
 
@@ -670,13 +857,14 @@ internal class PhoneBrowserPool(
     tab.connection?.finishComposingText(); tab.connection = null; tab.editor = null; tab.compositionStart = null
     tab.contextId = UUID.randomUUID().toString()
     tab.rendererGeometry = emptyList(); tab.geometryPending = false
-    tab.failed = false
     tab.navigationVersion++
   }
 
   fun downloadStarted(tab: NativeTab) {
     if (!tab.document.isDone && tab.documentId != null) {
+      resetProgress(tab)
       tab.document.complete(Unit); tab.loading = false; tab.navigationId = null
+      tab.navigation.stop(); tab.progress = null
       changed(tab)
     }
   }
@@ -713,16 +901,30 @@ internal class PhoneBrowserPool(
     }
   }
 
+  // Cover the whole window, including the address bar and tab pictures, without
+  // detaching the WebView or changing the window's existing foreground drawable.
+  fun protectGuestSnapshot(active: Boolean) {
+    if (active) {
+      privacyCover?.let { (it.parent as? ViewGroup)?.removeView(it) }
+      privacyCover = null
+    } else if (privacyCover == null && tabs.values.any { BrowserStartup.profiles?.guestActive(it.storeHandle) == true }) {
+      val decor = activity()?.window?.decorView as? ViewGroup ?: return
+      privacyCover = View(decor.context).apply {
+        setBackgroundColor(Color.BLACK)
+        decor.addView(this, ViewGroup.LayoutParams(-1, -1))
+      }
+    }
+  }
+
   fun foreground(active: Boolean) {
     foreground = active
-    if (!active) {
-      applyFence(fullSuspend = true)
-    } else schedulePictures()
+    if (active) schedulePictures()
   }
 
   fun trim(critical: Boolean) {
     ledger.retainedIds().forEach(::discard)
     if (critical) tabs.values.filter { ledger.state(it.id) == TabState.LIVE && it.hostId == null }.map { it.id }.forEach(::discard)
+    tabs.values.filter { ledger.state(it.id) != TabState.LIVE }.forEach { it.lastPicture = null }
   }
 
   fun picture(view: PhoneBrowserPicture, attached: Boolean) {
@@ -755,16 +957,30 @@ internal class PhoneBrowserPool(
 
   fun destroy(epoch: Int, tabId: String) = ui(epoch) { destroyNow(tabId) }
 
-  fun destroyNow(tabId: String) {
+  fun destroyNow(tabId: String): CompletableFuture<*>? {
     val removed = tabs.remove(tabId)
     removed?.let { destroyView(it) }
     ledger.destroy(tabId)
-    removed?.let { onTabRemoved?.invoke(it) }
     pictures.filter { it.tabId == tabId }.forEach { it.clear() }
+    return removed?.let { onTabRemoved?.invoke(it) }
   }
 
   private fun destroyView(tab: NativeTab) {
+    resetProgress(tab)
     tab.live = false
+    tab.url = tab.initialDestination ?: tab.navigation.pending ?: tab.url
+    tab.initialDestination = null
+    tab.navigation.stop()
+    tab.loading = false
+    tab.progress = null
+    tab.history = null
+    tab.historyKey = null
+    tab.historyVersion++
+    tab.lastEmittedHistoryVersion = -1
+    tab.lastBroadcastFingerprint = null
+    tab.lastPicture = null
+    tab.canGoBack = false
+    tab.canGoForward = false
     tab.interactionOrigin.reset()
     onViewDestroyed?.invoke(tab)
     tab.targetPath = null
@@ -772,10 +988,24 @@ internal class PhoneBrowserPool(
     tab.inputSequences.clear()
     rendererWaits.filterValues { it.tab === tab }.keys.toList().forEach { rendererWaits.remove(it)?.ready?.completeExceptionally(BrowserFailure("target-closed")) }
     tab.document.completeExceptionally(BrowserFailure("target-closed"))
+    val listener = tab.globalLayoutListener
+    tab.globalLayoutListener = null
     val browser = tab.view
-    browser?.let(::detachView)
-    browser?.destroy()
     tab.view = null
+    if (browser != null) {
+      if (listener != null && browser.viewTreeObserver.isAlive) {
+        browser.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+      }
+      browser.stopLoading()
+      browser.webChromeClient = null
+      browser.webViewClient = WebViewClient()
+      browser.setDownloadListener(null)
+      browser.setOnScrollChangeListener(null)
+      browser.setOnCreateContextMenuListener(null)
+      if (tab.ackBridge.isNotEmpty()) runCatching { WebViewCompat.removeWebMessageListener(browser, tab.ackBridge) }
+      detachView(browser)
+      browser.destroy()
+    }
     tab.documentId = null
     tab.hostId = null
   }
@@ -789,6 +1019,7 @@ internal class PhoneBrowserPool(
   }
 
   fun close() {
+    protectGuestSnapshot(true)
     foreground = false
     pictures.clear()
     tabs.values.forEach(::destroyView)

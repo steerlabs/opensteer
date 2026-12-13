@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TabId, UserId } from "@opensteer/core";
@@ -41,6 +41,11 @@ class MemoryTabPreviewRepo implements TabPreviewRepository {
       width: null,
       height: null,
     });
+  }
+
+  async allowsPreview(ownerId: UserId, tabId: TabId) {
+    const row = this.rows.get(`${ownerId}:${tabId}`);
+    return Boolean(row && !row.guest);
   }
 
   async setPreview(
@@ -158,8 +163,10 @@ describe("TabPreviewService", () => {
       .webp({ quality: 60 })
       .toBuffer();
 
-    // Guest tab is never stored.
+    // Guest tab is never stored and leaves zero files on disk.
     expect(await service.put(ownerA, tab2, { bytes: webp, force: true })).toBeNull();
+    const previewDir = path.join(dir, "tab-previews");
+    expect(await readdir(previewDir).catch(() => [])).toEqual([]);
     // Stale generation is rejected.
     expect(await service.put(ownerA, tab1, { bytes: webp, generation: 1, force: true })).toBeNull();
     // Current generation succeeds.

@@ -10,7 +10,7 @@ public struct PhoneBrowserEventRoute {
 }
 
 @MainActor public protocol PhoneBrowserAdmission: AnyObject {
-  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int) throws
+  func allocation(permit: String, binding: [String: Any]?, sessionId: String?, epoch: Int, guestSurfaceId: String?) throws
   func action(channelId: String, attachmentId: String, actorToken: String, sessionId: String, requestId: String, request: [String: Any], epoch: Int) throws
   func viewer(channelId: String, sessionId: String, epoch: Int, control: Bool) throws
   func performViewer<Result>(channelId: String, sessionId: String, epoch: Int, control: Bool, _ body: () throws -> Result) throws -> Result
@@ -70,13 +70,83 @@ struct BrowserWireInput: Record, BrowserReference {
     return tab
   }
 
-  func portMetadata(_ tab: PhoneBrowserTab) -> [String: Any] {
-    let old = metadata(tab)
-    return ["generation": tab.generation, "revision": tab.revision, "documentId": tab.documentId,
+  func updateHistory(_ tab: PhoneBrowserTab) {
+    guard let list = tab.webView?.backForwardList, list.currentItem != nil else {
+      if tab.history != nil || tab.historyKey != nil {
+        tab.history = nil
+        tab.historyKey = nil
+        tab.historyVersion += 1
+      }
+      return
+    }
+    let current = list.backList.count
+    let window = BrowserNavigation.historyWindow(index: current, count: current + 1 + list.forwardList.count)
+    var keys: [HistoryEntryKey] = []
+    keys.reserveCapacity(window.count)
+    for index in window {
+      guard let item = list.item(at: index - current) else { continue }
+      keys.append(HistoryEntryKey(
+        index: index,
+        url: String(item.url.absoluteString.prefix(16384)),
+        title: String((item.title ?? "").prefix(1024))
+      ))
+    }
+    let nextKey = HistorySnapshotKey(index: current, entries: keys)
+    if nextKey == tab.historyKey { return }
+    tab.historyKey = nextKey
+    tab.historyVersion += 1
+    let entries: [[String: Any]] = keys.map {
+      ["index": $0.index, "url": $0.url, "title": $0.title]
+    }
+    tab.history = ["index": current, "entries": entries]
+  }
+
+  func broadcastFingerprint(_ tab: PhoneBrowserTab) -> TabBroadcastFingerprint {
+    let loading = tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true)
+    let progress = loading ? min(1, max(0, tab.webView?.estimatedProgress ?? 0)) : nil
+    let residency = tab.navigationError?["kind"] == "crashed" ? "crashed" : state.tabs[tab.id]?.rawValue ?? "discarded"
+    let url = tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
+    let title = tab.webView?.title ?? tab.lastTitle
+    return TabBroadcastFingerprint(
+      generation: tab.generation,
+      documentId: tab.documentId,
+      geometryRevision: tab.geometryRevision,
+      captureRevision: tab.captureRevision,
+      title: title,
+      url: url,
+      loading: loading,
+      navigationError: tab.navigationError,
+      pendingURL: tab.pendingURL,
+      progress: progress,
+      historyVersion: tab.historyVersion,
+      residency: residency,
+      canGoBack: tab.webView?.canGoBack ?? false,
+      canGoForward: tab.webView?.canGoForward ?? false,
+      width: Double(tab.webView?.bounds.width ?? 0),
+      height: Double(tab.webView?.bounds.height ?? 0)
+    )
+  }
+
+  func portMetadata(_ tab: PhoneBrowserTab, includeHistory: Bool = true) -> [String: Any] {
+    let loading = tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true)
+    let progress = loading ? min(1, max(0, tab.webView?.estimatedProgress ?? 0)) : nil
+    let residency = tab.navigationError?["kind"] == "crashed" ? "crashed" : state.tabs[tab.id]?.rawValue ?? "discarded"
+    let url = tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
+    let title = tab.webView?.title ?? tab.lastTitle
+    var result: [String: Any] = ["generation": tab.generation, "revision": tab.revision, "documentId": tab.documentId,
       "geometryRevision": tab.geometryRevision, "captureRevision": tab.captureRevision,
-      "title": old["title"]!, "url": old["url"]!, "loading": old["loading"]!,
-      "navigationFailed": tab.failedURL != nil, "canGoBack": old["canGoBack"]!, "canGoForward": old["canGoForward"]!,
+      "title": title, "url": url, "loading": loading,
+      "navigationFailed": tab.navigationError != nil, "navigationError": tab.navigationError as Any? ?? NSNull(),
+      "pendingUrl": tab.pendingURL as Any? ?? NSNull(), "progress": progress as Any? ?? NSNull(),
+      "residency": residency,
+      "failedUrl": tab.failedURL as Any? ?? NSNull(), "canGoBack": tab.webView?.canGoBack ?? false,
+      "canGoForward": tab.webView?.canGoForward ?? false,
       "width": tab.webView?.bounds.width ?? 0, "height": tab.webView?.bounds.height ?? 0]
+    if includeHistory || tab.historyVersion != tab.lastEmittedHistoryVersion {
+      result["history"] = tab.history as Any? ?? NSNull()
+      tab.lastEmittedHistoryVersion = tab.historyVersion
+    }
+    return result
   }
 
   func reference(_ tab: PhoneBrowserTab) -> [String: Any] {
@@ -104,10 +174,19 @@ struct BrowserWireInput: Record, BrowserReference {
     var event = reference(tab)
     event["type"] = name
     switch name {
-    case "tabChanged", "documentChanged", "geometry", "navigationCommitted", "popup":
-      event["metadata"] = portMetadata(tab)
-      if name == "navigationCommitted" { event["navigationId"] = body["navigationId"] }
-      if name == "popup" { event["openerId"] = body["openerId"]; event["consumerToken"] = body["consumerToken"] }
+    case "tabChanged", "documentChanged", "geometry", "navigationCommitted", "navigationFailed", "popup":
+      let alwaysHistory = name == "navigationCommitted" || name == "navigationFailed" || name == "popup"
+      event["metadata"] = portMetadata(tab, includeHistory: alwaysHistory)
+      if name == "navigationCommitted" || name == "navigationFailed" {
+        if tab.navigationError != nil { event["type"] = "navigationFailed" }
+        event["navigationId"] = body["navigationId"]
+      }
+      if name == "popup" {
+        event["openerId"] = body["openerId"]
+        event["openerTabId"] = body["openerId"]
+        event["isPersonOwned"] = body["isPersonOwned"]
+        event["consumerToken"] = body["consumerToken"]
+      }
     case "dialog":
       event["documentId"] = body["documentId"]
       event["geometryRevision"] = tab.geometryRevision
@@ -165,18 +244,51 @@ struct BrowserWireInput: Record, BrowserReference {
     return result
   }
 
+  /// Trusted app entry point. Remote tickets can only name bsn_ sessions and use portCreate.
+  func createLocalTab(_ input: BrowserCreateInput) async throws -> [String: Any] {
+    flushPendingFence()
+    try gate.check(input.epoch)
+    guard initialized, input.deploymentId == stores.deploymentId, input.runnerId == stores.runnerId,
+      input.sessionId.hasPrefix("local-"), input.storeHandle == nil, input.restoreFrom == nil,
+      input.state == "retained" else { throw BrowserRefusal.forbidden }
+    let profile = BrowserProfileInput()
+    profile.epoch = input.epoch
+    profile.binding = input.binding
+    // Local opens may reuse a verified store, never provision a new one.
+    profile.initialized = input.binding != nil
+    if input.binding == nil { profile.guestSessionId = input.sessionId }
+    let result = try await stores.ensure(profile, gate: gate)
+    input.storeHandle = result["storeHandle"] as? String
+    if input.url == "about:blank" { input.url = nil }
+    do {
+      _ = try await create(input)
+      return portMetadata(try tab(input.tabId, live: false))
+    } catch {
+      if !tabs.values.contains(where: { $0.storeSessionId == input.sessionId }) { stores.endGuest(input.sessionId) }
+      throw error
+    }
+  }
+
   func portCreate(_ input: BrowserCreateInput) async throws -> [String: Any] {
     flushPendingFence()
     try gate.check(input.epoch)
     guard let admission else { throw BrowserRefusal.forbidden }
     guard ["live", "retained"].contains(input.state) else { throw BrowserRefusal.invalidArgument }
     let existingBinding = input.storeHandle.flatMap { stores.held[$0]?.binding }.map(stores.bindingDictionary)
-    try admission.allocation(permit: input.allocationPermit, binding: existingBinding, sessionId: input.sessionId, epoch: input.epoch)
+    try admission.allocation(permit: input.allocationPermit, binding: existingBinding, sessionId: input.sessionId,
+      epoch: input.epoch, guestSurfaceId: input.restoreFrom != nil && input.storeHandle == nil ? input.tabId : nil)
     if let restore = input.restoreFrom {
       let retained = try gate.perform(input.epoch) {
         let retained = try tab(input.tabId, live: false)
         guard foreground, let residency = state.tabs[retained.id] else { throw BrowserRefusal.forbidden }
-        let isGuest = stores.held[retained.storeHandle]?.binding == nil
+        guard let store = stores.held[retained.storeHandle] else { throw BrowserRefusal.forbidden }
+        let isGuest = store.binding == nil
+        // Only a verified viewer can borrow a tab in a locally owned store.
+        // Leave that store with the original phone session and its other tabs.
+        if isGuest {
+          guard retained.storeSessionId.hasPrefix("local-"), store.sessionId == retained.storeSessionId,
+            input.storeHandle == nil else { throw BrowserRefusal.forbidden }
+        }
         try TabAdoptionPolicy.validate(
           epoch: input.epoch,
           allocationEpoch: retained.allocationEpoch,
@@ -188,9 +300,10 @@ struct BrowserWireInput: Record, BrowserReference {
           restoreGeneration: restore.generation,
           tabStoreHandle: retained.storeHandle,
           requestedStoreHandle: input.storeHandle,
-          isGuestTab: isGuest
+          isGuestTab: isGuest, localGuestViewer: isGuest
         )
-        if residency == .live {
+        // A verified first attachment to a device-owned tab can share the mounted view.
+        if residency == .live && !retained.sessionId.hasPrefix("local-") {
           preserveScroll(retained)
           retained.captureGate.advance()
           retained.mountedInteractive = false
@@ -204,11 +317,12 @@ struct BrowserWireInput: Record, BrowserReference {
           let evicted = try state.suspend(retained.id)
           for id in evicted { releaseView(id) }
         }
-        if input.storeHandle == nil { try stores.adoptGuest(retained.storeHandle, from: restore.sessionId, to: input.sessionId) }
         retained.sessionId = input.sessionId
         retained.allocationEpoch = input.epoch
         nextGeneration += 1
         retained.generation = nextGeneration
+        retained.lastEmittedHistoryVersion = -1
+        retained.lastBroadcastFingerprint = nil
         return retained
       }
       return portMetadata(retained)
@@ -222,9 +336,9 @@ struct BrowserWireInput: Record, BrowserReference {
     if input.url == "about:blank" { input.url = nil }
     try gate.check(input.epoch)
     let binding = input.storeHandle.flatMap { stores.held[$0]?.binding }.map(stores.bindingDictionary)
-    try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch)
+    try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch, guestSurfaceId: nil)
     _ = try await create(input, authorization: {
-      try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch)
+      try admission.allocation(permit: input.allocationPermit, binding: binding, sessionId: input.sessionId, epoch: input.epoch, guestSurfaceId: nil)
     })
     try gate.check(input.epoch)
     return portMetadata(try tab(input.tabId, live: false))

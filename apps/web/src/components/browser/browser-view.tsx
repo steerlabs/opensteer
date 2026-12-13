@@ -36,7 +36,14 @@ import {
   useHostSelector,
   useTab,
 } from "@opensteer/client/react";
-import type { BrowserSurfaceId, TabTarget } from "@opensteer/core";
+import {
+  classifyNavigationError,
+  deriveBrowserSecurityState,
+  type BrowserSurfaceId,
+  TabTargetSchema,
+} from "@opensteer/core";
+import { BrowserErrorPage } from "./browser-error-page.js";
+import { beginLocalPage, finishLocalOpening } from "../workspace/navigation.js";
 import type { DesktopBrowserPresentationTarget } from "@opensteer/protocol/desktop";
 import {
   useCallback,
@@ -60,7 +67,7 @@ import type { BrowserPresentation } from "../workspace/identity.js";
 import { PlaceMark } from "../workspace/place-mark.js";
 import { ViewerPoint } from "../point/viewer-point.js";
 import { ProfileChip } from "../workspace/profile-chip.js";
-import { useTabCloser } from "../workspace/tab-closer.js";
+import { useTabCloser, useTabCloseGuard } from "../workspace/tab-closer.js";
 import { useOptionalWorkspace } from "../workspace/workspace-context.js";
 import { BrowserToolbar } from "./browser-chrome.js";
 import { useBrowserCommandKeys } from "./browser-command-keys.js";
@@ -132,6 +139,7 @@ function sameReads(left: BrowserReads, right: BrowserReads): boolean {
  */
 export function PlaceBrowserView({
   activationError,
+  localSessionId,
   connected,
   lastingReason,
   onRetry,
@@ -150,6 +158,7 @@ export function PlaceBrowserView({
   visible,
 }: {
   readonly activationError: string | null;
+  readonly localSessionId?: string | undefined;
   readonly connected: boolean;
   readonly lastingReason: string | null;
   readonly onRetry: () => void;
@@ -185,6 +194,7 @@ export function PlaceBrowserView({
   const { session } = reads;
   // This tab's own row and the exact page a viewer holds: nothing else.
   const listed = useTab(hostClient, tabId);
+  const profileId = session?.profileId ?? listed?.profile?.profileId;
   const whole = useHostSelector(hostClient, (snapshot) => snapshot.tabs.complete);
   const viewed = useBrowserViewerSurface(hostClient, sessionId, tabId);
   const toast = useToast();
@@ -219,9 +229,18 @@ export function PlaceBrowserView({
     [listed, viewed],
   );
   // Asleep or not yet started: selecting it wakes it, and nothing is retained meanwhile.
-  const dormant = listed ? listed.state !== "open" : true;
+  const localCandidate =
+    !!listed && listed.computer.computerId === workspace?.localMachine?.machineId;
+  const offlineHere = localCandidate && listed?.unavailableCode === "computer-offline";
+  const dormant = !listed || (listed.state !== "open" && !offlineHere);
   const sessionReady = !dormant && session?.state === "ready";
-  const mode = useBrowserPresentationMode(hostClient, sessionId, sessionReady);
+  const nativeSessionId = localSessionId ?? sessionId;
+  const detected = useBrowserPresentationMode(
+    hostClient,
+    sessionId,
+    !localSessionId && (sessionReady || (localCandidate && !dormant)),
+  );
+  const mode = localSessionId ? { mode: "native" as const, error: null } : detected;
   const native = mode.mode === "native";
   const [report, setReport] = useState<{ target: string; snapshot: ViewerSurfaceSnapshot } | null>(
     null,
@@ -260,7 +279,7 @@ export function PlaceBrowserView({
     error: presentationError,
     presented: presentationPresented,
     retry: retryPresentation,
-  } = useBrowserPresentationWait(hostClient, sessionId, tabId, visible && watchable);
+  } = useBrowserPresentationWait(hostClient, sessionId, tabId, visible && watchable && !native);
   useLayoutEffect(() => {
     if (!watchable || mode.error) {
       retained.current?.release();
@@ -366,8 +385,14 @@ export function PlaceBrowserView({
   );
   const passkey = useSyncExternalStore(subscribePasskeys, readPasskeys, readPasskeys);
 
-  const handoff =
-    !watchable || mode.error || viewer.error || retentionError || presentationError
+  const local =
+    native &&
+    tabListed &&
+    !dormant &&
+    (!!localSessionId || (session?.state !== "closed" && session?.state !== "failed"));
+  const handoff = local
+    ? "admitted"
+    : !watchable || mode.error || viewer.error || retentionError || presentationError
       ? "terminal"
       : viewer.admitted || viewer.status === "live"
         ? "admitted"
@@ -376,24 +401,28 @@ export function PlaceBrowserView({
     if (handoff !== "pending") for (const release of retired.current.splice(0)) release();
   }, [sessionId, tabId, handoff]);
   const nativePresentation = useNativeBrowserPresentation({
-    active: mode.mode !== "streamed" && watchable && !mode.error && !presentationError,
+    active: local || (mode.mode === "pending" && watchable && !mode.error && !presentationError),
     handoff,
-    admissionId: viewer.admissionId,
-    sessionId,
+    sessionId: nativeSessionId,
     surfaceId: tabId,
     stageRef,
     onUnavailable: (surfaceId) => hostClient.invalidatePageBinding?.(surfaceId, sessionId) ?? false,
   });
   useEffect(() => {
     if (
-      nativePresentation.placement?.sessionId === sessionId &&
+      nativePresentation.placement?.sessionId === nativeSessionId &&
       nativePresentation.placement.surfaceId === tabId &&
       !nativePresentation.placement.parked
     )
       presentationPresented();
-  }, [nativePresentation.placement, presentationPresented, sessionId, tabId]);
+  }, [nativePresentation.placement, presentationPresented, nativeSessionId, tabId]);
   const nativeTarget = nativePresentation.target;
   const placement = nativePresentation.placement;
+  const localNavigation = nativePresentation.navigation;
+  const localReady =
+    local &&
+    (!!localNavigation ||
+      (placement?.sessionId === nativeSessionId && placement.surfaceId === tabId));
   const geometry = nativeBrowserGeometry(placement);
   const parked = native && placement?.parked === true;
   const showNative = native && !parked;
@@ -438,9 +467,12 @@ export function PlaceBrowserView({
     () => hostClient.browserFrames.editing?.target(sessionId, tabId) ?? null,
     [hostClient, sessionId, tabId],
   );
-  const focusPage = () =>
-    showNative ? nativePresentation.focusPage() : keyboardRef.current?.focus();
-  const live = sessionReady && tabListed && viewer.status === "live";
+  const focusPage = useCallback(
+    () => (showNative ? nativePresentation.focusPage() : keyboardRef.current?.focus()),
+    [nativePresentation.focusPage, showNative],
+  );
+  const viewerLive = sessionReady && tabListed && viewer.status === "live";
+  const live = viewerLive || localReady;
   const closeFind = () => {
     setFinding(false);
     setFindQuery("");
@@ -521,6 +553,32 @@ export function PlaceBrowserView({
     (command: BrowserCommand) => {
       if (command.type.startsWith("navigation.")) setInputEpoch((value) => value + 1);
       try {
+        if (
+          localReady &&
+          (localSessionId || !viewerLive || !connected) &&
+          "surfaceId" in command &&
+          command.surfaceId === tabId
+        ) {
+          const dispatch = nativePresentation.command;
+          switch (command.type) {
+            case "navigation.go":
+              void dispatch({ type: command.type, url: command.url }).catch(onReportError);
+              return true;
+            case "navigation.reload":
+              void dispatch({ type: command.type, ignoreCache: command.ignoreCache }).catch(
+                onReportError,
+              );
+              return true;
+            case "navigation.goToHistory":
+              void dispatch({ type: command.type, index: command.index }).catch(onReportError);
+              return true;
+            case "navigation.stop":
+            case "navigation.back":
+            case "navigation.forward":
+              void dispatch({ type: command.type }).catch(onReportError);
+              return true;
+          }
+        }
         hostClient.sendBrowserCommand(sessionId, command);
         return true;
       } catch (error) {
@@ -528,8 +586,23 @@ export function PlaceBrowserView({
         return false;
       }
     },
-    [hostClient, onReportError, sessionId],
+    [
+      connected,
+      hostClient,
+      localReady,
+      localSessionId,
+      nativePresentation.command,
+      onReportError,
+      sessionId,
+      tabId,
+      viewerLive,
+    ],
   );
+  useEffect(() => {
+    if (localSessionId ? !localReady : !live) return;
+    const queued = finishLocalOpening(hostClient, tabId);
+    if (queued) send({ type: "navigation.go", url: queued, surfaceId: tabId, typed: true });
+  }, [hostClient, live, localReady, localSessionId, send, tabId]);
   const acceptFrame = useCallback(
     (frame: BrowserFrameView) => {
       setPicture((previous) => (sameBrowserFrameGeometry(previous, frame) ? previous : frame));
@@ -569,36 +642,112 @@ export function PlaceBrowserView({
         : undefined,
     [catalogTab, committed],
   );
-  const url = tab?.url ?? "";
-  const shownTab: BrowserTabSummary | undefined =
-    tab ??
-    (catalogTab
-      ? {
-          active: false,
-          id: catalogTab.id,
-          title: catalogTab.title,
-          url: catalogTab.site ?? "",
-        }
-      : place
-        ? { active: false, id: tabId, title: place.title, url: place.site ?? "" }
-        : undefined);
-  const navigationFailed = tab?.navigationFailed || catalogTab?.navigationFailed;
-  const site = browserSiteForTab({ navigationFailed, url });
+  const navigation = localNavigation ?? (viewed ? { ...listed, ...viewed } : listed);
+  const failed = navigation?.navigationError;
+  const crashed =
+    failed?.kind === "crashed" ||
+    (!localNavigation && (viewed?.residency ?? listed?.residency) === "crashed");
+  const crashedUrl = listed?.url ?? "";
+  const crashedError = useMemo(
+    () =>
+      crashed && !failed
+        ? classifyNavigationError({
+            code: "RENDERER_CRASHED",
+            failedUrl: crashedUrl,
+            platform: "chromium",
+          })
+        : null,
+    [crashed, crashedUrl, failed],
+  );
+  const navigationError = failed ?? crashedError;
+  const navigationFailed =
+    !!navigationError ||
+    (!localNavigation && !!(tab?.navigationFailed || catalogTab?.navigationFailed));
+  const committedUrl =
+    (localNavigation?.url && localNavigation.url !== "about:blank" ? localNavigation.url : null) ??
+    tab?.url ??
+    catalogTab?.site ??
+    "";
+  const url =
+    navigation?.pendingUrl ||
+    navigationError?.failedUrl ||
+    (committedUrl.startsWith("chrome-error:") || committedUrl === "about:blank"
+      ? listed?.url && listed.url !== "about:blank" && !listed.url.startsWith("chrome-error:")
+        ? listed.url
+        : ""
+      : committedUrl);
+  const canGoBack = localNavigation?.canGoBack ?? catalogTab?.canGoBack;
+  const canGoForward = localNavigation?.canGoForward ?? catalogTab?.canGoForward;
+  const history = navigation?.history ?? undefined;
+  const security = deriveBrowserSecurityState(
+    navigation?.pendingUrl || committedUrl,
+    navigationError,
+  );
+  const tabForChrome = useMemo<BrowserTabSummary | undefined>(
+    () =>
+      tab ??
+      (catalogTab
+        ? {
+            active: false,
+            id: catalogTab.id,
+            title: catalogTab.title,
+            url: catalogTab.site ?? "",
+          }
+        : place
+          ? { active: false, id: tabId, title: place.title, url: place.site ?? "" }
+          : undefined),
+    [catalogTab, place, tab, tabId],
+  );
+  const shownTab = useMemo(
+    () => (tabForChrome ? { ...tabForChrome, url } : undefined),
+    [tabForChrome, url],
+  );
+  const omnibox = useMemo(
+    () => ({
+      hostClient,
+      choice: profileId ? ({ kind: "profile", profileId } as const) : ({ kind: "guest" } as const),
+    }),
+    [hostClient, profileId],
+  );
+  const site = browserSiteForTab({
+    navigationFailed: navigationFailed || !!navigation?.pendingUrl,
+    url: committedUrl,
+  });
   const dialog = session?.dialog && session.dialog.surfaceId === tabId ? session.dialog : null;
   const signIn = chromeSignIn && signInOpen && site !== null && live ? chromeSignIn : null;
   const blocked = signIn !== null;
   const pageReachable = live && !dialog;
   const pageFollowsView = !parked && tab?.sizedByAgent !== undefined;
-  const loading = viewed?.loading === true;
+  const loading = navigation?.loading ?? navigation?.progress != null;
+  const zoomFactor = localNavigation?.zoomFactor ?? placement?.zoomFactor ?? 1;
+  const zoom = useMemo(
+    () =>
+      localReady && !parked
+        ? {
+            factor: zoomFactor,
+            change: (direction: -1 | 0 | 1) => {
+              const factor = Math.min(
+                5,
+                Math.max(0.25, Math.round(zoomFactor * 100 + direction * 10) / 100),
+              );
+              void nativePresentation
+                .command(direction === 0 ? { type: "zoom.reset" } : { type: "zoom.set", factor })
+                .catch(onReportError);
+            },
+          }
+        : undefined,
+    [localReady, nativePresentation.command, onReportError, parked, zoomFactor],
+  );
   useBrowserCommandKeys({
     autofillShown,
     visible,
     live: live && !dialog,
     native: showNative,
+    zoom: zoom?.change,
     loading,
     hardReload: session?.navigationVersion === 1,
-    canGoBack: catalogTab?.canGoBack,
-    canGoForward: catalogTab?.canGoForward,
+    canGoBack,
+    canGoForward,
     stageRef,
     surfaceId: tabId,
     finding,
@@ -621,10 +770,32 @@ export function PlaceBrowserView({
     send,
     onReportError,
   });
-  const navigateTo = (next: string, typed = true) => {
-    send({ surfaceId: tabId, type: "navigation.go", url: next, typed });
-  };
-  const stop = () => send({ surfaceId: tabId, type: "navigation.stop" });
+  const navigateTo = useCallback(
+    (next: string, typed = true) => {
+      send({ surfaceId: tabId, type: "navigation.go", url: next, typed });
+    },
+    [send, tabId],
+  );
+  const stop = useCallback(
+    () => send({ surfaceId: tabId, type: "navigation.stop" }),
+    [send, tabId],
+  );
+  const goBack = useCallback(
+    () => send({ surfaceId: tabId, type: "navigation.back" }),
+    [send, tabId],
+  );
+  const goForward = useCallback(
+    () => send({ surfaceId: tabId, type: "navigation.forward" }),
+    [send, tabId],
+  );
+  const reload = useCallback(
+    () => send({ surfaceId: tabId, type: "navigation.reload" }),
+    [send, tabId],
+  );
+  const goToHistory = useCallback(
+    (index: number) => send({ type: "navigation.goToHistory", surfaceId: tabId, index }),
+    [send, tabId],
+  );
 
   // Fit takes the page back from an agent's or another view's size: the
   // same floor-aware size this view follows on a desktop, the phone's own.
@@ -639,10 +810,14 @@ export function PlaceBrowserView({
   const manageProfiles = () => void navigate("/settings/sign-ins/browsers");
   // Only saved profiles keep extensions, so the store and extension options open in this page's profile.
   const openInProfile = (url: string) => {
-    const profileId = listed?.profile?.profileId ?? session?.profileId;
     if (!profileId) return;
     const show = workspace?.nav.beginPlaceOperation();
-    const target = { kind: "page", url, profileId } as TabTarget;
+    const target = TabTargetSchema.parse({ kind: "page", url, profileId });
+    const opening = beginLocalPage(hostClient, target, workspace?.localMachine?.machineId ?? null);
+    if (opening) {
+      show?.({ kind: "tab", tabId: opening });
+      return;
+    }
     const release = preconnectPage(hostClient, target, workspace?.localMachine?.machineId ?? null);
     void hostClient.openTab(target).then(
       (opened) => {
@@ -656,19 +831,40 @@ export function PlaceBrowserView({
     );
   };
 
-  const hasBrowser = session !== null || dormant;
+  useTabCloseGuard(
+    tabId,
+    localReady ? nativePresentation.command : null,
+    localSessionId ? undefined : sessionId,
+  );
+  const requestClose = useCallback(() => {
+    if (place) closeTab(place);
+  }, [place, closeTab]);
+  useEffect(
+    () =>
+      nativePresentation.bridge?.onEvent((event) => {
+        if (
+          event.type === "close-requested" &&
+          event.surfaceId === tabId &&
+          event.presentationId === nativeTarget.current?.presentationId &&
+          event.revision === nativeTarget.current.revision
+        )
+          requestClose();
+      }),
+    [nativePresentation.bridge, nativeTarget, requestClose, tabId],
+  );
+  const hasBrowser = session !== null || dormant || localReady;
   const menu: SurfaceMenuItem[] = hasBrowser
     ? [
         ...(compact
           ? [
               {
-                disabled: !pageReachable || catalogTab?.canGoBack === false,
+                disabled: !pageReachable || canGoBack === false,
                 icon: "arrow-left" as const,
                 label: "Back",
                 onSelect: () => send({ surfaceId: tabId, type: "navigation.back" }),
               },
               {
-                disabled: !pageReachable || catalogTab?.canGoForward === false,
+                disabled: !pageReachable || canGoForward === false,
                 icon: "arrow-right" as const,
                 label: "Forward",
                 onSelect: () => send({ surfaceId: tabId, type: "navigation.forward" }),
@@ -732,9 +928,7 @@ export function PlaceBrowserView({
           disabled: !place,
           icon: "close",
           label: "Close tab",
-          onSelect: () => {
-            if (place) closeTab(place);
-          },
+          onSelect: requestClose,
         },
       ]
     : [];
@@ -761,30 +955,33 @@ export function PlaceBrowserView({
     streamed && pictureSource === null
       ? "This browser can’t draw pages from your computer. Update it, or use the Opensteer app."
       : null;
-  const ended = lastingReason
-    ? { title: lastingReason, detail: null }
-    : closeUnconfirmed
-      ? { title: closeUnconfirmed.title, detail: closeUnconfirmed.detail }
-      : startFailure
-        ? { title: startFailure.title, detail: startFailure.detail }
-        : notReady
-          ? { title: notReady.title, detail: notReady.detail }
-          : activationError
-            ? { title: activationError, detail: null }
-            : dormant
-              ? null
-              : placeEnded(
-                  session,
-                  tabListed,
-                  whole,
-                  mediaUpdateRequiredError ??
-                    pictureUnavailable ??
-                    presentationError ??
-                    (viewer.error ? presentClientIssue(viewer.error).title : null) ??
-                    retentionError ??
-                    mode.error ??
-                    nativePresentation.error,
-                );
+  const ended =
+    local && !nativePresentation.error
+      ? null
+      : lastingReason
+        ? { title: lastingReason, detail: null }
+        : closeUnconfirmed
+          ? { title: closeUnconfirmed.title, detail: closeUnconfirmed.detail }
+          : startFailure
+            ? { title: startFailure.title, detail: startFailure.detail }
+            : notReady
+              ? { title: notReady.title, detail: notReady.detail }
+              : activationError
+                ? { title: activationError, detail: null }
+                : dormant
+                  ? null
+                  : placeEnded(
+                      session,
+                      tabListed,
+                      whole,
+                      mediaUpdateRequiredError ??
+                        pictureUnavailable ??
+                        presentationError ??
+                        (viewer.error ? presentClientIssue(viewer.error).title : null) ??
+                        retentionError ??
+                        mode.error ??
+                        nativePresentation.error,
+                    );
   const prePaint = !ended && (dormant || (streamed ? paintedTab !== pictureTarget : !placement));
   const [waitingTab, setWaitingTab] = useState<string | null>(null);
   useEffect(() => {
@@ -850,10 +1047,12 @@ export function PlaceBrowserView({
   const nativeFitAvailable =
     geometry && (geometry.fitAvailable || geometry.sized || tab?.sizedByAgent === true);
   const notice =
-    (navigationFailed ? "This page could not be loaded. Reload to try again." : null) ??
-    (!ended && session?.error !== dismissedError ? session?.error : null);
+    (navigationFailed && !navigationError
+      ? "This page could not be loaded. Reload to try again."
+      : null) ?? (!ended && session?.error !== dismissedError ? session?.error : null);
   // A tab whose row names a site is not blank while it wakes or waits for its first picture.
-  const blankPage = !row?.site && (url === "" || url === "about:blank");
+  const blankPage =
+    (!row?.site || row.site === "about:blank") && (url === "" || url === "about:blank");
   return (
     <>
       <div
@@ -864,12 +1063,20 @@ export function PlaceBrowserView({
       >
         <BrowserToolbar
           activeTab={shownTab}
-          omnibox={{
-            hostClient,
-            choice: session?.profileId
-              ? { kind: "profile", profileId: session.profileId }
-              : { kind: "guest" },
-          }}
+          addressEnabled={!!navigationError && !dialog}
+          localAddress={localReady}
+          failure={navigationError}
+          history={history}
+          onHistory={goToHistory}
+          progress={localNavigation ? undefined : navigation?.progress}
+          progressStore={localNavigation ? nativePresentation.progressStore : undefined}
+          security={security}
+          zoom={zoom}
+          syncing={
+            local &&
+            (!connected || !viewerLive || !!activationError || !!viewer.error || !!retentionError)
+          }
+          omnibox={omnibox}
           chip={
             presentation ? (
               <ProfileChip
@@ -925,13 +1132,13 @@ export function PlaceBrowserView({
               <PlaceMark hostClient={hostClient} icon={place.icon} />
             ) : null
           }
-          canGoBack={catalogTab?.canGoBack}
-          canGoForward={catalogTab?.canGoForward}
-          onBack={() => send({ surfaceId: tabId, type: "navigation.back" })}
-          onForward={() => send({ surfaceId: tabId, type: "navigation.forward" })}
+          canGoBack={canGoBack}
+          canGoForward={canGoForward}
+          onBack={goBack}
+          onForward={goForward}
           onNavigate={navigateTo}
           onNavigated={focusPage}
-          onReload={() => send({ surfaceId: tabId, type: "navigation.reload" })}
+          onReload={reload}
           onStop={stop}
           trailing={
             <>
@@ -1013,7 +1220,7 @@ export function PlaceBrowserView({
         />
         <div
           className="browser-stage"
-          data-native={showNative || undefined}
+          data-native={(showNative && !navigationError) || undefined}
           data-connection={showNative ? undefined : view.connection}
           onKeyDownCapture={pooled && stale && !view.keyboard ? refuse : undefined}
           onPointerDownCapture={sleep.note ? sleep.seen : undefined}
@@ -1025,7 +1232,18 @@ export function PlaceBrowserView({
               {presentClientIssue(viewer.inputError).title}
             </div>
           ) : null}
-          {ended ? (
+          {navigationError && !lastingReason && !nativePresentation.error ? (
+            <BrowserErrorPage
+              key={JSON.stringify([tabId, navigationError.kind, navigationError.failedUrl])}
+              error={navigationError}
+              enabled={pageReachable && !loading}
+              connected={connected}
+              canGoBack={canGoBack !== false}
+              onBack={goBack}
+              onReload={reload}
+              onNavigate={navigateTo}
+            />
+          ) : ended ? (
             <div className="place-state" role="status">
               <p className="place-state__title">{ended.title}</p>
               {ended.detail ? <p className="place-state__detail">{ended.detail}</p> : null}
@@ -1126,18 +1344,19 @@ export function PlaceBrowserView({
                 onCommand={send}
                 onPictureState={setMediaState}
                 onOpenLink={(url) => {
-                  void hostClient
-                    .openTab(
-                      (listed?.profile
-                        ? { kind: "page", url, profileId: listed.profile.profileId }
-                        : {
-                            kind: "page",
-                            url,
-                            guest: true,
-                            ...(listed ? { computerId: listed.computer.computerId } : {}),
-                          }) as TabTarget,
-                    )
-                    .catch(onReportError);
+                  const target = TabTargetSchema.parse(
+                    listed?.profile
+                      ? { kind: "page", url, profileId: listed.profile.profileId }
+                      : { kind: "page", url, guest: true, computerId: listed?.computer.computerId },
+                  );
+                  const opening = beginLocalPage(
+                    hostClient,
+                    target,
+                    workspace?.localMachine?.machineId ?? null,
+                  );
+                  if (opening)
+                    workspace?.nav.beginPlaceOperation()({ kind: "tab", tabId: opening });
+                  else void hostClient.openTab(target).catch(onReportError);
                 }}
                 onFitAvailable={setFitAvailable}
                 onFramePresented={acceptFrame}
@@ -1166,7 +1385,7 @@ export function PlaceBrowserView({
               {wakeOnPicture?.text ?? ""}
             </p>
           ) : null}
-          {pictureFailure && !ended ? (
+          {navigationError ? null : pictureFailure && !ended ? (
             <div className="place-state" role="status">
               <p className="place-state__title">{pictureFailure.title}</p>
               {pictureFailure.detail ? (

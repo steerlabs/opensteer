@@ -7,6 +7,7 @@ import WebKit
   let id: String
   var sessionId: String
   let storeHandle: String
+  let storeSessionId: String
   var generation = 0
   var allocationEpoch = -1
   var revision = 0
@@ -49,7 +50,18 @@ import WebKit
   var secureInput = false
   var navigatingId = UUID().uuidString
   var navigations = NavigationLedger<ObjectIdentifier>()
-  var failedURL: String?
+  var pendingURL: String?
+  var navigationError: [String: String]?
+  var failedURL: String? { navigationError?["failedUrl"] }
+  var lastTitle = ""
+  var progressCoalescer = ProgressCoalescer()
+  var progressScheduled = false
+  var progressGeneration = 0
+  var history: [String: Any]?
+  var historyKey: HistorySnapshotKey?
+  var historyVersion = 0
+  var lastEmittedHistoryVersion = -1
+  var lastBroadcastFingerprint: TabBroadcastFingerprint?
   var inputBusy = false
   var markedByRemote = false
   var chooser: BrowserChooser?
@@ -58,18 +70,19 @@ import WebKit
   var chosenFiles: [[String: Any]]?
   var chosenSelectionId: UUID?
   var chosenWaiters: [UUID: ([[String: Any]]) -> Void] = [:]
-  var popupOpener: String?
   var mountedInteractive = false
   var mountedHostId: String?
   var interactionOrigin = TabInteractionOrigin()
   var pendingRecoveryAnchor: [String: Any]?
   var processRecovery = ProcessRecoveryPolicy()
+  var recoveryNavigationId: String?
 
-  init(id: String, sessionId: String, url: URL?, storeHandle: String = "") {
+  init(id: String, sessionId: String, url: URL?, storeHandle: String = "", storeSessionId: String? = nil) {
     self.id = id
     self.sessionId = sessionId
     self.url = url
     self.storeHandle = storeHandle
+    self.storeSessionId = storeSessionId ?? sessionId
   }
 }
 
@@ -126,6 +139,7 @@ import WebKit
   weak var admission: (any PhoneBrowserAdmission)?
   let hosts = NSMapTable<NSString, PhoneBrowserHostView>.strongToWeakObjects()
   private var coveredWindow: UIWindow?
+  private var privacyCover: UIView?
   private var lifecycle: [NSObjectProtocol] = []
   private var lifecycleUnsubscribe: (() -> Void)?
 
@@ -153,7 +167,7 @@ import WebKit
             self.keyboardMoving = notification.name == UIResponder.keyboardWillChangeFrameNotification || notification.name == UIResponder.keyboardWillHideNotification
             self.keyboardFrame = notification.name == UIResponder.keyboardWillHideNotification || notification.name == UIResponder.keyboardDidHideNotification ? .zero :
               (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero)
-            for tab in self.tabs.values { _ = self.geometry(tab) }
+            for tab in self.tabs.values where tab.webView != nil { _ = self.geometry(tab) }
             if !self.keyboardMoving {
               for tab in self.tabs.values {
                 let waiters = tab.keyboardWaiters.values
@@ -198,6 +212,19 @@ import WebKit
   func handleLifecycle(_ next: PhoneLifecycleState) {
     flushPendingFence()
     lifecyclePhase = next.phase
+    // The address bar and the tab grid can show Guest data outside the WKWebView.
+    if next.phase == .active {
+      privacyCover?.removeFromSuperview()
+      privacyCover = nil
+    } else if privacyCover == nil, stores.held.values.contains(where: { $0.sessionId != nil }),
+      let window = (try? window()) ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .flatMap(\.windows).first(where: { !$0.isHidden && $0.windowLevel == .normal }) {
+      let cover = UIView(frame: window.bounds)
+      cover.backgroundColor = .secondarySystemBackground
+      cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      window.addSubview(cover)
+      privacyCover = cover
+    }
     switch next.phase {
     case .active:
       foreground = true
@@ -205,11 +232,11 @@ import WebKit
     case .interrupted:
       foreground = false
       capture.stop()
-      invalidateWork(before: gate.current + 1, preservePersonInteractions: true)
+      applyFenceNow(epoch: gate.current, reason: "interrupted", fullSuspend: false)
     case .background:
       foreground = false
       capture.stop()
-      applyFenceNow(epoch: gate.current, reason: "background", fullSuspend: true)
+      applyFenceNow(epoch: gate.current, reason: "background", fullSuspend: false)
     }
     emit?("lifecycle", ["phase": next.phase.rawValue, "seq": next.seq])
   }
@@ -222,17 +249,29 @@ import WebKit
 
   func metadata(_ tab: PhoneBrowserTab) -> [String: Any] {
     ["tabId": tab.id, "sessionId": tab.sessionId, "documentId": tab.documentId.isEmpty ? NSNull() : tab.documentId as Any,
-      "url": tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank",
-      "title": tab.webView?.title ?? "", "canGoBack": tab.webView?.canGoBack ?? false,
-      "canGoForward": tab.webView?.canGoForward ?? false, "loading": tab.webView?.isLoading ?? false,
+      "url": tab.failedURL ?? tab.webView?.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank",
+      "title": tab.webView?.title ?? tab.lastTitle, "canGoBack": tab.webView?.canGoBack ?? false,
+      "canGoForward": tab.webView?.canGoForward ?? false, "loading": tab.navigationError == nil && (tab.pendingURL != nil || tab.webView?.isLoading == true),
       "state": state.tabs[tab.id]?.rawValue ?? "discarded", "geometryRevision": tab.geometryRevision,
       "failedURL": tab.failedURL as Any? ?? NSNull(), "frames": tab.frameDocuments.map { ["frameId": $0.key, "documentId": $0.value] }]
   }
 
-  func changed(_ tab: PhoneBrowserTab) {
+  func changed(_ tab: PhoneBrowserTab, force: Bool = false) {
+    let fingerprint = broadcastFingerprint(tab)
+    if !force && fingerprint == tab.lastBroadcastFingerprint {
+      for check in Array(tab.pageWaitChecks.values) { check() }
+      return
+    }
+    tab.lastBroadcastFingerprint = fingerprint
     tab.revision += 1
-    emit?("tabChanged", ["tabId": tab.id, "metadata": metadata(tab)])
+    emit?("tabChanged", ["tabId": tab.id])
     for check in Array(tab.pageWaitChecks.values) { check() }
+  }
+
+  func resetProgress(_ tab: PhoneBrowserTab) {
+    tab.progressCoalescer.reset()
+    tab.progressScheduled = false
+    tab.progressGeneration += 1
   }
 
   func window() throws -> UIWindow {
@@ -264,20 +303,30 @@ import WebKit
     return background
   }
 
+  private static let helperSource: String? = {
+    guard let resource = Bundle(for: PhoneBrowserModule.self).url(forResource: "PhoneBrowser", withExtension: "bundle"),
+      let bundle = Bundle(url: resource), let url = bundle.url(forResource: "phone-browser-helper", withExtension: "js") else { return nil }
+    return try? String(contentsOf: url, encoding: .utf8)
+  }()
+
+  private lazy var agentUserScript = WKUserScript(
+    source: PhoneBrowserAgentScript.source,
+    injectionTime: .atDocumentStart,
+    forMainFrameOnly: false,
+    in: world
+  )
+  private lazy var helperUserScript: WKUserScript? = Self.helperSource.map {
+    WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+  }
+
   func makeView(_ tab: PhoneBrowserTab, configuration supplied: WKWebViewConfiguration? = nil) throws -> WKWebView {
+    guard let helperScript = helperUserScript else { throw BrowserRefusal.unsupportedOperation }
     let configuration = supplied ?? WKWebViewConfiguration()
-    configuration.websiteDataStore = try stores.store(tab.storeHandle, session: tab.sessionId)
+    configuration.websiteDataStore = try stores.store(tab.storeHandle, session: tab.storeSessionId)
     configuration.userContentController = WKUserContentController()
     configuration.userContentController.add(self, contentWorld: world, name: "phoneBrowser")
-    guard let resource = Bundle(for: PhoneBrowserModule.self).url(forResource: "PhoneBrowser", withExtension: "bundle"),
-      let bundle = Bundle(url: resource), let url = bundle.url(forResource: "phone-browser-helper", withExtension: "js") else {
-      throw BrowserRefusal.unsupportedOperation
-    }
-    configuration.userContentController.addUserScript(WKUserScript(source: PhoneBrowserAgentScript.source,
-      injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
-    let script = try String(contentsOf: url, encoding: .utf8)
-    configuration.userContentController.addUserScript(WKUserScript(source: script,
-      injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))
+    configuration.userContentController.addUserScript(agentUserScript)
+    configuration.userContentController.addUserScript(helperScript)
     let view = BrowserWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: configuration)
     view.isInspectable = false
     let personInput = BrowserPersonGesture { [weak self, weak tab] point in
@@ -286,7 +335,7 @@ import WebKit
         if tab.stagedSelection != nil {
           self.cancelChooser(tab)
           let pending = tab.pendingCalls.values
-          tab.pendingCalls.removeAll(); tab.callEpochs.removeAll()
+          tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
           for cancel in pending { cancel(BrowserRefusal.notActionable) }
         }
         self.activity(tab, kind: "person", pointer: ["x": point.x, "y": point.y])
@@ -299,14 +348,52 @@ import WebKit
     view.scrollView.contentInsetAdjustmentBehavior = .never
     tab.webView = view
     tab.observers = [
-      view.observe(\.title) { [weak self, weak tab] _, _ in
-        MainActor.assumeIsolated { if let self, let tab { self.changed(tab) } }
+      view.observe(\.title) { [weak self, weak tab] view, _ in
+        MainActor.assumeIsolated {
+          guard let self, let tab else { return }
+          if let title = view.title, !title.isEmpty { tab.lastTitle = title }
+          if tab.history != nil { self.updateHistory(tab) }
+          self.changed(tab)
+        }
+      },
+      view.observe(\.estimatedProgress) { [weak self, weak tab] view, _ in
+        MainActor.assumeIsolated {
+          guard let self, let tab, tab.webView === view, tab.navigationError == nil,
+            tab.pendingURL != nil || view.isLoading else { return }
+          let now = ProcessInfo.processInfo.systemUptime
+          switch tab.progressCoalescer.evaluate(raw: view.estimatedProgress, now: now) {
+          case .drop:
+            return
+          case .emit:
+            tab.progressScheduled = false
+            tab.progressGeneration += 1
+            self.changed(tab)
+          case .delayed(let delay):
+            guard !tab.progressScheduled else { return }
+            tab.progressScheduled = true
+            let generation = tab.progressGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak tab, weak view] in
+              guard let self, let tab, tab.progressGeneration == generation else { return }
+              tab.progressScheduled = false
+              guard let view, tab.webView === view, tab.navigationError == nil,
+                tab.pendingURL != nil || view.isLoading else { return }
+              if tab.progressCoalescer.flush(raw: view.estimatedProgress, now: ProcessInfo.processInfo.systemUptime) != nil {
+                self.changed(tab)
+              }
+            }
+          }
+        }
       },
       view.observe(\.isLoading) { [weak self, weak tab] _, _ in
         MainActor.assumeIsolated { if let self, let tab { self.changed(tab) } }
       },
-      view.observe(\.url) { [weak self, weak tab] _, _ in
-        MainActor.assumeIsolated { if let self, let tab { self.changed(tab) } }
+      view.observe(\.url) { [weak self, weak tab] view, _ in
+        MainActor.assumeIsolated {
+          guard let self, let tab else { return }
+          if tab.pendingURL != nil, let url = view.url { tab.pendingURL = url.absoluteString }
+          self.updateHistory(tab)
+          self.changed(tab)
+        }
       },
       view.observe(\.canGoBack) { [weak self, weak tab] _, _ in
         MainActor.assumeIsolated { if let self, let tab { self.changed(tab) } }
@@ -325,7 +412,7 @@ import WebKit
   }
 
   func create(_ input: BrowserCreateInput, authorization: (() throws -> Void)? = nil) async throws -> [String: Any] {
-    let created: PhoneBrowserTab = try gate.perform(input.epoch) {
+    try gate.perform(input.epoch) {
       try authorization?()
       guard foreground else { throw BrowserRefusal.notActionable }
       guard !input.sessionId.isEmpty, !input.tabId.isEmpty else { throw BrowserRefusal.invalidArgument }
@@ -341,50 +428,36 @@ import WebKit
       do {
         let view = try makeView(tab)
         view.frame.size = CGSize(width: input.viewport.width, height: input.viewport.height)
-        loadBlank(view)
+        if input.state == "retained" {
+          for id in try state.suspend(tab.id) { releaseView(id) }
+        } else {
+          try state.activate(tab.id, covered: true)
+          try holder().insertSubview(view, at: 0)
+        }
+        // WebKit dispatches the request asynchronously. Only page operations wait for a helper.
+        startLoad(tab, view: view, url: tab.url, id: input.navigationId ?? UUID().uuidString)
         changed(tab)
-        return tab
+        return metadata(tab)
       } catch {
-        releaseView(tab.id)
-        tabs.removeValue(forKey: tab.id)
-        try? state.destroy(tab.id)
+        destroy(tab.id)
         throw error
       }
     }
-    do {
-      try await waitReady(created)
-      try await waitLoadFinished(created, epoch: input.epoch)
-      try gate.check(input.epoch)
-      try authorization?()
-      if let address = input.url {
-        try gate.perform(input.epoch) {
-          try authorization?()
-          created.readiness.provisional()
-          if let navigation = created.webView?.load(URLRequest(url: try webURL(address))) {
-            let id = input.navigationId ?? UUID().uuidString
-            created.navigations.submit(ObjectIdentifier(navigation), id: id)
-            created.navigatingId = id
-          }
-        }
-        try await waitReady(created)
-        try gate.check(input.epoch)
-        try authorization?()
-      }
-      if input.state == "retained" {
-        try gate.perform(input.epoch) {
-          for id in try state.suspend(created.id) { releaseView(id) }
-          changed(created)
-        }
-      } else {
-        let live = BrowserTabInput()
-        live.epoch = input.epoch; live.tabId = created.id
-        _ = try await resume(live)
-      }
-      try authorization?()
-      return metadata(created)
-    } catch {
-      if tabs[created.id] === created { destroy(created.id) }
-      throw error
+  }
+
+  func startLoad(_ tab: PhoneBrowserTab, view: WKWebView, url: URL?, id: String) {
+    resetProgress(tab)
+    tab.pendingURL = url?.absoluteString ?? "about:blank"
+    tab.navigationError = nil
+    tab.readiness.provisional()
+    let navigation = url.map { view.load(URLRequest(url: $0)) } ?? loadBlank(view)
+    if let navigation {
+      tab.navigations.submit(ObjectIdentifier(navigation), id: id)
+      tab.navigatingId = id
+    } else {
+      tab.readiness.failed()
+      tab.navigationError = ["kind": "unknown", "code": "LOAD_REFUSED", "failedUrl": tab.pendingURL ?? "about:blank"]
+      tab.pendingURL = nil
     }
   }
 
@@ -420,8 +493,15 @@ import WebKit
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
-    guard let navigation, tab.navigations.current(ObjectIdentifier(navigation)) != nil else { return }
-    tab.navigations.finish(ObjectIdentifier(navigation))
+    guard let navigation else { return }
+    let key = ObjectIdentifier(navigation)
+    guard tab.navigations.current(key) != nil else { tab.navigations.finish(key); return }
+    tab.navigations.finish(key)
+    resetProgress(tab)
+    tab.pendingURL = nil
+    if let title = webView.title, !title.isEmpty { tab.lastTitle = title }
+    updateHistory(tab)
+    tab.recoveryNavigationId = nil
     tab.processRecovery.noteLoadFinished(at: ProcessInfo.processInfo.systemUptime)
     let waiters = tab.loadWaiters.values
     tab.loadWaiters.removeAll()
@@ -461,10 +541,6 @@ import WebKit
       else if tab.frameDocuments[frameId] == nil { tab.frameDocuments[frameId] = UUID().uuidString }
     }
     tab.frameDocuments["main"] = tab.documentId
-    if let opener = tab.popupOpener {
-      tab.popupOpener = nil
-      emit?("popup", ["openerId": opener, "tabId": tab.id])
-    }
     let waiters = tab.readyWaiters.values
     tab.readyWaiters.removeAll()
     for waiter in waiters { waiter(.success(())) }
@@ -501,8 +577,8 @@ import WebKit
           guard tab.pendingCalls.removeValue(forKey: request) != nil else { return }
           continuation.resume()
         }
-        DispatchQueue.main.asyncAfter(deadline: deadline) {
-          tab.pendingCalls.removeValue(forKey: request)?(BrowserRefusal.timeout)
+        DispatchQueue.main.asyncAfter(deadline: deadline) { [weak tab] in
+          tab?.pendingCalls.removeValue(forKey: request)?(BrowserRefusal.timeout)
         }
       }
     }
@@ -570,8 +646,7 @@ import WebKit
     guard input.presentationGeneration >= tab.presentationGeneration,
       host.window != nil,
       let view = tab.webView else { throw BrowserRefusal.notActionable }
-    let anchor = view.bounds.size == host.bounds.size ? nil :
-      try await helper(tab, function: "anchor", epoch: input.epoch) as? [String: Any]
+    if view.bounds.size != host.bounds.size { preserveScroll(tab) }
     try gate.perform(input.epoch) {
       guard input.presentationGeneration >= tab.presentationGeneration else { throw BrowserRefusal.notActionable }
       if let current = state.visible, current != tab.id { throw BrowserRefusal.targetSuspended }
@@ -595,7 +670,6 @@ import WebKit
       view.isUserInteractionEnabled = input.interactive
       host.layoutIfNeeded()
     }
-    if let anchor { _ = try await helper(tab, function: "restoreAnchor", arguments: ["argument": anchor], epoch: input.epoch) }
     try gate.check(input.epoch)
     return geometry(tab)
   }
@@ -616,10 +690,9 @@ import WebKit
     let tab = try tab(input.tabId)
     cancelDialog(tab)
     cancelChooser(tab)
-    let anchor = try await helper(tab, function: "anchor", epoch: input.epoch) as? [String: Any]
+    preserveScroll(tab)
     return try gate.perform(input.epoch) {
-      tab.anchor = anchor
-      tab.retainedScrollOffset = tab.webView?.scrollView.contentOffset
+      let anchor = tab.anchor
       tab.url = tab.webView?.url ?? tab.url
       tab.mountedInteractive = false
       tab.mountedHostId = nil
@@ -646,18 +719,17 @@ import WebKit
       let view = try tab.webView ?? makeView(tab)
       try holder().insertSubview(view, at: 0)
       if reloaded {
-        if let url = tab.url, ["http", "https"].contains(url.scheme) { view.load(URLRequest(url: url)) }
-        else { loadBlank(view) }
+        let url = tab.failedURL.flatMap(URL.init(string:)) ?? tab.url
+        tab.pendingRecoveryAnchor = input.anchor?.dictionary ?? tab.anchor
+        startLoad(tab, view: view, url: url.flatMap { ["http", "https"].contains($0.scheme) ? $0 : nil },
+          id: UUID().uuidString)
       }
       changed(tab)
       return tab
     }
-    try await waitReady(tab)
     try gate.check(input.epoch)
     if !reloaded, let offset = tab.retainedScrollOffset {
       try gate.perform(input.epoch) { tab.webView?.scrollView.setContentOffset(offset, animated: false) }
-    } else if let anchor = input.anchor?.dictionary ?? tab.anchor {
-      _ = try await helper(tab, function: "restoreAnchor", arguments: ["argument": anchor], epoch: input.epoch)
     }
     return metadata(tab)
   }
@@ -669,20 +741,43 @@ import WebKit
     tab.mountedHostId = nil
     tab.externalPromptPersonOwned = false
     tab.interactionOrigin.reset()
+    tab.recoveryNavigationId = nil
     tab.processRecovery.reset()
     tab.pendingRecoveryAnchor = nil
     cancelAgent(tab)
-    tab.url = tab.webView?.url ?? tab.url
+    if let title = tab.webView?.title, !title.isEmpty { tab.lastTitle = title }
+    tab.url = tab.pendingURL.flatMap(URL.init(string:)) ?? tab.webView?.url ?? tab.url
     cancelDialog(tab)
     cancelChooser(tab)
     cancelComposition(tab)
     tab.contextId = nil
     let pending = tab.pendingCalls.values
     tab.pendingCalls.removeAll()
+    tab.callEpochs.removeAll()
+    tab.callOwners.removeAll()
+    tab.readyEpochs.removeAll()
+    tab.keyboardWaiters.removeAll()
+    tab.clipboardPastes.removeAll()
+    tab.latestPicture = nil
     for cancel in pending { cancel(BrowserRefusal.staleDocument) }
-    tab.webView?.stopLoading()
     tab.observers.removeAll()
+    tab.navigations.stop()
+    resetProgress(tab)
+    tab.pendingURL = nil
+    tab.history = nil
+    tab.historyKey = nil
+    tab.historyVersion += 1
+    tab.lastEmittedHistoryVersion = -1
+    tab.lastBroadcastFingerprint = nil
+    if let host = tab.webView?.superview as? PhoneBrowserHostView, host.tabId == tab.id {
+      host.tabId = nil
+    }
+    if let browserView = tab.webView as? BrowserWebView {
+      browserView.geometryChanged = nil
+    }
+    tab.webView?.stopLoading()
     tab.webView?.configuration.userContentController.removeScriptMessageHandler(forName: "phoneBrowser", contentWorld: world)
+    tab.webView?.configuration.userContentController.removeAllUserScripts()
     tab.webView?.navigationDelegate = nil
     tab.webView?.uiDelegate = nil
     tab.webView?.removeFromSuperview()
@@ -739,7 +834,7 @@ import WebKit
       for tab in tabs.values {
         cancelAgent(tab); cancelDialog(tab); cancelChooser(tab); cancelComposition(tab); tab.contextId = nil
         let pending = tab.pendingCalls.values
-        tab.pendingCalls.removeAll(); tab.callEpochs.removeAll()
+        tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
         for cancel in pending { cancel(BrowserRefusal.notActionable) }
         let waiters = tab.readyWaiters.values
         tab.readyWaiters.removeAll(); tab.readyEpochs.removeAll()
@@ -793,7 +888,7 @@ import WebKit
     emit?("dialog", ["tabId": tab.id, "documentId": tab.documentId,
       "dialog": ["id": dialog.id, "kind": kind, "message": String(message.prefix(16384)), "defaultText": defaultText as Any? ?? NSNull()]])
     let pending = tab.pendingCalls.values
-    tab.pendingCalls.removeAll(); tab.callEpochs.removeAll()
+    tab.pendingCalls.removeAll(); tab.callEpochs.removeAll(); tab.callOwners.removeAll()
     for cancel in pending { cancel(BrowserRefusal.dialogOpen) }
   }
 
@@ -852,9 +947,17 @@ import WebKit
     tab.documentId = UUID().uuidString
     tab.frameDocuments.removeAll()
     tab.readiness.commit(document: tab.documentId)
+    // Provisional navigation may fail or be stopped. Only retire the previous frames on commit.
+    tab.frames = tab.frames.filter { (try? tab.readiness.require(frame: $0.key)) != nil }
     tab.url = webView.url
-    tab.failedURL = nil
+    tab.pendingURL = nil
+    tab.navigationError = nil
+    resetProgress(tab)
+    if let title = webView.title, !title.isEmpty { tab.lastTitle = title }
+    updateHistory(tab)
+    tab.revision += 1
     tab.visualViewport.removeAll()
+    tab.lastBroadcastFingerprint = broadcastFingerprint(tab)
     emit?("navigationCommitted", ["tabId": tab.id, "navigationId": navigationId,
       "documentId": tab.documentId, "url": webView.url?.absoluteString ?? "about:blank", "state": "committed"])
     changed(tab)
@@ -866,7 +969,14 @@ import WebKit
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     if let tab = tabs.values.first(where: { $0.webView === webView }) {
       guard let navigation, let id = tab.navigations.started(ObjectIdentifier(navigation), id: UUID().uuidString) else { return }
+      if let recovery = tab.recoveryNavigationId, id != recovery {
+        tab.recoveryNavigationId = nil
+        tab.pendingRecoveryAnchor = nil
+      }
       tab.navigatingId = id
+      tab.navigationError = nil
+      resetProgress(tab)
+      tab.pendingURL = webView.url?.absoluteString ?? tab.pendingURL ?? tab.url?.absoluteString
       cancelAgent(tab)
       cancelDialog(tab)
       cancelChooser(tab)
@@ -874,17 +984,17 @@ import WebKit
       let pending = tab.pendingCalls.values
       tab.pendingCalls.removeAll()
       tab.callEpochs.removeAll()
+      tab.callOwners.removeAll()
       for cancel in pending { cancel(BrowserRefusal.staleDocument) }
       tab.contextId = nil
-      tab.frameDocuments.removeAll()
-      tab.frames.removeAll()
       tab.readiness.provisional()
+      changed(tab)
     }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard let tab = tabs.values.first(where: { $0.webView === webView }) else { return }
-    let recoveryURL = webView.url ?? tab.url
+    let recoveryURL = (tab.failedURL ?? tab.pendingURL).flatMap(URL.init(string:)) ?? webView.url ?? tab.url
     preserveScroll(tab)
     let mountedActive = state.tabs[tab.id] == .live && webView.superview is PhoneBrowserHostView && lifecyclePhase != .background
     if tab.processRecovery.shouldReloadInPlace(mountedActive: mountedActive, now: ProcessInfo.processInfo.systemUptime) {
@@ -899,7 +1009,8 @@ import WebKit
       for cancel in pending { cancel(BrowserRefusal.staleDocument) }
       tab.frames.removeAll()
       tab.frameDocuments.removeAll()
-      tab.failedURL = nil
+      tab.navigationError = nil
+      resetProgress(tab)
       tab.readiness.provisional()
       tab.url = recoveryURL
       tab.pendingRecoveryAnchor = tab.anchor
@@ -907,19 +1018,30 @@ import WebKit
       let navId = UUID().uuidString
       let navigation: WKNavigation?
       if let url = recoveryURL, ["http", "https"].contains(url.scheme?.lowercased()) {
-        navigation = webView.reload() ?? webView.load(URLRequest(url: url))
+        navigation = (webView.url == url ? webView.reload() : nil) ?? webView.load(URLRequest(url: url))
       } else {
         navigation = loadBlank(webView)
       }
       if let navigation {
         tab.navigations.submit(ObjectIdentifier(navigation), id: navId)
+        tab.recoveryNavigationId = navId
         tab.navigatingId = navId
+        tab.pendingURL = recoveryURL?.absoluteString
+        changed(tab)
+        return
       }
-      changed(tab)
-      return
     }
-    try? state.discard(tab.id)
-    releaseView(tab.id)
+    tab.navigations.stop()
+    resetProgress(tab)
+    tab.readiness.invalidate()
+    tab.pendingURL = nil
+    tab.recoveryNavigationId = nil
+    tab.navigationError = BrowserNavigation.crash(recoveryURL?.absoluteString ?? "about:blank")
+    tab.captureGate.advance()
+    cancelAgent(tab)
+    cancelDialog(tab)
+    cancelChooser(tab)
+    changed(tab)
     emit?("rendererGone", ["tabIds": [tab.id], "reason": "web-content-process-terminated"])
   }
 
@@ -947,10 +1069,6 @@ import WebKit
     tab.frames[frameId] = message.frameInfo
     tab.readiness.helper(frame: frameId, token: token)
     signalReady(tab)
-    if let opener = tab.popupOpener, (try? tab.readiness.require(frame: "main")) != nil {
-      tab.popupOpener = nil
-      emit?("popup", ["openerId": opener, "tabId": tab.id])
-    }
     if !tab.documentId.isEmpty { emit?("documentChanged", ["tabId": tab.id, "documentId": tab.documentId,
       "frames": tab.frameDocuments.map { ["frameId": $0.key, "documentId": $0.value] }]) }
   }

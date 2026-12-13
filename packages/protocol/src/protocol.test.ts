@@ -10,6 +10,9 @@ import {
   BrowserSurfaceSchema,
   BrowserTabRecordSchema,
   BrowserViewerSurfaceSchema,
+  TabCommandSchema,
+  TargetedBrowserClientMessageSchema,
+  browserHistoryMenuMaxEntries,
   DesktopAccountAuthStateSchema,
   HarnessInstanceCatalogSchema,
   HarnessInstanceCatalogViewSchema,
@@ -1296,6 +1299,150 @@ describe("wire protocol", () => {
     ]) {
       expect(StartHostedBrowserBodySchema.safeParse(invalid).success).toBe(false);
     }
+  });
+
+  it("validates unified navigation error, residency, security, history, and goToHistory contracts", () => {
+    const baseRecord = {
+      id: "page-1",
+      state: "live" as const,
+      title: "Example",
+      url: "https://example.com/",
+      icon: null,
+      order: 0,
+      openerId: null,
+      documentId: "doc-1",
+      geometryRevision: 1,
+      loading: false,
+      navigationFailed: true,
+      pendingUrl: null,
+      progress: 1,
+      navigationError: {
+        kind: "dns" as const,
+        code: "ERR_NAME_NOT_RESOLVED",
+        failedUrl: "https://missing.example/",
+        detail: "Host not found",
+      },
+      residency: "live" as const,
+      security: "error" as const,
+      history: {
+        index: 1,
+        entries: [
+          { index: 0, url: "https://start.example/", title: "Start" },
+          { index: 1, url: "https://example.com/", title: "Example" },
+        ],
+      },
+      canGoBack: true,
+      canGoForward: false,
+      sizedByAgent: false,
+    };
+    expect(BrowserTabRecordSchema.parse(baseRecord).navigationError?.kind).toBe("dns");
+    expect(
+      BrowserTabRecordSchema.safeParse({ ...baseRecord, navigationFailed: false }).success,
+    ).toBe(false);
+
+    const viewerSurface = {
+      id: "page-1",
+      state: "live" as const,
+      title: "Example",
+      url: "https://example.com/",
+      favicon: null,
+      documentId: "doc-1",
+      geometryRevision: 1,
+      loading: true,
+      navigationFailed: false,
+      pendingUrl: "https://next.example/",
+      progress: 0.4,
+      navigationError: null,
+      residency: "starting" as const,
+      security: "https" as const,
+      canGoBack: false,
+      canGoForward: false,
+      sizedByAgent: false,
+    };
+    expect(BrowserViewerSurfaceSchema.parse(viewerSurface).pendingUrl).toBe(
+      "https://next.example/",
+    );
+    expect(
+      BrowserViewerSurfaceSchema.safeParse({
+        ...viewerSurface,
+        navigationFailed: false,
+        navigationError: baseRecord.navigationError,
+      }).success,
+    ).toBe(false);
+
+    // Bounded history (max 50 entries)
+    expect(
+      BrowserTabRecordSchema.safeParse({
+        ...baseRecord,
+        history: {
+          index: 0,
+          entries: Array.from({ length: browserHistoryMenuMaxEntries + 1 }, (_, index) => ({
+            index,
+            url: `https://example.com/${index}`,
+            title: `Page ${index}`,
+          })),
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      BrowserSurfaceSchema.safeParse({
+        id: "page-1",
+        active: true,
+        title: "Err",
+        url: "https://bad.example/",
+        navigationFailed: false,
+        navigationError: baseRecord.navigationError,
+      }).success,
+    ).toBe(false);
+
+    expect(BrowserClientMessageSchema.parse({ type: "navigation.goToHistory", index: 2 })).toEqual({
+      type: "navigation.goToHistory",
+      index: 2,
+    });
+    expect(
+      TargetedBrowserClientMessageSchema.parse({
+        type: "navigation.goToHistory",
+        surfaceId: "page-1",
+        index: 0,
+      }),
+    ).toEqual({ type: "navigation.goToHistory", surfaceId: "page-1", index: 0 });
+    expect(
+      BrowserClientMessageSchema.safeParse({ type: "navigation.goToHistory", index: -1 }).success,
+    ).toBe(false);
+
+    const runnerId = createId("runner");
+    const tabId = `bsf_${randomUUID()}`;
+    expect(
+      TabCommandSchema.parse({
+        type: "tab.registerLocal",
+        idempotencyKey: "k-reg",
+        runnerId,
+        tabId,
+        profileId: null,
+        guestContextId: "guest-ctx-1",
+        url: "https://example.com/",
+        title: "Example",
+        residency: "live",
+      }),
+    ).toMatchObject({ type: "tab.registerLocal", tabId, profileId: null });
+    expect(
+      TabCommandSchema.parse({
+        type: "tab.syncLocal",
+        idempotencyKey: "k-sync",
+        runnerId,
+        tabs: [
+          {
+            tabId,
+            profileId: null,
+            url: "https://example.com/",
+            title: "Example",
+            progress: 0.75,
+          },
+        ],
+        closedTabIds: [`bsf_${randomUUID()}`],
+      }),
+    ).toMatchObject({ type: "tab.syncLocal", runnerId });
   });
 });
 

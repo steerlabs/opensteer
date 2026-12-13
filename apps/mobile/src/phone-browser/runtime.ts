@@ -1,3 +1,5 @@
+import type { HostClient } from "@opensteer/client/host";
+import { bindLocalTabs } from "../browser/local-tabs.js";
 import { AppState } from "react-native";
 import { randomUUID } from "expo-crypto";
 import { useSyncExternalStore } from "react";
@@ -6,6 +8,60 @@ import { PhoneBrowserManager } from "./manager.js";
 
 let manager: PhoneBrowserManager | null = null;
 let started = false;
+let enrolledDeployment: string | null = null;
+let signedOutDeployment: string | null = null;
+let reconcileEnrollment: (() => void) | undefined;
+let detachHost: (() => void) | null = null;
+
+/** Keep sync alive across route changes, scoped to the enrolled deployment and reader. */
+export function attachPhoneBrowserHost(
+  host: { deploymentId: string; hostClient: HostClient } | null,
+): void {
+  detachHost?.();
+  detachHost = null;
+  if (host === null) return;
+  const { hostClient, deploymentId } = host;
+  let bound: PhoneBrowserManager | null = null;
+  let detachTabs: (() => void) | undefined;
+  const attach = () => {
+    const snapshot = hostClient.getSnapshot();
+    // Session expiry clears the snapshot's deployment along with the viewer.
+    if (snapshot.deploymentId === deploymentId || snapshot.deploymentId === null) {
+      if (snapshot.session === "authentication-required" && signedOutDeployment !== deploymentId) {
+        signedOutDeployment = deploymentId;
+        reconcileEnrollment?.();
+      } else if (
+        snapshot.deploymentId === deploymentId &&
+        snapshot.session === "authenticated" &&
+        snapshot.user &&
+        signedOutDeployment === deploymentId
+      ) {
+        signedOutDeployment = null;
+        reconcileEnrollment?.();
+      }
+    }
+    const next =
+      deploymentId === enrolledDeployment &&
+      snapshot.deploymentId === deploymentId &&
+      snapshot.session === "authenticated" &&
+      snapshot.user
+        ? manager
+        : null;
+    if (next === bound) return;
+    bound = next;
+    detachTabs?.();
+    detachTabs = next ? bindLocalTabs(hostClient, deploymentId, next) : undefined;
+  };
+  listeners.add(attach);
+  const unsubscribe = hostClient.subscribe(attach);
+  attach();
+  detachHost = () => {
+    listeners.delete(attach);
+    unsubscribe();
+    detachTabs?.();
+  };
+}
+
 const listeners = new Set<() => void>();
 const publish = (value: PhoneBrowserManager | null) => {
   manager = value;
@@ -25,9 +81,13 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
 
   const reconcile = () => {
     const current = platform.getEnrollment();
-    const next = current && !sameEnrollment(current, erased) ? current : null;
+    const next =
+      current && current.deploymentId !== signedOutDeployment && !sameEnrollment(current, erased)
+        ? current
+        : null;
     if (!sameEnrollment(next, enrollment)) {
       enrollment = next;
+      enrolledDeployment = next?.deploymentId ?? null;
       ++generation;
       starting = false;
       const old = manager ?? initializing;
@@ -66,6 +126,7 @@ export function startPhoneBrowserRuntime(platform: PhoneBrowserPlatform): void {
         if (revision === generation) starting = false;
       });
   };
+  reconcileEnrollment = reconcile;
   platform.subscribeEnrollment(reconcile);
   AppState.addEventListener("change", (state) => {
     active = state === "active";
@@ -87,15 +148,21 @@ function sameEnrollment(left: Enrollment, right: Enrollment): boolean {
   return left?.deploymentId === right?.deploymentId && left?.runnerId === right?.runnerId;
 }
 
+function subscribeManager(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getManager(): PhoneBrowserManager | null {
+  return manager;
+}
+
+function getServerManager(): PhoneBrowserManager | null {
+  return null;
+}
+
 export function usePhoneBrowserManager(): PhoneBrowserManager | null {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    () => manager,
-    () => null,
-  );
+  return useSyncExternalStore(subscribeManager, getManager, getServerManager);
 }

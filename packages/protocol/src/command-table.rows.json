@@ -3728,6 +3728,52 @@
       }
     },
     {
+      "type": "tab.registerLocal",
+      "family": "tabs-apps",
+      "governs": "a local device tab synced into the shared tab strip ← `tabId`,`runnerId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person-only local device tab registration into the shared tab strip (`tab-service.ts:1706`)",
+      "effect": {
+        "where": "database",
+        "why": "tab-service.ts:1706: personalTabs/tabLayouts transaction",
+        "ongoing": false
+      }
+    },
+    {
+      "type": "tab.syncLocal",
+      "family": "tabs-apps",
+      "governs": "local device tabs synced into the shared tab strip ← `runnerId`",
+      "faces": [
+        {
+          "when": null,
+          "class": "person-view",
+          "answers": {
+            "a": "not_found",
+            "b": "not_found",
+            "c": "not_found",
+            "d": "not_found"
+          }
+        }
+      ],
+      "note": "person-only declarative local device tab batch sync (`tab-service.ts:1722`)",
+      "effect": {
+        "where": "database",
+        "why": "tab-service.ts:1722: personalTabs/tabLayouts transaction",
+        "ongoing": false
+      }
+    },
+    {
       "type": "trigger.create",
       "family": "automations",
       "governs": "an automation anchored to a task ← `input`",
@@ -3942,6 +3988,28 @@
     "tab.group.update color": "same class; omitted: unchanged (schema only)",
     "tab.group.update collapsed": "same class; omitted: unchanged (schema only)",
     "tab.group.close tabIds": "same class: only the members the card listed close, and a group whose shown members changed is refused; omitted: every member now (tab-store.ts closeGroup)",
+    "tab.registerLocal afterTabId": "same class (person-view); omitted: appended to the end of the strip (tab-store.ts syncLocal)",
+    "tab.registerLocal generation": "same class (person-view); omitted: first local incarnation without stale-generation fence (tab-store.ts syncLocal)",
+    "tab.registerLocal guestContextId": "same class (person-view); omitted: no explicit local guest context identifier (schema only)",
+    "tab.registerLocal navigationError": "same class (person-view); omitted: no current navigation failure reported (tab-service.ts #syncLocal)",
+    "tab.registerLocal navigationError.detail": "same class (person-view); omitted: no platform diagnostic detail (schema only)",
+    "tab.registerLocal navigationError.kind": "same class (person-view): classifies the local page load error",
+    "tab.registerLocal openerTabId": "same class (person-view); omitted: not opened by another tab (tab-store.ts syncLocal)",
+    "tab.registerLocal pendingUrl": "same class (person-view); omitted: no in-flight navigation target (tab-service.ts #syncLocal)",
+    "tab.registerLocal progress": "same class (person-view); omitted: no load progress reported (tab-service.ts #syncLocal)",
+    "tab.registerLocal residency": "same class (person-view); omitted: default page residency state (tab-service.ts #syncLocal)",
+    "tab.syncLocal ackedClosedTabIds": "same class (person-view); omitted: no closed Guest tab tombstones acknowledged (tab-service.ts #syncLocal)",
+    "tab.syncLocal closedTabIds": "same class (person-view); omitted: no local closures reported in this sync batch (tab-store.ts syncLocal)",
+    "tab.syncLocal tabs.[].afterTabId": "same class (person-view); omitted: appended to the end of the strip (tab-store.ts syncLocal)",
+    "tab.syncLocal tabs.[].generation": "same class (person-view); omitted: first local incarnation without stale-generation fence (tab-store.ts syncLocal)",
+    "tab.syncLocal tabs.[].guestContextId": "same class (person-view); omitted: no explicit local guest context identifier (schema only)",
+    "tab.syncLocal tabs.[].navigationError": "same class (person-view); omitted: no current navigation failure reported (tab-service.ts #syncLocal)",
+    "tab.syncLocal tabs.[].navigationError.detail": "same class (person-view); omitted: no platform diagnostic detail (schema only)",
+    "tab.syncLocal tabs.[].navigationError.kind": "same class (person-view): classifies the local page load error",
+    "tab.syncLocal tabs.[].openerTabId": "same class (person-view); omitted: not opened by another tab (tab-store.ts syncLocal)",
+    "tab.syncLocal tabs.[].pendingUrl": "same class (person-view); omitted: no in-flight navigation target (tab-service.ts #syncLocal)",
+    "tab.syncLocal tabs.[].progress": "same class (person-view); omitted: no load progress reported (tab-service.ts #syncLocal)",
+    "tab.syncLocal tabs.[].residency": "same class (person-view); omitted: default page residency state (tab-service.ts #syncLocal)",
     "settings.plugin.enabled.set target.kind": "same class: which kind of thing is turned on or off",
     "settings.plugin.enabled.set enabled": "face: false narrow, true approve",
     "plugins.connection.set connection.accessMode": "Sets the highest mode the plugin may use.",

@@ -1,6 +1,7 @@
 import { useIsFocused } from "@react-navigation/native";
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -297,18 +298,32 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
     [edge, onLabel, onMiniLabel, onSlot, progress, reduceMotion, target],
   );
 
-  return {
-    edge,
-    expand,
-    onPageScroll,
-    progress,
-    reduceMotion,
-    shrink,
-    shrunk,
-    syncTarget,
-    target,
-    targetRect,
-  };
+  return useMemo(
+    () => ({
+      edge,
+      expand,
+      onPageScroll,
+      progress,
+      reduceMotion,
+      shrink,
+      shrunk,
+      syncTarget,
+      target,
+      targetRect,
+    }),
+    [
+      edge,
+      expand,
+      onPageScroll,
+      progress,
+      reduceMotion,
+      shrink,
+      shrunk,
+      syncTarget,
+      target,
+      targetRect,
+    ],
+  );
 }
 
 /**
@@ -316,7 +331,7 @@ export function useFloatingBar(edge: "bottom" | "top", held: boolean): FloatingB
  * row and a call's dock) and, where it floats, the bar itself. It reports its whole height, so
  * the page lays out clear of it once and keeps its size as the bar shrinks and returns.
  */
-export function PageEdge(
+export const PageEdge = memo(function PageEdge(
   props:
     | {
         readonly band: TopBand;
@@ -440,7 +455,7 @@ export function PageEdge(
       {expandPill}
     </View>
   );
-}
+});
 
 const never = () => () => undefined;
 const whole = () => false;

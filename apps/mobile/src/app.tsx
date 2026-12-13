@@ -113,7 +113,7 @@ import { IphoneAppsController } from "./iphone-apps/controller.js";
 import { createPhoneSetupFile } from "./phone-setup/setup-file.js";
 import { createRemovedFile } from "./iphone-apps/removed-file.js";
 import { networkLeaveDelivery } from "./platform/phone-leave.js";
-import { startPhoneBrowserRuntime } from "./phone-browser/runtime.js";
+import { attachPhoneBrowserHost, startPhoneBrowserRuntime } from "./phone-browser/runtime.js";
 import { createIphoneBrowserPlatform } from "./phone-browser/iphone-platform.js";
 import { createAndroidBrowserPlatform } from "./phone-browser/android-platform.js";
 import { androidPhoneBridge, enrollAndroidPhone } from "./platform/phone-connection.js";
@@ -712,14 +712,19 @@ export function App(): ReactNode {
       if (selection.deploymentId === previousId && selection.hostClient === previousHost) return;
       previousId = selection.deploymentId;
       previousHost = selection.hostClient;
-      iphone.attachHost(
+      const host =
         selection.deploymentId === null || selection.hostClient === null
           ? null
-          : { deploymentId: selection.deploymentId, hostClient: selection.hostClient },
-      );
+          : { deploymentId: selection.deploymentId, hostClient: selection.hostClient };
+      iphone.attachHost(host);
+      attachPhoneBrowserHost(host);
     };
     attach();
-    return client.subscribe(attach);
+    const detach = client.subscribe(attach);
+    return () => {
+      detach();
+      attachPhoneBrowserHost(null);
+    };
   }, [client, iphone]);
 
   useEffect(() => {

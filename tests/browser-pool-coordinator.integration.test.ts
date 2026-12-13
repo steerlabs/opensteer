@@ -472,6 +472,34 @@ it("lets a removal asked while a wake's reattach never answers go first, and not
   }
 });
 
+it("leaves the first install to the next Home when closed during slot selection", async () => {
+  const f = await poolFixture("close-during-selection");
+  const read = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  try {
+    const readSlot = vi.fn(async (...args: Parameters<typeof readBrowserPoolSlot>) => {
+      const slot = await readBrowserPoolSlot(...args);
+      read.resolve();
+      // The query already returned, so cancellation alone cannot stop its result arriving.
+      await resume.promise;
+      return slot;
+    });
+    const first = f.home(undefined, f.controller, { testHooks: { readSlot } });
+    void first.recover();
+    await read.promise;
+    first.close();
+    resume.resolve();
+    await f.home().recover();
+    // The closed coordinator never enters recovery to read the slot a second time.
+    expect(readSlot).toHaveBeenCalledTimes(1);
+    expect(f.controller.effects).toEqual(["start"]);
+    expect(await f.slot()).toMatchObject({ phase: "running" });
+  } finally {
+    resume.resolve();
+    await f.close();
+  }
+});
+
 it("answers a restart asked before the first slot with the first install, and records its key", async () => {
   const f = await poolFixture("restart-before-slot");
   try {

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useEffect, useRef } from "react";
+import { act, useEffect, useRef, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { BrowserSessionIdSchema, BrowserSurfaceIdSchema, createId } from "@opensteer/core";
@@ -20,6 +20,7 @@ import {
   nativeBrowserGeometry,
   useNativeBrowserPresentation,
   type NativeBrowserPlacement,
+  type NativeProgressStore,
 } from "./native-browser-presentation.js";
 
 const bridge = vi.hoisted(() => {
@@ -100,7 +101,6 @@ it("releases a native mount with no paint at the action deadline and retries tha
     const native = useNativeBrowserPresentation({
       active: !wait.error,
       handoff: wait.error ? "terminal" : "admitted",
-      admissionId: "admitted",
       sessionId,
       surfaceId,
       stageRef: stage,
@@ -196,7 +196,6 @@ it("updates native presentation on a microtask without waiting for requestAnimat
     const native = useNativeBrowserPresentation({
       active: true,
       handoff: "admitted",
-      admissionId: `adm-${surfaceId}`,
       sessionId,
       surfaceId,
       stageRef: stage,
@@ -279,12 +278,11 @@ it.each([
     });
     const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
     const surfaceId = BrowserSurfaceIdSchema.parse("page");
-    function Page({ admissionId }: { readonly admissionId?: string }) {
+    function Page({ active = true }: { readonly active?: boolean }) {
       const stage = useRef<HTMLDivElement>(null);
       const native = useNativeBrowserPresentation({
-        active: true,
-        handoff: admissionId ? "admitted" : "pending",
-        admissionId,
+        active,
+        handoff: active ? "admitted" : "terminal",
         sessionId,
         surfaceId,
         stageRef: stage,
@@ -295,7 +293,7 @@ it.each([
     const container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
-    await act(async () => root!.render(<Page admissionId="first" />));
+    await act(async () => root!.render(<Page />));
     expect(bridge.present).toHaveBeenCalledOnce();
     const first = await bridge.present.mock.results[0]!.value;
     await act(async () => {
@@ -305,12 +303,11 @@ it.each([
     expect(container.textContent).toBe(message);
     expect(bridge.present).toHaveBeenCalledOnce();
 
-    // Desktop represents a 1006 close as a released presentation. The browser
-    // watcher owns the socket retry and reports admission once the Host accepts it.
+    // Only an explicit re-selection can present a released page again.
     if (reason === "released") {
-      await act(async () => root!.render(<Page />));
+      await act(async () => root!.render(<Page active={false} />));
       expect(bridge.present).toHaveBeenCalledOnce();
-      await act(async () => root!.render(<Page admissionId="replacement" />));
+      await act(async () => root!.render(<Page />));
       expect(bridge.present).toHaveBeenCalledTimes(2);
       expect(container.textContent).toBe("");
     }
@@ -409,7 +406,6 @@ it("keeps host renders zero during stage-filling resize while feeding live place
     const native = useNativeBrowserPresentation({
       active: true,
       handoff: "admitted",
-      admissionId: "adm-1",
       sessionId,
       surfaceId,
       stageRef: stage,
@@ -599,4 +595,120 @@ it("keeps host renders zero during stage-filling resize while feeding live place
   } finally {
     hostClient.dispose();
   }
+});
+
+it("streams native navigation progress ticks through progressStore with zero host re-renders and preserves cached history", async () => {
+  bridge.present.mockReset();
+  const sessionId = BrowserSessionIdSchema.parse("bsn_00000000-0000-4000-8000-000000000001");
+  const surfaceId = BrowserSurfaceIdSchema.parse("page-1");
+  const presentationId = DesktopBrowserPresentationIdSchema.parse(crypto.randomUUID());
+  bridge.present.mockResolvedValue({ presentationId, revision: 0 });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    x: 0,
+    y: 0,
+    width: 800,
+    height: 600,
+    top: 0,
+    left: 0,
+    bottom: 600,
+    right: 800,
+    toJSON: () => ({}),
+  });
+
+  let hostRenders = 0;
+  let leafRenders = 0;
+  const lastNavigation: {
+    current: ReturnType<typeof useNativeBrowserPresentation>["navigation"];
+  } = { current: null };
+  function ProgressLeaf({ store }: { readonly store: NativeProgressStore }) {
+    leafRenders += 1;
+    const progress = useSyncExternalStore(store.subscribe, store.get, store.get);
+    return <span data-progress={progress === null ? "idle" : String(progress)} />;
+  }
+  function Host() {
+    hostRenders += 1;
+    const stage = useRef<HTMLDivElement>(null);
+    const native = useNativeBrowserPresentation({
+      active: true,
+      handoff: "admitted",
+      sessionId,
+      surfaceId,
+      stageRef: stage,
+    });
+    lastNavigation.current = native.navigation;
+    return (
+      <div ref={stage}>
+        <ProgressLeaf store={native.progressStore} />
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  act(() => root!.render(<Host />));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  const emitNav = (
+    overrides: Partial<Extract<DesktopBrowserPresentationEvent, { type: "navigation" }>>,
+  ) => {
+    act(() => {
+      for (const listener of bridge.listeners) {
+        listener({
+          type: "navigation",
+          presentationId,
+          revision: 0,
+          sessionId,
+          surfaceId,
+          url: "https://example.com/",
+          canGoBack: false,
+          canGoForward: false,
+          loading: true,
+          pendingUrl: "https://example.com/",
+          progress: 0.15,
+          navigationError: null,
+          zoomFactor: 1,
+          ...overrides,
+        });
+      }
+    });
+  };
+
+  const history = {
+    index: 0,
+    entries: [{ index: 0, url: "https://example.com/", title: "Example" }],
+  };
+  emitNav({ history, progress: 0.15 });
+  expect(lastNavigation.current?.history).toEqual(history);
+  expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("0.15");
+
+  const rendersAfterStart = hostRenders;
+  const leafBeforeTicks = leafRenders;
+
+  // Progress ticks omitting unchanged history update ONLY the ProgressLeaf (0 Host re-renders).
+  emitNav({ progress: 0.45 });
+  emitNav({ progress: 0.75 });
+  emitNav({ progress: 0.92 });
+  expect(hostRenders).toBe(rendersAfterStart);
+  expect(leafRenders).toBe(leafBeforeTicks + 3);
+  expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("0.92");
+
+  // Duplicate progress tick does not even re-render the leaf.
+  emitNav({ progress: 0.92 });
+  expect(hostRenders).toBe(rendersAfterStart);
+  expect(leafRenders).toBe(leafBeforeTicks + 3);
+
+  // When loading completes (chrome-visible change) without re-sending unchanged history,
+  // the cached history stays intact and progress resets to null.
+  emitNav({ loading: false, pendingUrl: null, progress: null });
+  expect(hostRenders).toBe(rendersAfterStart + 1);
+  expect(lastNavigation.current?.loading).toBe(false);
+  expect(lastNavigation.current?.history).toEqual(history);
+  expect(container.querySelector("[data-progress]")?.getAttribute("data-progress")).toBe("idle");
+  emitNav({ history: null });
+  emitNav({ progress: 0.25 });
+  expect(lastNavigation.current?.history).toBeNull();
 });

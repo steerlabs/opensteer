@@ -1754,6 +1754,8 @@ export async function createHostRuntime(
       onHistoryChanged: (ownerId, profileId) =>
         realtime.sendToUsers([ownerId], { type: "host.browser-history-changed", profileId }),
       tabs: tabStore,
+      isGuestTabTombstoned: (tabId) => tabs?.isGuestTabTombstoned(tabId) ?? false,
+      recordClosedGuestTab: (tabId) => tabs?.recordClosedGuestTab(tabId),
       onTabsChanged: (owner, ids, stateChanged) => {
         tabs?.changed(owner, ids);
         if (stateChanged) announceResources("tab");
@@ -1776,6 +1778,7 @@ export async function createHostRuntime(
         ),
       onUsageChanged: (credits) => announceBrowserUsage(realtime, credits),
       onProfileArchived: (profileId) => {
+        tabs?.removeProfileTabs(profileId);
         agentWorkLate?.profileDeleted(profileId);
         realtime.refreshObservedBrowserUsage();
       },

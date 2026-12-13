@@ -19,16 +19,29 @@ import {
 import { z } from "zod";
 import {
   parseNavigationInput,
+  machineSelfRunnerId,
+  type HostClient,
   type TabDestination as SurfaceDestination,
 } from "@opensteer/client/host";
 import { redirectSettingsPath } from "@opensteer/client/settings";
 import {
   AgentConnectionIdSchema,
+  createLocalTabId,
+  type BrowserSessionId,
+  DeploymentIdSchema,
+  PageOpenUrlSchema,
+  deriveBrowserSecurityState,
+  TabSchema,
+  tabsMaxPerMutation,
+  type TabTarget,
   TabIdSchema,
   ThreadIdSchema,
   type TabId,
   type WorkOwner,
 } from "@opensteer/core";
+import { desktopBridge } from "../../desktop/desktop-bridge.js";
+import type { TabRegisterLocalInput } from "@opensteer/protocol";
+import type { DesktopBrowserPresentationBridge } from "@opensteer/protocol/desktop";
 import { agentViewPath, taskPath } from "./paths.js";
 export { agentViewPath, taskPath } from "./paths.js";
 
@@ -863,4 +876,509 @@ export function useWorkspaceNavigation(scope: PlaceMemoryScope): WorkspaceNaviga
       threadPath,
     ],
   );
+}
+
+interface LocalOpening {
+  readonly input: TabRegisterLocalInput;
+  readonly deploymentId: string | null;
+  readonly userId: string | null;
+  readonly dispose: () => void;
+  readonly discard: () => void;
+  registration?: Promise<void>;
+  ready?: Promise<void>;
+  retryOpen?: () => void;
+  sessionId?: BrowserSessionId;
+  failed?: boolean;
+  closed?: boolean;
+  syncing?: Promise<void>;
+  dirty?: boolean;
+  retry?: ReturnType<typeof setTimeout>;
+  nextUrl?: string;
+  lastSynced?: string;
+}
+interface LocalTabs {
+  readonly openings: Map<TabId, LocalOpening>;
+  sync(opening: LocalOpening): Promise<void>;
+  dispose(): void;
+}
+const localTabs = new WeakMap<HostClient, LocalTabs>();
+
+const popupFollowers = new WeakMap<HostClient, (opener: TabId, popup: TabId) => void>();
+
+export function followLocalPopups(client: HostClient, nav: WorkspaceNavigation) {
+  const follow = (opener: TabId, popup: TabId) => {
+    const shown = placeSelection(new URLSearchParams(nav.address().search));
+    if (shown.kind === "place" && shown.destination.tabId === opener)
+      nav.showPlace({ kind: "tab", tabId: popup });
+  };
+  popupFollowers.set(client, follow);
+  return () => {
+    if (popupFollowers.get(client) === follow) popupFollowers.delete(client);
+  };
+}
+
+// The preload validates each event once per listener. Keep one listener for
+// the whole strip, including tabs without a mounted BrowserView.
+function observeLocalTabs(client: HostClient, bridge: DesktopBrowserPresentationBridge): LocalTabs {
+  const existing = localTabs.get(client);
+  if (existing) return existing;
+  const openings = new Map<TabId, LocalOpening>();
+  const snapshot = client.getSnapshot();
+  const { deploymentId } = snapshot;
+  const userId = snapshot.user?.id;
+  let connected = snapshot.connection === "connected";
+  const unwatch = client.subscribe(() => {
+    const next = client.getSnapshot();
+    if (next.deploymentId !== deploymentId || next.user?.id !== userId) {
+      for (const opening of openings.values()) opening.discard();
+      return;
+    }
+    const online = next.connection === "connected";
+    if (connected === online) return;
+    connected = online;
+    if (!online) return;
+    for (const opening of openings.values()) {
+      delete opening.lastSynced;
+      syncOpening(client, opening);
+    }
+  });
+  const unlisten = bridge.onEvent?.((event) => {
+    if (event.type !== "local-tab" && event.type !== "local-tab-ended") return;
+    const { tabId } = event;
+    let opening = localOpening(client, tabId);
+    const popup = !opening && event.type === "local-tab" && event.openerTabId;
+    if (popup && event.type === "local-tab") {
+      const opener = localOpening(client, popup);
+      const parent = client.getSnapshot().tabs.get(popup);
+      if (!opener || !parent || client.getSnapshot().tabs.get(tabId)) return;
+      const url = PageOpenUrlSchema.safeParse(event.pendingUrl ?? event.url).data ?? "about:blank";
+      opening = projectLocalPage(
+        client,
+        bridge,
+        {
+          runnerId: opener.input.runnerId,
+          profileId: opener.input.profileId,
+          tabId,
+          openerTabId: popup,
+          url,
+          title: event.title || new URL(url).hostname || "New tab",
+        },
+        parent,
+        event.sessionId,
+      );
+    }
+    if (!opening || (opening.sessionId && event.sessionId !== opening.sessionId)) return;
+    const { input } = opening;
+    if (event.type === "local-tab-ended") {
+      closeLocalTab(client, tabId);
+      return;
+    }
+    const url = event.navigationError?.failedUrl ?? event.url;
+    const committed =
+      url && url !== "about:blank" && !url.startsWith("chrome-error:") ? url : input.url;
+    client.patchLocalTab(tabId, {
+      title: event.title || input.title,
+      url: committed,
+      loading: event.loading,
+      pendingUrl: event.pendingUrl,
+      navigationError: event.navigationError,
+      residency:
+        event.navigationError?.kind === "crashed"
+          ? "crashed"
+          : opening.sessionId
+            ? "live"
+            : "starting",
+      security: deriveBrowserSecurityState(event.pendingUrl ?? committed, event.navigationError),
+      ...(event.history !== undefined ? { history: event.history ?? undefined } : {}),
+    });
+    if (opening.sessionId && (popup || !event.loading)) syncOpening(client, opening);
+    if (popup && !event.background) popupFollowers.get(client)?.(popup, tabId);
+  });
+  const state = {
+    openings,
+    sync: localSyncQueue(client),
+    dispose() {
+      unwatch();
+      unlisten?.();
+      localTabs.delete(client);
+    },
+  };
+  localTabs.set(client, state);
+  return state;
+}
+
+/** Project synchronously, then let the Host bind that exact ID. A lost reply
+ * can only ever register the same tab, never open a second page. */
+export function beginLocalPage(
+  client: HostClient,
+  target: TabTarget,
+  here: string | null,
+): TabId | null {
+  const bridge = desktopBridge()?.browserPresentation;
+  if (!here || target.kind !== "page" || !bridge) return null;
+  const snapshot = client.getSnapshot();
+  const deployment = DeploymentIdSchema.safeParse(snapshot.deploymentId);
+  if (!deployment.success || !snapshot.user) return null;
+  const machine = snapshot.machines.find((candidate) => candidate.id === here);
+  const runnerId = machine && machineSelfRunnerId(machine);
+  if (!machine || !runnerId) return null;
+  const profile =
+    "profileId" in target
+      ? snapshot.browserProfiles.find((entry) => entry.id === target.profileId)
+      : null;
+  if ("profileId" in target ? profile?.homeRunnerId !== runnerId : target.computerId !== here)
+    return null;
+  if (profile?.purpose === "engine-sign-in") return null;
+  const tabId = createLocalTabId();
+  const input: TabRegisterLocalInput = {
+    runnerId,
+    tabId,
+    profileId: "profileId" in target ? target.profileId : null,
+    url: target.url,
+    title: new URL(target.url).hostname || "New tab",
+  };
+  const opening = projectLocalPage(client, bridge, input, {
+    profile: profile ? { profileId: profile.id, name: profile.name } : null,
+    computer: { computerId: machine.id, name: machine.name },
+  });
+  const start = () => {
+    if (bridge.update) {
+      opening.ready = bridge
+        .update({
+          localPage: {
+            type: "open",
+            deploymentId: deployment.data,
+            runnerId,
+            profileId: input.profileId,
+            tabId,
+            url: target.url,
+          },
+        })
+        .then(({ sessionId }) => {
+          if (!sessionId) throw new Error("No local browser session.");
+          opening.sessionId = sessionId;
+          if (!localOpening(client, tabId)) {
+            void bridge
+              .update({ localPage: { type: "discard", tabId, sessionId } })
+              .catch(() => undefined);
+            return;
+          }
+          client.patchLocalTab(tabId, { residency: "live", updatedAt: new Date().toISOString() });
+        })
+        .catch((error: unknown) => {
+          if (!localOpening(client, tabId)) return;
+          opening.failed = true;
+          client.patchLocalTab(tabId, { loading: false, pendingUrl: null, progress: null });
+          throw error;
+        });
+      void opening.ready.catch(() => undefined);
+    }
+    if (client.getSnapshot().connection === "connected")
+      void registerOpening(client, tabId)?.catch(() => undefined);
+  };
+  opening.retryOpen = () => {
+    if (!opening.failed || !localOpening(client, tabId)) return;
+    delete opening.failed;
+    client.patchLocalTab(tabId, { loading: true, pendingUrl: opening.nextUrl ?? input.url });
+    start();
+  };
+  start();
+  return tabId;
+}
+
+// The renderer already exists for a popup. It needs the same local lifetime
+// and Host registration as a direct open, without issuing another native open.
+function projectLocalPage(
+  client: HostClient,
+  bridge: DesktopBrowserPresentationBridge,
+  input: TabRegisterLocalInput,
+  placement: {
+    profile?: { profileId: string; name: string } | null | undefined;
+    computer: { computerId: string; name: string };
+  },
+  sessionId?: BrowserSessionId,
+) {
+  const { tabId } = input;
+  const now = new Date().toISOString();
+  const snapshot = client.getSnapshot();
+  // The runtime publishes progress once bound. Keep temporary loading
+  // fields out of Host metadata, which outlives this opening.
+  const tab = TabSchema.parse({
+    tabId,
+    kind: "page",
+    title: input.title,
+    url: input.url,
+    profile: placement.profile,
+    computer: placement.computer,
+    groupId: null,
+    state: "open",
+    openedBy: "person",
+    usedBy: [],
+    createdAt: now,
+    updatedAt: now,
+    loading: true,
+    pendingUrl: input.url,
+    progress: typeof bridge.update === "function" ? null : 0.15,
+    residency: sessionId ? "live" : "starting",
+    security: deriveBrowserSecurityState(input.url),
+  });
+  const state = observeLocalTabs(client, bridge);
+  const { openings } = state;
+  const dispose = () => {
+    if (!openings.delete(tabId)) return;
+    clearTimeout(opening.retry);
+    unsubscribe();
+    if (!openings.size) state.dispose();
+  };
+  const opening: LocalOpening = {
+    input,
+    deploymentId: snapshot.deploymentId,
+    userId: snapshot.user?.id ?? null,
+    ...(sessionId ? { sessionId, ready: Promise.resolve() } : {}),
+    dispose,
+    discard() {
+      dispose();
+      if (opening.sessionId && !opening.closed)
+        void bridge
+          .update({ localPage: { type: "discard", tabId, sessionId: opening.sessionId } })
+          .catch(() => undefined);
+    },
+  };
+  const unsubscribe = snapshot.tabs.subscribeTab(tabId, () => {
+    if (!snapshot.tabs.get(tabId)) opening.discard();
+  });
+  openings.set(tabId, opening);
+  client.upsertLocalTab(tab, { afterTabId: input.openerTabId ?? undefined });
+  return opening;
+}
+
+export function localOpening(client: HostClient, tabId: TabId) {
+  const opening = localTabs.get(client)?.openings.get(tabId);
+  if (!opening) return;
+  const snapshot = client.getSnapshot();
+  if (
+    snapshot.deploymentId !== opening.deploymentId ||
+    (snapshot.user?.id ?? null) !== opening.userId ||
+    !snapshot.tabs.get(tabId)
+  )
+    return;
+  return opening;
+}
+
+function descriptor(client: HostClient, opening: LocalOpening) {
+  const row = client.getSnapshot().tabs.get(opening.input.tabId);
+  if (!row || !opening.sessionId) return opening.input;
+  return {
+    ...opening.input,
+    url: PageOpenUrlSchema.safeParse(row.url).data ?? opening.input.url,
+    title: row.title,
+    pendingUrl: row.pendingUrl,
+    navigationError: row.navigationError,
+    residency: row.residency,
+  };
+}
+
+function syncFingerprint(entry: ReturnType<typeof descriptor>): string {
+  const err = "navigationError" in entry ? entry.navigationError : undefined;
+  return JSON.stringify([
+    entry.url,
+    entry.title,
+    "pendingUrl" in entry ? (entry.pendingUrl ?? null) : null,
+    "residency" in entry ? (entry.residency ?? null) : null,
+    err ? [err.kind, err.code, err.failedUrl, err.detail ?? null] : null,
+  ]);
+}
+
+export function registerOpening(client: HostClient, tabId: TabId) {
+  const opening = localOpening(client, tabId);
+  if (!opening) return;
+  let sentFingerprint: string | undefined;
+  const register = () => {
+    if (!localOpening(client, tabId) || client.getSnapshot().connection !== "connected")
+      throw new Error("This local tab is offline.");
+    const next = descriptor(client, opening);
+    sentFingerprint = syncFingerprint(next);
+    return client.registerLocalTab(next);
+  };
+  return (opening.registration ??= (opening.ready ? opening.ready.then(register) : register()).then(
+    (result) => {
+      if (result.closeTabIds.includes(tabId) || !localOpening(client, tabId)) {
+        opening.dispose();
+        throw new Error("The tab has closed.");
+      }
+      if (sentFingerprint !== undefined) opening.lastSynced = sentFingerprint;
+    },
+    (error: unknown) => {
+      delete opening.registration;
+      delete opening.lastSynced;
+      if (opening.sessionId) retrySync(client, opening);
+      throw error;
+    },
+  ));
+}
+
+function retrySync(client: HostClient, opening: LocalOpening) {
+  if (!localOpening(client, opening.input.tabId) || client.getSnapshot().connection !== "connected")
+    return;
+  clearTimeout(opening.retry);
+  opening.retry = setTimeout(() => syncOpening(client, opening), 3000);
+}
+
+// Read descriptors at flush time so every reconnect and navigation burst sends
+// only the newest state. Serialize the batches, including across the wire limit.
+function localSyncQueue(client: HostClient) {
+  const queued = new Map<LocalOpening, PromiseWithResolvers<void>>();
+  let scheduled = false;
+  const schedule = () => {
+    if (scheduled || !queued.size) return;
+    scheduled = true;
+    setTimeout(() => void flush(), 75);
+  };
+  const flush = async () => {
+    const groups = Map.groupBy(queued, ([opening]) => opening.input.runnerId);
+    queued.clear();
+    for (const [runnerId, group] of groups) {
+      for (let offset = 0; offset < group.length; offset += tabsMaxPerMutation) {
+        const batch = group.slice(offset, offset + tabsMaxPerMutation);
+        try {
+          if (client.getSnapshot().connection !== "connected")
+            throw new Error("This local tab is offline.");
+          const updates = batch.flatMap(([opening]) => {
+            const { tabId } = opening.input;
+            // A bound session publishes its own title and address through BrowserService.
+            if (!localOpening(client, tabId) || client.tabViewer(tabId)?.kind === "page") return [];
+            const next = descriptor(client, opening);
+            const fingerprint = syncFingerprint(next);
+            if (opening.lastSynced === fingerprint) return [];
+            const { runnerId: _runner, ...tab } = next;
+            return [{ opening, tab, fingerprint }];
+          });
+          if (updates.length) {
+            await client.syncLocalTabs({ runnerId, tabs: updates.map(({ tab }) => tab) });
+            for (const { opening, fingerprint } of updates) opening.lastSynced = fingerprint;
+          }
+          for (const [opening, done] of batch) {
+            if (localOpening(client, opening.input.tabId)) done.resolve();
+            else done.reject(new Error("The tab has closed."));
+          }
+        } catch (error) {
+          for (const [, done] of batch) done.reject(error);
+        }
+      }
+    }
+    scheduled = false;
+    schedule();
+  };
+  return (opening: LocalOpening) => {
+    const done = Promise.withResolvers<void>();
+    queued.set(opening, done);
+    schedule();
+    return done.promise;
+  };
+}
+
+function syncOpening(client: HostClient, opening: LocalOpening) {
+  const state = localTabs.get(client);
+  const { tabId } = opening.input;
+  if (!state || client.getSnapshot().connection !== "connected" || !localOpening(client, tabId))
+    return;
+  if (opening.syncing) {
+    opening.dirty = true;
+    return;
+  }
+  clearTimeout(opening.retry);
+  // Activation and close must both observe an offline tab's first registration.
+  const synced = Promise.resolve(opening.registration ?? opening.ready).then(() =>
+    state.sync(opening),
+  );
+  opening.registration ??= synced;
+  opening.syncing = synced;
+  void synced
+    .catch(() => {
+      if (opening.registration === synced) delete opening.registration;
+      delete opening.lastSynced;
+      if (opening.sessionId) retrySync(client, opening);
+    })
+    .finally(() => {
+      delete opening.syncing;
+      if (opening.dirty) {
+        delete opening.dirty;
+        syncOpening(client, opening);
+      }
+    });
+}
+
+export function closeLocalTab(client: HostClient, tabId: TabId) {
+  const opening = localOpening(client, tabId);
+  if (!opening || opening.closed) return;
+  opening.closed = true;
+  opening.dispose();
+  client.markLocalClosed(tabId);
+  // A close must be ordered after an outstanding registration, even if its
+  // answer is lost. A tombstone contains no Guest history or address.
+  void Promise.allSettled([opening.registration, opening.syncing]).then(() => {
+    reconcileClose(client, opening, () =>
+      client.syncLocalTabs({
+        runnerId: opening.input.runnerId,
+        tabs: [],
+        closedTabIds: [tabId],
+      }),
+    );
+  });
+}
+
+export function reconcileClose(
+  client: HostClient,
+  scope: PlaceMemoryScope,
+  send: () => Promise<unknown>,
+) {
+  let pending = false;
+  let disposed = false;
+  let retries = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const dispose = () => {
+    disposed = true;
+    clearTimeout(timer);
+    unsubscribe();
+  };
+  const flush = () => {
+    const snapshot = client.getSnapshot();
+    if (snapshot.deploymentId !== scope.deploymentId || snapshot.user?.id !== scope.userId)
+      return dispose();
+    if (disposed || pending || snapshot.connection !== "connected") return;
+    pending = true;
+    void send().then(dispose, (error: unknown) => {
+      if (disposed) return;
+      const code = error && typeof error === "object" && "code" in error ? error.code : null;
+      const status = error && typeof error === "object" && "status" in error ? error.status : null;
+      if (
+        code === "not_found" ||
+        code === "forbidden" ||
+        (typeof status === "number" && status >= 400 && status < 500) ||
+        retries >= 5
+      )
+        return dispose();
+      timer = setTimeout(
+        () => {
+          pending = false;
+          flush();
+        },
+        1000 * 2 ** retries++,
+      );
+    });
+  };
+  const unsubscribe = client.subscribe(flush);
+  flush();
+}
+
+export function finishLocalOpening(client: HostClient, tabId: TabId) {
+  const opening = localOpening(client, tabId);
+  if (!opening) return;
+  if (!opening.ready) {
+    opening.dispose();
+    return opening.nextUrl;
+  }
+  const url = opening.nextUrl;
+  delete opening.nextUrl;
+  return url;
 }

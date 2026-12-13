@@ -84,7 +84,7 @@ const offScreen: PagePresence = { interactive: false, shown: false, held: true }
 const background: PagePresence = { interactive: false, shown: false, held: false };
 
 test.each([false, true])(
-  "Host admission precedes local presentation, which outlives covers and is renewed after the app leaves (foreground restore: %s)",
+  "local presentation precedes Host admission and survives covers and background (foreground restore: %s)",
   async (restore) => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const f = await setup();
@@ -268,6 +268,7 @@ test.each([false, true])(
     const render = (presence: PagePresence) =>
       root.render(
         <LocalPhoneTab
+          connected
           presence={presence}
           deploymentId={f.deploymentId}
           hostClient={client}
@@ -290,13 +291,15 @@ test.each([false, true])(
           ).toBeDefined(),
         { timeout: 1000 },
       );
-      // The screen's own viewer is the one Open of the tab: it binds a live page's viewer, or has
-      // the Host restore a sleeping one, before the page draws. The page never asks itself.
-      await client.activateTab(tabId);
       await act(async () => render(front));
-      expect(container.textContent).toBe("Opening…");
-      expect(present).not.toHaveBeenCalled();
-      expect(f.presentation().state).toBe("retained");
+      expect(container.textContent).toBe("Presented");
+      expect(present).toHaveBeenCalledOnce();
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(f.presentation().state).toBe("live-visible");
+      // Simulate a later Host binding (e.g. a shared viewer) after the native first paint.
+      await act(async () => {
+        await client.activateTab(tabId);
+      });
       await vi.waitFor(
         () =>
           expect(viewers(), "The sleeping local tab never opened its control socket").toHaveLength(
@@ -306,8 +309,8 @@ test.each([false, true])(
       );
       const show = async (socket: Socket) => {
         await act(async () => socket.open());
-        expect(container.textContent).toBe("Opening…");
-        expect(f.presentation().state).toBe("retained");
+        expect(container.textContent).toBe("Presented");
+        expect(f.presentation().state).toBe("live-visible");
         await act(async () => {
           socket.receive({
             type: "browser.snapshot",
@@ -350,22 +353,18 @@ test.each([false, true])(
       expect(viewers()[0]!.socket.readyState).toBe(1);
       expect(present).toHaveBeenCalledTimes(1);
       expect(hide).not.toHaveBeenCalled();
-      if (restore) expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch).toHaveBeenCalledTimes(1);
       await act(async () => render(background));
-      await vi.waitFor(
-        () =>
-          expect(f.presentation().state, "The hidden local tab never returned to sleep").toBe(
-            "retained",
-          ),
-        { timeout: 1_000 },
-      );
+      expect(hide).not.toHaveBeenCalled();
+      expect(container.textContent).toBe("Presented");
+      expect(f.presentation().state).toBe("live-visible");
       act(publish);
       await act(async () => render(front));
-      expect(container.textContent).toBe("Opening…");
+      expect(container.textContent).toBe("Presented");
       expect(present).toHaveBeenCalledTimes(1);
       expect(viewers()).toHaveLength(2);
       await show(viewers()[1]!.socket);
-      expect(present).toHaveBeenCalledTimes(2);
+      expect(present).toHaveBeenCalledTimes(1);
       if (restore) expect(f.presentation("agent-tab").state).toBe("live-covered");
     } finally {
       try {

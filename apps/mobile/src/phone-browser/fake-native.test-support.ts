@@ -70,6 +70,7 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
   readonly authorizations = new Set<string>();
   readonly actionAttachments = new Map<string, Input<"attachAgent">>();
   readonly submitted: string[] = [];
+  readonly requests: string[] = [];
   readonly dialogsAnswered: string[] = [];
   /** Native media producers by Host stream handle, each picturing one live tab. */
   readonly media = new Map<number, Input<"startMedia">>();
@@ -156,7 +157,7 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     this.epoch++;
     this.calls.push({ method: "fence", input: reason });
     for (const tab of this.tabs.values()) {
-      if (tab.state === "live" && (!tab.mounted || reason === "background")) {
+      if (tab.state === "live" && (!tab.mounted || reason === "disposed")) {
         tab.state = "retained";
         tab.mounted = false;
       }
@@ -310,12 +311,18 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
         throw new PhoneBrowserError("forbidden", "Native views are not in the foreground.");
       if (
         !retained ||
-        (retained.state === "live" && (!input.adoptLive || input.storeHandle === null)) ||
+        (retained.state === "live" && !input.adoptLive) ||
+        (input.storeHandle === null &&
+          (claims.actor !== "person" ||
+            claims.creationOrigin !== "person" ||
+            claims.access !== "read-write" ||
+            claims.tabRestoreVersion !== 1 ||
+            claims.initialSurfaceId !== input.tabId)) ||
         retained.sessionId !== input.restoreFrom.sessionId ||
         retained.metadata.generation !== input.restoreFrom.generation
       )
         throw new PhoneBrowserError("target-closed", "The retained tab changed.");
-      if (retained.state === "live") {
+      if (retained.state === "live" && !retained.sessionId.startsWith("local-")) {
         retained.state = "retained";
         retained.mounted = false;
         if (this.#covered === input.tabId) this.#covered = null;
@@ -324,6 +331,28 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
       retained.metadata = { ...retained.metadata, generation: ++this.#next };
       return retained.metadata;
     }
+    return this.#allocate(input);
+  }
+  async createLocalTab(input: Input<"createLocalTab">) {
+    this.#check(input, "createLocalTab");
+    if (!input.sessionId.startsWith("local-"))
+      throw new PhoneBrowserError("forbidden", "Invalid local session.");
+    if (input.binding)
+      this.profiles.set(input.binding.bindingId, { phase: "ready", binding: input.binding });
+    const metadata = this.#allocate(input);
+    this.requests.push(input.url);
+    const tab = this.tabs.get(input.tabId)!;
+    tab.metadata = {
+      ...metadata,
+      documentId: "",
+      title: "",
+      loading: true,
+      pendingUrl: input.url,
+      progress: 0,
+    };
+    return tab.metadata;
+  }
+  #allocate(input: Input<"createTab"> | Input<"createLocalTab">) {
     if (input.state === "live" && this.#covered !== null)
       throw new PhoneBrowserError("target-suspended", "Allocation claimed an occupied live place.");
     const metadata: NativeTabMetadata = {
@@ -409,9 +438,12 @@ export class FakePhoneBrowserNative implements PhoneBrowserNativePort {
     return tab.metadata;
   }
   async navigate(input: Input<"navigate">) {
-    this.#document(input, "navigate");
+    const tab = this.#document(input, "navigate");
     if (input.channelId && this.#channelClaims.get(input.channelId)?.sessionId !== input.sessionId)
       throw new PhoneBrowserError("forbidden", "The channel no longer holds this browser session.");
+    if (input.kind === "reload")
+      this.requests.push(tab.metadata.navigationError?.failedUrl ?? tab.metadata.url);
+    if (input.kind === "go" && input.url) this.requests.push(input.url);
   }
   async respondDialog(input: Input<"respondDialog">) {
     this.#document(input, "respondDialog");

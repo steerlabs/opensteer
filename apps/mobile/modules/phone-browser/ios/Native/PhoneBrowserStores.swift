@@ -13,6 +13,7 @@ import WebKit
   private(set) var deploymentId = ""
   private(set) var runnerId = ""
   private var erasing = Set<UUID>()
+  private var excludedWebKitFromBackup = false
 
   func prepareErasure(_ deployment: String) throws {
     try loadManifest()
@@ -83,6 +84,12 @@ import WebKit
       binding.runnerId == runnerId, binding.storageInstanceId.uuidString.lowercased() == storageInstanceId else {
       throw BrowserRefusal.bindingMismatch
     }
+    if let existing: [String: Any] = try gate.perform(input.epoch, {
+      guard let current = held.first(where: { $0.value.binding == binding }) else { return nil }
+      return ["storeHandle": current.key, "guest": false]
+    }) {
+      return existing
+    }
     let identifiers = Set(await WKWebsiteDataStore.allDataStoreIdentifiers)
     return try gate.perform(input.epoch) {
       if let current = held.first(where: { $0.value.binding == binding }) { return ["storeHandle": current.key, "guest": false] }
@@ -102,11 +109,6 @@ import WebKit
     return held.store
   }
 
-  func adoptGuest(_ handle: String, from previous: String, to session: String) throws {
-    guard let existing = held[handle], existing.binding == nil, existing.sessionId == previous || existing.sessionId == session else { throw BrowserRefusal.bindingMismatch }
-    held[handle] = HeldStore(store: existing.store, binding: nil, sessionId: session)
-  }
-
   func inventory(_ deployment: String) -> [[String: Any]] {
     manifest.inventory(deploymentId: deployment, runnerId: runnerId).map { entry in
       var result: [String: Any] = ["binding": bindingDictionary(entry.binding), "phase": entry.deletionId == nil ? "ready" : "deleted"]
@@ -124,16 +126,21 @@ import WebKit
   func releaseHeld() { held.removeAll() }
   func markInitialized(_ handle: String) throws {
     guard let binding = held[handle]?.binding else { return }
-    try manifest.markInitialized(binding)
-    try save()
+    let changed = try manifest.markInitialized(binding)
+    if changed { try save() }
+    guard changed || !excludedWebKitFromBackup else { return }
     let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+    var allPresent = true
     for name in ["WebKit", "Cookies"] {
       var directory = library.appendingPathComponent(name, isDirectory: true)
       if FileManager.default.fileExists(atPath: directory.path) {
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
+      } else {
+        allPresent = false
       }
     }
+    if allPresent { excludedWebKitFromBackup = true }
   }
 
   func tombstone(_ binding: ProfileBinding, deletionId: UUID) throws {

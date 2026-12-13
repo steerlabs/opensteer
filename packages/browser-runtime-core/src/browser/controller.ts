@@ -608,7 +608,7 @@ export class BrowserController {
     if (!previous) {
       this.openedTabs.set(navigation.operationKey, { fingerprint, tabId: result.surfaceId });
       // The engine already starts the initial blank document to create its renderer.
-      if (navigation.url === undefined) return result;
+      if (navigation.url === undefined || page.localTab?.id === surface.id) return result;
       const url = safeNavigationUrl(navigation.url);
       void this.ledger
         .navigate(
@@ -660,6 +660,8 @@ export class BrowserController {
       }
       this.onLedgerEvent(event);
     });
+    if (this.rootSurfaceId)
+      this.ledger.binding(this.rootSurfaceId)?.page.localTab?.admitted(this.claims.sessionId);
     this.sessionDialogs.start();
     this.initialSnapshotQueued = true;
     await this.publishSnapshot();
@@ -1680,6 +1682,7 @@ export class BrowserController {
         return message.surfaceId;
       case "navigation.back":
       case "navigation.forward":
+      case "navigation.goToHistory":
       case "navigation.go":
       case "navigation.reload":
       case "navigation.stop":
@@ -2063,13 +2066,8 @@ export class BrowserController {
           : {},
       );
       if (url !== undefined) {
-        const binding = this.ledger.binding(opened.id);
         this.ledger.recordHumanActivity(opened.id, { kind: "navigation" });
-        void (
-          binding?.page.nativeSurface
-            ? binding.page.nativeSurface.navigate(url)
-            : binding?.cdp.send("Page.navigate", { url })
-        )?.catch(() => undefined);
+        void this.ledger.navigate(opened.id, url).catch(() => undefined);
       }
       return;
     }
@@ -2273,11 +2271,15 @@ export class BrowserController {
 
     if (message.type === "navigation.go") {
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
-      await this.ledger.navigate(
+      const navigation = this.ledger.navigate(
         active.surface.id,
         safeNavigationUrl(message.url),
         message.navigationId,
       );
+      // Electron's loadURL settles at the end of the load. Its events drive
+      // the ledger while the command queue remains available for Stop.
+      if (active.page.nativeSurface) void navigation.catch(() => undefined);
+      else await navigation;
       return;
     }
     if (message.type === "navigation.reload") {
@@ -2287,8 +2289,11 @@ export class BrowserController {
           "This session does not support cache-bypassing reload.",
         );
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
+      const retry = active.surface.navigationError?.failedUrl;
       if (active.page.nativeSurface)
-        await active.page.nativeSurface.reload(message.ignoreCache === true);
+        void active.page.nativeSurface.reload(message.ignoreCache === true).catch(() => undefined);
+      else if (retry && /^https?:/iu.test(retry))
+        await this.ledger.navigate(active.surface.id, safeNavigationUrl(retry));
       else await cdp.send("Page.reload", { ignoreCache: message.ignoreCache === true });
       return;
     }
@@ -2330,6 +2335,11 @@ export class BrowserController {
       }
       this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
       await cdp.send("Page.navigateToHistoryEntry", { entryId });
+      return;
+    }
+    if (message.type === "navigation.goToHistory") {
+      this.ledger.recordHumanActivity(active.surface.id, { kind: "navigation" });
+      await this.ledger.goToHistory(active.surface.id, message.index);
       return;
     }
     if (message.type === "input.pointer") {
@@ -3756,16 +3766,10 @@ export class BrowserController {
       if (targetId && (await this.ledger.adoptTarget(targetId))) {
         this.ledger.recordAgentCommand(targetId);
         const surfaceId = this.ledger.surfaceIdForTarget(targetId);
-        const binding = surfaceId ? this.ledger.binding(surfaceId) : null;
         // As CDP's own createTarget does, the tab loads in the background; a
         // failed load stays visible in the tab.
-        if (tabUrl && binding) {
-          void (
-            binding.page.nativeSurface
-              ? binding.page.nativeSurface.navigate(tabUrl)
-              : binding.cdp.send("Page.navigate", { url: tabUrl })
-          ).catch(() => undefined);
-        }
+        if (tabUrl && surfaceId)
+          void this.ledger.navigate(surfaceId, tabUrl).catch(() => undefined);
       }
     }
     const createdTargetId =
@@ -4315,9 +4319,11 @@ export class BrowserController {
         this.openedTabs.set(idempotencyKey, { fingerprint, tabId });
         if (this.openedTabs.size > 1_000)
           this.openedTabs.delete(this.openedTabs.keys().next().value!);
-        if (url !== undefined) {
-          const binding = this.ledger.binding(tabId);
-          if (!binding) throw new BrowserRuntimeError("not_found", "The new tab closed.");
+        const binding = this.ledger.binding(tabId);
+        if (!binding) throw new BrowserRuntimeError("not_found", "The new tab closed.");
+        const local = binding.page.localTab;
+        if (local?.id === tabId) local.admitted(this.claims.sessionId);
+        else if (url !== undefined) {
           if (origin === "person") this.ledger.recordHumanActivity(tabId, { kind: "navigation" });
           const navigation = this.ledger.navigate(tabId, url, message.navigationId);
           if (message.replyBudget) {

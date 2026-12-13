@@ -123,16 +123,40 @@ internal class PhoneBrowserRuntime(
     pool.onSuspended = { tab -> chrome.suspend(tab); cdp.retire(tab); input.retire(tab) }
     pool.onDocumentRetired = { tab -> chrome.retire(tab) }
     pool.onTabRemoved = { tab ->
+      generations.remove(tab.id)
       media.removed(tab)
       downloads.retire(tab)
       val profiles = BrowserStartup.profiles
-      if (profiles != null && profiles.guestActive(tab.storeHandle) && pool.tabs.values.none { it.storeHandle == tab.storeHandle }) profiles.endGuest(tab.storeHandle, ::closeProfile)
+      if (profiles != null && profiles.guestActive(tab.storeHandle) &&
+        pool.tabs.values.none { it.storeHandle == tab.storeHandle }) {
+        profiles.endGuest(tab.storeHandle, ::closeProfile)
+      } else null
     }
     pool.onChanged = media::changed
     pool.onViewDestroyed = { tab -> chrome.retire(tab); cdp.retire(tab); input.retire(tab) }
     pool.onEditingContextChanged = { tab -> input.changed(tab) }
     pool.onRendererGone = { tabs -> emit(mapOf("type" to "rendererGone", "epoch" to gate.epoch, "tabs" to tabs.map(pool::ref))) }
-    pool.blankCommitted = { tab -> if (cdp.qualified) cdp.mapBlank(tab) }
+    pool.blankCommitted = { tab, attempt ->
+      val epoch = gate.epoch
+      popupWorker.execute {
+        // Mapping is only allowed on our own bootstrap page. An unavailable debugger
+        // must never close the person's tab or turn a navigation into an allocation error.
+        runCatching {
+          pool.ui(epoch) {
+            if (!foreground || pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt ||
+              tab.initialDestination == null) throw BrowserFailure("stale-document")
+          }
+          cdp.mapBlank(tab)
+        }
+        pool.main.post {
+          if (pool.tabs[tab.id] !== tab || tab.navigation.attempt != attempt) return@post
+          val target = tab.initialDestination ?: return@post
+          tab.initialDestination = null
+          if (gate.epoch == epoch && foreground && target != "about:blank") pool.load(tab, target, tab.initialId)
+          else pool.changed(tab)
+        }
+      }
+    }
   }
 
   private fun publish(event: Map<String, Any?>) {
@@ -235,14 +259,28 @@ internal class PhoneBrowserRuntime(
     return list(input)
   }
   private fun closeProfile(name: String) { pool.tabs.values.filter { it.profileName == name }.map { it.id }.forEach { id -> pool.destroyNow(id) } }
-  fun create(input: CreateTabRecord): Map<String, Any?> {
+  fun create(input: CreateTabRecord, local: Boolean = false): Map<String, Any?> {
     val deadline = RequestDeadline.current()
     requireReady(input.epoch)
     if (input.state !in setOf("live", "retained") || input.sessionId.isBlank() || input.tabId.isBlank()) throw BrowserFailure("forbidden")
     if (input.viewport.width !in 1..8192 || input.viewport.height !in 1..8192) throw BrowserFailure("invalid-viewport")
     input.url?.takeUnless { it == "about:blank" }?.let(::validateBrowserUrl)
-    val binding = input.storeHandle?.let { pool.ui(input.epoch) { profiles().manifest.byHandle(it).binding.fields() } }
-    PhoneBrowserNative.authority?.requireAllocation(input.epoch, input.allocationPermit, input.sessionId, input.storeHandle, binding) ?: throw BrowserFailure("forbidden")
+    var ensuredProfile: ProfileEntry? = null
+    if (local) {
+      if (deploymentId != input.deploymentId || runnerId != input.runnerId || !input.sessionId.startsWith("local-") ||
+        input.restoreFrom != null || input.storeHandle != null || input.state != "retained") throw BrowserFailure("forbidden")
+      input.binding?.binding()?.let { binding ->
+        if (binding.deploymentId != deploymentId || binding.runnerId != runnerId) throw BrowserFailure("forbidden")
+        ensuredProfile = pool.await(pool.ui(input.epoch) {
+          profiles().ensure(binding, true, false, gate, input.epoch) { gate.check(input.epoch); RequestDeadline.check(deadline) }
+        })
+        input.storeHandle = ensuredProfile!!.handle
+      }
+    } else {
+      val binding = input.storeHandle?.let { pool.ui(input.epoch) { profiles().manifest.byHandle(it).binding.fields() } }
+      PhoneBrowserNative.authority?.requireAllocation(input.epoch, input.allocationPermit, input.sessionId, input.storeHandle, binding,
+        guestSurfaceId = if (input.restoreFrom != null && input.storeHandle == null) input.tabId else null) ?: throw BrowserFailure("forbidden")
+    }
     input.restoreFrom?.let { restore ->
       return pool.ui(input.epoch) {
         flushPendingFence()
@@ -250,43 +288,58 @@ internal class PhoneBrowserRuntime(
         val profile = profiles().serving(tab.storeHandle)
         if (profile.binding.deploymentId != deploymentId || profile.binding.runnerId != runnerId) throw BrowserFailure("forbidden")
         val currentState = pool.ledger.state(tab.id)
+        val guestOwner = profiles().guestOwner(tab.storeHandle)
+        if (profile.guest && guestOwner?.startsWith("local-") != true) throw BrowserFailure("forbidden")
         RetainedTabAdoption.require(input.epoch, tab.allocationEpoch, currentState, tab.sessionId, tab.generation,
-          restore.sessionId, restore.generation, tab.storeHandle, input.storeHandle, profiles().guestOwner(tab.storeHandle),
-          adoptLive = input.adoptLive)
-        if (currentState == TabState.LIVE) {
+          restore.sessionId, restore.generation, tab.storeHandle, input.storeHandle, guestOwner,
+          adoptLive = input.adoptLive, localGuestViewer = profile.guest)
+        if (currentState == TabState.LIVE && !tab.sessionId.startsWith("local-")) {
           pool.parkLiveForAdoption(tab)
         }
-        if (profile.guest) profiles().adoptGuest(tab.storeHandle, restore.sessionId, input.sessionId)
+        // Only the tab is lent. Keep the Guest store owned by the phone's local session.
         tab.sessionId = input.sessionId; tab.allocationEpoch = input.epoch
         tab.generation = (generations[tab.id] ?: tab.generation) + 1; generations[tab.id] = tab.generation
+        tab.lastEmittedHistoryVersion = -1; tab.lastBroadcastFingerprint = null
         tab.pendingEvents.clear(); tab.published = false
         pool.metadata(tab)
       }
     }
-    val profile = if (input.storeHandle != null) pool.ui(input.epoch) { profiles().serving(input.storeHandle!!) } else {
+    val profile = ensuredProfile ?: if (input.storeHandle != null) null else {
       pool.await(pool.ui(input.epoch) { profiles().guest(deploymentId!!, runnerId!!, input.sessionId, gate, input.epoch) { gate.check(input.epoch); RequestDeadline.check(deadline) } })
     }
-    if (profile.binding.deploymentId != deploymentId || profile.binding.runnerId != runnerId) throw BrowserFailure("forbidden")
-    val tab = pool.create(input.epoch, input.tabId, profile.name, (input.viewport.width * context.resources.displayMetrics.density).toInt(), (input.viewport.height * context.resources.displayMetrics.density).toInt(), sessionId = input.sessionId, storeHandle = profile.handle)
     try {
-      pool.ui(input.epoch) {
-        val generation = (generations[input.tabId] ?: 0) + 1
-        generations[input.tabId] = generation; tab.generation = generation
-        tab.allocationEpoch = input.epoch
-        if (profile.guest) profiles().claimGuest(profile.handle, input.sessionId)
-        tab.navigationId = input.navigationId
+      return pool.ui(input.epoch) {
+        flushPendingFence()
+        requireReady(input.epoch)
+        val activeProfile = profiles().serving(profile?.handle ?: input.storeHandle!!)
+        if (activeProfile.binding.deploymentId != deploymentId || activeProfile.binding.runnerId != runnerId) throw BrowserFailure("forbidden")
+        if (activeProfile.guest) profiles().claimGuest(activeProfile.handle, input.sessionId)
+        val density = context.resources.displayMetrics.density
+        val tab = pool.create(input.epoch, input.tabId, activeProfile.name, (input.viewport.width * density).toInt(),
+          (input.viewport.height * density).toInt(), input.url, input.sessionId, activeProfile.handle,
+          retained = input.state == "retained", navigationId = input.navigationId, mapBlank = !local && cdp.qualified,
+          profileValidated = true)
+        tab.generation = (generations[tab.id] ?: 0) + 1
+        generations[tab.id] = tab.generation
+        tab.creating = false
+        tab.pendingEvents.clear()
+        pool.metadata(tab)
       }
-      input.url?.takeUnless { it == "about:blank" }?.let { pool.navigate(input.epoch, tab.id, it) }
-      if (input.state == "retained") pool.retain(input.epoch, tab.id, false)
-      return pool.ui(input.epoch) { tab.creating = false; pool.metadata(tab) }
     } catch (error: Throwable) {
-      RequestDeadline.cleanup { pool.ui(gate.epoch) { pool.destroyNow(tab.id) } }
-      if (profile.guest) RequestDeadline.cleanup { pool.ui(gate.epoch) { if (profiles().guestActive(profile.handle) && pool.tabs.values.none { it.storeHandle == profile.handle }) profiles().endGuest(profile.handle, ::closeProfile) } }
+      if (profile?.guest == true) RequestDeadline.cleanup { pool.ui(gate.epoch) {
+        if (profiles().guestActive(profile.handle) && pool.tabs.values.none { it.storeHandle == profile.handle })
+          profiles().endGuest(profile.handle, ::closeProfile)
+      } }
       throw error
     }
   }
   fun destroy(input: TabRef) {
-    pool.ui(input.epoch) { pool.check(input).also { generations[it.id] = it.generation; pool.destroyNow(it.id) } }
+    val cleanup = pool.ui(input.epoch) {
+      val tab = pool.check(input)
+      pool.destroyNow(tab.id)
+    }
+    // Cookie removal completes on the UI thread. Only the module worker waits for it.
+    if (cleanup != null) pool.await(cleanup)
   }
   fun suspend(input: SuspendRecord) {
     requireReady(input.epoch)
@@ -329,25 +382,24 @@ internal class PhoneBrowserRuntime(
     requireReady(input.epoch)
     pool.ui(input.epoch) {
       val execute: () -> Unit = {
-        val tab = pool.check(input, true)
-        val browser = tab.view!!
+        val tab = pool.check(input)
+        if (input.channelId != null && input.documentId != tab.documentId.orEmpty()) throw BrowserFailure("stale-document")
+        val browser = pool.live(tab.id).view!!
         val nowMs = SystemClock.uptimeMillis()
         if (input.channelId != null) {
           tab.interactionOrigin.recordRemoteInteraction(nowMs)
         } else if (tab.interactionOrigin.activeRemoteActions == 0) {
           tab.interactionOrigin.recordPersonTouch(nowMs)
         }
-        tab.navigationId = input.navigationId
+        tab.initialDestination = null
+        tab.restoreAnchor = null
         when (input.kind) {
-          "go" -> {
-            val target = BrowserUrlPolicy.validateNavigationTarget(input.url ?: throw BrowserFailure("invalid-url"))
-            pool.retireDocument(tab)
-            browser.loadUrl(if (target == "about:blank") tab.bootstrap else target)
-          }
-          "back" -> if (browser.canGoBack()) { pool.retireDocument(tab); browser.goBack() }
-          "forward" -> if (browser.canGoForward()) { pool.retireDocument(tab); browser.goForward() }
-          "reload" -> { pool.retireDocument(tab); if (input.ignoreCache) browser.clearCache(false); browser.reload() }
-          "stop" -> { browser.stopLoading(); tab.loading = false; pool.changed(tab) }
+          "go" -> pool.load(tab, BrowserUrlPolicy.validateNavigationTarget(input.url ?: throw BrowserFailure("invalid-url")), input.navigationId)
+          "back" -> if (tab.canGoBack) pool.jump(tab, browser.copyBackForwardList().currentIndex - 1, input.navigationId)
+          "forward" -> if (tab.canGoForward) pool.jump(tab, browser.copyBackForwardList().currentIndex + 1, input.navigationId)
+          "goToHistory" -> pool.jump(tab, input.historyIndex, input.navigationId)
+          "reload" -> { if (input.ignoreCache) browser.clearCache(false); pool.reload(tab, input.navigationId) }
+          "stop" -> pool.stopLoading(tab)
           else -> throw BrowserFailure("unsupported-operation")
         }
       }
@@ -360,20 +412,26 @@ internal class PhoneBrowserRuntime(
       }
     }
   }
-  private fun popup(opener: NativeTab, message: Message): Boolean {
+  private fun popup(opener: NativeTab, message: Message, userGesture: Boolean): Boolean {
     if (!foreground || pool.ledger.state(opener.id) != TabState.LIVE) return false
-    val epoch = gate.epoch
-    val childId = UUID.randomUUID().toString()
-    val child = try { pool.popup(epoch, childId, opener, message) } catch (_: BrowserFailure) { return false }
-    popupWorker.execute {
-      try {
-        pool.await(child.document)
-        pool.ui(epoch) {
-          child.creating = false; child.published = true; child.pendingEvents.clear()
-          emit(pool.ref(child) + mapOf("type" to "popup", "openerId" to opener.id, "metadata" to pool.metadata(child)))
-        }
-      } catch (_: Throwable) { pool.main.post { if (pool.tabs[childId] === child) pool.destroyNow(childId) } }
+    val person = userGesture && opener.interactionOrigin.isPersonOwned(
+      mountedInteractive = opener.hostId != null && opener.interactive, nowMs = SystemClock.uptimeMillis())
+    val childId = "bsf_" + UUID.randomUUID().toString()
+    val child = try { pool.popup(gate.epoch, childId, opener, message) } catch (_: Exception) { return false }
+    // WebViewTransport has no request URL. For tapped links, expose the hit-tested
+    // destination until the first main-frame callback supplies the actual URL.
+    if (person) {
+      val hit = opener.view?.hitTestResult
+      if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE || hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+        hit.extra?.let { url -> runCatching { BrowserUrlPolicy.validateHttpUrl(url) }.getOrNull() }
+          ?.let { url -> pool.beginNavigation(child, url) }
+      }
     }
+    child.creating = false
+    child.published = true
+    child.pendingEvents.clear()
+    emit(pool.ref(child) + mapOf("type" to "popup", "openerId" to opener.id, "openerTabId" to opener.id,
+      "isPersonOwned" to person, "metadata" to pool.metadata(child)))
     return true
   }
   fun currentEpoch(): Int {
@@ -386,6 +444,8 @@ internal class PhoneBrowserRuntime(
   fun onActivityPaused() { lifecycle.transition(PhoneLifecyclePhase.INTERRUPTED) }
   fun onActivityStopped() { lifecycle.transition(PhoneLifecyclePhase.BACKGROUND) }
   private fun handleLifecycle(state: PhoneLifecycleState) {
+    if (Looper.myLooper() == Looper.getMainLooper()) pool.protectGuestSnapshot(state.phase == PhoneLifecyclePhase.ACTIVE)
+    else pool.main.post { pool.protectGuestSnapshot(lifecycle.current().phase == PhoneLifecyclePhase.ACTIVE) }
     when (state.phase) {
       PhoneLifecyclePhase.ACTIVE -> {
         foreground = true
@@ -393,7 +453,8 @@ internal class PhoneBrowserRuntime(
           flushPendingFence()
           pool.foreground(true)
           downloads.foreground(true)
-          BrowserStartup.profiles?.flush()
+          // Defer cookie flush off the synchronous onResume frame so foreground return stays frame-1.
+          pool.main.post { BrowserStartup.profiles?.flush() }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) arm.run() else pool.main.post(arm)
       }
@@ -424,11 +485,11 @@ internal class PhoneBrowserRuntime(
     val pending = pendingFence.takePending() ?: return
     BrowserDebugging.set(false)
     media.fence(); chrome.fence(pending.fullSuspend, cancelPersonChooser = pending.cancelPersonChooser); cdp.stop(); downloads.stop()
-    pool.tabs.values.filter { it.creating || !it.published }.map { it.id }.forEach(pool::destroyNow)
+    pool.tabs.values.filter { !it.sessionId.startsWith("local-") && (it.creating || !it.published) }.map { it.id }.forEach(pool::destroyNow)
     pool.applyFence(fullSuspend = pending.fullSuspend) { tab ->
       cdp.retire(tab); input.retire(tab)
     }
-    if (pending.fullSuspend) {
+    if (pending.fullSuspend || !foreground) {
       pool.foreground(false)
     } else if (foreground) {
       pool.foreground(true); downloads.foreground(true)
@@ -438,7 +499,7 @@ internal class PhoneBrowserRuntime(
   fun setForeground(input: ForegroundRecord): CompletableFuture<Unit> {
     pool.ui(input.epoch) {
       flushPendingFence()
-      // Compatibility stub during Wave 1: Activity lifecycle owns foreground state.
+      // Activity lifecycle owns foreground state.
       // Never allow a stale JS setForeground(false) to override an ACTIVE Activity.
       if (!input.active && lifecycle.current().phase == PhoneLifecyclePhase.ACTIVE) return@ui
       foreground = input.active
@@ -470,7 +531,7 @@ internal class PhoneBrowserRuntime(
     lifecycleUnsubscribe?.invoke(); lifecycleUnsubscribe = null
     (context.applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(activityCallbacks)
     connection.unregisterBrowser(endpoint)
-    stop(); pool.tabs.keys.toList().forEach(pool::destroyNow); cdp.close(); capture.close(); files.close(); downloads.close(); popupWorker.shutdownNow(); pool.close()
+    stop(); pool.tabs.keys.toList().forEach(pool::destroyNow); generations.clear(); cdp.close(); capture.close(); files.close(); downloads.close(); popupWorker.shutdownNow(); pool.close()
     context.unregisterComponentCallbacks(this)
     if (PhoneBrowserPool.current === pool) {
       PhoneBrowserPool.current = null

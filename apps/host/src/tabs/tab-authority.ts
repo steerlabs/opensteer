@@ -157,6 +157,10 @@ export async function tabReadAuthority(actor: TabActor, database: TabDatabase) {
   return tabTargetAuthority(actor, database, lineage);
 }
 
+function isHumanGuest(target: TabWrite): boolean {
+  return target.kind === "page" && target.openedBy === "person" && !target.profileId;
+}
+
 function tabTargetAuthority(
   actor: TabActor,
   database: TabDatabase,
@@ -214,6 +218,8 @@ function tabTargetAuthority(
     const target =
       "ownerId" in targetInput ? targetInput : DeviceTabTargetSchema.parse(targetInput);
     if ("ownerId" in target && target.ownerId !== ownerId) return false;
+    // A device grant never includes a person's private Guest pages.
+    if (lineage && "ownerId" in target && isHumanGuest(target)) return false;
     const profileId = target.kind === "page" && "profileId" in target ? target.profileId : null;
     if (
       selected &&
@@ -423,7 +429,8 @@ export async function deniedTabRows(
       : await bindingAgentConnectionId(database, scope(actor).agentBindingId!);
   if (!agentConnectionId) return new Set();
   const connection = await admitTabActor(actor, database, "read-write");
-  if (connection?.grant.scope !== "selected") return new Set();
+  if (connection?.grant.scope !== "selected")
+    return new Set(rows.filter(isHumanGuest).map((row) => row.id));
   const check = tabTargetAuthority(actor, database, connection);
   const denied = new Set<TabRecord["id"]>();
   for (const row of rows) if (!(await check(row, "read-write"))) denied.add(row.id);

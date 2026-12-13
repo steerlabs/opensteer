@@ -15,6 +15,7 @@ export const TAB_PREVIEW_MAX_INPUT_BYTES = 2 * 1024 * 1024;
 export const TAB_PREVIEW_DEFAULT_THROTTLE_MS = 30_000;
 
 export interface TabPreviewRepository {
+  allowsPreview?(ownerId: UserId, tabId: TabId): Promise<boolean>;
   setPreview(
     ownerId: UserId,
     tabId: TabId,
@@ -266,6 +267,12 @@ export class TabPreviewService {
       // fences any capture that started before it.
       return await this.#serializeTab(key, async () => {
         if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) return null;
+        if (
+          this.#repository.allowsPreview &&
+          !(await this.#repository.allowsPreview(ownerId, tabId))
+        ) {
+          return null;
+        }
 
         await this.#blobs.put(ownerId, tabId, ref, normalized.bytes);
         if (this.#suppressed.has(key) || (this.#clearEpoch.get(key) ?? 0) !== epoch) {

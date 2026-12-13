@@ -13,7 +13,7 @@ import {
   useTabStrip,
   useTabsSyncing,
 } from "@opensteer/client/react";
-import { placeAddress } from "./navigation.js";
+import { followLocalPopups, placeAddress } from "./navigation.js";
 import { useWorkspace } from "./workspace-context.js";
 
 /**
@@ -40,6 +40,7 @@ export function usePlaceSuccession(hostClient: HostClient): void {
     const viewer = tabId === null ? null : hostClient.tabViewer(tabId);
     return viewer?.kind === "page" ? viewer.sessionId : null;
   });
+  useLayoutEffect(() => followLocalPopups(hostClient, nav), [hostClient, nav]);
   useBrowserPopupFollow(
     hostClient,
     tabId && pageSession ? { sessionId: pageSession, tabId } : null,

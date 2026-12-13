@@ -45,11 +45,9 @@ public struct PageDialogPolicy: Equatable, Sendable {
   public var survivesFence: Bool { person }
 }
 
-/// Classifies fence reasons into full teardown/background suspension vs remote/interrupted fences
-/// where an interactively mounted person-visible tab is exempted from suspension.
+/// Teardown suspends every tab. Background and remote fences preserve the mounted person view.
 public enum BrowserFenceDisposition {
   private static let fullSuspendReasons: Set<String> = [
-    "background",
     "module-destroyed",
     "terminated",
     "leaving",
@@ -206,9 +204,10 @@ public enum TabAdoptionPolicy {
     restoreGeneration: Int,
     tabStoreHandle: String,
     requestedStoreHandle: String?,
-    isGuestTab: Bool
+    isGuestTab: Bool,
+    localGuestViewer: Bool = false
   ) throws {
-    let allowLive = adoptLive && requestedStoreHandle != nil && !isGuestTab
+    let allowLive = adoptLive && (isGuestTab ? localGuestViewer : requestedStoreHandle != nil)
     let validEpoch = allowLive ? epoch >= allocationEpoch : epoch > allocationEpoch
     guard validEpoch else { throw BrowserRefusal.forbidden }
     guard residency != .live || allowLive else { throw BrowserRefusal.forbidden }

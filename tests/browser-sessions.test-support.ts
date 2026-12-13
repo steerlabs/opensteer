@@ -112,10 +112,16 @@ export async function agentJourney(
     )
     .select([sql<string>`binding->'outcome'->>'tabId'`.as("tabId"), "browserSessions.tabGroupId"])
     .execute();
+  expect(tabs.find((tab) => tab.id === report.guestReuse.second)).toBeUndefined();
+  expect(tabs.find((tab) => tab.id === tabB)).toMatchObject({
+    closedAt: expect.any(Date),
+    pageBinding: null,
+    profileId,
+  });
   const sessionFor = (tabId: string) => {
     const row = tabs.find((tab) => tab.id === tabId);
-    if (!row) throw new Error(`No tab row for ${tabId}.`);
-    if (row.pageBinding) return row.pageBinding.lineageId;
+    if (!row && tabId !== report.guestReuse.second) throw new Error(`No tab row for ${tabId}.`);
+    if (row?.pageBinding) return row.pageBinding.lineageId;
     const opened = opens.find((open) => open.tabId === tabId);
     if (!opened) throw new Error(`The closed tab ${tabId} has no recorded open.`);
     return opened.tabGroupId;

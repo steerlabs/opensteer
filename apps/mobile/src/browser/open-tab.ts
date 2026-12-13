@@ -1,5 +1,5 @@
 import type { HostClient } from "@opensteer/client/host";
-import type { TabTarget } from "@opensteer/core";
+import type { TabId, TabTarget } from "@opensteer/core";
 import { isRecord } from "@opensteer/shared/isRecord";
 import {
   StackActions,
@@ -7,6 +7,7 @@ import {
   type NavigationState,
   type ParamListBase,
 } from "@react-navigation/native";
+import { openOnPhone } from "./local-tabs.js";
 import { preconnectRemotePageMedia } from "./preconnect-remote-page-media.js";
 import { tabRoute } from "./surface-route.js";
 
@@ -29,10 +30,26 @@ export async function openMobileTab(input: {
   target: TabTarget;
   address: string;
   threadId?: string;
+  openerTabId?: TabId;
+  viewport?: { width: number; height: number };
   localMachineId?: string | null;
   failed: (error: unknown) => void;
 }): Promise<void> {
   const { navigation } = input;
+  const local = openOnPhone(input.hostClient, input.target, {
+    ...(input.openerTabId ? { openerTabId: input.openerTabId } : {}),
+    ...(input.viewport ? { viewport: input.viewport } : {}),
+  });
+  if (local) {
+    navigation.dispatch(
+      StackActions.push("WorkspaceBrowser", {
+        ...tabRoute(input.deploymentId, local.tabId, input.threadId),
+        ...(input.address === "about:blank" ? { editAddress: true } : {}),
+      }),
+    );
+    await local.opened.catch(input.failed);
+    return;
+  }
   const openingId = ++openings;
   navigation.dispatch(
     StackActions.push("OpeningTab", {

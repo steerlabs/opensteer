@@ -44,7 +44,19 @@ export function composeIphoneBrowserPort(
     onEvent(listener) {
       let active = true;
       let pending = Promise.resolve();
+      let lifecyclePending = Promise.resolve();
       const receive = (event: PhoneBrowserNativeEvent): Promise<void> => {
+        // A person opening a new window cannot wait behind a blocked remote send.
+        if (active && event.type === "popup" && event.isPersonOwned) return listener(event);
+        // Lifecycle transitions (foreground/background) stay serialized with each other without
+        // waiting behind a stalled remote send or Host reconnect inventory RPC.
+        if (event.type === "lifecycle") {
+          const next = lifecyclePending.then(async () => {
+            if (active) await listener(event);
+          });
+          lifecyclePending = next.catch(() => undefined);
+          return next;
+        }
         const next = pending.then(async () => {
           if (!active) return;
           const operation = listener(event);
@@ -96,6 +108,7 @@ export function wrappedPhoneBrowserViews(
   | "listProfiles"
   | "eraseProfile"
   | "eraseDeployment"
+  | "createLocalTab"
   | "createTab"
   | "destroyTab"
   | "suspendTab"
@@ -122,6 +135,7 @@ export function wrappedPhoneBrowserViews(
     listProfiles: (input) => invoke(() => views.listProfiles(input)),
     eraseProfile: (input) => invoke(() => views.eraseProfile(input)),
     eraseDeployment: (input) => invoke(() => views.eraseDeployment(input)),
+    createLocalTab: (input) => invoke(() => views.createLocalTab(input)),
     createTab: (input) => invoke(() => views.createTab(input)),
     destroyTab: (input) => invoke(() => views.destroyTab(input)),
     suspendTab: (input) => invoke(() => views.suspendTab(input)),

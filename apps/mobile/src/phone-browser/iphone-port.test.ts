@@ -129,6 +129,7 @@ test.each([
   "eraseProfile",
   "eraseDeployment",
   "createTab",
+  "createLocalTab",
   "destroyTab",
   "suspendTab",
   "resumeTab",
@@ -192,4 +193,57 @@ test("keeps the native lifecycle read synchronous and paired with its receiver",
     phase: "active",
     seq: 3,
   });
+});
+
+test("a person popup is delivered while an earlier remote send is blocked", async () => {
+  const { views, port } = fixture();
+  let finish!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const seen: string[] = [];
+  const unsubscribe = port.onEvent(async (event) => {
+    seen.push(event.type);
+    if (event.type === "tabChanged") await blocked;
+  });
+  try {
+    const earlier = views.emit({ type: "tabChanged" } as PhoneBrowserNativeEvent);
+    await vi.waitFor(() => expect(seen).toEqual(["tabChanged"]));
+    const follow = views.emit({ type: "popup", isPersonOwned: true } as PhoneBrowserNativeEvent);
+    expect(seen).toEqual(["tabChanged", "popup"]);
+    finish();
+    await Promise.all([earlier, follow]);
+  } finally {
+    finish();
+    unsubscribe();
+  }
+});
+
+test("lifecycle transitions bypass blocked remote events for instant foreground resume", async () => {
+  const { views, port } = fixture();
+  let finish!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const seen: string[] = [];
+  const unsubscribe = port.onEvent(async (event) => {
+    seen.push(event.type);
+    if (event.type === "tabChanged") await blocked;
+  });
+  try {
+    const earlier = views.emit({ type: "tabChanged" } as PhoneBrowserNativeEvent);
+    await vi.waitFor(() => expect(seen).toEqual(["tabChanged"]));
+    const resume = views.emit({
+      type: "lifecycle",
+      phase: "active",
+      seq: 2,
+    } as PhoneBrowserNativeEvent);
+    await resume;
+    expect(seen).toEqual(["tabChanged", "lifecycle"]);
+    finish();
+    await earlier;
+  } finally {
+    finish();
+    unsubscribe();
+  }
 });

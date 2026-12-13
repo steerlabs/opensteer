@@ -1,9 +1,11 @@
+import type { BrowserNavigationError, BrowserTabHistory } from "@opensteer/core";
 import type { BrowserCdpBackend, CdpChannel, CdpParameters } from "@opensteer/browser-core";
 import type { BrowserCookie } from "@opensteer/browser-profile/cookies";
 import type {
   BrowserCaptureDescriptor,
   BrowserEngine,
   BrowserSessionId,
+  BrowserSurfaceId,
   LocalProfileBinding,
 } from "@opensteer/protocol/browser";
 import type { PageEndReason } from "./page-ownership.js";
@@ -173,19 +175,26 @@ export type NativeSurfaceNavigationResult = {
   readonly isDownload?: boolean;
 };
 
+export interface NativeNavigationState {
+  readonly attemptId: number;
+  readonly pendingUrl: string | null;
+  readonly progress: number | null;
+  readonly navigationError: BrowserNavigationError | null;
+}
+
 export type NativeSurfaceEvent =
-  | {
+  | (NativeNavigationState & {
       readonly type: "frameNavigated";
       readonly url: string;
       readonly loaderId: string;
       readonly unreachableUrl?: string | null;
-    }
+    })
   | {
       readonly type: "sameDocumentNavigation";
       readonly url: string;
       readonly fragment: boolean;
     }
-  | { readonly type: "loadingChanged"; readonly loading: boolean }
+  | (NativeNavigationState & { readonly type: "loadingChanged"; readonly loading: boolean })
   | { readonly type: "titleChanged"; readonly href: string; readonly title: string }
   | {
       readonly type: "dialogOpening";
@@ -209,7 +218,7 @@ export interface NativeFaviconObserver {
  * debugger attached and zero `Runtime.enable`.
  */
 export interface NativeBrowserSurface {
-  currentDocument(): {
+  currentDocument(): NativeNavigationState & {
     readonly url: string;
     readonly loaderId: string;
     readonly unreachableUrl: string | null;
@@ -221,6 +230,8 @@ export interface NativeBrowserSurface {
   stopLoading(): Promise<void>;
   goBack(): Promise<boolean>;
   goForward(): Promise<boolean>;
+  history(): BrowserTabHistory | undefined;
+  goToHistory(index: number): Promise<boolean>;
   handleDialog(accept: boolean, promptText?: string): Promise<void>;
   onEvent(listener: (event: NativeSurfaceEvent) => void): () => void;
   observeFavicon(publish: (favicon: string | null) => void): NativeFaviconObserver;
@@ -262,6 +273,15 @@ export interface NativeEditingTransport {
 
 /** Engine operations never own native focus; active-surface selection belongs to the ledger. */
 export interface BrowserPage {
+  /** A desktop tab that was already navigating before this session attached. */
+  readonly localTab?:
+    | {
+        readonly id: BrowserSurfaceId;
+        admitted(sessionId: BrowserSessionId): void;
+        /** Give ownership back to the desktop when only the relay session ends. */
+        release(): void;
+      }
+    | undefined;
   /** Direct Worker-encoded binary media capture port (Electron v2 media plane). */
   readonly media?: PageMediaPort | undefined;
   /** Native surface bridge for engines that expose lifecycle, titles, favicons and dialogs without CDP. */
@@ -327,6 +347,8 @@ export interface BrowserPage {
   freeze?(): Promise<() => Promise<void>>;
   agentCdp(): Promise<CdpSession>;
   cdp(): Promise<CdpSession>;
+  /** Before fencing a person's close, let the current document cancel it. */
+  requestHumanClose?(): Promise<boolean>;
   /** Asks the engine to end the page. Settling proves nothing; `onClose` does. */
   close(options?: { readonly reason?: PageEndReason }): Promise<void>;
   /** True only once the engine confirms the native page gone, never while a close is under way. */
@@ -362,6 +384,8 @@ export interface BrowserContext {
    * exists, before any later step can fail.
    */
   createPage(options?: {
+    /** Host-authorized identity for a new tab in an existing session. */
+    readonly surfaceId?: BrowserSurfaceId | undefined;
     readonly restore?: unknown;
     readonly own?: (page: BrowserPage) => void;
     /** Aborted when the creation that asked is abandoned: a wake for it stops where it checks. */

@@ -549,6 +549,7 @@ describe("safe client issues", () => {
   it.each([
     ["browser-input-overload", "Not sent. The page isn't responding."],
     ["browser-tab-closed", "Not sent. This tab is closed."],
+    ["browser-tab-open-failed", "Not sent. Couldn’t open this page. Try again."],
   ])("words a refused input to the page (%s)", (reason, title) => {
     expect(
       presentClientIssue({

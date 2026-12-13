@@ -7840,11 +7840,13 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   const initial = await service.pageTabs.open(actor, target, "first", false, (release) => {
     rollback = release;
   });
+  expect(initial.freshPage).toBe(true);
   // The browser operation settled, but the catalog write failed. Retry the
   // original command before descriptor discovery can race its transaction.
   rollback();
   const first = await service.pageTabs.open(actor, target, "first");
   expect(first.id).toBe(initial.id);
+  expect(first.freshPage).toBeUndefined();
   const sessionId = first.pageBinding!.sessionId;
   expect(first.url).toBe(target.url);
   expect(open).not.toHaveBeenCalled();
@@ -7882,7 +7884,7 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   expect(memory.rows.has("child")).toBe(false);
   runtime.sendServer({ type: "cdp.result", requestId: request.requestId, result: { tabId: id } });
   const second = await pending;
-  expect(second).toMatchObject({ id, url: target.url });
+  expect(second).toMatchObject({ id, url: target.url, freshPage: true });
   runtime.publishTabs({
     surfaces: surfaces.map((row) =>
       row.id === id ? { ...row, title: "Arrived", url: "https://example.com/redirect" } : row,
@@ -7906,7 +7908,9 @@ it("lets the explicit open own only its surface before the CDP result and reconc
   expect(open.mock.calls.filter(([write]) => write.id === second.id).map(([, key]) => key)).toEqual(
     ["second"],
   );
-  expect(await service.pageTabs.open(actor, target, "second")).toMatchObject({ id });
+  const replay = await service.pageTabs.open(actor, target, "second");
+  expect(replay.id).toBe(id);
+  expect(replay.freshPage).toBeUndefined();
   expect(runtime.receivedCommands().filter((row) => row.type === "cdp.command")).toHaveLength(1);
   await expect(
     service.pageTabs.open(actor, { ...target, url: "https://different.test/" }, "second"),
@@ -7941,7 +7945,8 @@ it("retains a physical close received before the explicit tab commits", async ()
   const row = await memory.add(page);
   await service.pageTabs.admitted!(row, page.pageBinding!.sessionId);
   expect(memory.close).toHaveBeenCalledOnce();
-  expect(memory.rows.get(page.id)?.closedAt).toBeInstanceOf(Date);
+  expect(memory.rows.has(page.id)).toBe(false);
+  expect(await memory.store.closedGuestTabs(ownerId, [page.id])).toEqual(new Set([page.id]));
 });
 
 it("keeps a physical close across catalog rollback, descriptor flush and replay of the same open", async () => {
@@ -7982,7 +7987,8 @@ it("keeps a physical close across catalog rollback, descriptor flush and replay 
   await service.pageTabs.admitted!(retry);
   expect(memory.close).toHaveBeenCalledOnce();
   expect(await memory.store.get(ownerId, page.id)).toBeNull();
-  expect(memory.rows.get(page.id)?.closedAt).toBeInstanceOf(Date);
+  expect(memory.rows.has(page.id)).toBe(false);
+  expect(await memory.store.closedGuestTabs(ownerId, [page.id])).toEqual(new Set([page.id]));
 });
 
 it("keeps workspace descriptors after a runtime retires and closes viewers gracefully", async () => {
@@ -8207,13 +8213,13 @@ it("closes durable rows only on a change removal, never an interrupted or commit
   await vi.waitFor(
     async () => {
       await service.flushPendingTabDescriptors();
-      expect(memory.rows.get(row.id)?.closedAt).toBeInstanceOf(Date);
+      expect(memory.rows.has(row.id)).toBe(false);
     },
     { timeout: 1000 },
   );
   await service.flushPendingTabDescriptors();
   expect(recordChanges).toHaveBeenCalledOnce();
-  expect(memory.rows.get(row.id)?.closedAt).toBeInstanceOf(Date);
+  expect(memory.rows.has(row.id)).toBe(false);
 });
 
 it("resynchronizes an initial tab gap before announcing readiness", async () => {
@@ -9882,14 +9888,20 @@ function memoryTabs() {
     rows.set(row.id, row);
     return row;
   };
+  const tombstones = new Set<string>();
   const close = vi.fn(async (_owner: UserId, ids: readonly string[]) => {
     for (const id of ids) {
       const row = rows.get(id);
-      if (row) row.closedAt = new Date();
+      if (row?.profileId === null) {
+        rows.delete(id);
+        tombstones.add(id);
+      } else if (row) row.closedAt = new Date();
     }
     return { tabIds: ids, closed: ids, failed: [] };
   });
   const store = {
+    closedGuestTabs: async (_owner: UserId, ids: readonly string[]) =>
+      new Set(ids.filter((id) => tombstones.has(id))),
     get: async (_owner: UserId, id: string, closed = false) => {
       const row = rows.get(id);
       return row && (closed || !row.closedAt) ? row : null;

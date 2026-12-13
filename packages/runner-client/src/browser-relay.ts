@@ -643,6 +643,7 @@ function isPersonFrame(message: BrowserClientMessage): boolean {
     case "navigation.go":
     case "navigation.back":
     case "navigation.forward":
+    case "navigation.goToHistory":
     case "navigation.reload":
     case "navigation.stop":
     case "input.pointer":

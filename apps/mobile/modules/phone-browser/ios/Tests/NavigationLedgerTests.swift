@@ -2,6 +2,43 @@ import XCTest
 @testable import PhoneBrowserCore
 
 final class NavigationLedgerTests: XCTestCase {
+  func testStopAndLateFailureAreNotNavigationFailures() {
+    var ledger = NavigationLedger<Int>()
+    ledger.submit(1, id: "one")
+    ledger.stop()
+    XCTAssertNil(ledger.started(1, id: "late"))
+    XCTAssertNil(ledger.current(1))
+    ledger.submit(2, id: "two")
+    ledger.finish(1)
+    XCTAssertEqual(ledger.current(2), "two")
+    XCTAssertNil(BrowserNavigation.failureKind(NSError(domain: NSURLErrorDomain, code: -999)))
+  }
+
+  func testFailedRecoveryRemainsRetryableAtTheOriginalURL() {
+    let address = "https://krillion.com/"
+    let error = NSError(domain: NSURLErrorDomain, code: -1003)
+    XCTAssertEqual(BrowserNavigation.failure(error, address: address, recovering: true),
+      ["kind": "crashed", "code": "WEBCONTENT_TERMINATED", "failedUrl": address])
+    let regular = BrowserNavigation.failure(error, address: address, recovering: false)
+    XCTAssertEqual(regular?["kind"], "dns")
+    XCTAssertEqual(regular?["code"], "-1003")
+    XCTAssertEqual(regular?["failedUrl"], address)
+    XCTAssertNil(BrowserNavigation.failure(NSError(domain: NSURLErrorDomain, code: -999),
+      address: address, recovering: true))
+  }
+
+  func testFailureKindsAndBoundedHistory() {
+    for (kind, codes) in ["dns": [-1003, -1006], "offline": [-1009, -1005, -1020],
+      "timeout": [-1001], "connection-refused": [-1004], "tls": Array(-1206 ... -1200)] {
+      for code in codes {
+        XCTAssertEqual(BrowserNavigation.failureKind(NSError(domain: NSURLErrorDomain, code: code)), kind)
+      }
+    }
+    XCTAssertEqual(BrowserNavigation.historyWindow(index: 0, count: 3), 0..<3)
+    XCTAssertEqual(BrowserNavigation.historyWindow(index: 60, count: 120), 35..<85)
+    XCTAssertEqual(BrowserNavigation.historyWindow(index: 119, count: 120), 70..<120)
+  }
+
   func testSupersededNavigationCannotCommitOrFailTheNewRequest() {
     var ledger = NavigationLedger<Int>()
     ledger.submit(1, id: "first")
@@ -14,5 +51,63 @@ final class NavigationLedgerTests: XCTestCase {
     ledger.finish(2)
     XCTAssertNil(ledger.current(2))
     XCTAssertEqual(ledger.started(3, id: "person-link"), "person-link")
+  }
+
+  func testProgressCoalescerThrottlesIntermediatesAndEmitsBoundariesImmediately() {
+    var coalescer = ProgressCoalescer(minInterval: 0.055)
+    // First sample emits immediately.
+    XCTAssertEqual(coalescer.evaluate(raw: 0.0, now: 1.000), .emit(0.0))
+    // Identical or sub-1% noise is dropped.
+    XCTAssertEqual(coalescer.evaluate(raw: 0.002, now: 1.010), .drop)
+    // Intermediate tick inside throttle window is deferred with remaining delay.
+    if case .delayed(let delay) = coalescer.evaluate(raw: 0.25, now: 1.020) {
+      XCTAssertEqual(delay, 0.035, accuracy: 0.001)
+    } else {
+      XCTFail("Expected delayed decision")
+    }
+    // Trailing flush emits latest quantized progress and updates window.
+    XCTAssertEqual(coalescer.flush(raw: 0.37, now: 1.055), 0.37)
+    XCTAssertNil(coalescer.flush(raw: 0.37, now: 1.060))
+    // Completion boundary (1.0) emits immediately even inside the throttle window.
+    XCTAssertEqual(coalescer.evaluate(raw: 1.0, now: 1.070), .emit(1.0))
+    XCTAssertEqual(coalescer.evaluate(raw: 1.0, now: 1.080), .drop)
+    // Reset allows the next navigation to emit immediately again.
+    coalescer.reset()
+    XCTAssertEqual(coalescer.evaluate(raw: 0.1, now: 1.085), .emit(0.1))
+    // Remaining delay is always non-negative.
+    if case .delayed(let delay) = coalescer.evaluate(raw: 0.2, now: 1.085 + 0.0549999999999999) {
+      XCTAssertGreaterThanOrEqual(delay, 0)
+    } else {
+      XCTFail("Expected non-negative delayed decision")
+    }
+  }
+
+  func testTabBroadcastFingerprintAndHistoryKeyDetectMeaningfulChangesOnly() {
+    let base = TabBroadcastFingerprint(
+      generation: 1, documentId: "doc-1", geometryRevision: 2, captureRevision: 0,
+      title: "Home", url: "https://example.com/", loading: true, navigationError: nil,
+      pendingURL: nil, progress: 0.251, historyVersion: 1, residency: "live",
+      canGoBack: false, canGoForward: false, width: 390, height: 844
+    )
+    let identical = TabBroadcastFingerprint(
+      generation: 1, documentId: "doc-1", geometryRevision: 2, captureRevision: 0,
+      title: "Home", url: "https://example.com/", loading: true, navigationError: nil,
+      pendingURL: nil, progress: 0.254, historyVersion: 1, residency: "live",
+      canGoBack: false, canGoForward: false, width: 390, height: 844
+    )
+    let progressed = TabBroadcastFingerprint(
+      generation: 1, documentId: "doc-1", geometryRevision: 2, captureRevision: 0,
+      title: "Home", url: "https://example.com/", loading: true, navigationError: nil,
+      pendingURL: nil, progress: 0.26, historyVersion: 1, residency: "live",
+      canGoBack: false, canGoForward: false, width: 390, height: 844
+    )
+    XCTAssertEqual(base, identical)
+    XCTAssertNotEqual(base, progressed)
+
+    let h1 = HistorySnapshotKey(index: 0, entries: [HistoryEntryKey(index: 0, url: "https://a.test/", title: "A")])
+    let h2 = HistorySnapshotKey(index: 0, entries: [HistoryEntryKey(index: 0, url: "https://a.test/", title: "A")])
+    let h3 = HistorySnapshotKey(index: 0, entries: [HistoryEntryKey(index: 0, url: "https://a.test/", title: "Updated")])
+    XCTAssertEqual(h1, h2)
+    XCTAssertNotEqual(h1, h3)
   }
 }

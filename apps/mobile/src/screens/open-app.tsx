@@ -153,6 +153,7 @@ function OpenApp(props: {
     [deploymentId, navigation],
   );
   const omnibox = useOmnibox({
+    viewport: { width: Math.round(window.width), height: Math.round(window.height) },
     actionKey: "open-app-sheet",
     active: true,
     deploymentId,

@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sql, type Kysely } from "kysely";
 import { describe, expect, it, vi } from "vitest";
+import { BrowserLocalProfiles } from "./browser-local-profiles.js";
 import { BrowserService, type BrowserRuntimeConnection } from "./browser-service.js";
 import { BrowserAttachTicketSigner } from "./browser-ticket.js";
 import { shadowRunsTouched } from "./shadow-host.js";
@@ -94,11 +95,18 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
       .where("id", "=", f.runnerId)
       .execute();
     const tabs = new TabStore(database as unknown as Kysely<DatabaseSchema>);
-    const launcher = new FakeIsolatingLauncher();
+    const launcher = Object.assign(new FakeIsolatingLauncher(), {
+      localProfiles: {
+        engine: "chromium" as const,
+        createFiles: async () => undefined,
+        release: async () => "released" as const,
+      },
+    });
     const runtime = new BrowserRuntime({
       runtimeId: "shadow-test",
       launcher,
-      sessionFilesRoot: root,
+      localProfiles: { root: join(root, "profiles") },
+      sessionFilesRoot: join(root, "session-files"),
       ticketVerifier: {
         verify: async (token) =>
           BrowserAttachTicketClaimsSchema.parse(
@@ -106,6 +114,7 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
           ),
       },
     });
+    await runtime.prepare();
     const lines: Record<string, unknown>[] = [];
     vi.spyOn(console, "info").mockImplementation((line: unknown) => {
       if (typeof line === "string" && line.startsWith("{")) lines.push(JSON.parse(line));
@@ -136,6 +145,11 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
       hostOrigin: new URL("http://127.0.0.1"),
       personal: true,
       repository,
+      localProfiles: new BrowserLocalProfiles({
+        deploymentId: f.deploymentId,
+        baseUrl: new URL("http://127.0.0.1"),
+        repository: store,
+      }),
       tabs,
       tabPlaces: { write: async () => false, notice: () => {} },
       signer: new BrowserAttachTicketSigner({
@@ -161,6 +175,7 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
             ? {
                 runtimeId: "shadow-test",
                 placementKey: "shadow-test",
+                localProfileStorage: runtime.localProfileStorage!,
                 cdpBoundary: true,
                 sharedControl: true,
                 stateImport: true,
@@ -205,9 +220,15 @@ integration("the Host's shadow comparison of catalog and runtime", () => {
     };
     const converges = (check: () => void) => vi.waitFor(check, { timeout: 5_000, interval: 25 });
     const shadow = (event: string) => lines.filter((line) => line.event === event);
+    const profile = await store.createBrowserProfile({
+      name: "Shadow Profile",
+      ownerId: f.userId,
+      homeRunnerId: f.runnerId,
+      idempotencyKey: "shadow-profile",
+    });
     const descriptor = await browser.pageTabs.open(
       { kind: "run", claims },
-      { kind: "page", url: "https://example.com/", guest: true },
+      { kind: "page", url: "https://example.com/", profileId: profile.id },
       "open",
     );
     await tabs.open(descriptor, "row");

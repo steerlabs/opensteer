@@ -29,8 +29,8 @@ final class PageLifecycleTests: XCTestCase {
     XCTAssertEqual(pool.tabs["agent"], .retained)
     XCTAssertNil(pool.covered)
 
-    // Back-to-back background followed by manager-fenced must latch fullSuspend = true.
-    tracker.record(epoch: 4, reason: "background", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "background"))
+    // A teardown fence must survive a subsequent transport fence.
+    tracker.record(epoch: 4, reason: "terminated", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "terminated"))
     tracker.record(epoch: 5, reason: "manager-fenced", fullSuspend: BrowserFenceDisposition.requiresFullSuspend(reason: "manager-fenced"))
 
     let bgPending = try XCTUnwrap(tracker.takePending())
@@ -232,7 +232,13 @@ final class PageLifecycleTests: XCTestCase {
       currentSessionId: "s1", currentGeneration: 2, restoreSessionId: "s1", restoreGeneration: 2,
       tabStoreHandle: "store-1", requestedStoreHandle: "store-1", isGuestTab: false
     ))
-    // Live guest tab MUST remain rejected even with adoptLive == true.
+    // A signed owner restore can keep the local Guest mounted at the same epoch.
+    XCTAssertNoThrow(try TabAdoptionPolicy.validate(
+      epoch: 3, allocationEpoch: 3, residency: .live, adoptLive: true,
+      currentSessionId: "local-1", currentGeneration: 2, restoreSessionId: "local-1", restoreGeneration: 2,
+      tabStoreHandle: "guest-1", requestedStoreHandle: nil, isGuestTab: true, localGuestViewer: true
+    ))
+    // The adoptLive flag alone never grants access to a Guest.
     XCTAssertThrowsError(try TabAdoptionPolicy.validate(
       epoch: 4, allocationEpoch: 3, residency: .live, adoptLive: true,
       currentSessionId: "s1", currentGeneration: 2, restoreSessionId: "s1", restoreGeneration: 2,

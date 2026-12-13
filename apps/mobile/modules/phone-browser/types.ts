@@ -37,21 +37,7 @@ export interface NativeDocumentRef extends NativeTabRef {
   readonly geometryRevision: number;
 }
 
-export interface NativeTabMetadata {
-  readonly generation: number;
-  readonly revision: number;
-  readonly documentId: string;
-  readonly geometryRevision: number;
-  readonly captureRevision: number;
-  readonly title: string;
-  readonly url: string;
-  readonly loading: boolean;
-  readonly navigationFailed: boolean;
-  readonly canGoBack: boolean;
-  readonly canGoForward: boolean;
-  readonly width: number;
-  readonly height: number;
-}
+export type NativeTabMetadata = import("../../src/phone-browser/native-port.js").NativeTabMetadata;
 
 export interface NativeQualification {
   readonly platform: "ios" | "android";
@@ -70,13 +56,15 @@ export type PhoneBrowserNativeEvent =
   | (NativeTabRef & { readonly type: "tabChanged"; readonly metadata: NativeTabMetadata })
   | (NativeTabRef & { readonly type: "documentChanged"; readonly metadata: NativeTabMetadata })
   | (NativeTabRef & {
-      readonly type: "navigationCommitted";
+      readonly type: "navigationCommitted" | "navigationFailed";
       readonly metadata: NativeTabMetadata;
       readonly navigationId: string;
     })
   | (NativeTabRef & {
       readonly type: "popup";
       readonly openerId: string;
+      readonly openerTabId?: string;
+      readonly isPersonOwned?: boolean;
       readonly metadata: NativeTabMetadata;
       readonly consumerToken?: string;
     })
@@ -138,6 +126,8 @@ export type PhoneBrowserNativeEvent =
 
 export interface PhoneBrowserNativePort extends Pick<
   ManagerPort,
+  | "createLocalTab"
+  | "navigate"
   | "attachAgent"
   | "detachAgent"
   | "authorizeCdp"
@@ -199,15 +189,6 @@ export interface PhoneBrowserNativePort extends Pick<
   resizeTab(
     input: NativeDocumentRef & { width: number; height: number },
   ): Promise<NativeTabMetadata>;
-  navigate(
-    input: NativeDocumentRef & {
-      kind: "go" | "back" | "forward" | "reload" | "stop";
-      url?: string;
-      ignoreCache?: boolean;
-      navigationId?: string;
-      readonly channelId?: string;
-    },
-  ): Promise<void>;
   respondDialog(
     input: NativeDocumentRef & {
       dialogId: string;

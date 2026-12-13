@@ -323,7 +323,8 @@ const parityFixture = new URL("./personal-hot-paths.parity.json", import.meta.ur
  * quiet-task read drops it. The plugin host adds one read to startup, the earliest due wake of a
  * host plugin, which arms its clock; its builds are collected only where it has ever started, and
  * its unfinished executions come from the same read as the engine's. The engine's recovery marks
- * only its own executions' contact lost, so that update names the `runner`. A statement added,
+ * only its own executions' contact lost, so that update names the `runner`. Tab membership locks
+ * read icon references without fetching favicon bytes. A statement added,
  * removed or changed on any of these paths fails it. Two paths
  * pin your own agents' tool calls as rule 7 asks (B9): "Run MCP task read", a native Run's, and
  * "automation program task read",

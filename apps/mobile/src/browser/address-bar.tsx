@@ -24,9 +24,29 @@ import { FaviconImage } from "../ui/favicon-image.js";
 import { AppText, StatusDot } from "../ui/primitives.js";
 import { Symbol } from "../ui/symbol.js";
 import { ActivityLine } from "./activity-line.js";
+import { useTabProgress } from "./local-tabs.js";
 import { PlaceAgentPill } from "./place-agent-pill.js";
 import { leadPlaceStanding, useRankedPlaceAgents } from "./place-agents.js";
 import { MiniLayer, ShrinkFade, ShrinkLabel, ToolbarCapsule } from "./toolbar.js";
+import type { PhoneBrowserManager } from "../phone-browser/manager.js";
+import { selectTabProgress, usePhoneTabSelector } from "../phone-browser/presentation.js";
+
+/** Leaf subscriber for loading progress so fractional ticks never re-render the browser tree. */
+const LoadingProgressLine = memo(function LoadingProgressLine(props: {
+  readonly hostClient: HostClient;
+  readonly localManager: PhoneBrowserManager | null;
+  readonly tabId: string;
+  readonly progress?: number | null;
+}): ReactNode {
+  const localProgress = usePhoneTabSelector(props.localManager, props.tabId, selectTabProgress);
+  const listedProgress = useTabProgress(
+    props.hostClient,
+    props.localManager === null ? props.tabId : null,
+  );
+  const progress =
+    props.localManager !== null ? localProgress : (props.progress ?? listedProgress ?? null);
+  return <ActivityLine tone="loading" progress={progress} />;
+});
 
 /** How far the address is dragged before letting go moves to the next tab. */
 const switchDistance = 56;
@@ -44,15 +64,25 @@ const switchDistance = 56;
 export const AddressCapsule = memo(function AddressCapsule(props: {
   readonly acting: boolean;
   /** Given where the page's history has room beside the address; otherwise it is in the page's menu. */
-  readonly back: { readonly enabled: boolean; readonly onPress: () => void } | null;
+  readonly back: {
+    readonly enabled: boolean;
+    readonly onPress: () => void;
+    readonly onLongPress?: (() => void) | undefined;
+  } | null;
   /** Arrived here from another tab, so the address fades in as the page does. */
   readonly arriving?: boolean;
   readonly favicon: string | null;
   /** Given where Forward has room beside Back; otherwise it is in the page's menu. */
-  readonly forward: { readonly enabled: boolean; readonly onPress: () => void } | null;
+  readonly forward: {
+    readonly enabled: boolean;
+    readonly onPress: () => void;
+    readonly onLongPress?: (() => void) | undefined;
+  } | null;
   /** Hides the trailing Ask / Agent pill when a conversation is already open beside this page. */
   readonly hideAgentPill?: boolean;
   readonly loading: boolean;
+  readonly localManager?: PhoneBrowserManager | null;
+  readonly progress?: number | null;
   readonly onEdit: () => void;
   /** Given while there is a tab that way to move to. */
   readonly onSwitch: ((direction: -1 | 1) => void) | null;
@@ -136,6 +166,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
                 enabled={props.back.enabled}
                 label="Previous page"
                 onPress={props.back.onPress}
+                onLongPress={props.back.onLongPress}
                 symbol="arrow.left"
               />
             </ShrinkFade>
@@ -146,6 +177,7 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
                 enabled={props.forward.enabled}
                 label="Next page"
                 onPress={props.forward.onPress}
+                onLongPress={props.forward.onLongPress}
                 symbol="arrow.right"
               />
             </ShrinkFade>
@@ -211,7 +243,12 @@ export const AddressCapsule = memo(function AddressCapsule(props: {
           </ShrinkFade>
           {props.loading ? (
             <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>
-              <ActivityLine tone="loading" />
+              <LoadingProgressLine
+                hostClient={props.place.hostClient}
+                localManager={props.localManager ?? null}
+                progress={props.progress ?? null}
+                tabId={props.place.tabId}
+              />
             </ShrinkFade>
           ) : props.acting ? (
             <ShrinkFade pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -231,6 +268,7 @@ function PageHistoryButton(props: {
   readonly enabled: boolean;
   readonly label: string;
   readonly onPress: () => void;
+  readonly onLongPress?: (() => void) | undefined;
   readonly symbol: "arrow.left" | "arrow.right";
 }): ReactNode {
   return (
@@ -240,6 +278,8 @@ function PageHistoryButton(props: {
       accessibilityState={{ disabled: !props.enabled }}
       disabled={!props.enabled}
       hitSlop={{ left: space[8] }}
+      onLongPress={props.onLongPress}
+      accessibilityHint={props.onLongPress ? "Hold to show tab history" : undefined}
       onPress={props.onPress}
       style={({ pressed }) => [styles.history, pressed && styles.pressed]}
     >

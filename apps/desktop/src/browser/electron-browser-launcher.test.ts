@@ -6,7 +6,11 @@ import {
 } from "@opensteer/browser-runtime-core";
 import { createId } from "@opensteer/core";
 import type { LocalProfileBinding } from "@opensteer/protocol";
-import { BrowserSessionIdSchema } from "@opensteer/protocol";
+import {
+  BrowserSessionIdSchema,
+  BrowserTabRecordSchema,
+  BrowserViewerSurfaceSchema,
+} from "@opensteer/protocol";
 import { gate } from "@opensteer/shared/test-support/observation";
 import { withTimeout } from "@opensteer/shared/withTimeout";
 import { app, BaseWindow, ipcMain, session, webContents } from "electron";
@@ -63,6 +67,7 @@ const electron = vi.hoisted(() => ({
   listenerErrors: [] as unknown[],
   restore: undefined as undefined | (() => Promise<void>),
   storage: undefined as undefined | (() => Promise<unknown>),
+  pageLoad: undefined as undefined | ((url: string) => Promise<void>),
   blankLoad: undefined as undefined | (() => Promise<void>),
   bootstrap: undefined as
     | undefined
@@ -200,7 +205,7 @@ vi.mock("electron", () => {
     readonly getZoomFactor = vi.fn(() => 1);
     readonly isDestroyed = vi.fn(() => false);
     readonly loadURL = vi.fn(async (url: string) =>
-      url === "about:blank" ? electron.blankLoad?.() : undefined,
+      url === "about:blank" ? electron.blankLoad?.() : electron.pageLoad?.(url),
     );
     readonly executeJavaScriptInIsolatedWorld = vi.fn(async () => electron.storage?.() ?? {});
     readonly off = vi.fn((event: string, listener: () => void) => {
@@ -298,6 +303,7 @@ vi.mock("electron", () => {
   const sessions = new Map<string, ReturnType<typeof makeSession>>();
   let defaultUserAgent = electron.brandedUserAgent;
   return {
+    dialog: { showMessageBoxSync: vi.fn(() => 0) },
     ipcMain: { on: vi.fn(), off: vi.fn() },
     app: {
       getAppMetrics: vi.fn(() => []),
@@ -511,6 +517,218 @@ it("restores a Guest page before announcing without loading a blank", async () =
     await browser.close();
     launcher.close();
   }
+});
+
+describe("Electron navigation through the surface ledger", () => {
+  async function fixture() {
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+    });
+    const browser = await launcher.launch({
+      partitionKey: "session:ledger-navigation",
+      initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+      storage: { kind: "guest" },
+    });
+    const page = browser.context.pages()[0]!;
+    const contents = electron.views.at(-1)!.webContents;
+    const ledger = new SurfaceLedger(browser.context);
+    await ledger.start();
+    const id = ledger.snapshot()[0]!.id;
+    const emit = (event: string, ...args: unknown[]) => {
+      for (const [name, listener] of contents.on.mock.calls) if (name === event) listener(...args);
+    };
+    const start = (url: string) =>
+      emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url });
+    const commit = (url: string) => {
+      contents.getURL.mockReturnValue(url);
+      emit("did-navigate", {}, url);
+    };
+    // The fake loadURL resolves without emitting the initial blank page events.
+    commit("about:blank");
+    emit("did-stop-loading");
+    return {
+      contents,
+      ledger,
+      id,
+      emit,
+      start,
+      commit,
+      native: page.nativeSurface!,
+      async close() {
+        await ledger.close();
+        await browser.close();
+        launcher.close();
+      },
+    };
+  }
+  const url = "https://failed.test/path";
+  it.each([
+    [-105, "ERR_NAME_NOT_RESOLVED", "dns"],
+    [-106, "ERR_INTERNET_DISCONNECTED", "offline"],
+    [-202, "ERR_CERT_AUTHORITY_INVALID", "tls"],
+    [-118, "ERR_CONNECTION_TIMED_OUT", "timeout"],
+    [-102, "ERR_CONNECTION_REFUSED", "connection-refused"],
+  ] as const)(
+    "preserves %s, its description and failed address on the inventory and viewer",
+    async (code, detail, kind) => {
+      const f = await fixture();
+      try {
+        f.start(url);
+        f.emit("did-fail-load", {}, code, detail, url, false);
+        expect(f.ledger.toRecord(f.id)?.navigationError).toBeNull();
+        f.emit("did-fail-load", {}, code, detail, url, true);
+        const error = {
+          url,
+          navigationFailed: true,
+          navigationError: { code: String(code), kind, detail, failedUrl: url },
+          security: "error",
+          residency: "live",
+          progress: null,
+          pendingUrl: null,
+        };
+        const record = BrowserTabRecordSchema.parse(f.ledger.toRecord(f.id));
+        expect(record).toMatchObject(error);
+        const {
+          icon: _icon,
+          order: _order,
+          openerId: _opener,
+          creatorAttachmentId: _creator,
+          sizeHolder: _holder,
+          ...viewer
+        } = record;
+        expect(BrowserViewerSurfaceSchema.parse({ ...viewer, favicon: null })).toMatchObject(error);
+        expect(f.ledger.snapshot()[0]).toMatchObject(error);
+        await f.native.reload();
+        expect(f.contents.loadURL).toHaveBeenLastCalledWith(url);
+        f.commit(url);
+        f.emit("did-stop-loading");
+        expect(f.ledger.toRecord(f.id)).toMatchObject({
+          url,
+          security: "https",
+          navigationError: null,
+          navigationFailed: false,
+        });
+      } finally {
+        await f.close();
+      }
+    },
+  );
+  it("cancels a stopped load and rejects a late failure after the next commit", async () => {
+    const f = await fixture();
+    const first = "https://first.test/";
+    const next = "https://next.test/";
+    try {
+      f.start(first);
+      f.commit(first);
+      f.emit("did-stop-loading");
+      for (const abort of [true, false]) {
+        const deferred = Promise.withResolvers<void>();
+        f.contents.loadURL.mockReturnValueOnce(deferred.promise);
+        const navigating = f.ledger.navigate(f.id, url);
+        await vi.waitFor(() => expect(f.native.currentDocument().pendingUrl).toBe(url));
+        if (abort) await f.native.stopLoading();
+        else {
+          f.start(next);
+          f.commit(next);
+          f.emit("did-stop-loading");
+        }
+        const code = abort ? "ERR_ABORTED" : "ERR_NAME_NOT_RESOLVED";
+        const errno = abort ? -3 : -105;
+        f.emit("did-fail-load", {}, errno, code, url, true);
+        deferred.reject(Object.assign(new Error(code), { code, errno }));
+        await navigating;
+        expect(f.ledger.toRecord(f.id)).toMatchObject({
+          url: abort ? first : next,
+          navigationFailed: false,
+          navigationError: null,
+          pendingUrl: null,
+          progress: null,
+        });
+      }
+    } finally {
+      await f.close();
+    }
+  });
+  it("keeps the crashed page identity and retries its address on reload", async () => {
+    const f = await fixture();
+    try {
+      f.start(url);
+      f.commit(url);
+      f.emit("render-process-gone", {}, { reason: "crashed" });
+      expect(f.ledger.toRecord(f.id)).toMatchObject({
+        residency: "crashed",
+        navigationFailed: true,
+        navigationError: { code: "RENDERER_CRASHED", kind: "crashed", failedUrl: url },
+      });
+      await f.native.reload();
+      expect(f.contents.loadURL).toHaveBeenLastCalledWith(url);
+      f.commit(url);
+      expect(f.ledger.toRecord(f.id)).toMatchObject({
+        residency: "live",
+        url,
+        navigationError: null,
+      });
+    } finally {
+      await f.close();
+    }
+  });
+  it("deduplicates loading milestones and traverses a bounded window by absolute history index", async () => {
+    const f = await fixture();
+    try {
+      const goToIndex = vi.fn();
+      Object.assign((f.contents as unknown as { navigationHistory: object }).navigationHistory, {
+        getAllEntries: () =>
+          Array.from({ length: 100 }, (_, index) => ({
+            title: String(index),
+            url: "https://history.test/" + index,
+          })),
+        getActiveIndex: () => 60,
+        goToIndex,
+      });
+      const progress: (number | null)[] = [];
+      f.native.onEvent((event) => {
+        if ("progress" in event) progress.push(event.progress);
+      });
+      f.emit("did-start-loading");
+      f.emit("did-start-loading");
+      expect(f.ledger.toRecord(f.id)?.progress).toBe(0.15);
+      f.start(url);
+      expect(f.ledger.snapshot()[0]).toMatchObject({ pendingUrl: url, progress: 0.25 });
+      f.commit(url);
+      f.emit("dom-ready");
+      f.emit("dom-ready");
+      expect(f.ledger.toRecord(f.id)?.progress).toBe(0.85);
+      f.emit("did-stop-loading");
+      f.emit("did-stop-loading");
+      expect(progress).toEqual([0.15, 0.25, 0.55, 0.85, null]);
+      await vi.waitFor(() => expect(f.ledger.toRecord(f.id)?.history?.index).toBe(60));
+      expect(f.ledger.toRecord(f.id)?.history?.entries).toHaveLength(50);
+      await f.ledger.goToHistory(f.id, 48);
+      expect(goToIndex).toHaveBeenCalledExactlyOnceWith(48);
+      await expect(f.ledger.goToHistory(f.id, 0)).rejects.toThrow("history entry");
+    } finally {
+      await f.close();
+    }
+  });
+  it("keeps the binding when the person declines beforeunload and allows forced teardown", async () => {
+    const f = await fixture();
+    try {
+      f.contents.close.mockImplementationOnce(() => {
+        const [, listener] = f.contents.once.mock.calls.find(
+          ([event]) => event === "will-prevent-unload",
+        )!;
+        listener({ preventDefault: vi.fn() });
+      });
+      await expect(f.ledger.closeSurface(f.id, "person-closed")).rejects.toThrow("kept open");
+      expect(f.contents.close).toHaveBeenCalledWith({ waitForBeforeUnload: true });
+      expect(f.ledger.toRecord(f.id)).toBeDefined();
+      await f.ledger.closeSurface(f.id);
+      expect(f.contents.close).toHaveBeenLastCalledWith({ waitForBeforeUnload: false });
+    } finally {
+      await f.close();
+    }
+  });
 });
 
 // The follow view's sign that a page takes commands for the document it committed: a main-frame
@@ -6245,6 +6463,48 @@ describe("native Electron profiles", () => {
       },
     };
   }
+  it("retains popup and extension-created tabs when their first load rejects", async () => {
+    const { ProfileExtensions } = await import("./profile-extensions.js");
+    const addTab = vi.spyOn(ProfileExtensions.prototype, "addTab");
+    const f = await fixture();
+    let browser: Awaited<ReturnType<typeof f.launch>> | undefined;
+    try {
+      await f.initialize();
+      browser = await f.launch();
+      const opened: import("@opensteer/browser-runtime-core").BrowserPage[] = [];
+      browser.context.onPage((page) => {
+        opened.push(page);
+      });
+      const url = "https://failed-popup.test/";
+      electron.pageLoad = async () => {
+        throw Object.assign(new Error("ERR_NAME_NOT_RESOLVED"), {
+          code: "ERR_NAME_NOT_RESOLVED",
+          errno: -105,
+        });
+      };
+      const contents = electron.views.at(-1)!.webContents;
+      const open = contents.setWindowOpenHandler.mock.calls[0]![0];
+      open({ url, disposition: "foreground-tab" }).createWindow({});
+      addTab.mock.calls[0]![0].open(url, true);
+      await vi.waitFor(() => {
+        expect(opened).toHaveLength(2);
+        for (const page of opened) {
+          expect(page.isClosed()).toBe(false);
+          expect(page.nativeSurface?.currentDocument().navigationError).toMatchObject({
+            kind: "dns",
+            failedUrl: url,
+          });
+        }
+      });
+    } finally {
+      electron.pageLoad = undefined;
+      addTab.mockRestore();
+      await browser?.close();
+      f.launcher.close();
+      await f.launcher.localProfiles.release(f.directory);
+      await rm(f.root, { recursive: true, force: true });
+    }
+  });
   it("restores a local-profile page without either blank load", async () => {
     const f = await fixture();
     let browser: Awaited<ReturnType<typeof f.launch>> | undefined;
@@ -7683,3 +7943,313 @@ function sessionBeforeRedirect(): (details: object) => void {
 function webContentsIdOf(contents: object): number {
   return (contents as { readonly id: number }).id;
 }
+
+describe("human local-first desktop tabs", () => {
+  it.each(["guest", "profile"])(
+    "opens %s before Host admission and adopts the live renderer on each attachment",
+    async (kind) => {
+      const { AsyncLocalStorage } = await import("node:async_hooks");
+      const { DesktopBrowserRuntime } = await import("../supervisor/local-browser-runtime.js");
+      const { sessionFilesRoot } = await import("@opensteer/browser-runtime-core");
+      const { FakeSink, FakeTicketVerifier, validClaims } =
+        await import("@opensteer/browser-runtime-core/test-support");
+      const { createLocalTabId } = await import("@opensteer/core");
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-open-")));
+      const scope = new AsyncLocalStorage<{ id?: ReturnType<typeof createLocalTabId> }>();
+      const launcher = new ElectronBrowserLauncher({
+        pagePolicyPreloadPath: "/policy.cjs",
+        localProfileRoot: root,
+        downloads: { accept: vi.fn() },
+        initialSurface: () => scope.getStore()?.id,
+      });
+      const verifier = new FakeTicketVerifier();
+      const runtime = new DesktopBrowserRuntime(
+        {
+          launcher,
+          localProfiles: { root },
+          ticketVerifier: verifier,
+          runtimeId: "runtime_test",
+          sessionFilesRoot: sessionFilesRoot(root),
+        },
+        scope,
+      );
+      const load = Promise.withResolvers<void>();
+      try {
+        await runtime.prepare();
+        const binding: LocalProfileBinding = {
+          version: 1,
+          deploymentId: createId("deployment"),
+          profileId: createId("browserProfile"),
+          runnerId: createId("runner"),
+          bindingId: randomUUID(),
+          storageInstanceId: runtime.localProfileStorage!.storageInstanceId,
+          engine: "electron",
+        };
+        const profile = {
+          kind: "profile-local" as const,
+          binding,
+          initialized: false,
+          readyUrl: "https://host.test/ready",
+        };
+        const input = {
+          type: "open" as const,
+          deploymentId: binding.deploymentId,
+          runnerId: binding.runnerId,
+          profileId: kind === "profile" ? binding.profileId : null,
+          tabId: createLocalTabId(),
+          url: "https://instant.test/",
+        };
+        if (kind === "profile") {
+          await expect(runtime.openLocalPage(input)).rejects.toThrow();
+          verifier.setClaims("provision", validClaims({ identity: profile }));
+          await (await runtime.attach("provision", new FakeSink())).close();
+          await expect(
+            runtime.openLocalPage({ ...input, runnerId: createId("runner") }),
+          ).rejects.toThrow();
+          await expect(
+            runtime.openLocalPage({ ...input, deploymentId: createId("deployment") }),
+          ).rejects.toThrow();
+        }
+        const tokens = verifier.tokens.length;
+        electron.pageLoad = () => load.promise;
+        const local = await runtime.openLocalPage(input);
+        const view = electron.views.at(-1)!;
+        expect(view.initialWebContents.loadURL).toHaveBeenCalledExactlyOnceWith(input.url);
+        expect(verifier.tokens).toHaveLength(tokens);
+        const placement = local.presentSurface(local.sessionId, input.tabId, "window")!;
+        expect(electronPagePresentation(placement.page)?.view).toBe(view);
+        await placement.follow({ width: 970, height: 600 }, "window");
+        expect(placement.geometry()?.geometry.person.width).toBe(970);
+        // A Host attachment must acquire the popup's existing view after its opener closes.
+        const popup = vi.fn<NonNullable<typeof local.onPopup>>();
+        local.onPopup = popup;
+        const popupUrl = "https://child.test/";
+        const open = view.webContents.setWindowOpenHandler.mock.calls[0]![0];
+        open({ url: popupUrl, disposition: "foreground-tab" }).createWindow({});
+        expect(popup).toHaveBeenCalledOnce();
+        const child = popup.mock.calls[0]![0];
+        const popupView = electron.views.at(-1)!;
+        expect(child.tabId).not.toBe(input.tabId);
+        expect(launcher.hasLocalPage(child.tabId)).toBe(true);
+        expect(child.page.openedInBackground).toBe(false);
+        expect(electronPagePresentation(child.page)?.view).toBe(popupView);
+        const guest = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+        const count = electron.views.length;
+        if (kind === "guest") {
+          verifier.setClaims(
+            "agent-guest",
+            validClaims({
+              creationOrigin: "agent",
+              identity: { kind: "fresh" },
+              tabRestoreVersion: 1,
+              initialSurfaceId: input.tabId,
+            }),
+          );
+          await expect(runtime.attach("agent-guest", new FakeSink())).rejects.toThrow();
+          expect(electron.views).toHaveLength(count);
+        }
+        for (const token of ["reconnect", "agent"]) {
+          const claims = validClaims({
+            sessionId: BrowserSessionIdSchema.parse(`bsn_${randomUUID()}`),
+            actor: token === "agent" ? "agent" : "person",
+            creationOrigin: "person",
+            identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
+            tabRestoreVersion: 1,
+            initialSurfaceId: input.tabId,
+            initialNavigation: { operationKey: token, url: input.url },
+          });
+          verifier.setClaims(token, claims);
+          const attached = await runtime.attach(token, new FakeSink());
+          const remote = runtime.presentSurface(claims.sessionId, input.tabId)!;
+          expect(remote.page).toBe(local.page);
+          await placement.follow({ width: 974, height: 600 }, "window");
+          expect(remote.geometry()?.geometry.person.width).toBe(974);
+          expect(electron.views).toHaveLength(count);
+          expect(view.initialWebContents.loadURL).toHaveBeenCalledOnce();
+          remote.release();
+          await attached.close();
+          expect(local.page.isClosed()).toBe(false);
+          await placement.follow({ width: 980, height: 600 }, "window");
+          expect(placement.geometry()?.geometry.person.width).toBe(980);
+        }
+        placement.release();
+        await local.page.close();
+        expect(launcher.hasLocalPage(input.tabId)).toBe(false);
+        expect(child.page.isClosed()).toBe(false);
+        if (kind === "guest") expect(guest.clearStorageData).not.toHaveBeenCalled();
+        const claims = validClaims({
+          sessionId: BrowserSessionIdSchema.parse("bsn_" + randomUUID()),
+          creationOrigin: "person",
+          identity: kind === "profile" ? { ...profile, initialized: true } : { kind: "fresh" },
+          tabRestoreVersion: 1,
+          initialSurfaceId: child.tabId,
+          initialNavigation: { operationKey: "popup", url: popupUrl },
+        });
+        verifier.setClaims("popup", claims);
+        const attached = await runtime.attach("popup", new FakeSink());
+        const borrowed = runtime.presentSurface(claims.sessionId, child.tabId)!;
+        expect(borrowed.page).toBe(child.page);
+        expect(electron.views).toHaveLength(count);
+        expect(popupView.initialWebContents.loadURL).toHaveBeenCalledOnce();
+        borrowed.release();
+        await attached.close();
+        expect(child.page.isClosed()).toBe(false);
+        expect(child.borrowed).toBe(false);
+        if (kind === "profile") {
+          await runtime.deleteLocalProfile(binding, randomUUID());
+          await expect(
+            runtime.openLocalPage({ ...input, tabId: createLocalTabId() }),
+          ).rejects.toThrow();
+        } else {
+          expect(guest.clearStorageData).not.toHaveBeenCalled();
+          await child.page.close();
+          await vi.waitFor(() => expect(guest.clearStorageData).toHaveBeenCalledOnce());
+          expect(guest.clearCache).toHaveBeenCalledOnce();
+          await runtime.shutdown();
+          expect(guest.clearStorageData).toHaveBeenCalledOnce();
+          await expect(
+            runtime.openLocalPage({ ...input, tabId: createLocalTabId() }),
+          ).rejects.toThrow();
+        }
+        expect(child.page.isClosed()).toBe(true);
+        expect(launcher.hasLocalPage(child.tabId)).toBe(false);
+        expect(local.page.isClosed()).toBe(true);
+      } finally {
+        load.resolve();
+        electron.pageLoad = undefined;
+        await runtime.shutdown();
+        launcher.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("shares an ephemeral jar only among living human Guest tabs", async () => {
+    const { createLocalTabId } = await import("@opensteer/core");
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+    });
+    const runtime = { hasSession: () => false, presentSurface: () => null };
+    const deploymentId = createId("deployment");
+    const runnerId = createId("runner");
+    const open = (runner = runnerId) =>
+      launcher.openLocalPage(
+        {
+          type: "open",
+          deploymentId,
+          runnerId: runner,
+          profileId: null,
+          tabId: createLocalTabId(),
+          url: "about:blank",
+        },
+        runtime,
+        null,
+      );
+    try {
+      const first = await open();
+      const guest = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+      const partition = vi.mocked(session.fromPartition).mock.calls.at(-1)![0];
+      expect(partition).not.toMatch(/^persist:/);
+      await expect(open(createId("runner"))).rejects.toThrow("another computer");
+      const second = await open();
+      expect(vi.mocked(session.fromPartition).mock.results.at(-1)!.value).toBe(guest);
+      const agent = await launcher.launch({
+        partitionKey: "session:agent-guest",
+        storage: { kind: "guest" },
+        initialViewport: { width: 800, height: 600, devicePixelRatio: 1 },
+      });
+      expect(vi.mocked(session.fromPartition).mock.results.at(-1)!.value).not.toBe(guest);
+      await agent.close();
+      await first.page.close();
+      expect(guest.clearStorageData).not.toHaveBeenCalled();
+      await second.page.close();
+      await vi.waitFor(() => expect(guest.clearStorageData).toHaveBeenCalledOnce());
+      const third = await open();
+      expect(vi.mocked(session.fromPartition).mock.calls.at(-1)![0]).not.toBe(partition);
+      // A deployment switch retires this jar before the old pages finish closing.
+      launcher.retireLocalGuest();
+      const nextRunner = createId("runner");
+      const next = await open(nextRunner);
+      const nextJar = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+      await third.page.close();
+      const sibling = await open(nextRunner);
+      expect(vi.mocked(session.fromPartition).mock.results.at(-1)!.value).toBe(nextJar);
+      await Promise.all([next.page.close(), sibling.page.close()]);
+    } finally {
+      launcher.close();
+    }
+  });
+
+  it("wipes active human Guest session on hard launcher.close() and cleans up requestHumanClose listeners safely", async () => {
+    const { createLocalTabId } = await import("@opensteer/core");
+    const launcher = new ElectronBrowserLauncher({
+      downloads: { accept: vi.fn() },
+      pagePolicyPreloadPath: "/policy.cjs",
+    });
+    const runtime = { hasSession: () => false, presentSurface: () => null };
+    const deploymentId = createId("deployment");
+    const runnerId = createId("runner");
+    const openGuest = () =>
+      launcher.openLocalPage(
+        {
+          type: "open",
+          deploymentId,
+          runnerId,
+          profileId: null,
+          tabId: createLocalTabId(),
+          url: "about:blank",
+        },
+        runtime,
+        null,
+      );
+    try {
+      const first = await openGuest();
+      const firstView = electron.views.at(-1)!;
+      const firstContents = firstView.webContents;
+      const guestSession = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+
+      // Stay on beforeunload -> resolves false and removes both listeners from live WebContents.
+      firstContents.close.mockImplementationOnce(() => {
+        for (const [event, listener] of firstContents.once.mock.calls) {
+          if (event === "will-prevent-unload") {
+            (listener as (event: { preventDefault: () => void }) => void)({
+              preventDefault: vi.fn(),
+            });
+          }
+        }
+      });
+      firstContents.off.mockClear();
+      expect(await first.page.requestHumanClose?.()).toBe(false);
+      expect(firstContents.off).toHaveBeenCalledWith("will-prevent-unload", expect.any(Function));
+      expect(firstContents.off).toHaveBeenCalledWith("destroyed", expect.any(Function));
+
+      // Leave -> destroys WebContents and resolves true without calling off() on destroyed WebContents.
+      firstContents.off.mockClear();
+      firstContents.close.mockImplementationOnce(() => {
+        firstContents.isDestroyed.mockReturnValue(true);
+        for (const [event, listener] of [
+          ...firstContents.on.mock.calls,
+          ...firstContents.once.mock.calls,
+        ]) {
+          if (event === "destroyed") (listener as () => void)();
+        }
+      });
+      expect(await first.page.requestHumanClose?.()).toBe(true);
+      expect(firstContents.off).not.toHaveBeenCalled();
+
+      // Open another Guest tab and hard-close launcher without closing the tab first:
+      // launcher.close() must still wipe cache and storage on the lingering Guest session.
+      await vi.waitFor(() => expect(guestSession.clearStorageData).toHaveBeenCalledOnce());
+      await openGuest();
+      const secondGuest = vi.mocked(session.fromPartition).mock.results.at(-1)!.value;
+      expect(secondGuest.clearCache).not.toHaveBeenCalled();
+      expect(secondGuest.clearStorageData).not.toHaveBeenCalled();
+      launcher.close();
+      expect(secondGuest.clearCache).toHaveBeenCalledOnce();
+      expect(secondGuest.clearStorageData).toHaveBeenCalledOnce();
+    } finally {
+      launcher.close();
+    }
+  });
+});

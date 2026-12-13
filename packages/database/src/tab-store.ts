@@ -15,6 +15,7 @@ import {
   type BrowserProfileId,
   type BrowserSessionId,
   type ClosedPosition,
+  type DeviceId,
   type PageBinding,
   type TabGroupId,
   type TabId,
@@ -27,7 +28,7 @@ import { BrowserFaviconSchema } from "@opensteer/protocol";
 import type { TabGroupUpdateInput, TabOrganizeInput } from "@opensteer/protocol";
 import { canonicalJson } from "@opensteer/shared/canonicalJson";
 import { createHash, randomUUID } from "node:crypto";
-import { sql, type Kysely, type Selectable, type Transaction } from "kysely";
+import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } from "kysely";
 import { z } from "zod";
 import type { DatabaseSchema } from "./schema.js";
 import { withPersonalReadTransaction } from "./personal-transaction.js";
@@ -76,8 +77,10 @@ export type TabTransaction = Transaction<DatabaseSchema>;
 export type TabWrite = Pick<
   TabRecord,
   "id" | "ownerId" | "kind" | "computerId" | "title" | "openedBy"
-> &
-  Partial<
+> & {
+  /** The browser claimed this new surface during this open, before its first descriptor. */
+  readonly freshPage?: true;
+} & Partial<
     Pick<
       TabRecord,
       | "url"
@@ -103,6 +106,43 @@ export interface TabMutation {
   replayed?: boolean;
   currentLayout?: TabLayout;
 }
+export interface LocalTabSyncEntry {
+  readonly tabId: TabId;
+  readonly profileId: BrowserProfileId | null;
+  readonly profileName: string | null;
+  readonly guestContextId?: string | null;
+  readonly url: string;
+  readonly title: string;
+  readonly openerTabId?: TabId | null;
+  readonly afterTabId?: TabId | null;
+  readonly generation?: number;
+}
+export interface LocalTabSyncInput {
+  readonly ownerId: UserId;
+  readonly computerId: DeviceId;
+  readonly tabs: readonly LocalTabSyncEntry[];
+  readonly closedTabIds?: readonly TabId[];
+  readonly tombstonedTabIds?: ReadonlySet<TabId>;
+}
+export interface LocalTabSyncMutation {
+  readonly tabIds: TabId[];
+  readonly closedTabIds: TabId[];
+  readonly closedGuestTabIds: TabId[];
+  readonly closeTabIds: TabId[];
+  readonly layout: TabLayout;
+  readonly replayed?: boolean;
+  readonly currentLayout?: TabLayout;
+}
+function guestTabHash(ownerId: UserId, tabId: TabId): string {
+  return createHash("sha256")
+    .update(ownerId + ":" + tabId)
+    .digest("hex");
+}
+
+/** A closed Guest page retains no browsing content. */
+export function isGuestPageTab(row: Pick<TabRecord, "kind" | "profileId">): boolean {
+  return row.kind === "page" && row.profileId === null;
+}
 interface TabMutationState {
   rows: TabRecord[];
   layout: TabLayout;
@@ -111,12 +151,14 @@ interface TabMutationState {
 interface TabMutationMeta {
   readonly replayed: boolean;
   readonly currentLayout?: TabLayout;
+  readonly changedTabIds?: readonly TabId[];
+  readonly layoutChanged?: boolean;
   /** The row this transaction inserted, never a replay's historical generation. */
   readonly insertedPage?: TabRecord;
 }
-const mutationMeta = new WeakMap<TabMutation, TabMutationMeta>();
+const mutationMeta = new WeakMap<TabMutation | LocalTabSyncMutation, TabMutationMeta>();
 /** Local commit witnesses stay out of the serialized command receipt. */
-export function tabMutationMeta(mutation: TabMutation): TabMutationMeta {
+export function tabMutationMeta(mutation: TabMutation | LocalTabSyncMutation): TabMutationMeta {
   return (
     mutationMeta.get(mutation) ?? {
       replayed: mutation.replayed === true,
@@ -126,6 +168,14 @@ export function tabMutationMeta(mutation: TabMutation): TabMutationMeta {
 }
 const resultSchema = z.object({ tabIds: z.array(TabIdSchema), layout: TabLayoutSchema });
 const replaySchema = z.object({ request: z.string(), result: resultSchema });
+const localSyncResultSchema = z.object({
+  tabIds: z.array(TabIdSchema),
+  closedTabIds: z.array(TabIdSchema),
+  closedGuestTabIds: z.array(TabIdSchema),
+  closeTabIds: z.array(TabIdSchema),
+  layout: TabLayoutSchema,
+});
+const localSyncReplaySchema = z.object({ request: z.string(), result: localSyncResultSchema });
 const restoreUrl = z
   .string()
   .min(1)
@@ -213,6 +263,23 @@ function insert(layout: TabLayout, id: TabId, destination?: ClosedPosition | nul
       { kind: "tab", tabId: id },
     );
   } else layout.items.push({ kind: "tab", tabId: id });
+}
+function insertAfter(layout: TabLayout, id: TabId, afterTabId: TabId): void {
+  for (let i = 0; i < layout.items.length; i++) {
+    const item = layout.items[i]!;
+    if (item.kind === "tab" && item.tabId === afterTabId) {
+      layout.items.splice(i + 1, 0, { kind: "tab", tabId: id });
+      return;
+    }
+    if (item.kind === "group") {
+      const idx = item.group.tabIds.indexOf(afterTabId);
+      if (idx >= 0) {
+        item.group.tabIds.splice(idx + 1, 0, id);
+        return;
+      }
+    }
+  }
+  layout.items.push({ kind: "tab", tabId: id });
 }
 export function tabIconRef(lineageId: BrowserSessionId, favicon: string): string {
   return createHash("sha256").update(lineageId).update("\0").update(favicon).digest("base64url");
@@ -392,6 +459,7 @@ export class TabStore {
       .selectAll()
       .where("ownerId", "=", ownerId)
       .where("closedAt", "is not", null)
+      .where((eb) => eb.or([eb("kind", "!=", "page"), eb("profileId", "is not", null)]))
       .orderBy("closedAt", "desc")
       .orderBy("id")
       .executeTakeFirst(databaseOperationOptions());
@@ -416,7 +484,8 @@ export class TabStore {
       .executeTakeFirstOrThrow(databaseOperationOptions());
     const rows = await tx
       .selectFrom("personalTabs")
-      .selectAll()
+      .select(inventoryColumns)
+      .select(sql<null>`null`.as("favicon"))
       .where("ownerId", "=", ownerId)
       .where((eb) =>
         onlyTabIds
@@ -433,6 +502,9 @@ export class TabStore {
                         .select("id")
                         .where("ownerId", "=", ownerId)
                         .where("closedAt", "is not", null)
+                        .where((eb2) =>
+                          eb2.or([eb2("kind", "!=", "page"), eb2("profileId", "is not", null)]),
+                        )
                         .orderBy("closedAt", "desc")
                         .orderBy("id")
                         .limit(1),
@@ -497,7 +569,16 @@ export class TabStore {
         closed = [includeClosed.id, ...(singleton ? [singleton.id] : [])];
       }
       const state: TabMutationState = await this.#lock(tx, ownerId, closed);
-      const request = canonicalJson(input);
+      const rawRequest = canonicalJson(input);
+      const isGuestOpen =
+        type === "tab.open" &&
+        !Array.isArray(includeClosed) &&
+        includeClosed !== "latest" &&
+        includeClosed.kind === "page" &&
+        (includeClosed.profileId ?? null) === null;
+      const request = isGuestOpen
+        ? `sha256:${createHash("sha256").update(rawRequest).digest("hex")}`
+        : rawRequest;
       const replay = await tx
         .selectFrom("commands")
         .select(["type", "payload"])
@@ -509,7 +590,7 @@ export class TabStore {
         replay &&
         replay.type === type &&
         parsedReplay?.success &&
-        parsedReplay.data.request === request
+        (parsedReplay.data.request === request || parsedReplay.data.request === rawRequest)
           ? parsedReplay.data.result
           : null;
       await authorize?.(tx, state.rows, state.layout, matchingReplay?.tabIds);
@@ -602,10 +683,23 @@ export class TabStore {
         const held =
           rows.find((row) => row.id === input.id) ??
           (await this.singleton(input.ownerId, input, tx));
+        // Only a newly claimed surface with unchanged membership cannot have closed.
+        // Replayed opens, runtime descriptors and a close racing acquisition need the digest.
+        const closedGuest =
+          !held &&
+          input.kind === "page" &&
+          !input.profileId &&
+          (!input.freshPage || membershipRevision !== layout.revision) &&
+          (await this.closedGuestTabs(input.ownerId, [input.id], tx)).has(input.id);
+        if (
+          (held?.closedAt || closedGuest) &&
+          membershipRevision !== undefined &&
+          membershipRevision !== layout.revision
+        )
+          failure("conflict", "This tab was closed while its target was being acquired.");
+        if (closedGuest) failure("not_found", "This Guest tab has closed.");
         if (held) {
           if (held.closedAt) {
-            if (membershipRevision !== undefined && membershipRevision !== layout.revision)
-              failure("conflict", "This tab was closed while its target was being acquired.");
             await tx
               .updateTable("personalTabs")
               .set({
@@ -707,9 +801,9 @@ export class TabStore {
       authorize,
       async (tx, { rows, layout }) => {
         const row = tabId
-          ? rows.find((row) => row.id === tabId)
+          ? rows.find((row) => row.id === tabId && !isGuestPageTab(row))
           : rows
-              .filter((row) => row.closedAt)
+              .filter((row) => row.closedAt && !isGuestPageTab(row))
               .sort(
                 (a, b) => b.closedAt!.getTime() - a.closedAt!.getTime() || a.id.localeCompare(b.id),
               )[0];
@@ -945,24 +1039,424 @@ export class TabStore {
       },
     );
   }
-  /** Marks the rows closed where the layout holds them, then takes them out of it. */
+  /**
+   * Marks retained tabs closed where the layout holds them, hard-deletes Guest page tabs so zero
+   * URL/title/site/closed-tab row lingers in Postgres, then takes all closed tabs out of layout.
+   */
   async #closeRows(tx: TabTransaction, open: readonly TabRecord[], layout: TabLayout) {
-    for (const row of open)
+    if (!open.length) return;
+    const guestIds: TabId[] = [];
+    const retainedValues: RawBuilder<unknown>[] = [];
+    for (const row of open) {
+      if (isGuestPageTab(row)) {
+        guestIds.push(row.id);
+        continue;
+      }
+      retainedValues.push(
+        sql`(${row.id}::text, ${JSON.stringify(position(layout, row.id))}::jsonb)`,
+      );
+    }
+    if (retainedValues.length) {
+      const now = new Date();
+      // The closed tab lets go of its page in its own commit: no reopen, restore or bind ever
+      // finds that page again, before or after a restart, awake or parked. A page no open row
+      // binds is ended wherever the Home learns a session's pages.
+      await sql`update personal_tabs t
+        set closed_at = ${now},
+            updated_at = ${now},
+            generation = t.generation + 1,
+            closed_position = v.closed_position,
+            page_binding = null
+        from (values ${sql.join(retainedValues)}) v(id, closed_position)
+        where t.id = v.id`.execute(tx, databaseOperationOptions());
+    }
+    if (guestIds.length) {
+      // #lock holds NO KEY UPDATE. Upgrade a batch in key order before deleting the rows.
+      if (guestIds.length > 1)
+        await tx
+          .selectFrom("personalTabs")
+          .select("id")
+          .where("id", "in", guestIds)
+          .orderBy("id")
+          // FOR UPDATE: Guest rows are deleted below.
+          .forUpdate()
+          .execute(databaseOperationOptions());
       await tx
-        .updateTable("personalTabs")
-        .set({
-          closedAt: new Date(),
-          updatedAt: new Date(),
-          generation: row.generation + 1,
-          closedPosition: sql`${JSON.stringify(position(layout, row.id))}::jsonb`,
-          // The closed tab lets go of its page in its own commit: no reopen, restore or bind ever
-          // finds that page again, before or after a restart, awake or parked. A page no open row
-          // binds is ended wherever the Home learns a session's pages.
-          pageBinding: null,
-        })
-        .where("id", "=", row.id)
+        .deleteFrom("personalTabs")
+        .where("id", "in", guestIds)
         .execute(databaseOperationOptions());
+
+      // The layout lock serializes registration for this owner. Expiry spans all owners,
+      // so lock the existing digests for both the prune and the upsert in one order.
+      const hashes = guestIds.map((id) => guestTabHash(open[0]!.ownerId, id));
+      const existing = await tx
+        .selectFrom("guestTabTombstones")
+        .select("tabIdHash")
+        .where((eb) =>
+          eb.or([eb("expiresAt", "<=", sql<Date>`now()`), eb("tabIdHash", "in", hashes)]),
+        )
+        .orderBy("tabIdHash")
+        // FOR UPDATE: Expired digests are deleted below.
+        .forUpdate()
+        .execute(databaseOperationOptions());
+      if (existing.length)
+        await tx
+          .deleteFrom("guestTabTombstones")
+          .where("expiresAt", "<=", sql<Date>`now()`)
+          .execute(databaseOperationOptions());
+      await tx
+        .insertInto("guestTabTombstones")
+        .values(
+          hashes.map((tabIdHash) => ({
+            tabIdHash,
+            expiresAt: sql<Date>`now() + interval '7 days'`,
+          })),
+        )
+        .onConflict((conflict) =>
+          conflict
+            .column("tabIdHash")
+            .doUpdateSet({ expiresAt: sql<Date>`now() + interval '7 days'` }),
+        )
+        .execute(databaseOperationOptions());
+    }
     removeIds(layout, new Set(open.map((row) => row.id)));
+  }
+
+  async closedGuestTabs(
+    ownerId: UserId,
+    ids: readonly TabId[],
+    database: TabDatabase = this.database,
+  ): Promise<Set<TabId>> {
+    if (!ids.length) return new Set();
+    const byHash = new Map(ids.map((id) => [guestTabHash(ownerId, id), id]));
+    const matches = await database
+      .selectFrom("guestTabTombstones")
+      .select("tabIdHash")
+      .where("tabIdHash", "in", [...byHash.keys()])
+      .where("expiresAt", ">", sql<Date>`now()`)
+      .execute(databaseOperationOptions());
+    return new Set(matches.map(({ tabIdHash }) => byHash.get(tabIdHash)!));
+  }
+
+  /**
+   * Declarative, idempotent registration/sync of locally-owned device page tabs into the shared
+   * `TabLayout`. Never resurrects tabs already closed at a newer generation or tombstoned Guest
+   * tab IDs; instead returns those IDs in `closeTabIds` so the device closes its stale copy.
+   */
+  async syncLocal(
+    input: LocalTabSyncInput,
+    key: string,
+    commandType: "tab.registerLocal" | "tab.syncLocal" = "tab.syncLocal",
+    authorize?: TabAuthorization,
+    intent: unknown = input,
+  ): Promise<LocalTabSyncMutation> {
+    z.string().min(1).max(255).parse(key);
+    for (const tab of input.tabs) TabIdSchema.parse(tab.tabId);
+    for (const id of input.closedTabIds ?? []) TabIdSchema.parse(id);
+    return commitPersonalMutation(this.database, async (tx, mutation) => {
+      const lockIds = [
+        ...new Set([...input.tabs.map((tab) => tab.tabId), ...(input.closedTabIds ?? [])]),
+      ];
+      const state = await this.#lock(tx, input.ownerId, lockIds);
+      // Hash request intent so Guest tab URLs/titles never linger in the `commands` ledger.
+      const request = `sha256:${createHash("sha256").update(canonicalJson(intent)).digest("hex")}`;
+      const replay = await tx
+        .selectFrom("commands")
+        .select(["type", "payload"])
+        .where("requestedBy", "=", input.ownerId)
+        .where("idempotencyKey", "=", key)
+        .executeTakeFirst(databaseOperationOptions());
+      const parsedReplay = replay ? localSyncReplaySchema.safeParse(replay.payload) : null;
+      const matchingReplay =
+        replay &&
+        replay.type === commandType &&
+        parsedReplay?.success &&
+        parsedReplay.data.request === request
+          ? parsedReplay.data.result
+          : null;
+      await authorize?.(tx, state.rows, state.layout, matchingReplay?.tabIds);
+      if (replay) {
+        if (!matchingReplay)
+          failure("conflict", "This operation key was already used for another command.");
+        const receipt: LocalTabSyncMutation = {
+          tabIds: matchingReplay.tabIds,
+          closedTabIds: matchingReplay.closedTabIds,
+          closedGuestTabIds: matchingReplay.closedGuestTabIds,
+          closeTabIds: matchingReplay.closeTabIds,
+          layout: matchingReplay.layout,
+        };
+        mutationMeta.set(receipt, { replayed: true, currentLayout: state.layout });
+        return receipt;
+      }
+
+      const beforeLayout = JSON.stringify(state.layout.items);
+      const rowsById = new Map<TabId, TabRecord>(state.rows.map((row) => [row.id, row]));
+      const layoutIds = new Set<TabId>(tabLayoutIds(state.layout));
+      const closedInputSet = new Set(input.closedTabIds ?? []);
+      const changedTabIds = new Set<TabId>();
+      const closedTabIds: TabId[] = [];
+      const closedGuestTabIds: TabId[] = [];
+      const closeTabIds: TabId[] = [];
+      const syncedTabIds: TabId[] = [];
+
+      if (closedInputSet.size) {
+        const toClose = state.rows.filter(
+          (row) =>
+            !row.closedAt &&
+            row.kind === "page" &&
+            row.computerId === input.computerId &&
+            closedInputSet.has(row.id),
+        );
+        if (toClose.length) {
+          await this.#closeRows(tx, toClose, state.layout);
+          const closedNow = new Date();
+          for (const row of toClose) {
+            closedTabIds.push(row.id);
+            changedTabIds.add(row.id);
+            layoutIds.delete(row.id);
+            if (isGuestPageTab(row)) {
+              closedGuestTabIds.push(row.id);
+              rowsById.delete(row.id);
+            } else {
+              rowsById.set(row.id, {
+                ...row,
+                closedAt: closedNow,
+                generation: row.generation + 1,
+                pageBinding: null,
+              });
+            }
+          }
+        }
+      }
+
+      const missingGuests = input.tabs.flatMap(({ tabId, profileId }) =>
+        profileId === null &&
+        !rowsById.has(tabId) &&
+        !closedInputSet.has(tabId) &&
+        !input.tombstonedTabIds?.has(tabId)
+          ? [tabId]
+          : [],
+      );
+      const closedGuests = await this.closedGuestTabs(input.ownerId, missingGuests, tx);
+      const seenInBatch = new Set<TabId>();
+      const updateValues: RawBuilder<unknown>[] = [];
+      const insertValues: {
+        id: TabId;
+        ownerId: UserId;
+        kind: "page";
+        computerId: DeviceId;
+        title: string;
+        openedBy: RawBuilder<TabOpenedBy>;
+        url: string;
+        profileId: BrowserProfileId | null;
+        profileName: string | null;
+        pluginId: null;
+        windowId: null;
+        windowApp: null;
+        pageBinding: null;
+        favicon: null;
+        iconRef: null;
+        previewRef: null;
+        previewWidth: null;
+        previewHeight: null;
+        openerTabId: TabId | null;
+        closedPosition: null;
+      }[] = [];
+      const now = new Date();
+      for (const entry of input.tabs) {
+        if (closedInputSet.has(entry.tabId) || seenInBatch.has(entry.tabId)) continue;
+        seenInBatch.add(entry.tabId);
+
+        if (input.tombstonedTabIds?.has(entry.tabId) || closedGuests.has(entry.tabId)) {
+          closeTabIds.push(entry.tabId);
+          continue;
+        }
+
+        const existing = rowsById.get(entry.tabId);
+        if (existing) {
+          if (existing.closedAt !== null) {
+            // Never resurrect a tab that is already closed on the Host.
+            closeTabIds.push(entry.tabId);
+            continue;
+          }
+          if (
+            existing.kind !== "page" ||
+            existing.computerId !== input.computerId ||
+            existing.profileId !== entry.profileId
+          ) {
+            closeTabIds.push(entry.tabId);
+            continue;
+          }
+          if (entry.generation !== undefined && existing.generation > entry.generation) {
+            // Host already moved past this local incarnation (e.g. reopened to a newer generation).
+            syncedTabIds.push(entry.tabId);
+            continue;
+          }
+          const title = outsideName(entry.title, 1024);
+          const url = storablePageUrl(entry.url) ? entry.url : (existing.url ?? "about:blank");
+          const crossOrigin =
+            existing.previewRef !== null &&
+            existing.url !== null &&
+            pageOrigin(existing.url) !== pageOrigin(url);
+          if (
+            existing.title !== title ||
+            existing.url !== url ||
+            existing.profileName !== entry.profileName ||
+            crossOrigin
+          ) {
+            updateValues.push(
+              sql`(${entry.tabId}, ${title}, ${url}, ${entry.profileName}::text, ${crossOrigin}::boolean)`,
+            );
+            changedTabIds.add(entry.tabId);
+          }
+          syncedTabIds.push(entry.tabId);
+          continue;
+        }
+
+        const title = outsideName(entry.title, 1024);
+        const url = storablePageUrl(entry.url) ? entry.url : "about:blank";
+        insertValues.push({
+          id: entry.tabId,
+          ownerId: input.ownerId,
+          kind: "page",
+          computerId: input.computerId,
+          title,
+          openedBy: sql<TabOpenedBy>`${JSON.stringify("person")}::jsonb`,
+          url,
+          profileId: entry.profileId,
+          profileName: entry.profileName,
+          pluginId: null,
+          windowId: null,
+          windowApp: null,
+          pageBinding: null,
+          favicon: null,
+          iconRef: null,
+          previewRef: null,
+          previewWidth: null,
+          previewHeight: null,
+          openerTabId: entry.openerTabId ?? null,
+          closedPosition: null,
+        });
+        if (entry.afterTabId && layoutIds.has(entry.afterTabId)) {
+          insertAfter(state.layout, entry.tabId, entry.afterTabId);
+        } else if (entry.openerTabId && layoutIds.has(entry.openerTabId)) {
+          insert(state.layout, entry.tabId, position(state.layout, entry.openerTabId));
+        } else {
+          insert(state.layout, entry.tabId);
+        }
+        layoutIds.add(entry.tabId);
+        rowsById.set(entry.tabId, {
+          id: entry.tabId,
+          ownerId: input.ownerId,
+          kind: "page",
+          computerId: input.computerId,
+          title,
+          url,
+          profileId: entry.profileId,
+          profileName: entry.profileName,
+          pluginId: null,
+          windowId: null,
+          windowApp: null,
+          pageBinding: null,
+          favicon: null,
+          iconRef: null,
+          previewRef: null,
+          previewWidth: null,
+          previewHeight: null,
+          openerTabId: entry.openerTabId ?? null,
+          openedBy: "person",
+          generation: 1,
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+          closedPosition: null,
+        });
+        syncedTabIds.push(entry.tabId);
+        changedTabIds.add(entry.tabId);
+      }
+
+      if (updateValues.length) {
+        await sql`update personal_tabs t
+          set title = v.title,
+              url = v.url,
+              profile_name = v.profile_name,
+              preview_ref = case when v.clear_preview then null else t.preview_ref end,
+              preview_width = case when v.clear_preview then null else t.preview_width end,
+              preview_height = case when v.clear_preview then null else t.preview_height end,
+              updated_at = ${now}
+          from (values ${sql.join(updateValues)}) v(id, title, url, profile_name, clear_preview)
+          where t.owner_id = ${input.ownerId} and t.id = v.id`.execute(
+          tx,
+          databaseOperationOptions(),
+        );
+      }
+      if (insertValues.length) {
+        await tx
+          .insertInto("personalTabs")
+          .values(insertValues)
+          .execute(databaseOperationOptions());
+      }
+
+      const layoutChanged = JSON.stringify(state.layout.items) !== beforeLayout;
+      if (layoutChanged) {
+        state.layout.revision++;
+        await this.#save(tx, input.ownerId, state.layout);
+        mutation.bumpResource("tab-layout");
+        mutation.bumpResource("tab");
+        if (changedTabIds.size) mutation.changeTabs([...changedTabIds]);
+      } else if (changedTabIds.size) {
+        mutation.bumpResource("tab");
+        mutation.changeTabs([...changedTabIds]);
+      }
+
+      const result: LocalTabSyncMutation = {
+        tabIds: syncedTabIds,
+        closedTabIds,
+        closedGuestTabIds,
+        closeTabIds,
+        layout: state.layout,
+      };
+      mutationMeta.set(result, {
+        replayed: false,
+        changedTabIds: [...changedTabIds],
+        layoutChanged,
+      });
+      // Pure no-op syncs write nothing to Postgres and skip commands-table bloat.
+      if (
+        commandType === "tab.syncLocal" &&
+        !layoutChanged &&
+        changedTabIds.size === 0 &&
+        closedTabIds.length === 0 &&
+        closeTabIds.length === 0
+      ) {
+        return result;
+      }
+      const principal = await tx
+        .selectFrom("principals")
+        .select("id")
+        .where("kind", "=", "user")
+        .where("userId", "=", input.ownerId)
+        .executeTakeFirstOrThrow(databaseOperationOptions());
+      await tx
+        .insertInto("commands")
+        .values({
+          id: createId("command"),
+          requestedBy: input.ownerId,
+          actorPrincipalId: principal.id,
+          authoritySource: sql`'{"kind":"personal"}'::jsonb`,
+          idempotencyKey: key,
+          type: commandType,
+          payload: sql`${JSON.stringify({ request, result })}::jsonb`,
+          status: "succeeded",
+          environmentId: null,
+          threadId: null,
+          runId: null,
+          dispatcherId: null,
+          lastError: null,
+        })
+        .execute(databaseOperationOptions());
+      return result;
+    });
   }
   async #latest(tx: TabTransaction, binding: PageBinding, ownerId: UserId) {
     const latest = await tx
@@ -1163,6 +1657,11 @@ export class TabStore {
     });
   }
 
+  async allowsPreview(ownerId: UserId, tabId: TabId): Promise<boolean> {
+    TabIdSchema.parse(tabId);
+    const row = await this.get(ownerId, tabId, false);
+    return row !== null && !isGuestPageTab(row);
+  }
   async setPreview(
     ownerId: UserId,
     tabId: TabId,

@@ -4,6 +4,67 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowserStateTest {
+  @Test fun onlyBareOriginsMayGainATrailingSlash() {
+    val navigation = BrowserNavigation()
+    val first = navigation.begin("https://example.org")
+    assertTrue(navigation.finish(first, "https://example.org/"))
+    val second = navigation.begin("https://example.org/app")
+    assertFalse(navigation.fail(second, "https://example.org/app/", -2, "late"))
+    assertTrue(navigation.finish(second, "https://example.org/app"))
+  }
+
+  @Test fun onlyTheCurrentAttemptCanFailAndRetryUsesItsUrl() {
+    val navigation = BrowserNavigation()
+    val url = "https://krillion.com/"
+    val old = navigation.begin(url)
+    val next = navigation.begin(url)
+    assertFalse(navigation.fail(old, url, -2, "late DNS"))
+    assertTrue(navigation.finish(next, url))
+    assertFalse(navigation.fail(next, url, -7, "after commit"))
+    val aborted = navigation.begin(url)
+    assertTrue(navigation.fail(aborted, url, -1, "net::ERR_ABORTED"))
+    assertNull(navigation.error)
+    assertNull(navigation.pending)
+    val cancelled = navigation.begin(url)
+    navigation.stop()
+    assertFalse(navigation.fail(cancelled, url, -6, "cancelled"))
+    assertNull(navigation.error)
+    for ((code, kind) in listOf(-2 to "dns", -6 to "connection-refused", -8 to "timeout", -7 to "offline", -11 to "tls")) {
+      val attempt = navigation.begin(url)
+      assertFalse(navigation.fail(attempt, "https://another.example/", code, "late"))
+      assertTrue(navigation.fail(attempt, url, code, "failure"))
+      assertEquals(kind, navigation.error?.get("kind"))
+      assertEquals(url, navigation.failedUrl)
+      assertNull(navigation.pending)
+    }
+    navigation.crash(url)
+    assertEquals("crashed", navigation.error?.get("kind"))
+    navigation.begin(navigation.failedUrl!!)
+    assertEquals(url, navigation.pending)
+    assertNull(navigation.error)
+  }
+
+  @Test fun boundedHistoryKeepsAbsolutePositions() {
+    assertEquals(0..1, BrowserNavigation.historyWindow(0, 2))
+    assertEquals(15..64, BrowserNavigation.historyWindow(40, 100))
+    assertEquals(50..99, BrowserNavigation.historyWindow(99, 100))
+  }
+
+  @Test fun popupsAreRetainedEvenWhenBothLiveSlotsAreOccupied() {
+    val pool = PoolLedger(retainedLimit = 2)
+    pool.create("person")
+    pool.create("agent")
+    pool.reserve("failed")
+    pool.destroy("failed")
+    for (id in listOf("first", "second", "third")) {
+      pool.reserve(id)
+      assertEquals(if (id == "third") listOf("first") else emptyList<String>(), pool.retain(id))
+    }
+    assertEquals(listOf("second", "third"), pool.retainedIds())
+    assertEquals(TabState.LIVE, pool.state("person"))
+    assertEquals(TabState.LIVE, pool.state("agent"))
+  }
+
   @Test fun queuedCallsCannotCrossAFence() {
     val gate = EpochGate()
     val issued = gate.epoch
@@ -79,5 +140,37 @@ class BrowserStateTest {
     assertEquals(listOf("execute-done", "adopt-done"), order)
     assertEquals(1, gate.epoch)
     assertEquals("stale-epoch", assertThrows(BrowserFailure::class.java) { gate.execute(0) {} }.reason)
+  }
+
+  @Test fun progressCoalescerThrottlesIntermediatesAndEmitsBoundariesImmediately() {
+    val coalescer = ProgressCoalescer(minIntervalMs = 55L)
+    assertEquals(ProgressCoalescer.Decision.Emit(0.0), coalescer.evaluate(0, 1000L))
+    assertEquals(ProgressCoalescer.Decision.Drop, coalescer.evaluate(0, 1010L))
+    assertEquals(ProgressCoalescer.Decision.Delayed(35L), coalescer.evaluate(25, 1020L))
+    assertEquals(0.37, coalescer.flush(37, 1055L)!!, 0.0001)
+    assertNull(coalescer.flush(37, 1060L))
+    assertEquals(ProgressCoalescer.Decision.Emit(1.0), coalescer.evaluate(100, 1070L))
+    assertEquals(ProgressCoalescer.Decision.Drop, coalescer.evaluate(100, 1080L))
+    coalescer.reset()
+    assertEquals(ProgressCoalescer.Decision.Emit(0.1), coalescer.evaluate(10, 1085L))
+  }
+
+  @Test fun metadataFingerprintAndHistoryKeysSkipIdenticalSnapshots() {
+    val base = TabMetadataFingerprint(
+      generation = 1, documentId = "doc-1", geometryRevision = 2L, captureRevision = 0L,
+      title = "Home", url = "https://example.com/", loading = true, navigationError = null,
+      pendingUrl = null, progressPercent = 25, historyVersion = 1, residency = "live",
+      canGoBack = false, canGoForward = false, width = 390, height = 844,
+    )
+    val same = base.copy()
+    val changed = base.copy(progressPercent = 26)
+    assertEquals(base, same)
+    assertNotEquals(base, changed)
+
+    val h1 = HistorySnapshotKey(0, listOf(HistoryEntryKey(0, "https://a.test/", "A")))
+    val h2 = HistorySnapshotKey(0, listOf(HistoryEntryKey(0, "https://a.test/", "A")))
+    val h3 = HistorySnapshotKey(0, listOf(HistoryEntryKey(0, "https://a.test/", "B")))
+    assertEquals(h1, h2)
+    assertNotEquals(h1, h3)
   }
 }

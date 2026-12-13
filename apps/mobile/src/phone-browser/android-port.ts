@@ -31,7 +31,19 @@ export function composeAndroidBrowserPort(
     onEvent(listener) {
       let active = true;
       let pending = Promise.resolve();
+      let lifecyclePending = Promise.resolve();
       const receive = (event: PhoneBrowserNativeEvent): Promise<void> => {
+        // A person opening a new window cannot wait behind a blocked remote send.
+        if (active && event.type === "popup" && event.isPersonOwned) return listener(event);
+        // Lifecycle transitions (foreground/background) stay serialized with each other without
+        // waiting behind a stalled remote send or Host reconnect inventory RPC.
+        if (event.type === "lifecycle") {
+          const next = lifecyclePending.then(async () => {
+            if (active) await listener(event);
+          });
+          lifecyclePending = next.catch(() => undefined);
+          return next;
+        }
         const next = pending.then(async () => {
           if (!active) return;
           const operation = listener(event);

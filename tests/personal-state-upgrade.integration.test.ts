@@ -31,6 +31,7 @@ import { uiReviewMigrationName } from "../packages/database/src/ui-review-migrat
 import { hostPluginsMigrationName } from "../packages/database/src/host-plugins-migration.js";
 import { browserSourceReconnectMigrationName } from "../packages/database/src/browser-source-reconnect-migration.js";
 import { uiRestoreMigrationName } from "../packages/database/src/ui-restore-migration.js";
+import { guestTabTombstonesMigrationName } from "../packages/database/src/guest-tab-tombstones-migration.js";
 import { agentEntityMigrationName } from "../packages/database/src/agent-entity-migration.js";
 import {
   removeOrganizationsMigrationName,
@@ -361,6 +362,7 @@ test("carries a person's work from a database the released Home last migrated th
       hostPluginsMigrationName,
       browserSourceReconnectMigrationName,
       uiRestoreMigrationName,
+      guestTabTombstonesMigrationName,
     ]);
     await migrateToLatest(database, {
       async getMigrations() {

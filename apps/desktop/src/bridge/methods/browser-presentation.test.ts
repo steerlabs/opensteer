@@ -10,6 +10,20 @@ describe("presentation IPC validation (A05/A06)", () => {
     [desktopBridgeChannels.browserIsLocal, { sessionId: "invalid" }],
     [
       desktopBridgeChannels.browserPresentationUpdate,
+      {
+        localPage: {
+          type: "open",
+          deploymentId: "dep_00000000-0000-4000-8000-000000000001",
+          runnerId: "rnr_00000000-0000-4000-8000-000000000002",
+          tabId: "bsf_00000000-0000-4000-8000-000000000003",
+          profileId: null,
+          url: "about:blank",
+          partition: "persist:chosen-by-renderer",
+        },
+      },
+    ],
+    [
+      desktopBridgeChannels.browserPresentationUpdate,
       { presentationId: "invalid", rect: { x: 0, y: 0, width: 100, height: 100 } },
     ],
     [

@@ -46,8 +46,10 @@ import WebKit
     closed["state"] = "closed"
     emit?("tabChanged", ["tabId": id, "metadata": closed])
     tabs.removeValue(forKey: id)
+    if !tabs.values.contains(where: { $0.storeSessionId == tab.storeSessionId }) {
+      stores.endGuest(tab.storeSessionId)
+    }
     if !tabs.values.contains(where: { $0.sessionId == tab.sessionId }) {
-      stores.endGuest(tab.sessionId)
       files.finishSession(tab.sessionId)
     }
     capture.refresh()
@@ -162,26 +164,58 @@ import WebKit
         self.cancelDialog(tab)
         self.cancelChooser(tab)
         let id = input.navigationId ?? UUID().uuidString
-        var submitted: WKNavigation?
+        let submitted: WKNavigation?
+        let destination: URL?
         switch input.kind {
         case "go":
           guard let address = input.url else { throw BrowserRefusal.invalidArgument }
-          if address == "about:blank" {
-            tab.readiness.provisional()
-            submitted = self.loadBlank(view)
-            break
+          destination = address == "about:blank" ? nil : try self.webURL(address)
+          submitted = destination.map { view.load(URLRequest(url: $0)) } ?? self.loadBlank(view)
+        case "back", "forward", "goToHistory":
+          let list = view.backForwardList
+          let current = list.backList.count
+          let index: Int
+          if input.kind == "back" { index = current - 1 }
+          else if input.kind == "forward" { index = current + 1 }
+          else if let target = input.historyIndex { index = target }
+          else { throw BrowserRefusal.invalidArgument }
+          guard index >= 0, index <= current + list.forwardList.count, index != current,
+            let item = list.item(at: index - current) else { throw BrowserRefusal.notActionable }
+          destination = item.url
+          submitted = view.go(to: item)
+        case "reload":
+          if let failed = tab.failedURL, failed != "about:blank" {
+            let target = try self.webURL(failed)
+            destination = target
+            var request = URLRequest(url: target)
+            if input.ignoreCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
+            submitted = view.load(request)
+          } else {
+            destination = view.url
+            submitted = input.ignoreCache ? view.reloadFromOrigin() : view.reload()
           }
-          let url = try self.webURL(address)
-          tab.readiness.provisional()
-          submitted = view.load(URLRequest(url: url))
-        case "back": guard view.canGoBack else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goBack()
-        case "forward": guard view.canGoForward else { throw BrowserRefusal.notActionable }; tab.readiness.provisional(); submitted = view.goForward()
-        case "reload": tab.readiness.provisional(); submitted = input.ignoreCache ? view.reloadFromOrigin() : view.reload()
-        case "stop": view.stopLoading()
+        case "stop":
+          tab.navigations.stop()
+          resetProgress(tab)
+          tab.recoveryNavigationId = nil
+          tab.pendingRecoveryAnchor = nil
+          view.stopLoading()
+          tab.readiness.failed()
+          tab.pendingURL = nil
+          self.changed(tab)
+          return ["submitted": false, "navigationId": id]
         default: throw BrowserRefusal.invalidArgument
         }
-        if let submitted { tab.navigations.submit(ObjectIdentifier(submitted), id: id); tab.navigatingId = id }
-        return ["submitted": true, "navigationId": id]
+        if let submitted {
+          resetProgress(tab)
+          tab.readiness.provisional()
+          tab.navigationError = nil
+          tab.pendingURL = destination?.absoluteString ?? "about:blank"
+          tab.navigations.submit(ObjectIdentifier(submitted), id: id)
+          tab.navigatingId = id
+          self.changed(tab)
+        }
+        return ["submitted": submitted != nil, "navigationId": id]
       }
       if let channelId = input.channelId {
         guard let admission else { throw BrowserRefusal.forbidden }
@@ -199,17 +233,26 @@ import WebKit
     let key = ObjectIdentifier(navigation)
     guard let id = tab.navigations.current(key) else { tab.navigations.finish(key); return }
     tab.navigations.finish(key)
+    resetProgress(tab)
     tab.readiness.failed()
-    tab.failedURL = (error as NSError).userInfo[NSURLErrorFailingURLStringErrorKey] as? String ?? tab.url?.absoluteString
+    let failure = error as NSError
+    let address = failure.userInfo[NSURLErrorFailingURLStringErrorKey] as? String ??
+      (failure.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ??
+      tab.pendingURL ?? view.url?.absoluteString ?? tab.url?.absoluteString ?? "about:blank"
+    tab.pendingURL = nil
+    tab.navigationError = BrowserNavigation.failure(failure, address: address, recovering: id == tab.recoveryNavigationId)
+    tab.recoveryNavigationId = nil
     let waiters = tab.readyWaiters.values
     tab.readyWaiters.removeAll()
     for waiter in waiters { waiter(.failure(BrowserRefusal.notActionable)) }
     let loading = tab.loadWaiters.values
     tab.loadWaiters.removeAll()
     for waiter in loading { waiter(.failure(BrowserRefusal.notActionable)) }
-    emit?("navigationCommitted", ["tabId": tab.id, "navigationId": id,
-      "documentId": tab.documentId.isEmpty ? NSNull() : tab.documentId as Any,
-      "url": tab.failedURL ?? "about:blank", "state": "failed", "error": "navigation-failed"])
+    if tab.navigationError != nil {
+      tab.revision += 1
+      tab.lastBroadcastFingerprint = broadcastFingerprint(tab)
+      emit?("navigationFailed", ["tabId": tab.id, "navigationId": id])
+    }
     changed(tab)
   }
 
@@ -261,20 +304,27 @@ import WebKit
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     guard foreground, action.targetFrame == nil, let opener = tabs.values.first(where: { $0.webView === webView }),
-      state.covered == nil else { return nil }
-    let id = UUID().uuidString
-    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle)
+      state.tabs[opener.id] == .live else { return nil }
+    let person = opener.interactionOrigin.isPersonOwned(
+      mountedInteractive: opener.mountedInteractive && state.visible == opener.id,
+      hasActiveRemoteAttachment: !opener.agentOperations.isEmpty, now: ProcessInfo.processInfo.systemUptime)
+    let id = "bsf_" + UUID().uuidString.lowercased()
+    let tab = PhoneBrowserTab(id: id, sessionId: opener.sessionId, url: action.request.url, storeHandle: opener.storeHandle, storeSessionId: opener.storeSessionId)
     nextGeneration += 1
     tab.generation = nextGeneration
+    tab.allocationEpoch = gate.current
+    tab.pendingURL = action.request.url?.absoluteString
     do {
-      try state.create(id)
-      try state.activate(id, covered: true)
-      tabs[id] = tab
-      tab.popupOpener = opener.id
+      // Build first so a configuration failure cannot evict any existing view.
       let view = try makeView(tab, configuration: configuration)
-      try holder().insertSubview(view, at: 0)
+      tabs[id] = tab
+      for released in try state.createPopup(id) { releaseView(released) }
+      emit?("popup", ["openerId": opener.id, "tabId": id, "isPersonOwned": person])
       return view
-    } catch { destroy(id); return nil }
+    } catch {
+      destroy(id)
+      return nil
+    }
   }
 
   func webViewDidClose(_ webView: WKWebView) {

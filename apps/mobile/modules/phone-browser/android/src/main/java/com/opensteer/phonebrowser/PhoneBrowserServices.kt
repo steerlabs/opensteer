@@ -17,9 +17,16 @@ internal class PhoneBrowserServices(
     return try { action(transport()).also { gate.check(epoch) } }
     catch (_: Refused) { throw BrowserFailure("forbidden") }
   }
-  override fun requireAllocation(epoch: Int, permit: String, sessionId: String?, storeHandle: String?, binding: Map<String, Any>?, initialized: Boolean?) = admitted(epoch) { writer ->
+  override fun requireAllocation(epoch: Int, permit: String, sessionId: String?, storeHandle: String?, binding: Map<String, Any>?, initialized: Boolean?, guestSurfaceId: String?) = admitted(epoch) { writer ->
     val claims = if (sessionId == null) writer.allocationPermit(epoch, permit).claims else writer.allocationClaims(epoch, permit, sessionId)
     if (sessionId != null && claims.text("sessionId") != sessionId) throw BrowserFailure("forbidden")
+    // An agent attachment can resolve to a person's channel. Require the signed
+    // restore permit itself as well as the currently admitted channel.
+    if (guestSurfaceId != null && (writer.allocationPermit(epoch, permit).claims != claims ||
+        claims["actor"] != JsonPrimitive("person") ||
+        claims["creationOrigin"] != JsonPrimitive("person") || claims["access"] != JsonPrimitive("read-write") ||
+        claims["tabRestoreVersion"] != JsonPrimitive(1) || claims["initialSurfaceId"] != JsonPrimitive(guestSurfaceId)))
+      throw BrowserFailure("forbidden")
     val identity = claims["identity"] as? JsonObject ?: throw BrowserFailure("forbidden")
     val expected = binding ?: storeHandle?.let(this.binding)
     if (expected != null) {

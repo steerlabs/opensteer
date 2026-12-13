@@ -1,8 +1,13 @@
 import { z } from "zod";
 import {
+  BrowserNavigationErrorSchema,
+  BrowserProfileIdSchema,
+  BrowserTabResidencySchema,
+  PageOpenUrlSchema,
   PluginIdSchema,
   BrowserSessionIdSchema,
   BrowserSurfaceIdSchema,
+  RunnerIdSchema,
   TabViewSchema,
   TabGroupSchema,
   TabGroupViewSchema,
@@ -83,6 +88,52 @@ export const TabGroupUpdateInputSchema = z
   );
 export type TabGroupUpdateInput = z.infer<typeof TabGroupUpdateInputSchema>;
 export const TabGroupUpdateResultSchema = z.object({ group: TabGroupViewSchema });
+export const LocalTabDescriptorSchema = z
+  .strictObject({
+    tabId: TabIdSchema,
+    profileId: BrowserProfileIdSchema.nullable(),
+    guestContextId: z.string().min(1).max(255).nullable().optional(),
+    url: PageOpenUrlSchema,
+    title: z.string().max(1024),
+    pendingUrl: z.string().max(16_384).nullable().optional(),
+    progress: z.number().min(0).max(1).nullable().optional(),
+    navigationError: BrowserNavigationErrorSchema.nullable().optional(),
+    residency: BrowserTabResidencySchema.optional(),
+    openerTabId: TabIdSchema.nullable().optional(),
+    afterTabId: TabIdSchema.nullable().optional(),
+    generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  })
+  .refine(
+    (tab) => tab.profileId === null || !tab.guestContextId,
+    "guestContextId is only valid for Guest tabs (profileId === null).",
+  );
+export type LocalTabDescriptor = z.infer<typeof LocalTabDescriptorSchema>;
+export const TabRegisterLocalInputSchema = LocalTabDescriptorSchema.safeExtend({
+  runnerId: RunnerIdSchema,
+});
+export type TabRegisterLocalInput = z.infer<typeof TabRegisterLocalInputSchema>;
+export const TabSyncLocalInputSchema = z.strictObject({
+  runnerId: RunnerIdSchema,
+  tabs: z.array(LocalTabDescriptorSchema).max(tabsMaxPerMutation),
+  closedTabIds: z
+    .array(TabIdSchema)
+    .max(tabsMaxPerMutation)
+    .refine((ids) => new Set(ids).size === ids.length, "closedTabIds must be unique.")
+    .optional(),
+  ackedClosedTabIds: z
+    .array(TabIdSchema)
+    .max(tabsMaxPerMutation)
+    .refine((ids) => new Set(ids).size === ids.length, "ackedClosedTabIds must be unique.")
+    .optional(),
+});
+export type TabSyncLocalInput = z.infer<typeof TabSyncLocalInputSchema>;
+/** Only the synced rows travel with the full layout. Other devices' rows stay in the catalog. */
+export const TabLocalSyncResultSchema = z.object({
+  tabs: z.array(TabViewSchema).max(tabsMaxPerMutation),
+  layout: TabLayoutViewSchema,
+  closeTabIds: z.array(TabIdSchema).max(tabsMaxPerMutation),
+});
+export type TabLocalSyncResult = z.infer<typeof TabLocalSyncResultSchema>;
 export const TabViewerSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("page"),
@@ -136,6 +187,8 @@ export const TabCommandSchema = z.discriminatedUnion("type", [
     groupId,
     tabIds: z.array(TabIdSchema).max(500).optional(),
   }),
+  TabRegisterLocalInputSchema.safeExtend({ ...command, type: z.literal("tab.registerLocal") }),
+  TabSyncLocalInputSchema.extend({ ...command, type: z.literal("tab.syncLocal") }),
 ]);
 export type TabCommand = z.infer<typeof TabCommandSchema>;
 export const TabCommandResultSchema = z.discriminatedUnion("type", [
@@ -170,6 +223,8 @@ export const TabCommandResultSchema = z.discriminatedUnion("type", [
     layout: TabLayoutViewSchema,
   }),
   z.object({ type: z.literal("tab.activate"), tab: TabViewSchema, viewer: TabViewerSchema }),
+  TabLocalSyncResultSchema.extend({ type: z.literal("tab.registerLocal") }),
+  TabLocalSyncResultSchema.extend({ type: z.literal("tab.syncLocal") }),
 ]);
 export type TabCommandResult = z.infer<typeof TabCommandResultSchema>;
 export const TabGetInputSchema = z.strictObject({ tabId });

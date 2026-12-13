@@ -2223,7 +2223,8 @@ describeStore("one admission for Home commands", (it) => {
     const { f, database, connect } = await setup(storeFixture);
     const { profile, tab, browserSession } = await browserFixtures(storeFixture, f);
     const tabId = await tab("person");
-    const guestTabId = await tab("person", null as never);
+    const guestTabId = await tab({ taskId: f.threadId }, null);
+    const privateGuest = await tab("person", null);
     const sessionId = await browserSession(null);
     const guestSessionId = `bsn_${randomUUID()}`;
     await database
@@ -2354,7 +2355,10 @@ describeStore("one admission for Home commands", (it) => {
     expect(await admit(`run:${f.run.id}`, closeTab)).toBe("not_found");
     expect(await admit(`run:${f.run.id}`, closeGroup)).toBe("not_found");
     expect(await admit(`run:${f.run.id}`, closeSession)).toBe("not_found");
-    // Guest targets (`profileId === null`) remain reachable for `everything` and unavailable for `selected`.
+    // Guest pages opened by work remain reachable for Everything. The person's stay private.
+    expect(
+      await admit(`connection:${everything.id}`, { type: "tab.close", tabIds: [privateGuest] }),
+    ).toBe("not_found");
     expect(await admit(`connection:${everything.id}`, closeGuestTab)).not.toBe("not_found");
     expect(await admit(`connection:${everything.id}`, closeGuestGroup)).not.toBe("not_found");
     expect(await admit(`connection:${everything.id}`, closeGuestSession)).not.toBe("not_found");
