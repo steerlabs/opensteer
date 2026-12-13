@@ -25,7 +25,6 @@ import type { BackgroundNotices } from "./host-reports.js";
 import { hostBackgroundDetail } from "./host-resources.js";
 import { HostBuildFiles } from "./host-builds.js";
 import { HostCalls } from "./host-calls.js";
-import { HostInvocations } from "./host-capabilities.js";
 import type { HostLauncher } from "./host-launch.js";
 import { PluginHostClient } from "./host-client.js";
 import { HostGrants, type HostBaseHandlers } from "./host-grants.js";
@@ -92,8 +91,7 @@ const ownerContext = { caller: pluginOwnerId, mode: "automatic" } as const;
 export function createPluginHost(options: PluginHostServicesOptions) {
   const store = new PluginHostStore(options.database);
   const plugins = new PluginStore(options.database);
-  const invocations = new HostInvocations();
-  const grants = new HostGrants(invocations, options.engine);
+  const grants = new HostGrants(options.engine);
   const settings = new HostSettings(options.vault, store);
   const base: HostBaseHandlers = {
     "/capabilities/settings/read": async ({ invocation }) => ({
@@ -125,7 +123,7 @@ export function createPluginHost(options: PluginHostServicesOptions) {
     ...(options.artifact === undefined ? {} : { artifact: options.artifact }),
     ...(options.idleMs === undefined ? {} : { idleMs: options.idleMs }),
     ...(options.launcher === undefined ? {} : { launcher: options.launcher }),
-    invocations,
+    invocations: grants,
     handlers: grants.handlers(base),
     ...(options.keepForMs === undefined ? {} : { keepForMs: options.keepForMs }),
     ...(options.probeMs === undefined ? {} : { probeMs: options.probeMs }),
@@ -178,7 +176,6 @@ export function createPluginHost(options: PluginHostServicesOptions) {
   return {
     process,
     client,
-    invocations,
     grants,
     builds,
     store,

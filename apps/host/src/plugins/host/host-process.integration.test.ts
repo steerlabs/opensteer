@@ -14,10 +14,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CallContext, Compile } from "@opensteer/plugin-host/protocol";
 import { buildHost } from "../../../../../packages/plugin-host/scripts/build.mjs";
 import { HostBuildFiles } from "./host-builds.js";
-import { HostInvocations } from "./host-capabilities.js";
-import { memoryCapabilities } from "./host-capabilities.test-support.js";
+import { issueInvocation, memoryCapabilities } from "./host-capabilities.test-support.js";
 import { PluginHostClient, type HostCall } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
+import { HostGrants } from "./host-grants.js";
 import { PluginHostProcess, pluginHostArtifact, type PluginHostState } from "./host-process.js";
 
 /** How long one health probe waits here: four missed probes, 12 s, replace a stalled workerd,
@@ -49,7 +49,7 @@ let artifact: string;
 let host: PluginHostProcess;
 let client: PluginHostClient;
 let files: HostBuildFiles;
-const invocations = new HostInvocations();
+const grants = new HostGrants();
 const memory = memoryCapabilities();
 const states: PluginHostState[] = [];
 const builds = new Map<string, string>();
@@ -59,7 +59,7 @@ function supervisor(dataDirectory: string, directoryWaitMs?: number) {
     dataDirectory,
     artifact,
     credentialKey: new Uint8Array(32).fill(9),
-    invocations,
+    invocations: grants,
     handlers: memory.handlers,
     // Each test decides when the host is idle; nothing else is in flight between them.
     idleMs: 0,
@@ -77,7 +77,7 @@ async function request<T>(
   use: (call: HostCall) => Promise<T>,
 ): Promise<T> {
   const build = builds.get(plugin)!;
-  const { invocation, release } = invocations.issue({ caller, plugin, build, links });
+  const { invocation, release } = issueInvocation(grants, { caller, plugin, build, links });
   const context: CallContext = {
     invocation: invocation.id,
     via: "test",
@@ -108,7 +108,12 @@ const labels = async () => JSON.parse((await text("stateless", "/items")).body) 
 
 async function install(plugin: string) {
   const build = builds.get(plugin)!;
-  const { invocation, release } = invocations.issue({ caller: null, plugin, build, links: [] });
+  const { invocation, release } = issueInvocation(grants, {
+    caller: null,
+    plugin,
+    build,
+    links: [],
+  });
   try {
     const prepared = await client.prepare(plugin, build, invocation.id);
     await client.activate(plugin, build);
@@ -154,7 +159,7 @@ describe("the plugin host under the Home's supervisor", () => {
     expect(await client.health()).toEqual({ ok: true, workerdVersion: "1.20260918.1" });
     const digest = builds.get("stateless")!;
     expect(await files.readBuild(digest)).toEqual(expect.stringContaining('"modules"'));
-    expect(host.currentProcess()).toMatchObject({ pid: host.state().pid });
+    expect(host.state()).toMatchObject({ status: "ready", pid: expect.any(Number) });
   });
 
   it("prepares and activates a build, with the plugin's report stamped by the issued invocation", async () => {
@@ -192,7 +197,7 @@ describe("the plugin host under the Home's supervisor", () => {
         hosts: ["api.bank.example"],
       });
     const build = builds.get("multi")!;
-    const { invocation, release } = invocations.issue({
+    const { invocation, release } = issueInvocation(grants, {
       caller: "u1",
       plugin: "multi",
       build,
@@ -293,7 +298,6 @@ describe("the plugin host under the Home's supervisor", () => {
     const generation = host.state().generation;
     expect(await host.stopIfIdle()).toBe(true);
     expect(host.state()).toEqual({ status: "idle", generation });
-    expect(host.currentProcess()).toBeNull();
     expect(await labels()).toEqual(["kept", "hang-interrupted"]);
     expect(host.state()).toMatchObject({ status: "ready", generation: generation + 1 });
   });

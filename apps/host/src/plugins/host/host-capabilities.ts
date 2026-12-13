@@ -4,7 +4,7 @@
  * Home answers it only for the invocation it issued, with that invocation's caller, plugin, build
  * and linked accounts: what plugin code passes along grants nothing.
  */
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import {
@@ -33,38 +33,6 @@ export interface IssuedInvocation {
   release(): void;
 }
 
-/** The invocations the Home has issued and not yet released. */
-export class HostInvocations {
-  readonly #live = new Map<string, HostInvocation>();
-
-  issue(grant: Omit<HostInvocation, "id"> & { readonly id?: string }): IssuedInvocation {
-    const invocation: HostInvocation = {
-      id: grant.id ?? randomUUID(),
-      caller: grant.caller,
-      plugin: grant.plugin,
-      build: grant.build,
-      links: [...grant.links],
-    };
-    if (this.#live.has(invocation.id))
-      throw new Error("A plugin host invocation with this id is already live");
-    this.#live.set(invocation.id, invocation);
-    return {
-      invocation,
-      release: () => {
-        if (this.#live.get(invocation.id) === invocation) this.#live.delete(invocation.id);
-      },
-    };
-  }
-
-  /** The live invocation a call names, only when its plugin and build are the ones issued. */
-  resolve(stamp: Stamp): HostInvocation | undefined {
-    const invocation = this.#live.get(stamp.invocation);
-    return invocation && invocation.plugin === stamp.plugin && invocation.build === stamp.build
-      ? invocation
-      : undefined;
-  }
-}
-
 /**
  * One handler per callback of the wire. Each receives the invocation the Home issued, already
  * matched to the call; the server also keeps any account outside its links from reaching it or
@@ -80,7 +48,8 @@ export type HostCapabilityHandlers = {
 export interface HostCapabilityServerOptions {
   /** The bearer the worker sends: a fresh one for each launch of the host. */
   readonly token: string;
-  readonly invocations: HostInvocations;
+  /** The Home's issued invocations (`HostGrants`): a call naming none that is live is refused. */
+  readonly invocations: { resolve(stamp: Stamp): HostInvocation | undefined };
   readonly handlers: HostCapabilityHandlers;
   /** Called as each authenticated call starts; the returned function as it ends. */
   readonly onCall?: () => () => void;

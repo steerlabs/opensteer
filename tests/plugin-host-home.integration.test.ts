@@ -518,5 +518,4 @@ test("a host plugin's journey through a real Home, beside a plugin of the other 
     await agent(after, "plugin_call", { calls: { path: `tools.${engineNs}.count`, input: {} } }),
   ).toMatchObject({ status: "completed", result: { execution: { ok: true } } });
   expect(runtime().pluginHost.process.state()).toMatchObject({ status: "idle" });
-  expect(runtime().pluginHost.process.currentProcess()).toBeNull();
 }, 600_000);

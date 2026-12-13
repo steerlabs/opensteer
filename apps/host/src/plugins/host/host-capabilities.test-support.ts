@@ -1,5 +1,6 @@
 import type { Callback, CredentialGrant } from "@opensteer/plugin-host/protocol";
 import type { HostCapabilityHandlers, HostInvocation } from "./host-capabilities.js";
+import type { HostAccountSeam, HostGrants } from "./host-grants.js";
 
 export interface RecordedCapabilityCall {
   readonly path: Callback;
@@ -77,4 +78,37 @@ export function memoryCapabilities() {
     },
   };
   return { handlers, calls, grants };
+}
+
+const unused = () => Promise.reject(new Error("Answered by the test's own handlers"));
+const unusedAccounts: HostAccountSeam = {
+  token: unused,
+  list: unused,
+  owners: unused,
+  rejected: unused,
+};
+
+/**
+ * Issues an invocation that may use these account ids. Its calls are answered by the handlers the
+ * test gives the server, so its own account seam is never reached.
+ */
+export function issueInvocation(
+  grants: HostGrants,
+  grant: { caller: string | null; plugin: string; build: string; links: readonly string[] },
+) {
+  return grants.issue({
+    ownerId: "owner",
+    caller: grant.caller,
+    plugin: grant.plugin,
+    build: grant.build,
+    purpose: "call",
+    slots: [],
+    links: grant.links.map((account) => ({
+      requirement: "account",
+      scope: "user" as const,
+      account,
+      current: true,
+    })),
+    accounts: unusedAccounts,
+  });
 }

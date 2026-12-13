@@ -24,7 +24,7 @@ import {
   startHostCapabilityServer,
   type HostCapabilityHandlers,
   type HostCapabilityServer,
-  type HostInvocations,
+  type HostCapabilityServerOptions,
 } from "./host-capabilities.js";
 import { hostConfig, hostSecretVariables } from "./host-config.js";
 import { PluginHostError, hostInterrupted } from "./host-error.js";
@@ -70,7 +70,7 @@ export interface PluginHostProcessOptions {
   /** The npm registry builds resolve dependencies from; the public one when empty. */
   readonly npmRegistry?: string;
   readonly offline?: boolean;
-  readonly invocations: HostInvocations;
+  readonly invocations: HostCapabilityServerOptions["invocations"];
   readonly handlers: HostCapabilityHandlers;
   /** The directory with the worker's modules; beside the Home's own module by default. */
   readonly artifact?: string;
@@ -184,11 +184,6 @@ export class PluginHostProcess {
 
   state(): PluginHostState {
     return { ...this.#state };
-  }
-
-  /** The workerd serving plugins now, if one runs. */
-  currentProcess(): HostProcessRecord | null {
-    return this.#record;
   }
 
   /** Resolves once an exited host's process tree is gone. */

@@ -3,8 +3,8 @@
  * so its control pipe closes without a graceful shutdown. Prints the workerd's
  * pid once the host answers.
  */
-import { HostInvocations } from "./host-capabilities.js";
 import { memoryCapabilities } from "./host-capabilities.test-support.js";
+import { HostGrants } from "./host-grants.js";
 import { PluginHostProcess } from "./host-process.js";
 
 const [dataDirectory, artifact] = process.argv.slice(2);
@@ -13,7 +13,7 @@ const host = new PluginHostProcess({
   dataDirectory,
   artifact,
   credentialKey: new Uint8Array(32).fill(3),
-  invocations: new HostInvocations(),
+  invocations: new HostGrants(),
   handlers: memoryCapabilities().handlers,
 });
 const lease = await host.lease();

@@ -145,7 +145,7 @@ async function version(pluginId: string, number: number) {
 async function background(pluginId: string, number: number) {
   const code = (await version(pluginId, number))?.host;
   if (!code) throw new Error("Not a host version");
-  const { background, grants, invocations } = runtime().pluginHost;
+  const { background, grants } = runtime().pluginHost;
   const issued = vi.spyOn(grants, "issue");
   try {
     await background.wake(pluginId, owner());
@@ -154,7 +154,7 @@ async function background(pluginId: string, number: number) {
     )?.value;
     if (!grant) return;
     expect(
-      invocations.resolve({ plugin: pluginId, build: code.build, invocation: grant.invocation.id }),
+      grants.resolve({ plugin: pluginId, build: code.build, invocation: grant.invocation.id }),
     ).toBeUndefined();
     return grant.invocation;
   } catch (error) {
@@ -492,7 +492,7 @@ test("removing a plugin deletes its data, links and state, and is safe to repeat
   expect(await engineLinks(pluginId)).toEqual([]);
   expect(await hostStore().settings(pluginId)).toEqual([]);
   expect(
-    runtime().pluginHost.invocations.resolve({
+    runtime().pluginHost.grants.resolve({
       plugin: pluginId,
       build,
       invocation: grant!.id,

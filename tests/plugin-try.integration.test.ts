@@ -105,7 +105,7 @@ function cleanupCheck() {
     expect(close).toHaveBeenCalledTimes(1);
     const process = close.mock.contexts[0];
     if (!(process instanceof PluginHostProcess)) throw new Error("Missing draft host");
-    expect(process.currentProcess()).toBeNull();
+    expect(process.state()).not.toHaveProperty("pid");
     expect(process.directory).not.toBe(f.home.process.directory);
     await expect(stat(dirname(dirname(process.directory)))).rejects.toMatchObject({
       code: "ENOENT",

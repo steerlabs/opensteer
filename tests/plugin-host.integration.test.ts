@@ -51,7 +51,7 @@ test("internal listings are anonymous, release their invocation and search and d
     const listing = issue.mock.results.at(-1)?.value;
     expect(listing?.invocation).toMatchObject({ plugin: notes, caller: null });
     expect(
-      f.home.invocations.resolve({
+      f.home.grants.resolve({
         plugin: notes,
         invocation: listing!.invocation.id,
         build: listing!.invocation.build,
@@ -523,7 +523,7 @@ test("a lost write stays unknown without retry and a host failure stays scoped",
   const answer = f.call(caller, "plugin_call", { calls: slow });
   await started;
   expect(await saved()).toBe(before + 1);
-  process.kill(f.home.process.currentProcess()!.pid, "SIGKILL");
+  process.kill(f.home.process.state().pid!, "SIGKILL");
   const result = await answer;
   expect(result).toMatchObject({
     status: "interrupted",

@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { processSupervisorExecutableVariable } from "@opensteer/shared/processControl";
 import { takeExclusiveLock } from "../engine-ownership.js";
-import { HostInvocations } from "./host-capabilities.js";
 import { memoryCapabilities } from "./host-capabilities.test-support.js";
 import { hostSecretVariables } from "./host-config.js";
 import { PluginHostError } from "./host-error.js";
+import { HostGrants } from "./host-grants.js";
 import * as launch from "./host-launch.js";
 import { HostDirectory } from "./host-ownership.js";
 import {
@@ -52,7 +52,7 @@ function supervisor(options: Partial<ConstructorParameters<typeof PluginHostProc
   return new PluginHostProcess({
     dataDirectory: directory,
     credentialKey: new Uint8Array(32).fill(7),
-    invocations: new HostInvocations(),
+    invocations: new HostGrants(),
     handlers: memoryCapabilities().handlers,
     artifact: "/artifact",
     binary: () => "/bin/workerd",

@@ -5,13 +5,14 @@
  * admission that issued it is checked again: what plugin code passes along grants nothing, and
  * nothing is kept per build, so a cached worker never carries one caller's authority to another.
  */
+import { randomUUID } from "node:crypto";
 import type { AccountDeclaration } from "@opensteer/plugin-framework/contract";
+import type { Stamp } from "@opensteer/plugin-host/protocol";
 import type { EngineAccountMetadata, PluginInput } from "../engine-protocol.js";
 import type { PluginService } from "../plugin-service.js";
 import type {
   HostCapabilityHandlers,
   HostInvocation,
-  HostInvocations,
   IssuedInvocation,
 } from "./host-capabilities.js";
 import { PluginAccounts } from "./host-accounts.js";
@@ -62,50 +63,52 @@ interface Live {
 
 const ended = () => new Error("The plugin invocation ended.");
 
+/** The invocations issued and not yet released: the only record of any invocation's authority. */
 export class HostGrants {
-  readonly invocations: HostInvocations;
   readonly #engine: Engine | undefined;
   readonly #live = new Map<string, Live>();
 
-  constructor(invocations: HostInvocations, engine?: Engine) {
-    this.invocations = invocations;
+  constructor(engine?: Engine) {
     this.#engine = engine;
   }
 
   issue(grant: HostGrant): IssuedInvocation {
-    const issued = this.invocations.issue({
+    const invocation: HostInvocation = {
+      id: randomUUID(),
       caller: grant.caller,
       plugin: grant.plugin,
       build: grant.build,
       links: grant.links.filter(({ current }) => current).map(({ account }) => account),
-    });
-    const { invocation } = issued;
-    const release = () => {
-      if (this.#live.get(invocation.id)?.invocation === invocation)
-        this.#live.delete(invocation.id);
-      issued.release();
     };
-    try {
-      let accounts = grant.accounts;
-      if (!accounts) {
-        if (!this.#engine) throw new Error("This host needs a private account service.");
-        accounts = new PluginAccounts(this.#engine, {
-          plugin: grant.plugin,
-          build: grant.build,
-          invocation: invocation.id,
-          ownerId: grant.ownerId,
-          caller: grant.caller,
-          purpose: grant.purpose,
-          slots: grant.slots,
-          links: grant.links,
-        });
-      }
-      this.#live.set(invocation.id, { invocation, accounts, authorize: grant.authorize });
-    } catch (error) {
-      release();
-      throw error;
+    let accounts = grant.accounts;
+    if (!accounts) {
+      if (!this.#engine) throw new Error("This host needs a private account service.");
+      accounts = new PluginAccounts(this.#engine, {
+        plugin: grant.plugin,
+        build: grant.build,
+        invocation: invocation.id,
+        ownerId: grant.ownerId,
+        caller: grant.caller,
+        purpose: grant.purpose,
+        slots: grant.slots,
+        links: grant.links,
+      });
     }
-    return { invocation, release };
+    this.#live.set(invocation.id, { invocation, accounts, authorize: grant.authorize });
+    return {
+      invocation,
+      release: () => {
+        this.#live.delete(invocation.id);
+      },
+    };
+  }
+
+  /** The live invocation a call names, only when its plugin and build are the ones issued. */
+  resolve(stamp: Stamp): HostInvocation | undefined {
+    const invocation = this.#live.get(stamp.invocation)?.invocation;
+    return invocation && invocation.plugin === stamp.plugin && invocation.build === stamp.build
+      ? invocation
+      : undefined;
   }
 
   /**

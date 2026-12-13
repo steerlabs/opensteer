@@ -2,12 +2,9 @@ import { request } from "node:http";
 import { connect } from "node:net";
 import type { CredentialGrant } from "@opensteer/plugin-host/protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  HostInvocations,
-  startHostCapabilityServer,
-  type HostCapabilityServer,
-} from "./host-capabilities.js";
-import { memoryCapabilities } from "./host-capabilities.test-support.js";
+import { startHostCapabilityServer, type HostCapabilityServer } from "./host-capabilities.js";
+import { issueInvocation, memoryCapabilities } from "./host-capabilities.test-support.js";
+import { HostGrants } from "./host-grants.js";
 
 const build = "a".repeat(64);
 const other = "b".repeat(64);
@@ -27,18 +24,18 @@ function grant(accountId: string): CredentialGrant {
 }
 
 let server: HostCapabilityServer;
-let invocations: HostInvocations;
+let grants: HostGrants;
 let memory: ReturnType<typeof memoryCapabilities>;
 const errors: unknown[] = [];
 
 beforeEach(async () => {
-  invocations = new HostInvocations();
+  grants = new HostGrants();
   memory = memoryCapabilities();
   for (const id of ["acc_mine", "acc_theirs"]) memory.grants.set(id, grant(id));
   errors.length = 0;
   server = await startHostCapabilityServer({
     token,
-    invocations,
+    invocations: grants,
     handlers: memory.handlers,
     onError: (_path, error) => errors.push(error),
   });
@@ -54,7 +51,7 @@ function call(path: string, body: unknown, bearer = token, method = "POST") {
 }
 
 const issue = (caller: string | null = "u1", links = ["acc_mine"]) =>
-  invocations.issue({ caller, plugin: "bank", build, links });
+  issueInvocation(grants, { caller, plugin: "bank", build, links });
 
 describe("the capability server", () => {
   it("answers a call stamped with a live invocation, handing the handler that invocation", async () => {
@@ -237,23 +234,32 @@ describe("the capability server", () => {
   });
 });
 
-describe("HostInvocations", () => {
-  it("reissues a known id only while it is not live", () => {
-    const invocations = new HostInvocations();
-    const first = invocations.issue({ id: "bg-1", caller: null, plugin: "p", build, links: [] });
-    expect(() =>
-      invocations.issue({ id: "bg-1", caller: null, plugin: "p", build, links: [] }),
-    ).toThrow(/already live/u);
+describe("HostGrants", () => {
+  it("resolves an invocation only while it is live, for the plugin and build it was issued", () => {
+    const grants = new HostGrants();
+    const first = issueInvocation(grants, { caller: null, plugin: "p", build, links: [] });
+    const stamp = { plugin: "p", build, invocation: first.invocation.id };
+    expect(grants.resolve(stamp)).toBe(first.invocation);
+    expect(grants.resolve({ ...stamp, plugin: "q" })).toBeUndefined();
+    expect(grants.resolve({ ...stamp, build: other })).toBeUndefined();
+    const second = issueInvocation(grants, { caller: null, plugin: "p", build, links: [] });
     first.release();
-    const again = invocations.issue({ id: "bg-1", caller: null, plugin: "p", build, links: [] });
-    // Releasing the first handle again does not end its successor.
+    expect(grants.resolve(stamp)).toBeUndefined();
+    // Releasing the first handle again does not end another invocation.
     first.release();
-    expect(invocations.resolve({ plugin: "p", build, invocation: "bg-1" })).toBe(again.invocation);
+    expect(grants.resolve({ plugin: "p", build, invocation: second.invocation.id })).toBe(
+      second.invocation,
+    );
   });
 
   it("copies the links it was given", () => {
     const links = ["acc_1"];
-    const { invocation } = new HostInvocations().issue({ caller: "u", plugin: "p", build, links });
+    const { invocation } = issueInvocation(new HostGrants(), {
+      caller: "u",
+      plugin: "p",
+      build,
+      links,
+    });
     links.push("acc_2");
     expect(invocation.links).toEqual(["acc_1"]);
   });

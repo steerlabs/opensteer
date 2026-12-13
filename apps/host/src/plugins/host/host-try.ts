@@ -18,7 +18,6 @@ import type { PluginAuthority } from "../plugin-authority.js";
 import { HostBuildFiles } from "./host-builds.js";
 import { HostGrants, type HostAccountSeam, type HostBaseHandlers } from "./host-grants.js";
 import { hostCompileInput, isHostSource } from "./host-source.js";
-import { HostInvocations } from "./host-capabilities.js";
 import { PluginHostClient } from "./host-client.js";
 import { PluginHostError } from "./host-error.js";
 import { hostMcp, listPages, McpFailure } from "./host-mcp.js";
@@ -234,11 +233,10 @@ export class HostTry {
     signal: AbortSignal,
   ) {
     const { handlers, logs, runs } = capabilities(input);
-    const invocations = new HostInvocations();
-    const grants = new HostGrants(invocations);
+    const grants = new HostGrants();
     const host = new PluginHostProcess({
       dataDirectory,
-      invocations,
+      invocations: grants,
       handlers: grants.handlers(handlers),
       credentialKey: randomBytes(32),
       npmRegistry: this.#options.npmRegistry ?? "",
